@@ -101,10 +101,12 @@ async def mark_keys_deleted(conn: Any, org: str, erasure_id: str) -> None:
 
 
 async def keys_deleted(org: str, erasure_id: str) -> bool:
-    """Whether saga `erasure_id` deleted a content key (`mark_keys_deleted`)."""
+    """Whether saga `erasure_id` deleted a content key (`mark_keys_deleted`). A saga with
+    no ledger row may have: it counts as one that did, so its rewrite runs."""
     return bool(
         await pg.fetchval(
-            "SELECT keys_deleted FROM loom.erasure_ledger WHERE org = $1 AND id = $2",
+            "SELECT coalesce((SELECT keys_deleted FROM loom.erasure_ledger "
+            "WHERE org = $1 AND id = $2), true)",
             org,
             UUID(erasure_id),
         )

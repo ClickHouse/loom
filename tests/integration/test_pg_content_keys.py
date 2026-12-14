@@ -10,10 +10,11 @@ from __future__ import annotations
 import asyncio
 import contextlib
 import json
+import logging
 import os
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
-from datetime import datetime, timedelta
+from datetime import datetime
 from typing import Any
 
 import pytest
@@ -596,9 +597,11 @@ async def test_after_an_erasure_and_its_rewrite_no_page_holds_the_key(
         )
         with mutations.saga_scope(sagas[scope]):
             await erase([scope], None)
-    # The saga whose page deleted a key is marked in that page's transaction.
+    # The saga whose page deleted a key is marked in that page's transaction; one with
+    # no ledger row counts as having deleted one.
     assert not await pg_ledger.keys_deleted("o", sagas["empty"])
     assert await pg_ledger.keys_deleted("o", sagas["n"])
+    assert await pg_ledger.keys_deleted("o", str(uuid.uuid4()))
     assert await _keys(conn) == set()
     # Deleted, the key is still in the partition's dead row.
     assert await _pages_holding(admin, part, key) == 1
@@ -642,13 +645,14 @@ async def _until(check: Callable[[], Awaitable[bool]]) -> None:
 
 
 async def test_two_rewrites_of_one_partition_both_finish(
-    conn: Any, admin: Any, repacking: None
+    conn: Any, admin: Any, repacking: None, caplog: pytest.LogCaptureFixture
 ) -> None:
     """The second caller asks before the first's pg_repack takes its snapshot. Waiting in
     pg_advisory_lock it would hold a transaction open, which that pg_repack waits for
     before its swap while its caller holds the lock: neither would finish."""
     from server.erasure.store import key_rewrite
 
+    caplog.set_level(logging.INFO, logger=key_rewrite.__name__)
     part, _ = await _key_partition(conn)
     async with admin.transaction():
         # pg_repack tries its first lock again and again while this holds the partition.
@@ -660,8 +664,7 @@ async def test_two_rewrites_of_one_partition_both_finish(
     # It takes the lock now, then its snapshot, with the second caller in it.
     await asyncio.wait_for(asyncio.gather(first, second), 60)
     # The second asked after the first began, so it ran a rewrite of its own.
-    started = await conn.fetchval("SELECT started_at FROM loom.content_key_rewrites")
-    assert started > await conn.fetchval("SELECT now()") - timedelta(seconds=60)
+    assert sum("rewritten" in r.getMessage() for r in caplog.records) == 2
 
 
 async def _asks_for_the_partition(admin: Any) -> bool:
@@ -742,17 +745,60 @@ async def test_a_rewrite_that_cannot_lock_the_partition_gives_up_within_seconds(
     conn: Any, admin: Any, repacking: None
 ) -> None:
     """Every memory read in the cell queues behind pg_repack's lock request: a session that
-    holds the partition makes it give up after its --wait-timeout, not after a minute."""
+    holds the partition makes each run give up after its --wait-timeout and exit 0, and
+    the rewrite fail after its last run, not after minutes."""
     from server.erasure.store import key_rewrite
 
-    part, _ = await _key_partition(conn)
+    part, oid = await _key_partition(conn)
     async with admin.transaction():
         await admin.execute(f"SELECT count(*) FROM {part}")
         began = asyncio.get_running_loop().time()
-        with pytest.raises(RuntimeError, match="could not lock the table within 1 s"):
+        with pytest.raises(
+            RuntimeError, match="not rewritten in 3 tries: pg_repack could not lock the table"
+        ):
             await key_rewrite.rewrite("o")
-        assert asyncio.get_running_loop().time() - began < 15
+        assert asyncio.get_running_loop().time() - began < 30
+    assert await _left_on(admin, part, oid) == []
     assert await conn.fetchval("SELECT count(*) FROM loom.content_key_rewrites") == 0
+
+
+async def test_a_run_that_cannot_swap_exits_1_and_the_next_try_drops_what_it_left(
+    conn: Any, admin: Any, repacking: None
+) -> None:
+    """A key read open when pg_repack comes to swap the files in keeps it from the lock:
+    it asks three times (the swap, its cleanup, its exit), then exits 1 with its trigger
+    and tables on the partition. Once the read ends, the rewrite drops them, and its next
+    run rewrites the partition."""
+    from server.erasure.store import key_rewrite
+
+    part, oid = await _key_partition(conn)
+    before = await conn.fetchval(key_rewrite._FILENODE, part)
+    # An older transaction keeps pg_repack waiting before its swap, after its copy.
+    older = conn.transaction()
+    await older.start()
+    await conn.execute("SELECT txid_current()")
+    run = asyncio.ensure_future(key_rewrite.rewrite("o"))
+    # Its copy is committed, so the transactions it waits for were listed before the
+    # read below began.
+    await _until(lambda: _has_copy(admin, oid))
+    async with admin.transaction():
+        await admin.execute(f"SELECT count(*) FROM {part}")
+        await older.commit()
+        await _until(lambda: _not(_repack_running(admin)))
+        assert sorted(await _left_on(admin, part, oid)) == [
+            f"log_{oid}",
+            "repack_trigger",
+            f"table_{oid}",
+        ]
+        assert not run.done()
+    await asyncio.wait_for(run, 60)
+    assert await _left_on(admin, part, oid) == []
+    assert await conn.fetchval(key_rewrite._FILENODE, part) != before
+    assert await conn.fetchval("SELECT count(*) FROM loom.content_key_rewrites") == 1
+
+
+async def _has_copy(admin: Any, oid: int) -> bool:
+    return bool(await admin.fetchval("SELECT to_regclass($1) IS NOT NULL", f"repack.table_{oid}"))
 
 
 def _canonical(answer: Any) -> str:

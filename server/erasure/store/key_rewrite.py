@@ -7,10 +7,14 @@ backups. `rewrite` runs `pg_repack` on the partition, which copies the live rows
 file while writes go on, then swaps it in and drops the old file. Only a copy that
 starts after the delete committed leaves the key behind, so a caller waits for one:
 the erasures waiting on one partition share the first rewrite that starts after them all
-(`loom.content_key_rewrites`). `pg_repack` gives up a lock it cannot take within
-`--wait-timeout` rather than cancel a session that holds the table, and still exits 0,
-so the rewrite is checked by the partition's file. A rewrite that did not happen raises:
-the erasure is not done until it has run.
+(`loom.content_key_rewrites`).
+
+`pg_repack` gives up a lock it cannot take within `--wait-timeout` rather than cancel a
+session that holds the table. Given up at its start, it exits 0 having changed nothing;
+given up at its swap, it exits 1 and leaves its trigger and tables on the partition. So
+each run is checked by the partition's file, what a failed run left is dropped before
+the partition's lock goes, and a rewrite tries a few times before it raises: the erasure
+is not done until it has run.
 """
 
 from __future__ import annotations
@@ -18,6 +22,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import random
 import shutil
 import signal
 from typing import Any
@@ -32,9 +37,15 @@ log = logging.getLogger(__name__)
 _LOCK_CLASS = 0x6C6B7277  # "lkrw"
 # not a setting: the pause between tries for the partition's lock, which is never waited for
 _LOCK_RETRY_S = 0.5
-# pg_repack's --wait-timeout: every memory read in the cell queues behind each of its
-# exclusive lock requests, at its start and at its swap.
-_REPACK_WAIT_S = 1  # not a setting: the longest a rewrite may hold back the cell's reads
+# pg_repack's --wait-timeout, which it counts in whole seconds: it asks for a lock for 1 to
+# 2 s, every memory read in the cell queuing behind each request for up to a second, and a
+# run that cannot swap asks three times (the swap, its cleanup, its exit).
+# not a setting: the shortest ask pg_repack's whole seconds allow
+_REPACK_WAIT_S = 1
+# not a setting: the pg_repack runs, and the drops of what one left, a rewrite tries
+_REPACK_TRIES = 3
+# not a setting: the jittered pause before a retry, in seconds, for a reader to finish
+_REPACK_PAUSE_S = (1.0, 4.0)
 # not a setting: how long a cut-off pg_repack has to drop its trigger and tables
 _CLEANUP_S = 30
 
@@ -48,8 +59,9 @@ _PARTITION = (
 _TRY_REPACK_LOCK = "SELECT pg_try_advisory_lock(16185446, ($1::bigint - 2147483648)::int)"
 _REPACK_UNLOCK = "SELECT pg_advisory_unlock(16185446, ($1::bigint - 2147483648)::int)"
 
-# What a pg_repack of the table with oid $1 makes, and drops only when it ends or is
-# interrupted (SIGINT): a run killed outright leaves them.
+# What a pg_repack of the table with oid $1 makes, and drops when it ends well or is
+# interrupted (SIGINT): a run killed outright, or one that could not take its swap lock,
+# leaves them.
 _LEFT_BEHIND = (
     "SELECT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid = $1::oid "
     "AND tgname = 'repack_trigger') "
@@ -57,6 +69,8 @@ _LEFT_BEHIND = (
     "OR to_regclass('repack.table_' || $1::oid::text) IS NOT NULL "
     "OR to_regtype('repack.pk_' || $1::oid::text) IS NOT NULL"
 )
+
+_FILENODE = "SELECT pg_relation_filenode($1::regclass)"
 
 # Why this process's rewrites cannot run (`check_pg_repack`), '' when they can.
 _unusable = ""
@@ -82,19 +96,21 @@ async def rewrite(org: str) -> None:
         if last is not None and last > asked:
             return  # a rewrite that started after the ask finished meanwhile
         oid = await conn.fetchval("SELECT $1::regclass::oid", table)
-        await _drop_left_behind(conn, table, oid)
-        started = await conn.fetchval("SELECT clock_timestamp()")
-        before = await conn.fetchval("SELECT pg_relation_filenode($1::regclass)", table)
-        await _pg_repack(table)
-        if await conn.fetchval("SELECT pg_relation_filenode($1::regclass)", table) == before:
-            if await conn.fetchval(_LEFT_BEHIND, oid):
-                raise RuntimeError(
-                    f"pg_repack left {table} as it was: another run's trigger or tables are on it"
-                )
-            raise RuntimeError(
-                f"pg_repack left {table} as it was: it could not lock the table within "
-                f"{_REPACK_WAIT_S} s, at its start or its swap"
-            )
+        for attempt in range(1, _REPACK_TRIES + 1):
+            await _drop_left_behind(conn, table, oid)
+            started = await conn.fetchval("SELECT clock_timestamp()")
+            before = await conn.fetchval(_FILENODE, table)
+            failure = await _pg_repack(table)
+            if not failure:
+                if await conn.fetchval(_FILENODE, table) != before:
+                    break
+                failure = "pg_repack could not lock the table at its start"
+            log.warning("content keys: try %d to rewrite %s failed: %s", attempt, table, failure)
+            if attempt == _REPACK_TRIES:
+                # What the last run left goes now, not at the partition's next rewrite.
+                await _drop_left_behind(conn, table, oid)
+                raise RuntimeError(f"{table} was not rewritten in {attempt} tries: {failure}")
+            await asyncio.sleep(random.uniform(*_REPACK_PAUSE_S))
         await conn.execute(
             "INSERT INTO loom.content_key_rewrites (part, started_at) VALUES ($1, $2) "
             "ON CONFLICT (part) DO UPDATE SET started_at = EXCLUDED.started_at",
@@ -105,30 +121,44 @@ async def rewrite(org: str) -> None:
 
 
 async def _drop_left_behind(conn: Any, table: str, oid: int) -> None:
-    """Drop the trigger and tables a pg_repack of `table` killed before its cleanup left:
-    the next run refuses to start beside them, and the copy and log tables keep every
-    key they took, an erased one included. Raises while a pg_repack still runs on it;
-    pg_repack's lock, taken here, goes with the session when this raises."""
+    """Drop the trigger and tables a pg_repack of `table` left. Until they go, every key
+    write in the partition copies its row into the log table, the copy table keeps the
+    keys it took, and the next run refuses to start beside them. The table's lock is
+    tried a few times; raises when it stays held, or while a pg_repack still runs on the
+    table."""
+    import asyncpg
+
     if not await conn.fetchval(_TRY_REPACK_LOCK, oid):
         raise RuntimeError(f"a pg_repack of {table} is still running; the step runs again")
-    if await conn.fetchval(_LEFT_BEHIND, oid):
-        async with conn.transaction():
-            # The table first, as pg_repack's cleanup does: a write holds it and then the
-            # log table its trigger inserts into.
-            await conn.execute(f"SET LOCAL lock_timeout = {_REPACK_WAIT_S * 1000}")
-            await conn.execute(f"LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE")
-            await conn.execute(f"DROP TRIGGER IF EXISTS repack_trigger ON {table}")
-            await conn.execute(f"DROP TABLE IF EXISTS repack.log_{oid}, repack.table_{oid}")
-            await conn.execute(f"DROP TYPE IF EXISTS repack.pk_{oid}")
-        log.warning("content keys: dropped what a cut-off pg_repack of %s left", table)
-    await conn.fetchval(_REPACK_UNLOCK, oid)
+    try:
+        if not await conn.fetchval(_LEFT_BEHIND, oid):
+            return
+        for attempt in range(1, _REPACK_TRIES + 1):
+            try:
+                async with conn.transaction():
+                    # The table first, as pg_repack's cleanup does: a write holds it and
+                    # then the log table its trigger inserts into.
+                    await conn.execute(f"SET LOCAL lock_timeout = {_REPACK_WAIT_S * 1000}")
+                    await conn.execute(f"LOCK TABLE {table} IN ACCESS EXCLUSIVE MODE")
+                    await conn.execute(f"DROP TRIGGER IF EXISTS repack_trigger ON {table}")
+                    await conn.execute(f"DROP TABLE IF EXISTS repack.log_{oid}, repack.table_{oid}")
+                    await conn.execute(f"DROP TYPE IF EXISTS repack.pk_{oid}")
+                log.warning("content keys: dropped what a failed pg_repack of %s left", table)
+                return
+            except asyncpg.exceptions.LockNotAvailableError:
+                if attempt == _REPACK_TRIES:
+                    raise
+            await asyncio.sleep(random.uniform(*_REPACK_PAUSE_S))
+    finally:
+        await conn.fetchval(_REPACK_UNLOCK, oid)
 
 
-async def _pg_repack(table: str) -> None:
+async def _pg_repack(table: str) -> str:
     """`pg_repack` of `table`, connected through `LOOM_PG_DSN` (in the environment, not on
-    its command line): it never cancels a session, and needs no superuser where its
-    extension is installed. Cut off, it is interrupted and waited for, so it drops what
-    it made before the partition's lock goes with the session."""
+    its command line): why it failed, '' when it exited 0. It never cancels a session,
+    and needs no superuser where its extension is installed. Cut off, it is interrupted
+    and waited for, so it drops what it made before the partition's lock goes with the
+    session."""
     binary = shutil.which("pg_repack")
     if binary is None:
         raise RuntimeError("pg_repack is not installed: an erasure rewrites its key partition")
@@ -150,12 +180,11 @@ async def _pg_repack(table: str) -> None:
         await _interrupt(proc)
         raise
     if proc.returncode:
-        raise RuntimeError(
-            f"pg_repack of {table} exited {proc.returncode}: {err.decode(errors='replace')[-500:]}"
-        )
+        return f"pg_repack exited {proc.returncode}: {err.decode(errors='replace')[-500:].strip()}"
+    return ""
 
 
-async def _interrupt(proc: Any) -> None:
+async def _interrupt(proc: asyncio.subprocess.Process) -> None:
     """Stop a pg_repack the step was cut off in: SIGINT alone makes it drop its trigger and
     tables. One that does not end in time is killed, and the next rewrite drops them."""
     if proc.returncode is not None:
@@ -185,19 +214,38 @@ def unusable() -> str:
 
 
 async def _pg_repack_problem() -> str:
+    # `/v1/health` answers without a token, so it gets no path or output: the log does.
     binary = shutil.which("pg_repack")
     if binary is None:
         return "pg_repack is not on the PATH"
-    proc = await asyncio.create_subprocess_exec(
-        binary, "--version", stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL
-    )
-    out, _ = await proc.communicate()
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            binary, "--version", stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+        )
+        out, err = await proc.communicate()
+    except OSError as e:
+        log.error("content keys: pg_repack cannot be run: %s", e)
+        return f"pg_repack cannot be run ({caller_text(e)})"
     client = out.decode(errors="replace").strip()
+    if proc.returncode or not client:
+        log.error(
+            "content keys: pg_repack --version exited %s: %s",
+            proc.returncode,
+            err.decode(errors="replace")[-500:].strip(),
+        )
+        return (
+            f"pg_repack --version exited {proc.returncode} without a version (its output is logged)"
+        )
     try:
         row = await pg.fetchrow("SELECT repack.version() AS lib, repack.version_sql() AS sql")
     except Exception as e:  # noqa: BLE001 — a missing extension or grant is the answer
         log.error("content keys: the database's pg_repack extension cannot be read: %s", e)
         return f"the database's pg_repack extension cannot be read ({caller_text(e)})"
-    if row["lib"] != client or row["sql"] != client:
-        return f"the client is {client}, the database's extension {row['lib']} ({row['sql']})"
+    differ = [
+        f"{what} is {version}"
+        for what, version in (("library", row["lib"]), ("SQL extension", row["sql"]))
+        if version != client
+    ]
+    if differ:
+        return f"the client is {client}, the database's " + " and its ".join(differ)
     return ""
