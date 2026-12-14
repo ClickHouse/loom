@@ -125,7 +125,6 @@ _DOCUMENT_READERS = (
 _USER_ERASURE = "erasure.request.user_id"
 
 # The changes that take statements off the path, with the release each lands in.
-_WRITE_KEYS = ("search read-your-writes decided by the barrier alone", "N+1")
 _SETTINGS = ("namespace settings and identity rows read from Postgres", "N+1")
 _GRANTS = ("grants read from Postgres", "N+1")
 _HEADS = ("document, shared-row and conflict-allowlist heads in Postgres", "N+2")
@@ -141,7 +140,6 @@ _ERASE = "an erasure's ClickHouse steps: the user's rows ClickHouse holds in bot
 _IDENTITY = "the alias map's resolver: identity is graph state ClickHouse holds in both modes"
 
 P_ALLOWED: tuple[Allowed, ...] = (
-    *_allowed(("memory.search",), ["keeper:namespace_write_keys"], _WRITE_KEYS),
     *_allowed(
         (*_SET, _PROPOSED, *_UPDATE, "memory.promote", "memory.search"),
         ["final:namespaces"],

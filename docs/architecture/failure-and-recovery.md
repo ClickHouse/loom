@@ -358,8 +358,10 @@ and fresh, the tracker registry and runtime overrides have loaded once (boot wai
 `LOOM_BOOT_WARMUP_TIMEOUT_S` for both), the similarity calibration is adopted, its
 configuration matches the deployment's, and the sandbox runs where it is required. On
 SIGTERM it answers 503 there and keeps serving for `LOOM_SHUTDOWN_READY_DELAY_S` before
-its port closes. Read-your-writes across processes is handled by ClickHouse (waited
-inserts, committed or batched, sequential re-reads), not process affinity.
+its port closes. Read-your-writes across processes is handled by the stores, not process
+affinity: by ClickHouse's waited inserts, committed or batched, and sequential re-reads, and
+under the Postgres authority by the search barrier's one statement over the deliveries still
+owed and the unconfirmed markers ([storage authority](storage-authority.md#search)).
 
 ### ClickHouse client
 

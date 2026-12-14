@@ -7,6 +7,7 @@ then; the scope stamps the setting on every statement it issues."""
 from __future__ import annotations
 
 import asyncio
+from typing import Any
 
 import pytest
 
@@ -294,3 +295,87 @@ def test_a_served_retry_carries_its_mark_to_the_pass(monkeypatch) -> None:
     monkeypatch.setattr("server.memory.store.read_your_writes_enabled", lambda: True)
     out, keepable, notes = asyncio.run(one_pass())
     assert out is not None and not keepable and notes == []
+
+
+# Under the Postgres authority the barrier decides read-your-writes
+# (tests/unit/test_search_barrier.py): no write key, no fresh-hit re-read.
+
+
+def _reread_under_postgres(
+    monkeypatch: pytest.MonkeyPatch, hits: list[object]
+) -> tuple[Any, list[object], list[str]]:
+    """`_consistency_reread` under Postgres with wall time left: its answer, the re-reads
+    it started and the notes it left."""
+    from types import SimpleNamespace
+
+    import server.memory.app.search as pkg
+    from server.core import pg
+    from server.memory.app.search.consistency import _consistency_reread
+    from server.observability import degradations
+
+    calls: list[object] = []
+
+    async def search(inp: object) -> object:
+        calls.append(inp)
+        return SimpleNamespace(results=["hit"], retrieval_work={})
+
+    async def one_pass() -> tuple[Any, list[str]]:
+        degradations.begin()
+        out = await _consistency_reread(_empty_pass_ctx(60_000), hits)  # type: ignore[arg-type]
+        return out, degradations.current()
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pkg, "handle_memory_search", search)
+    monkeypatch.setattr("server.memory.store.read_your_writes_enabled", lambda: True)
+    out, notes = asyncio.run(one_pass())
+    return out, calls, notes
+
+
+def test_under_postgres_a_fresh_hit_runs_no_reread(monkeypatch: pytest.MonkeyPatch) -> None:
+    out, calls, notes = _reread_under_postgres(monkeypatch, [_hit_aged(1.0)])
+    assert out is None and calls == [] and notes == []
+
+
+def test_under_postgres_an_empty_pool_still_retries_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    out, calls, _ = _reread_under_postgres(monkeypatch, [])
+    assert len(calls) == 1
+    assert out is not None and out.retrieval_work == {"read_your_writes_retry": True}
+
+
+def test_under_postgres_a_search_reads_no_write_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A key just set would re-enter the whole search sequentially on ClickHouse alone;
+    under Postgres no statement names the key and the pass carries on."""
+    from server.core import namespace_write_marks, pg
+    from server.memory.api.models_search import MemorySearchInput
+    from server.memory.app.search.consistency import _fresh_namespace_reread
+
+    class _Keys:
+        def __init__(self) -> None:
+            self.statements: list[str] = []
+
+        async def query_one(self, sql: str, params: object = None) -> dict[str, int]:
+            self.statements.append(sql)
+            return {"n": 1}
+
+    keys = _Keys()
+    namespace_write_marks._reset_for_tests()  # no unflushed mark answers for the key
+    monkeypatch.setattr(namespace_write_marks, "_default_client", lambda: keys)
+    monkeypatch.setattr("server.memory.store.read_your_writes_enabled", lambda: True)
+    search = MemorySearchInput(org="o", namespace="n", agent="a", query="q")
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    assert asyncio.run(_fresh_namespace_reread(search)) is None
+    assert keys.statements == []
+    # ClickHouse alone reads the key and re-enters (the control).
+    import server.memory.app.search as pkg
+
+    async def reentered(inp: object) -> object:
+        from types import SimpleNamespace
+
+        assert sequential_reads_active()
+        return SimpleNamespace(retrieval_work={})
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(pkg, "handle_memory_search", reentered)
+    out = asyncio.run(_fresh_namespace_reread(search))
+    assert out is not None and out.retrieval_work == {"read_your_writes_window": True}
+    assert [s for s in keys.statements if namespace_write_marks.KEYS_TABLE in s]

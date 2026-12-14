@@ -1,7 +1,8 @@
 """A search's one read-your-writes decision under the Postgres authority: the barrier's
-single statement reads, from one snapshot, the deliveries still owed and the write stamps
-of each namespace the barrier captures, and the read goes sequentially when either says so
-(`pg_validation.admit`, `pg_memory.barrier`)."""
+single statement reads, from one snapshot, the deliveries still owed and, on a replicated
+ClickHouse, the unconfirmed markers of each namespace the barrier captures, and the read
+goes sequentially when either says so (`pg_validation.admit`, `pg_memory.barrier`). No
+statement reads a write stamp."""
 
 from __future__ import annotations
 
@@ -13,7 +14,7 @@ from typing import Any
 
 import pytest
 
-from server.core import pg, write_stamps
+from server.core import pg, unconfirmed, write_stamps
 from server.core.ch import query_settings, sequential_reads, sequential_reads_active
 from server.memory.api.models_crud import MemoryListInput
 from server.memory.api.models_lifecycle import MemoryDefinitionsDisputesInput
@@ -29,10 +30,12 @@ from server.memory.store import pg_memory
 from server.observability import degradations
 from server.settings import settings
 
-# The rows of the barrier's statement: a namespace behind, a stamp within the window, a
+# The rows of the barrier's statement: a namespace behind, the newest unconfirmed marker, a
 # parked delivery in a namespace it reads.
-FRESH = {"kind": "fresh", "scope": None, "generation": None}
+MARKED = {"kind": "marked", "scope": None, "generation": 7}
 PARKED = {"kind": "parked", "scope": None, "generation": None}
+# Replicas of SharedMergeTree, where a marker makes the read sequential.
+SHARED = unconfirmed.Listing("c", True, {})
 
 
 def _behind(scope: str, generation: int) -> dict[str, Any]:
@@ -78,60 +81,76 @@ def waits(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, int]]:
     return seen
 
 
+@pytest.fixture
+def shared(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(unconfirmed, "_listing", SHARED)
+
+
+@pytest.mark.usefixtures("shared")
 @pytest.mark.asyncio
-async def test_the_owed_deliveries_and_the_stamps_are_read_in_one_statement(
+async def test_the_owed_deliveries_and_the_markers_are_read_in_one_statement(
     fake: _PG, waits: list[tuple[str, int]]
 ) -> None:
-    """A stamp read in a statement of its own could miss a delivery cleared between the
-    two reads; the barrier reads both before any wait."""
+    """A marker read in a statement of its own could miss a delivery cleared, and marked,
+    between the two reads; the barrier reads both before any wait."""
     fake.rows = [_behind("n", 7)]
     assert await pg_validation.admit("o", ["n"]) is True
-    (sql, args), *rest = fake.calls
-    assert rest == [] and waits == [("n", 7)]
-    assert "loom.memory_deliveries" in sql and write_stamps.TABLE in sql
-    # A stamp may trail its write by SLACK_S, so the window is widened by it.
-    assert args[-1] == 20.0 + write_stamps.SLACK_S
-    assert f"make_interval(secs => ${len(args)})" in sql
+    ((sql, args),) = fake.calls
+    assert waits == [("n", 7)]
+    assert "loom.memory_deliveries" in sql and unconfirmed.TABLE in sql
+    assert args == ("o", pg_memory.SEARCHED, ["n"])
 
 
+@pytest.mark.usefixtures("shared")
 @pytest.mark.asyncio
-async def test_a_search_over_two_namespaces_reads_the_stamp_of_each(
+async def test_a_search_over_two_namespaces_reads_the_markers_of_each(
     fake: _PG, waits: list[tuple[str, int]]
 ) -> None:
-    """The stamps clause filters by the same namespace array as the owed probe, so a fresh
-    stamp on b counts."""
-    fake.rows = [FRESH]
+    """The markers clause filters by the same namespace array as the owed probe, so a
+    marker of b counts."""
+    fake.rows = [MARKED]
     assert await pg_validation.admit("o", ["a", "b"]) is True
     assert waits == []  # nothing owed, nothing waited for
     ((sql, args),) = fake.calls
     assert args[2] == ["a", "b"]
-    assert "g.scope = ANY($3::text[])" in sql and "s.namespace = ANY($3::text[])" in sql
+    assert "g.scope = ANY($3::text[])" in sql and "u.namespace = ANY($3::text[])" in sql
     fake.calls.clear()
     assert await pg_validation.admit("o", None) is True
     ((sql, args),) = fake.calls
-    assert "ANY(" not in sql and "s.org = $1" in sql  # the whole org's stamps
+    assert "ANY(" not in sql and "u.org = $1" in sql  # the whole org's markers
 
 
+@pytest.mark.usefixtures("shared")
 @pytest.mark.asyncio
-async def test_with_nothing_owed_and_no_fresh_stamp_the_read_stays_plain(
+async def test_with_nothing_owed_and_no_marker_the_read_stays_plain(
     fake: _PG, waits: list[tuple[str, int]]
 ) -> None:
     assert await pg_validation.admit("o", ["n"]) is False
     assert waits == []
 
 
-@pytest.mark.parametrize("switch", ["window", "off"])
+@pytest.mark.parametrize(
+    ("window_s", "enabled", "sequential"),
+    [(20.0, True, False), (0.0, True, False), (20.0, False, False), (20.0, True, True)],
+    ids=["window", "no-window", "read-your-writes-off", "re-entrant"],
+)
 @pytest.mark.asyncio
-async def test_without_a_window_the_statement_reads_no_stamps_and_owed_still_waits(
-    fake: _PG, waits: list[tuple[str, int]], monkeypatch: pytest.MonkeyPatch, switch: str
+async def test_no_barrier_statement_reads_a_write_stamp(
+    fake: _PG,
+    waits: list[tuple[str, int]],
+    monkeypatch: pytest.MonkeyPatch,
+    window_s: float,
+    enabled: bool,
+    sequential: bool,
 ) -> None:
-    if switch == "window":
-        monkeypatch.setattr(settings, "ch_read_your_writes_window_s", 0.0)
-    else:
-        monkeypatch.setattr(settings, "ch_read_your_writes", False)
-    assert await pg_validation.admit("o", ["n"]) is False
-    fake.rows = [_behind("n", 3)]
-    assert await pg_validation.admit("o", ["n"]) is True
+    """A fresh write stamp makes no read sequential, whatever the window: what is owed is
+    waited for, and the read after it is sequential."""
+    monkeypatch.setattr(settings, "ch_read_your_writes_window_s", window_s)
+    monkeypatch.setattr(settings, "ch_read_your_writes", enabled)
+    with sequential_reads() if sequential else ExitStack():
+        assert await pg_validation.admit("o", ["n"]) is False
+        fake.rows = [_behind("n", 3)]
+        assert await pg_validation.admit("o", ["n"]) is True
     assert waits == [("n", 3)]
     assert all(write_stamps.TABLE not in sql and len(args) == 3 for sql, args in fake.calls)
 
@@ -175,8 +194,8 @@ _CALLERS = [
 async def test_a_caller_that_reads_sequentially_anyway_reads_no_stamps(
     fake: _PG, monkeypatch: pytest.MonkeyPatch, caller: Callable[[], Awaitable[Any]]
 ) -> None:
-    """These callers read sequentially whatever the barrier says, so the stamps would be
-    a Postgres probe nobody reads."""
+    """These callers read sequentially whatever the barrier says; their barrier is a
+    search's statement, with no stamp."""
 
     async def _fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
         fake.calls.append((sql, args))
@@ -189,31 +208,27 @@ async def test_a_caller_that_reads_sequentially_anyway_reads_no_stamps(
     assert "loom.memory_deliveries" in sql and write_stamps.TABLE not in sql
 
 
-@pytest.mark.asyncio
-async def test_a_pass_already_reading_sequentially_reads_no_stamps(fake: _PG) -> None:
-    """A re-read pass runs inside its parent's `sequential_reads()`."""
-    with sequential_reads():
-        assert await pg_validation.admit("o", ["n"]) is False
-    ((sql, _),) = fake.calls
-    assert write_stamps.TABLE not in sql
+def _marked(monkeypatch: pytest.MonkeyPatch, marked: bool = True) -> None:
+    """A barrier that finds nothing owed and, on SharedMergeTree, a marker or none."""
 
-
-def _fresh_stamp(monkeypatch: pytest.MonkeyPatch, fresh: bool = True) -> None:
     async def _barrier(*_: Any, **__: Any) -> Any:
-        return pg_memory.Barrier({}, fresh)
+        return pg_memory.Barrier({}, marked=int(marked))
 
+    monkeypatch.setattr(unconfirmed, "_listing", SHARED)
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_memory, "barrier", _barrier)
 
 
 @pytest.mark.asyncio
-async def test_a_search_with_a_fresh_stamp_launches_its_term_leg_sequential(
+async def test_a_search_after_a_write_a_replica_lacks_launches_its_term_leg_sequential(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """A direct write, or a clear no confirm covered, leaves a marker: the search reads
+    sequentially through it."""
     from server.memory.api.models_search import MemorySearchInput
     from server.memory.app.search import handler, term_leg
 
-    _fresh_stamp(monkeypatch)
+    _marked(monkeypatch)
     seen: list[Any] = []
 
     async def _leg() -> None:
@@ -270,7 +285,7 @@ async def test_a_search_over_a_namespace_with_a_parked_write_says_so(
     (sql, args), *after = fake.calls
     assert "UNION ALL SELECT 'parked'" in sql and "d.namespace = ANY($3::text[])" in sql
     assert "JOIN loom.memory_current c" in sql and pg_memory.PAYLOAD_CLEARED not in sql
-    assert args == ("o", pg_memory.SEARCHED, ["n", "m"], 20.0 + write_stamps.SLACK_S)
+    assert args == ("o", pg_memory.SEARCHED, ["n", "m"])
     # A wait it did not find parked is probed again once the wait ends.
     assert len(after) == int(rows == [_behind("m", 4)])
 
@@ -376,16 +391,16 @@ async def test_a_failed_barrier_fails_the_search_before_any_leg(
     assert failed.value.status_code == 503 and failed.value.code == "POSTGRES_UNAVAILABLE"
 
 
-@pytest.mark.parametrize("fresh", [True, False])
+@pytest.mark.parametrize("marked", [True, False])
 @pytest.mark.asyncio
-async def test_search_trace_reads_sequentially_on_a_fresh_stamp(
-    monkeypatch: pytest.MonkeyPatch, fresh: bool
+async def test_search_trace_reads_sequentially_on_a_marker(
+    monkeypatch: pytest.MonkeyPatch, marked: bool
 ) -> None:
     import server.memory.app.retrieval as retrieval
     from server.memory.api.models_search import MemorySearchTraceInput
     from server.memory.app.search import trace
 
-    _fresh_stamp(monkeypatch, fresh)
+    _marked(monkeypatch, marked)
     seen: list[bool] = []
 
     async def _vector(_q: Any) -> list[Any]:
@@ -405,18 +420,18 @@ async def test_search_trace_reads_sequentially_on_a_fresh_stamp(
     await trace.handle_memory_search_trace(
         MemorySearchTraceInput(org="o", namespace="ns", agent="*", query="q")
     )
-    assert seen == [fresh]
+    assert seen == [marked]
 
 
 @pytest.mark.asyncio
-async def test_a_report_and_history_read_sequentially_on_a_fresh_stamp(
+async def test_a_report_and_history_read_sequentially_on_a_marker(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import server.memory.store as memory_repo
     from server.memory.api.models_temporal import MemoryHistoryInput
     from server.memory.app import curation
 
-    _fresh_stamp(monkeypatch)
+    _marked(monkeypatch)
     async with pg_validation.published_reads("o", ["n"]):
         assert sequential_reads_active()
     seen: list[bool] = []

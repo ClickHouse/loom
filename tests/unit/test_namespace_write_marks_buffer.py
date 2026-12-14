@@ -460,3 +460,35 @@ def test_a_bump_sets_the_namespaces_key() -> None:
     asyncio.run(m.bump("o", "a", "memory", ch=ch))
     assert ch.inserts == [m.TABLE]
     assert ch.statements[-1][1] == {"key": "o\x1fa"}
+
+
+def test_under_postgres_a_write_sets_no_key_and_its_answer_waits_for_none(monkeypatch) -> None:
+    """The search barrier decides read-your-writes under Postgres: a memory write sends
+    no Keeper statement and defers nothing on its answer. Its marks still wait for the
+    timer's flush (precedent reuse reads them)."""
+    from server.core import pg
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    ch = _KeyCH()
+    tails: list[Any] = []
+
+    def body():
+        rows = [{"org": "o", "namespace": "a"}]
+        m.observe_insert("loom.memory", rows)
+        m.observe_insert("loom.memory_chunks", rows)
+        tails.append(request_tail._tail.get())
+
+    _in_a_request_tail(ch, monkeypatch, body)
+    assert ch.statements == [] and ch.inserts == []
+    assert not tails[0].keys  # no step deferred on the answer
+    assert set(m.pending()) == {("o", "a", "memory"), ("o", "a", "chunk")}
+
+
+def test_under_postgres_a_bump_inserts_its_mark_alone() -> None:
+    from server.core import pg
+
+    ch = _KeyCH()
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(pg, "enabled", lambda: True)
+        asyncio.run(m.bump("o", "a", "memory", ch=ch))
+    assert ch.inserts == [m.TABLE] and ch.statements == []

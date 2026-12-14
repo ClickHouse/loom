@@ -3189,21 +3189,21 @@ full stop covers it.
      gate does not check this rule.
 
 164. **A namespace's write stamp** (`loom.namespace_write_stamps`, a Postgres table N-1
-     never reads, rules 1 and 9): N raises it before the commit of each clear of a
-     searched target and of each transaction that holds a direct ClickHouse write, and
-     after any other direct write. N-1 raises none, so while N-1 serves, a write it
-     cleared or wrote directly leaves no stamp. N's search reads the stamps of every
-     namespace it reads in its barrier's statement. Under the Postgres authority N keeps
-     setting and reading the KeeperMap write key and keeps the fresh-hit re-read, which
-     catch such a write, until N-1 no longer serves: N+1 stops setting and reading the
-     key and drops that re-read; it keeps the empty-pool retry, which also catches
-     replica lag past the window. A ClickHouse-only deployment raises no stamp and keeps
-     the key, its table (`loom.namespace_write_keys`), the fresh-hit re-read and the
-     empty-pool retry: they are a search's only read-your-writes check across replicas. A
-     rollback needs no step: N-1 ignores the stamp table and reads its own key.
-     `tests/unit/test_write_stamps.py` checks when N raises it and
-     `tests/unit/test_search_barrier.py` how a search reads it; the mixed-version gate
-     does not check this rule.
+     never reads, rules 1 and 9): N raises it before the commit of each clear of a searched
+     target, for the publication lanes' evidence rule, and no search reads it. Under the
+     Postgres authority a search of N decides read-your-writes from its barrier's one
+     statement over the deliveries still owed and the unconfirmed markers: N sets and reads
+     no KeeperMap write key and runs no fresh-hit re-read, and keeps the empty-pool retry. A
+     build before N left neither a stamp nor a marker for a write it cleared or wrote
+     directly, and covered it with the key; N is the first release after 1.4, whose upgrade
+     is a full stop, so no such process serves beside it. A ClickHouse-only deployment
+     raises no stamp and keeps the key, its table (`loom.namespace_write_keys`), the
+     fresh-hit re-read and the empty-pool retry: they are a search's only read-your-writes
+     check across replicas. A rollback is the full stop's restore.
+     `tests/unit/test_write_stamps.py` checks when N raises it,
+     `tests/unit/test_search_barrier.py` that a search reads none, and
+     `tests/unit/test_search_read_your_writes.py` that a search under Postgres reads no key;
+     the mixed-version gate does not check this rule.
 
 165. **An upload record's location** (`loom.blob_uploads.location`, migration
      `169_blob_upload_location.sql`): N records the object an end user's upload stores

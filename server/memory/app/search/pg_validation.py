@@ -18,14 +18,14 @@ from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any
 
 from server.core import pg, unconfirmed
-from server.core.ch import sequential_reads, sequential_reads_active
+from server.core.ch import sequential_reads
 from server.core.hashing import hash_text
 from server.memory.app.pg_admission import ProjectionBehindError, wait_confirmed, wait_searchable
 from server.memory.app.search.telemetry import record_page
 from server.memory.app.set_chunks import set_chunk_identities
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.search_types import hit_row_key, is_shared_row
-from server.memory.store import pg_memory, read_your_writes_enabled
+from server.memory.store import pg_memory
 from server.observability import degradations, pg_pipeline
 from server.settings import settings
 
@@ -39,41 +39,33 @@ async def admit(
     cap_s: float | None = None,
     owed: int = pg_memory.SEARCHED,
     *,
-    stamps: bool = True,
     parked: pg_memory.Parked | None = None,
 ) -> bool:
     """Whether the rest of the read goes sequentially, which the barrier's one statement
     decides: a revision of these namespaces (all the org's when None) still owes ClickHouse
-    one of the `owed` targets, or one of them has a write stamp within
-    LOOM_CH_READ_YOUR_WRITES_WINDOW_S. What is owed is waited for first, no longer than
-    LOOM_PG_PROJECTION_WAIT_MS (and `cap_s`, a re-entrant pass's time left). A wait is
-    recorded in `loom.pg.search_wait_ms` under the op the request invoked. The stamps are
-    not read for a caller that reads sequentially anyway (`stamps=False`) or inside
-    `sequential_reads()`. With `parked` (a search's), the statement also looks for a
-    parked delivery of these namespaces owing one of `owed` (`pg_memory.Parked`): nothing
-    waits for it, so the search reads without its rows and its answer names
-    `memory.search: writes_parked` in `degraded`. A delivery waited for can park during
-    the wait, which then ends without it, so the namespaces waited for are probed again.
-
-    On a replicated ClickHouse the statement also captures the newest unconfirmed marker
-    of these namespaces (`server.core.unconfirmed`): on SharedMergeTree a marker makes the
-    read sequential, which sees every acknowledged insert; on self-managed replicas the
-    wait confirms the markers up to it, and those its own publication of what is owed
-    leaves (`wait_confirmed`)."""
+    one of the `owed` targets, or, on a replicated ClickHouse, one of them holds an
+    unconfirmed marker (`server.core.unconfirmed`): the statement captures the newest. What
+    is owed is waited for first, no longer than LOOM_PG_PROJECTION_WAIT_MS (and `cap_s`, a
+    re-entrant pass's time left). A wait is recorded in `loom.pg.search_wait_ms` under the
+    op the request invoked. A marker on SharedMergeTree makes the read sequential, which
+    sees every acknowledged insert; on self-managed replicas the wait confirms the markers
+    up to it, and those its own publication of what is owed leaves (`wait_confirmed`).
+    With `parked` (a search's), the statement also looks for a parked delivery of these
+    namespaces owing one of `owed` (`pg_memory.Parked`): nothing waits for it, so the
+    search reads without its rows and its answer names `memory.search: writes_parked` in
+    `degraded`. A delivery waited for can park during the wait, which then ends without
+    it, so the namespaces waited for are probed again."""
     if not pg.enabled():
         return False
-    window_s = 0.0
-    if stamps and read_your_writes_enabled() and not sequential_reads_active():
-        window_s = settings.ch_read_your_writes_window_s
     listing = await unconfirmed.listing()
     seen = await pg_memory.barrier(
-        org, namespaces, owed, window_s, parked=parked, marked=listing is not None
+        org, namespaces, owed, parked=parked, marked=listing is not None
     )
     if seen.parked:
         _note_parked()
     confirming = listing if listing is not None and not listing.shared else None
     if not seen.behind and not (confirming and seen.marked):
-        return seen.fresh or bool(seen.marked)
+        return bool(seen.marked)
     started = time.monotonic()
     wait_s = settings.pg_projection_wait_ms / 1000
     deadline = started + (wait_s if cap_s is None else min(wait_s, cap_s))
@@ -133,8 +125,8 @@ async def published_reads(
 ) -> AsyncIterator[None]:
     """A report's reads of ClickHouse under Postgres: they start once ClickHouse holds
     every revision committed in `namespaces` so far (`admit`; a parked delivery is not
-    waited for) and read sequentially when the barrier says so (a delivery owed or a write
-    stamp within the window). Past the wait, with Postgres down or with this process's
+    waited for) and read sequentially when the barrier says so (a delivery owed or an
+    unconfirmed marker). Past the wait, with Postgres down or with this process's
     pool full, the call fails with that 503, or, given `skip`, reads what ClickHouse holds
     and reports why through `skip`. A report run inside another's reads (tune's audit)
     waits no second time, and neither does one whose caller already found Postgres down
