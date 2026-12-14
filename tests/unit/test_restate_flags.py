@@ -161,8 +161,12 @@ def table(monkeypatch: pytest.MonkeyPatch) -> _Table:
         t.reads.append("namespace")
         return {"default_conflict_policy": t.policy}
 
-    async def floor(_org: str, _ns: str, memory_type: str, **__: Any) -> tuple[float, float]:
-        t.reads.append("floor")
+    async def floor(
+        _org: str, _ns: str, memory_type: str, *, ns_row: Any = None
+    ) -> tuple[float, float]:
+        # As `resolve_conflict_floor` reads: the type's config, and the namespace row when
+        # the caller holds none.
+        t.reads.extend(["floor"] if ns_row is not None else ["floor", "namespace"])
         return t.floors[memory_type]
 
     async def peer_rows(**kw: Any) -> list[dict[str, Any]]:
@@ -555,7 +559,7 @@ async def test_flag_restaters_skips_append_only(table: _Table, cfg: str) -> None
     configs = {
         "prefetched": replace(FULL, policy="append_only"),
         # A batch's: the policy from its namespace row, no threshold read under append_only.
-        "batch": WriteConfig(policy="append_only", memory_type="semantic"),
+        "batch": WriteConfig(policy="append_only"),
         "read": WriteConfig(),
     }
     assert await _flag(_probe(table, configs[cfg])) == []
@@ -705,7 +709,8 @@ async def test_a_retyped_key_probes_the_rows_of_its_old_and_new_types(table: _Ta
         ("semantic", pytest.approx(0.2)),
         ("preference", pytest.approx(0.05)),
     ]
-    assert table.reads == ["floor"]  # semantic's: the write's config holds preference's
+    # Semantic's floor, which reads the namespace row: the write's config holds preference's.
+    assert table.reads == ["floor", "namespace"]
 
 
 async def test_nothing_flagged_writes_no_audit_row(table: _Table) -> None:
@@ -870,29 +875,39 @@ async def test_flag_bulk_probes_revised_rows_only(table: _Table, probes: _Probes
     ((probe, verdict_peers),) = probes.calls
     assert (probe.successor_id, probe.retired_sha, probe.op) == (S, "sha-old-1", "memory.bulk_set")
     assert probe.retired_embedding == [0.0, 0.5, 0.5] and probe.new_value == _stored(NEW)
-    assert (probe.cfg.threshold, probe.cfg.policy) == (0.8, "auto_reinforce")
+    assert (probe.floors, probe.cfg.policy) == ({"semantic": (0.8, 0.2)}, "auto_reinforce")
+    assert probe.namespace_row == {"default_conflict_policy": "auto_reinforce"}
     assert verdict_peers == {X}
     assert embedder.requests == []  # the replaced text rode the batch's request
     assert "restates" in work["stage_ms"]
 
 
+@pytest.mark.parametrize(
+    ("held", "reads"),
+    [(("semantic", "preference"), []), (("preference",), ["floor"])],
+    ids=["both-floors-held", "old-floor-read"],
+)
 async def test_a_batch_that_retypes_a_key_probes_the_rows_of_its_old_and_new_types(
-    table: _Table,
+    table: _Table, held: tuple[str, ...], reads: list[str]
 ) -> None:
     """As for memory.set: a batch's revision that changes its key's type reads the rows of
-    the type the replaced value had and of the new type, the new type's at the floor the
-    batch judged the revision at."""
+    the type the replaced value had and of the new type, each at its type's floor. A floor
+    the batch read is not read again, and one it did not is read with the batch's
+    namespace row."""
     table.change(S, memory_type="preference")
     table.peers = [_peer(table.rows[R], dist=0.1)]
     state = _bulk_state(table, (S, OLD))
-    state.floors["preference"] = table.floors["preference"]
+    state.floors = {mt: table.floors[mt] for mt in held}
     key = table.rows[S].memory_key
     retired = state.existing_rows[key].model_copy(update={"memory_type": "semantic"})
     state.existing_rows[key] = retired
     assert (await _flag_bulk(state))[0] == 1
     assert (table.rows[R].status, table.rows[R].conflict_with) == ("conflicted", [S])
-    assert [read["memory_type"] for read in table.peer_reads] == ["semantic", "preference"]
-    assert table.reads.count("floor") == 1  # semantic's
+    assert [(read["memory_type"], read["max_distance"]) for read in table.peer_reads] == [
+        ("semantic", pytest.approx(0.2)),
+        ("preference", pytest.approx(0.05)),
+    ]
+    assert table.reads == [*reads, "allowlist"]  # the allowlist, which a batch does not read
 
 
 async def test_flag_bulk_probes_rows_the_batch_retires_by_key(

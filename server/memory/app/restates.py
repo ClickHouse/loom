@@ -30,7 +30,7 @@ import contextlib
 import logging
 import time
 from collections.abc import AsyncIterator, Collection, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Final
 
 import server.memory.store as memory_repo
@@ -80,7 +80,8 @@ DROP_STAGE: Final = "restates.mark"
 @dataclass(frozen=True, slots=True)
 class RestateProbe:
     """One replacement to probe: the row the write built, the replaced row's type, hash
-    and vector, and the write's config, whose None fields the probe reads itself."""
+    and vector, and what the write read before it (its config, a batch's floors and
+    namespace row), which the probe reads itself only where they lack it."""
 
     org: str
     namespace: str
@@ -101,6 +102,9 @@ class RestateProbe:
     write_scope: tuple[str, ...]
     op: str
     cfg: WriteConfig
+    # A batch's: each type's (conflict threshold, reach) and the namespace row it read.
+    floors: Mapping[str, tuple[float, float]] = field(default_factory=dict)
+    namespace_row: Mapping[str, Any] | None = None
 
 
 # Each probe with the rows its reads kept, for the mark after the response.
@@ -156,10 +160,12 @@ def revision_probe(
     *,
     op: str,
     cfg: WriteConfig,
+    floors: Mapping[str, tuple[float, float]] | None = None,
+    namespace_row: Mapping[str, Any] | None = None,
 ) -> RestateProbe | None:
     """The probe of a write that replaced `retired` with the version row `successor` it
     built; None when nothing searchable was replaced or the successor disputes nothing
-    (`_disputes`)."""
+    (`_disputes`). `floors` and `namespace_row`: what a batch read for its verdicts."""
     if not retired_embedding or not _disputes(successor):
         return None
     return RestateProbe(
@@ -179,6 +185,8 @@ def revision_probe(
         ),
         op=op,
         cfg=cfg,
+        floors=floors or {},
+        namespace_row=namespace_row,
     )
 
 
@@ -338,9 +346,9 @@ async def _restaters(
     """The live rows to flag, read while the successor still holds the new value: rows of
     the replaced value's type and, on a retype, of the successor's, each at its type's
     threshold, with the write's policy and allowlist. Each is read here only when the
-    write's config lacks it. A known append_only policy reads nothing."""
+    write did not read it. A known append_only policy reads nothing."""
     org, ns, cfg = probe.org, probe.namespace, probe.cfg
-    policy, ns_row = cfg.policy, None
+    policy, ns_row = cfg.policy, probe.namespace_row
     if policy is None:
         ns_row = await conflicts_repo.namespace_write_row(org, ns, ch=get_client())
         policy = conflicts.policy_from(ns_row)
@@ -402,10 +410,12 @@ async def _threshold(
     probe: RestateProbe, memory_type: str, ns_row: Mapping[str, Any] | None
 ) -> float:
     """The conflict threshold of `memory_type`: the write's when the write was judged at
-    that type, else read."""
+    that type, else the floor a batch read for it, else read."""
     cfg = probe.cfg
     if cfg.memory_type == memory_type and cfg.threshold is not None:
         return cfg.threshold
+    if memory_type in probe.floors:
+        return probe.floors[memory_type][0]
     floor = await conflicts.resolve_conflict_floor(
         probe.org, probe.namespace, memory_type, ns_row=ns_row
     )
@@ -549,10 +559,15 @@ async def flag_bulk(
 
     probes = []
     for retired, successor, vector in items:
-        mt = str(successor["memory_type"])
-        floor = state.floors.get(mt)
-        cfg = WriteConfig(threshold=floor[0] if floor else None, policy=policy, memory_type=mt)
-        probe = revision_probe(retired, successor, vector, op="memory.bulk_set", cfg=cfg)
+        probe = revision_probe(
+            retired,
+            successor,
+            vector,
+            op="memory.bulk_set",
+            cfg=WriteConfig(policy=policy),
+            floors=state.floors,
+            namespace_row=state.namespace_row,
+        )
         if probe is not None:
             probes.append(probe)
     found = [(probe, rows) for probe, rows in await asyncio.gather(*map(one, probes)) if rows]

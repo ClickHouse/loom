@@ -423,9 +423,10 @@ also reads the peers of the new type (`successor_type`), whose flags the conflic
 resolver can judge against the successor; rows of any other type are not read. Each
 type's peers are kept at that type's threshold. The policy, allowlist and threshold are
 the ones the write was judged by (`WriteConfig`), a threshold only for the type the
-write was judged at; the probe reads the rest. Under `append_only` it reads nothing,
-and a successor with no vector (`high`, `episodic`, `profile`) probes nothing
-(`_disputes`).
+write was judged at; a batch's probe also takes each type's floor and the namespace row
+the batch read (`RestateProbe.floors`, `namespace_row`). The probe reads the rest. Under
+`append_only` it reads nothing, and a successor with no vector (`high`, `episodic`,
+`profile`) probes nothing (`_disputes`).
 
 **Mark.** `conflicts.mark_restaters` writes each kept row through
 `write_versions_by_ids`, judged, with the successor's content hash as a guard: the row
