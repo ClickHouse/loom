@@ -573,20 +573,20 @@ sequenceDiagram
    `ADMISSION_CONTENDED` for its caller to send again. A commit whose rows would serve
    content then reads the namespace's required regression suites from Postgres, also
    before the transaction
-   ([a required suite](regression-suites.md#every-write-of-a-memory-row)); a commit
-   of tombstones, rejections or proposals reads neither. Then one transaction
-   (`pg_memory.commit_versions`), locks taken in one order
-   (the namespaces' refusal locks and the users' `user_erasure` locks, tried together in
-   one statement; then the users' refusal locks, sorted, shared except a forget's user
-   scope, which it takes exclusively; then the policy scopes' advisory locks, sorted and
-   shared; then heads by key; then generation rows by `(org, scope)`; then deliveries by
-   seq; then the idempotency key's row; then the orgs' `loom.org_usage_counts` rows by
-   org). The generation rows and every lock after them are taken by the commit's one
-   write statement (below) and held only through the COMMIT after it, or, when that
-   statement misses, through the rollback that lets go of them; a namespace's first
-   commit inserts its generation row one statement earlier. The namespace and
-   `user_erasure` locks are not waited for: only an erasure page
-   takes them exclusively, and while one holds or waits for one of them the commit
+   ([a required suite](regression-suites.md#every-write-of-a-memory-row)); a commit of
+   tombstones, rejections or proposals reads neither. Then one transaction
+   (`pg_memory.commit_versions`), locks taken in one order (the namespaces' refusal
+   locks and the users' `user_erasure` locks, tried together in one statement; then the
+   users' refusal locks, sorted, shared except a forget's user scope, which it takes
+   exclusively; then the policy scopes' advisory locks, sorted and shared; then heads by
+   key; then generation rows by `(org, scope)`; then deliveries by seq; then the
+   idempotency key's row; then the orgs' `loom.org_usage_counts` rows by org). The
+   generation rows and every lock after them are taken by the commit's one write
+   statement (below) and held through the COMMIT after it; a commit of one namespace
+   whose statement misses keeps its row while it judges again, without waiting for a
+   head (below). A namespace's first commit inserts its generation row one statement
+   earlier. The namespace and `user_erasure` locks are not waited for: only an erasure
+   page takes them exclusively, and while one holds or waits for one of them the commit
    answers 503 POSTGRES_UNAVAILABLE at once (`refusals.RefusalLocked`). No commit takes
    the organization's refusal lock: erasure pages order among themselves on it
    ([erasure](#erasure)). Each later lock is waited for at most
@@ -609,10 +609,12 @@ sequenceDiagram
      and need no generation row;
    - the commit judges in one statement (`pg_memory._JUDGE`): it reads each namespace's
      generation at the statement's snapshot, with no row lock, and locks each written
-     key's head in key order. A locked head is its newest version, so it is at least as
-     new as the generations read. When a generation had moved past the captured one, the
-     rows committed in the gap are read in this transaction and the admission's gap check
-     runs on them ([admission](#admission-under-concurrency));
+     key's head in key order. A head lock that waited for another commit returns the
+     head that commit wrote, whose seq is past the generation read; the commit then
+     reads the generations again in a statement of its own, the heads held, so a write
+     that waited for a head does not miss for it. When a generation had moved past the
+     captured one, the rows committed in the gap are read in this transaction and the
+     admission's gap check runs on them ([admission](#admission-under-concurrency));
    - each written key's head, locked by the judgement, is rechecked against the row the
      write read: never a delete, a pin, a lock, a status or a redaction the write did not
      see. A `memory.set` or `memory.bulk_set` that found no live row is held to the
@@ -651,12 +653,17 @@ sequenceDiagram
      marks the idempotency key, if any, `committed` with the revisions under its lease
      token, and adds each org's change in live heads to `loom.org_usage_counts`
      ([usage](org-quotas.md#usage)). When a commit landed in one of the namespaces since
-     the judgement, the statement writes nothing and the commit rolls back to a
-     savepoint taken before its judgement, letting go of the heads and of the generation
-     rows it locked (Postgres keeps the lock on a row that fails its recheck after a
-     wait), and judges again in the same transaction, so every try takes heads before
-     generation rows. A commit still missing after `LOOM_PG_ADMISSION_DEADLINE_MS`
-     answers 503 `ADMISSION_CONTENDED`.
+     the judgement, the statement writes nothing but keeps the generation rows it
+     locked: Postgres keeps the lock on a row that fails its recheck after a wait. A
+     commit of one namespace then judges again in the same transaction holding its row
+     and heads, taking each head with `NOWAIT`: no other commit moves a row it holds, so
+     its next write lands, and it never waits for a head while holding the row. When
+     another transaction holds a head, and for a commit of several namespaces, which
+     could deadlock holding one row while it waits for another, the commit rolls back to
+     a savepoint taken before its judgement, letting go of the heads and generation
+     rows, and judges again, so a try that waits takes heads before generation rows. A
+     commit still missing after `LOOM_PG_ADMISSION_DEADLINE_MS` answers 503
+     `ADMISSION_CONTENDED`.
 
    Four writers of what those reads see take no refusal lock: registering an erasure, its
    ClickHouse capture (`erasure.store.refusals._capture_source`), the copy back from the
@@ -2472,7 +2479,8 @@ control runs the same profile under the ClickHouse authority, judged without the
 bar, since that authority's writes wait on KeeperMap fences, not on Postgres rows. A wait
 over 200 ms on `scope_generations` or `memory_current` is a commit queued behind another's
 generation row or heads: a commit takes its namespace's generation row in its write
-statement, so a wait on it lasts that statement and the COMMIT or the rollback after it,
+statement, so a wait on it lasts that statement and the COMMIT after it, or, behind a
+write that missed after waiting for the row, that commit's next judgement and write too,
 and one on a head lasts the commit holding it. One on `org_usage_counts` is a commit
 queued behind another's counter row: the row is one of its organization's 16 and is held
 to the end of the commit, so the commits of every namespace of the organization can wait

@@ -7251,7 +7251,7 @@ async def test_a_commit_owes_the_retirement_from_the_head_it_locks(
                 return []
             if sql == pg_memory._JUDGE:
                 stored = pg_memory.encode_row(head)
-                return [{**head, "content_sha256": "", "row": stored, "generations": [5]}]
+                return [{**head, "content_sha256": "", "row": stored, "seq": 5, "generations": [5]}]
             return [{"written": True, "idempotency_held": False, "org": None}]
 
         async def fetchval(self, sql: str, *args: Any) -> bool:
@@ -7274,13 +7274,20 @@ async def test_a_commit_owes_the_retirement_from_the_head_it_locks(
 
 
 class _JudgedConn:
-    """A commit's connection: each judgement reads the next of `generations` for the
+    """A commit's connection: each judgement reads the next of `generations` for every
     namespace and finds no head, each write answers the next of `written`, and a gap read
-    finds one revision at its last seq. Every statement is kept with its arguments, in the
-    order sent."""
+    finds one revision at its last seq. A judgement that takes no head another holds
+    raises `nowait`'s next error, if any. Every statement is kept with its arguments, in
+    the order sent."""
 
-    def __init__(self, generations: Iterable[int], written: Iterable[bool]) -> None:
+    def __init__(
+        self,
+        generations: Iterable[int],
+        written: Iterable[bool],
+        nowait: Iterable[Exception | None] = (),
+    ) -> None:
         self.generations, self.written = iter(generations), iter(written)
+        self.nowait = iter(nowait)
         self.sent: list[tuple[str, tuple[Any, ...]]] = []
 
     async def execute(self, sql: str, *args: Any) -> None:
@@ -7292,8 +7299,11 @@ class _JudgedConn:
 
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
         self.sent.append((sql, args))
-        if sql == pg_memory._JUDGE:
-            return [{"generations": [next(self.generations)], "row": None}]
+        if sql == pg_memory._JUDGE_NOWAIT and (error := next(self.nowait, None)):
+            raise error
+        if sql in (pg_memory._JUDGE, pg_memory._JUDGE_NOWAIT):
+            # One generation for each namespace, the judgement's last parameter.
+            return [{"generations": [next(self.generations)] * len(args[-1]), "row": None}]
         if sql == pg_memory._WRITE:
             return [{"written": next(self.written), "idempotency_held": True, "org": None}]
         if "FROM loom.memory_revisions" in sql:
@@ -7308,18 +7318,25 @@ class _JudgedConn:
 
 
 async def _commit_on(
-    monkeypatch: pytest.MonkeyPatch, conn: _JudgedConn, **kwargs: Any
+    monkeypatch: pytest.MonkeyPatch,
+    conn: _JudgedConn,
+    namespaces: tuple[str, ...] = ("n",),
+    **kwargs: Any,
 ) -> pg_memory.Committed:
-    """Commit one new row of (o, n) on `conn`."""
+    """Commit one new row of each of (o, `namespaces`) on `conn`."""
 
     @contextlib.asynccontextmanager
     async def _transaction() -> Any:
         yield conn
 
     monkeypatch.setattr(pg, "transaction", _transaction)
-    row = {"org": "o", "namespace": "n", "agent": "a", "user_id": "-", "session_id": "-"}
-    row |= {"memory_key": "k", "memory_id": str(uuid.uuid4()), "version": 1}
-    return await pg_memory.commit_versions([row], [{}], writer="human:test", rules={}, **kwargs)
+    rows = []
+    for ns in namespaces:
+        row = {"org": "o", "namespace": ns, "agent": "a", "user_id": "-", "session_id": "-"}
+        rows.append(row | {"memory_key": "k", "memory_id": str(uuid.uuid4()), "version": 1})
+    return await pg_memory.commit_versions(
+        rows, [{}] * len(rows), writer="human:test", rules={}, **kwargs
+    )
 
 
 @pytest.mark.asyncio
@@ -7347,16 +7364,27 @@ async def test_a_commit_takes_its_namespaces_generation_only_in_its_last_stateme
     assert (args.judged, args.seqs) == ([5], [6])
 
 
+def _tries(conn: _JudgedConn) -> list[str]:
+    """The judgements, writes and rollbacks `conn` was sent, by name."""
+    names = {
+        pg_memory._JUDGE: "judge",
+        pg_memory._JUDGE_NOWAIT: "judge nowait",
+        pg_memory._WRITE: "write",
+        pg_memory._RETRY: "rollback",
+    }
+    return [names[sql] for sql, _ in conn.sent if sql in names]
+
+
 @pytest.mark.asyncio
 async def test_a_commit_whose_generation_moved_after_its_judgement_judges_again(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The commit judged generation 5, the one its admission captured, and another commit
-    took 6 before its write, which wrote nothing. The commit rolls back to the savepoint
-    it took before its judgement, letting go of what it locked, judges again in the same
-    transaction, checks the gap through 6 and writes its row as revision 7. Fails when a
-    write that missed is taken as done or not rolled back, or when the commit writes
-    again at the generation it judged first."""
+    took 6 before its write, which wrote nothing. The commit, of one namespace, keeps what
+    its write locked and judges again in the same transaction, taking its heads without
+    waiting, checks the gap through 6 and writes its row as revision 7. Fails when a write
+    that missed is taken as done, when the commit lets go of the row it may hold, or when
+    it writes again at the generation it judged first."""
     gaps: list[list[str]] = []
 
     def gap_check(rows: list[dict[str, Any]]) -> bool:
@@ -7367,18 +7395,77 @@ async def test_a_commit_whose_generation_moved_after_its_judgement_judges_again(
     admission = pg_memory.Admission(generations={("o", "n"): 5}, gap_check=gap_check)
     committed = await _commit_on(monkeypatch, conn, admission=admission)
     assert [(args.judged, args.seqs) for args in conn.writes()] == [([5], [6]), ([6], [7])]
+    assert _tries(conn) == ["judge", "write", "judge nowait", "write"]
     sent = [sql for sql, _ in conn.sent]
-    judge, write, retry = pg_memory._JUDGE, pg_memory._WRITE, pg_memory._RETRY
-    assert [sql for sql in sent if sql in (judge, write, retry)] == [
-        judge,
-        write,
-        retry,
-        judge,
-        write,
-    ]
-    assert sent.index(pg_memory._SAVEPOINT) < sent.index(judge)
+    assert sent.index(pg_memory._SAVEPOINT) < sent.index(pg_memory._JUDGE)
     assert gaps == [["m6"]]
     assert committed.seqs == [("o", "n", 7)]
+
+
+@pytest.mark.asyncio
+async def test_a_commit_that_finds_a_head_held_lets_go_of_its_row_before_it_waits(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """After its write missed, the commit judges again holding what it locked, and another
+    transaction holds one of its heads (55P03). It rolls back to the savepoint, letting
+    go of the generation row, before a judgement that waits for the head, so it never
+    waits for a head while holding the row. Fails when the 55P03 is raised, or when the
+    commit waits holding the row."""
+    import asyncpg
+
+    assert pg_memory._JUDGE_NOWAIT.count("FOR UPDATE OF c NOWAIT") == 1
+    held = asyncpg.exceptions.LockNotAvailableError("could not obtain lock on row")
+    conn = _JudgedConn([5, 6], [False, True], nowait=[held])
+    committed = await _commit_on(monkeypatch, conn)
+    assert _tries(conn) == ["judge", "write", "judge nowait", "rollback", "judge", "write"]
+    assert committed.seqs == [("o", "n", 7)]
+
+
+@pytest.mark.asyncio
+async def test_a_commit_of_two_namespaces_that_misses_lets_go_before_it_judges_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A batch of two namespaces whose write missed may hold one namespace's row and wait
+    for the other's in its next write, so it rolls back to the savepoint, letting go of
+    what it locked, and judges again waiting for its heads. Fails when it keeps them."""
+    conn = _JudgedConn([5, 6], [False, True])
+    committed = await _commit_on(monkeypatch, conn, namespaces=("m", "n"))
+    assert _tries(conn) == ["judge", "write", "rollback", "judge", "write"]
+    assert committed.seqs == [("o", "m", 7), ("o", "n", 7)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("seq", "reread"), [(5, False), (6, True)])
+async def test_a_judgement_whose_head_is_newer_than_its_generation_reads_it_again(
+    monkeypatch: pytest.MonkeyPatch, seq: int, reread: bool
+) -> None:
+    """The judgement read generation 5 at its snapshot and locked k's head. A head at seq
+    6 was written after that snapshot, by a commit its lock waited for, so the commit
+    reads the generation again, under the head's lock, and writes at the newer one; a
+    head at seq 5 or below needs no new read. Fails when the commit writes at the
+    generation its judgement's snapshot read, which then always misses."""
+    row = {"org": "o", "namespace": "n", "agent": "a", "user_id": "-", "session_id": "-"}
+    row |= {"memory_key": "k", "memory_id": str(uuid.uuid4()), "version": 1}
+    head = {**row, "memory_type": "semantic", "content_sha256": "", "seq": seq}
+
+    class _HeadConn(_JudgedConn):
+        async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+            got = await super().fetch(sql, *args)
+            if sql == pg_memory._JUDGE:
+                return [{**got[0], **head, "row": pg_memory.encode_row(head)}]
+            return got
+
+        async def fetchval(self, sql: str, *args: Any) -> Any:
+            if sql == pg_memory._GENERATIONS:
+                self.sent.append((sql, args))
+                return [6]
+            return await super().fetchval(sql, *args)
+
+    conn = _HeadConn([5], [True])
+    await _commit_on(monkeypatch, conn)
+    assert (pg_memory._GENERATIONS in [sql for sql, _ in conn.sent]) is reread
+    [args] = conn.writes()
+    assert (args.judged, args.seqs) == (([6], [7]) if reread else ([5], [6]))
 
 
 @pytest.mark.asyncio

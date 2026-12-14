@@ -166,7 +166,7 @@ async def test_native_commit_checks_decoded_review_state_before_publishing(monke
             if "loom.memory_refusals" in sql:
                 return []
             if sql == pg_memory._JUDGE:
-                return [{**head, "row": head, "generations": [5]}]
+                return [{**head, "row": head, "seq": 5, "generations": [5]}]
             wrote.append((sql, args))
             return [{"written": True, "idempotency_held": False, "org": None}]
 

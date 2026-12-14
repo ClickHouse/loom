@@ -13,11 +13,13 @@ forget's user scope, which it takes exclusively), then the policy scopes' adviso
 (sorted, shared), then heads by key, then the namespaces' generation rows by (org,
 scope), then deliveries by seq, then the idempotency key's row, then the orgs'
 loom.org_usage_counts rows by org. The generation rows, which every commit of a
-namespace takes, are taken by the commit's one write statement (`_WRITE`) and held only
-through the COMMIT after it, or, when the write misses, through the rollback to the
-commit's savepoint, which lets go of them and of the heads before the commit judges
-again. A namespace's first commit inserts its row one statement earlier (`_NEW_SCOPES`).
-A redaction and an erasure page lock their heads before the generation rows too.
+namespace takes, are taken by the commit's one write statement (`_WRITE`) and held
+through the COMMIT after it. A write that misses keeps what it locked: a commit of one
+namespace judges again holding its row and heads, taking no head another transaction
+holds (NOWAIT); otherwise, or when one does, it rolls back to its savepoint, letting go
+of them, before it judges again. A namespace's first commit inserts its row one
+statement earlier (`_NEW_SCOPES`). A redaction and an erasure page lock their heads
+before the generation rows too.
 """
 
 from __future__ import annotations
@@ -789,7 +791,7 @@ FROM (
              k.user_id COLLATE "C", k.session_id COLLATE "C", k.memory_key COLLATE "C"
 ) k
 CROSS JOIN LATERAL (
-    SELECT {_HEAD}
+    SELECT {_HEAD}, c.seq
     FROM loom.memory_current c
     WHERE c.org = k.org AND c.namespace = k.namespace AND c.agent = k.agent
       AND c.user_id = k.user_id AND c.session_id = k.session_id
@@ -822,22 +824,33 @@ async def _with_keys(conn: Any, heads: Sequence[Mapping[str, Any]]) -> list[Mapp
     return out
 
 
+def _generations_sql(orgs: int) -> str:
+    """Each namespace's generation, 0 before its first commit, read with no row lock:
+    one array in the order of the namespaces, whose orgs and scopes are `$orgs` and the
+    parameter after it."""
+    return f"""
+    SELECT coalesce(array_agg(coalesce(g.generation, 0) ORDER BY s.n), '{{}}') AS generations
+    FROM unnest(${orgs}::text[], ${orgs + 1}::text[]) WITH ORDINALITY AS s(org, scope, n)
+    LEFT JOIN loom.scope_generations g ON g.org = s.org AND g.scope = s.scope
+    """
+
+
 # A commit's judgement, one statement: each written namespace's generation ($7, $8), read
-# at the statement's snapshot with no row lock (0 before its first commit), and each key's
-# head, locked in key order (`_LOCK_HEADS`). It returns one row for each locked head, each
-# carrying the generations array, or a single row with NULL head columns when no key has
-# a head. A locked head is its newest version, so every head is at least as new as the
-# generations: a commit that wrote a head after the snapshot moved its namespace's
-# generation, and the commit's guarded write (`_WRITE`) then misses and it judges again.
+# at the statement's snapshot, and each key's head, locked in key order (`_LOCK_HEADS`),
+# with its seq. It returns one row for each locked head, each carrying the generations
+# array, or a single row with NULL head columns when no key has a head. A lock returns
+# the head's newest version: one a commit wrote after the snapshot, which a lock that
+# waited for that commit always finds, has a seq past the snapshot's generation, and the
+# commit then reads the generations again (`_GENERATIONS`).
 _JUDGE = f"""
 SELECT g.generations, h.*
-FROM (
-    SELECT coalesce(array_agg(coalesce(g.generation, 0) ORDER BY s.n), '{{}}') AS generations
-    FROM unnest($7::text[], $8::text[]) WITH ORDINALITY AS s(org, scope, n)
-    LEFT JOIN loom.scope_generations g ON g.org = s.org AND g.scope = s.scope
-) g
+FROM ({_generations_sql(7)}) g
 LEFT JOIN ({_LOCK_HEADS}) h ON true
 """
+# The same, refusing a head another transaction holds (55P03) instead of waiting for it.
+_JUDGE_NOWAIT = _JUDGE.replace("FOR UPDATE OF c", "FOR UPDATE OF c NOWAIT")
+# The generations again, read after `_JUDGE` locked the heads.
+_GENERATIONS = _generations_sql(1)
 
 # A namespace's first commit: its generation row at 0, which `_WRITE` then advances.
 _NEW_SCOPES = """
@@ -847,16 +860,60 @@ ORDER BY org COLLATE "C", scope COLLATE "C"
 ON CONFLICT (org, scope) DO NOTHING
 """
 
+
+class _WriteArgs(NamedTuple):
+    """`_WRITE`'s parameters $1-$33, in their order."""
+
+    # $1-$4, `judged`: each namespace, the generation judged and its rows in the batch.
+    scope_orgs: list[str]
+    scopes: list[str]
+    judged: list[int]
+    advances: list[int]
+    # $5-$15, `heads`: each key's head.
+    head_orgs: list[str]
+    head_namespaces: list[str]
+    head_agents: list[str]
+    head_user_ids: list[str]
+    head_session_ids: list[str]
+    head_keys: list[str]
+    head_memory_ids: list[UUID]
+    head_versions: list[int]
+    head_seqs: list[int]
+    head_hashes: list[str]
+    head_rows: list[dict[str, Any]]
+    # $16-$27, `revisions`: each row.
+    orgs: list[str]
+    namespaces: list[str]
+    seqs: list[int]
+    user_ids: list[str]
+    memory_ids: list[UUID]
+    versions: list[int]
+    hashes: list[str]
+    actors: list[str]
+    source_classes: list[str]
+    request_ids: list[str]
+    rows: list[dict[str, Any]]
+    audits: list[Any]
+    # $28-$29, `deliveries`: each row's targets, with $16-$18, and the lease in seconds.
+    targets: list[int]
+    lease_s: float
+    # $30-$33, `idempotency`: the key, its lease token and the revisions it commits.
+    idempotency_org: str | None
+    key_hash: str | None
+    lease_token: int | None
+    committed: list[list[Any]]
+
+
 # A commit's writes, one statement: the namespaces' generation rows that still hold the
 # generation the commit judged, locked in (org, scope) order (a row another commit holds
 # is waited for and compared again at its newest version); then, only if every one does
 # (`held`), each advanced past the commit's revisions, the heads upserted, the revisions,
 # their deliveries, the idempotency key's committed state and the usage deltas written.
 # Otherwise it writes nothing, but keeps the rows it locked, a row found moved after a
-# wait among them: the commit rolls back to before its judgement (`_RETRY`) to let go of
-# them before it judges again. Its parameters are `_WriteArgs`, then
-# `usage_counts.apply_args`. It answers a row for each org whose live heads it changes
-# (`usage_counts.USAGE_ANSWER`), or one with no org when it changes none.
+# wait among them, until the commit rolls back to before its judgement (`_RETRY`). Its
+# parameters are `_WriteArgs`, then `usage_counts.apply_args`. It answers a row for each
+# org whose live heads it changes (`usage_counts.USAGE_ANSWER`), or one with no org when
+# it changes none.
 _WRITE = f"""
 WITH judged AS (
     SELECT * FROM unnest($1::text[], $2::text[], $3::bigint[], $4::bigint[])
@@ -903,53 +960,10 @@ WITH judged AS (
     WHERE org = $30 AND key_hash = $31 AND lease_token = $32
       AND state IN ('running', 'committed') AND (SELECT ok FROM held)
     RETURNING 1
-), {usage_counts.apply_ctes(34, "(SELECT ok FROM held)")}
+), {usage_counts.apply_ctes(len(_WriteArgs._fields) + 1, "(SELECT ok FROM held)")}
 SELECT h.ok AS written, EXISTS (SELECT 1 FROM idempotency) AS idempotency_held, u.*
 FROM held h LEFT JOIN ({usage_counts.USAGE_ANSWER}) u ON true
 """
-
-
-class _WriteArgs(NamedTuple):
-    """`_WRITE`'s parameters $1-$33, in their order."""
-
-    # $1-$4, `judged`: each namespace, the generation judged and its rows in the batch.
-    scope_orgs: list[str]
-    scopes: list[str]
-    judged: list[int]
-    advances: list[int]
-    # $5-$15, `heads`: each key's head.
-    head_orgs: list[str]
-    head_namespaces: list[str]
-    head_agents: list[str]
-    head_user_ids: list[str]
-    head_session_ids: list[str]
-    head_keys: list[str]
-    head_memory_ids: list[UUID]
-    head_versions: list[int]
-    head_seqs: list[int]
-    head_hashes: list[str]
-    head_rows: list[dict[str, Any]]
-    # $16-$27, `revisions`: each row.
-    orgs: list[str]
-    namespaces: list[str]
-    seqs: list[int]
-    user_ids: list[str]
-    memory_ids: list[UUID]
-    versions: list[int]
-    hashes: list[str]
-    actors: list[str]
-    source_classes: list[str]
-    request_ids: list[str]
-    rows: list[dict[str, Any]]
-    audits: list[Any]
-    # $28-$29, `deliveries`: each row's targets, with $16-$18, and the lease in seconds.
-    targets: list[int]
-    lease_s: float
-    # $30-$33, `idempotency`: the key, its lease token and the revisions it commits.
-    idempotency_org: str | None
-    key_hash: str | None
-    lease_token: int | None
-    committed: list[list[Any]]
 
 
 # A commit's point before its judgement, and the way back to it, letting go of what a
@@ -1121,17 +1135,42 @@ def _version_delivery_targets(
     ]
 
 
+# A commit's judgement: each scope's generation, and each locked head by key.
+_Judgement = tuple[dict[tuple[str, str], int], dict[IdentityKey, dict[str, Any]]]
+
+
 async def _judge(
-    conn: Any, scopes: list[tuple[str, str]], keys: list[IdentityKey]
-) -> tuple[dict[tuple[str, str], int], dict[IdentityKey, dict[str, Any]]]:
+    conn: Any, scopes: list[tuple[str, str]], keys: list[IdentityKey], *, wait: bool = True
+) -> _Judgement:
     """`_JUDGE`: each scope's generation, and the head of each of `keys` that has one,
-    decoded, locked in key order by the commit's transaction `conn`."""
-    got = await conn.fetch(
-        _JUDGE, *_key_arrays(keys), [s[0] for s in scopes], [s[1] for s in scopes]
-    )
+    decoded, locked in key order by the commit's transaction `conn`. Without `wait`, a
+    head another transaction holds raises LockNotAvailableError (`_JUDGE_NOWAIT`)."""
+    orgs, names = [s[0] for s in scopes], [s[1] for s in scopes]
+    got = await conn.fetch(_JUDGE if wait else _JUDGE_NOWAIT, *_key_arrays(keys), orgs, names)
     judged = dict(zip(scopes, map(int, got[0]["generations"]), strict=True))
-    locked = await _with_keys(conn, [h for h in got if h["row"] is not None])
+    heads = [h for h in got if h["row"] is not None]
+    if any(h["seq"] > judged.get((h["org"], h["namespace"]), math.inf) for h in heads):
+        # A head written after the statement's snapshot: read the generations as they
+        # are now, under the heads' locks, or the write would miss for it.
+        generations = await conn.fetchval(_GENERATIONS, orgs, names)
+        judged = dict(zip(scopes, map(int, generations), strict=True))
+    locked = await _with_keys(conn, heads)
     return judged, {identity_key(h): decode_head(h) for h in locked}
+
+
+async def _judge_holding(
+    conn: Any, scopes: list[tuple[str, str]], keys: list[IdentityKey]
+) -> _Judgement | None:
+    """`_judge` again after a write that missed, holding what the commit locked and taking
+    no head another transaction holds: None when one does, the commit rolled back to its
+    savepoint (`_RETRY`), so that it waits for that head holding no generation row."""
+    import asyncpg
+
+    try:
+        return await _judge(conn, scopes, keys, wait=False)
+    except asyncpg.exceptions.LockNotAvailableError:
+        await conn.execute(_RETRY)
+        return None
 
 
 async def _judge_gap(
@@ -1307,14 +1346,18 @@ async def commit_versions(
         lease_s = (
             float(settings.pg_request_lease_seconds) if publisher_lease else -pg.insert_bound_s()
         )
-        # What a try that misses rolls back to (`_RETRY`): it then holds no head and no
-        # generation row, so each try takes them in the lock order, heads first.
+        # What a try rolls back to (`_RETRY`) to let go of every head and generation row
+        # it locked, so that the next takes them in the lock order, heads first.
         await conn.execute(_SAVEPOINT)
+        kept = False  # whether this try keeps what the write that missed before it locked
         while True:
             # Judge: the generations, read with no row lock, and each written key's head,
-            # locked: checked against what the write read, and a row not embedded over
-            # one that was owes its vectors' retirement (`_replaces_vectors`).
-            judged, current = await _judge(conn, scopes, check_keys)
+            # locked, without waiting while the commit keeps its locks (`_judge_holding`):
+            # checked against what the write read, and a row not embedded over one that
+            # was owes its vectors' retirement (`_replaces_vectors`).
+            judgement = await _judge_holding(conn, scopes, check_keys) if kept else None
+            kept = judgement is not None
+            judged, current = judgement or await _judge(conn, scopes, check_keys)
             admit(stored, current, writer=writer, rules=rules, suite=required)
             if refused is not None:
                 # After the admission, as `checked_write` orders them: the review rule
@@ -1327,7 +1370,7 @@ async def commit_versions(
                     recheck(k, head)
                 if k in heads and _replaces_vectors(stored[heads[k]], head):
                     owed[heads[k]] |= OLD_VECTORS
-            if refuse_values:
+            if refuse_values and not kept:  # a kept try holds the last one's records
                 await refusals.record_postgres(conn, stored)
             await _judge_gap(conn, scopes, judged, admission)
             seqs = _numbered(stored, judged)
@@ -1357,7 +1400,14 @@ async def commit_versions(
                 raise AdmissionContendedError(
                     "commits to this namespace kept landing during this commit"
                 )
-            await conn.execute(_RETRY)
+            # A write that missed keeps what it locked, the generation row too when it
+            # waited for it, so a commit of one namespace judges again holding them,
+            # taking no head another transaction holds: its next write then lands. A
+            # batch of several namespaces lets go, since holding one row while waiting
+            # for another could deadlock.
+            kept = len(scopes) == 1
+            if not kept:
+                await conn.execute(_RETRY)
     return Committed(
         rows=[decode_row(r) for r in stored],
         audits=[dict(a) for a in audits],

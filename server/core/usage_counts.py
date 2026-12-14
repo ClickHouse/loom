@@ -28,12 +28,13 @@ USAGE_SHARDS = 16
 
 
 def apply_ctes(p: int, gate: str = "true") -> str:
-    """The usage changes of one statement, as the CTEs of its `WITH`, without the word
-    itself: `usage_delta`, each org's delta, shard, cap (NULL for none) and the heads the
-    op retires next; `usage_sum`, each org's sum and whether it is counted, read from the
-    same rows; `usage_applied`, the orgs whose delta was added, which is every one unless
-    it would take a counted org past its cap net of what it retires. A pair's first delta
-    goes to shard 0, so every pair has the row `_DUE` reads.
+    """The CTEs that apply one statement's usage changes, to place after its `WITH`
+    keyword, which they do not include. `usage_delta` holds each org's delta, shard, cap
+    (NULL for none) and the heads the op retires next; `usage_sum` each org's sum and
+    whether it is counted, read from the same rows; `usage_applied` the orgs whose delta
+    was added, which is every one unless it would take a counted org past its cap net of
+    what it retires. A pair's first delta goes to shard 0, so every pair has the row
+    `_DUE` reads.
 
     They read parameters `$p` to `$p+5`, `apply_args`' six values in order. `gate` is a
     boolean SQL expression of the statement's own, holding no caller's value: no delta

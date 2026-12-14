@@ -1,8 +1,9 @@
 """Under the Postgres authority a commit judges with no generation lock and takes its
 namespace's generation row only in its one write statement, while the row still holds
-the generation the commit judged (`pg_memory._JUDGE`, `pg_memory._WRITE`), and a write
-that misses rolls back to before the judgement; a redaction locks the key's head before
-it advances the row. On a Postgres database of the test's own (LOOM_PG_DSN)."""
+the generation the commit judged (`pg_memory._JUDGE`, `pg_memory._WRITE`). A write that
+misses judges again holding the row, and rolls back to before the judgement to wait for
+a head another commit holds; a redaction locks the key's head before it advances the
+row. On a Postgres database of the test's own (LOOM_PG_DSN)."""
 
 from __future__ import annotations
 
@@ -174,11 +175,11 @@ async def test_three_writers_of_a_new_key_land_in_turn(
     """`late` judges key k, which has no head, at generation 1. `holder` then writes k,
     holding the generation row and k's new head uncommitted, and late's write waits on
     the row. Once holder commits, late's write finds the row moved and writes nothing,
-    but keeps it locked until it rolls back; meanwhile `third` judges k, locking the head
-    holder created, and its write waits on that row. late rolls back to before its
-    judgement, so third lands. late's next judgement waited on the head third held and
-    read the generation from before third's commit, so late judges once more and lands
-    after third. Had late kept the row, its new judgement would wait on the head third
+    but keeps it locked; meanwhile `third` judges k, locking the head holder created, and
+    its write waits on that row. late judges again holding the row, finds k held and
+    rolls back to before its judgement, so third lands. late's next judgement waits on
+    the head third holds, reads the generation again once it has it, and lands on its
+    next write. Had late waited for k holding the row, it would wait on the head third
     holds while third waits on the row: a deadlock, and a 503 for one of them."""
     await _commit("first")
     writes: list[str] = []
@@ -211,21 +212,21 @@ async def test_three_writers_of_a_new_key_land_in_turn(
         holder_ends.set()
     await asyncio.wait_for(asyncio.gather(late, holder), 60)
     await asyncio.wait_for(third[0], 60)
-    assert writes == ["late", "holder", "third", "late", "late"]
+    assert writes == ["late", "holder", "third", "late"]
     assert await _seqs() == {"first": 1, "holder": 2, "third": 3, "late": 4}
     assert await pg_memory.generation(ORG, NS) == 4
 
 
-async def test_a_commit_that_misses_lets_go_of_its_heads_before_it_judges_again(
+async def test_a_commit_that_finds_a_head_held_lets_go_of_its_heads_before_it_waits(
     dsn: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """`batch` writes k2, which has no head, and k3, which has one, and its judgement
     locks k3. `new` creates k2 and lands before batch's write, which then misses; and
-    `other`, judging k2 and k3, locks the head new created and waits on k3. batch rolls
-    back to before its judgement, letting go of k3, so other lands; batch's next
-    judgement waited on other's heads and read the generation from before other's
-    commit, so batch judges once more and lands after it. Had batch kept k3, its new
-    judgement would wait on k2, which other holds while it waits on k3."""
+    `other`, judging k2 and k3, locks the head new created and waits on k3. batch judges
+    again holding k3 and finds k2 held, so it rolls back to before its judgement, letting
+    go of k3, and other lands; batch's next judgement waits on other's heads, reads the
+    generation again once it has them, and lands on its next write. Had batch waited for
+    k2 holding k3, it would wait on other while other waits on it."""
     await _commit("k3")
     writes: list[str] = []
     other: list[asyncio.Task[Any]] = []
@@ -240,9 +241,81 @@ async def test_a_commit_that_misses_lets_go_of_its_heads_before_it_judges_again(
     _around_writes(monkeypatch, before)
     await asyncio.wait_for(_commit("k2", "k3", request="batch"), 60)
     await asyncio.wait_for(other[0], 60)
-    assert writes == ["batch", "new", "other", "batch", "batch"]
+    assert writes == ["batch", "new", "other", "batch"]
     assert await _seqs() == {"k3": 1, "new": 2, "other": 4, "batch": 6}
     assert await pg_memory.generation(ORG, NS) == 6
+
+
+async def test_a_judgement_that_waits_for_a_head_lands_on_its_first_write(
+    dsn: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`holder` has written k, holding k's head and the generation row uncommitted, when
+    `waiter` judges k: its judgement waits for the head and reads the generation at a
+    snapshot from before holder's commit. The head it then locks is the one holder
+    wrote, newer than that generation, so waiter reads the generation again and its
+    first write lands. Fails when the commit writes at the generation of its judgement's
+    snapshot, which always misses."""
+    await _commit("k")
+    writes: list[str] = []
+    waiter: list[asyncio.Task[Any]] = []
+
+    async def before(request: str) -> None:
+        writes.append(request)
+
+    async def after(request: str) -> None:
+        if request == "holder":
+            waiter.append(asyncio.create_task(_commit("k", request="waiter")))
+            await eventually(lambda: _waiting_on("memory_current"), description="a wait")
+
+    _around_writes(monkeypatch, before, after)
+    await asyncio.wait_for(_commit("k", request="holder"), 60)
+    await asyncio.wait_for(waiter[0], 60)
+    assert writes == ["holder", "waiter"]
+    assert await _seqs() == {"k": 1, "holder": 2, "waiter": 3}
+
+
+async def test_a_write_that_waited_for_the_generation_row_keeps_it_and_lands_next(
+    dsn: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`holder` holds the namespace's generation row uncommitted when `waiter`'s write, of
+    another key, waits for it. Once holder commits, waiter's write finds the row moved and
+    writes nothing, holding the row; `third`, of a third key, then judges and its write
+    queues on the row. waiter judges again holding the row, so its next write lands
+    before third's, which misses once and lands after it. Fails when waiter lets go of
+    the row, which third then takes first: every write queued on the row would miss in
+    turn."""
+    await _commit("first")
+    writes: list[str] = []
+    waiter_judged, holder_wrote, holder_ends = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    third: list[asyncio.Task[Any]] = []
+
+    async def before(request: str) -> None:
+        writes.append(request)
+        if writes == ["waiter"]:
+            waiter_judged.set()
+            await holder_wrote.wait()
+
+    async def after(request: str) -> None:
+        if request == "holder":
+            holder_wrote.set()
+            await holder_ends.wait()
+        elif request == "waiter" and not third:
+            third.append(asyncio.create_task(_commit("c", request="third")))
+            await eventually(lambda: _waiting_on("scope_generations"), description="a wait")
+
+    _around_writes(monkeypatch, before, after)
+    waiter = asyncio.create_task(_commit("b", request="waiter"))
+    try:
+        await asyncio.wait_for(waiter_judged.wait(), 30)
+        holder = asyncio.create_task(_commit("a", request="holder"))
+        await asyncio.wait_for(holder_wrote.wait(), 30)
+        await eventually(lambda: _waiting_on("scope_generations"), description="waiter waits")
+    finally:
+        holder_ends.set()
+    await asyncio.wait_for(asyncio.gather(waiter, holder), 60)
+    await asyncio.wait_for(third[0], 60)
+    assert writes == ["waiter", "holder", "third", "waiter", "third"]
+    assert await _seqs() == {"first": 1, "holder": 2, "waiter": 3, "third": 4}
 
 
 async def test_a_redaction_waits_on_the_head_a_commit_judged_and_the_commit_lands(

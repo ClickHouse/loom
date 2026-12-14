@@ -125,7 +125,7 @@ class _Conn:
                 rows.append({"units": -1, "erasure_type": "namespace", "erasure_value": "ns"})
             return rows
         if "loom.memory_current c" in sql:
-            return [{**self.head, "row": self.head, "generations": [5]}]
+            return [{**self.head, "row": self.head, "seq": 5, "generations": [5]}]
         return [{"written": True, "idempotency_held": False, "org": None}]
 
     async def fetchval(self, sql: str, *args: Any) -> bool:

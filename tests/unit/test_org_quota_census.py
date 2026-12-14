@@ -73,7 +73,7 @@ def pg_head_writes(root: Path = SERVER) -> dict[tuple[str, str], bool]:
             fn = _function(node, parents)
             if not _PG_HEAD_WRITE.search(statement) or fn == "<module>":
                 continue
-            outer = node
+            outer: ast.AST = node
             while not isinstance(outer, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 outer = parents[outer]
             body = ast.get_source_segment(source, outer) or ""
