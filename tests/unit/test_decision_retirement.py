@@ -99,11 +99,24 @@ def _set_into(ch: KeptCH, monkeypatch: pytest.MonkeyPatch, before: Any = None) -
             tags=list(inp.tags),
         )
         await ch.insert("loom.memory", [row])
-        return SimpleNamespace(version=row["version"])
+        return SimpleNamespace(version=row["version"], noop=False)
 
     monkeypatch.setattr("server.memory.app.write.handle_memory_set", _set)
     return seen
 
+
+# The optional fields a record that states none holds as null, the server-set provenance
+# fields among them.
+_UNSTATED = (
+    "realized_outcome",
+    "success",
+    "alternatives",
+    "confidence",
+    "run_id",
+    "answered_via",
+    "addressed_to",
+    "question_id",
+)
 
 # The record `_write_decision_rows` seeds under _KEY: the four required fields.
 _SEEDED = {
@@ -672,7 +685,7 @@ async def test_a_new_writers_decision_keeps_nothing_of_the_earlier_writers(
         "reasoning": "Rollback is 2 minutes; the fix is untested.",
         "outcome": "hotfix",
         "decision_maker": "maintainer",
-        **dict.fromkeys(("alternatives", "confidence", "realized_outcome", "success", "run_id")),
+        **dict.fromkeys(_UNSTATED),
     }
     states = await local.query_all(
         "SELECT field_name, value_state FROM loom.memory_record_fields FINAL "
@@ -680,7 +693,7 @@ async def test_a_new_writers_decision_keeps_nothing_of_the_earlier_writers(
         {"rid": restated.record_id},
     )
     by_field = {r["field_name"]: r["value_state"] for r in states}
-    for field in ("realized_outcome", "success", "alternatives", "confidence", "run_id"):
+    for field in _UNSTATED:
         assert by_field[field] == "absent", field
 
     # The changed scalar is still recorded as a conflict between the two records.
@@ -988,7 +1001,7 @@ async def test_an_outcome_keeps_nothing_of_another_active_record(
         {"key": _KEY},
     )
     (record,) = [json.loads(r["record_json"]) for r in rows]
-    absent = ("alternatives", "confidence", "decision_maker", "run_id", "success")
+    absent = {*_UNSTATED, "decision_maker"} - {"realized_outcome"}
     assert record == {**_SEEDED, "realized_outcome": "ok", **dict.fromkeys(absent)}
 
 

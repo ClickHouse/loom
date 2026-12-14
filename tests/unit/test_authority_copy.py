@@ -347,10 +347,12 @@ async def test_a_saga_runs_and_checkpoints_only_its_authoritys_steps(
     from server.erasure.app import backends as erasure_backends
     from server.erasure.app import saga
     from server.erasure.store import ledger as erasure_ledger
+    from server.erasure.store import pg_ledger as erasure_pg_ledger
 
     monkeypatch.setattr(settings, "storage_authority", authority)
     ran: list[str] = []
     checkpoints: list[list[str]] = []
+    reopened: list[tuple[str, str]] = []
     mirror_reads: list[Any] = []
 
     def step(name: str) -> Any:
@@ -374,6 +376,9 @@ async def test_a_saga_runs_and_checkpoints_only_its_authoritys_steps(
     async def bump(*_: Any) -> None:
         return None
 
+    async def reopen(org: str, erasure_id: str) -> None:
+        reopened.append((org, erasure_id))
+
     steps = tuple(step(n) for n in ("memory.refusals", "pg_memory.delete", "authority_copy.forget"))
     monkeypatch.setattr(saga, "USER_STEPS", steps)
     monkeypatch.setattr(saga, "NAMESPACE_STEPS", steps)
@@ -382,22 +387,28 @@ async def test_a_saga_runs_and_checkpoints_only_its_authoritys_steps(
     monkeypatch.setattr(erasure_ledger, "insert_request_checkpoint", record)
     monkeypatch.setattr(saga_steps, "_mirrors_of", mirrors_of)
     monkeypatch.setattr(namespace_write_marks, "bump", bump)
+    monkeypatch.setattr(erasure_pg_ledger, "reopen", reopen)
 
     skipped = "authority_copy.forget" if authority == "postgres" else "pg_memory.delete"
     expected = [n for n, _ in steps if n != skipped] + ["verify.residue"]
-    row: Any = {"request_id": "r"}
+    row: Any = {"request_id": "r", "org": "o", "id": "r"}
+    # Under Postgres each in_progress checkpoint reopens the saga's ledger row.
+    reopens = [("o", "r")] * 3 if authority == "postgres" else []
 
     await saga._saga_user_id("o", "u", completed=set(), row=row, verify={})
     assert ran == expected
     assert len(checkpoints) == 3
     assert all(skipped not in names for names in checkpoints)
+    assert reopened == reopens
 
     ran.clear()
     checkpoints.clear()
+    reopened.clear()
     await saga._saga_namespace("o", "ns", completed=set(), row=row, verify={}, external=False)
     assert ran == expected
     assert len(checkpoints) == 3
     assert all(skipped not in names for names in checkpoints)
+    assert reopened == reopens
     # One read per step that runs: `verify.residue` enters the erased scope too.
     assert len(mirror_reads) == 3
 
