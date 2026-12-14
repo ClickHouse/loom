@@ -556,17 +556,18 @@ with accounts in several orgs signs in to the one it names, and nothing is place
   route, such as those whose org signs in through its own connection. The mail goes out from
   the operator's address, so it holds org names and links only: no display name, which an
   org's admin writes, and no invitation, which an org's admin can make for any address (the
-  chooser lists one once the deployment's IdP has verified the email). An org's own
-  connection can still make an account for any address its IdP asserts within the
-  connection's email domains, and the mail to that address then lists the org, whose link
-  signs in through that IdP. The answer is the same page for every address. Both gates count
-  every request before anything reads the index: 20 an hour per client address (its /64 for
-  IPv6), apart from sign-ups, and 3 an hour per mailbox, normalized as [self-service
-  sign-up](#self-service-sign-up) counts it. The lookup and the mail run in a task started
-  once the page is sent, so neither the answer nor its timing says whether the email has an
-  org, and an email with no account gets no mail. The form is served only under `personal`
-  where Loom sends mail (`LOOM_SMTP_URL`, `LOOM_MAIL_FROM` and `LOOM_PUBLIC_BASE_URL` set);
-  elsewhere it answers 404.
+  chooser lists one once the deployment's IdP has verified the email). An org's admin can
+  still get the org listed for any address, with one step more than an invitation: a
+  connection needs no proof of its email domains (an empty list admits every address), and
+  one sign-in through its IdP as that address makes an account, so the mail to that address
+  lists the org with a link that signs in through that IdP. The answer is the same page for
+  every address. Both gates count every request before anything reads the index: 20 an hour
+  per client address (its /64 for IPv6), apart from sign-ups, and 3 an hour per mailbox,
+  normalized as [self-service sign-up](#self-service-sign-up) counts it. The lookup and the
+  mail run in a task started once the page is sent, so neither the answer nor its timing
+  says whether the email has an org, and an email with no account gets no mail. The form is
+  served only under `personal` where Loom sends mail (`LOOM_SMTP_URL`, `LOOM_MAIL_FROM` and
+  `LOOM_PUBLIC_BASE_URL` set); elsewhere it answers 404.
 - **Admission.** A member or invited row only routes. The org host makes an account only for
   the owner of a personal org (the router's `check`) in which no account was ever made, so
   its `loom.namespaces` holds no row, active or not; that account also becomes the org's
