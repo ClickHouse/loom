@@ -183,12 +183,26 @@ CLI_TEXT: Mapping[str, str] = {
     "cli.files.replaced_unreadable": (
         "loom docs cat: {address}: replaced by a document you cannot read"
     ),
+    "cli.files.grep_stopped": (
+        "loom docs grep: stopped after {n} lines; narrow the pattern or the prefix, or raise "
+        "--limit"
+    ),
     "cli.search.live_sources": (
         "live_sources is not read here: loom call knowledge.search prints the live section"
     ),
     "cli.search.where_revision": "revision {n}",
     "cli.search.where_from": "from {name}",
     "cli.search.where_recorded": "recorded {at}",
+    "cli.search.where_key": "key {path}",
+    "cli.search.where_page": "page {n}",
+    "cli.search.where_pages": "pages {a}-{b}",
+    "cli.search.where_slide": "slide {n}",
+    "cli.search.where_slides": "slides {a}-{b}",
+    "cli.search.where_row": "row {n}",
+    "cli.search.where_rows": "rows {a}-{b}",
+    "cli.search.where_line": "line {n}",
+    "cli.search.where_lines": "lines {a}-{b}",
+    "cli.search.and": " and ",
     "cli.search.scores": "score {score}  similarity {similarity}",
     "cli.search.score_lexical": "lexical {score}",
     "cli.search.score_keys": "keys {keys}",
@@ -218,10 +232,6 @@ CLI_TEXT: Mapping[str, str] = {
     "cli.search.not_searched": "not searched: {names}; name one with --namespace to search it",
     "cli.search.not_searched_more": " and {n} more",
     "cli.search.more": "more: --cursor {cursor}",
-    "cli.files.grep_stopped": (
-        "loom docs grep: stopped after {n} lines; narrow the pattern or the prefix, or raise "
-        "--limit"
-    ),
     "cli.hidden.counts": "{namespace}: {n} not checked ({m} with a stored original, {k} without)",
     "cli.hidden.effect": (
         "With --apply each document with a stored original is re-extracted from it. One "

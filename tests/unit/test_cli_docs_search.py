@@ -279,6 +279,35 @@ def test_a_hits_place_is_read_from_its_locator(hit: dict[str, Any], place: str) 
     assert cli_docs_search._where(hit) == place
 
 
+def test_a_hit_at_a_record_time_says_when_it_was_recorded_and_what_happened_since(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    hits = [
+        _hit(
+            "a.md",
+            section="Intro",
+            since="changed",
+            recorded_at="2026-10-30T08:00:00Z",
+            restored_since=True,
+            source_link="https://wiki.example.com/a",
+        ),
+        _hit("b.md", since="current", recorded_at="2026-10-30T09:00:00Z"),
+    ]
+    coverage = {"complete": True, "summary": "As recorded then.", "gaps": []}
+    answer = _answer(*hits, coverage=coverage)
+    _, (code, out, _) = _search(wired, capsys, answer, "q", "known_as_of=2026-11-01T00:00:00Z")
+    assert code == 0
+    assert out.split("\n")[:6] == [
+        "a.md\t2026-01-02T03:04:05Z\t",
+        "  Intro  recorded 2026-10-30T08:00:00Z  changed since  may have been deleted then  "
+        "https://wiki.example.com/a",
+        "    text",
+        "b.md\t2026-01-02T03:04:05Z\t",
+        "  recorded 2026-10-30T09:00:00Z",
+        "    text",
+    ]
+
+
 def test_a_hit_of_an_earlier_build_prints_no_none(
     wired: Wire, capsys: pytest.CaptureFixture[str]
 ) -> None:

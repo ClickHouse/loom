@@ -124,9 +124,10 @@ def add_search_parser(actions: Any, common: argparse.ArgumentParser) -> None:
 
 def _search_body(args: argparse.Namespace, agent: Agent) -> dict[str, Any]:
     """The search's body: the fields the flags set and the tokens, each name given once
-    (`FieldError` otherwise). The default order is the flag's to set like the other, and
-    is sent as no field; an order by date is sent in lexical mode, the one mode it is
-    served in, unless a token names a mode."""
+    (`FieldError` otherwise). `--order` sets `order` for both of its values, so a token
+    of that name is refused beside either; `relevance`, the default, is then sent as no
+    field. An order by date is sent in lexical mode, the one mode it is served in,
+    unless a token names a mode."""
     flags: dict[str, Any] = {
         "org": agent.org,
         "namespace": agent.namespace,
@@ -221,10 +222,12 @@ def _where_parts(hit: Mapping[str, Any]) -> list[str]:
     ]
 
 
-def _span(one: str, many: str, start: object, end: object) -> str:
+def _span(unit: str, start: object, end: object) -> str:
     if not start:
         return ""
-    return f"{many} {start}-{end}" if end and end != start else f"{one} {start}"
+    if end and end != start:
+        return CLI_TEXT[f"cli.search.where_{unit}s"].format(a=start, b=end)
+    return CLI_TEXT[f"cli.search.where_{unit}"].format(n=start)
 
 
 def _where(hit: Mapping[str, Any]) -> str:
@@ -235,15 +238,15 @@ def _where(hit: Mapping[str, Any]) -> str:
     if not isinstance(locator, Mapping):
         return ""
     if locator.get("key_path"):
-        return f"key {locator['key_path']}"
-    one, many = ("slide", "slides") if hit.get("format") == "pptx" else ("page", "pages")
-    if pages := _span(one, many, locator.get("page_start"), locator.get("page_end")):
+        return CLI_TEXT["cli.search.where_key"].format(path=locator["key_path"])
+    unit = "slide" if hit.get("format") == "pptx" else "page"
+    if pages := _span(unit, locator.get("page_start"), locator.get("page_end")):
         return pages
     sheet = str(locator.get("sheet") or "")
-    in_sheet = _span("row", "rows", locator.get("row_start"), locator.get("row_end"))
+    in_sheet = _span("row", locator.get("row_start"), locator.get("row_end"))
     if rows := ", ".join(part for part in (sheet, in_sheet) if part):
         return rows
-    return _span("line", "lines", locator.get("line_start"), locator.get("line_end"))
+    return _span("line", locator.get("line_start"), locator.get("line_end"))
 
 
 def _scores(hit: Mapping[str, Any]) -> str:
@@ -314,10 +317,13 @@ def rank_line(answer: Mapping[str, Any], *, recent: bool) -> str:
             for skip in answer.get("vector_index_skipped") or []
         )
         text = CLI_TEXT["cli.search.vector_scanned" if reasons else "cli.search.vector"]
-        named = " and ".join(_words("cli.search.method.", method) for method in methods)
+        named = CLI_TEXT["cli.search.and"].join(
+            _words("cli.search.method.", method) for method in methods
+        )
         parts.append(text.format(methods=named, reasons=reasons))
     if lexical := answer.get("lexical_methods") or []:
-        parts.append(CLI_TEXT["cli.search.lexical"].format(methods=" and ".join(map(str, lexical))))
+        named = CLI_TEXT["cli.search.and"].join(map(str, lexical))
+        parts.append(CLI_TEXT["cli.search.lexical"].format(methods=named))
     if answer.get("reranked_by"):
         parts.append(CLI_TEXT["cli.search.reranked"].format(name=answer["reranked_by"]))
     if answer.get("tie_shortlisted_legs"):
