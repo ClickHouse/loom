@@ -66,7 +66,7 @@ async def list_directory(input: KnowledgeListInput) -> KnowledgeListOutput:
         by_address = {(r["namespace"], r["source_uri"]): r for r in rows}
         # In path order; a document deleted between the two reads is dropped.
         listed = [by_address[a] for a in addresses if a in by_address]
-        facts = await document_reads.list_facts(input.org, listed)
+        facts = await document_reads.list_facts(input.org, listed, names)
     living = await list_living.read_living(input.org, listed, list_living.Selection())
     return KnowledgeListOutput(
         rows=document_reads.list_entries(listed, input, facts, living),

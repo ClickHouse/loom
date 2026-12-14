@@ -5855,15 +5855,16 @@ type DocumentRevision struct {
 
 // DocumentRulesOut is a model used by Loom operations.
 type DocumentRulesOut struct {
-	Namespace           string           `json:"namespace"`
-	DocumentRepo        *string          `json:"document_repo,omitempty"`
-	DocumentRepoName    *string          `json:"document_repo_name,omitempty"`
-	DocumentRepoRef     *string          `json:"document_repo_ref,omitempty"`
-	DocumentAutoAnchors *bool            `json:"document_auto_anchors,omitempty"`
-	AutoAnchorsSetBy    *string          `json:"auto_anchors_set_by,omitempty"`
-	AutoAnchorsSetAt    Optional[string] `json:"auto_anchors_set_at,omitempty"`
-	UpdatedBy           *string          `json:"updated_by,omitempty"`
-	UpdatedAt           Optional[string] `json:"updated_at,omitempty"`
+	Namespace           string                `json:"namespace"`
+	DocumentRepo        *string               `json:"document_repo,omitempty"`
+	DocumentRepoName    *string               `json:"document_repo_name,omitempty"`
+	DocumentRepoRef     *string               `json:"document_repo_ref,omitempty"`
+	DocumentAutoAnchors *bool                 `json:"document_auto_anchors,omitempty"`
+	AutoAnchorsSetBy    *string               `json:"auto_anchors_set_by,omitempty"`
+	AutoAnchorsSetAt    Optional[string]      `json:"auto_anchors_set_at,omitempty"`
+	ProtectedPrefixes   *[]ProtectedPrefixOut `json:"protected_prefixes,omitempty"`
+	UpdatedBy           *string               `json:"updated_by,omitempty"`
+	UpdatedAt           Optional[string]      `json:"updated_at,omitempty"`
 }
 
 // DocumentTotals is a model used by Loom operations.
@@ -7905,8 +7906,10 @@ type KnowledgeDocCluster struct {
 
 // KnowledgeEntryRefusal is a model used by Loom operations.
 type KnowledgeEntryRefusal struct {
-	Code   string  `json:"code"`
-	Reason *string `json:"reason,omitempty"`
+	Code          string  `json:"code"`
+	Reason        *string `json:"reason,omitempty"`
+	RefusedAction *string `json:"refused_action,omitempty"`
+	Declared      *string `json:"declared,omitempty"`
 }
 
 // KnowledgeFormat is a model used by Loom operations.
@@ -8023,6 +8026,10 @@ type KnowledgeGetOutput struct {
 	DerivedFrom      Optional[[]DerivedFromOut]           `json:"derived_from,omitempty"`
 	ReplacedBy       Optional[ReplacedByOut]              `json:"replaced_by,omitempty"`
 	Replaces         Optional[[]ReplacesOut]              `json:"replaces,omitempty"`
+	Protected        Optional[bool]                       `json:"protected,omitempty"`
+	ProtectedBy      Optional[string]                     `json:"protected_by,omitempty"`
+	ProtectedAt      Optional[string]                     `json:"protected_at,omitempty"`
+	ProtectedPrefix  Optional[string]                     `json:"protected_prefix,omitempty"`
 	AsRecorded       *string                              `json:"as_recorded,omitempty"`
 	Passages         Optional[[]DocumentPassage]          `json:"passages,omitempty"`
 	DocVersion       Optional[int64]                      `json:"doc_version,omitempty"`
@@ -8215,6 +8222,10 @@ type KnowledgeListEntry struct {
 	SourceModifiedAt     Optional[string]            `json:"source_modified_at,omitempty"`
 	AnchorWarnings       *int64                      `json:"anchor_warnings,omitempty"`
 	Properties           Optional[map[string]string] `json:"properties,omitempty"`
+	Protected            Optional[bool]              `json:"protected,omitempty"`
+	ProtectedBy          Optional[string]            `json:"protected_by,omitempty"`
+	ProtectedAt          Optional[string]            `json:"protected_at,omitempty"`
+	ProtectedPrefix      Optional[string]            `json:"protected_prefix,omitempty"`
 	TextOwner            Optional[TextOwner]         `json:"text_owner,omitempty"`
 	Marks                *[]MarkOut                  `json:"marks,omitempty"`
 	TracksCodeIn         *[]string                   `json:"tracks_code_in,omitempty"`
@@ -9725,6 +9736,7 @@ type KnowledgeUpdateMetadataInput struct {
 	Note             *string               `json:"note,omitempty"`
 	ClientChannel    *string               `json:"client_channel,omitempty"`
 	HiddenVisible    json.RawMessage       `json:"hidden_visible,omitempty"`
+	Protected        Optional[bool]        `json:"protected,omitempty"`
 }
 
 // KnowledgeUpdateMetadataOutput is the response from knowledge.update_metadata.
@@ -9747,6 +9759,9 @@ type KnowledgeUpdateMetadataOutput struct {
 	AutoAnchors     *bool                     `json:"auto_anchors,omitempty"`
 	Check           *bool                     `json:"check,omitempty"`
 	ChunksReindexed *int64                    `json:"chunks_reindexed,omitempty"`
+	Protected       *bool                     `json:"protected,omitempty"`
+	ProtectedBy     *string                   `json:"protected_by,omitempty"`
+	ProtectedAt     Optional[string]          `json:"protected_at,omitempty"`
 	ConfirmResults  *[]ConfirmResultOut       `json:"confirm_results,omitempty"`
 	Note            *string                   `json:"note,omitempty"`
 	HiddenVisible   Optional[[]string]        `json:"hidden_visible,omitempty"`
@@ -13911,6 +13926,7 @@ type NamespaceGetOutput struct {
 	GuideRevision                       Optional[int64]                        `json:"guide_revision,omitempty"`
 	GuideSummary                        Optional[string]                       `json:"guide_summary,omitempty"`
 	DocumentRules                       Optional[DocumentRulesOut]             `json:"document_rules,omitempty"`
+	DocumentRulesNote                   *string                                `json:"document_rules_note,omitempty"`
 	CreatedAt                           Optional[string]                       `json:"created_at,omitempty"`
 	UpdatedAt                           Optional[string]                       `json:"updated_at,omitempty"`
 }
@@ -14214,6 +14230,7 @@ type NamespaceRegisterInput struct {
 	CapturedConflictConfidence *float64                             `json:"captured_conflict_confidence,omitempty"`
 	DocumentRepo               Optional[string]                     `json:"document_repo,omitempty"`
 	DocumentAutoAnchors        Optional[bool]                       `json:"document_auto_anchors,omitempty"`
+	ProtectedPrefixes          Optional[[]string]                   `json:"protected_prefixes,omitempty"`
 	ProposalPolicy             Optional[ProposalPolicy]             `json:"proposal_policy,omitempty"`
 	CodeChangePolicy           Optional[string]                     `json:"code_change_policy,omitempty"`
 	CuratorMode                Optional[string]                     `json:"curator_mode,omitempty"`
@@ -16063,6 +16080,13 @@ type ProposalSource struct {
 	Kind        *string   `json:"kind,omitempty"`
 	Refs        *[]string `json:"refs,omitempty"`
 	State       *string   `json:"state,omitempty"`
+}
+
+// ProtectedPrefixOut is a model used by Loom operations.
+type ProtectedPrefixOut struct {
+	Prefix string `json:"prefix"`
+	SetBy  string `json:"set_by"`
+	SetAt  string `json:"set_at"`
 }
 
 // PushConfigureInput is a model used by Loom operations.

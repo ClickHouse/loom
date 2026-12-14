@@ -12,6 +12,7 @@ from collections import defaultdict
 from collections.abc import Mapping, Sequence
 from typing import Any, cast
 
+from server.core import ch_params
 from server.core.final_reads import keyed_by_index
 from server.core.key_range import after_key_params, after_key_sql
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
@@ -238,6 +239,25 @@ async def holds_live(org: str, cns: str, *, ch: _CHClient | None = None) -> bool
         {"org": org, "cns": cns},
     )
     return bool(row and int(row["n"]))
+
+
+# not a setting: bounds one read; far above the namespaces one repository's documents fill
+NAMESPACES_OF_MAX = 10_000
+
+
+async def namespaces_of(org: str, cns: str, *, ch: _CHClient | None = None) -> list[str] | None:
+    """The namespaces holding a live anchor in the repository whose trunk code namespace is
+    `cns`: one key-prefix range of two narrow columns; None when more than
+    NAMESPACES_OF_MAX do, which one read does not list, or when their names do not fit
+    one bound parameter, which the reads judging them bind whole. Read without FINAL: an
+    unmerged live version only adds a namespace, which a refusal reads as holding one."""
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT DISTINCT namespace FROM {TABLE} WHERE {_REPO} AND tombstoned_at IS NULL"
+        " ORDER BY namespace LIMIT {n:UInt32}",
+        {"org": org, "cns": cns, "n": NAMESPACES_OF_MAX + 1},
+    )
+    names = [str(r["namespace"]) for r in rows]
+    return names if len(names) <= NAMESPACES_OF_MAX and ch_params.fits(names) else None
 
 
 def followed(row: Mapping[str, Any]) -> bool:

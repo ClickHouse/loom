@@ -179,6 +179,10 @@ op so a browser download works; a document with no stored original downloads as
 Markdown built from its text, and the `X-Loom-Download-Source` header says `blob` or
 `text`.
 
+A person protects a document from agents' changes with `knowledge.update_metadata`
+`protected: true`, or every document under an address prefix with `namespace.register`
+`protected_prefixes` ([protected documents](./living-documents.md#protected-documents)).
+
 ## Document sources
 
 A namespace's admins register the document sources Loom pulls the namespace's documents
@@ -3040,9 +3044,11 @@ A person decides which passages agents read with `knowledge.update_metadata` and
 passage the document holds now, or `[]` to show none again. Agents then read the shown
 passages, labelled; the others stay out. The choice stays across writes, and applies to a
 passage only while the text still holds it. Only a person over HTTP may make it (403
-`person_only`); a hash that is not a passage of the document is refused with 422
-`hidden_passage_unknown`. The dashboard's document page shows a banner over a document
-that holds hidden text, with the passages and the buttons that show or hide them.
+`person_only`, `refused_action: "hidden_visible"`), and `loom call` sends `hidden_visible`
+only after asking at a terminal (with no terminal it sends nothing and exits 2); a hash
+that is not a passage of the document is refused with 422 `hidden_passage_unknown`. The
+dashboard's document page shows a banner over a document that holds hidden text, with the
+passages and the buttons that show or hide them.
 
 `knowledge.list` with `holds_hidden_text: true` lists the documents that hold hidden text,
 and with `hidden_not_checked: true` the DOCX, HTML and PDF documents no extraction checked.

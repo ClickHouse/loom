@@ -154,9 +154,13 @@ export class WrongCell extends PreconditionFailed {
 }
 /**
  * 423 with code LOCKED: nothing was stored because what the call changes is locked. A
- * memory under a lock names `refusedAction`; only its user unlocks it. A document mirrored
- * from a repository file names `repo` and `repoPath`, the file to edit and commit instead.
- * Each field is the `detail` field of that name, `""` when it has none.
+ * memory under a lock names `refusedAction`; only its user unlocks it. A document a person
+ * protected, or an address under a protected prefix (`reason === "document_protected"`),
+ * names `protectedBy`, `protectedAt`, `refusedAction` and `prefix` (the whole namespace's
+ * is `""`, and `detail.prefix` is null when no prefix covers it): leave it and tell the
+ * user. A document mirrored from a repository file names `repo` and `repoPath`, the file
+ * to edit and commit instead. Each field is the `detail` field of that name, `""` when it
+ * has none.
  */
 export class Locked extends LoomError {
   readonly reason: string;

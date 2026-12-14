@@ -45,15 +45,20 @@ from server.knowledge.api.models_inspect import (
     RepoAnchorTotals,
     RepoPrecision,
 )
+from server.knowledge.app import anchor_views, document_rules
 from server.knowledge.app import inspect as ki
 from server.knowledge.app.document_checks import DocumentChecks, TextChecks
+from server.knowledge.app.inspect_living import document_living
 from server.knowledge.app.marks_read import DocumentMarks, PageMarks
 from server.knowledge.domain import check_rules
 from server.knowledge.domain.check_rules import CODES
+from server.knowledge.domain.document_review import NO_RULES
 from server.knowledge.store import inspect as store
+from server.knowledge.store.documents import DocumentRow
 from server.operations.registry import OPERATIONS_BY_NAME
 from tests.unit import clickhouse_local
 from tests.unit.ch_fake import RecordingCH
+from tests.unit.test_marks_read import _check, _mark, _read
 
 T0, T1 = datetime(2026, 1, 1), datetime(2026, 1, 2)
 
@@ -612,6 +617,100 @@ async def test_a_report_of_one_document_reads_its_marks_beside_its_history(
     out = await ki.handle_knowledge_inspect(_inp(source_uri="docs/b.md"))
     assert [d.source_uri for d in out.listed] == ["docs/b.md"]
     assert all(line.endswith(": not read for one document") for line in out.skipped)
+
+
+@pytest.mark.asyncio
+async def test_an_agents_report_of_a_protected_document_words_its_marks_as_its_history(
+    stubs: Stubs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the open marks of a protected document tell an agent to fix it with
+    knowledge.upsert, which refuses it, while the same marks in its history say it is
+    protected: both are worded for the verdict the agent's write would get, from one read
+    of the namespace's review rules."""
+    ns, uri, by = "ns", "docs/b.md", "human:ada"
+    rules_read: list[Any] = []
+
+    async def rules_for_reader(org: str, namespaces: Any, **_: Any) -> dict[str, Any]:
+        rules_read.append(list(namespaces))
+        return dict.fromkeys(namespaces, NO_RULES)
+
+    async def marks_for(org: str, keys: list[Any], **_: Any) -> PageMarks:
+        docs = {k: DocumentMarks(k, None, (_read(_mark()),), ()) for k in keys}
+        return PageMarks(org, docs, {"widgets": True}, {"r1": _check()}, {"r1": "widgets"})
+
+    async def owner_rows_at(org: str, keys: Any) -> list[dict[str, Any]]:
+        return [
+            {
+                "namespace": ns,
+                "source_uri": uri,
+                "superseded_at": None,
+                "tags": [],
+                "protected_by": by,
+            }
+        ]
+
+    async def get_one(*_args: Any, **_kw: Any) -> DocumentRow:
+        return DocumentRow(
+            org="o",
+            namespace=ns,
+            source_uri=uri,
+            doc_id="d",
+            content="x",
+            version=9,
+            ingested_at=T1,
+            protected_by=by,
+        )
+
+    async def anchors(*_args: Any) -> dict[str, Any]:
+        return {}
+
+    async def one_document(*_args: Any) -> list[dict[str, Any]]:
+        return [{**NEWEST[0], "superseded_at": None}]
+
+    monkeypatch.setattr(ki.inspect_living, "document_living", document_living)
+    monkeypatch.setattr(ki.marks_read, "marks_for", marks_for)
+    monkeypatch.setattr(ki.documents_repo, "owner_rows_at", owner_rows_at)
+    monkeypatch.setattr(ki.documents_repo, "get_one", get_one)
+    monkeypatch.setattr(anchor_views, "documents_served", anchors)
+    monkeypatch.setattr(store, "one_document", one_document)
+    monkeypatch.setattr(document_rules, "review_actor", lambda: "process:ci-bot")
+    monkeypatch.setattr(document_rules, "rules_for_reader", rules_for_reader)
+    out = await ki.handle_knowledge_inspect(_inp(source_uri=uri))
+    (doc,) = out.listed
+    assert doc.marks is not None and doc.stale_history is not None
+    assert [m.note for m in doc.marks] == [m.note for m in doc.stale_history]
+    assert doc.marks[0].note.endswith("protected: tell the user what should change")
+    assert rules_read == [[ns]]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("source_uri", ["docs/b.md", ""], ids=["one document", "namespace"])
+async def test_a_report_cancels_the_rules_read_a_failed_section_left(
+    stubs: Stubs, monkeypatch: pytest.MonkeyPatch, source_uri: str
+) -> None:
+    """Fails when the review rules read a section started outlives the report: the
+    section failed before it awaited the read, and no other section did."""
+    started: list[asyncio.Task[Any]] = []
+
+    async def agent_rules(*_args: Any) -> dict[str, Any]:
+        await asyncio.Event().wait()
+        return {}
+
+    async def document_living(*args: Any) -> None:
+        started.append(args[-1]())  # the shared rules read, never awaited
+        raise RuntimeError("marks unread")
+
+    async def one_document(*_args: Any) -> list[dict[str, Any]]:
+        return [{**NEWEST[0], "superseded_at": None}]
+
+    monkeypatch.setattr(ki.inspect_living, "agent_rules", agent_rules)
+    monkeypatch.setattr(ki.inspect_living, "document_living", document_living)
+    monkeypatch.setattr(store, "one_document", one_document)
+    out = await ki.handle_knowledge_inspect(_inp(source_uri=source_uri))
+    assert "listed.anchors_and_marks: RuntimeError" in out.skipped
+    (rules,) = started
+    await asyncio.wait([rules], timeout=1)
+    assert rules.cancelled()
 
 
 @pytest.mark.asyncio

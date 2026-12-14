@@ -61,7 +61,7 @@ async def handle_knowledge_synthesize(
     plan that holds, or the answer is empty as written or once citations of what it did
     not read are removed."""
     if input.include_hidden:  # before any read
-        document_rules.require_person("include_hidden", reason="include_hidden_person_only")
+        document_rules.require_person("include_hidden")
     plan = await source_access.prepare(input.org, [input.namespace])
     with private_work() if plan.marked else nullcontext():
         try:

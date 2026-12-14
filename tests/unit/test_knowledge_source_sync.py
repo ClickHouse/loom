@@ -312,7 +312,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
             "access_json": access_list.to_json(permissions),
         }
 
-    async def _delete(inp: Any) -> Any:
+    async def _delete(inp: Any, **_: Any) -> Any:
         deleted = w.docs.pop(inp.source_uri, None) is not None
         return writes.KnowledgeDeleteOutput(
             deleted=deleted,
@@ -1572,7 +1572,7 @@ def test_a_failed_retirement_of_a_removed_source_counts_as_a_failure(
     asyncio.run(source_sync.run_sync())
     world.sources = [_source(active=False, pending_delete=True, credential_enc="")]
 
-    async def _fail(inp: Any) -> Any:
+    async def _fail(inp: Any, **_: Any) -> Any:
         raise RuntimeError("store down")
 
     monkeypatch.setattr(writes, "handle_knowledge_delete", _fail)

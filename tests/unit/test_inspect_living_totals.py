@@ -244,7 +244,13 @@ async def test_listed_documents_carry_marks_read_with_their_owner_columns(
     counts) to word their notes, or a deleted document gets anchors or marks."""
 
     async def owners(org: str, keys: Any) -> list[dict[str, Any]]:
-        row = {"superseded_at": None, "tags": [], "actor": "user:ada", "format": ""}
+        row = {
+            "superseded_at": None,
+            "tags": [],
+            "actor": "user:ada",
+            "format": "",
+            "protected_by": "",
+        }
         return [{**row, "namespace": ns, "source_uri": uri} for ns, uri in keys]
 
     async def list_rows(*_: Any, **__: Any) -> Any:
@@ -275,7 +281,9 @@ async def test_listed_documents_carry_marks_read_with_their_owner_columns(
         )
         for uri, deleted in (("doc://live.md", None), ("doc://gone.md", at))
     )
-    await inspect_living.document_living("acme", "docs", [live, gone])
+    await inspect_living.document_living(
+        "acme", "docs", [live, gone], lambda: inspect_living.agent_rules("acme", "docs")
+    )
     assert live.marks is not None and [m.state for m in live.marks] == ["changed"]
     assert live.anchors == [] and (gone.anchors, gone.marks) == (None, None)
 

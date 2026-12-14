@@ -10,7 +10,7 @@ caller cannot read gets no entry of its own."""
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Mapping, Sequence
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from datetime import date, timedelta
 
 from server.core.background import bounded_gather
@@ -21,9 +21,10 @@ from server.knowledge.api.models_inspect import (
     MarkTrendDay,
     RepoAnchorTotals,
 )
-from server.knowledge.app import anchor_views, list_living, marks_read
+from server.knowledge.app import anchor_views, document_rules, list_living, marks_read
 from server.knowledge.app.code_readers import repo_display_names
 from server.knowledge.domain.check_rules import PRECISION_WINDOW_DAYS
+from server.knowledge.domain.document_review import ReviewRules
 from server.knowledge.domain.mark_notes import CheckView
 from server.knowledge.store import document_anchors, document_marks
 from server.knowledge.store import documents as documents_repo
@@ -32,6 +33,7 @@ TREND_DAYS = 30  # not a setting: the days a repository's trend covers
 # Repositories totalled at once, each holding up to two statements, so a namespace scoped
 # to many keeps the process's ClickHouse slots for other requests.
 REPOSITORY_CONCURRENCY = 4  # not a setting: bounds this read's concurrent statements
+_OP = "knowledge.inspect"  # the op unread rules are noted under
 
 
 async def anchor_totals(org: str, namespace: str, repo_ids: Sequence[str]) -> AnchorTotals:
@@ -118,22 +120,36 @@ def trend(
     return days[::-1]
 
 
-async def document_living(org: str, namespace: str, docs: Sequence[InspectDocument]) -> None:
-    """Set each live listed document's `anchors` and `marks`, as served to the caller."""
+async def document_living(
+    org: str,
+    namespace: str,
+    docs: Sequence[InspectDocument],
+    rules: Callable[[], Awaitable[Mapping[str, ReviewRules]]],
+) -> None:
+    """Set each live listed document's `anchors` and `marks`, as served to the caller,
+    the marks' notes worded for the verdict the caller's write would get under `rules()`
+    (`agent_rules`), asked only when a listed document is live."""
     # not served: the list rows give the documents' marks; their preview is not read
     uris = [d.source_uri for d in docs if d.deleted_at is None]
     if not uris:
         return
     keys = [(namespace, uri) for uri in uris]
-    anchors, page, rows = await asyncio.gather(
+    anchors, page, rows, by_namespace = await asyncio.gather(
         anchor_views.documents_served(org, namespace, uris),
         marks_read.marks_for(org, keys),
         documents_repo.owner_rows_at(org, keys),
+        rules(),
     )
     served = marks_read.served(page)
     living = list_living.Living(org, page, served)
-    by_uri = {r["source_uri"]: living.fields(r) for r in rows}
+    by_uri = {r["source_uri"]: living.fields(r, by_namespace) for r in rows}
     for doc in docs:
         if doc.source_uri in by_uri:
             doc.anchors = anchors.get(doc.source_uri, [])
             doc.marks = by_uri[doc.source_uri].get("marks", [])
+
+
+async def agent_rules(org: str, namespace: str) -> Mapping[str, ReviewRules]:
+    """The namespace's review rules for an agent caller, by namespace; none for a person,
+    whose write they never decide."""
+    return await document_rules.rules_for_agent(org, [namespace], op=_OP) or {}

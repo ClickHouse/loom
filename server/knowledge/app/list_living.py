@@ -25,13 +25,15 @@ from server.core.datetimes import naive_utc_now
 from server.core.error_summary import error_summary
 from server.core.errors import ValidationError
 from server.core.tag_sql import list_tag_filter
-from server.knowledge.api.models_anchors import CheckStateOut, MarkOut
-from server.knowledge.app import marks_read
+from server.knowledge.api.models_anchors import CheckStateOut
+from server.knowledge.app import document_rules, marks_read
 from server.knowledge.app.code_readers import repo_display_names
+from server.knowledge.app.document_rules import ReaderDoc
 from server.knowledge.app.marks_read import Key, PageMarks, ServedDocumentMarks
 from server.knowledge.domain import mark_notes, source_fields
 from server.knowledge.domain.date_range import date_range
-from server.knowledge.domain.mark_notes import CheckView
+from server.knowledge.domain.document_review import NO_RULES, ReviewRules
+from server.knowledge.domain.mark_notes import CheckView, WriteMode
 from server.knowledge.domain.text_owner import TextOwner, text_owner
 from server.knowledge.store import document_marks, document_parses
 from server.knowledge.store import documents as documents_repo
@@ -300,14 +302,16 @@ class Living:
         marks read failed, the registry's, built once for the page."""
         return self.page.names if self.page is not None else repo_display_names(self.org)
 
-    def fields(self, row: DocumentOwnerRow) -> dict[str, Any]:
-        """The living fields of `row`'s answer entry."""
+    def fields(self, row: DocumentOwnerRow, rules: Mapping[str, ReviewRules]) -> dict[str, Any]:
+        """The living fields of `row`'s answer entry, its marks' notes worded for the
+        verdict the caller's write would get there under `rules` (namespace -> its review
+        rules; a namespace absent from them has none)."""
         key = stored_at(row)
         owner = _owner(row, self.repo_names)
         doc = self.served.get(key) if row["superseded_at"] is None else None
         out: dict[str, Any] = {"text_owner": owner}
         if doc is not None:
-            out["marks"] = _marks(doc, owner)
+            out["marks"] = marks_read.mark_outs(doc, owner=owner, mode=_mode(row, owner, rules))
             out["tracks_code_in"] = marks_read.tracks_code_in(doc)
         if self.selection.active:
             out["steward"], out["responsible"] = _stewards(self.stewards, key)
@@ -346,8 +350,14 @@ def _owner(row: DocumentOwnerRow, repo_names: Mapping[str, str]) -> TextOwner:
     )
 
 
-def _marks(doc: ServedDocumentMarks, owner: TextOwner) -> list[MarkOut]:
-    return marks_read.mark_outs(doc, owner=owner, mode=mark_notes.write_mode(owner))
+def _mode(row: DocumentOwnerRow, owner: TextOwner, rules: Mapping[str, ReviewRules]) -> WriteMode:
+    """How the caller changes `row`'s text: the verdict its write would get at the
+    address `row` is listed at, judged as every read path judges it (`reader_verdict`)."""
+    reader = ReaderDoc(row["namespace"], row["source_uri"], owner.kind, row["protected_by"])
+    verdict = document_rules.reader_verdict(
+        reader, rules.get(reader.namespace, NO_RULES), actor=document_rules.review_actor()
+    )
+    return mark_notes.write_mode(owner, verdict)
 
 
 def _stewards(
