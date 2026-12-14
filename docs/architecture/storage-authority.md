@@ -460,13 +460,12 @@ whole body, and a redaction removes the ciphertext as it clears the fields. The 
 claim opens a row before its ClickHouse insert, so ClickHouse rows stay plain.
 
 An erasure page deletes, in its transaction and after its rows, the key of each of its
-memories that no head or revision still holds ([erasure](#erasure)): a user's page
-leaves the rows of a memory's other identities, and their key with them. The deleted key
-stays in its partition's dead row until the partition is rewritten, so a base backup or
-WAL archived before that rewrite can still hold it: the ciphertext left in freed pages,
-the WAL and base backups is unreadable once the key's partition is rewritten and the
-backups and WAL archived before the rewrite have expired. An org's deletion deletes its
-keys after every table a sealed row lives in.
+memories that no head or revision still holds ([erasure](#erasure)): a user's page leaves
+the rows of a memory's other identities, and their key with them. The deleted key stays in
+its partition's dead row until the partition is rewritten, and in the base backups and WAL
+archived before then: the ciphertext left in freed pages, the WAL and base backups is
+unreadable once that rewrite has run and those backups and WAL have expired. An org's
+deletion deletes its keys after every table a sealed row lives in.
 
 No build writes a key or a sealed row, or rewrites a key partition, yet: the readers and
 the erasure come first. Knowledge payloads and replay answers are not sealed yet.

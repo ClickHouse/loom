@@ -1,11 +1,11 @@
 -- One random 32-byte key per memory in its namespace: a memory row stored sealed holds its
 -- content as AES-256-GCM ciphertext under it (docs/architecture/storage-authority.md,
--- "Content keys"). An erasure deletes a memory's key with its last row, in the
--- transaction that deletes the rows. The key stays in its partition's dead row until the
--- partition is rewritten, so the ciphertext left in freed pages, the WAL and base backups
--- no longer opens once that rewrite has run and the backups and WAL archived before it
--- have expired. No build writes a key or a sealed row yet: the readers and the erasure
--- ship first.
+-- "Content keys"). An erasure deletes a memory's key with its last row, in the transaction
+-- that deletes the rows. The key stays in its partition's dead row until the partition is
+-- rewritten, and in the base backups and WAL archived before then: the ciphertext left in
+-- freed pages, the WAL and base backups is unreadable once that rewrite has run and those
+-- backups and WAL have expired. No build writes a key or a sealed row yet: the readers and
+-- the erasure ship first.
 --
 -- By namespace: a namespace restored from another's snapshot keeps the memory ids, and its
 -- rows are sealed under keys of its own. Hash-partitioned by org, so an org's keys, and

@@ -325,7 +325,7 @@ async def _erase_page(
         )
         # In the rows' transaction, so the key goes with them. The ciphertext they leave in
         # freed pages and backups stays readable until the key's partition is rewritten and
-        # the backups and WAL archived before the rewrite expire (storage-authority.md).
+        # the backups and WAL archived before then expire (storage-authority.md).
         await conn.execute(_DELETE_KEYS, *args[:3])
         if last:
             await _mark_step(conn, org)

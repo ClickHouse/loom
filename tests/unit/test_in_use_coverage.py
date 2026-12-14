@@ -154,7 +154,7 @@ def _names_a_namespace(column: str) -> bool:
 def _keyed_by_name(sql: str) -> set[str]:
     out: set[str] = set()
     for m in _CREATE.finditer(sql):
-        # To the column list's closing line, `);`, `)` or `) WITH (...);`.
+        # The column list ends at the first line that starts with `)`.
         body = sql[m.end() :].split("\n)", 1)[0]
         if any(_names_a_namespace(c) for c in re.findall(r"^\s*`?(\w+)`?\s", body, re.M)):
             out.add(m.group(1))
