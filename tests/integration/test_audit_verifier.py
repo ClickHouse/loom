@@ -269,6 +269,8 @@ async def own_pg(monkeypatch: pytest.MonkeyPatch) -> Any:
     from tests.integration._pg_database import own_database
 
     async with own_database() as dsn:
+        # A pool an earlier test opened on this loop still points at the shared database.
+        await pg.close_pool()
         monkeypatch.setattr(settings, "pg_dsn", dsn)
         monkeypatch.setattr(settings, "storage_authority", "postgres")
         try:

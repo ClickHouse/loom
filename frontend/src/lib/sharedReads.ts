@@ -30,6 +30,7 @@ import {
 } from "../api";
 import { hasAutoResolved } from "../api/audit";
 import { countSkillDrafts } from "../api/skillDrafts";
+import { readUpstreamProbe, type UpstreamProbe } from "../api/upstreamProbe";
 import { isRecord } from "./guards";
 
 const cache = new Map<string, { at: number; p: Promise<unknown> }>();
@@ -135,4 +136,25 @@ export function sharedReviewCount(id: Pick<Identity, "org" | "namespace">, fresh
   const key = `review_count:${id.org}/${id.namespace}`;
   if (fresh) cache.delete(key);
   return shared(key, 25_000, () => countReview({ org: id.org, namespace: id.namespace }, { fresh }));
+}
+
+// Whether each namespace may hold an edge that raises upstream notes, as the last probe
+// answered: where it holds none, no surface reads what rests on a memory.
+const upstreamEdges = new Map<string, boolean | null>();
+
+/** The namespace's upstream counts (`readUpstreamProbe`), once per 25 s for every asker: the
+ *  sidebar's Review queue dot and the Review queue's Upstream changes tab ask the same. */
+export function sharedUpstreamProbe(id: Pick<Identity, "org" | "namespace">): Promise<UpstreamProbe> {
+  const scope = `${id.org}/${id.namespace}`;
+  return shared(`upstream_probe:${scope}`, 25_000, async () => {
+    const probe = await readUpstreamProbe(id);
+    upstreamEdges.set(scope, probe.edges);
+    return probe;
+  });
+}
+
+/** What the last probe of the namespace said of its watched edges: false when it holds
+ *  none, null when that could not be read, undefined before any probe answered. */
+export function knownUpstreamEdges(id: Pick<Identity, "org" | "namespace">): boolean | null | undefined {
+  return upstreamEdges.get(`${id.org}/${id.namespace}`);
 }

@@ -1366,6 +1366,85 @@ def test_consolidate_out_sends_a_dry_run_and_writes_the_file(
     assert out_file.stat().st_mode & 0o777 == 0o600
 
 
+_PREVIEW_OPTIONS = (
+    ("--limit", "500"),
+    ("--min-age-seconds", "0"),
+    ("--similarity-threshold", "0.9"),
+)
+
+
+def test_consolidate_out_sends_the_preview_options_given(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Each option is sent under its own field beside the dry run, a 0 included: an age
+    of 0 seconds is a value, not a flag left out."""
+    wire = _wired(monkeypatch, tmp_path, _Merges(_previewed(1)))
+    options = [word for option in _PREVIEW_OPTIONS for word in option]
+    code, _, _ = _merge(capsys, "--out", str(tmp_path / "clusters.json"), *options)
+    assert code == 0
+    assert wire.calls == [
+        (
+            "memory.consolidate",
+            {
+                "org": "acme",
+                "namespace": "team",
+                "agent": "bot",
+                "user_id": "-",
+                "session_id": "-",
+                "run_id": "-",
+                "dry_run": True,
+                "limit": 500,
+                "min_age_seconds": 0,
+                "similarity_threshold": 0.9,
+            },
+        )
+    ]
+
+
+@pytest.mark.parametrize("option", _PREVIEW_OPTIONS)
+def test_the_preview_options_are_refused_beside_apply(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    option: tuple[str, str],
+) -> None:
+    """An apply writes each cluster as previewed, so an option of the preview beside it
+    is refused, not dropped: before the file is read and before any request."""
+    wire = _wired(monkeypatch, tmp_path, _Merges(_previewed(1)))
+    refusal = (
+        "loom memory: --limit, --min-age-seconds and --similarity-threshold are flags of the "
+        "preview: use them with --out\n"
+    )
+    for path in (_file(tmp_path, _previewed(1)), str(tmp_path / "absent.json")):
+        code, out, err = _merge(capsys, "--apply", path, *option, *_only(1))
+        assert (code, out, err) == (1, "", refusal)
+    assert wire.calls == []
+
+
+@pytest.mark.parametrize(
+    "option",
+    [
+        ("--similarity-threshold", "1.5"),
+        ("--similarity-threshold", "nan"),
+        ("--limit", "many"),
+        ("--min-age-seconds", "1.5"),
+    ],
+)
+def test_a_preview_option_that_is_no_number_is_a_usage_error(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    option: tuple[str, str],
+) -> None:
+    """A value that cannot be sent as the field's type is refused by the parser. A whole
+    number outside the operation's bounds is the server's to refuse."""
+    wire = _wired(monkeypatch, tmp_path, _Merges(_previewed(1)))
+    with pytest.raises(SystemExit) as ei:
+        _merge(capsys, "--out", str(tmp_path / "clusters.json"), *option)
+    assert ei.value.code == 2 and wire.calls == []
+    assert f"argument {option[0]}: " in capsys.readouterr().err
+
+
 def test_consolidate_out_says_what_the_preview_costs(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1817,3 +1896,7 @@ def test_the_consolidate_help_names_the_three_forms(capsys: pytest.CaptureFixtur
     assert "loom memory consolidate --namespace team --agent bot --out clusters.json" in printed
     assert "--apply clusters.json --only <hash>" in printed
     assert "The command has no form that merges every cluster." in printed
+    # The preview's options are flags of the command: the help sends nobody to `loom call`.
+    assert "--out clusters.json \\ --limit 1000 --similarity-threshold 0.9" in printed
+    assert "--min-age-seconds N" in printed and "--similarity-threshold X" in printed
+    assert "loom call memory.consolidate" not in printed

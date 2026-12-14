@@ -28,6 +28,7 @@ import { STARTERS_WAIT } from "./assistant/startersWait";
 import { MemoryCard } from "../components/MemoryCard";
 import { DisputeChip } from "../components/DisputeChip";
 import { SearchScores, SearchWhy } from "../components/SearchWhy";
+import { UpstreamBadge } from "../components/UpstreamBadge";
 import { IconButton } from "../components/IconButton";
 import { Alert, ListRow, LoadingSkeleton, PageHeader, SectionHeading } from "../components/ui";
 import { ListPager, usePageSize } from "../components/ui/ListPager";
@@ -589,11 +590,22 @@ function MemoryList({ onTime }: { onTime: (next: PastTime) => void }) {
       const hit = searchWhy.get(id);
       const at = rank.get(id);
       if (hit && at && hit.version_text && hit.version_text === row.version_text) {
-        // A disputed definition says so on its row, not only inside "Why this result".
+        // A disputed definition says so on its row, not only inside "Why this result", as
+        // does a row whose upstream changed.
         scores.set(
           id,
           <>
-            <SearchScores hit={hit} /> <DisputeChip hit={hit} />
+            <SearchScores hit={hit} /> <DisputeChip hit={hit} />{" "}
+            <UpstreamBadge
+              hit={hit}
+              row={{
+                namespace: row.namespace || identity.namespace,
+                key: row.memory_key,
+                agent: row.agent ?? "",
+                user_id: row.user_id ?? "-",
+                session_id: row.session_id ?? "-",
+              }}
+            />
           </>,
         );
         asides.set(id, <SearchWhy hit={hit} rank={at} />);
