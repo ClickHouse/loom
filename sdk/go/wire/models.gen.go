@@ -6343,10 +6343,12 @@ type FindingEvidence struct {
 
 // FindingSection is a model used by Loom operations.
 type FindingSection struct {
-	SourceURI string  `json:"source_uri"`
-	Section   string  `json:"section"`
-	Detail    *string `json:"detail,omitempty"`
-	Line      *int64  `json:"line,omitempty"`
+	SourceURI   string  `json:"source_uri"`
+	Section     string  `json:"section"`
+	Detail      *string `json:"detail,omitempty"`
+	Line        *int64  `json:"line,omitempty"`
+	Group       *int64  `json:"group,omitempty"`
+	Boilerplate *bool   `json:"boilerplate,omitempty"`
 }
 
 // Gap is a model used by Loom operations.
@@ -8108,12 +8110,14 @@ type KnowledgeIngestStatusOutput struct {
 
 // KnowledgeInspectInput is the request to knowledge.inspect.
 type KnowledgeInspectInput struct {
-	Org          string           `json:"org"`
-	Namespace    string           `json:"namespace"`
-	SampleLimit  *int64           `json:"sample_limit,omitempty"`
-	SourceURI    *string          `json:"source_uri,omitempty"`
-	Finding      *string          `json:"finding,omitempty"`
-	SampleCursor Optional[string] `json:"sample_cursor,omitempty"`
+	Org                 string           `json:"org"`
+	Namespace           string           `json:"namespace"`
+	SampleLimit         *int64           `json:"sample_limit,omitempty"`
+	SourceURI           *string          `json:"source_uri,omitempty"`
+	Finding             *string          `json:"finding,omitempty"`
+	SampleCursor        Optional[string] `json:"sample_cursor,omitempty"`
+	DocumentBudgetBytes *int64           `json:"document_budget_bytes,omitempty"`
+	SectionBudgetBytes  *int64           `json:"section_budget_bytes,omitempty"`
 }
 
 // KnowledgeInspectOutput is the response from knowledge.inspect.
@@ -9637,6 +9641,7 @@ type KnowledgeUpdateMetadataInput struct {
 	Tags             Optional[[]string]    `json:"tags,omitempty"`
 	AutoAnchors      Optional[bool]        `json:"auto_anchors,omitempty"`
 	Replaces         Optional[[]string]    `json:"replaces,omitempty"`
+	Check            Optional[bool]        `json:"check,omitempty"`
 	Reindex          *bool                 `json:"reindex,omitempty"`
 	ExpectedRevision Optional[int64]       `json:"expected_revision,omitempty"`
 	Confirm          Optional[[]ConfirmIn] `json:"confirm,omitempty"`
@@ -9663,6 +9668,7 @@ type KnowledgeUpdateMetadataOutput struct {
 	Description     *string                   `json:"description,omitempty"`
 	Tags            *[]string                 `json:"tags,omitempty"`
 	AutoAnchors     *bool                     `json:"auto_anchors,omitempty"`
+	Check           *bool                     `json:"check,omitempty"`
 	ChunksReindexed *int64                    `json:"chunks_reindexed,omitempty"`
 	ConfirmResults  *[]ConfirmResultOut       `json:"confirm_results,omitempty"`
 	Note            *string                   `json:"note,omitempty"`

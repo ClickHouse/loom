@@ -4449,6 +4449,11 @@ fn knowledge_update_metadata() {
         "knowledge.update_metadata:auto_anchors"
     );
     assert_eq!(
+        encoded["check"],
+        serde_json::from_str::<serde_json::Value>("true").unwrap(),
+        "knowledge.update_metadata:check"
+    );
+    assert_eq!(
         encoded["chunks_reindexed"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "knowledge.update_metadata:chunks_reindexed"

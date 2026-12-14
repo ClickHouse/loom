@@ -2,7 +2,8 @@
 method over a running server's `knowledge.vector_search_status` and
 `knowledge.vector_search_set` ops, as the token's principal. `set` is a dry run unless
 `--apply` is passed: it prints the benchmark's recall beside its time, the estimate for
-the namespace and any refusal, and changes nothing."""
+the namespace and any refusal, and changes nothing. With `--json` either command prints
+the op's answer."""
 
 from __future__ import annotations
 
@@ -47,6 +48,7 @@ def register_knowledge_vector_search_cli(ksub: Any) -> None:
         "large namespace, stores the vectors a second time",
     )
     p_set.add_argument("--apply", action="store_true", help="Set the method")
+    p_set.add_argument("--json", action="store_true", help="Print the op's answer as JSON")
     p_set.set_defaults(func=_cmd_set)
 
 
@@ -118,6 +120,8 @@ def _cmd_status(args: argparse.Namespace) -> int:
 
 
 def _cmd_set(args: argparse.Namespace) -> int:
+    # Only `--apply` sends the write. `--json` changes what is printed: with no `show`,
+    # `_call` prints the op's answer as JSON.
     body = {"method": args.method, "dry_run": not args.apply}
     show = _show_set if args.apply else _show_dry_run
-    return _call(args, "knowledge.vector_search_set", body, show=show)
+    return _call(args, "knowledge.vector_search_set", body, show=None if args.json else show)

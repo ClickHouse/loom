@@ -1361,15 +1361,17 @@ def _not_found(input: KnowledgeUpdateMetadataInput) -> Exception:
 
 
 def _edits(input: KnowledgeUpdateMetadataInput, row: DocumentRow) -> tuple[dict[str, Any], bool]:
-    """The title, description, tags and automatic-anchor switch the edit leaves on `row`
-    (None keeps the stored one), and whether any changed. A change of a sync-written
-    document's `source:*` tags is refused (`_require_source_tags_kept`)."""
+    """The title, description, tags, automatic-anchor switch and content-check switch the
+    edit leaves on `row` (None keeps the stored one), and whether any changed. A change of
+    a sync-written document's `source:*` tags is refused (`_require_source_tags_kept`)."""
     off = row.auto_anchors_off if input.auto_anchors is None else int(not input.auto_anchors)
+    check_off = row.check_off if input.check is None else int(not input.check)
     edited: dict[str, Any] = {
         "title": row.title if input.title is None else input.title,
         "description": row.description if input.description is None else input.description,
         "tags": list(row.tags if input.tags is None else input.tags),
         "auto_anchors_off": off,
+        "check_off": check_off,
     }
     _require_source_tags_kept(row, writer_actor(), row.actor, edited["tags"])
     stored = {
@@ -1377,6 +1379,7 @@ def _edits(input: KnowledgeUpdateMetadataInput, row: DocumentRow) -> tuple[dict[
         "description": row.description,
         "tags": list(row.tags),
         "auto_anchors_off": row.auto_anchors_off,
+        "check_off": row.check_off,
     }
     return edited, edited != stored
 
@@ -1658,6 +1661,7 @@ def _confirm_conflict(
         description=live.description,
         tags=list(live.tags),
         auto_anchors=not live.auto_anchors_off,
+        check=not live.check_off,
         outcome="conflict",
         revision=live.revision,
         written=False,
@@ -1694,6 +1698,7 @@ def _metadata_settled(
         description=live.description,
         tags=list(live.tags),
         auto_anchors=not live.auto_anchors_off,
+        check=not live.check_off,
         chunks_reindexed=0,
         outcome=settled.outcome,
         revision=settled.live.revision,
@@ -1758,6 +1763,7 @@ async def handle_knowledge_update_metadata(
         description=edit.edited["description"],
         tags=edit.edited["tags"],
         auto_anchors=not edit.edited["auto_anchors_off"],
+        check=not edit.edited["check_off"],
         chunks_reindexed=0 if reindexed is None else reindexed.chunks_superseded,
         outcome="updated" if stored else "unchanged",
         revision=edit.live.revision if reindexed is None else reindexed.revision,

@@ -53,6 +53,9 @@ class ParseRow(TypedDict):
     md_links_cut: int  # 1 when the text holds more links than `md_links` keeps
     fm_auto_anchors: int
     fm_check: int
+    # The UTF-8 bytes of the parsed text, and of each section's body, parallel to `sections`.
+    content_bytes: int
+    section_bytes: list[int]
     anchor_warnings: str
     link_warnings: str
     explicit_anchors: int
@@ -396,7 +399,7 @@ CURRENT_SQL = (
 )
 _LIVE_DOCUMENTS = (
     "SELECT source_uri, {cols} FROM loom.documents FINAL WHERE org = {{org:String}}"
-    " AND namespace = {{ns:String}}{one} AND superseded_at IS NULL"
+    " AND namespace = {{ns:String}}{one} AND superseded_at IS NULL{checked}"
 )
 
 
@@ -405,16 +408,17 @@ def _one(column: str, source_uri: str) -> str:
     return f" AND {column} = {{uri:String}}" if source_uri else ""
 
 
-def _current_of_live(source_uri: str) -> str:
+def _current_of_live(source_uri: str, *, checked: bool = False) -> str:
     """CURRENT_SQL as a semi-join on `p`, the records current for the namespace's live
-    documents or for the one at `source_uri`: two key-prefix reads of light columns, never
+    documents or for the one at `source_uri` (with `checked`, only those the content
+    checks measure: `check_off` unset): two key-prefix reads of light columns, never
     `content`, point reads for one document."""
-    one = _one("source_uri", source_uri)
+    kw = {"one": _one("source_uri", source_uri), "checked": " AND check_off = 0" if checked else ""}
     return (
         "((p.content_sha256 != '' AND (p.source_uri, p.content_sha256) IN ("
-        + _LIVE_DOCUMENTS.format(cols="content_sha256", one=one)
+        + _LIVE_DOCUMENTS.format(cols="content_sha256", **kw)
         + ")) OR (p.content_sha256 = '' AND (p.source_uri, p.doc_version) IN ("
-        + _LIVE_DOCUMENTS.format(cols="version", one=one)
+        + _LIVE_DOCUMENTS.format(cols="version", **kw)
         + f"))){_one('p.source_uri', source_uri)}"
     )
 
@@ -424,6 +428,7 @@ class ParseCoverage(TypedDict):
     unparsed: int  # with no record current for their text
     before_links: int  # current, at a parse version before the links were stored
     links_cut: int  # current, at the links' parse version, holding more links than it keeps
+    before_bytes: int  # current, at a parse version before the sizes were stored
 
 
 async def parse_coverage(
@@ -431,12 +436,14 @@ async def parse_coverage(
     namespace: str,
     *,
     links_since: int,
+    bytes_since: int,
     source_uri: str = "",
     ch: _CHClient | None = None,
 ) -> ParseCoverage:
     """The namespace's live documents (or the one at `source_uri`), how many have no
-    record current for their text, how many have one older than `links_since`, and how
-    many have one at `links_since` or later that holds fewer links than their text."""
+    record current for their text, how many have one older than `links_since`, how many
+    have one at `links_since` or later that holds fewer links than their text, and how
+    many have one older than `bytes_since`."""
     current = f"p.source_uri != '' AND {CURRENT_SQL}"
     row = await (ch or _default_client()).query_one(
         f"""
@@ -444,7 +451,8 @@ async def parse_coverage(
                countIf(p.source_uri = '' OR NOT {CURRENT_SQL}) AS unparsed,
                countIf({current} AND p.parse_version < {{since:UInt16}}) AS before_links,
                countIf({current} AND p.parse_version >= {{since:UInt16}}
-                       AND p.md_links_cut = 1) AS links_cut
+                       AND p.md_links_cut = 1) AS links_cut,
+               countIf({current} AND p.parse_version < {{bytes_since:UInt16}}) AS before_bytes
         FROM (SELECT source_uri, version, content_sha256 FROM loom.documents FINAL
               WHERE org = {{org:String}} AND namespace = {{ns:String}}
                 AND superseded_at IS NULL{_one("source_uri", source_uri)}) AS d
@@ -454,13 +462,20 @@ async def parse_coverage(
                      AND tombstoned_at IS NULL{_one("source_uri", source_uri)}) AS p
         ON p.source_uri = d.source_uri
         """,
-        {"org": org, "ns": namespace, "uri": source_uri, "since": int(links_since)},
+        {
+            "org": org,
+            "ns": namespace,
+            "uri": source_uri,
+            "since": int(links_since),
+            "bytes_since": int(bytes_since),
+        },
     )
     return ParseCoverage(
         live=int(row["live"]) if row else 0,
         unparsed=int(row["unparsed"]) if row else 0,
         before_links=int(row["before_links"]) if row else 0,
         links_cut=int(row["links_cut"]) if row else 0,
+        before_bytes=int(row["before_bytes"]) if row else 0,
     )
 
 
@@ -598,3 +613,172 @@ async def cross_links(
         },
     )
     return _link_rows(rows)
+
+
+class OverBudgetRow(TypedDict):
+    """A document whose current record is over a budget: its size, its sections over the
+    section budget (their keys, heading paths, sizes and 0-based indexes), and what says
+    where its text is owned."""
+
+    source_uri: str
+    content_bytes: int
+    big_keys: list[str]
+    big_paths: list[list[str]]
+    big_bytes: list[int]
+    big_index: list[int]
+    tags: list[str]
+    metadata: str
+    actor: str
+    format: str
+    ingestion_id: str
+
+
+async def over_budget(
+    org: str,
+    namespace: str,
+    *,
+    bytes_since: int,
+    document_bytes: int,
+    section_bytes: int,
+    after_uri: str,
+    limit: int,
+    source_uri: str = "",
+    ch: _CHClient | None = None,
+) -> list[OverBudgetRow]:
+    """The live documents, from `after_uri` on in order and at most `limit`, whose current
+    record (at `bytes_since` or later) holds more than `document_bytes`, or a section of
+    more than `section_bytes`. A document with `check_off` or `loom-check: false` is left
+    out, and so is one ingested from a file or converted by a sync (`format`): neither is
+    written as text, and a repository's document is neither (the caller decides the owner
+    of the rest)."""
+    rows = await (ch or _default_client()).query_all(
+        f"""
+        SELECT p.source_uri AS source_uri, p.content_bytes AS content_bytes,
+               arrayFilter((k, b) -> b > {{sec:UInt32}}, p.sections.key, p.section_bytes)
+                   AS big_keys,
+               arrayFilter((s, b) -> b > {{sec:UInt32}}, p.sections.path, p.section_bytes)
+                   AS big_paths,
+               arrayFilter(b -> b > {{sec:UInt32}}, p.section_bytes) AS big_bytes,
+               arrayFilter((i, b) -> b > {{sec:UInt32}}, arrayEnumerate(p.section_bytes),
+                           p.section_bytes) AS big_index,
+               d.tags AS tags, d.metadata AS metadata, d.actor AS actor,
+               toString(d.format) AS format, d.ingestion_id AS ingestion_id
+        FROM {TABLE} AS p FINAL
+        INNER JOIN (
+            SELECT source_uri, version, content_sha256, tags, metadata, actor, format,
+                   ingestion_id
+            FROM loom.documents FINAL
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}{_one("source_uri", source_uri)}
+              AND superseded_at IS NULL AND check_off = 0 AND ingestion_id = '' AND format = ''
+        ) AS d ON d.source_uri = p.source_uri
+        WHERE p.org = {{org:String}} AND p.namespace = {{ns:String}} AND p.tombstoned_at IS NULL
+          AND {CURRENT_SQL} AND p.parse_version >= {{bytes_since:UInt16}} AND p.fm_check != 0
+          AND (p.content_bytes > {{doc:UInt32}} OR arrayExists(b -> b > {{sec:UInt32}},
+                                                               p.section_bytes))
+          AND p.source_uri >= {{after:String}}{_one("p.source_uri", source_uri)}
+        ORDER BY p.source_uri
+        LIMIT {{limit:UInt32}}
+        """,
+        {
+            "org": org,
+            "ns": namespace,
+            "uri": source_uri,
+            "bytes_since": int(bytes_since),
+            "doc": int(document_bytes),
+            "sec": int(section_bytes),
+            "after": after_uri,
+            "limit": int(limit),
+        },
+    )
+    return [
+        OverBudgetRow(
+            source_uri=str(r["source_uri"]),
+            content_bytes=int(r["content_bytes"]),
+            big_keys=[str(k) for k in r["big_keys"]],
+            big_paths=[list(p) for p in r["big_paths"]],
+            big_bytes=[int(b) for b in r["big_bytes"]],
+            big_index=[int(i) - 1 for i in r["big_index"]],
+            tags=list(r["tags"]),
+            metadata=str(r["metadata"]),
+            actor=str(r["actor"]),
+            format=str(r["format"]),
+            ingestion_id=str(r["ingestion_id"]),
+        )
+        for r in rows
+    ]
+
+
+IDENTICAL_PLACES = 50  # not a setting: the places one shared text lists, in order
+IDENTICAL_BODIES_MAX = 10_000  # not a setting: the shared texts one report reads
+
+
+class IdenticalBody(TypedDict):
+    """A section text held by two or more documents: how many, and its first places."""
+
+    body_sha256: str
+    documents: int
+    places: list[tuple[str, str]]  # (source_uri, section key), in order
+
+
+async def identical_bodies(
+    org: str,
+    namespace: str,
+    *,
+    min_chars: int,
+    source_uri: str = "",
+    ch: _CHClient | None = None,
+) -> tuple[list[IdenticalBody], bool]:
+    """The section texts of at least `min_chars` characters that the current records of
+    two or more of the namespace's live documents hold, by text hash, each with its first
+    IDENTICAL_PLACES places: documents with `check_off` or `loom-check: false` left out.
+    With `source_uri`, only the texts that document holds, its own places first. True
+    when texts past the first IDENTICAL_BODIES_MAX were left."""
+    # one document's report: the texts of its record alone, kept where its current record
+    # holds them (its places sort first)
+    own, held = (
+        (
+            f"""
+          AND tupleElement(s, 'body_sha256') IN (
+              SELECT arrayJoin(sections.body_sha256) FROM {TABLE} FINAL
+              WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                AND source_uri = {{uri:String}} AND tombstoned_at IS NULL)""",
+            " AND tupleElement(places[1], 1) = {uri:String}",
+        )
+        if source_uri
+        else ("", "")
+    )
+    rows = await (ch or _default_client()).query_all(
+        f"""
+        SELECT tupleElement(s, 'body_sha256') AS body, uniqExact(p.source_uri) AS documents,
+               arraySlice(arraySort(x -> (tupleElement(x, 1) != {{uri:String}}, x),
+                                    groupArray((p.source_uri, tupleElement(s, 'key')))),
+                          1, {{places:UInt32}}) AS places
+        FROM {TABLE} AS p FINAL
+        ARRAY JOIN p.sections AS s
+        WHERE p.org = {{org:String}} AND p.namespace = {{ns:String}} AND p.tombstoned_at IS NULL
+          AND p.fm_check != 0 AND tupleElement(s, 'body_sha256') != ''
+          AND tupleElement(s, 'end') - tupleElement(s, 'start') >= {{min_chars:UInt32}}
+          AND {_current_of_live("", checked=True)}{own}
+        GROUP BY body
+        HAVING documents >= 2{held}
+        ORDER BY body
+        LIMIT {{limit:UInt32}}
+        """,
+        {
+            "org": org,
+            "ns": namespace,
+            "uri": source_uri,
+            "min_chars": int(min_chars),
+            "places": IDENTICAL_PLACES,
+            "limit": IDENTICAL_BODIES_MAX + 1,
+        },
+    )
+    bodies = [
+        IdenticalBody(
+            body_sha256=str(r["body"]),
+            documents=int(r["documents"]),
+            places=[(str(u), str(k)) for u, k in r["places"]],
+        )
+        for r in rows[:IDENTICAL_BODIES_MAX]
+    ]
+    return bodies, len(rows) > IDENTICAL_BODIES_MAX

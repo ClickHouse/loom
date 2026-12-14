@@ -281,8 +281,9 @@ def test_the_journal_files() -> None:
         "229_document_links.sql",
         "230_document_parses_links.sql",
         "231_hidden_text_review.sql",
-        "235_code_repo_embed_exclude.sql",
-        "236_code_repo_indexing_fields.sql",
+        "232_document_check_columns.sql",
+        "236_code_repo_embed_exclude.sql",
+        "237_code_repo_indexing_fields.sql",
     ]
 
 

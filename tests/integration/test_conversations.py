@@ -893,6 +893,10 @@ async def test_undo_import_blanks_the_title_a_stopped_call_left(agent, ch_client
         ).result_rows
 
     [before] = thread_row()
+    dry = {"batch_id": batch, "dry_run": True}
+    r = await agent.call("conversation.undo_import", dry, idempotency_key=uuid.uuid4().hex)
+    assert (r["turns_removed"], r["threads"], r["more"]) == (0, 1, False)  # the title left
+    assert thread_row() == [before]
     r = await agent.call(
         "conversation.undo_import", {"batch_id": batch}, idempotency_key=uuid.uuid4().hex
     )
@@ -902,6 +906,8 @@ async def test_undo_import_blanks_the_title_a_stopped_call_left(agent, ch_client
         "conversation.undo_import", {"batch_id": batch}, idempotency_key=uuid.uuid4().hex
     )
     assert (again["turns_removed"], again["threads"], again["more"]) == (0, 0, False)
+    r = await agent.call("conversation.undo_import", dry, idempotency_key=uuid.uuid4().hex)
+    assert (r["turns_removed"], r["threads"], r["more"]) == (0, 0, False)
 
 
 @pytest.mark.asyncio

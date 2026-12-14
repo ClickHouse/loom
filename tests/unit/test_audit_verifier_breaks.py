@@ -18,9 +18,8 @@ from server.settings import settings
 from server.workers import pass_context
 
 L = 3600
-# The last window closes after one hour and the verifier's default grace.
 LAST = 48 * L
-NOW = LAST + L + 600
+NOW = LAST + L + 600  # the window at LAST ended the verifier's default grace ago
 
 
 def _row(
@@ -206,7 +205,7 @@ async def test_a_late_pass_walks_the_missed_windows_in_one_span(log: _Log) -> No
     p = log.progress()
     assert p is not None and p.through == LAST + L
     assert p.counts == {LAST - 2 * L: 3, LAST - L: 2, LAST: 1}
-    assert res.windows_closed == 3 and res.lag_seconds < 2 * L
+    assert res.windows_closed == 3 and res.lag_seconds == NOW - (LAST + L)
 
 
 @pytest.mark.asyncio
@@ -217,8 +216,7 @@ async def test_audit_verify_span_windows_caps_the_windows_one_span_walks(
     log.rows = [_row(i, at=LAST - k * L) for k in range(3) for i in range(k + 1)]
     _seed(log, v.Progress(through=LAST - 2 * L))
     with pass_context.ensure_pass("audit_verifier"):
-        # The window at LAST is the last one closed: it ended the default grace ago.
-        res = await mod.run_pass(now=LAST + L + 600)
+        res = await mod.run_pass(now=NOW)
     assert [span for span, _ in log.pages] == [(LAST - 2 * L, LAST), (LAST, LAST + L)]
     assert res.windows_closed == 3
 
@@ -301,15 +299,17 @@ async def test_a_failed_hold_read_closes_no_window_and_keeps_the_position(
     _seed(log, v.Progress(through=LAST, span=(LAST, LAST + L), at=at, checkpoints_at=0.0))
     ran = []
 
-    async def _leg(cfg: Any, result: Any, **_: Any) -> None:
-        ran.append(1)
+    async def _leg(cfg: Any, result: Any, **kw: Any) -> None:
+        ran.append(kw.get("now"))
 
     monkeypatch.setattr(mod, "run_checkpoints", _leg)
     res, ctx = await _pass()
-    assert ctx.first()[0] == "audit hold read" and log.pages == [] and ran == [1]
+    assert ctx.first()[0] == "audit hold read" and log.pages == []
+    # The leg seals by the pass's clock.
+    assert ran == [datetime.fromtimestamp(NOW, UTC)]
     p = log.progress()
     assert p is not None and (p.through, p.span, p.at) == (LAST, (LAST, LAST + L), at)
-    assert p.checkpoints_at and p.checkpoints_at > 0
+    assert p.checkpoints_at == NOW
 
 
 @pytest.mark.asyncio
