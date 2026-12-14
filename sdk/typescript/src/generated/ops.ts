@@ -5038,6 +5038,13 @@ export interface DocumentCurrent {
   written_at: string | null;
 }
 
+export interface MarkRef {
+  mark_id: string;
+  section: string;
+  cause: "code" | "source";
+  parts?: string[];
+}
+
 export interface AnchorWarningOut {
   code: "bad_syntax" | "no_repository_scope" | "limit_exceeded" | "glob_matches_nothing" | "repository_unknown" | "symbol_unresolved";
   declared?: string;
@@ -5053,6 +5060,8 @@ export interface KnowledgeAddOutput {
   written?: boolean | null;
   conflict?: boolean;
   current?: DocumentCurrent | null;
+  marks_cleared?: MarkRef[];
+  marks_open?: MarkRef[];
   note?: string;
   doc_id: string;
   chunks_created: number;
@@ -5113,6 +5122,8 @@ export interface KnowledgeBulkEntryOutcome {
   refused?: KnowledgeEntryRefusal | null;
   anchor_warnings?: AnchorWarningOut[];
   properties_skipped?: string[];
+  marks_cleared?: MarkRef[];
+  marks_open?: MarkRef[];
 }
 
 export interface KnowledgeEntryRefusal {
@@ -5706,6 +5717,7 @@ export interface MarkOut {
   trust?: "possibly_stale" | "code_changed_body" | "code_moved" | "back";
   cannot_check_note?: string;
   line?: number;
+  closed?: CloseOut | null;
 }
 
 export interface PartOut {
@@ -5738,9 +5750,9 @@ export interface PlaceOut {
 
 export interface CloseOut {
   at: string; // date-time
-  how: "text_changed" | "anchor_changed" | "auto_anchors_off" | "confirmed" | "replaced" | "section_removed" | "document_deleted" | "source_dropped" | "rebuilt" | "moved" | "scope_changed";
+  how: "text_changed" | "anchor_changed" | "auto_anchors_off" | "confirmed" | "replaced" | "section_removed" | "document_deleted" | "source_dropped" | "rebuilt" | "moved" | "scope_changed" | "interrupted";
   by: string;
-  by_kind: "person" | "agent" | "worker";
+  by_kind: "person" | "agent" | "worker" | "";
   by_channel?: string;
   note?: string;
   revision?: number;
@@ -5895,6 +5907,8 @@ export interface KnowledgeDeleteOutput {
   written?: boolean | null;
   conflict?: boolean;
   current?: DocumentCurrent | null;
+  marks_cleared?: MarkRef[];
+  marks_open?: MarkRef[];
   deleted: boolean;
   chunks_tombstoned: number;
 }
@@ -6194,6 +6208,8 @@ export interface InspectDocument {
   jobs?: SourceJobs | null;
   revisions?: DocumentRevision[] | null;
   deleted_at?: string | null;
+  stale_history?: MarkOut[] | null;
+  stale_history_more?: boolean;
 }
 
 export interface DocumentChunks {
@@ -6456,6 +6472,7 @@ export interface OutlineEntry {
   address?: string;
   section_sha256?: string;
   anchors?: AnchorOut[];
+  mark?: MarkOut | null;
 }
 
 export interface AnchorOut {
@@ -6496,6 +6513,7 @@ export interface KnowledgeOutlineOutput {
   section_content?: string | null;
   section_chunk_idxs?: number[];
   document_anchors?: AnchorOut[];
+  document_marks?: MarkOut[];
   anchor_warnings?: AnchorWarningOut[];
   scope_via?: "none" | "trunk" | "tag" | "frontmatter" | "default";
   repositories?: string[];
@@ -8549,6 +8567,11 @@ export interface KnowledgeSynthesizeOutput {
   model?: string;
 }
 
+export interface ConfirmIn {
+  section: string;
+  seen_commit?: string;
+}
+
 export interface KnowledgeUpdateMetadataInput {
   org: string;
   namespace: string;
@@ -8559,6 +8582,18 @@ export interface KnowledgeUpdateMetadataInput {
   auto_anchors?: boolean | null;
   reindex?: boolean;
   expected_revision?: number | null;
+  confirm?: ConfirmIn[] | null;
+  note?: string;
+  client_channel?: "dashboard" | "cli" | "cli_unattended" | "http";
+}
+
+export interface ConfirmResultOut {
+  index: number;
+  section: string;
+  mark_id?: string;
+  result: "cleared" | "conflict" | "skipped" | "not_open";
+  latest_commit?: string;
+  state?: string;
 }
 
 export interface KnowledgeUpdateMetadataOutput {
@@ -8567,12 +8602,16 @@ export interface KnowledgeUpdateMetadataOutput {
   written?: boolean | null;
   conflict?: boolean;
   current?: DocumentCurrent | null;
+  marks_cleared?: MarkRef[];
+  marks_open?: MarkRef[];
   updated: boolean;
   title?: string;
   description?: string;
   tags?: string[];
   auto_anchors?: boolean;
   chunks_reindexed?: number;
+  confirm_results?: ConfirmResultOut[];
+  note?: string;
 }
 
 export interface KnowledgeUpsertInput {
@@ -8601,6 +8640,8 @@ export interface KnowledgeUpsertOutput {
   written?: boolean | null;
   conflict?: boolean;
   current?: DocumentCurrent | null;
+  marks_cleared?: MarkRef[];
+  marks_open?: MarkRef[];
   note?: string;
   doc_id: string;
   chunks_created: number;
@@ -18174,7 +18215,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.suites.results", group: "knowledge", method: "suitesResults", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
   { name: "knowledge.suites.submit_results", group: "knowledge", method: "suitesSubmitResults", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "knowledge.synthesize", group: "knowledge", method: "synthesize", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false },
-  { name: "knowledge.update_metadata", group: "knowledge", method: "updateMetadata", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false, appliedFields: {"auto_anchors": "", "expected_revision": "outcome"} },
+  { name: "knowledge.update_metadata", group: "knowledge", method: "updateMetadata", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false, appliedFields: {"auto_anchors": "", "confirm": "confirm_results", "expected_revision": "outcome"} },
   { name: "knowledge.upsert", group: "knowledge", method: "upsert", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 165, audit: false, readOnly: false, appliedFields: {"expected_revision": "outcome"} },
   { name: "knowledge.vector_search_set", group: "knowledge", method: "vectorSearchSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 3500, audit: true, readOnly: false },
   { name: "knowledge.vector_search_status", group: "knowledge", method: "vectorSearchStatus", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true },

@@ -5061,6 +5061,21 @@ full stop covers it.
      `out_document_marks`, `out_document_sections` and the argument
      `session_document_tokens`; N-1's never do. A rollback leaves nothing behind.
 
+260. **Confirm and the marks a write closes**: nothing is gated and nothing stored
+     changes. N's `knowledge.update_metadata` takes `confirm`, `note` and
+     `client_channel`; N-1 names them in `ignored_args`, closes no mark and answers no
+     `confirm_results`, which `APPLIED_FIELDS` names as the proof, so the SDKs raise
+     `NotAppliedError`. N's write answers carry `marks_cleared` and `marks_open`, its
+     `knowledge.outline` `mark` and `document_marks`, its single-document
+     `knowledge.inspect` `stale_history`; N-1 serves none of them, and a client reads an
+     absent field as not served. N records the client channel of a close (`mcp`, `http`,
+     `worker`, or the one an HTTP client states) where N-1 records `worker` or nothing;
+     a history reads both. N stores a person's close through `cli_unattended` in a
+     `part_closed` event's `closer` as `agent`; N-1 knows no such channel and stores
+     every person's close as `person`. A confirm's anchor versions (anchored again, or
+     muted with `muted_at`) are rows of `loom.document_anchors` (rule 247). A rollback
+     leaves nothing behind.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

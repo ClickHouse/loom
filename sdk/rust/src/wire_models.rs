@@ -3524,6 +3524,25 @@ pub struct DocumentCurrent {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum MarkRefCause {
+    #[serde(rename = "code")]
+    Code,
+    #[serde(rename = "source")]
+    Source,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct MarkRef {
+    pub mark_id: String,
+    pub section: String,
+    pub cause: MarkRefCause,
+    #[serde(default = "default_mark_ref_parts")]
+    pub parts: Vec<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum AnchorWarningOutCode {
     #[serde(rename = "bad_syntax")]
     BadSyntax,
@@ -3607,6 +3626,10 @@ pub struct KnowledgeAddOutput {
     pub conflict: bool,
     #[serde(default = "default_knowledge_add_output_current")]
     pub current: Option<DocumentCurrent>,
+    #[serde(default = "default_knowledge_add_output_marks_cleared")]
+    pub marks_cleared: Vec<MarkRef>,
+    #[serde(default = "default_knowledge_add_output_marks_open")]
+    pub marks_open: Vec<MarkRef>,
     #[serde(default = "default_knowledge_add_output_note")]
     pub note: String,
     pub doc_id: String,
@@ -3963,7 +3986,7 @@ pub struct PlaceOut {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
-pub enum CloseOutHow {
+pub enum CloseOutHow0 {
     #[serde(rename = "text_changed")]
     TextChanged,
     #[serde(rename = "anchor_changed")]
@@ -3990,6 +4013,34 @@ pub enum CloseOutHow {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum CloseOutHow1 {
+    #[serde(rename = "interrupted")]
+    Interrupted,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum CloseOutHow {
+    Variant0(CloseOutHow0),
+    Variant1(CloseOutHow1),
+}
+impl<'de> Deserialize<'de> for CloseOutHow {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        let value = serde_json::Value::deserialize(deserializer)?;
+        if let Ok(value) = serde_json::from_value::<CloseOutHow0>(value.clone()) {
+            return Ok(Self::Variant0(value));
+        }
+        if let Ok(value) = serde_json::from_value::<CloseOutHow1>(value.clone()) {
+            return Ok(Self::Variant1(value));
+        }
+        Err(serde::de::Error::custom(
+            "no matching variant for CloseOutHow",
+        ))
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum CloseOutByKind {
     #[serde(rename = "person")]
     Person,
@@ -3997,6 +4048,8 @@ pub enum CloseOutByKind {
     Agent,
     #[serde(rename = "worker")]
     Worker,
+    #[serde(rename = "")]
+    Empty,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -4102,6 +4155,8 @@ pub struct MarkOut {
     pub cannot_check_note: String,
     #[serde(default = "default_mark_out_line")]
     pub line: Integer,
+    #[serde(default = "default_mark_out_closed")]
+    pub closed: Option<CloseOut>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -30944,6 +30999,10 @@ pub struct KnowledgeBulkEntryOutcome {
     pub anchor_warnings: Vec<AnchorWarningOut>,
     #[serde(default = "default_knowledge_bulk_entry_outcome_properties_skipped")]
     pub properties_skipped: Vec<String>,
+    #[serde(default = "default_knowledge_bulk_entry_outcome_marks_cleared")]
+    pub marks_cleared: Vec<MarkRef>,
+    #[serde(default = "default_knowledge_bulk_entry_outcome_marks_open")]
+    pub marks_open: Vec<MarkRef>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -33476,6 +33535,10 @@ pub struct KnowledgeDeleteOutput {
     pub conflict: bool,
     #[serde(default = "default_knowledge_delete_output_current")]
     pub current: Option<DocumentCurrent>,
+    #[serde(default = "default_knowledge_delete_output_marks_cleared")]
+    pub marks_cleared: Vec<MarkRef>,
+    #[serde(default = "default_knowledge_delete_output_marks_open")]
+    pub marks_open: Vec<MarkRef>,
     pub deleted: bool,
     pub chunks_tombstoned: Integer,
 }
@@ -34506,6 +34569,10 @@ pub struct InspectDocument {
     pub revisions: Option<Vec<DocumentRevision>>,
     #[serde(default = "default_inspect_document_deleted_at")]
     pub deleted_at: Option<String>,
+    #[serde(default = "default_inspect_document_stale_history")]
+    pub stale_history: Option<Vec<MarkOut>>,
+    #[serde(default = "default_inspect_document_stale_history_more")]
+    pub stale_history_more: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -35341,6 +35408,8 @@ pub struct OutlineEntry {
     pub section_sha256: String,
     #[serde(default = "default_outline_entry_anchors")]
     pub anchors: Vec<AnchorOut>,
+    #[serde(default = "default_outline_entry_mark")]
+    pub mark: Option<MarkOut>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -35432,6 +35501,8 @@ pub struct KnowledgeOutlineOutput {
     pub section_chunk_idxs: Vec<Integer>,
     #[serde(default = "default_knowledge_outline_output_document_anchors")]
     pub document_anchors: Vec<AnchorOut>,
+    #[serde(default = "default_knowledge_outline_output_document_marks")]
+    pub document_marks: Vec<MarkOut>,
     #[serde(default = "default_knowledge_outline_output_anchor_warnings")]
     pub anchor_warnings: Vec<AnchorWarningOut>,
     #[serde(default = "default_knowledge_outline_output_scope_via")]
@@ -43310,6 +43381,33 @@ pub enum KnowledgeUpdateMetadataOutputOutcome {
     Updated,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum ConfirmResultOutResult {
+    #[serde(rename = "cleared")]
+    Cleared,
+    #[serde(rename = "conflict")]
+    Conflict,
+    #[serde(rename = "skipped")]
+    Skipped,
+    #[serde(rename = "not_open")]
+    NotOpen,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ConfirmResultOut {
+    pub index: Integer,
+    pub section: String,
+    #[serde(default = "default_confirm_result_out_mark_id")]
+    pub mark_id: String,
+    pub result: ConfirmResultOutResult,
+    #[serde(default = "default_confirm_result_out_latest_commit")]
+    pub latest_commit: String,
+    #[serde(default = "default_confirm_result_out_state")]
+    pub state: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct KnowledgeUpdateMetadataOutput {
@@ -43323,6 +43421,10 @@ pub struct KnowledgeUpdateMetadataOutput {
     pub conflict: bool,
     #[serde(default = "default_knowledge_update_metadata_output_current")]
     pub current: Option<DocumentCurrent>,
+    #[serde(default = "default_knowledge_update_metadata_output_marks_cleared")]
+    pub marks_cleared: Vec<MarkRef>,
+    #[serde(default = "default_knowledge_update_metadata_output_marks_open")]
+    pub marks_open: Vec<MarkRef>,
     pub updated: bool,
     #[serde(default = "default_knowledge_update_metadata_output_title")]
     pub title: String,
@@ -43334,6 +43436,47 @@ pub struct KnowledgeUpdateMetadataOutput {
     pub auto_anchors: bool,
     #[serde(default = "default_knowledge_update_metadata_output_chunks_reindexed")]
     pub chunks_reindexed: Integer,
+    #[serde(default = "default_knowledge_update_metadata_output_confirm_results")]
+    pub confirm_results: Vec<ConfirmResultOut>,
+    #[serde(default = "default_knowledge_update_metadata_output_note")]
+    pub note: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ConfirmIn {
+    pub section: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub seen_commit: Option<String>,
+}
+impl ConfirmIn {
+    pub fn new(section: impl Into<String>) -> Self {
+        Self {
+            section: section.into(),
+            seen_commit: None,
+        }
+    }
+    pub fn seen_commit(mut self, seen_commit: impl Into<String>) -> Self {
+        self.seen_commit = Some(seen_commit.into());
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum KnowledgeUpdateMetadataInputClientChannel {
+    #[serde(rename = "dashboard")]
+    Dashboard,
+    #[serde(rename = "cli")]
+    Cli,
+    #[serde(rename = "cli_unattended")]
+    CliUnattended,
+    #[serde(rename = "http")]
+    Http,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -43388,6 +43531,24 @@ pub struct KnowledgeUpdateMetadataInput {
         deserialize_with = "present_nullable"
     )]
     pub expected_revision: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub confirm: Option<Option<Vec<ConfirmIn>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub note: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub client_channel: Option<KnowledgeUpdateMetadataInputClientChannel>,
 }
 impl KnowledgeUpdateMetadataInput {
     pub fn new(source_uri: impl Into<String>) -> Self {
@@ -43401,6 +43562,9 @@ impl KnowledgeUpdateMetadataInput {
             auto_anchors: None,
             reindex: None,
             expected_revision: None,
+            confirm: None,
+            note: None,
+            client_channel: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -43455,6 +43619,25 @@ impl KnowledgeUpdateMetadataInput {
         self.expected_revision = Some(None);
         self
     }
+    pub fn confirm(mut self, confirm: Vec<ConfirmIn>) -> Self {
+        self.confirm = Some(Some(confirm));
+        self
+    }
+    pub fn confirm_null(mut self) -> Self {
+        self.confirm = Some(None);
+        self
+    }
+    pub fn note(mut self, note: impl Into<String>) -> Self {
+        self.note = Some(note.into());
+        self
+    }
+    pub fn client_channel(
+        mut self,
+        client_channel: KnowledgeUpdateMetadataInputClientChannel,
+    ) -> Self {
+        self.client_channel = Some(client_channel);
+        self
+    }
     pub async fn send(
         self,
         client: &crate::Client,
@@ -43494,6 +43677,10 @@ pub struct KnowledgeUpsertOutput {
     pub conflict: bool,
     #[serde(default = "default_knowledge_upsert_output_current")]
     pub current: Option<DocumentCurrent>,
+    #[serde(default = "default_knowledge_upsert_output_marks_cleared")]
+    pub marks_cleared: Vec<MarkRef>,
+    #[serde(default = "default_knowledge_upsert_output_marks_open")]
+    pub marks_open: Vec<MarkRef>,
     #[serde(default = "default_knowledge_upsert_output_note")]
     pub note: String,
     pub doc_id: String,
@@ -86018,6 +86205,15 @@ fn default_knowledge_add_output_conflict() -> bool {
 fn default_knowledge_add_output_current() -> Option<DocumentCurrent> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_mark_ref_parts() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_add_output_marks_cleared() -> Vec<MarkRef> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_add_output_marks_open() -> Vec<MarkRef> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_knowledge_add_output_note() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -86221,6 +86417,9 @@ fn default_mark_out_cannot_check_note() -> String {
 }
 fn default_mark_out_line() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_mark_out_closed() -> Option<CloseOut> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_get_output_stale_sections() -> Option<Vec<MarkOut>> {
     serde_json::from_str("null").expect("schema default")
@@ -90604,6 +90803,12 @@ fn default_knowledge_bulk_entry_outcome_anchor_warnings() -> Vec<AnchorWarningOu
 fn default_knowledge_bulk_entry_outcome_properties_skipped() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_knowledge_bulk_entry_outcome_marks_cleared() -> Vec<MarkRef> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_bulk_entry_outcome_marks_open() -> Vec<MarkRef> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_knowledge_bulk_add_output_outcomes() -> Option<Vec<KnowledgeBulkEntryOutcome>> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -91078,6 +91283,12 @@ fn default_knowledge_delete_output_conflict() -> bool {
 fn default_knowledge_delete_output_current() -> Option<DocumentCurrent> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_delete_output_marks_cleared() -> Vec<MarkRef> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_delete_output_marks_open() -> Vec<MarkRef> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_knowledge_format_extensions() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -91298,6 +91509,12 @@ fn default_inspect_document_revisions() -> Option<Vec<DocumentRevision>> {
 fn default_inspect_document_deleted_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_inspect_document_stale_history() -> Option<Vec<MarkOut>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_inspect_document_stale_history_more() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
 fn default_knowledge_inspect_output_listed() -> Vec<InspectDocument> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -91493,6 +91710,9 @@ fn default_anchor_out_checked_commit() -> String {
 fn default_outline_entry_anchors() -> Vec<AnchorOut> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_outline_entry_mark() -> Option<MarkOut> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_knowledge_outline_output_sections() -> Vec<OutlineEntry> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -91503,6 +91723,9 @@ fn default_knowledge_outline_output_section_chunk_idxs() -> Vec<Integer> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_knowledge_outline_output_document_anchors() -> Vec<AnchorOut> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_outline_output_document_marks() -> Vec<MarkOut> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_knowledge_outline_output_anchor_warnings() -> Vec<AnchorWarningOut> {
@@ -92626,6 +92849,12 @@ fn default_knowledge_update_metadata_output_conflict() -> bool {
 fn default_knowledge_update_metadata_output_current() -> Option<DocumentCurrent> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_update_metadata_output_marks_cleared() -> Vec<MarkRef> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_update_metadata_output_marks_open() -> Vec<MarkRef> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_knowledge_update_metadata_output_title() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -92641,6 +92870,21 @@ fn default_knowledge_update_metadata_output_auto_anchors() -> bool {
 fn default_knowledge_update_metadata_output_chunks_reindexed() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
+fn default_confirm_result_out_mark_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_confirm_result_out_latest_commit() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_confirm_result_out_state() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_knowledge_update_metadata_output_confirm_results() -> Vec<ConfirmResultOut> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_update_metadata_output_note() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
 fn default_knowledge_upsert_output_outcome() -> Option<KnowledgeUpsertOutputOutcome> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -92655,6 +92899,12 @@ fn default_knowledge_upsert_output_conflict() -> bool {
 }
 fn default_knowledge_upsert_output_current() -> Option<DocumentCurrent> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_upsert_output_marks_cleared() -> Vec<MarkRef> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_upsert_output_marks_open() -> Vec<MarkRef> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_knowledge_upsert_output_note() -> String {
     serde_json::from_str("\"\"").expect("schema default")

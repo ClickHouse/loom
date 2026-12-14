@@ -343,6 +343,29 @@ REFUSALS: dict[str, str] = {
         "not working in that repository, tell the user). The mark clears when the commit "
         "reaches trunk; never confirm a section you changed in an unmerged branch."
     ),
+    # A confirm whose `seen_commit` is not the mark's latest commit (`{commit}` at 12
+    # characters); nothing of the call was written.
+    "confirm_moved_on": (
+        "Not confirmed: {section} changed again in {commit}. Read that change first."
+    ),
+    # A confirm by a caller who cannot read a repository of the mark (403); it names none.
+    "cannot_read_change": (
+        "Not confirmed: you cannot read the change behind this mark. Tell the user; someone "
+        "who can read it must check the section."
+    ),
+    # A confirm from an agent without a note (422).
+    "confirm_note_required": (
+        "Not confirmed: say in note why the section still holds after the change."
+    ),
+    # A confirm entry whose section address names no section, or several (422).
+    "confirm_section_unknown": (
+        'confirm[{index}]: no single section of {uri} is addressed as "{section}"; use the '
+        'heading path joined with " > ".'
+    ),
+    # A confirm entry without a 7-40 hex `seen_commit` (422).
+    "confirm_seen_commit_required": (
+        "confirm[{index}]: send seen_commit, the commit you read the change at."
+    ),
 }
 
 _WORKER_PREFIX = "worker:"
@@ -469,7 +492,7 @@ class ServedPart:
 
 @dataclass(frozen=True)
 class ServedMark:
-    """One open mark as one reader is told it."""
+    """One mark as one reader is told it: an open one, or an episode of a history."""
 
     mark_id: str
     cause: Literal["code", "source"]
@@ -495,6 +518,8 @@ class ServedMark:
     parts: tuple[ServedPart, ...]
     # every open changed part is a body change its repository labels instead of demoting
     body_label: bool
+    # how a closed episode closed; None while open
+    closed: ServedClose | None = None
 
     @property
     def open_parts(self) -> list[ServedPart]:

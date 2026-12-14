@@ -527,15 +527,8 @@ def test_a_deleted_document_closes_its_marks_document_deleted_through_the_worker
     assert (
         asyncio.run(anchor_reconcile._plan(_deleted_row(), at, anchoring.WaveReads({}))) == "plan"
     )
-    close = seen["close"]
-    assert seen["address"] == (ORG, "docs", "doc://gone.md") and seen["writer"] == "agent:bot"
-    assert (close.how, close.by, close.by_kind, close.channel, close.at) == (
-        "document_deleted",
-        "agent:bot",
-        "agent",
-        "worker",
-        at,
-    )
+    assert seen["address"] == (ORG, "docs", "doc://gone.md")
+    assert (seen["writer"], seen["at"], seen["channel"]) == ("agent:bot", at, "worker")
 
 
 async def test_rows_pick_a_live_document_behind_and_a_deleted_one_whose_record_lives(

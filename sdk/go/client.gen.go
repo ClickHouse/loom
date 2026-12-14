@@ -770,6 +770,12 @@ type CollectionMoveOutput = wire.CollectionMoveOutput
 // CompareBlock is a model used by Loom operations.
 type CompareBlock = wire.CompareBlock
 
+// ConfirmIn is a model used by Loom operations.
+type ConfirmIn = wire.ConfirmIn
+
+// ConfirmResultOut is a model used by Loom operations.
+type ConfirmResultOut = wire.ConfirmResultOut
+
 // ConflictBacklog is a model used by Loom operations.
 type ConflictBacklog = wire.ConflictBacklog
 
@@ -2467,6 +2473,9 @@ type MCPUse = wire.MCPUse
 
 // MarkOut is a model used by Loom operations.
 type MarkOut = wire.MarkOut
+
+// MarkRef is a model used by Loom operations.
+type MarkRef = wire.MarkRef
 
 // MemoryAgentsListInput is the request to memory.agents_list.
 type MemoryAgentsListInput = wire.MemoryAgentsListInput

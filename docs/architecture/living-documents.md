@@ -401,7 +401,8 @@ change of whitespace or markup only sets `format_only`), its anchor declaration 
 `document_deleted`), or the document moves (`moved`). A renamed or relocated section keeps
 its mark: its parts are re-keyed with its anchors. The mark closes when its last part
 does. Each close records who wrote the change, the commit that last changed a repository
-document's file and its author, and the channel (`worker` for a worker's write).
+document's file and its author, and the client channel
+([clearing and history](#clearing-and-history)).
 
 A move carries the open marks and the anchors to where the document went. A restore less
 than six days after its delete brings back what the delete closed and tombstoned; a later
@@ -736,9 +737,10 @@ minute). Search runs both rounds beside its own document read (`hit_documents.fi
 `context.pack` beside the read of its passages' documents (`hit_marks.mark_passages`),
 whose rows also give a worker copy's source state, and `knowledge.get` starts the first
 beside its row read. A page with no open mark and no anchored document reads nothing past
-round one. A get's answer names no tracking section, so its read (`tracking=False`) skips
-the tracking read, a FINAL read of the anchors table, and its round two reads only for the
-repositories its open code marks name: a document with none has no round two.
+round one. The answers of a get, an outline and a document's history name no tracking
+section, so their reads (`tracking=False`) skip the tracking read, a FINAL read of the
+anchors table, and their round two reads only for the repositories their code marks name:
+a document with none has no round two.
 `tests/integration/test_hit_marks_latency.py` holds a get of a marked document to the
 get's 30 ms p99 budget. A failed read degrades (`knowledge.search marks_unread`) and
 serves every hit's code as `unknown`, never fresh.
@@ -811,6 +813,88 @@ queued earlier (or by the previous build) is judged again before it is parsed an
 the claim at publish, and fails `mirrored_from_repository`. A change without new text
 (metadata, delete, move, restore) is allowed: the next mirror pass writes the file's
 text again.
+
+## Clearing and history
+
+**What a write answers.** Each document write's plan knows the open marks it read under
+the claim and every transition it makes (`MarkPlan.changes`); `mark_refs.settled` turns
+them into the answer's `marks_cleared` (each mark with the parts this write closed) and
+`marks_open` (the document's marks open after it), named by the sections of the text the
+write stored. A plan reads the open marks of a document whose parse record holds anchors
+(one without holds no open mark): beside the parse, or on their own for a metadata write
+whose parse record is still current, which inserts nothing, so that write answers a
+current `marks_open` too. A write whose effects were deferred (`AnchorOutcome.deferred`)
+answers neither list from them.
+
+**Close precedence.** A part one write closes for several reasons records one: the first
+in `marks.CLOSE_ORDER`, `moved` > `document_deleted` > `section_removed` >
+`auto_anchors_off` > `text_changed` > `anchor_changed` > `scope_changed`, an explicit
+tuple, never the order the reasons are declared in. The plan closes each reason's group
+once, lowest precedence first (`anchor_plan._Closes.apply`), so a mark the write closes
+records its highest-precedence close.
+
+**Write order and crashes.** Every writer inserts marks (episodes, then open marks), then
+anchors, then the parse record ([when it runs](#when-it-runs)). What a cut leaves:
+
+| Cut after                                   | State left                                                             | Repaired by                                                                                                                                                                                                  |
+| ------------------------------------------- | ---------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| a write's marks                             | parts closed; anchors not anchored again; parse record behind the text | the reconcile leg parses the document again: the section still differs from its anchors' hash, so they are anchored again, and closing a closed part changes nothing                                         |
+| a write's anchors                           | parse record behind the text                                           | the reconcile leg parses again: the anchors already hold the new hash, and only the record is written                                                                                                        |
+| a pass's marks                              | part opened; anchor at its old state; checked commit not advanced      | the next pass follows the same range, and raising the same part again changes nothing (`raise_parts` answers None)                                                                                           |
+| a pass's anchors, before its checked commit | rows moved; checked commit behind                                      | the next pass follows again; the moves compare equal and nothing is written                                                                                                                                  |
+| the metadata row of a call with `confirm`   | the row stored; the marks open; the call fails                         | the same call sent again: the row is live, so the edit changes nothing and the guard passes (a metadata edit keeps the revision), and the confirm is written; the reconcile leg catches up the row's effects |
+| a confirm's marks                           | marks closed `confirmed`; their anchors at their former anchoring      | no step: the section reads as unmarked and a retry answers `not_open`; the anchors keep their former anchoring until their section's text changes, which anchors them again                                  |
+
+The other order, anchors first, would leave a `changed` anchor with no open mark after a
+pass is cut, which no later pass repairs: the anchor no longer moves.
+
+**Confirm.** `knowledge.update_metadata` `confirm` runs inside the source's claim, after
+`expected_revision` and before any row of the call (`marks_confirm.plan_confirm`), and
+reads only: an agent without a note is refused (`note_required`), each address resolves
+to one section of the live revision's keyed sections (the current parse record's, else
+the text keyed from the record), each `seen_commit` must be 7 to 40 hex characters, then
+the document's open code marks are read. The caller must read every code namespace of
+the open parts of the marks named (`authz.row_reach`, viewer): a section anchored in two
+repositories needs both. A refusal is 403 `cannot_read_change` naming no repository, and
+a part whose repository is unknown answers the same; a grant that could not be read is 503.
+An entry whose mark's latest commit does not start with its `seen_commit` makes the plan a
+conflict: nothing of the call is written, its metadata edit included, the entries that
+would have cleared answer `skipped`, and the answer's `note` names the newer commit
+(`confirm_moved_on`). Otherwise each named mark's open parts close `confirmed` with the
+note, and each anchor row of those parts gets a new version
+(`marks_confirm.settled_anchor`): one whose code moved, changed or returned is anchored
+where the code is now (`anchored_*` and the baseline hashes from the checked columns, the
+baseline commit cleared, state `fresh`), one whose code is `missing` or `unresolved` is
+muted (`muted_at`, `muted_by`) and stays muted until its declaration changes, which makes
+a new anchor key. Marks, then anchors, go in one `write_wave` (`marks_confirm.apply`),
+after the call's metadata row and before its effects, so a row the head refuses (a write
+of an older build that took no claim) writes nothing of the call either. The answer's
+`marks_open` is the effects', or the confirm's when the call stored no row or its effects
+were deferred.
+
+**Who and through which client.** The actor is `provenance.acting_actor()` and its kind
+`marks.actor_kind` (`person`, `agent`, `worker`). The channel is
+`client_channel.resolve(sent, actor=...)`: `worker` for a worker's actor or a call
+outside a request (`invocation.call_transport()` is `''`), `mcp` for any call over MCP
+whatever it states, else the request's `client_channel` (`dashboard`, `cli`,
+`cli_unattended`, `http`). `call_transport` reads the binding `http_call` and `mcp_call`
+already make around each call; a nested `invocation.bind` that names no transport keeps
+the enclosing one (`tests/unit/test_transport_binds_call.py`). Every write route resolves
+the channel once per document (`document_effects._plan`), and the setters of the
+automatic-anchor switches record theirs the same way. A part's close event stores no
+channel, only `marks.closer_of(actor, channel)`, which counts a person's close through
+`cli_unattended` as an agent's: nobody may have read what was confirmed.
+
+**History.** `marks_read.marks_for(..., history=True)` reads, beside the open marks, each
+document's episodes (`document_marks.history_reads`, newest `opened_at` first, at most
+`HISTORY_MAX + 1`). An episode the history reads open while the open table holds no such
+`mark_id` (a write cut between the two inserts and a later state of the section, or an
+erasure of the open key) is served closed `interrupted` at its last change, naming no
+one (`marks.interrupted`, served only, never stored). `knowledge.inspect` single-document
+mode serves them as `stale_history` through the same redaction (`marks_read.served`), each
+closed episode with `closed` taken from the last part its close closed, and no note.
+`knowledge.outline` reads the open marks beside its chunks and anchors and serves each
+section's code mark on its entry, the rest in `document_marks`.
 
 ## Browsing documents
 
@@ -1159,6 +1243,8 @@ worded by whether the caller administers the trunk code namespace, the gate
   served view.
 - A page's marks cost at most two dependent read rounds, and one authorization check per
   code namespace.
+- A confirm writes nothing until every entry's note, address, commit and repository were
+  checked, and nothing at all when one entry conflicts; a close over MCP records `mcp`.
 - `documents.directory_entries` cuts addresses in UTF-8 bytes, and `doc_lines.split_lines`
   is the only definition of a line.
 - Grep's condition, its candidate lines and RE2 come from one `GrepMatcher`
@@ -1201,8 +1287,11 @@ worded by whether the caller administers the trunk code namespace, the gate
   `server/knowledge/app/anchor_subject.py`: `DocumentAnchors`;
   `server/knowledge/app/anchor_baselines.py`; `server/knowledge/app/anchor_reconcile.py`:
   `reconcile`, `focus`; `server/knowledge/app/anchor_lag.py`: `refresh`.
+- `server/knowledge/app/marks_confirm.py`: `plan_confirm`, `apply`;
+  `server/knowledge/app/client_channel.py`: `resolve`; `server/knowledge/app/mark_refs.py`:
+  `settled`; `server/observability/invocation.py`: `call_transport`.
 - `server/knowledge/app/marks_read.py`: `marks_for`, `served`, `section_view`,
-  `section_view_by_key`;
+  `section_view_by_key`, `with_history`;
   `server/knowledge/app/hit_marks.py`: `read`, `apply`, `mark_passages`;
   `server/knowledge/domain/mark_notes.py`: `TEMPLATES`, `hit_note`, `get_line`,
   `once_per_reply`; `server/knowledge/domain/text_owner.py`: `text_owner`.

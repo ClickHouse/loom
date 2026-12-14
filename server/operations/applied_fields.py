@@ -28,7 +28,12 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # `line_count` null whether or not `lines` was applied.
     "knowledge.get": {"lines": ""},
     "knowledge.list": {"delimiter": "", "property_equals": ""},
-    "knowledge.update_metadata": {"auto_anchors": "", "expected_revision": "outcome"},
+    # A server that confirms answers `confirm_results`.
+    "knowledge.update_metadata": {
+        "auto_anchors": "",
+        "confirm": "confirm_results",
+        "expected_revision": "outcome",
+    },
     "knowledge.upsert": {"expected_revision": "outcome"},
     # The documents part, whose fields are absent when empty: `ignored_args` alone tells.
     "memory.for_file": {"include_documents": ""},

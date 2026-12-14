@@ -213,7 +213,19 @@ async def _plan(
         writer="ada",
         writer_reads=_reads(BILLING.code_namespace) if reads is None else reads,
         at=at,
+        close=anchoring.close_of(row, "ada", at, channel="http"),
         prior=prior,
+    )
+
+
+async def _reconciled(row: DocumentRow, at: datetime) -> anchoring.RevisionPlan:
+    """The reconcile leg's plan of `row`: written by no principal, through the worker."""
+    return await anchoring.plan_revision(
+        row,
+        writer="ada",
+        writer_reads=None,
+        at=at,
+        close=anchoring.close_of(row, "ada", at, channel="worker"),
     )
 
 
@@ -657,7 +669,7 @@ def test_only_a_repository_document_names_the_commit_its_close_records() -> None
     meta = json.dumps({"repo_commit_changed": "c" * 40, "repo_commit_author": "eve"})
     person = _doc("# Guide\n").model_copy(update={"metadata": meta})
     mirrored = person.model_copy(update={"actor": REPO_DOCUMENTS_ACTOR})
-    closes = [anchoring.close_of(row, row.actor, T0) for row in (person, mirrored)]
+    closes = [anchoring.close_of(row, row.actor, T0, channel="http") for row in (person, mirrored)]
     assert [(c.commit, c.commit_author) for c in closes] == [("", ""), ("c" * 40, "eve")]
 
 
@@ -692,7 +704,7 @@ async def test_a_document_without_anchors_reads_no_stored_rows(
     world.store(plan)
     at = T0 + timedelta(minutes=2)
     gone = await anchoring.delete_plan(
-        ORG, plain.namespace, plain.source_uri, writer="ada", identity=_ANON, at=at
+        ORG, plain.namespace, plain.source_uri, writer="ada", identity=_ANON, at=at, channel="http"
     )
     assert gone.anchors == [] and gone.parse is not None
     assert reads == [] and mark_reads == []
@@ -702,7 +714,13 @@ async def test_a_document_without_anchors_reads_no_stored_rows(
     scoped = _doc("# Guide\n\nPlain.\n", source_uri="doc://scoped.md")
     world.store(await _plan(scoped))
     await anchoring.delete_plan(
-        ORG, scoped.namespace, scoped.source_uri, writer="ada", identity=_ANON, at=at
+        ORG,
+        scoped.namespace,
+        scoped.source_uri,
+        writer="ada",
+        identity=_ANON,
+        at=at,
+        channel="http",
     )
     assert len(reads) == 2 and len(mark_reads) == 1
 
@@ -839,7 +857,13 @@ async def test_the_same_text_written_after_a_delete_takes_its_new_revision(
     at = T0 + timedelta(minutes=1)
     world.store(
         await anchoring.delete_plan(
-            ORG, first.namespace, first.source_uri, writer="ada", identity=_ANON, at=at
+            ORG,
+            first.namespace,
+            first.source_uri,
+            writer="ada",
+            identity=_ANON,
+            at=at,
+            channel="http",
         )
     )
     back = first.model_copy(update={"version": 3, "revision": 3})
@@ -892,7 +916,12 @@ async def test_a_waves_plans_read_records_once_a_namespace_and_targets_once_a_sc
     plans = await asyncio.gather(
         *(
             anchoring.plan_revision(
-                d, writer="ada", writer_reads=_reads(BILLING.code_namespace), at=T0, wave=wave
+                d,
+                writer="ada",
+                writer_reads=_reads(BILLING.code_namespace),
+                at=T0,
+                close=anchoring.close_of(d, "ada", T0, channel="http"),
+                wave=wave,
             )
             for d in docs
         )
@@ -912,7 +941,7 @@ async def test_a_delete_tombstones_the_live_rows_and_the_record_as_the_deleter(
     at = T0 + timedelta(minutes=1)
     uri = "doc://guide.md"
     plan = await anchoring.delete_plan(
-        ORG, BILLING.code_namespace, uri, writer="bob", identity=_ANON, at=at
+        ORG, BILLING.code_namespace, uri, writer="bob", identity=_ANON, at=at, channel="http"
     )
     live = [r for r in world.rows if r["tombstoned_at"] is None]
     assert len(plan.anchors) == len(live) == 4  # three declarations and `refund`
@@ -921,7 +950,7 @@ async def test_a_delete_tombstones_the_live_rows_and_the_record_as_the_deleter(
     assert (plan.parse["tombstoned_at"], plan.parse["actor"]) == (at, "bob")
     world.store(plan)
     again = await anchoring.delete_plan(
-        ORG, BILLING.code_namespace, uri, writer="bob", identity=_ANON, at=at
+        ORG, BILLING.code_namespace, uri, writer="bob", identity=_ANON, at=at, channel="http"
     )
     assert again.anchors == [] and again.parse is None
 
@@ -1128,7 +1157,7 @@ async def test_the_namespace_switch_removes_automatic_anchors_in_its_setters_nam
     again = await _plan(_doc(text, version=2), prior=_doc(text), at=T0 + timedelta(minutes=1))
     assert _automatic_rows(again) == []
     assert [r["anchor_key"] for r in again.anchors if r["tombstoned_at"]] == [row["anchor_key"]]
-    close = anchoring.close_of(_doc(text), "ada", T0)
+    close = anchoring.close_of(_doc(text), "ada", T0, channel="http")
     policy = AutoPolicy(False, "namespace")
     auto = anchoring._auto_close(policy, world.namespace_rules, {}, close, switched=True)
     assert (auto.how, auto.by, auto.by_kind) == ("auto_anchors_off", "human:bea", "person")
@@ -1208,7 +1237,7 @@ async def test_a_switch_keeps_the_file_anchors_of_a_repository_the_worker_cannot
     assert (tracked["cited_names"], tracked["tracks"]) == (["charge"], 1)
 
     async def reconcile(at: datetime) -> anchoring.RevisionPlan:
-        plan = await anchoring.plan_revision(doc, writer="ada", writer_reads=None, at=at)
+        plan = await _reconciled(doc, at)
         world.store(plan)
         return plan
 
@@ -1239,9 +1268,7 @@ async def test_a_record_parsed_before_automatic_anchors_is_parsed_again_quietly(
     world.records[doc.source_uri] = {**now.parse, "parse_version": 1, "auto_anchors": 0}  # type: ignore[typeddict-item]
     world.rows = [v1_file]
     world.marks = [_open_mark_on(v1_file)]
-    again = await anchoring.plan_revision(
-        doc, writer="ada", writer_reads=None, at=T0 + timedelta(minutes=1)
-    )
+    again = await _reconciled(doc, T0 + timedelta(minutes=1))
     assert [r["declared"] for r in _automatic_rows(again)] == ["charge"]
     narrowed = _by_declared(again)["src/billing.py"]
     assert (narrowed["cited_names"], narrowed["tracks"], narrowed["mark_id"]) == ([], 0, "m1")
@@ -1314,9 +1341,7 @@ async def test_a_repositorys_first_index_finds_the_automatic_anchors_that_waited
     world.heads[BILLING.repo_id] = HEAD
 
     async def reconcile(doc: DocumentRow) -> anchoring.RevisionPlan:
-        plan = await anchoring.plan_revision(
-            doc, writer="ada", writer_reads=None, at=T0 + timedelta(minutes=1)
-        )
+        plan = await _reconciled(doc, T0 + timedelta(minutes=1))
         world.store(plan)
         return plan
 
@@ -1348,9 +1373,7 @@ async def test_turning_automatic_anchors_off_closes_their_parts_in_the_setters_n
         world.options[BILLING.repo_id] = repo_documents.Options(
             auto_anchors=False, auto_anchors_set_by="human:bea", auto_anchors_channel="dashboard"
         )
-    off = await anchoring.plan_revision(
-        doc, writer="ada", writer_reads=None, at=T0 + timedelta(minutes=1)
-    )
+    off = await _reconciled(doc, T0 + timedelta(minutes=1))
     assert _automatic_rows(off) == []
     (closed,) = off.marks.transitions
     after = closed.after
@@ -1395,3 +1418,42 @@ async def test_a_move_into_a_repository_whose_switch_is_off_closes_in_the_writer
         "auto_anchors_off",
         "ada",
     )
+
+
+async def test_a_write_answers_the_marks_it_cleared_and_those_left_open(world: _World) -> None:
+    """FR-28: a metadata write lists the open mark it left; a write that changes the
+    marked section's text names the mark and the anchor it closed, and leaves none open."""
+    first = _doc(GUIDE)
+    plan = await _plan(first)
+    world.store(plan)
+    world.marks = [_open_mark_on(_by_declared(plan)["src/billing.py#charge"])]
+    tagged = first.model_copy(update={"version": 2, "tags": ["team:billing"]})
+    kept = await _plan(tagged, prior=first, at=T0 + timedelta(minutes=1))
+    assert kept.parse is None and kept.outcome.marks_cleared == []
+    assert [(m.mark_id, m.section, m.cause, m.parts) for m in kept.outcome.marks_open] == [
+        ("m1", "Billing", "code", ["src/billing.py#charge"])
+    ]
+    edited = _doc(GUIDE.replace("Call `charge`", "Charge with `charge`"), version=3)
+    fixed = await _plan(edited, prior=tagged, at=T0 + timedelta(minutes=2))
+    assert [(m.mark_id, m.section, m.parts) for m in fixed.outcome.marks_cleared] == [
+        ("m1", "Billing", ["src/billing.py#charge"])
+    ]
+    assert fixed.outcome.marks_open == []
+
+
+async def test_a_delete_answers_every_mark_it_closed(world: _World) -> None:
+    plan = await _plan(_doc(GUIDE))
+    world.store(plan)
+    world.marks = [_open_mark_on(_by_declared(plan)["src/billing.py#charge"])]
+    gone = await anchoring.delete_plan(
+        ORG,
+        BILLING.code_namespace,
+        "doc://guide.md",
+        writer="ada",
+        identity=_ANON,
+        at=T0,
+        channel="worker",
+    )
+    assert [(m.mark_id, m.section) for m in gone.outcome.marks_cleared] == [("m1", "Billing")]
+    (t,) = gone.marks.transitions
+    assert {(p["how"], p["by_channel"]) for p in t.after.parts} == {("document_deleted", "worker")}
