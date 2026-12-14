@@ -34,7 +34,8 @@ from server.core.diagnostics import codes_only
 
 _MAX_SKIPPED = 16
 _MAX_MARKED = 10  # not a setting: marked sections one ledger row names
-_MARKED_URI_CHARS = 160  # not a setting: a longer source URI is cut, its section key kept
+_MAX_DOCUMENT_SECTIONS = 3  # not a setting: the covering rows one file read prints
+_SECTION_URI_CHARS = 160  # not a setting: a longer source URI is cut, its section key kept
 
 
 @dataclass
@@ -81,12 +82,16 @@ class RequestWork:
     schema_skipped: list[str] = field(default_factory=list)
     # Each hit a knowledge search render ranked, by its (namespace, source_uri,
     # chunk_idx): `namespace|source_uri#section_key` of the stored document and the
-    # section whose open mark ranked it lower (the URI cut at _MARKED_URI_CHARS), None
+    # section whose open mark ranked it lower (the URI cut at _SECTION_URI_CHARS), None
     # when no mark did. A later render of a hit replaces an earlier one's.
     lowered_hits: dict[tuple[str, str, int], str | None] = field(default_factory=dict)
     # Those of them the reply served, at most _MAX_MARKED: the stale-hit joins read them
     # from the ledger.
     marked_sections: list[str] = field(default_factory=list)
+    # The covering sections a memory.for_file answer's documents part printed, as
+    # `namespace|source_uri#section_key` with the URI cut at _SECTION_URI_CHARS: the hook
+    # metrics read them from the ledger.
+    document_sections: list[str] = field(default_factory=list)
     # The request answered as if refused because a read the check needed
     # failed (`row_in_scope`'s found=False; server.auth.fail_closed): its
     # row is the server's.
@@ -466,6 +471,10 @@ def note_schema_skipped(table: str) -> None:
         bag.schema_skipped.append(name)
 
 
+def _section_entry(namespace: str, source_uri: str, section_key: str) -> str:
+    return f"{namespace}|{source_uri[:_SECTION_URI_CHARS]}#{section_key}"
+
+
 def note_lowered_hit(
     served: tuple[str, str, int], stored: tuple[str, str], section_key: str | None
 ) -> None:
@@ -476,12 +485,7 @@ def note_lowered_hit(
     bag = current()
     if bag is None:
         return
-    namespace, source_uri = stored
-    bag.lowered_hits[served] = (
-        None
-        if section_key is None
-        else f"{namespace}|{source_uri[:_MARKED_URI_CHARS]}#{section_key}"
-    )
+    bag.lowered_hits[served] = None if section_key is None else _section_entry(*stored, section_key)
 
 
 def note_served_hits(served: Iterable[tuple[str, str, int]]) -> None:
@@ -497,6 +501,16 @@ def note_served_hits(served: Iterable[tuple[str, str, int]]) -> None:
         if len(bag.marked_sections) == _MAX_MARKED:
             return
         bag.marked_sections.append(entry)
+
+
+def note_document_section(namespace: str, source_uri: str, section_key: str) -> None:
+    """A covering section a file read's documents part printed."""
+    bag = current()
+    if bag is None:
+        return
+    entry = _section_entry(namespace, source_uri, section_key)
+    if entry not in bag.document_sections and len(bag.document_sections) < _MAX_DOCUMENT_SECTIONS:
+        bag.document_sections.append(entry)
 
 
 def _int(v: Any) -> int | None:
@@ -517,6 +531,7 @@ __all__ = [
     "next_query_seq",
     "note_ch_refused",
     "note_ch_summary",
+    "note_document_section",
     "note_injected",
     "note_lowered_hit",
     "note_pg_statement",

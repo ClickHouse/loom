@@ -530,3 +530,127 @@ async def test_an_empty_page_reads_nothing(monkeypatch: Any) -> None:
     monkeypatch.setattr(marks_read.document_marks, "open_reads", no_read)
     page = await marks_read.marks_for("acme", [])
     assert page.docs == {} and marks_read.served(page) == {}
+
+
+def _history_page(*reads: OpenRead, reads_code: dict[str, bool] | None = None) -> list[Any]:
+    page = PageMarks(
+        org="acme",
+        docs={KEY: DocumentMarks(KEY, _index(), tuple(reads), ())},
+        code_reads={"widgets": True} if reads_code is None else reads_code,
+        checks={"r1": _check()},
+        names={"r1": "widgets"},
+    )
+    owner = TextOwner(kind="loom")
+    return marks_read.mark_outs(marks_read.served(page)[KEY], owner=owner, mode="publish")
+
+
+def _closed_by_text() -> Mark:
+    close = marks.Close(
+        how="text_changed",
+        by="human:ada",
+        by_kind="person",
+        channel="dashboard",
+        at=datetime(2026, 12, 3, 8, 0),
+        revision=4,
+        commit=LATEST,
+        commit_author=AUTHOR,
+    )
+    m = _mark()
+    closed = marks.close_parts(m, {p["key"] for p in m.parts}, close)
+    assert closed is not None
+    return closed
+
+
+def test_history_serves_when_and_how_each_episode_closed() -> None:
+    """AC 3 as served: when it opened, from which commit, when it cleared, by whom (name,
+    kind, channel), how and in which revision; a closed episode has no note, its state
+    is its last close's parts' and its repositories every part's."""
+    (out,) = _history_page(_read(_closed_by_text()))
+    assert (out.since, out.first_commit, out.latest_commit) == (AT, LATEST, LATEST)
+    assert (out.state, out.repos) == ("changed", ["r1"])
+    assert out.closed is not None
+    assert (out.closed.how, out.closed.by, out.closed.by_kind, out.closed.by_channel) == (
+        "text_changed",
+        "human:ada",
+        "person",
+        "dashboard",
+    )
+    assert (out.closed.at, out.closed.revision, out.closed.commit) == (
+        datetime(2026, 12, 3, 8, 0),
+        4,
+        LATEST,
+    )
+    assert (out.note, out.cannot_check_note, out.trust, out.demotes) == ("", "", "back", False)
+    (part,) = out.parts
+    assert part.closed is not None and part.closed.commit_author == AUTHOR
+    open_out = _history_page(_read(_mark()))[0]
+    assert open_out.closed is None and open_out.note
+
+
+def test_history_redacts_a_close_commit_for_non_readers() -> None:
+    (out,) = _history_page(_read(_closed_by_text()), reads_code={"widgets": False})
+    assert out.closed is not None and (out.closed.commit, out.closed.commit_author) == ("", "")
+    assert out.closed.by == "human:ada" and out.latest_commit == ""
+
+
+def test_history_serves_an_orphan_episode_as_interrupted() -> None:
+    """D-106: an episode history reads open whose id the open table does not hold for its
+    section is served closed `interrupted`, naming no one; one it holds is served open."""
+    orphan = _mark(mark_id="m0")
+    held = _mark(NOTES1, ("Guide", "Notes"), mark_id="m2")
+    closed = _closed_by_text()
+    served = marks_read.with_history([_read(held)], [_read(orphan), _read(held), _read(closed)])
+    by_id = {r.mark.mark_id: r for r in served}
+    assert [r.mark.mark_id for r in served] == ["m0", "m2", "m1"]
+    assert by_id["m2"].mark.open and not by_id["m0"].mark.open
+    outs = {o.mark_id: o for o in _history_page(*served)}
+    gone = outs["m0"].closed
+    assert gone is not None and (gone.how, gone.by, gone.by_kind, gone.at) == (
+        "interrupted",
+        "",
+        "",
+        AT,
+    )
+    assert [p.closed.how for p in outs["m0"].parts if p.closed] == ["interrupted"]
+    assert outs["m2"].closed is None
+
+
+def test_history_keeps_an_open_mark_its_episodes_did_not_reach() -> None:
+    held = _mark(mark_id="m5")
+    assert [r.mark.mark_id for r in marks_read.with_history([_read(held)], [])] == ["m5"]
+
+
+async def test_history_reads_the_episodes_beside_the_open_marks(monkeypatch: Any) -> None:
+    done: set[str] = set()
+    began: dict[str, frozenset[str]] = {}
+
+    def step(name: str, answer: Any) -> Any:
+        async def run(*_a: Any, **_k: Any) -> Any:
+            began[name] = frozenset(done)
+            await asyncio.sleep(0)
+            done.add(name)
+            return answer
+
+        return run
+
+    row = {
+        "content_sha256": LIVE,
+        "doc_version": 3,
+        "repo_ids": ["r1"],
+        "scope_via": "tag",
+        "scope_ref": "",
+        "sections": sections.to_record(SECTIONS),
+    }
+    monkeypatch.setattr(marks_read, "repo_display_names", lambda _org: {"r1": "widgets"})
+    monkeypatch.setattr(marks_read.document_marks, "open_reads", step("marks", {}))
+    monkeypatch.setattr(
+        marks_read.document_marks, "history_reads", step("history", [_read(_mark())])
+    )
+    monkeypatch.setattr(marks_read.document_parses, "section_index", step("parses", {KEY: row}))
+    monkeypatch.setattr(marks_read.document_anchors, "tracking_of", step("tracking", {}))
+    monkeypatch.setattr(marks_read.CodeReaders, "reads_many", step("reads", {"widgets": True}))
+    monkeypatch.setattr(marks_read.check_state, "check_states", step("checks", {"r1": _check()}))
+    page = await marks_read.marks_for("acme", [KEY], history=True)
+    assert began["history"] == frozenset() and began["tracking"] >= {"marks", "history"}
+    (served,) = marks_read.served(page)[KEY].marks
+    assert served.closed is not None and served.closed.how == "interrupted"

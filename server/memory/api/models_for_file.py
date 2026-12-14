@@ -52,6 +52,13 @@ from pydantic import (
     model_validator,
 )
 
+from server.knowledge.api.models_covering import (
+    AnchoredMoreOut,
+    AnchoredSymbol,
+    HookDocumentRow,
+    HookMarkRow,
+    RepositoryDocumentsOut,
+)
 from server.memory.api.models_common import without_unscoped_fields
 from server.memory.api.models_crud import CodeLink
 from server.memory.domain.code_change import CodeState
@@ -59,6 +66,7 @@ from server.memory.domain.event_refs import EventFlag
 from server.memory.domain.fact_scope import FactScope, wire_of
 from server.memory.domain.trust import VerificationState
 from server.memory.domain.use_guidance import UseGuidance
+from server.operations.base import MCP_HIDDEN
 
 
 class MemoryForFileInput(BaseModel):
@@ -93,6 +101,20 @@ class MemoryForFileInput(BaseModel):
     # and `extra_namespaces`, for rows about the file: at most two of each, after the
     # other rows and on top of `top_k`. Default false.
     include_taken_up: bool = False
+    # Also answer the document sections that cover the file (`documents`), the symbols
+    # sections describe in it (`anchored_symbols`) and, for a repository's Markdown file,
+    # its open marks (`document_marks`), in the repository the request is about (as for
+    # code links). Default false.
+    include_documents: bool = False
+    # Cap in tokens on the documents part of `rendered` (0-2,000, default 300). 0 serves
+    # no `documents` and still serves `anchored_symbols`.
+    document_token_budget: int = Field(default=300, ge=0, le=2000)
+    # Document tokens the calling plugin has printed in this session so far (sections and
+    # edit lines). Recorded for the hook budget metric only; it changes nothing in the
+    # answer.
+    session_document_tokens: int = Field(
+        default=0, ge=0, le=1_000_000, json_schema_extra=MCP_HIDDEN
+    )
 
 
 class _MemoryForFileHit(BaseModel):
@@ -181,9 +203,11 @@ class MemoryForFileOutput(BaseModel):
     ) -> dict[str, Any]:
         # A request that names no repository, or whose repository's instruction files
         # carry none of these rows, pays no tokens for the count.
+        # A request without `include_documents` gets none of the documents fields either.
         data: dict[str, Any] = handler(self)
-        if not self.in_instruction_file_dropped:
-            data.pop("in_instruction_file_dropped", None)
+        for name in ("in_instruction_file_dropped", *_DOCUMENTS_FIELDS):
+            if not getattr(self, name):
+                data.pop(name, None)
         return data
 
     # The path matched, normalised to repo-relative form.
@@ -228,3 +252,42 @@ class MemoryForFileOutput(BaseModel):
     # The memory namespaces the caller took up that `include_taken_up` left unread: the
     # read stops at three.
     namespaces_skipped: list[str] = Field(default_factory=list)
+    # The covering sections the documents part of `rendered` prints (at most three),
+    # nearest first. This field and each documents field below are absent when empty.
+    documents: list[HookDocumentRow] = Field(default_factory=list)
+    # `Docs covering <path> (Loom):` when `documents` is not empty.
+    documents_header: str = ""
+    # The documents part as it ends `rendered`, after a blank line.
+    documents_rendered: str = ""
+    # `N more covering sections: loom_op knowledge.covering {...}`.
+    documents_more: str = ""
+    # Size of `documents_rendered` at 4 chars per token.
+    documents_tokens_estimate: int = 0
+    # The open marks of the repository document read, in text order.
+    document_marks: list[HookMarkRow] = Field(default_factory=list)
+    # `Marked sections in <path> (Loom):` when `document_marks` is not empty.
+    document_marks_header: str = ""
+    # `N more marked sections: loom_op knowledge.outline {...}`.
+    document_marks_more: str = ""
+    # The symbols of the file that sections describe, in line order, each with the line
+    # to print before an edit of it.
+    anchored_symbols: list[AnchoredSymbol] = Field(default_factory=list)
+    # The edit line's call for the sections it leaves out.
+    anchored_more: AnchoredMoreOut | None = None
+    # The repository's Markdown files are not documents: what the person is told once.
+    repository_documents: RepositoryDocumentsOut | None = None
+
+
+_DOCUMENTS_FIELDS = (
+    "documents",
+    "documents_header",
+    "documents_rendered",
+    "documents_more",
+    "documents_tokens_estimate",
+    "document_marks",
+    "document_marks_header",
+    "document_marks_more",
+    "anchored_symbols",
+    "anchored_more",
+    "repository_documents",
+)

@@ -262,7 +262,7 @@ def event_rows(
                     state=p["state"],
                     change_kind=p["change_kind"],
                     how=p["how"],
-                    closer=marks.closer_of(p["by"]),
+                    closer=marks.closer_of(p["by"], p["by_channel"]),
                     format_only=int(p["format_only"]),
                 )
             )
@@ -471,6 +471,22 @@ async def closed_by_delete(
         },
     )
     return [mark_of(r) for r in rows]
+
+
+async def history_reads(
+    org: str, namespace: str, source_uri: str, *, limit: int, ch: _CHClient | None = None
+) -> list[OpenRead]:
+    """The document's episodes with the flags each version stores, newest first, ties by
+    id: a prefix of the episode key, one key per episode, so a relocated episode reads
+    once."""
+    rows = await (ch or _default_client()).query_all(
+        f"{_DOCUMENT_EPISODES} ORDER BY opened_at DESC, mark_id LIMIT {{limit:UInt32}}",
+        {"org": org, "ns": namespace, "uri": source_uri, "limit": int(limit)},
+    )
+    return [
+        OpenRead(mark_of(r), str(r["worst_state"]), bool(r["demotes"]), bool(r["sorts_last"]))
+        for r in rows
+    ]
 
 
 async def repository_counts(

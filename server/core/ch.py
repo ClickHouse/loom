@@ -30,7 +30,7 @@ from clickhouse_connect.driver.asyncclient import AsyncClient
 from clickhouse_connect.driver.binding import quote_identifier
 from clickhouse_connect.driver.external import ExternalData
 
-from server.core import diagnostics, request_work, write_deadline
+from server.core import diagnostics, request_work, scan_slots, write_deadline
 from server.core.ch_class_settings import is_read_statement, traffic_class_settings
 from server.core.ch_errors import (
     MEMORY_LIMIT_EXCEEDED_CODE,
@@ -512,7 +512,8 @@ def statement_class(sql: str) -> str:
 def class_timeout_s(cls: str) -> float:
     """The deadline for `cls` in seconds; 0 means unbounded. A
     `statement_timeout()` scope wins over the class default, and what is left of a
-    `best_effort()` block's deadline caps either (an unbounded one included)."""
+    `best_effort()` block's deadline or of a counted statement's scan slot hold
+    (`scan_slots.running`) caps either (an unbounded one included)."""
     scoped = statement_timeout_var.get()
     if scoped > 0:
         bound = scoped
@@ -525,6 +526,11 @@ def class_timeout_s(cls: str) -> float:
     claim = _best_effort_var.get()
     if claim is not None and claim.deadline > 0:
         left = max(claim.deadline - time.monotonic(), _PAST_DEADLINE_S)
+        bound = min(bound, left) if bound > 0 else left
+    # A statement under a scan slot ends inside the slot's hold.
+    counted = scan_slots.running()
+    if counted is not None:
+        left = max(counted.deadline - time.monotonic(), _PAST_DEADLINE_S)
         bound = min(bound, left) if bound > 0 else left
     return bound
 
@@ -747,15 +753,17 @@ def bulk_share() -> Iterator[None]:
 
 def shared_context() -> Context:
     """A copy of the current context without its `best_effort()`, `bulk_share()` or
-    `stops_when_cut()` block, for a task whose work outlives the block or is shared beyond
-    it: a load other requests join, a deferred write. Its statements hold none of a
-    best-effort claim's slots, are never refused for them and keep no deadline of the
-    claim's, take no slot of the pool's share and are sent as any read; a
-    `statement_timeout()` around the block (a claim's bound) still applies."""
+    `stops_when_cut()` block or its search's scan slot account (`scan_slots.counting`),
+    for a task whose work outlives the block or is shared beyond it: a load other requests
+    join, a deferred write. Its statements hold none of a best-effort claim's slots, are
+    never refused for them and keep no deadline of the claim's, take no slot of the pool's
+    share or of the org's scan slots and are sent as any read; a `statement_timeout()`
+    around the block (a claim's bound) still applies."""
     ctx = copy_context()
     ctx.run(_best_effort_var.set, None)
     ctx.run(_bulk_share_var.set, False)
     ctx.run(_stops_when_cut_var.set, False)
+    ctx.run(scan_slots.ACCOUNT.set, None)
     return ctx
 
 
@@ -763,14 +771,17 @@ def shared_context() -> Context:
 def shared_work() -> Iterator[None]:
     """`shared_context()` for work awaited inline: a fill of a process-wide cache or
     snapshot, whose answer every request reads. Its statements run outside the
-    `best_effort()`, `bulk_share()` and `stops_when_cut()` blocks, so a refusal is never
-    kept as everyone's answer and the fill never queues behind one request's share."""
+    `best_effort()`, `bulk_share()` and `stops_when_cut()` blocks and the search's scan slot
+    account, so a refusal is never kept as everyone's answer and the fill never queues behind
+    one request's share or slot."""
     token = _best_effort_var.set(None)
     share_token = _bulk_share_var.set(False)
     cut_token = _stops_when_cut_var.set(False)
+    account_token = scan_slots.ACCOUNT.set(None)
     try:
         yield
     finally:
+        scan_slots.ACCOUNT.reset(account_token)
         _stops_when_cut_var.reset(cut_token)
         _bulk_share_var.reset(share_token)
         _best_effort_var.reset(token)
@@ -860,7 +871,9 @@ def statement_settings(
     caller's own `extra` wins on a name it already sets, and neither setting
     changes which rows the statement returns. A statement of a coordination
     session carries none of them: a proof is never queued behind the reads of
-    a class above its caller's."""
+    a class above its caller's. A read counted under an org's scan slot
+    (`server.core.scan_slots`) runs at most on the slot's `max_threads`, ends
+    inside the slot's hold and is sent read-only, as in `stops_when_cut()`."""
     session = _coordination_session.get()
     if session is not None:
         session.check()
@@ -895,6 +908,13 @@ def statement_settings(
             out.setdefault(name, value)
     _apply_caller_ceilings(out, cls)
     _apply_statement_ceilings(out, cls)
+    counted = scan_slots.running()
+    if counted is not None:
+        # The slot's pin and its hold bound every statement it counts, whatever the
+        # statement or its traffic class asked for. Read-only, so ClickHouse stops a
+        # statement its search cut rather than run it on past the permit it gave back.
+        _lower(out, {"max_threads": counted.threads, "max_execution_time": class_timeout_s(cls)})
+        out.setdefault("readonly", _READ_ONLY_WITH_SETTINGS)
     if cls == "read" and session is None and _stops_when_cut_var.get():
         out.setdefault("readonly", _READ_ONLY_WITH_SETTINGS)
     if session is not None:
@@ -1674,6 +1694,7 @@ class CHClient:
         took = False
         share: TenantPool | None = None
         took_heartbeat = False
+        counted: scan_slots.Statement | None = None
         if session is not None:
             session.inflight += 1
         try:
@@ -1685,8 +1706,10 @@ class CHClient:
             elif session is None:
                 # A coordination session holds one of `PROOF_SLOTS` and sends on its own
                 # transport: its statements wait for no pool slot. A best-effort statement
-                # never waits, so it takes no share slot.
+                # never waits, so it takes no share slot and no scan slot.
                 if claim is None:
+                    if cls == "read":
+                        counted = await scan_slots.start()
                     share = await self._acquire_share(op_name, cls, key)
                 took = await self._acquire_slot(op_name, key, retry=share is not None)
             if session is not None:
@@ -1708,6 +1731,8 @@ class CHClient:
                 self._release_slot(key)
             if share is not None:
                 self._release_share(share, key)
+            if counted is not None:
+                counted.end()
             if claim is not None:
                 claim.slots.in_use -= 1
                 claim.width.release()

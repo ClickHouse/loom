@@ -5642,6 +5642,12 @@
           "type": "boolean",
           "description": "bm25_hybrid merges the once-a-minute BM25 roll-ups with a live aggregate over rows newer than their mark, so df and corpus size are exact. Off = roll-ups alone (up to ~70 s behind a write)."
         },
+        "memory_search_cell_pool_slots": {
+          "default": 0,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Under the Postgres authority, the cell's pool of scan slots that an org claims once its own are all held. 0 = no pool."
+        },
         "memory_search_chunk_date_source": {
           "default": "session",
           "enum": [
@@ -5748,11 +5754,6 @@
           ],
           "type": "string",
           "description": "Codes-first main fact leg (`vector_search_use_quantized_codes = 1`), safe only while loom.memory_embeddings has no patch part (ClickHouse skips the lazy rescore under patch parts). \"auto\" follows a 60 s system.parts probe (gauge loom.memory_embeddings.patch_parts); \"on\" / \"off\" pin it. The setting ships only where the replica probe finds it."
-        },
-        "memory_search_fact_leg_max_threads": {
-          "default": 0,
-          "type": "integer",
-          "description": "`max_threads` pin on the main fact statement; 0 = no pin (threads follow the marks); 4 bounds each statement to four threads. Unpinned costs more CPU and peak memory per statement."
         },
         "memory_search_fallback_max_llm_calls": {
           "default": 2,
@@ -5897,7 +5898,7 @@
           "default": 128,
           "minimum": 0,
           "type": "integer",
-          "description": "An org's requests scanning memory vectors past which a new one answers 429, across the deployment (each process takes its share). 0 = no cap."
+          "description": "An org's requests scanning memory vectors past which a new one answers 429, across the deployment (each process takes its share). Under the Postgres authority, the org's own scan slots, counted across the cell, which every statement of its searches holds (server/core/scan_slots.py). 0 = no cap."
         },
         "memory_search_page_ttl_s": {
           "default": 1800,
@@ -5972,6 +5973,12 @@
           "type": "number",
           "description": "Seconds memory.search's reranker (a named endpoint of rerank_endpoints_json, builtin:cohere or builtin:openai) may take to answer, connect included; past it the search keeps its input order and says so in `degraded`."
         },
+        "memory_search_scan_max_threads": {
+          "default": 0,
+          "minimum": 0,
+          "type": "integer",
+          "description": "`max_threads` of the main fact statement and, under the Postgres authority, of every statement under a scan slot. 0 = no pin (threads follow the marks); unpinned costs more CPU and peak memory per statement."
+        },
         "memory_search_sensitivity_demote": {
           "default": 0.1,
           "type": "number",
@@ -5997,6 +6004,18 @@
           "default": 0.5,
           "type": "number",
           "description": "Similarity a set-expansion leg's row must exceed to join the pool."
+        },
+        "memory_search_slot_linger_ms": {
+          "default": 25,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Under the Postgres authority, milliseconds a request keeps its scan slot after its last statement ends, so a statement that starts meanwhile sends no claim. 0 = none."
+        },
+        "memory_search_slot_statements": {
+          "default": 0,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Under the Postgres authority, statements of one request that run at once under its scan slot. 0 = no limit."
         },
         "memory_search_source_class_boost_eligible": {
           "default": "",
@@ -6867,7 +6886,7 @@
           "default": 2000,
           "minimum": 1,
           "type": "integer",
-          "description": "Milliseconds a Postgres write (a memory or knowledge commit, a dataset write, a ClickHouse send, an intake check, a shared-row write, the digest) or a `memory.redact` waits for any one lock before answering a retryable 503, so a long knowledge erasure, a forget or a slow commit does not hold every pooled connection it blocks. A memory write does not wait for its organization's or namespace's refusal lock: an erasure holding one answers it 503 at once. It is also how long a read that judges a head once it settles (a write whose commit answer was lost, a sensitivity relabel's close of its owed facts, by the sweep or the projection repair) waits on each head's lock."
+          "description": "Milliseconds a Postgres write (a memory or knowledge commit, a dataset write, a ClickHouse send, an intake check, a shared-row write, the digest) or a `memory.redact` waits for any one lock before answering a retryable 503, so a long knowledge erasure, a forget or a slow commit does not hold every pooled connection it blocks. A memory write does not wait for its namespace's refusal lock or its user's erasure lock: an erasure holding one answers it 503 at once. It is also how long a read that judges a head once it settles (a write whose commit answer was lost, a sensitivity relabel's close of its owed facts, by the sweep or the projection repair) waits on each head's lock."
         },
         "pg_dedicated_long_max_sessions": {
           "default": 1,
@@ -6939,7 +6958,7 @@
           "default": 2000,
           "minimum": 1,
           "type": "integer",
-          "description": "Heads and revisions one transaction of an erasure's Postgres step removes. Each page holds the scope's refusal locks, and a user erasure the organization's, so a page should end well inside pg_commit_lock_timeout_ms, which a commit queued behind a migration's ALTER waits. A memory with more revisions is a page of its own, and a user page also scans the consolidated heads of the namespaces it removes rows from."
+          "description": "Heads and revisions one transaction of an erasure's Postgres step removes. Each page holds the scope's refusal locks, and a user page those of the namespaces it removes rows from, so a page should end well inside pg_commit_lock_timeout_ms, which a commit queued behind a migration's ALTER waits. A memory with more revisions is a page of its own, and a user page also scans the consolidated heads of those namespaces."
         },
         "pg_lease_margin_seconds": {
           "default": 1.0,

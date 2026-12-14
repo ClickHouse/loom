@@ -156,3 +156,71 @@ def test_enclosing_names_nearest_first() -> None:
     assert covering_rank.enclosing("auth::token::verify") == ["auth::token", "auth"]
     assert covering_rank.enclosing("verify") == []
     assert covering_rank.enclosing("a.b.c.d.e.f") == ["a.b.c.d.e", "a.b.c.d", "a.b.c", "a.b"]
+
+
+_HEADERS: dict[covering_rank.PieceKind, str] = {
+    "mark": "Marked sections in a.md (Loom):",
+    "row": "Docs covering src/a.py (Loom):",
+}
+
+
+def _row(n: int) -> covering_rank.Piece:
+    return covering_rank.Piece("row", (f"  - docs/{n}.md › Section {n} (covers this file)",))
+
+
+def test_fit_keeps_whole_text_or_pointer_never_cut() -> None:
+    """Fails when a text is cut to fit, when a row past the budget is kept while an
+    earlier one is not, or when a budget of 0 keeps anything (FR-22)."""
+    rows = [_row(1), _row(2), _row(3)]
+    text = "    " + "word " * 20
+    whole = covering_rank.tokens("\n".join([_HEADERS["row"], *(r.lines[0] for r in rows), text]))
+
+    def fit(text: str, budget: int) -> covering_rank.Fit:
+        return covering_rank.fit_documents(
+            headers=_HEADERS, pieces=rows, text=text, text_row=0, budget=budget
+        )
+
+    assert fit(text, whole) == covering_rank.Fit(0, 3, True)
+    # one token short: the rows stay and the pointer prints in place of the text
+    assert fit(text, whole - 1) == covering_rank.Fit(0, 3, False)
+    assert fit("", 30).rows_kept == 2
+    assert fit(text, 0) == covering_rank.Fit(0, 0, False)
+
+
+def test_fit_counts_each_header_once_marks_first() -> None:
+    """Fails when the marks of a file read are not budgeted before the covering rows, or a
+    header is paid per piece."""
+    marks = [
+        covering_rank.Piece("mark", (f"  - a.md › M{n}: (code_state=changed)",)) for n in range(2)
+    ]
+    lines = [_HEADERS["mark"], *(m.lines[0] for m in marks), _HEADERS["row"], _row(1).lines[0]]
+    exact = covering_rank.tokens("\n".join(lines))
+
+    def kept(budget: int) -> tuple[int, int]:
+        fit = covering_rank.fit_documents(
+            headers=_HEADERS, pieces=[*marks, _row(1)], text="", text_row=None, budget=budget
+        )
+        return fit.marks_kept, fit.rows_kept
+
+    assert kept(exact) == (2, 1)
+    assert kept(exact - 1) == (2, 0)
+
+
+def test_a_text_is_read_only_when_its_offsets_can_fit() -> None:
+    """Fails when a section whose parse offsets exceed the budget would be read, or one
+    with unknown offsets."""
+    assert covering_rank.fits_before_read("x" * 40, (100, 500), 300)
+    assert not covering_rank.fits_before_read("x" * 40, (0, 1200), 300)
+    assert not covering_rank.fits_before_read("x", (0, 0), 300)
+
+
+def test_hook_text_blanks_markers_and_indents() -> None:
+    body = "\nFirst line.   \n\n\n<!-- loom:covers src/a.py -->\nSecond.\n\n"
+    assert covering_rank.hook_text(body) == "    First line.\n\n    Second."
+
+
+def test_hook_text_reads_a_leading_rule_as_a_thematic_break() -> None:
+    """Fails when a section that opens with `---` and has another one later is read as
+    frontmatter, so the marker lines between the two reach the hook."""
+    body = "---\n\n<!-- loom:covers src/a.py -->\n\nBody.\n\n---\n\nMore.\n"
+    assert covering_rank.hook_text(body) == "    ---\n\n    Body.\n\n    ---\n\n    More."

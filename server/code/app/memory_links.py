@@ -13,7 +13,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from itertools import batched
 from typing import Any
 
@@ -325,8 +325,9 @@ async def candidates(
     names: list[str] | None = None,
     qualified_names: list[str] | None = None,
 ) -> list[Definition]:
-    """Indexed tree-sitter definitions by bare name or qualified name, with their lines
-    and kind: where to look, to be confirmed with `parsed`."""
+    """Indexed tree-sitter definitions by bare name or qualified name, with their kind
+    and the lines of every overload of a name in a file (the first start, the last end):
+    where to look, to be confirmed with `parsed`."""
     rows = await CodeRepo().parser_definitions(
         org, namespace, names=names, qualified_names=qualified_names
     )
@@ -344,11 +345,23 @@ async def symbol_definitions(
     return _definitions(rows), cut
 
 
+async def file_candidates(
+    org: str, namespace: str, path: str, *, names: list[str], qualified_names: list[str]
+) -> list[Definition]:
+    """`candidates` defined in `path`, read from that file's rows alone: a bare name the
+    whole repository defines costs what its definitions in `path` cost."""
+    rows = await CodeRepo().file_parser_definitions(
+        org, namespace, path, names=names, qualified_names=qualified_names
+    )
+    return _definitions(rows)
+
+
 def _definitions(rows: Iterable[Mapping[str, Any]]) -> list[Definition]:
-    """One definition per (path, qualified_name) of `rows`, in their order."""
-    unique = {(str(r["path"]), str(r["qualified_name"])): r for r in rows}
-    return [
-        Definition(
+    """One definition per (path, qualified_name) of `rows`, in their order, spanning its
+    overloads."""
+    unique: dict[tuple[str, str], Definition] = {}
+    for r in rows:
+        d = Definition(
             path=str(r["path"]),
             qualified_name=str(r["qualified_name"]),
             name=str(r.get("name") or ""),
@@ -357,8 +370,29 @@ def _definitions(rows: Iterable[Mapping[str, Any]]) -> list[Definition]:
             end_line=int(r.get("end_line") or 0),
             kind=str(r.get("kind") or ""),
         )
-        for r in unique.values()
-    ]
+        held = unique.get((d.path, d.qualified_name))
+        if held is not None:
+            d = replace(
+                d,
+                start_line=min(held.start_line, d.start_line),
+                end_line=max(held.end_line, d.end_line),
+            )
+        unique[(d.path, d.qualified_name)] = d
+    return list(unique.values())
+
+
+@dataclass(frozen=True)
+class IndexedFile:
+    """A file as the index holds it: its blob and the commit it was parsed at."""
+
+    blob_sha: str
+    indexed_commit: str
+
+
+async def indexed_files(org: str, namespace: str, paths: list[str]) -> dict[str, IndexedFile]:
+    """Each live indexed file of `paths`; a file the index does not hold is absent."""
+    rows = await CodeRepo().file_rows_for_paths(org, namespace, paths)
+    return {p: IndexedFile(str(r["blob_sha"]), str(r["indexed_commit"])) for p, r in rows.items()}
 
 
 class ParseFailed(Exception):

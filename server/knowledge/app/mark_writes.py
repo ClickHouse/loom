@@ -35,7 +35,7 @@ from server.core.ttl_cache import TtlCache
 from server.knowledge.app import source_claims
 from server.knowledge.domain import marks
 from server.knowledge.domain.anchor_rows import AnchorRow, version_after
-from server.knowledge.domain.marks import BodyMarks, Mark, iso, open_parts
+from server.knowledge.domain.marks import BodyMarks, Mark, iso
 from server.knowledge.store import document_anchors, document_marks, document_parses
 from server.knowledge.store.document_marks import (
     DocIdentity,
@@ -125,15 +125,9 @@ class MarkWrites:
     @property
     def cleared(self) -> Counter[str]:
         """Parts this wave closed, by how."""
-        out: Counter[str] = Counter()
-        for t in self.transitions:
-            was = {(p["key"], p["opened_at"]) for p in open_parts(t.before)} if t.before else set()
-            out.update(
-                p["how"]
-                for p in t.after.parts
-                if p["closed_at"] is not None and (p["key"], p["opened_at"]) in was
-            )
-        return out
+        return Counter(
+            p["how"] for t in self.transitions for p in marks.closed_parts(t.before, t.after)
+        )
 
 
 def _opened(after: Mark) -> list[str]:
