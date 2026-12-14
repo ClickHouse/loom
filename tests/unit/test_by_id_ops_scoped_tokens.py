@@ -38,6 +38,7 @@ from server.memory.store.history import HistoryTarget
 from server.operations.base import Role
 from server.operations.registry import ALL_OPERATIONS
 from server.settings import settings
+from tests.unit.principals import acting_as
 
 _OWN = "11111111-1111-1111-1111-111111111111"
 _FOREIGN = "22222222-2222-2222-2222-222222222222"
@@ -70,9 +71,9 @@ _ID_OR_KEY = {"memory.apply_everywhere"}
 # authorizes the named namespace for a key and the id's own namespace for an id.
 _ID_OR_KEY_HANDLER_DECIDES = {"memory.verify"}
 # Row-scoped ops that list rows of every namespace the caller reads: the transport has no
-# one namespace to check, so the op skips its namespace check, and the handler authorizes
-# a namespace the call names and scopes the read that names none. Such an op is read-only:
-# a write that names no namespace takes a decision of its own.
+# one namespace to check, so the op skips its namespace check. `audit.list` authorizes a
+# namespace the call names, and both scope the read that names none. Such an op is
+# read-only: a write that names no namespace takes a decision of its own.
 _LISTS_ACROSS_NAMESPACES = {"audit.list", "erasure.list"}
 
 
@@ -378,6 +379,170 @@ def test_a_scoped_token_narrowed_to_one_user_is_refused_both_listings(
     assert r.json()["detail"]["code"] == "AUTH_INSUFFICIENT"
     assert "cannot keep its answer inside this token's read scope" in r.text
     assert audit_statements.ran == [] and erasure_scopes == []
+
+
+def _mapped(ns_roles: dict[str, str]) -> dict[str, str]:
+    """The bearer header of a service account whose role map is `ns_roles` and whose
+    claim names the map's namespaces."""
+    token = mint_token(
+        subject="sa:alerts-bot",
+        org="dev",
+        namespaces=list(ns_roles),
+        roles=[],
+        ns_roles=ns_roles,
+        ttl_seconds=300,
+        is_service_account=True,
+    )
+    return {"Authorization": f"Bearer {token}"}
+
+
+_EMPTY_ERASURE_PAGE = {"rows": [], "next_cursor": None, "truncated": False}
+
+
+def test_a_map_that_names_only_the_placeholder_lists_nothing(
+    http: TestClient,
+    audit_statements: _AuditStatements,
+    erasure_scopes: list[tuple[str, dict[str, Any]]],
+) -> None:
+    """An org-level event is filed under `-`, which is no namespace a token names: a map
+    that names nothing else passes the gate on its role and both listings answer the
+    empty page, with no statement run, whether or not the call names `-`. Fails when a
+    listing binds `-`, and when an empty list of names reads the org unscoped."""
+    headers = _mapped({"-": "viewer"})
+    for body in ({"org": "dev"}, {"org": "dev", "namespace": "-"}):
+        r = http.post("/v1/audit.list", json=body, headers=headers)
+        assert r.status_code == 200, r.text
+        assert {k: r.json()[k] for k in _EMPTY_AUDIT_PAGE} == _EMPTY_AUDIT_PAGE
+    r = http.post("/v1/erasure.list", json={"org": "dev"}, headers=headers)
+    assert r.status_code == 200, r.text
+    assert {k: r.json()[k] for k in _EMPTY_ERASURE_PAGE} == _EMPTY_ERASURE_PAGE
+    assert audit_statements.ran == [] and erasure_scopes == []
+
+
+def test_a_map_that_names_the_placeholder_beside_a_namespace_lists_only_the_namespace(
+    http: TestClient,
+    audit_statements: _AuditStatements,
+    erasure_scopes: list[tuple[str, dict[str, Any]]],
+) -> None:
+    """A call that names `-` names no namespace, so it reads the same list as one that
+    names none. Fails when `-` is bound beside the namespace, or read when named."""
+    headers = _mapped({"-": "viewer", "alerts-bot": "viewer"})
+    for body in ({"org": "dev"}, {"org": "dev", "namespace": "-"}):
+        audit_statements.ran.clear()
+        r = http.post("/v1/audit.list", json=body, headers=headers)
+        assert r.status_code == 200, r.text
+        ((_sql, params),) = audit_statements.ran
+        assert params["ns_list"] == ["alerts-bot"] and "ns" not in params
+    r = http.post("/v1/erasure.list", json={"org": "dev"}, headers=headers)
+    assert r.status_code == 200, r.text
+    ((_where, scope),) = erasure_scopes
+    assert scope["nslist"] == ["alerts-bot"]
+
+
+@pytest.fixture()
+def creator(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """`alice`, who made a delegated token: whether her account is active, and her grant
+    ranks by namespace (0: a grant that is no longer live). A test sets either before its
+    first call."""
+    import server.auth.context as auth_context
+    import server.auth.delegation as delegation
+    import server.core.grant_cache as grant_cache
+    from server.auth import authz
+
+    alice: dict[str, Any] = {"active": True, "ranks": {"alerts-bot": 1}}
+
+    def _ranks(subject: str) -> dict[str, int]:
+        return dict(alice["ranks"]) if subject == "alice" else {}
+
+    async def _active(org: str, creator: str) -> bool:
+        return bool(alice["active"])
+
+    async def _read(org: str, subject: str) -> grant_cache.GrantMap:
+        return grant_cache.GrantMap(ranks=_ranks(subject))
+
+    async def _granted(org: str, subjects: list[str]) -> set[str]:
+        return {ns for s in subjects for ns, rank in _ranks(s).items() if rank}
+
+    async def _grant_role_for(org: str, namespace: str, subject: str) -> Role | None:
+        return {1: Role.VIEWER, 2: Role.WRITER, 3: Role.ADMIN}.get(
+            _ranks(subject).get(namespace, 0)
+        )
+
+    monkeypatch.setattr(delegation, "creator_account_active", _active)
+    monkeypatch.setattr(grant_cache, "_read", _read)
+    monkeypatch.setattr(auth_context, "_granted_namespaces", _granted)
+    monkeypatch.setattr(authz, "grant_role_for", _grant_role_for)
+    return alice
+
+
+def _delegated() -> AuthInfo:
+    """A delegated token alice made, scoped to two namespaces at viewer."""
+    return AuthInfo(
+        subject="sa:cli",
+        org="dev",
+        namespaces=["alerts-bot", "someone-else"],
+        roles=(),
+        is_service_account=True,
+        ns_roles=(("alerts-bot", "viewer"), ("someone-else", "viewer")),
+        creator="alice",
+    )
+
+
+@pytest.mark.parametrize("name", sorted(_LISTS_ACROSS_NAMESPACES))
+def test_the_gate_admits_a_delegated_scoped_token_only_while_its_creator_is_active(
+    creator: dict[str, Any], name: str
+) -> None:
+    op = _op(name)
+    asyncio.run(check_authorized(_delegated(), op.required_role, org="dev", **scope_flags(op)))
+    creator["active"] = False
+    with pytest.raises(PermissionError, match="is not active in dev$"):
+        asyncio.run(check_authorized(_delegated(), op.required_role, org="dev", **scope_flags(op)))
+
+
+@pytest.mark.parametrize(
+    ("active", "ranks", "reads"),
+    [
+        (True, {"alerts-bot": 1}, ["alerts-bot"]),
+        (True, {"alerts-bot": 0}, []),
+        (False, {"alerts-bot": 1, "someone-else": 1}, []),
+    ],
+    ids=["a live grant on one", "no live grant", "account not active"],
+)
+def test_a_delegated_scoped_token_lists_only_where_its_creator_holds_a_live_grant(
+    creator: dict[str, Any],
+    audit_statements: _AuditStatements,
+    erasure_scopes: list[tuple[str, dict[str, Any]]],
+    active: bool,
+    ranks: dict[str, int],
+    reads: list[str],
+) -> None:
+    """A delegated token with a role map reads its map cut to where its creator holds a
+    live grant: both listings leave out a namespace the map names and the creator holds
+    no live grant on, `audit.list` answers it the empty page when named, and a creator
+    whose account is not active, or who holds no live grant, reads nothing."""
+    from server.erasure.api.erasure import ErasureListInput
+    from server.erasure.app.handlers import handle_erasure_list
+    from server.insights.api.models_audit import AuditListInput
+    from server.insights.app.audit import handle_audit_list
+
+    creator.update(active=active, ranks=ranks)
+
+    def audit(**named: str) -> dict[str, Any] | None:
+        """The parameters of the statement `audit.list` ran; None for the empty page."""
+        audit_statements.ran.clear()
+        out = asyncio.run(handle_audit_list(AuditListInput(org="dev", **named)))
+        assert out.rows == [] and out.next_cursor is None
+        return audit_statements.ran[0][1] if audit_statements.ran else None
+
+    with acting_as(_delegated()):
+        unnamed = audit()
+        assert (unnamed or {}).get("ns_list", []) == reads and "ns" not in (unnamed or {})
+        own = audit(namespace="alerts-bot")
+        assert (own or {}).get("ns") == ("alerts-bot" if reads else None)
+        assert audit(namespace="someone-else") is None
+        listed = asyncio.run(handle_erasure_list(ErasureListInput(org="dev")))
+    assert listed.rows == [] and listed.next_cursor is None and listed.truncated is False
+    assert [scope["nslist"] for _where, scope in erasure_scopes] == ([reads] if reads else [])
 
 
 # ---- memory.get_by_id ----

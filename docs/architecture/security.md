@@ -595,10 +595,11 @@ namespace:
 
 `audit.list` and `erasure.list` list rows of every namespace the caller reads, so the
 transport has no one namespace to check. Both declare `skip_namespace_authz=True` and
-`row_scoped=True`. The handler authorizes a namespace the call names and scopes the read
-that names none. A namespace-scoped token reads the namespaces its claim names that the
-gate admits at viewer, and never the org-wide view, whatever its flat roles. A namespace
-it cannot read answers as an empty one.
+`row_scoped=True`. `audit.list` authorizes a namespace the call names, and both scope the
+read that names none. A namespace-scoped token reads the namespaces its claim names that the
+gate admits at viewer, and never the org-wide view, whatever its flat roles. A namespace it
+cannot read answers as an empty one. `-`, under which a row of no namespace is filed, is no
+namespace a claim names, so such a token reads no row filed under it.
 
 The first-write registration of a namespace follows the transport's namespace check: the
 transport registers the namespace it authorized, so an op that skips the check registers

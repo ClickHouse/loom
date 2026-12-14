@@ -10706,3 +10706,57 @@ def test_a_token_scoped_to_namespaces_lists_only_their_erasures(
     assert erasure_id not in r.text and nonce not in r.text
     r = status(reads_b)
     assert r.json()["found"] is False and nonce not in r.text, r.text[:300]
+
+
+def test_a_token_scoped_to_namespaces_lists_no_user_erasure_and_no_other_requesters_session(
+    control_plane_url: str, mint_test_token
+) -> None:
+    """`erasure.list` answers a token scoped to a namespace with the session erasures its
+    own identity asked for there: never a `user_id` erasure, and never a session erasure
+    another requester asked for in the same namespace, whatever flat role and claim the
+    token carries beside its map. An org admin lists all three."""
+    org, nonce, tag = unique_org("leak-map-erasure-kinds"), _canary(), uuid.uuid4().hex[:6]
+    ns, bot = f"team-{tag}", f"bot-{tag}"
+    boss = mint_test_token(org=org, namespaces=["*"], roles=["org_admin"], subject=f"boss-{tag}")
+
+    def request(scope_type: str, scope_value: str, requester: str) -> str:
+        scope = {"scope_type": scope_type, "scope_value": scope_value, "requester": requester}
+        r = _past_own_pace(control_plane_url, boss, "erasure.request", {"org": org, **scope})
+        assert r.status_code == 200, r.text[:300]
+        return str(r.json()["erasure_id"])
+
+    def session(session_id: str) -> str:
+        return json.dumps({"namespace": ns, "session_id": session_id})
+
+    # The bot's token is a service account's, so the requester it lists is `process:<bot>`.
+    own = request("session", session(f"s-own-{tag}"), f"process:{bot}")
+    theirs = request("session", session(f"s-{nonce}"), f"human:other-{nonce}")
+    user = request("user_id", f"user-{nonce}", f"{nonce}@canary.invalid")
+
+    def listed(token: str) -> httpx.Response:
+        r = _past_own_pace(control_plane_url, token, "erasure.list", {"org": org})
+        assert r.status_code == 200, r.text[:300]
+        return r
+
+    def ids(r: httpx.Response) -> set[str]:
+        return {row["erasure_id"] for row in r.json()["rows"]}
+
+    # Positive controls: the three erasures are listed to the org admin, and the bot's own
+    # session erasure to a token scoped to its namespace.
+    wait_until(
+        lambda: {own, theirs, user} <= ids(listed(boss)),
+        interval=0.5,
+        description="the org admin to list the three erasures",
+    )
+    mapped = _mapped_token(org, bot, {ns: "viewer"})
+    wait_until(
+        lambda: own in ids(listed(mapped)),
+        interval=0.5,
+        description="a token scoped to the namespace to list its own session erasure",
+    )
+
+    admin = _mapped_token(org, bot, {ns: "admin"}, namespaces=["*", ns], roles=["org_admin"])
+    for token in (mapped, admin):
+        r = listed(token)
+        assert ids(r) == {own}, r.text[:300]
+        assert nonce not in r.text, f"a token scoped to a namespace lists another's: {r.text[:300]}"

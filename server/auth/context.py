@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any
 from server.auth.directory import ClassificationUnavailable, directory
 from server.auth.fail_closed import note_answered_unverified, refused_unverified, reset
 from server.core.ch import set_quota_key
-from server.core.naming import is_reserved_name, not_reserved_sql
+from server.core.naming import is_reserved_name, not_reserved_sql, present
 from server.core.principals import COLLECTION_PREFIX
 
 if TYPE_CHECKING:
@@ -175,10 +175,12 @@ async def resolve_my_namespaces(org: str, subject: str | None = None) -> list[st
 def named_claims(auth: AuthInfo, org: str) -> list[str]:
     """The namespaces of `org` the token's claim names, in order, without `*`. A claim
     names namespaces of the token's own org (of every org for an org-wide token): in
-    another org it names none, as a namespace there only shares a claimed name."""
+    another org it names none, as a namespace there only shares a claimed name. `-` and
+    a blank name no namespace: an org-level row is filed under `-`, and no claim reaches
+    it."""
     if auth.org not in ("*", org):
         return []
-    return list(dict.fromkeys(ns for ns in auth.namespaces if ns and ns != "*"))
+    return list(dict.fromkeys(ns for ns in auth.namespaces if present(ns) and ns != "*"))
 
 
 async def _gate_readable(auth: AuthInfo, org: str, namespaces: list[str]) -> list[str]:

@@ -325,3 +325,29 @@ def test_a_token_with_a_role_map_never_reads_an_org_whole() -> None:
     assert nameless.accessible and nameless.params == {"ns_list": ["team"]}
     # The same claims without the map read the org whole.
     assert context.reads_every_namespace(_token("alice", **claims), ORG)
+
+
+def test_no_claim_names_the_placeholder() -> None:
+    """A row that belongs to no namespace is filed under `-`, so `-` is no namespace a
+    claim names, with a role map or without: a listing built from the named claims never
+    binds it."""
+    from server.auth import context
+
+    assert context.named_claims(_token("alice", ("-", "team", "", "*")), ORG) == ["team"]
+    mapped = _token("alice", ("-", "team"), ns_roles=(("-", "viewer"), ("team", "viewer")))
+    assert context.named_claims(mapped, ORG) == ["team"]
+    assert asyncio.run(readable_named_claims(mapped, ORG)) == ["team"]
+    with acting_as(mapped):
+        scope = asyncio.run(context.resolve_org_scope(ORG))
+    assert scope.accessible and scope.params == {"ns_list": ["team"]}
+
+
+def test_a_role_map_that_names_only_the_placeholder_reads_no_namespace() -> None:
+    """An empty list of names is no scope at all: the org-wide rollup answers that the
+    caller reads nothing, never the unscoped filter."""
+    from server.auth import context
+
+    with acting_as(_token("alice", ("-",), ns_roles=(("-", "viewer"),))):
+        assert asyncio.run(context.resolve_my_namespaces(ORG)) == []
+        scope = asyncio.run(context.resolve_org_scope(ORG))
+    assert not scope.accessible and (scope.where, scope.params) == ("", {})

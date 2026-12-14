@@ -340,3 +340,112 @@ async def test_an_org_admin_token_with_a_role_map_reads_only_its_map(
     ch.sql = ""
     out = await h.handle_audit_list(AuditListInput(org="dev", namespace="other-ns"))
     assert out.rows == [] and out.next_cursor is None and ch.sql == ""
+
+
+def _mapped(ns_roles: dict[str, str]) -> AuthInfo:
+    """A service account's token scoped to namespaces: no flat role, and a claim that
+    names the map's namespaces."""
+    return AuthInfo(
+        subject="sa:bot",
+        org="dev",
+        namespaces=tuple(ns_roles),
+        roles=(),
+        is_service_account=True,
+        ns_roles=tuple(ns_roles.items()),
+    )
+
+
+async def _named(ch: _Capture, namespace: str) -> str | None:
+    """The namespace `audit.list` bound for a call naming `namespace`; None when it
+    answered the empty page and ran no statement."""
+    from server.insights.api.models_audit import AuditListInput
+    from server.insights.app import audit as h
+
+    ch.sql, ch.params = "", {}
+    out = await h.handle_audit_list(AuditListInput(org="dev", namespace=namespace))
+    assert out.rows == [] and out.next_cursor is None
+    assert (ch.sql == "") == ("ns" not in ch.params)
+    return ch.params.get("ns")
+
+
+@pytest.mark.asyncio
+async def test_a_scoped_token_reads_a_repository_outside_its_map_as_a_repository_is_read(
+    monkeypatch, member_of_own_ns
+) -> None:
+    """A repository the map does not name is read where the org reads it or the token's
+    subject holds a grant on it, the rule of any read of a repository. One the org does
+    not read and the subject holds no grant on is the empty page, and so is a restricted
+    one whatever grant the subject holds."""
+    import server.auth.authz as authz
+    import server.auth.context as ctx
+
+    ch = member_of_own_ns
+    org_reads: set[str] = set()
+    granted: set[str] = set()
+
+    async def _org_readable(org, namespace):
+        return namespace in org_reads
+
+    async def _grant(org, namespace, subject):
+        return Role.VIEWER if subject == "sa:bot" and namespace in granted else None
+
+    repositories = {"repo", "secret-repo"}
+    monkeypatch.setattr(authz, "_is_code_namespace", lambda org, ns: ns in repositories)
+    monkeypatch.setattr(authz, "is_org_readable_code_namespace", _org_readable)
+    monkeypatch.setattr(authz, "grant_role_for", _grant)
+    _restrict(monkeypatch, "secret-repo")
+    monkeypatch.setattr(ctx, "current_auth", lambda: _mapped({"own-ns": "viewer"}))
+
+    assert await _named(ch, "repo") is None
+    # The two reads of a repository, each alone.
+    org_reads.add("repo")
+    assert await _named(ch, "repo") == "repo"
+    org_reads.clear()
+    granted.add("repo")
+    assert await _named(ch, "repo") == "repo"
+    # The grant that reads `repo` reads no restricted repository the map does not name.
+    granted.add("secret-repo")
+    assert await _named(ch, "secret-repo") is None
+    # A namespace that is no repository is read by the map alone, whatever the grant.
+    granted.add("other-ns")
+    assert await _named(ch, "other-ns") is None
+
+
+@pytest.mark.parametrize("granted", [True, False], ids=["direct-grant", "no-grant"])
+@pytest.mark.asyncio
+async def test_a_scoped_token_reads_a_restricted_namespace_its_map_names_only_with_a_direct_grant(
+    monkeypatch, granted
+) -> None:
+    """The map's role on a restricted namespace is one factor and the subject's direct
+    grant the other. Without the grant the namespace is left out of the read that names
+    none and is the empty page when named, and no restricted-access row is written."""
+    import server.auth.authz as authz
+    import server.auth.context as ctx
+    import server.core.grant_cache as grant_cache
+    from server.insights.api.models_audit import AuditListInput
+    from server.insights.app import audit as h
+
+    _restrict(monkeypatch, "secret-ns")
+    ranks = {"secret-ns": 1} if granted else {}
+
+    async def _read(org, subject):
+        return grant_cache.GrantMap(ranks=ranks if subject == "sa:bot" else {})
+
+    async def _grant(org, namespace, subject):
+        return Role.VIEWER if (namespace, subject) == ("secret-ns", "sa:bot") and granted else None
+
+    monkeypatch.setattr(grant_cache, "_read", _read)
+    monkeypatch.setattr(authz, "grant_role_for", _grant)
+    mapped = _mapped({"secret-ns": "viewer", "own-ns": "viewer"})
+    monkeypatch.setattr(ctx, "current_auth", lambda: mapped)
+    noted = _note_access(monkeypatch)
+    ch = _Capture()
+    monkeypatch.setattr(h, "get_client", lambda: ch)
+
+    await h.handle_audit_list(AuditListInput(org="dev"))
+    assert ch.params["ns_list"] == (["own-ns", "secret-ns"] if granted else ["own-ns"])
+    assert noted == []
+    assert await _named(ch, "secret-ns") == ("secret-ns" if granted else None)
+    assert noted == ([("secret-ns", "audit.list", "op")] if granted else [])
+    # The other namespace of the map is read either way.
+    assert await _named(ch, "own-ns") == "own-ns"
