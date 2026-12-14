@@ -4968,19 +4968,21 @@ full stop covers it.
      and a 30-second retry, whichever write it is (a set, an update, a restore, an
      import, a copy, a worker's version), and commits one that only clears a time, a
      delete and a redaction. A `namespace.restore` checks its whole payload before it
-     creates, reactivates or grants anything, and a restore's or an import's write before
-     its first batch, so the 503 leaves the target as it was. N reads the live processes
-     before such a commit (`instances.read_live` over every deployment, so a CLI or the
-     workers child reads them as a replica does) and refuses it when the read fails or
-     finds none, and while a process of N-1 beat within the live window and the shutdown
-     drain budget (`instances.read_below`), since it may still commit while its beats
-     fail or after its stop beat; once a process has seen every one keep the columns and
-     no N-1 beat within that margin, it checks no more. On a rollout no head holds a time
-     while N-1 serves, so N-1 drops none, and its delivery workers never meet a head with
-     the two columns. N-1 stores and reuses a `memory.ask` precedent over a row that
-     carries a recheck time, which N does neither; with precedents on, N's fast path,
-     which reads no window, can serve such a precedent without `recheck_due_keys` for up
-     to `LOOM_MEMORY_ASK_PRECEDENTS_FAST_MAX_AGE_HOURS` after N-1 last reused it. N-1's
+     creates, reactivates or grants anything, so the 503 leaves its target as it was. An
+     import's write of a created namespace's memories checks its rows before their first
+     batch, so it commits none of them; the landing it began stays unfinished, and a
+     rerun resumes it. N reads the live processes before such a commit
+     (`instances.read_live` over every deployment, so a CLI or the workers child reads
+     them as a replica does) and refuses it when the read fails or finds none, and while
+     a process of N-1 beat within the live window and the shutdown drain budget
+     (`instances.read_below`), since it may still commit while its beats fail or after
+     its stop beat; once a process has seen every one keep the columns and no N-1 beat
+     within that margin, it checks no more. On a rollout no head holds a time while N-1
+     serves, so N-1 drops none, and its delivery workers never meet a head with the two
+     columns. N-1 stores and reuses a `memory.ask` precedent over a row that carries a
+     recheck time, which N does neither; with precedents on, N's fast path, which reads
+     no window, can serve such a precedent without `recheck_due_keys` for up to
+     `LOOM_MEMORY_ASK_PRECEDENTS_FAST_MAX_AGE_HOURS` after N-1 last reused it. N-1's
      reads carry no `recheck_due` and its guidance never reads the time; its worklist has
      no `recheck_due` kind and answers the name in `unknown_kinds`. A `memory.get` or
      `memory.bulk_get` whose `fields` names `recheck_at`, `recheck_after_seconds` or

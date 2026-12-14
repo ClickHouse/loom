@@ -210,10 +210,9 @@ async def refuse_held(rows: Sequence[Mapping[str, Any]], *, ch: Any) -> None:
 
 
 async def refuse_recheck_rollout(rows: Sequence[Mapping[str, Any]]) -> None:
-    """Under Postgres, refuse with the 503 of a commit a restore of a row with a recheck
-    time while a live process may drop the time (`pg_publish.refuse_recheck_before_rollout`),
-    before the restore changes anything: each batch's commit checks it too, so the
-    batches before that row would be in."""
+    """Under Postgres, refuse a restore's or an import's rows with the rollout's 503 before
+    anything is written (`pg_publish.refuse_recheck_before_rollout`): each batch's commit
+    checks too, but only after the batches before it are in."""
     if pg.enabled():
         await pg_publish.refuse_recheck_before_rollout(rows)
 
