@@ -1333,14 +1333,14 @@ and **All documents** say nothing of it.
 members in place for its admins (`grants.*`), with who else can see it through each
 parent listed beneath them, read-only and linked to the parent; anyone else gets **See
 who**, the same dialog with its controls unavailable. The collection's menu holds
-**Budget…**, and for its admins **Move…** and **Delete collection**: they move it under
-another collection or to the top (`collection.move`; beside the tree, dragging it onto a
-collection it may go inside, or onto **Drop here for the top level**, opens that move
-set to it) and delete it, which erases what it holds (`collection.delete`). **New
-collection** creates one from a title, inside the one shown when the person writes
-there; the server derives its address, and a title already used inside the same
-collection (at the top level, one of the person's own) opens that one (with **Choose the
-address myself**, the title is kept as given) ([names and
+**Budget…**, unavailable below admin, and for its admins **Move…** and **Delete
+collection**: they move it under another collection or to the top (`collection.move`;
+beside the tree, dragging it onto a collection it may go inside, or onto **Drop here for
+the top level**, opens that move set to it) and delete it, which erases what it holds
+(`collection.delete`). **New collection** creates one from a title, inside the one shown
+when the person writes there; the server derives its address, and a title already used
+inside the same collection (at the top level, one of the person's own) opens that one
+(with **Choose the address myself**, the title is kept as given) ([names and
 titles](../architecture/sharing.md)). The header's **New** adds to the header's
 namespace, so while the Library shows a collection, or a namespace that holds no
 documents, it offers no **Document**: the Library's own **Add document** adds where the
@@ -1987,9 +1987,9 @@ badge whose read fails is hidden.
 
 ### The Review queue
 
-The Review queue has one tab for each kind of item, in this order; the later paragraphs
-of this section describe the Skills, Reports, Corrections, Proposals, Learnings and
-Curator tabs:
+The Review queue's tabs, in tab-bar order; Learnings and Exceptions appear only while
+they hold an item, and Auto-resolved while it holds one or for a role that cannot read
+it:
 
 - **Conflicts**: pairs of memories that disagree, each with a suggested decision on
   request, except a sensitive one.
@@ -2005,11 +2005,11 @@ Curator tabs:
   text of each cluster and writes nothing. **Merge selected** then merges the ticked
   clusters as previewed, with no model call, and a cluster whose memories changed since
   the preview is skipped until it is previewed again.
-- **Definitions**: for every role, the names whose definitions differ, those that need
-  review before those marked as alternatives or allowed. Each name shows its definitions
-  side by side with the team, product or period each applies to and the reason given,
-  which a writer declares in a dialog, and **Scope not valid** on a definition whose
-  stored scope the read does not accept.
+- **Definitions**: the namespace's definitions. For every role, it lists the names whose
+  definitions differ, those that need review before those marked as alternatives or
+  allowed. Each name shows its definitions side by side with the team, product or period
+  each applies to and the reason given, which a writer declares in a dialog, and **Scope
+  not valid** on a definition whose stored scope the read does not accept.
   `/admin/review_queue?tab=definitions&term=<name>` filters them to the one name, with
   **Clear the name filter** above the list. For an admin, **Allow both** on a name whose
   two definitions disagree records with a reason that both apply; this holds until
@@ -2029,10 +2029,11 @@ Curator tabs:
   report on the content read before it records the review. An admin names the first
   steward and the review interval from a memory's More menu or a document's row menu in
   the Library, changes or removes a steward and ends stewardship from the row, and names
-  the fallback steward. Under the list, the **Weekly reminder** line shows the task
-  inbox the namespace's [weekly reminder](../architecture/stewardship.md#reminders) is
-  posted to, and whoever may change the namespace's settings picks one of the
-  namespace's inboxes or turns the reminder off.
+  the fallback steward. Under the fallback steward, the **Weekly reminder** line shows
+  the task inbox the namespace's [weekly
+  reminder](../architecture/stewardship.md#reminders) is posted to, and whoever may
+  change the namespace's settings picks one of the namespace's inboxes or turns the
+  reminder off.
 - **Schema checks**: the [schema
   checks](../architecture/schema-checks.md#the-schema-checks-tab) attached in the
   namespace. For every role, it shows each check's item, source, state and newest
@@ -2043,6 +2044,9 @@ Curator tabs:
 - **Reports**: the problem reports filed about the namespace's knowledge.
 - **Curator**: what the namespace needs from a person.
 - **Corrections**: the recorded investigations of doubtful shared knowledge.
+
+The later paragraphs of this section describe the Skills, Reports, Corrections,
+Proposals, Learnings and Curator tabs.
 
 The rail lists **Review queue** in Context, after Memories, on a namespace that holds
 memories, for every role: a viewer reads conflicts and proposals there, a writer records
