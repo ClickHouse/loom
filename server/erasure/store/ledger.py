@@ -462,6 +462,28 @@ async def completed_since(point: datetime, *, ch: _CHClient | None = None) -> li
     return [dict(r) for r in rows]
 
 
+async def stopped_since(point: datetime, *, ch: _CHClient | None = None) -> list[dict[str, Any]]:
+    """The erasures a Postgres restore's reconcile neither runs again nor requeues whose
+    captures may have recorded refusals after `point`: those abandoned (out of attempts)
+    since the point, and every one a replay left pending (REPLAY_PENDING_REASON), whose
+    row is written before the steps it runs. Oldest first."""
+    ch = ch or _default_client()
+    stopped = (
+        "status = 'failed' AND (failure_reason = {pending:String} OR "
+        "(startsWith(failure_reason, {abandoned:String}) "
+        "AND last_checkpoint_at >= {point:DateTime}))"
+    )
+    rows = await ch.query_all(
+        f"{_LEDGER_ROW}WHERE {stopped} AND {LIVE_LEDGER} ORDER BY requested_at, org, id",
+        params={
+            "point": point.replace(microsecond=0),
+            "abandoned": ABANDONED_REASON_PREFIX,
+            "pending": REPLAY_PENDING_REASON,
+        },
+    )
+    return [dict(r) for r in rows]
+
+
 async def trusted_row(
     org: str,
     erasure_id: str,

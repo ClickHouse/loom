@@ -333,7 +333,8 @@ def _prepare(log: str, opts: dict[str, Any]) -> None:
         self: object, org: str, ns: str, ids: list[str], **_k: Any
     ) -> list[dict[str, Any]]:
         assert sequential_reads_active()
-        return [{"path": "f7.py", "from_symbol_id": "Sub"}] if "Base" in ids else []
+        row = {"path": "f7.py", "from_symbol_id": "Sub", "to_symbol_id": "Base"}
+        return [row] if "Base" in ids else []
 
     async def _resolve(run: Any, path: str) -> int:
         # the import resolver's own oracle, as a file's ingest reads it

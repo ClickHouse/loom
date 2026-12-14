@@ -59,6 +59,7 @@ async def _retag_one(
 ) -> bool:
     """Rewrite one document's tags under its claim; False when another writer holds it
     or a required suite holds the row."""
+    # not served: a retag rewrites tags over the same text
     async with source_claims.claim_source(src.org, namespace, uri, wait_s=0) as held:
         if not held:
             return False

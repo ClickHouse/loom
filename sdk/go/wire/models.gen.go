@@ -5689,6 +5689,7 @@ type DocumentPassage struct {
 	SectionPath *[]string `json:"section_path,omitempty"`
 	DocVersion  int64     `json:"doc_version"`
 	Revision    *int64    `json:"revision,omitempty"`
+	Hidden      *string   `json:"hidden,omitempty"`
 }
 
 // DocumentRevision is a model used by Loom operations.
@@ -6063,6 +6064,13 @@ type ExtractionTotals struct {
 	Documents  Optional[int64]  `json:"documents,omitempty"`
 	Incomplete Optional[int64]  `json:"incomplete,omitempty"`
 	Lost       *[]DocumentCount `json:"lost,omitempty"`
+}
+
+// ExtractorRoute is a model used by Loom operations.
+type ExtractorRoute struct {
+	Setting    string         `json:"setting"`
+	Formats    *[]string      `json:"formats,omitempty"`
+	HiddenText Optional[bool] `json:"hidden_text,omitempty"`
 }
 
 // FactRow is a model used by Loom operations.
@@ -6469,6 +6477,7 @@ type GrepLine struct {
 	Text          string    `json:"text"`
 	ContextBefore *[]string `json:"context_before,omitempty"`
 	ContextAfter  *[]string `json:"context_after,omitempty"`
+	Hidden        *string   `json:"hidden,omitempty"`
 }
 
 // GuidanceFreshness is a model used by Loom operations.
@@ -6562,6 +6571,17 @@ type HelpSearchOutput struct {
 	Degraded    *[]string          `json:"degraded,omitempty"`
 	Available   bool               `json:"available"`
 	Hits        []HelpHit          `json:"hits"`
+}
+
+// HiddenPassageOut is a model used by Loom operations.
+type HiddenPassageOut struct {
+	PassageSHA256 string `json:"passage_sha256"`
+	Reason        string `json:"reason"`
+	Label         string `json:"label"`
+	Place         string `json:"place"`
+	Start         int64  `json:"start"`
+	End           int64  `json:"end"`
+	Excluded      bool   `json:"excluded"`
 }
 
 // HookDocumentRow is a model used by Loom operations.
@@ -7726,6 +7746,7 @@ type KnowledgeGetInput struct {
 	KnownAsOf         Optional[string]    `json:"known_as_of,omitempty"`
 	Revision          Optional[int64]     `json:"revision,omitempty"`
 	Lines             Optional[LineRange] `json:"lines,omitempty"`
+	IncludeHidden     *bool               `json:"include_hidden,omitempty"`
 }
 
 // KnowledgeGetOutput is the response from knowledge.get.
@@ -7764,20 +7785,24 @@ type KnowledgeGetOutput struct {
 	SupersededAt     Optional[string]                     `json:"superseded_at,omitempty"`
 	RestoredSince    Optional[bool]                       `json:"restored_since,omitempty"`
 	HistoryCoverage  Optional[Coverage]                   `json:"history_coverage,omitempty"`
+	HiddenOmitted    *int64                               `json:"hidden_omitted,omitempty"`
+	HiddenNote       *string                              `json:"hidden_note,omitempty"`
+	HiddenPassages   *[]HiddenPassageOut                  `json:"hidden_passages,omitempty"`
 }
 
 // KnowledgeGrepInput is the request to knowledge.grep.
 type KnowledgeGrepInput struct {
-	Org        string           `json:"org"`
-	Namespace  string           `json:"namespace"`
-	Pattern    string           `json:"pattern"`
-	Mode       *string          `json:"mode,omitempty"`
-	URIPrefix  *[]string        `json:"uri_prefix,omitempty"`
-	Namespaces *[]string        `json:"namespaces,omitempty"`
-	IgnoreCase *bool            `json:"ignore_case,omitempty"`
-	Context    *int64           `json:"context,omitempty"`
-	Limit      *int64           `json:"limit,omitempty"`
-	Cursor     Optional[string] `json:"cursor,omitempty"`
+	Org           string           `json:"org"`
+	Namespace     string           `json:"namespace"`
+	Pattern       string           `json:"pattern"`
+	Mode          *string          `json:"mode,omitempty"`
+	URIPrefix     *[]string        `json:"uri_prefix,omitempty"`
+	Namespaces    *[]string        `json:"namespaces,omitempty"`
+	IgnoreCase    *bool            `json:"ignore_case,omitempty"`
+	Context       *int64           `json:"context,omitempty"`
+	Limit         *int64           `json:"limit,omitempty"`
+	Cursor        Optional[string] `json:"cursor,omitempty"`
+	IncludeHidden *bool            `json:"include_hidden,omitempty"`
 }
 
 // KnowledgeGrepOutput is the response from knowledge.grep.
@@ -8029,6 +8054,7 @@ type KnowledgeOutlineInput struct {
 	SourceURI       string    `json:"source_uri"`
 	SectionPath     *[]string `json:"section_path,omitempty"`
 	IncludeChildren *bool     `json:"include_children,omitempty"`
+	IncludeHidden   *bool     `json:"include_hidden,omitempty"`
 }
 
 // KnowledgeOutlineOutput is the response from knowledge.outline.
@@ -8052,6 +8078,7 @@ type KnowledgeOutlineOutput struct {
 	Repositories     *[]string              `json:"repositories,omitempty"`
 	AnchorsCurrent   *bool                  `json:"anchors_current,omitempty"`
 	Automatic        Optional[AutomaticOut] `json:"automatic,omitempty"`
+	HiddenOmitted    *int64                 `json:"hidden_omitted,omitempty"`
 }
 
 // KnowledgeQueryHistoryAddInput is the request to knowledge.query_history.add.
@@ -8420,6 +8447,7 @@ type KnowledgeSearchInput struct {
 	BruteForce       *bool            `json:"brute_force,omitempty"`
 	KnownAsOf        Optional[string] `json:"known_as_of,omitempty"`
 	LiveSources      *[]LiveSourceRef `json:"live_sources,omitempty"`
+	IncludeHidden    *bool            `json:"include_hidden,omitempty"`
 }
 
 // KnowledgeSearchOutput is the response from knowledge.search.
@@ -9364,6 +9392,7 @@ type KnowledgeSynthesizeInput struct {
 	WindowChars    *int64          `json:"window_chars,omitempty"`
 	MaxAnswerChars *int64          `json:"max_answer_chars,omitempty"`
 	MaxWindows     *int64          `json:"max_windows,omitempty"`
+	IncludeHidden  *bool           `json:"include_hidden,omitempty"`
 }
 
 // KnowledgeSynthesizeOutput is the response from knowledge.synthesize.
@@ -9386,6 +9415,7 @@ type KnowledgeSynthesizeOutput struct {
 	Clarification        *string                  `json:"clarification,omitempty"`
 	Calculations         *[]SynthesizeCalculation `json:"calculations,omitempty"`
 	Model                *string                  `json:"model,omitempty"`
+	HiddenOmitted        *int64                   `json:"hidden_omitted,omitempty"`
 }
 
 // KnowledgeUpdateMetadataInput is the request to knowledge.update_metadata.
@@ -14304,14 +14334,16 @@ type OpsCapabilitiesInput struct {
 
 // OpsCapabilitiesOutput is the response from ops.capabilities.
 type OpsCapabilitiesOutput struct {
-	IgnoredArgs   *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean    *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored      *bool              `json:"mirrored,omitempty"`
-	Degraded      *[]string          `json:"degraded,omitempty"`
-	BuildCommit   *string            `json:"build_commit,omitempty"`
-	SchemaVersion *string            `json:"schema_version,omitempty"`
-	Ops           *[]OpCapability    `json:"ops,omitempty"`
-	ConsumerField *string            `json:"consumer_field,omitempty"`
+	IgnoredArgs         *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean          *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored            *bool              `json:"mirrored,omitempty"`
+	Degraded            *[]string          `json:"degraded,omitempty"`
+	BuildCommit         *string            `json:"build_commit,omitempty"`
+	SchemaVersion       *string            `json:"schema_version,omitempty"`
+	Ops                 *[]OpCapability    `json:"ops,omitempty"`
+	ConsumerField       *string            `json:"consumer_field,omitempty"`
+	Extractors          *[]ExtractorRoute  `json:"extractors,omitempty"`
+	HiddenTextUnchecked *[]string          `json:"hidden_text_unchecked,omitempty"`
 }
 
 // OpsFailingSource is a model used by Loom operations.
@@ -16819,6 +16851,7 @@ type SearchHit struct {
 	Since            Optional[string]                     `json:"since,omitempty"`
 	SupersededAt     Optional[string]                     `json:"superseded_at,omitempty"`
 	RestoredSince    Optional[bool]                       `json:"restored_since,omitempty"`
+	Hidden           *string                              `json:"hidden,omitempty"`
 }
 
 // SearchInput is a model used by Loom operations.

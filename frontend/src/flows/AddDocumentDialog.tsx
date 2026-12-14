@@ -14,7 +14,7 @@ import {
   type RevisionGuard,
 } from "../api";
 import { type SuiteHold, SuiteHoldNotice, suiteHold } from "../components/SuiteHoldNotice";
-import { toast, toastError } from "../components/Toast";
+import { errorToastMs, toast, toastError } from "../components/Toast";
 import { WriteConflictNotice } from "../components/WriteConflictNotice";
 import { displayLink } from "../lib/displayLink";
 import { humanizeError, toastCommitted } from "../lib/errorWords";
@@ -34,6 +34,8 @@ import { DropZone } from "../components/ui/DropZone";
 import { Modal, ModalFooter } from "../components/ui/Modal";
 import { TabTrigger } from "../components/ui/TabTrigger";
 import { foldersNotRead, type PickedEntry } from "../lib/batchIngest";
+import { docsText } from "../lib/docsText";
+import { anchorWarningLine } from "../lib/trust";
 import {
   FollowLost,
   fileVerdict,
@@ -91,6 +93,8 @@ interface Props {
      *  sent back as read: a write that leaves either out stores the document without it. */
     sourceLink?: string | null;
     sourceModifiedAt?: string | null;
+    /** A Replace of text Loom owns: the form opens on this text, as `live` was read. */
+    text?: string;
   };
   /** A Replace's conflict Reload: the page shows the document as it is now (`live` false:
    *  none is live). */
@@ -243,6 +247,10 @@ export function AddDocumentDialog({
       setDescription(replaceMode.description || "");
       setTagsInput((replaceMode.tags || []).join(", "));
       setSourceLink(replaceMode.sourceLink || "");
+      if (replaceMode.text !== undefined) {
+        setMode("paste");
+        setContent(replaceMode.text);
+      }
     }
   }, [open, replaceMode]);
 
@@ -473,6 +481,12 @@ export function AddDocumentDialog({
         toast(`Same content already in your library as "${r.duplicate_of_uri}" — keeping both`, "info");
       }
       finish(guard.expected_revision === 0 ? `Added ${uri}` : `Replaced ${uri}`);
+      // The text is stored either way; what is wrong with its anchors is said as served.
+      const warnings = (r.anchor_warnings ?? []).map(anchorWarningLine);
+      if (warnings.length) {
+        const line = docsText("ui.write.anchor_warnings", { warnings: warnings.join("; ") });
+        toast(line, "info", { durationMs: errorToastMs(line) });
+      }
     } catch (e) {
       // Saved, with only lists and search behind: closed as after a success, not sent again.
       if (isPublicationPending(e)) {

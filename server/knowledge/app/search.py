@@ -97,6 +97,9 @@ class HybridSearchQuery:
     # (`search_legs.LegPools.read`). Set in process, by a fused search; no operation
     # carries it.
     rows_after_fusion: bool = False
+    # Also chunks whose text the original hid; a person's read only. Default reads
+    # leave them out in the scope every leg reads (`_common_where`).
+    include_hidden: bool = False
 
 
 @dataclass(frozen=True)
@@ -143,6 +146,8 @@ class ChunkHit:
     # A lexical hit of a fused search whose row is not read: it holds its key and its
     # scores, no text, and an infinite distance unless a tie needed the exact one.
     unread: bool = False
+    # Why the original hid the chunk's text (`hidden_text.REASONS`); '' for none.
+    hidden: str = ""
 
     @property
     def section(self) -> str:
@@ -214,9 +219,10 @@ def fuse_rrf(
     return fused[:top_k]
 
 
-def _structure(chunk_metadata: object) -> dict[str, Any]:
-    """The ChunkHit fields a chunk's metadata records (`read_structure`)."""
-    meta = read_structure(chunk_metadata)
+def _structure(row: dict[str, Any]) -> dict[str, Any]:
+    """The ChunkHit fields of a chunk row beyond its key and provenance: what its
+    metadata records (`read_structure`) and why the original hid its text."""
+    meta = read_structure(row.get("chunk_metadata"))
     return {
         "section_path": meta.section_path,
         "revision": meta.revision,
@@ -224,6 +230,7 @@ def _structure(chunk_metadata: object) -> dict[str, Any]:
         "block_type": meta.block_type,
         "locator": meta.locator,
         "noise": meta.noise,
+        "hidden": str(row.get("hidden_reason") or ""),
     }
 
 
@@ -278,14 +285,7 @@ async def _scan(q: HybridSearchQuery, ch: _CHClient) -> list[ChunkHit]:
             source_uri,
             chunk_idx,
             doc_version,
-            content,
-            context,
-            tags,
-            chunk_metadata,
-            ingested_at,
-            agent,
-            session_id,
-            toString(source_class) AS source_class,
+            {source_candidates.HIT_FIELDS},
             cosineDistance(embedding, {{q:Array(Float32)}}) AS distance
         FROM loom.chunks
         WHERE {" AND ".join(where)}
@@ -308,7 +308,7 @@ def vector_hit(row: dict[str, Any], distance: float) -> ChunkHit:
         context=row["context"],
         tags=list(row["tags"] or []),
         distance=distance,
-        **_structure(row.get("chunk_metadata")),
+        **_structure(row),
         score=1.0 - distance,
         ingested_at=row.get("ingested_at"),
         **_provenance(row),
@@ -374,6 +374,9 @@ def _common_where(
         "embedding_dim > 0",
         live,
     ]
+    # Scope, not a filter: a vector index holds no hidden chunk, so it still serves.
+    if not q.include_hidden:
+        where.append("hidden = 0")
     filters, bound = _filters(q)
     return where + filters, params | bound
 
@@ -521,7 +524,7 @@ async def recent_page(q: HybridSearchQuery, *, ch: _CHClient | None = None) -> R
             context=columns[key]["context"],
             tags=list(columns[key]["tags"] or []),
             distance=1.0,
-            **_structure(columns[key].get("chunk_metadata")),
+            **_structure(columns[key]),
             ingested_at=columns[key].get("ingested_at"),
             dated_at=parse_iso_dt(ordered["dated_at"]),
             **_provenance(columns[key]),
@@ -570,51 +573,13 @@ async def keys_search(
 ) -> list[ChunkHit]:
     """The exact-key leg: chunks whose `keys` (what their blocks define or read: a
     SQL statement's objects, a TOML key path) include one of the query's candidate
-    keys, the most keys matched first, then by cosine distance. The `keys` bloom
-    index skips the parts with none. Returns [] when the query names no key."""
+    keys, the most keys matched first, then by cosine distance, then by key
+    (`lexical_leg.keys_page`). The ranking reads no vector, and the rows and exact
+    distances are read at the page's keys. The `keys` bloom index skips the granules
+    with none. Returns [] when the query names no key, before any statement."""
     if not q.keys:
         return []
-    ch = ch or _default_client()
-    where, params = await _where(q, ch)
-    params["keys"] = list(q.keys)
-    where.append("hasAny(keys, {keys:Array(String)})")
-    sql = f"""
-        SELECT
-            namespace,
-            source_uri,
-            chunk_idx,
-            doc_version,
-            content,
-            context,
-            tags,
-            chunk_metadata,
-            ingested_at,
-            agent,
-            session_id,
-            toString(source_class) AS source_class,
-            cosineDistance(embedding, {{q:Array(Float32)}}) AS distance,
-            arrayIntersect(keys, {{keys:Array(String)}}) AS matched
-        FROM loom.chunks
-        WHERE {" AND ".join(where)}
-        ORDER BY length(matched) DESC, distance ASC
-        LIMIT {{top_k:UInt32}}
-    """
-    rows = await ch.query_all(sql, params=params, **lexical.text_index_settings(where))
-    return [
-        ChunkHit(
-            namespace=r["namespace"],
-            source_uri=r["source_uri"],
-            chunk_idx=int(r["chunk_idx"]),
-            doc_version=int(r["doc_version"]),
-            content=r["content"],
-            context=r["context"],
-            tags=list(r["tags"] or []),
-            distance=float(r["distance"]),
-            ingested_at=r.get("ingested_at"),
-            score=1.0 - float(r["distance"]),
-            keys_matched=tuple(str(k) for k in (r.get("matched") or [])),
-            **_structure(r.get("chunk_metadata")),
-            **_provenance(r),
-        )
-        for r in rows
-    ]
+    # Imported here: the leg's module reads this one's query, hit and filters.
+    from server.knowledge.app import lexical_leg
+
+    return (await lexical_leg.keys_page(q, ch=ch)).hits

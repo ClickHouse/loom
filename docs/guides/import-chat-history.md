@@ -53,7 +53,7 @@ listed index or a conversation id. `--list` does not need a token.
 ```console
 $ loom ingest-transcript --file export.zip --namespace local --title Cache
 ✓ ingested 2 turns across 1 claude conversation(s) on local (0 skipped)
-undo: loom ingest-transcript --undo imp_5e81f2c04a9d7b36 --namespace local
+undo: loom ingest-transcript --undo imp_5e81f2c04a9d7b36 --namespace local --server-url http://localhost:7777
 ```
 
 Each selected conversation is its own thread. The thread id is the export's conversation
@@ -126,7 +126,7 @@ importing 2 session(s) into local (0 past retention)
 [1/2] claude-code 5d1c2b8e-3a6f-4e21-9b0d-7f4c8a2e6d13: 14 new, 0 already stored, 0 skipped, 2 kept off the record
 [2/2] gemini 0c5e3f2a-9d41-4b7e-a2f6-1d8b7c3e5a90: 6 new, 0 already stored, 0 skipped
 ✓ imported 2 session(s) (20 new turns) into local
-undo: loom ingest-transcript --undo imp_3c0d9a71e25b4f86 --namespace local
+undo: loom ingest-transcript --undo imp_3c0d9a71e25b4f86 --namespace local --server-url http://localhost:7777
 ```
 
 Sessions are imported oldest first, by their last turn. Each session is one thread, whose
@@ -188,7 +188,7 @@ importing 2 session(s) into local (0 past retention)
 [2/2] gemini 0c5e3f2a-9d41-4b7e-a2f6-1d8b7c3e5a90: 6 new, 0 already stored, 0 skipped
 ✓ imported 2 session(s) (20 new turns) into local
 queued 1 extraction call(s): the server extracts memories from them in the background, tagged import-batch:imp_3c0d9a71e25b4f86
-undo: loom ingest-transcript --undo imp_3c0d9a71e25b4f86 --namespace local
+undo: loom ingest-transcript --undo imp_3c0d9a71e25b4f86 --namespace local --server-url http://localhost:7777
 ```
 
 A session's windows are queued in order, each carrying the date of its last turn, and the
@@ -252,13 +252,16 @@ carry.
 ### Undo an import
 
 An import that wrote a turn ends with its `undo:` line, and so does one that Ctrl-C stops
-after it sent a turn. `--undo` with the batch id removes the turns that run wrote. Alone
-it counts them; `--apply` removes them:
+after it sent a turn. The line names the server the import wrote to, the `--profile` it
+was given and, when it is not the token's, the `--org`, so the command reaches the batch
+from any shell. It carries no token: run it signed in as you were for the import.
+`--undo` with the batch id removes the turns that run wrote. Alone it counts them;
+`--apply` removes them:
 
 ```console
-$ loom ingest-transcript --undo imp_3c0d9a71e25b4f86 --namespace local
+$ loom ingest-transcript --undo imp_3c0d9a71e25b4f86 --namespace local --server-url http://localhost:7777
 would remove 20 turns in 2 threads of batch imp_3c0d9a71e25b4f86 from local; turns removed this way are not imported again by a later run
-$ loom ingest-transcript --undo imp_3c0d9a71e25b4f86 --namespace local --apply
+$ loom ingest-transcript --undo imp_3c0d9a71e25b4f86 --namespace local --server-url http://localhost:7777 --apply
 removed 20 turns…
 ✓ removed 20 turns of batch imp_3c0d9a71e25b4f86 from local
 ```
@@ -358,7 +361,7 @@ would ingest 2 turns into thread ingest-6b36fd0e6c333f63
   [1] 72 bytes
 $ loom ingest-transcript --file notes.md --namespace local --thread-id notes-demo
 ✓ ingested 2 turns into thread notes-demo on local
-undo: loom ingest-transcript --undo imp_9b2e4c61d07a3f58 --namespace local
+undo: loom ingest-transcript --undo imp_9b2e4c61d07a3f58 --namespace local --server-url http://localhost:7777
 $ loom ingest-transcript --file notes.md --namespace local --thread-id notes-demo
 ✓ ingested 0 turns into thread notes-demo on local
 ```

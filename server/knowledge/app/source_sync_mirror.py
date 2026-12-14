@@ -354,6 +354,7 @@ async def _write_lists(
     as they were for the next turn to write, none when every one was written:
     `not_ours` when a document is no longer this source's (a guard: this turn is its
     addresses' only writer), `busy` when another write held a document's claim."""
+    # not served: a write's prior row; the write serves no text
     if not lists:
         return set()
     if len(lists) > _REWRITE_BATCH:
