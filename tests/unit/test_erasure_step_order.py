@@ -146,6 +146,7 @@ NS_TRACE: list[tuple[str, tuple[tuple[str, str], ...]]] = [
     ("code_links.delete", _CODE_LINKS),
     ("working_memory.tombstone", ((D, "loom.working_memory"),)),
     ("entity_canonical_map.tombstone", ((D, "loom.entity_canonical_map"),)),
+    ("entity_name_keys.delete", ((D, "loom.entity_name_keys"),)),
     ("entity_decisions.delete", ((D, "loom.entity_decisions"),)),
     ("derived_facts.delete", ((D, "loom.derived_facts"),)),
     ("memory_reinforcement.delete", ((D, "loom.memory_reinforcement"),)),

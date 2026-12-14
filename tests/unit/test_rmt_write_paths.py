@@ -154,6 +154,10 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     "entity_decisions": ("builder", "test_entity_decisions_erasure.py"),
     "entity_edge_memories": ("gap", "memory"),
     "entity_edge_rows": ("builder", "test_triple_row_links.py"),
+    "entity_name_keys": (
+        "insert_once",
+        "every column is in the sort key: a re-insert is the same row",
+    ),
     "entity_summaries": ("gap", "memory"),
     "entity_triple_memories": ("gap", "memory"),
     "entity_triple_rows": ("builder", "test_triple_row_links.py"),

@@ -340,6 +340,9 @@ _CENSUS: tuple[Substrate, ...] = (
     # judged while those rows exist, and counts what it deleted again itself, since a
     # census after the saga could no longer tell the user's names from anyone's.
     Substrate("loom.entity_canonical_map", None, "entity_canonical_map.tombstone", None),
+    # The map's blocking keys hold the names it maps and parts of them. Namespace axis only,
+    # as the map: `entity_names.prune` deletes a gone name's keys with its map rows.
+    Substrate("loom.entity_name_keys", None, "entity_name_keys.delete", None),
     # Identity decisions: names, reasons and the principals that made and revoked them.
     # A namespace erasure deletes them; a user's replaces the user as either principal,
     # empties their words, and the decision stays as it is in force. The one-time pass's
@@ -694,10 +697,11 @@ _CENSUS: tuple[Substrate, ...] = (
 # Steps that mutate a table the census does not count, with the reason. The
 # registry test holds each saga's step list to `_CENSUS` owners ∪ these, so a
 # step cannot appear without saying whether the census sees its table.
-#   entity_names.prune               — the alias map rows and the one-time pass's
-#                                       entries of the names only the user's rows
-#                                       held: namespace-axis census tables, whose
-#                                       user rows the step counts again itself
+#   entity_names.prune               — the alias map rows, their blocking keys and
+#                                       the one-time pass's entries of the names only
+#                                       the user's rows held: namespace-axis census
+#                                       tables, whose user rows the step counts again
+#                                       itself
 #                                       before the user's rows go.
 #   agent_events.scrub               — identity scrubbed, rows kept for cost;
 #                                       the user's rows of the hourly spend
@@ -781,8 +785,9 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # Has each worker delete the token an account row names, then deletes the confirmed
     # rows of `loom.mcp_worker_accounts`, which `pg_knowledge.delete` owns in the census.
     "worker_credentials.revoke": (),
-    # Deletes rows of two census tables of the namespace axis (the alias map and the
-    # identity decisions) and fails while any of the rows it deleted is still stored.
+    # Deletes rows of three census tables of the namespace axis (the alias map, its
+    # blocking keys and the identity decisions) and fails while any of the rows it deleted
+    # is still stored.
     "entity_names.prune": (),
     "agent_events.scrub": (
         "loom.agent_events",

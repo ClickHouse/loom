@@ -94,6 +94,7 @@ _DATA_TABLES = frozenset(
         "loom.entity_canonical_map",
         "loom.entity_communities",
         "loom.entity_decisions",
+        "loom.entity_name_keys",
         "loom.entity_degree",
         "loom.entity_edge_memories",
         "loom.entity_edge_rows",

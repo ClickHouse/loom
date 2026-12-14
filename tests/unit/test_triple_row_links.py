@@ -48,7 +48,7 @@ async def test_a_row_links_its_stated_triples_and_no_facet() -> None:
     )
     ch = _CH()
     result = _BulkSetResult(memory_key="user_city", version=1, memory_id="m1")
-    await write_entity_triples(write, [result], ch=ch, entity_map={})
+    await write_entity_triples(write, [result], ch=ch)
     triples = {(t["subject"], t["object"]) for t in ch.inserts["loom.entity_triples"]}
     assert ("bot", "travel") in triples  # the facet edge is written
     links = ch.inserts["loom.entity_triple_rows"]
@@ -64,9 +64,7 @@ async def test_an_entry_that_wrote_no_row_links_nothing() -> None:
         entries=[{"memory_key": "k", "value": "v", "relations": [("user", "likes", "tea")]}],
     )
     ch = _CH()
-    await write_entity_triples(
-        write, [_BulkSetResult(memory_key="k", version=0)], ch=ch, entity_map={}
-    )
+    await write_entity_triples(write, [_BulkSetResult(memory_key="k", version=0)], ch=ch)
     assert "loom.entity_triple_rows" not in ch.inserts
 
 
@@ -106,7 +104,7 @@ async def test_a_row_link_lands_before_its_triple() -> None:
     )
     ch = _OrderedCH()
     result = _BulkSetResult(memory_key="k", version=1, memory_id="m1")
-    await write_entity_triples(write, [result], ch=ch, entity_map={})
+    await write_entity_triples(write, [result], ch=ch)
     events = ch.events
     assert events.index(("end", "loom.entity_triple_rows")) < events.index(
         ("start", "loom.entity_triples")
@@ -327,7 +325,7 @@ async def test_a_bulk_write_reconciles_only_the_rows_it_revised(monkeypatch) -> 
         _BulkSetResult(memory_key="old", version=2, memory_id="id-old"),
         _BulkSetResult(memory_key="new", version=1, memory_id="id-new"),
     ]
-    await bulk_set._bulk_run_projections(None, write, state, None, None, {}, {})
+    await bulk_set._bulk_run_projections(None, write, state, None, None, {})
     assert reconciled == [["id-old"]]
     # Only a revised row can have been revised again while its edges were written.
     assert asked == ["id-old"] and closed == ["id-old"]

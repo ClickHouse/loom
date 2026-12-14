@@ -8,27 +8,38 @@ decision_id)`, so the decisions naming a set of names are a primary-key read. A 
 inserts a new version of every row of the decision. Map and decision rows are inserted
 committed: the map is partitioned by org, so a shared flush spanning many orgs would fail
 every insert waiting on it, and a decision is read on another replica right after it is
-answered."""
+answered.
+
+`loom.entity_name_keys` files each name the resolver maps under its blocking keys
+(`server.memory.domain.entity_blocking`), sorted by `(org, namespace, kind, key, clen,
+name)`, so the stored names a new name may join are primary-key reads. Its rows are
+inserted asynchronously and waited for: the table is not partitioned by org."""
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any, Final
 
-from server.core.ch_writes import committed_insert_settings
+from server.core.ch_writes import async_insert_settings, committed_insert_settings
 from server.core.repo_base import _CHClient
+from server.memory.domain.entity_blocking import WINDOW_KINDS, name_keys
 from server.memory.domain.entity_identity import PERSON_KINDS, Decision, MapRow
 from server.memory.domain.trust import fold_principal
 from server.memory.store.graph_support import read_once_sql
 
 DECISIONS = "loom.entity_decisions"
 MAP = "loom.entity_canonical_map"
+KEYS = "loom.entity_name_keys"
 # not a setting: confirmed members one head answers; one more than a read uses marks it capped
 MEMBERS_CAP: Final = 257
 # not a setting: candidate rows one head reads from the projection before confirming them
 INNER_CAP: Final = 1024
+# not a setting: names one blocking key answers a new name; a key holding more is cut
+PER_KEY: Final = 500
+# not a setting: longer file names one prefix range answers a new name
+RANGE_CAP: Final = 200
 
 
 @dataclass(frozen=True, slots=True)
@@ -382,6 +393,83 @@ async def members_page(
     )
     members = [str(r["mention_text"]) for r in rows if r["held"]]
     return members, str(rows[-1]["mention_text"]) if rows and len(rows) >= limit else ""
+
+
+def key_rows(org: str, namespace: str, names: Iterable[str]) -> list[dict[str, Any]]:
+    """The `entity_name_keys` rows that file each of `names` under its blocking keys."""
+    return [
+        {
+            "org": org,
+            "namespace": namespace,
+            "kind": k.kind,
+            "key": k.key,
+            "clen": k.clen,
+            "name": name,
+        }
+        for name in names
+        for k in name_keys(name)
+    ]
+
+
+async def candidates_by_point(
+    ch: _CHClient,
+    *,
+    org: str,
+    namespace: str,
+    windowed: Sequence[tuple[str, str, int]],
+    plain: Sequence[tuple[str, str]],
+    per_key: int = PER_KEY,
+) -> list[tuple[str, str, int, str]]:
+    """The (kind, key, clen, name) rows filed under the window keys `windowed` (each at
+    one length) and the keys `plain` (at any length): primary-key ranges, each window
+    key at each length and each other key cut at `per_key` names in key order, so a cut
+    is the same on every replica and for every batch the key is read in. No FINAL: rows
+    of one sort key are identical, and DISTINCT drops the copies unmerged parts hold."""
+    if not windowed and not plain:
+        return []
+    rows = await ch.query_all(
+        f"""
+        SELECT DISTINCT toString(kind) AS kind, key, clen, name FROM {KEYS}
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+          AND ((kind, key, clen) IN {{windowed:Array(Tuple(String, String, UInt16))}}
+               OR (kind, key) IN {{plain:Array(Tuple(String, String))}})
+        ORDER BY kind, key, clen, name
+        LIMIT {{per_key:UInt32}} BY kind, key, if(kind IN {{window_kinds:Array(String)}}, clen, 0)
+        """,
+        params={
+            "org": org,
+            "ns": namespace,
+            "windowed": list(windowed),
+            "plain": list(plain),
+            "per_key": per_key,
+            "window_kinds": list(WINDOW_KINDS),
+        },
+    )
+    return [(str(r["kind"]), str(r["key"]), int(r["clen"]), str(r["name"])) for r in rows]
+
+
+async def candidates_by_range(
+    ch: _CHClient, *, org: str, namespace: str, like: str, cap: int = RANGE_CAP
+) -> list[str]:
+    """The names filed under an `i` key that `like` matches (a fixed prefix, so a
+    primary-key range), the first `cap` in key order."""
+    rows = await ch.query_all(
+        f"""
+        SELECT DISTINCT key, clen, name FROM {KEYS}
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+          AND kind = 'i' AND key LIKE {{like:String}}
+        ORDER BY key, clen, name
+        LIMIT {{cap:UInt32}}
+        """,
+        params={"org": org, "ns": namespace, "like": like, "cap": cap},
+    )
+    return [str(r["name"]) for r in rows]
+
+
+async def insert_keys(ch: _CHClient, rows: list[dict[str, Any]]) -> None:
+    """Key rows (`key_rows`), waited for: a name's keys land before its map row."""
+    if rows:
+        await ch.insert(KEYS, rows, settings=async_insert_settings())
 
 
 async def insert_map_rows(ch: _CHClient, rows: list[dict[str, Any]]) -> None:

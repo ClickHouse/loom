@@ -34,11 +34,11 @@ from server.memory.app.entity_resolution import (  # noqa: E402
     _short_name_mismatch,
     canonical_entity_text,
     choose_canonical_candidate,
-    compact_entity_text,
     entity_similarity,
     identifier_mismatch,
     normalized_entropy,
 )
+from server.memory.domain.graph_quality import compact_canonical, compact_entity_text  # noqa: E402
 
 
 def _reference(
@@ -570,12 +570,10 @@ def test_entropy_rounding_boundaries_keep_the_full_scoring_decision():
 
 
 def test_compact_ascii_alphabet_and_unicode_letters():
-    from server.memory.app.entity_resolution import _compact_canonical
-
-    assert _compact_canonical("".join(map(chr, range(128)))) == (
+    assert compact_canonical("".join(map(chr, range(128)))) == (
         "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"
     )
-    assert _compact_canonical("東京/café—Straße") == "東京caféStraße"
+    assert compact_canonical("東京/café—Straße") == "東京caféStraße"
     assert compact_entity_text("  Foo_Bar/Baz:123-.  ") == "foobarbaz123"
     assert compact_entity_text("cafe\u0301 cloud") == "cafécloud"
     assert compact_entity_text("İstanbul-TOKYO") == "istanbultokyo"

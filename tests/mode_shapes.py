@@ -139,6 +139,7 @@ _CH_ROWS = "a sequential read of rows ClickHouse holds in both modes"
 _CH_FINAL = "a FINAL read of rows ClickHouse holds in both modes"
 _BARRIER = "the barrier's read: rows Postgres committed, on every replica"
 _ERASE = "an erasure's ClickHouse steps: the user's rows ClickHouse holds in both modes"
+_IDENTITY = "the alias map's resolver: identity is graph state ClickHouse holds in both modes"
 
 P_ALLOWED: tuple[Allowed, ...] = (
     *_allowed(("memory.search",), ["keeper:namespace_write_keys"], _WRITE_KEYS),
@@ -223,6 +224,13 @@ P_ALLOWED: tuple[Allowed, ...] = (
 )
 
 P_KEPT: tuple[Kept, ...] = (
+    # A name the map has never seen: the decisions naming it and its candidates, and the
+    # namespace's identity key, which says whether to read them sequentially.
+    *_kept(
+        (*_SET, _PROPOSED, *_UPDATE),
+        ["final:entity_decisions", "keeper:namespace_write_keys"],
+        _IDENTITY,
+    ),
     # The nearest vectors of a write's peer candidates, and of a promotion's shared rows.
     *_kept(
         ("memory.set.if_match", "memory.pin", *_UPDATE, "memory.promote"),

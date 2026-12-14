@@ -340,7 +340,7 @@ async def _edges_written(names: list[str], linked: set[tuple[str, str]]) -> _Ins
     entry = write.entries[0].model_copy(update={"entities": names})
     ch = _Inserts()
     await projections.write_entity_edges(
-        write.model_copy(update={"entries": [entry]}), results, ch=ch, entity_map={}, linked=linked
+        write.model_copy(update={"entries": [entry]}), results, ch=ch, linked=linked
     )
     return ch
 

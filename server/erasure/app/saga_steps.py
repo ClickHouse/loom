@@ -838,6 +838,7 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
         "entity_canonical_map.tombstone",
         memory_steps.delete_entity_canonical_map_by_namespace,
     ),
+    ("entity_name_keys.delete", memory_steps.delete_entity_name_keys_by_namespace),
     ("entity_decisions.delete", memory_steps.delete_entity_decisions_by_namespace),
     ("derived_facts.delete", memory_steps.delete_derived_facts_by_namespace),
     ("memory_reinforcement.delete", memory_steps.delete_memory_reinforcement_by_namespace),

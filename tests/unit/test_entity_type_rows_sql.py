@@ -81,30 +81,28 @@ async def test_the_writer_stores_every_column_of_each_named_entity(tmp_path: Pat
     )
     results = [_BulkSetResult(memory_key="k", version=1, memory_id=A)]
     types = {"k": {"maria": "person", "billing": "service"}}  # billing is not on the row
-    await write_entity_types(bulk, results, types, ch=ch, entity_map={})
+    await write_entity_types(bulk, results, types, ch=ch)
     sha = value_sha256(bulk.entries[0])
     assert len(sha) == 64
     assert await ch.query_all(COLUMNS) == [_row("maria", "person", A, sha=sha, key="k")]
 
 
 @pytest.mark.asyncio
-async def test_two_mentions_of_one_entity_store_one_type_for_the_row(tmp_path: Path) -> None:
+async def test_two_spellings_of_one_name_store_one_type_for_the_row(tmp_path: Path) -> None:
     ch = KeptCH(tmp_path, ddl("entity_type_rows"))
     bulk = MemoryBulkSetInput(
         org="o",
         namespace="n",
         agent="a",
         user_id="u",
-        entries=[
-            _BulkSetEntry(memory_key="k", value="PG is PostgreSQL.", entities=["pg", "postgresql"])
-        ],
+        entries=[_BulkSetEntry(memory_key="k", value="PG is pg.", entities=["pg", "PG"])],
     )
     results = [_BulkSetResult(memory_key="k", version=1, memory_id=A)]
-    types = {"k": {"postgresql": "service", "pg": "database"}}
-    await write_entity_types(bulk, results, types, ch=ch, entity_map={"pg": "postgresql"})
+    types = {"k": {"pg": "service", "PG": "database"}}
+    await write_entity_types(bulk, results, types, ch=ch)
     sha = value_sha256(bulk.entries[0])
-    # One row votes once: the first mention by name gives the type.
-    assert await ch.query_all(COLUMNS) == [_row("postgresql", "database", A, sha=sha, key="k")]
+    # One row votes once: the first spelling by name gives the type.
+    assert await ch.query_all(COLUMNS) == [_row("pg", "database", A, sha=sha, key="k")]
 
 
 @pytest.mark.asyncio

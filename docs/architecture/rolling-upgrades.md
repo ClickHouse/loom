@@ -5594,7 +5594,7 @@ full stop covers it.
      `tests/unit/test_code_repo_remove.py` checks N's side; the mixed-version gate does
      not check this rule.
 
-286. **Decision provenance is stored by N only** (no migration; three optional fields of
+287. **Decision provenance is stored by N only** (no migration; three optional fields of
      the built-in `decision` record schema): N-1 names `answered_via` on
      `decision.record` in `ignored_args` and stores the decision without it, so an
      in-session decision a client sends to N-1 is a plain decision. It names
@@ -5618,6 +5618,26 @@ full stop covers it.
      against the stored field list and reads the fields as record fields it does not
      serve. The mixed-version gate checks that a schema the base build registered gains
      the fields and that the base build still records into it.
+
+288. **Names stored as written and the blocking index** (migration
+     `239_entity_name_keys.sql`): nothing is gated. N stores every name as written in
+     `memory.entities`, edges, triples, types, vectors and derived facts; N-1 stores a
+     bulk write's names, and the names its projections write, as the map resolves them.
+     Both builds resolve names through the identity on read, so a name N-1 stored
+     resolved and its spelling N stored as written read as one cluster. N files each name
+     it maps under its blocking keys in `loom.entity_name_keys`, before its map row, and
+     reads a new name's candidates there; N-1 neither writes nor reads the table, so a
+     name only N-1 mapped is no candidate, and N maps a new spelling of it to itself. N-1
+     still re-points map rows when a name it sees again outweighs its canonical; N never
+     rewrites a map row. N replays a triples failure N-1 recorded with the names it
+     resolved (`triples_entity_map`) with the names as written; N-1 replays one N
+     recorded, which carries no map, by resolving the names again, as for a failure
+     recorded before the map rode the payload. An erasure N-1 runs knows no
+     `entity_name_keys.delete` step: a namespace erasure leaves the namespace's keys, and
+     a user erasure leaves the keys of the names it removes. A completed saga is not run
+     again by `loom erasure-re-verify`, so file those erasures again once every process
+     runs N. A rollback leaves the table, which N-1 ignores, and the names N stored as
+     written, which N-1 reads through the identity as N does.
 
 ## What checks them
 
@@ -5697,7 +5717,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   provenance fields, and the base build records a decision into it after them. What N
   reads of its decision after the base build records an outcome on it is printed and not
   judged: a base build that knows the fields keeps them (`decision_schema_across`,
-  rule 286);
+  rule 287);
 - a build on a ledger newer than itself logs the WARNING;
 - every asset each dashboard page names loads from a replica of the other build
   (rule 9);
