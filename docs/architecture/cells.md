@@ -550,12 +550,15 @@ with accounts in several orgs signs in to the one it names, and nothing is place
   router answers it, but makes no org: with no row there it resolves the accounts of that
   cell's orgs, as under `fixed`.
 - **Admission.** A member or invited row only routes. The org host makes an account only for
-  the owner of a personal org whose registry holds no row yet, active or not (the router's
-  `check`), who also becomes its admin, or for an email a live grant of the org is stored
-  under, in any case, as an invitation under the OIDC provider is. A release and a delete
-  keep the account's row, so an owner row admits only the org's first account. A sign-in
-  nothing admits removes its row, so a stale row misroutes once. An org's own sign-in
-  connection provisions anyone it admits, with no index admission.
+  the owner of a personal org (the router's `check`) where no account was ever made, so its
+  `loom.namespaces` holds no row, active or not, who also becomes its admin; or for an email
+  a live grant of the org is stored under, in any case, as an invitation under the OIDC
+  provider is. A release and a delete keep the account's row, so an owner row admits only
+  the org's first account. The owner's admin row is written before the account and revoked
+  only when the account did not land: one that landed without its owner grant keeps it, and
+  its next sign-in writes the grant. A sign-in nothing admits removes its row, so a stale
+  row misroutes once. An org's own sign-in connection provisions anyone it admits, with no
+  index admission.
 - **Personal orgs.** One router transaction, under a lock of the email's key taken before
   the name and placement locks, answers the email's personal org or makes one: a name of
   `u-` and 12 random base32 characters, display name `Personal`, origin `jit`, placed where
@@ -577,11 +580,11 @@ with accounts in several orgs signs in to the one it names, and nothing is place
   `loom.identity_index.posts_skipped`. A deleted org's rows go with its deleted post. The
   router holds a keyed hash of each account's contact email, deleted with the account, at
   the latest by the next daily reconcile, and every row of an org at its deletion. The
-  reconcile keeps an owner row it did not see only while the personal org's registry holds
-  no row, so one whose account was released or deleted goes within a day. One of a personal
-  org that never got an account goes at the first reconcile a week after the org was made,
-  or once a newer key is set; the org stays, empty, for a platform admin to delete, and the
-  person's next sign-in makes a new one.
+  reconcile keeps an owner row it did not see only while the personal org's
+  `loom.namespaces` holds no row, so one whose account was released or deleted goes within a
+  day. One of a personal org that never got an account goes at the first reconcile a week
+  after the org was made, or once a newer key is set; the org stays, empty, for a platform
+  admin to delete, and the person's next sign-in makes a new one.
 - **The reconcile.** `loom identity reindex` and the `identity_index_reconcile` worker write
   every org's rows from its accounts and email grants, in posts within the router's body
   limit, and delete the rows the pass did not see, within a grace of ten times the

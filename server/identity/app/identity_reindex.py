@@ -10,9 +10,9 @@ of the org is stored under that no active account names, as an invited, unverifi
 A row seen before `t0` takes what the pass sends, so it lowers what an unlink or a removed
 admin row left; the first post in a pass sets the row's seen time past `t0`, so another
 account naming the same email only raises it. `reconcile_finish` then deletes the rows the
-pass did not see, keeping a personal org's owner row only while the org's registry holds no
-row, active or not. The pass writes nothing wrong when another overlaps it. Each page goes
-in posts that keep within the router's body limit (`POST_BYTES`).
+pass did not see, keeping a personal org's owner row only while the org's loom.namespaces
+holds no row, active or not. The pass writes nothing wrong when another overlaps it. Each
+page goes in posts that keep within the router's body limit (`POST_BYTES`).
 """
 
 from __future__ import annotations

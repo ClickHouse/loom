@@ -154,8 +154,9 @@ async def named(org: str, email: str) -> bool:
 
 
 async def holds_registry_rows(org: str) -> bool:
-    """Whether `org`'s registry holds any row, active or not. A release and a delete keep
-    an account's row, so an org with one is past its first account even with none active."""
+    """Whether `org`'s loom.namespaces holds any row, active or not. A release and a delete
+    keep an account's row, so an org with one is past its first account even with none
+    active."""
     from server.core.ch import get_client
 
     # Any version of a row will do, so no FINAL.

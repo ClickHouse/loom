@@ -1096,7 +1096,10 @@ _CODE_TIER = _picks("server.code.app.index.compiler_tier.run_tier")
 
 # Every other worker: the reads its pass picks items with, and its per-item checks.
 ORG_PICKS: dict[str, OrgPicks] = {
-    "identity_index_reconcile": _picks("server.identity.workers.identity_index_reconcile.run_pass"),
+    "identity_index_reconcile": _picks(
+        "server.identity.workers.identity_index_reconcile.run_pass",
+        "server.identity.workers.identity_index_reconcile._round",
+    ),
     "embedding_worker": _picks(
         "server.memory.store.sweeps.find_embedding_stubs",
         "server.memory.workers.embedding.run_pass",

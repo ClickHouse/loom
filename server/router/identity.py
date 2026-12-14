@@ -258,7 +258,7 @@ async def reconcile_finish(
     cell_name: str, presented: str, org: str, t0: datetime, *, keep_owner: bool
 ) -> int:
     """Delete `org`'s rows last seen before `t0`, which its pass did not see, but with
-    `keep_owner` (the org's registry holds no row, active or not) the owner row of a
+    `keep_owner` (the org's loom.namespaces holds no row, active or not) the owner row of a
     personal org, which admits that owner's first sign-in, while it is under the newest key
     and younger than UNCLAIMED_OWNER_S. The rows deleted."""
     newest = _keys()[0][0]
