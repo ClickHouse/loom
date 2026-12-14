@@ -366,6 +366,18 @@ pub enum Error {
     )]
     #[non_exhaustive]
     PastTimeNotAnswered { op: String, fields: String },
+    /// A client with a session protection store withheld an answer: the answer could
+    /// not be checked for the server's `mirrored` mark, or the store did not confirm
+    /// the protected state. Also returned for a call of
+    /// [`Client::with_automatic_capture`](crate::Client::with_automatic_capture) on a
+    /// client without a store. It carries nothing of the response.
+    #[display("session protection state could not be confirmed")]
+    SessionProtectionUnavailable,
+    /// A call of [`Client::with_automatic_capture`](crate::Client::with_automatic_capture)
+    /// was refused because the session protection store reads anything but clean.
+    /// Nothing was sent.
+    #[display("automatic session capture is suppressed")]
+    AutomaticCaptureSuppressed,
 }
 
 impl Error {
@@ -381,7 +393,9 @@ impl Error {
     /// [`ApiError::category`]. A transport failure or timeout is
     /// `Dependency`, an invalid response `Internal`, and an invalid request or
     /// client configuration `Input`. Credential failures are `Auth` when a
-    /// new login is needed and `Dependency` when renewal can be retried.
+    /// new login is needed and `Dependency` when renewal can be retried. A
+    /// withheld answer (`SessionProtectionUnavailable`) is `Dependency` and a
+    /// suppressed automatic call `Input`.
     pub fn category(&self) -> ErrorCategory {
         match self {
             Self::Credentials { retryable, .. } => {
@@ -396,7 +410,8 @@ impl Error {
             Self::Transport(_)
             | Self::Timeout
             | Self::FileIo(_)
-            | Self::PastTimeNotAnswered { .. } => ErrorCategory::Dependency,
+            | Self::PastTimeNotAnswered { .. }
+            | Self::SessionProtectionUnavailable => ErrorCategory::Dependency,
             Self::Protocol { .. } | Self::FileTask(_) | Self::Stream(_) => ErrorCategory::Internal,
             _ => ErrorCategory::Input,
         }
@@ -409,6 +424,8 @@ impl Error {
     /// policy. A temporary credential failure is retryable before sending.
     /// For file ingestion this describes the failed request, not permission
     /// to restart the workflow. Resume a known job before considering resubmission.
+    /// Neither session protection error is retryable: a withheld answer of a
+    /// write may follow a write.
     pub fn retryable(&self) -> bool {
         match self {
             Self::Credentials { retryable, .. } => *retryable,

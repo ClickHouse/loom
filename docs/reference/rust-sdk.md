@@ -248,6 +248,93 @@ Async clients are `Clone`, `Send` and `Sync`; clones share connections and rate
 state. Cancelling a future stops its retry and pacing work, but does not undo
 a committed write. Logs use the `clickhouse_loom` target through the `log` facade.
 
+## Declare session protection
+
+A deployment with mirrored sources answers a session-content operation such as
+`memory.set` or `memory.search` only to a client that declares session
+protection. The declaration is a promise that text of a private source reaches
+nothing the application sends later on its own; see
+[the session rule](../architecture/document-sources.md#the-session-rule).
+
+The client keeps the promise through a store the application supplies.
+`SessionProtectionStore` is the durable state of one conversation:
+
+- `read` returns `SessionProtectionState::Clean` or `Protected`. It returns an
+  error for a missing, damaged or unreadable state and never reports such a
+  state as clean.
+- `mark` returns only after the protected state is durably stored. The client
+  calls it for every flagged answer, so it succeeds on a state that is already
+  protected.
+- The state only moves from clean to protected. The trait has no reset.
+- The client calls both methods on Tokio's blocking thread pool, possibly from
+  several threads at once, so a store may read a file or a database.
+
+```rust
+use clickhouse_loom::{
+    Client, Error, SessionProtectionState, SessionProtectionStore, SetRequest,
+};
+use std::{fs, io::Write, path::PathBuf};
+
+type StoreError = Box<dyn std::error::Error + Send + Sync>;
+
+/// A file the application created, holding `clean`, when the conversation began.
+struct StateFile(PathBuf);
+
+impl SessionProtectionStore for StateFile {
+    fn read(&self) -> Result<SessionProtectionState, StoreError> {
+        match fs::read_to_string(&self.0)?.as_str() {
+            "clean" => Ok(SessionProtectionState::Clean),
+            "protected" => Ok(SessionProtectionState::Protected),
+            _ => Err("unknown session protection state".into()),
+        }
+    }
+
+    fn mark(&self) -> Result<(), StoreError> {
+        let mut file = fs::File::create(&self.0)?;
+        file.write_all(b"protected")?;
+        Ok(file.sync_all()?)
+    }
+}
+
+async fn example(state: PathBuf) -> Result<(), Error> {
+    let client = Client::builder("my-org", "my-namespace", "my-agent")
+        .session_protection(StateFile(state))
+        .declare_session_protection(true)
+        .build()?;
+    client.set(SetRequest::new("deploy_window", "Deploy Tue/Thu")).await?;
+    Ok(())
+}
+```
+
+`.session_protection(store)` alone sends no declaration, and
+`.declare_session_protection(true)` without a store fails `build`. A client
+built with both:
+
+- sends `X-Loom-Session-Protection: v1` on every request: operations, file
+  routes, raw routes and the assistant's stream;
+- marks the store before it returns an answer the server flagged, and before it
+  yields the `AssistantEvent::Mirrored` of an assistant stream;
+- withholds an answer or a stream event it cannot check, marks the store and
+  does not retry.
+
+`client.with_automatic_capture()` returns a client for what the application
+sends on its own: a hook, a callback, a background flush. Once the store reads
+protected or cannot be read, that client refuses to send a session-content
+operation, an operation this crate does not know and every route request. On a
+client without a store it refuses each of them. A call an agent chose goes
+through the client it was made from and is never refused by the store's state.
+
+Match the two failures as `Error` variants, not as `Error::Api`:
+`Error::SessionProtectionUnavailable` (category `Dependency`) for a withheld
+answer and for an automatic call on a client without a store, and
+`Error::AutomaticCaptureSuppressed` (category `Input`) for an automatic call
+that was not sent. Neither is retryable.
+
+Use one store for one conversation and give it to every client of that
+conversation. Clones share it: `with_retry`, `with_automatic_capture` and a run
+handle. The blocking client has the same three methods: `session_protection`
+and `declare_session_protection` on its builder, and `with_automatic_capture`.
+
 ## Blocking client
 
 Enable the optional feature:

@@ -6,6 +6,7 @@
 use std::{
     future::Future,
     pin::Pin,
+    sync::Arc,
     task::{Context, Poll},
     time::Duration,
 };
@@ -19,8 +20,9 @@ use serde_json::Value;
 use tokio::time::Instant;
 
 use crate::{
-    AssistantCitation, AssistantMessage, AssistantMessageRole, CallFailure, CallMetadata,
-    CallOptions, CallResult, Client, Error, RouteRequest,
+    session_protection::SessionProtection, AssistantCitation, AssistantMessage,
+    AssistantMessageRole, CallFailure, CallMetadata, CallOptions, CallResult, Client, Error,
+    RouteRequest,
 };
 
 /// A terminal framing, completion or resource failure. No generation is resent.
@@ -85,7 +87,8 @@ pub enum AssistantEvent {
     Text(String),
     Answer(AssistantAnswer),
     /// The server has marked this generation private to a protected session.
-    /// This reports privacy status; it does not configure session protection.
+    /// A client with a session protection store has marked the store before this
+    /// event is yielded.
     Mirrored,
 }
 
@@ -277,7 +280,13 @@ impl Assistant<'_> {
                 &metadata,
             ));
         }
-        let mut stream = AssistantStream::new(response, metadata, options, deadline);
+        let mut stream = AssistantStream::new(
+            response,
+            metadata,
+            options,
+            deadline,
+            self.client.protection.clone(),
+        );
         stream.run_permit = permit;
         Ok(stream)
     }
@@ -320,6 +329,7 @@ struct Reading {
     metadata: CallMetadata,
     max_text: usize,
     finished: bool,
+    protection: Option<Arc<SessionProtection>>,
 }
 
 fn failure(error: Error, metadata: &CallMetadata) -> CallFailure {
@@ -349,6 +359,7 @@ impl AssistantStream {
         metadata: CallMetadata,
         options: AssistantOptions,
         deadline: Option<Instant>,
+        protection: Option<Arc<SessionProtection>>,
     ) -> Self {
         let read_timeout = options.read_timeout;
         let limit = options.max_stream_bytes;
@@ -369,7 +380,7 @@ impl AssistantStream {
                 Some((result, (response, received)))
             },
         ));
-        Self::from_bytes(bytes, metadata, options, deadline)
+        Self::from_bytes(bytes, metadata, options, deadline, protection)
     }
 
     fn from_bytes(
@@ -377,6 +388,7 @@ impl AssistantStream {
         metadata: CallMetadata,
         options: AssistantOptions,
         deadline: Option<Instant>,
+        protection: Option<Arc<SessionProtection>>,
     ) -> Self {
         let limit = options.max_stream_bytes;
         let mut events = sse_core::SseStream::with_decoder(sse_core::SseDecoder::with_limit(
@@ -389,6 +401,7 @@ impl AssistantStream {
             metadata: metadata.clone(),
             max_text: options.max_text_bytes,
             finished: false,
+            protection,
         };
         let output = stream::unfold(reading, |mut reading| async move {
             if reading.finished {
@@ -400,7 +413,15 @@ impl AssistantStream {
                         if event.data.is_empty() {
                             continue;
                         }
-                        reading.fold(&event.data)
+                        // With a store, no event reaches the caller before it is checked.
+                        let observed = match &reading.protection {
+                            Some(protection) => protection.observe_event(&event.data).await,
+                            None => Ok(()),
+                        };
+                        match observed {
+                            Ok(()) => reading.fold(&event.data),
+                            Err(error) => Err(error),
+                        }
                     }
                     Some(Ok(_)) => continue,
                     Some(Err(sse_core::SseStreamError::Inner(error))) => Err(error),
@@ -640,6 +661,7 @@ mod tests {
                 bytes,
                 CallMetadata::new("request-1", 1),
                 AssistantOptions::default(),
+                None,
                 None,
             );
             sender

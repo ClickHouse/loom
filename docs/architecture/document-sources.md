@@ -1925,8 +1925,11 @@ the public fallback. No reranking provider receives the provisional pools.
     declaration without a store is refused before any request. The Ruby client declares
     when the application passes `declare_session_protection: true` to `Client.new` with a
     `session_protection:` store; a store alone sends no declaration, and the option
-    without a store raises `ArgumentError` when the client is built. The Rust, Java and
-    .NET clients send no declaration.
+    without a store raises `ArgumentError` when the client is built. The Rust client
+    declares when the application calls `declare_session_protection(true)` on the
+    builder with a `session_protection` store; a store alone sends no declaration, and
+    the declaration without a store fails `build`. The Java and .NET clients send no
+    declaration.
   - The plugins' hooks send no declaration.
   - The assistant's answer token declares the flag only when its caller's request did: a
     caller that does not declare gets no mirrored text through the assistant, and the

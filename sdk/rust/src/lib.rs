@@ -149,6 +149,57 @@
 //! # }
 //! ```
 //!
+//! # Session protection
+//!
+//! A deployment with mirrored sources answers a session-content operation such as
+//! `memory.set` only to a client that declares session protection: a promise that
+//! text of a private source reaches nothing the application sends later on its own.
+//! [`ClientBuilder::session_protection`] takes the application's
+//! [`SessionProtectionStore`], and [`ClientBuilder::declare_session_protection`]
+//! sends the declaration, which fails `build` without a store. With a store the
+//! client marks it before returning an answer the server flagged, and withholds an
+//! answer it cannot check with [`Error::SessionProtectionUnavailable`].
+//! [`Client::with_automatic_capture`] marks the calls an application sends on its
+//! own; they are refused with [`Error::AutomaticCaptureSuppressed`] once the store
+//! reads protected.
+//!
+//! ```
+//! use clickhouse_loom::{
+//!     Client, Error, SessionProtectionState, SessionProtectionStore, SetRequest,
+//! };
+//! use std::{fs, io::Write, path::PathBuf};
+//!
+//! type StoreError = Box<dyn std::error::Error + Send + Sync>;
+//!
+//! /// A file the application created, holding `clean`, when the conversation began.
+//! struct StateFile(PathBuf);
+//!
+//! impl SessionProtectionStore for StateFile {
+//!     fn read(&self) -> Result<SessionProtectionState, StoreError> {
+//!         match fs::read_to_string(&self.0)?.as_str() {
+//!             "clean" => Ok(SessionProtectionState::Clean),
+//!             "protected" => Ok(SessionProtectionState::Protected),
+//!             _ => Err("unknown session protection state".into()),
+//!         }
+//!     }
+//!
+//!     fn mark(&self) -> Result<(), StoreError> {
+//!         let mut file = fs::File::create(&self.0)?;
+//!         file.write_all(b"protected")?;
+//!         Ok(file.sync_all()?)
+//!     }
+//! }
+//!
+//! # async fn example(state: PathBuf) -> Result<(), Error> {
+//! let client = Client::builder("my-org", "my-namespace", "my-agent")
+//!     .session_protection(StateFile(state))
+//!     .declare_session_protection(true)
+//!     .build()?;
+//! client.set(SetRequest::new("deploy_window", "Deploy Tue/Thu")).await?;
+//! # Ok(())
+//! # }
+//! ```
+//!
 //! # Using public types
 //!
 //! Request, response and API error structs are non-exhaustive.
@@ -248,6 +299,7 @@ mod operations;
 mod retry;
 mod routes;
 mod run;
+mod session_protection;
 mod token;
 mod wire_models;
 
@@ -277,5 +329,6 @@ pub use routes::{Method, RouteRequest, RouteResponse};
 pub use run::{
     RunCompletion, RunFinishError, RunFinishOptions, RunHandle, RunStartError, RunState,
 };
+pub use session_protection::{SessionProtectionState, SessionProtectionStore};
 pub use token::TokenClaims;
 pub use wire_models::*;

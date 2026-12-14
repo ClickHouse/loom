@@ -921,6 +921,79 @@ async fn unknown_objects_and_support_are_additive() {
     assert!(answer.steps.is_empty());
 }
 
+fn flagged_stream() -> String {
+    sse(&format!(
+        "{}{}data: [DONE]\n\n",
+        event(json!({"mirrored": true})),
+        delta("private-text")
+    ))
+}
+
+#[tokio::test]
+async fn a_flagged_stream_marks_the_store_before_any_text() {
+    use session_protection::{protected_client, TestStore};
+
+    let server = Server::new(vec![flagged_stream(), flagged_stream()]);
+    let store = TestStore::clean();
+    let client = protected_client(&server, &store, true);
+    let mut stream = client.assistant().stream("q").await.unwrap();
+    assert_eq!(
+        stream.next().await.unwrap().unwrap(),
+        AssistantEvent::Mirrored
+    );
+    assert_eq!(store.marks(), 1);
+    assert!(store.is_protected());
+    assert_eq!(
+        stream.next().await.unwrap().unwrap(),
+        AssistantEvent::Text("private-text".into())
+    );
+    assert!(matches!(
+        stream.next().await.unwrap().unwrap(),
+        AssistantEvent::Answer(_)
+    ));
+    let answer = client.assistant().ask("q").await.unwrap();
+    assert!(answer.mirrored);
+    assert_eq!(answer.text, "private-text");
+}
+
+#[tokio::test]
+async fn a_flagged_stream_yields_no_text_when_the_mark_fails() {
+    use session_protection::{protected_client, TestStore};
+
+    let server = Server::new(vec![flagged_stream()]);
+    let store = TestStore::clean();
+    store.fail_mark.store(true, Ordering::SeqCst);
+    let client = protected_client(&server, &store, true);
+    let mut stream = client.assistant().stream("q").await.unwrap();
+    let failure = stream.next().await.unwrap().unwrap_err();
+    assert!(
+        matches!(failure.error, Error::SessionProtectionUnavailable),
+        "{failure}"
+    );
+    assert!(!format!("{failure} {failure:?}").contains("private-text"));
+    assert!(stream.next().await.is_none());
+}
+
+#[tokio::test]
+async fn a_stream_event_that_is_not_a_json_object_is_withheld_and_protects() {
+    use session_protection::{protected_client, TestStore};
+
+    for data in ["[\"private-text\"]", "private-text"] {
+        let body = format!("data: {data}\n\n{}data: [DONE]\n\n", delta("later"));
+        let server = Server::new(vec![sse(&body)]);
+        let store = TestStore::clean();
+        let client = protected_client(&server, &store, true);
+        let mut stream = client.assistant().stream("q").await.unwrap();
+        let failure = stream.next().await.unwrap().unwrap_err();
+        assert!(
+            matches!(failure.error, Error::SessionProtectionUnavailable),
+            "{data}: {failure}"
+        );
+        assert!(store.is_protected(), "{data}");
+        assert!(stream.next().await.is_none(), "{data}");
+    }
+}
+
 #[cfg(feature = "blocking")]
 mod blocking_tests {
     use super::*;

@@ -2591,6 +2591,47 @@ pub(crate) const PAST_TIME_OPS: &[(&str, &[&str], &str)] = &[
     ("skill.get", &["known_as_of"], "coverage"),
 ];
 
+/// The operations the registry marks session content: a client marked as sending
+/// on its own refuses each of them once its session protection store reads protected.
+pub(crate) const SESSION_CONTENT_OPS: &[&str] = &[
+    "code.diagram",
+    "code.edit_context",
+    "code.enclosing",
+    "code.hook_events",
+    "code.impact",
+    "code.outcome",
+    "code.outline",
+    "code.read",
+    "code.search",
+    "code.symbol",
+    "code.test_gate",
+    "context.pack",
+    "conversation.append",
+    "conversation.create",
+    "conversation.import",
+    "conversation.save_message",
+    "conversation.update",
+    "cost.record_turns",
+    "knowledge.search",
+    "memory.append_batch",
+    "memory.bulk_set",
+    "memory.for_file",
+    "memory.instructions_plan",
+    "memory.search",
+    "memory.set",
+    "memory.set_from_messages",
+    "namespace.validate",
+    "observe.crystallize",
+    "observe.record",
+    "run.begin",
+    "run.complete",
+    "session.brief_save",
+    "tracker.duplicate_check",
+    "ui.vitals",
+    "working_memory.append",
+    "working_memory.set",
+];
+
 pub(crate) const NAMESPACE_HINT_EXCLUSIONS: &[&str] = &[
     "code.agent_sessions",
     "code.agent_use",
