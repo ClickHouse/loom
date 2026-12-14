@@ -56,6 +56,12 @@ class RefusalLocked(pg.PostgresUnavailableError):
     the answer stays the retryable 503 of a Postgres outage."""
 
 
+class ErasureUnfinished(BackendUnavailableError):
+    """An unfinished erasure may reach the rows a write checks (`_wait_for_erasures`).
+    Raised before anything is sent: the write was not tried, so a sender counts no
+    attempt for it and holds back only that scope."""
+
+
 _CH_SCOPE = (
     "((scope_kind IN ('identity','erased_identity') AND scope_value={ns:String} "
     "AND user_id={uid:String}) "
@@ -452,9 +458,7 @@ def _wait_for_erasures(
         may_cover_intake(str(r["erasure_type"]), str(r["erasure_value"]), namespace, sessions)
         for r in erasures
     ):
-        raise BackendUnavailableError(
-            "Memory intake waits for an unfinished erasure that may reach it"
-        )
+        raise ErasureUnfinished("Memory intake waits for an unfinished erasure that may reach it")
 
 
 def _sizes(rows: Sequence[Mapping[str, Any]]) -> list[int]:
@@ -731,11 +735,9 @@ async def lock_erasure(conn: Any, org: str, user_id: str | None = None) -> None:
     erasure's page holds it exclusively, so no other erasure removes rows of its cut
     before it holds the cut's namespaces (`lock_namespaces`). A user erasure's page also
     holds the user's `user_erasure` lock, which refuses every write of the user's rows."""
-    if user_id is None:
-        await _advisory_lock(conn, _scope("org", org, ""), exclusive=False)
-        return
-    await _advisory_lock(conn, _scope("org", org, ""), exclusive=True)
-    await _advisory_lock(conn, _scope("user_erasure", org, user_id), exclusive=True)
+    await _advisory_lock(conn, _scope("org", org, ""), exclusive=user_id is not None)
+    if user_id is not None:
+        await _advisory_lock(conn, _scope("user_erasure", org, user_id), exclusive=True)
 
 
 async def lock_namespaces(conn: Any, org: str, namespaces: Iterable[str]) -> None:

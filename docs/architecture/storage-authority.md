@@ -1332,7 +1332,7 @@ Each page takes the scope's refusal locks exclusively (`refusals.lock_erasure`,
 takes the user's `user_erasure` lock, which every commit of the user's rows tries, reads
 its cut, then takes, in sorted order, the locks of the cut's namespaces, where the
 consolidated rows the user's rows fed are; a commit of another user into another
-namespace goes on.
+namespace is not refused by the page's locks.
 Erasure pages order among themselves on the organization's refusal lock, which no commit
 takes: a namespace page shares it and a user page holds it exclusively, so no other
 erasure removes rows of a user page's cut between its read and its namespace locks.
@@ -1346,7 +1346,10 @@ links one is reached again. A ClickHouse send is refused at once the same way: a
 whose send an erasure refuses sends each commit alone, so only the erased scope's are
 left to the delivery worker; a delivery pass releases that namespace's claims and goes
 on to the next; and the embedding worker leaves that namespace's stubs for its next
-pass. A commit that holds the locks makes the erasure wait, and the erasure removes what
+pass. A send the open ledger row refuses (`refusals.ErasureUnfinished`) is answered the
+same way: the flush sends each commit alone, and a delivery pass releases that
+namespace's claims with no attempt counted.
+A commit that holds the locks makes the erasure wait, and the erasure removes what
 that commit wrote in the erased scope. A user's page takes, before the user's own rows,
 the consolidated rows those rows fed in their own namespace, so a user row leaves in the
 same page as its summaries: a later page finds a summary only through the keys the user

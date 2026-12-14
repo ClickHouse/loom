@@ -4483,29 +4483,39 @@ async def test_a_postgres_error_in_the_last_stub_ends_the_pass_uncounted(
     assert seen["counted"] == [] and seen["released"] == [1]
 
 
+@pytest.mark.parametrize("held", ["RefusalLocked", "ErasureUnfinished"])
 @pytest.mark.parametrize("where", ["batch", "alone", "stub"])
 @pytest.mark.asyncio
 async def test_a_pass_releases_an_erased_namespaces_claims_and_goes_on(
-    monkeypatch: pytest.MonkeyPatch, where: str
+    monkeypatch: pytest.MonkeyPatch, where: str, held: str
 ) -> None:
-    """An erasure holding namespace a's refusal lock answers its publishes at once, from
-    a's batch, from a claim sent alone after the batch was refused, or from a spent
-    claim's stub: a's claims are released uncounted and b's are published."""
+    """An erasure holding namespace a's refusal lock, or an unfinished erasure that may
+    reach a, answers its publishes at once, from a's batch, from a claim sent alone
+    after the batch was refused, or from a spent claim's stub: with ClickHouse up, a's
+    claims are released uncounted and b's are published."""
+    from server.core import ch_errors
     from server.memory.app import pg_delivery
     from server.memory.store import refusals
     from server.settings import settings
+
+    refusal = getattr(refusals, held)
+
+    async def _answers() -> bool:
+        return True
+
+    monkeypatch.setattr(ch_errors, "clickhouse_answers", _answers)
 
     async def _publish(batch: list[Any]) -> None:
         if batch[0].namespace != "a":
             return
         if where == "alone" and len(batch) > 1:
             raise RuntimeError("ClickHouse refused a row")
-        raise refusals.RefusalLocked("an erasure holds the namespace")
+        raise refusal("an erasure holds the namespace")
 
     seen = _delivery_pass(monkeypatch, _publish)
 
     async def _stub(c: Any, run: Any) -> bool:
-        raise refusals.RefusalLocked("an erasure holds the namespace")
+        raise refusal("an erasure holds the namespace")
 
     attempts = 0
     if where == "stub":

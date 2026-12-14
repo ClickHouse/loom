@@ -37,9 +37,11 @@ def _row(org: str, ns: str, key: str, month: str = "2026-01") -> dict[str, Any]:
     }
 
 
-def _held_back(rows: Any, erased: set[str]) -> None:
+def _held_back(
+    rows: Any, erased: set[str], refusal: type[Exception] = refusals.RefusalLocked
+) -> None:
     if erased & {r["org"] for r in rows}:
-        raise refusals.RefusalLocked("an erasure holds the organization's writes")
+        raise refusal("an erasure holds the organization's writes")
 
 
 class _Batching:
@@ -71,8 +73,9 @@ class _Batching:
         self.retired: list[list[str]] = []
         self.retire_alone: BaseException | None = None
         # Organizations an erasure holds: a send of their rows, or a retirement of their
-        # old vectors, is refused at its refusal lock.
+        # old vectors, is refused at its refusal lock (a send, by `held_by`).
         self.erased: set[str] = set()
+        self.held_by: type[Exception] = refusals.RefusalLocked
         self.erased_retirement: set[str] = set()
         # Keys whose head has moved on since their write.
         self.moved: set[str] = set()
@@ -100,7 +103,7 @@ class _Batching:
             await self.inserting.wait()
             keys = [r["memory_key"] for r in rows]
             self.tried.append(keys)
-            _held_back(rows, self.erased)
+            _held_back(rows, self.erased, self.held_by)
             if self.refuse_rows is not None:
                 raise self.refuse_rows
             if len(keys) == 1 and self.hold & set(keys):
@@ -115,7 +118,7 @@ class _Batching:
         async def _documents(rows: Any, *, ch: Any) -> list[dict[str, Any]]:
             if self.refuse_documents is not None:
                 raise self.refuse_documents
-            _held_back(rows, self.erased)
+            _held_back(rows, self.erased, self.held_by)
             rows = [r for r in rows if r["memory_key"] not in self.withhold_documents]
             self.documents.append([r["memory_key"] for r in rows])
             self.document_rows += rows
@@ -826,14 +829,17 @@ async def test_a_refused_retirement_is_tried_commit_by_commit_until_one_goes_una
     assert batch.retired == [["a", "b", "c"], *alone_tries]
 
 
+@pytest.mark.parametrize("held", ["RefusalLocked", "ErasureUnfinished"])
 async def test_a_flush_an_erasure_holds_back_sends_each_commit_alone(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, held: str
 ) -> None:
-    """An erasure holding a refusal lock of one organization refuses the flush's send
-    before anything is sent: each commit is sent alone, the other organization's lands,
-    and the erased one's is handed to the delivery worker at once."""
+    """An erasure holding a refusal lock of one organization, or its unfinished ledger
+    row, refuses the flush's send before anything is sent: each commit is sent alone,
+    the other organization's lands, and the erased one's is handed to the delivery
+    worker at once."""
     batch = _Batching(monkeypatch)
     batch.erased = {"erased"}
+    batch.held_by = getattr(refusals, held)
     done = await asyncio.gather(
         batch.submit("k1", 1, org="erased"),
         batch.submit("k2", 2, org="other"),
@@ -862,6 +868,7 @@ async def test_a_retirement_an_erasure_holds_back_is_tried_commit_by_commit(
 
 def test_a_refusal_lock_timeout_is_a_refusal_and_an_outage_is_unanswered() -> None:
     assert not pg_batch._unanswered(refusals.RefusalLocked())
+    assert not pg_batch._unanswered(refusals.ErasureUnfinished())
     assert pg_batch._unanswered(pg.PostgresUnavailableError())
 
 

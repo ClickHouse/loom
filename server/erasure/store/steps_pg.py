@@ -9,22 +9,24 @@ head in its namespaces for its dependents (`_DEPENDENTS`). Each page first takes
 scope's refusal locks exclusively, which orders it against commits and their erasure and
 refusal checks: a namespace page its namespaces; a user page the user's `user_erasure`
 lock, then, once it has read its cut, the cut's namespaces, so a commit of another user
-in another namespace goes on (`refusals.lock_erasure`, `refusals.lock_namespaces`). A
-commit that has not taken its refusal locks yet answers 503 at once
-(`refusals.RefusalLocked`); its retry after the erasure refuses a write of a memory the
-erasure removed (`pg_memory.MemoryErased`) or reads its peers anew when its verdict
-links one (`pg_memory.PeerErased`); a commit that holds them makes the erasure wait, and
-the erasure removes what that commit wrote in the erased scope. Between pages the open
-ledger row of the erasure refuses every commit into its scope. A page then advances the
-generations of the namespaces it removes rows from, so an admission that captured the
-old one checks the gap again. A user's scope also takes the consolidated rows the user's
-memories fed in their own namespace, in the same page as the rows that fed them, so a
-crash leaves both or neither. Only the last page marks the saga's step. Then the step
-waits out every publisher that may still be sending what any page deleted: a publisher
-stops sending when its lease is about to end, an insert it sent before then starts
-within the transit allowance of the lease's end (`pg_lease.leased`), and it runs for at
-most the write limit (`ch.write_limit_s`, `pg.wait_out`). The ClickHouse steps that
-follow then find every copy that arrives within that bound.
+in another namespace is not refused by the page's locks (`refusals.lock_erasure`,
+`refusals.lock_namespaces`). A commit that has not taken its refusal locks yet answers
+503 at once (`refusals.RefusalLocked`); its retry after the erasure refuses a write of a
+memory the erasure removed (`pg_memory.MemoryErased`) or reads its peers anew when its
+verdict links one (`pg_memory.PeerErased`); a commit that holds them makes the erasure
+wait, and the erasure removes what that commit wrote in the erased scope. On a page and
+between pages, the open ledger row of the erasure refuses every commit it may reach
+(`refusals.ErasureUnfinished`): a user erasure's, every commit of the organization. A
+page then advances the generations of the namespaces it removes rows from, so an
+admission that captured the old one checks the gap again. A user's scope also takes the
+consolidated rows the user's memories fed in their own namespace, in the same page as
+the rows that fed them, so a crash leaves both or neither. Only the last page marks the
+saga's step. Then the step waits out every publisher that may still be sending what any
+page deleted: a publisher stops sending when its lease is about to end, an insert it
+sent before then starts within the transit allowance of the lease's end
+(`pg_lease.leased`), and it runs for at most the write limit (`ch.write_limit_s`,
+`pg.wait_out`). The ClickHouse steps that follow then find every copy that arrives
+within that bound.
 
 `pg_knowledge.delete` does the same for knowledge documents: it removes the scope's
 heads, deliveries, ingestion jobs and dataset catalog rows, and a namespace's source

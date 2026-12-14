@@ -2591,6 +2591,55 @@ async def test_a_delivery_pass_releases_an_erased_namespaces_claims_and_publishe
 
 
 @pytest.mark.usefixtures("process_ch")
+async def test_a_delivery_pass_counts_no_attempt_while_a_user_erasure_is_unfinished(
+    call: Any, pg_conn: Any, org: str
+) -> None:
+    """An unfinished user erasure may reach every namespace of its organization, so it
+    refuses the worker's send of another user's revision; with ClickHouse up, the pass
+    releases the claim uncounted, and publishes it once the erasure ends."""
+    from server.memory.app import pg_delivery
+    from server.memory.store import pg_memory
+    from server.memory.store.pg_publish import audit_row_for
+
+    source, ns = (f"pg-{uuid.uuid4().hex[:8]}" for _ in range(2))
+    assert (await call("memory.set", _set(source, "k", "a fact"))).status_code == 200
+    row = _copy(await _head_row(pg_conn, org, source), org, ns)
+    audits = [audit_row_for(row, request_id="", writer="")]
+    await pg_memory.commit_versions(
+        [row], audits, writer="human:test", rules={}, publisher_lease=False
+    )
+    erasure = uuid.uuid4()
+    await pg_conn.execute(
+        "INSERT INTO loom.erasure_ledger (org, id, scope_type, scope_value, requested_at) "
+        "VALUES ($1, $2, 'user_id', 'u', now())",
+        org,
+        erasure,
+    )
+    delivery = (
+        "SELECT settled, held, attempts FROM loom.memory_deliveries "
+        "WHERE org = $1 AND namespace = $2"
+    )
+    claims = await pg_memory.claim_due(10, scope=(org, ns), refused=[])
+    assert len(claims) == 1
+    assert await pg_delivery.publish_claims(claims, refused=[]) == (0, 0)
+    assert [tuple(r) for r in await pg_conn.fetch(delivery, org, ns)] == [(False, False, 0)]
+    await pg_conn.execute(
+        "UPDATE loom.erasure_ledger SET completed_at = now() WHERE org = $1 AND id = $2",
+        org,
+        erasure,
+    )
+    await pg_conn.execute(
+        "UPDATE loom.memory_deliveries SET lease_until = now() - interval '1 second' "
+        "WHERE org = $1 AND namespace = $2",
+        org,
+        ns,
+    )
+    claims = await pg_memory.claim_due(10, scope=(org, ns), refused=[])
+    assert await pg_delivery.publish_claims(claims, refused=[]) == (1, 0)
+    assert [r["settled"] for r in await pg_conn.fetch(delivery, org, ns)] == [True]
+
+
+@pytest.mark.usefixtures("process_ch")
 async def test_a_flush_an_erasure_holds_back_publishes_the_other_organizations_commit(
     call: Any, pg_conn: Any, org: str, ch_client: Any, holding: Holding
 ) -> None:
