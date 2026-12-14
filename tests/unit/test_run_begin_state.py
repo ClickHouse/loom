@@ -248,12 +248,19 @@ def test_a_begin_cleans_the_branch_and_the_task_id(monkeypatch: pytest.MonkeyPat
 def test_a_begin_without_a_presence_choice_keeps_the_stored_one(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A run's first begin without a choice stores `on`; a re-begin without one leaves the
-    stored choice as it was, so a retry never turns presence on."""
+    """A run no begin chose for stays off, as a client that never asks its person begins it;
+    a re-begin without a choice leaves the stored one as it was, so a retry never turns
+    presence on, and a stored value this build does not know reads off."""
     ch = _install(monkeypatch, None)
     _begin()
-    assert ch.inserted("run_state")[0]["presence"] == "on"
-    for stored, sent, kept in (("on", None, "on"), ("off", None, "off"), ("on", "off", "off")):
+    assert ch.inserted("run_state")[0]["presence"] == "off"
+    for stored, sent, kept in (
+        ("on", None, "on"),
+        ("off", None, "off"),
+        ("on", "off", "off"),
+        ("off", "on", "on"),
+        ("later", None, "off"),
+    ):
         ch = _install(monkeypatch, _stored(presence=stored))
         _begin(**({"presence": sent} if sent else {}))
         assert ch.inserted("run_state")[0]["presence"] == kept, (stored, sent)

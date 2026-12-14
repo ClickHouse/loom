@@ -92,6 +92,16 @@ async def test_a_begin_stores_every_field_and_reads_unknown_until_the_first_repo
 
 
 @pytest.mark.asyncio
+async def test_a_run_no_begin_chose_presence_for_reads_off(agent: Any) -> None:
+    """A client that never asks its person sends no choice; the SDK sends `on` unless
+    told otherwise."""
+    unchosen = await _begun(agent, presence=None)
+    assert (await _state(agent, unchosen))["presence"] == "off"
+    chosen = await _begun(agent)
+    assert (await _state(agent, chosen))["presence"] == "on"
+
+
+@pytest.mark.asyncio
 async def test_a_permission_prompt_waits_on_the_person_until_it_clears(agent: Any) -> None:
     run_id = await _begun(agent)
     await agent.run.progress(run_id, turn_open=True, signal_seq=10)

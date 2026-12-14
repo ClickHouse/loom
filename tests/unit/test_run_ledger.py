@@ -144,8 +144,8 @@ def test_begin_with_the_run_sentinel_gets_a_server_made_id(env) -> None:
     )
     assert len(out.run_id) == 32 and out.run_id != "-"
     assert fake.inserted[0][1][0]["run_id"] == out.run_id
-    # Nothing claimed and no prior run row read: the one read is the new run's live state.
-    assert [sql for _, sql, _ in fake.calls if "FROM loom.run_state" not in sql] == []
+    # Nothing claimed, no prior run row read, and a new run reads no live state.
+    assert fake.calls == []
 
 
 def test_the_begin_hint_names_the_run_on_writes_and_the_header_on_reads(env) -> None:

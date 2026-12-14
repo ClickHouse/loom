@@ -18,12 +18,18 @@ from server.tasks.store.rows import RunLedgerRow
 NO_RUN = "No run you can read has this id"
 
 
+def refuse_reserved(run_id: str) -> None:
+    """NotFoundError for an id the server reserves (an MCP session's run, a curator's),
+    which no caller addresses: the refusal reads nothing."""
+    if is_session_run_id(run_id) or is_curator_run_id(run_id):
+        raise NotFoundError(NO_RUN, run_id=run_id)
+
+
 async def resolve_run(org: str, namespace: str, run_id: str) -> RunLedgerRow:
     """The `agent_runs` row of the run `run_id` (cleaned) names in `namespace`, which the
     transport gated, read with sequential consistency. NotFoundError for a run the
     caller cannot reach."""
-    if is_session_run_id(run_id) or is_curator_run_id(run_id):
-        raise NotFoundError(NO_RUN, run_id=run_id)
+    refuse_reserved(run_id)
     # Sequential: a run begun a moment ago, on another replica, is found.
     with sequential_reads():
         row = await runs_store.fetch_run(get_client(), org, namespace, run_id)

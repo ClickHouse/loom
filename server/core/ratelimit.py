@@ -218,8 +218,8 @@ DEFAULT_LIMITS: dict[str, Limit] = {
     "source.worker.write": Limit(capacity=40, rate=0.5),
     # Two point reads and one batched insert each: a namespace's clients may send 50 a
     # second, about five reports a minute from each of 600 sessions. The org's bucket,
-    # three times that, stays under the 250 a second one replica served at p99 348 ms;
-    # 500 a second ran out of its ClickHouse connections (bench/run_coordination_seed.py).
+    # three times that, stays under the 250 a second one replica served, and 500 a second
+    # ran out of its ClickHouse connections (docs/architecture/run-coordination.md).
     "run.progress": Limit(capacity=100, rate=50),
     "default": Limit(capacity=50, rate=10),
 }

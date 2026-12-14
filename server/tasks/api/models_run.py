@@ -139,9 +139,9 @@ class RunBeginInput(BaseModel):
     # The task the run works on, a Loom task id or the team's own; "" keeps the stored one.
     task_id: str = Field(default="", max_length=TASK_ID_CHARS, json_schema_extra=MCP_HIDDEN)
     # Whether the repository's maintainers may see the run's presence (who, branch, files,
-    # state; never its text); null keeps the stored choice, and a run's first begin
-    # without one stores `on`. Forced `off` when metadata says `off_record`. Hidden over
-    # MCP: the run's person chooses it, not the agent.
+    # state; never its text); null keeps the stored choice, and a run no begin chose for
+    # stores `off`. Forced `off` when metadata says `off_record`. Hidden over MCP: the
+    # run's person chooses it, not the agent.
     presence: Presence | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
 
     @field_validator("budget_usd")

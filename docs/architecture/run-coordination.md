@@ -61,8 +61,10 @@ Three writers write the row, each a whole row with every column:
   run left behind. A failed write fails the begin: the begin is idempotent and its
   clients send it again, while a begin that answered success without the row would leave
   the run without its repository and presence choice for its whole life. A begin that
-  sends no `presence` keeps the stored choice, so a retry never turns presence on; a
-  run's first begin without one stores `on`. A begin sets the repository only while the
+  sends no `presence` keeps the stored choice, so a retry never turns presence on, and a
+  run no begin chose for stores `off`: a client that never asked its person, such as a
+  coding-agent plugin without the presence notice, publishes nothing. The Python SDK's
+  `RunClient.begin` and `RunScope` send `on` unless told otherwise. A begin sets the repository only while the
   run has no repository id, as a report does: a reference that resolves to less, such
   as an `owner/name` while the code registry cannot be read, never erases a known one.
 - `run.progress` (`handle_run_progress`): the reported fields over the stored row
@@ -182,7 +184,8 @@ message, never 403, so an answer never confirms that such a run exists:
 - a run outside a narrowed token's read scope (`_run_in_scope` in
   `server/tasks/app/run.py`);
 - an MCP session's run or a curator's (`is_session_run_id`, `is_curator_run_id`), which
-  the server opens and which has no live state; their ids are refused before any read.
+  the server opens and which has no live state; their ids are refused before any read
+  (`refuse_reserved`).
 
 ## States
 

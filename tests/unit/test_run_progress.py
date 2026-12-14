@@ -143,6 +143,21 @@ def test_a_report_names_its_run(run_id: str) -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("run_id", ["mcp-" + "0" * 40, "cur-0123456789"])
+async def test_the_servers_own_runs_answer_as_missing_before_any_read(
+    monkeypatch: pytest.MonkeyPatch, run_id: str
+) -> None:
+    """An MCP session's run and a curator's have no live state: neither the run row nor
+    the state row is read."""
+    ch = _install(monkeypatch, ledger=_ledger(run_id=run_id), state=_state(run_id=run_id))
+    with pytest.raises(NotFoundError, match="No run you can read has this id"):
+        await run_progress.handle_run_progress(
+            RunProgressInput(org="o", namespace="n", run_id=run_id, doing="x")
+        )
+    assert ch.statements() == [] and ch.inserted("run_state") == []
+
+
+@pytest.mark.asyncio
 async def test_a_run_out_of_reach_answers_as_missing_after_both_reads(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

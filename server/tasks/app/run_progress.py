@@ -44,7 +44,7 @@ from server.tasks.api.models_run import (
 from server.tasks.app import repo_ref, run_text
 from server.tasks.app.common import _readable
 from server.tasks.app.run import _iso, _parse_metadata
-from server.tasks.app.run_resolve import resolve_run
+from server.tasks.app.run_resolve import refuse_reserved, resolve_run
 from server.tasks.domain.run_states import (
     BRANCH_CHARS,
     DOING_CHARS,
@@ -104,6 +104,7 @@ async def handle_run_progress(input: RunProgressInput) -> RunProgressOutput:
     `skipped`. A run begun before its namespace's server wrote live state gets its row
     from the report (the first writer owns it)."""
     org, ns, run_id = input.org, input.namespace, clean_run_id(input.run_id)
+    refuse_reserved(run_id)
     ch = get_client()
     with own_write_reads():
         run, stored = await asyncio.gather(
@@ -250,7 +251,12 @@ async def write_begin_state(
     if not _reports_state(run_id):
         return
     org = input.org
-    stored = await _base_state(ch, org, input.namespace, run_id, new=existing is None)
+    stored: RunStateRow | None = None
+    if existing is not None:
+        # A new run row has no state row to read: the clock version this write takes
+        # stands above any row an erased or expired run left behind.
+        with own_write_reads():
+            stored = await state_store.fetch_state(ch, org, input.namespace, run_id)
     prior: Mapping[str, Any] = stored or {}
     off_record = bool(_parse_metadata(row.get("metadata")).get("off_record"))
     if stored is not None and not await _writes_state(org, stored):
@@ -275,8 +281,11 @@ async def write_begin_state(
         "actor": str(prior.get("actor") or "") or label_actor(),
         "source_class": source_class_for(default="observed"),
         "client": (input.environment or input.consumer)[:64],
-        # A begin that sends no choice keeps the stored one: a retry never turns it on.
-        "presence": "off" if off_record else input.presence or prior.get("presence") or "on",
+        # A begin that sends no choice keeps the stored one, and a run no begin chose for
+        # stays off: a client that never asked its person publishes nothing.
+        "presence": "off"
+        if off_record
+        else input.presence or known_presence(prior.get("presence")),
     }
     if repo:
         state |= {"repo_id": ref.repo_id, "repo_name": ref.name}
@@ -304,16 +313,6 @@ def _reopened(row: RunLedgerRow, prior: Mapping[str, Any]) -> dict[str, Any]:
         "updated_at": now,
         "version": max(time.time_ns(), int(prior.get("version") or 0) + 1),
     }
-
-
-async def _base_state(ch: Any, org: str, ns: str, run_id: str, *, new: bool) -> RunStateRow | None:
-    """The state row a lifecycle write builds on, read under `own_write_reads()`. None,
-    unread, for a new run row: no state row belongs to it, and the clock version the write
-    takes stands above any row an erased or expired run left behind."""
-    if new:
-        return None
-    with own_write_reads():
-        return await state_store.fetch_state(ch, org, ns, run_id)
 
 
 async def write_close_state(ch: Any, existing: RunLedgerRow, status: str, *, idle: bool) -> None:
