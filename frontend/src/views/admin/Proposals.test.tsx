@@ -76,7 +76,7 @@ const HASH_LISTED_ELSEWHERE =
 /** Why a text whose hash is not the listed one is not decided while another proposal holds its key. */
 const HASH_NOT_LISTED =
   "This text does not match the list. Refresh the list; if it still differs, reject it from its checkbox, or decide it once it is the key's only proposal.";
-/** The line under each row of a key that more than one row of a batch holds. */
+/** The line under each row of a key that more than one row with a checkbox holds. */
 const ONE_PER_BATCH = "More than one proposal holds this key; a batch takes one of them.";
 const HOME = "/admin/review_queue?tab=proposals";
 const address = () => window.location.pathname + window.location.search;

@@ -153,7 +153,8 @@ interface Batch {
 /** Why a decision sent with `sha`, the hash it would send for `proposal`, cannot name it
  *  while another row of `rows` holds its key; null where it can. Among several pending rows
  *  of a key the server names one by the hash the list serves: a hash another row lists
- *  names that row, or neither, and a hash no row lists names none. */
+ *  names that row, or neither, and a hash no pending row stores names none. A pending row
+ *  the list does not hold can still match. */
 function hashMiss(rows: MemoryProposal[], proposal: MemoryProposal, sha: string | undefined): string | null {
   const others = rows.filter((p) => p.memory_id !== proposal.memory_id && p.memory_key === proposal.memory_key);
   if (!sha || others.length === 0) return null;
@@ -1364,7 +1365,8 @@ const PLAN_LIST = "max-h-[50vh] divide-y divide-border overflow-y-auto rounded-m
 const HASH_SHOWN = 12;
 
 /** The plan of a batch and, once it is sent, its result. A rejection lists each row as the
- *  list showed it and is bound to the listed hashes. An acceptance reads each text whole,
+ *  list showed it, is bound to the listed hashes, and leaves out a row whose listed hash
+ *  another listed row of its key lists. An acceptance reads each text whole,
  *  is bound to the hashes of those reads, and leaves out a text it could not read or whose
  *  hash would name another listed row of its key, or none. A plan shows the decision, the
  *  key, the proposer, the hash the decision sends and the text, and an acceptance also what
