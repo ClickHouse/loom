@@ -37,7 +37,6 @@ from server.core import org_quota
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from server.core.errors import ChecksRequiredError, LoomServerError
-from server.core.hashing import served_content_sha256
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, row_in_read_scope
 from server.memory.api.models_crud import MemorySetInput

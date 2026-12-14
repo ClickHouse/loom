@@ -2338,7 +2338,8 @@ async def _served_hashes(
     keys = [_row_key(r) for r in revisions]
     rows = await ch.query_all(
         f"""
-        SELECT agent, user_id, session_id, memory_key, version, {SERVED_VALUE} AS value, toString(value_json) AS value_json
+        SELECT agent, user_id, session_id, memory_key, version,
+               {SERVED_VALUE} AS value, toString(value_json) AS value_json
         FROM loom.memory FINAL
         WHERE org = {{org:String}} AND namespace = {{ns:String}} AND tombstoned_at IS NULL
           AND (agent, user_id, session_id, memory_key)

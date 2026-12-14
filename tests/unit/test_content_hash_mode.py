@@ -56,7 +56,11 @@ def _row(value, value_json: str | None = None) -> dict:
         "value": served,
         "value_json": value_json
         if value_json is not None
-        else ("{}" if not isinstance(value, dict) else json.dumps(native_rendered_value(value), separators=(",", ":"))),
+        else (
+            "{}"
+            if not isinstance(value, dict)
+            else json.dumps(native_rendered_value(value), separators=(",", ":"))
+        ),
     }
 
 

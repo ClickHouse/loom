@@ -13,6 +13,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from server.core import pg
+from server.core.hashing import served_content_sha256
 from server.memory.domain.proposal_review import row_field, row_identity
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.domain.trust import (
@@ -20,7 +21,6 @@ from server.memory.domain.trust import (
     content_hash_mode,
     content_sha256_of,
     row_content_hash,
-    served_content_sha256,
 )
 
 # (org, namespace, memory_key, content hash): one content of one key.
