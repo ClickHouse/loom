@@ -69,11 +69,15 @@ class ServerBusyError(LoomServerError):
 
     def __init__(self, reason: str, *, reserve: bool = False) -> None:
         what = reason.replace("_", " ")
+        if reserve:
+            message = (
+                f"this server keeps the rest of its in-flight {what} for orgs that hold "
+                "little of them; retry shortly"
+            )
+        else:
+            message = f"this server is at its limit of in-flight {what}; retry shortly"
         super().__init__(
-            f"this server keeps the rest of its in-flight {what} for orgs that hold little "
-            "of them; retry shortly"
-            if reserve
-            else f"this server is at its limit of in-flight {what}; retry shortly",
+            message,
             reason=reason,
             # Jittered, so callers refused together do not all come back together.
             retry_after_s=random.randint(1, 3),
@@ -154,9 +158,8 @@ class Admission:
         self.upload = upload
         # Inside an admitted request: takes nothing, refuses nothing.
         self.nested = nested
-        # The org the request's bytes and upload count against, and the org its slot does,
-        # once known (`identify`).
-        self.key: str | None = None
+        # None until `identify`.
+        self.body_key: str | None = None
         self.slot_key: str | None = None
         self.slot = ""  # REQUESTS, HELD or none
         self.reserved = 0
@@ -172,7 +175,7 @@ class Admission:
         if self.nested or not key:
             return
         slot = self.slot if self.slot_key is None else ""
-        body = self.key is None
+        body = self.body_key is None
         unclaimed = [(slot, 1)] if slot else []
         if body:
             unclaimed += [(self._byte_pool(), self.reserved), (UPLOADS, int(self.counted_upload))]
@@ -185,7 +188,7 @@ class Admission:
         if slot:
             self.slot_key = key
         if body:
-            self.key = key
+            self.body_key = key
 
     def take(self, slot: str) -> None:
         """A request or held slot, no org's until `identify`; ServerBusyError when the pool
@@ -231,9 +234,9 @@ class Admission:
             _REFUSED[TOO_LARGE] += 1
             raise PayloadTooLargeError(total, most)
         if self.upload and not self.counted_upload:
-            _take(UPLOADS, self.key, 1)
+            _take(UPLOADS, self.body_key, 1)
             self.counted_upload = True
-        _take(pool, self.key, total - self.reserved)
+        _take(pool, self.body_key, total - self.reserved)
         self.reserved = total
 
     def settle(self, total: int) -> None:
@@ -245,7 +248,7 @@ class Admission:
             self.reserve(total)
             return
         if total < self.reserved:
-            _POOLS[self._byte_pool()].give(self.key, self.reserved - total)
+            _POOLS[self._byte_pool()].give(self.body_key, self.reserved - total)
         self.reserved = total
 
     def _byte_pool(self) -> str:
@@ -260,10 +263,10 @@ class Admission:
             self._on_release.pop()()
         self.release_slot()
         if self.reserved:
-            _POOLS[self._byte_pool()].give(self.key, self.reserved)
+            _POOLS[self._byte_pool()].give(self.body_key, self.reserved)
             self.reserved = 0
         if self.counted_upload:
-            _POOLS[UPLOADS].give(self.key)
+            _POOLS[UPLOADS].give(self.body_key)
             self.counted_upload = False
 
 

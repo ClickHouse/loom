@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import ast
 import asyncio
+import random
 import weakref
 from collections.abc import Iterator
 from contextlib import ExitStack, contextmanager, nullcontext
@@ -132,37 +133,99 @@ async def test_a_wait_that_ends_gives_nothing_away() -> None:
 
 
 @pytest.mark.parametrize("reserve", [0, 2])
-async def test_a_hand_off_reads_one_waiter_a_key_and_a_full_pool_none(
+async def test_a_hand_off_reads_a_few_waiters_however_many_orgs_wait(
     monkeypatch: pytest.MonkeyPatch, reserve: int
 ) -> None:
     """An overloaded pool works on the event loop: an arrival at a full pool reads no
-    waiter, and a freed unit reads the oldest, or with a reserve each key's oldest, never
-    every waiter."""
+    waiter, and a freed unit reads the oldest, or with a reserve the oldest of the key at
+    the top of the heap of waiting keys, never one per waiting key."""
     read: list[Any] = []
 
     def first_waiting(queue: Any) -> Any:
-        for waiter in queue:
-            read.append(waiter)
-            if not waiter.future.done():
-                return waiter
-        return None
+        read.append(queue)
+        return next((w for w in queue if not w.future.done()), None)
 
     monkeypatch.setattr(tenant_pool, "_first_waiting", first_waiting)
     pool = TenantPool(lambda: 4, reserve=lambda _size: reserve)
     assert pool.take("noisy") and pool.take("noisy") and pool.take("a") and pool.take("b")
     noisy = [asyncio.create_task(pool.enter(None, "noisy")) for _ in range(100)]
-    quiet = asyncio.create_task(pool.enter(None, "quiet"))
+    quiet = [asyncio.create_task(pool.enter(None, f"quiet {i}")) for i in range(100)]
     await asyncio.sleep(0)
-    assert pool.waiters == 101 and not pool.take("late") and pool.full("late")
+    assert pool.waiters == 200 and not pool.take("late") and pool.full("late")
     assert read == []
-    pool.give("a")
-    assert len(read) == (2 if reserve else 1)
+    pool.give("a")  # with a reserve, the first hand-off builds the heap
     await asyncio.sleep(0)
-    assert (quiet if reserve else noisy[0]).done()
-    for task in (*noisy, quiet):
+    served = quiet if reserve else noisy
+    assert served[0].done() and pool.waiters == 199
+    for i in range(1, 50):
+        read.clear()
+        pool.give(f"quiet {i - 1}" if reserve else "noisy")
+        await asyncio.sleep(0)
+        assert served[i].done() and len(read) <= (2 if reserve else 1)
+    for task in (*noisy, *quiet):
         task.cancel()
-    await asyncio.gather(*noisy, quiet, return_exceptions=True)
-    assert pool.waiters == 0 and not pool._by_key
+    await asyncio.gather(*noisy, *quiet, return_exceptions=True)
+    assert pool.waiters == 0 and not pool._by_key and not pool._heap
+
+
+def _by_reading_every_key(pool: TenantPool) -> Any:
+    """The waiter a free unit goes to, by the rule applied to every waiting key's oldest."""
+    bounds = pool.bounds()
+    if bounds.size and pool.in_use >= bounds.size:
+        return None
+    heads = [next((w for w in q if not w.future.done()), None) for q in pool._by_key.values()]
+    waiting = [w for w in heads if w is not None]
+    if not bounds.reserve:
+        return min(waiting, key=lambda w: w.order, default=None)
+    admitted = [w for w in waiting if pool.admits(w.key)]
+    return min(admitted, key=lambda w: (pool._held(w.key), w.order), default=None)
+
+
+async def test_the_heap_picks_the_waiter_reading_every_key_would(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Seeded random takes, waits, gives, cancels and reserve changes: each waiter the heap
+    picks is the one the rule picks over every waiting key's oldest."""
+    rng = random.Random(3)
+    reserve = [2]
+    pool = TenantPool(lambda: 6, reserve=lambda _size: reserve[0], floor=2)
+    keys = [None, *(f"org {i}" for i in range(8))]
+    next_waiter = pool._next_waiter
+
+    def checked() -> Any:
+        want = _by_reading_every_key(pool)
+        got = next_waiter()
+        assert got is want
+        assert len(pool._heap) <= 2 * len(keys) + 1  # replaced entries are dropped
+        return got
+
+    monkeypatch.setattr(pool, "_next_waiter", checked)
+    held: list[str | None] = []  # one key per unit held
+    waiting: list[tuple[str | None, asyncio.Task[bool]]] = []
+    for _ in range(3000):
+        roll = rng.random()
+        if roll < 0.4:
+            key = rng.choice(keys)
+            waiting.append((key, asyncio.create_task(pool.enter(None, key))))
+        elif roll < 0.75 and held:
+            pool.give(held.pop(rng.randrange(len(held))))
+        elif roll < 0.85 and waiting:
+            rng.choice(waiting)[1].cancel()
+        elif roll < 0.9:
+            reserve[0] = rng.choice([0, 2, 3])
+        elif pool.take(key := rng.choice(keys)):
+            held.append(key)
+        await asyncio.sleep(0)
+        for key, task in [item for item in waiting if item[1].done()]:
+            waiting.remove((key, task))
+            if not task.cancelled():
+                held.append(key)
+    for _, task in waiting:
+        task.cancel()
+    await asyncio.gather(*(task for _, task in waiting), return_exceptions=True)
+    for key in held:
+        pool.give(key)
+    assert pool.in_use == 0 and pool.held == {} and pool.waiters == 0 and not pool._heap
 
 
 def test_only_a_process_serving_requests_keeps_the_reserve(
