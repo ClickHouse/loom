@@ -230,8 +230,8 @@ def world(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> World:
     async def includes(repo: Any, org: str, ns: str, paths: Any) -> dict[str, frozenset[str]]:
         return {p: w.includes[p] for p in paths if p in w.includes}
 
-    async def importers(repo: Any, org: str, ns: str, paths: Any) -> frozenset[str]:
-        return frozenset(p for p, inc in w.includes.items() if inc.intersection(paths))
+    async def importers(repo: Any, org: str, ns: str, paths: Any) -> tuple[frozenset[str], bool]:
+        return frozenset(p for p, inc in w.includes.items() if inc.intersection(paths)), False
 
     real_grep = build_mod.gitrepo.grep_paths
 
@@ -1226,10 +1226,38 @@ def test_a_star_grep_cut_short_counts_each_importer_it_did_not_answer_for(
     assert len(handler_mod._PLAN_L1) == 0 and world.l2 == {}
 
 
+def test_a_star_importer_that_is_not_utf8_is_a_site(world: World) -> None:
+    """Foo -> len: the build reads app/stars.py and cannot parse it, so the shadowing check
+    does not see its `len`."""
+    _add(world, {"app/stars.py": b"from pkg.models import *\n\xff\nn = len([])\n"})
+    world.includes["app/stars.py"] = frozenset({"pkg/models.py"})
+    out = _call(name="Foo", new_name="len")
+    assert out.verdict == "review_unresolved", (out.causes, out.unresolved)
+    assert [(u.site, u.cause) for u in out.unresolved] == [("app/stars.py:0:", "star_import")]
+
+
+def test_an_importer_read_cut_at_its_bound_is_edges_capped(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Foo -> len: an importer past the include-edge read's bound may star-import the set,
+    so the plan keeps its diff and is not complete."""
+    importers = index_reads.importers
+
+    async def cut(*args: Any) -> tuple[frozenset[str], bool]:
+        found, _cut = await importers(*args)
+        return found, True
+
+    monkeypatch.setattr(index_reads, "importers", cut)
+    out = _call(name="Foo", new_name="len")
+    assert out.verdict == "review_unresolved" and out.unresolved == []
+    assert out.causes == ["edges_capped", "mentions_unlisted"]
+    assert [f.path for f in out.files] == ["app/use.py", "pkg/__init__.py", "pkg/models.py"]
+
+
 def test_a_member_rename_reads_no_importers(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
     _with_importers(world, b"from pkg.models import *\n\nn = len([])\n")
 
-    async def importers(*args: Any) -> frozenset[str]:
+    async def importers(*args: Any) -> tuple[frozenset[str], bool]:
         raise AssertionError("only a module target's shadowing reads star importers")
 
     monkeypatch.setattr(index_reads, "importers", importers)
@@ -1237,7 +1265,13 @@ def test_a_member_rename_reads_no_importers(world: World, monkeypatch: pytest.Mo
     assert out.verdict == "complete", (out.causes, out.unresolved)
 
 
-def test_the_importers_of_files_are_the_files_of_the_include_edges_into_them() -> None:
+@pytest.mark.parametrize(("bound", "cut"), [(50_000, False), (3, True)])
+def test_the_importers_of_files_are_the_files_of_the_include_edges_into_them(
+    monkeypatch: pytest.MonkeyPatch, bound: int, cut: bool
+) -> None:
+    """A read that returns its bound of rows may have left importers out."""
+    monkeypatch.setattr(index_reads, "_INCLUDES_PER_READ", bound)
+
     class Repo:
         def __init__(self) -> None:
             self.asked: list[tuple[list[str], dict[str, Any]]] = []
@@ -1250,11 +1284,11 @@ def test_the_importers_of_files_are_the_files_of_the_include_edges_into_them() -
 
     repo = Repo()
     got = asyncio.run(index_reads.importers(repo, "o", "n", ["pkg/m.py", "pkg/m.py"]))  # type: ignore[arg-type]
-    assert got == {"app/a.py", "app/b.py"}
+    assert got == ({"app/a.py", "app/b.py"}, cut)
     assert repo.asked == [
         (
             [file_symbol_id("pkg/m.py")],
-            {"direction": "callers", "edge_kinds": ["includes"], "limit": 50_000},
+            {"direction": "callers", "edge_kinds": ["includes"], "limit": bound},
         )
     ]
 

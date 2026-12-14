@@ -108,7 +108,9 @@ class Reads:
     # files outside the index its denylist refuses -> (reason, content): mentions
     denied: Mapping[str, tuple[str, bytes]]
     late: tuple[str, ...]  # files not parsed by the deadline: a `parse_deadline` site each
-    causes: tuple[str, ...]  # plan causes the build met: candidates_from_index, mentions_capped
+    # plan causes the build met: candidates_from_index, mentions_capped, and edges_capped for
+    # an include-edge read of the module set's importers cut at its bound
+    causes: tuple[str, ...]
 
 
 def plan_from_facts(r: Reads) -> Plan:

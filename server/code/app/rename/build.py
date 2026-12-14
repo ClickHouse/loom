@@ -766,7 +766,8 @@ async def _star_importers(b: _Build, paths: Iterable[str]) -> None:
     """Record in `b.importers` each file the build has not read, candidates aside, whose
     include edges reach a file of `paths`, the module set, with whether its text at as_of
     holds a star import: the shadowing check reads every file that star-imports a file of
-    the set, those that never name the old name included (`conflicts.shadowing`). A
+    the set, those that never name the old name included (`conflicts.shadowing`). An edge
+    read cut at its bound leaves importers unchecked, so the plan is `edges_capped`. A
     notebook is grepped too and never followed (`_unchecked`). Each grep names at most
     _STAR_GREP_PATHS files, in what the build deadline leaves; one cut short counts each
     importer it did not answer for as a star importer."""
@@ -775,7 +776,9 @@ async def _star_importers(b: _Build, paths: Iterable[str]) -> None:
         return
     b.importers_of.update(new)
     req = b.req
-    found = await index_reads.importers(req.repo, req.org, req.ns, new)
+    found, cut = await index_reads.importers(req.repo, req.org, req.ns, new)
+    if cut and "edges_capped" not in b.causes:
+        b.causes.append("edges_capped")
     # a candidate has its facts or its own site; a notebook (`unsupported`) is grepped too
     unread = sorted(
         p

@@ -115,8 +115,8 @@ NEXT_STEP: dict[str, str] = {
     "unbound_import": "This import may not bind the target: its module is not indexed or not"
     " read, hands the name out dynamically, or another binding of the name may replace it;"
     " check what it imports.",
-    "star_import": "A star import may supply the name, or <new> once renamed; import it by"
-    " name, or check this file's uses of <new>.",
+    "star_import": "A star import may supply the name here, or <new> once renamed; import it"
+    " by name, or rename the site if it is the target, and check this file's uses of <new>.",
     "weak_binding": "Only a low-confidence edge binds this site; check it.",
     "fixture_request": "pytest picks this fixture by name when the test runs; rename the"
     " request if it should keep using the renamed fixture.",
@@ -149,7 +149,7 @@ NEXT_STEP: dict[str, str] = {
     "shadowing": "Pick another name, or rename the existing <new> first.",
     "candidates_from_index": "The mirror search timed out and the index chose the files,"
     " which can miss some; call again, or grep for the old name after applying.",
-    "edges_capped": "The index holds more call edges than one plan reads;"
+    "edges_capped": "The index holds more edges than one plan reads;"
     " review the diff before applying it.",
     "name_too_common": "Too many definitions share this name for one edge read, so only"
     " the target's own edges were read; review the diff before applying it.",

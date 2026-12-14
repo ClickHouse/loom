@@ -181,13 +181,13 @@ def _members(
     return tuple(dict.fromkeys(found))
 
 
-async def _include_rows(
+async def _include_reads(
     repo: CodeRepo, org: str, ns: str, paths: Collection[str], *, direction: str
-) -> list[dict[str, Any]]:
-    """The include edges out of `paths` ("callees") or into them ("callers"); an edge's
-    path is its importer's."""
+) -> list[list[dict[str, Any]]]:
+    """The include edges out of `paths` ("callees") or into them ("callers"), one read of
+    at most _INCLUDES_PER_READ rows per batch of files; an edge's path is its importer's."""
     ids = [file_symbol_id(p) for p in dict.fromkeys(paths)]
-    reads = await asyncio.gather(
+    return await asyncio.gather(
         *(
             repo.edges_for_symbols(
                 org,
@@ -200,7 +200,6 @@ async def _include_rows(
             for batch in itertools.batched(ids, EDGE_READ_IDS_MAX)
         )
     )
-    return [r for rows in reads for r in rows]
 
 
 async def includes(
@@ -208,13 +207,17 @@ async def includes(
 ) -> dict[str, frozenset[str]]:
     """path -> the files its imports resolve to, by the index's include edges."""
     out: dict[str, set[str]] = {}
-    for r in await _include_rows(repo, org, ns, paths, direction="callees"):
-        out.setdefault(str(r["path"]), set()).add(str(r["to_qualified_name"]))
+    for rows in await _include_reads(repo, org, ns, paths, direction="callees"):
+        for r in rows:
+            out.setdefault(str(r["path"]), set()).add(str(r["to_qualified_name"]))
     return {path: frozenset(found) for path, found in out.items()}
 
 
-async def importers(repo: CodeRepo, org: str, ns: str, paths: Collection[str]) -> frozenset[str]:
-    """The files an import of which resolves to one of `paths`, by the index's include
-    edges."""
-    rows = await _include_rows(repo, org, ns, paths, direction="callers")
-    return frozenset(str(r["path"]) for r in rows)
+async def importers(
+    repo: CodeRepo, org: str, ns: str, paths: Collection[str]
+) -> tuple[frozenset[str], bool]:
+    """(the files an import of which resolves to one of `paths`, by the index's include
+    edges; whether a read stopped at _INCLUDES_PER_READ rows, which may leave some out)."""
+    reads = await _include_reads(repo, org, ns, paths, direction="callers")
+    found = frozenset(str(r["path"]) for rows in reads for r in rows)
+    return found, any(len(rows) >= _INCLUDES_PER_READ for rows in reads)
