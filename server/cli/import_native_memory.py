@@ -58,8 +58,9 @@ from server.core.hashing import sha256_text, sha256_value
 CALL_TIMEOUT_S: Final = 30.0
 # not a setting: resends of one call after a 429, which the server refuses before any work
 BUSY_RETRIES: Final = 6
-# Entries probed (and written) and origin sessions checked per run; the next run
-# continues, since what this one wrote is then unchanged.
+# Entries probed (and written) per run; the next run continues, since what this one wrote
+# is then unchanged. Only it bounds the origin sessions checked: a note skipped as off the
+# record stays queued, so a budget of sessions would stop every run at the same notes.
 # not a setting: it bounds one run of a client command, which no deployment tunes
 RUN_BUDGET: Final = 500
 # not a setting: memory.list's largest page
@@ -350,11 +351,11 @@ def off_checker(
     ledger: Callable[[str], LedgerMark | None],
     status: StatusLine | None = None,
     sessions: int = 0,
-) -> Callable[[NativeEntry], str | None]:
-    """Why a note may hold off-the-record text: "" when it may be imported, None when
-    the run has checked RUN_BUDGET origin sessions. A note file holds every edit made to
-    it and says only when it last changed, so any off span that may have reached its
-    folder and began by then skips it; so does its origin session's own state."""
+) -> Callable[[NativeEntry], str]:
+    """Why a note may hold off-the-record text, "" when it may be imported. A note file
+    holds every edit made to it and says only when it last changed, so any off span that
+    may have reached its folder and began by then skips it; so does its origin session's
+    own state, read once per session."""
     records = ever_off_records(home=home, tmp=tmp)
 
     def may_reach(r: SessionRecord) -> bool:
@@ -375,7 +376,7 @@ def off_checker(
             return unknown + _INCLUDE_OFF
         return f"changed after an off-the-record session began ({_utc_date(s)}){_INCLUDE_OFF}"
 
-    def off_reason(e: NativeEntry) -> str | None:
+    def off_reason(e: NativeEntry) -> str:
         if isinstance(records, Unreadable):
             return f"could not tell whether it was written off the record ({records.reason})"
         t = turn_ms(e.written_at)
@@ -385,8 +386,6 @@ def off_checker(
             return ""
         key = e.origin_session.lower()
         if key not in views:
-            if len(views) == RUN_BUDGET:
-                return None
             if status is not None:
                 status.show(f"checking off-the-record marks: {len(views) + 1}/{sessions} sessions")
             views[key] = off_view(e.origin_session, home=home, tmp=tmp, ledger=ledger)
@@ -502,27 +501,21 @@ def _settle_one(
 def settle(
     planned: list[Planned],
     *,
-    off_reason: Callable[[NativeEntry], str | None] | None,
+    off_reason: Callable[[NativeEntry], str] | None,
     post: Callable[[str, dict[str, Any]], tuple[int, dict[str, Any]]],
     body: Callable[[Planned], dict[str, Any]],
     apply: bool,
 ) -> list[Planned]:
     """The queued entries in key order: the off check one at a time (`off_reason` None
     is `--include-off-record`), then a probe of each of the first RUN_BUDGET that pass,
-    and on `apply` the write of each the probe found new or changed. An entry past
-    either budget, and every one after it, is `later`."""
+    and on `apply` the write of each the probe found new or changed. Every entry after
+    those is `later`, unchecked."""
     reached: list[Planned] = []
-    later = False
     for p in sorted((p for p in planned if p.status == "queued"), key=_by_key):
-        later = later or len(reached) == RUN_BUDGET
-        if not later and off_reason is not None:
-            why = off_reason(p.entry)
-            later = why is None
-            if why:
-                p.status, p.detail, p.off = "skipped", why, True
-                continue
-        if later:
+        if len(reached) == RUN_BUDGET:
             p.status = "later"
+        elif off_reason is not None and (why := off_reason(p.entry)):
+            p.status, p.detail, p.off = "skipped", why, True
         else:
             reached.append(p)
     with ThreadPoolExecutor(max_workers=_THREADS) as pool:
@@ -664,7 +657,7 @@ def _body(t: _Target, batch: str, project_tag: str) -> Callable[[Planned], dict[
 
 def _origin_sessions(planned: list[Planned]) -> int:
     queued = {p.entry.origin_session.lower() for p in planned if p.status == "queued"}
-    return min(RUN_BUDGET, len(queued - {""}))
+    return len(queued - {""})
 
 
 def _off_reason(
@@ -673,7 +666,7 @@ def _off_reason(
     project: Path,
     planned: list[Planned],
     status: StatusLine,
-) -> Callable[[NativeEntry], str | None]:
+) -> Callable[[NativeEntry], str]:
     """The run's off check, with the ledger of the target namespace and of the one the
     plugin records to, read once per origin session."""
     home = _home()
@@ -969,6 +962,7 @@ def _undo_row(
         return "kept", "changed since the import"
     at = rows.index(ours[-1])
     prior = rows[at + 1] if at + 1 < len(rows) else None
+    held = ""
     # Only a version whose text history serves is restored: a redacted one's value is the
     # redaction marker, and a withheld one (anonymized, refused) has none.
     if (
@@ -999,6 +993,11 @@ def _undo_row(
             return "failed", failure_line(status, out)
         if not out.get("noop"):
             return "restored", restored
+        # A merge wrote nothing: another row holds the earlier text. The import's version
+        # goes only when the caller's recall returns that row, which the answer then names.
+        if not (key := str(out.get("merged_into_key") or "")):
+            return "kept", f"its earlier text is {OUT_OF_SCOPE}"
+        held = f"its earlier text is held under {key}"
     done = "withdrawn" if head.get("status") == "proposed" else "removed"
     if apply:
         status, out = call.send("memory.delete_version", {**ident, "version": head.get("version")})
@@ -1006,7 +1005,7 @@ def _undo_row(
             return "kept", "changed since the import"
         if status != 200:
             return "failed", failure_line(status, out)
-    return done, "proposal withdrawn" if done == "withdrawn" else ""
+    return done, held or ("proposal withdrawn" if done == "withdrawn" else "")
 
 
 def run_undo(t: _Target, call: OpCaller, batch: str, *, apply: bool) -> int:

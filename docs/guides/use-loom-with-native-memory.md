@@ -159,8 +159,10 @@ Total: 1 changed, 1 unchanged, 1 skipped.
 
 `--undo` with the batch id the import printed removes what that import wrote. A key it
 created is deleted, a proposal it made is withdrawn, a key it revised gets its earlier
-value back (or is deleted when that value was redacted), and a key changed in Loom since
-is kept. Without `--apply` it only lists them; with `--apply` it removes them:
+value back, and a key changed in Loom since is kept. A revised key is deleted instead
+when its earlier value was redacted, or when Loom holds that value under another key,
+which the undo names; it is kept when only a memory outside your read scope holds that
+value. Without `--apply` it only lists them; with `--apply` it removes them:
 
 ```console
 $ loom import-native-memory --client claude-code --server-url http://localhost:7777 --namespace coding --agent claude-code --undo imp_40de03264309814e --apply
@@ -267,9 +269,11 @@ counts off with the session's run.
   `Now served` count leaves it out.
 - A dry run cannot tell that Loom refuses a note's text because it was deleted; it lists
   the note as `new`, and the run with `--apply` lists it as `deleted`.
+- An undo without `--apply` lists a key the import revised as `restored`; with `--apply`
+  it is `removed` or `kept` instead when Loom holds its earlier value under another key.
 - `deleted` lasts while Loom keeps the key's tombstone. The import names only the
   namespace's own retention window; a window set for the org or the server is not shown.
-- A run checks and writes at most 500 notes and checks at most 500 sessions; run it
-  again for the rest.
+- A run checks and writes at most 500 notes; run it again for the rest. A note skipped
+  as off the record is checked again by every run.
 - The import draws on the namespace's rate limits and waits when Loom asks it to: about
   a minute to write 500 notes, and up to two to check 500 sessions.

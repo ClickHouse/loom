@@ -611,8 +611,10 @@ A note's text leaves the machine only after three local checks:
   Claude Code folder, other than those whose `main_root` names another project's folder.
   A record without a root, a custom folder and every Codex folder count for all. Any such
   off span that began at or before the note's last change skips it; so does the note's
-  origin session when its record, offhold file or run ledger says off (`off_view`). A
-  record or folder that cannot be read skips every note.
+  origin session when its record, offhold file or run ledger says off (`off_view`), read
+  once per session. A record or folder that cannot be read skips every note. Only the
+  probe budget below bounds the sessions read: a skipped note stays queued, and the next
+  run reads its session again.
 
 The rest are probed with `memory.set` `dry_run`, at most 500 per run in four threads, and
 with `--apply` written with `if_match_sha256` set to the live sha, or `absent` for a new
@@ -628,7 +630,10 @@ reads each key's history, page after page while the oldest version read carries 
 tag: a key changed since the import is kept, one the import revised gets the version
 before it back through `memory.set` with `if_match_sha256` (unless history serves no text
 of that version: a redacted or withheld one), and one it created, or whose earlier text is
-gone, is deleted with `memory.delete_version` at the version it read.
+gone, is deleted with `memory.delete_version` at the version it read. A restore that
+merges into another row writes nothing: the key is deleted when the answer names the key
+of that row, and kept when it names none, since the row is then outside the caller's read
+scope.
 
 ## Transcript import
 

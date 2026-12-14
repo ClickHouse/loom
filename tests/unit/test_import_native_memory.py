@@ -542,6 +542,25 @@ def test_entries_past_the_run_budget_are_later_501_origin_sessions(
     assert "off the record" not in out
 
 
+def test_sessions_off_the_record_hold_back_no_later_note(
+    env: Env, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the origin sessions of notes skipped as off the record use up a run's
+    budget: those notes are never written, so every run checks the same sessions first and
+    none reaches the notes after them."""
+    for i in range(520):
+        note(env.folder, f"n{i:03}.md", f"fact {i}", origin=f"S{i:03}")
+        if i < 500:
+            env.loom.runs[(NS, f"S{i:03}")] = [
+                {"metadata": {"off_record": True, "off_record_spans": 1}}
+            ]
+    assert imp(env, "--apply") == 0
+    assert "Total: 20 new, 500 skipped (500 off the record)." in out_of(capsys)
+    assert imp(env, "--apply") == 0
+    assert "Total: 20 unchanged, 500 skipped (500 off the record)." in out_of(capsys)
+    assert sorted(env.loom.live().values()) == sorted(f"fact {i}" for i in range(500, 520))
+
+
 def test_sixty_origin_sessions_are_all_checked(
     env: Env, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1006,6 +1025,40 @@ def test_undo_never_restores_a_redacted_version(
     assert f"  removed    {env.key('a')}\n" in out_of(capsys)
     assert all(w["value"] != "[REDACTED]" for w in env.loom.writes())
     assert env.loom.live() == {}
+
+
+@pytest.mark.parametrize("readable", [True, False])
+def test_undo_of_a_revision_whose_earlier_text_another_row_holds(
+    env: Env, capsys: pytest.CaptureFixture[str], readable: bool
+) -> None:
+    """Fails when the undo deletes a revised key, without saying so, after Loom merged the
+    restore of its earlier text into another row: a key whose earlier text only a row
+    outside the read scope holds is kept, and a deleted one names the key holding it."""
+    path = note(env.folder, "a.md", "first")
+    assert imp(env, "--apply") == 0
+    out_of(capsys)
+    path.write_text("---\ntype: project\n---\nsecond\n")
+    assert imp(env, "--apply") == 0
+    batch = batch_of(out_of(capsys))
+    env.loom.put("team/first", "first", [])
+    # The server names no id or key of a merge target outside the caller's read scope.
+    named = {"memory_id": "m-first", "merged_into_key": "team/first"} if readable else {}
+    env.loom.scripted[("memory.set", env.key("a"))] = [
+        (200, {"noop": True, "conflict_verdict": "merge", "version": 0, **named})
+    ]
+    assert undo(batch, "--apply") == 0
+    out = out_of(capsys)
+    restore = env.loom.posted("memory.set")[-1]
+    assert (restore["memory_key"], restore["value"]) == (env.key("a"), "first")
+    if readable:
+        assert f"  removed    {env.key('a')} — its earlier text is held under team/first\n" in out
+        assert f"Undo of {batch}: 1 removed, 0 withdrawn, 0 restored, 0 kept." in out
+        assert env.loom.live() == {"team/first": "first"}
+    else:
+        assert f"  kept       {env.key('a')} — its earlier text is {inm.OUT_OF_SCOPE}\n" in out
+        assert f"Undo of {batch}: 0 removed, 0 withdrawn, 0 restored, 1 kept." in out
+        assert env.loom.posted("memory.delete_version") == []
+        assert env.loom.live() == {env.key("a"): "second", "team/first": "first"}
 
 
 def test_undo_keeps_rows_edited_since(env: Env, capsys: pytest.CaptureFixture[str]) -> None:
