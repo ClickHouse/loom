@@ -148,15 +148,14 @@ PYEOF
     echo "run_python_delta: $CHECKOUT is not a standalone git checkout; empty it or clone the repo there" >&2
     exit 1
   fi
-  # Bring the checkout to git_head. The bare clone is the fetch source the
-  # worker uses. When this host user cannot read it (it belongs to the server's
-  # uid), the entry's checkout serves the commit if it holds it, then origin.
+  # Fetch git_head from the first source that holds it: the worker's bare clone (unreadable
+  # under the server's uid, or a fetch behind), the entry's checkout, then origin.
   if ! git -C "$CHECKOUT" cat-file -e "$HEAD_SHA^{commit}" 2>/dev/null; then
     ENTRY_OK=""
     if [[ -n "$ENTRY_CHECKOUT" ]] && checkout_root "$ENTRY_CHECKOUT"; then
       ENTRY_OK=1
     fi
-    if [[ "$BARE" != "-" ]] && git -C "$BARE" rev-parse --git-dir >/dev/null 2>&1; then
+    if [[ "$BARE" != "-" ]] && git -C "$BARE" cat-file -e "$HEAD_SHA^{commit}" 2>/dev/null; then
       SOURCE=$BARE
     elif [[ -n "$ENTRY_OK" ]] && git -C "$ENTRY_CHECKOUT" cat-file -e "$HEAD_SHA^{commit}" 2>/dev/null; then
       SOURCE=$ENTRY_CHECKOUT
@@ -167,7 +166,7 @@ PYEOF
       git -C "$CHECKOUT" remote add origin "$ORIGIN_URL"
       SOURCE=origin
     else
-      echo "run_python_delta: nothing serves $HEAD_SHA to $CHECKOUT: the bare clone cannot be read, no checkout holds the commit and none names an origin" >&2
+      echo "run_python_delta: nothing serves $HEAD_SHA to $CHECKOUT: neither the bare clone nor a checkout holds it and none names an origin" >&2
       exit 1
     fi
     # a remote that refuses a bare-SHA want still serves it through its branches

@@ -1,6 +1,6 @@
 """run_python_delta.sh in upload mode indexes the namespace's git_head, not
 wherever its checkout was left: it brings the checkout to git_head (from the
-bare clone when readable, else the entry's checkout or an origin), stays quiet when the
+bare clone when it holds git_head, else the entry's checkout or an origin), stays quiet when the
 watermark is already there, and leaves alone an entry the in-process python
 worker owns, indexes Python's own checkout when a go/typescript worker moves the entry's,
 and stops at an entry another Loom instance indexes. The server-side reads are a stub `python` that answers the identity
@@ -275,6 +275,32 @@ def test_the_python_checkout_stops_when_nothing_serves_git_head(repos) -> None:
     assert f"nothing serves {repos['c2']}" in done.stderr
     assert _git(entry, "rev-parse", "HEAD") == repos["c1"]
     assert not Path(str(repos["calls"])).exists()
+
+
+@pytest.mark.parametrize("source", ["entry", "origin"])
+def test_a_readable_mirror_without_git_head_is_passed_over_for_a_source_that_holds_it(
+    repos, source: str
+) -> None:
+    """A bare clone a fetch behind is readable and lacks git_head. The pass skips it for
+    the next source that holds the commit: the entry's checkout, else an origin."""
+    bare = Path(str(repos["bare"]))
+    stale = bare.parent / "stale.git"
+    subprocess.run(["git", "init", "-q", "--bare", str(stale)], check=True)
+    _git(stale, "fetch", "-q", str(bare), f"{repos['c1']}:refs/heads/main")
+    if source == "entry":
+        entry = bare.parent / "entry"
+        _worker_checkout(entry, bare, str(repos["c2"]))
+        target, own = Path(f"{entry}.python"), f"{entry}.python"
+    else:
+        entry, own = Path(str(repos["checkout"])), "-"
+        target = entry
+    done = _script(
+        {**repos, "checkout": entry},
+        FAKE_IDENT=f"org code-x {repos['c1']} {repos['c2']} {stale} manual {own}",
+    )
+    assert done.returncode == 0, done.stderr
+    assert _git(target, "rev-parse", "HEAD") == repos["c2"]
+    assert f"--commit {repos['c2']} --base {repos['c1']}" in Path(str(repos["calls"])).read_text()
 
 
 def test_a_tree_without_a_python_build_file_gets_no_python_pass(repos) -> None:
