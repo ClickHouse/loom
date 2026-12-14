@@ -197,15 +197,17 @@ def _blocked(lines: list[str]) -> tuple[set[int], set[int], list[tuple[int, int]
     inside a generated block, from its header line through its end marker; and each setup
     or generated block's [start, end) span. A comment block starts at a line that begins
     with `<!--` and does not close it, and runs through the next line holding `-->`: Claude
-    Code strips such a block, so none of its lines is read. A generated block's lines are
-    read, its fences and comment blocks as anywhere else, but `loom instructions sync`
-    rewrites them from their source and reports any other edit. An unterminated block or
-    fence runs to the end of the file: Loom never edits a block it did not see closed."""
+    Code strips such a block, so none of its lines is read. A block's marker line ends a
+    comment block left open above it, as the marker's `-->` does for the client, and the
+    block then starts at the comment's first line. A generated block's lines are read, its
+    fences and comment blocks as anywhere else, but `loom instructions sync` rewrites them
+    from their source and reports any other edit. An unterminated block or fence runs to
+    the end of the file: Loom never edits a block it did not see closed."""
     blocked: set[int] = set()
     generated: set[int] = set()
     spans: list[tuple[int, int]] = []
     fence = ""
-    comment = False
+    comment: int | None = None  # the first line of the open comment block
     # The open setup or generated block: its start, its end marker, the set its lines join.
     span: tuple[int, str, set[int]] | None = None
     for i, line in enumerate(lines):
@@ -215,27 +217,31 @@ def _blocked(lines: list[str]) -> tuple[set[int], set[int], list[tuple[int, int]
             if span[1] in line:
                 # A fence or comment block the copy left open ends with it.
                 spans.append((span[0], i + 1))
-                span, fence, comment = None, "", False
+                span, fence, comment = None, "", None
                 continue
-        elif not (fence or comment) and (SETUP_START in line or stripped.startswith(SYNC_START)):
+        elif not fence and (SETUP_START in line or stripped.startswith(SYNC_START)):
+            # Starting at the open comment keeps a new learned section out of it.
+            start = i if comment is None else comment
             end, into = (SETUP_END, blocked) if SETUP_START in line else (SYNC_END, generated)
-            into.add(i)
+            into.update(range(start, i + 1))
             if end in line:
-                spans.append((i, i + 1))
+                spans.append((start, i + 1))
             else:
-                span = (i, end, into)
+                span = (start, end, into)
+            comment = None
             continue
         if fence:
             blocked.add(i)
             mark = _FENCE.match(stripped)
             if mark and mark.group(1)[0] == fence[0] and len(mark.group(1)) >= len(fence):
                 fence = ""
-        elif comment:
+        elif comment is not None:
             blocked.add(i)
-            comment = "-->" not in line
+            if "-->" in line:
+                comment = None
         elif stripped.startswith("<!--") and "-->" not in stripped[4:]:
             blocked.add(i)
-            comment = True
+            comment = i
         elif mark := _FENCE.match(stripped):
             blocked.add(i)
             fence = mark.group(1)

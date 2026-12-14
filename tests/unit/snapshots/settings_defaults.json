@@ -1297,6 +1297,8 @@
  "router_upstream_probe_url": "",
  "router_upstream_url": "",
  "run_idle_close_seconds": 14400,
+ "run_stuck_fail_streak": 3,
+ "run_stuck_idle_seconds": 1800,
  "runtime_dir": "",
  "runtime_overrides_refresh_seconds": 10.0,
  "schema_status_ttl_s": 60.0,

@@ -11454,6 +11454,33 @@ fn run_complete() {
     );
 }
 #[test]
+fn run_progress() {
+    let value: clickhouse_loom::RunProgressInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"run_id\":\"sample\"}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::RunProgressOutput =
+        serde_json::from_str("{\"run_id\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["state_recorded"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "run.progress:state_recorded"
+    );
+    assert_eq!(
+        encoded["live_signal_at"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "run.progress:live_signal_at"
+    );
+    assert_eq!(
+        encoded["skipped"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "run.progress:skipped"
+    );
+}
+#[test]
 fn run_get() {
     let value: clickhouse_loom::RunGetInput =
         serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"run_id\":\"sample\"}")
@@ -11527,6 +11554,16 @@ fn run_get() {
         encoded["decisions"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "run.get:decisions"
+    );
+    assert_eq!(
+        encoded["state"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "run.get:state"
+    );
+    assert_eq!(
+        encoded["own"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "run.get:own"
     );
 }
 #[test]

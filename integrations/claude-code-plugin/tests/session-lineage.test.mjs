@@ -293,13 +293,66 @@ test("forkParent reads the first session id that is not the session's own", (t) 
   assert.equal(forkParent(tp, "other"), "own");
   assert.equal(forkParent(path.join(b.dir, "none.jsonl"), "own"), "");
   assert.equal(forkParent("", "own"), "");
-  // Only the head is read: an id past 64 KiB is not looked for.
-  const big = path.join(b.dir, "big.jsonl");
-  fs.writeFileSync(
-    big,
-    `${JSON.stringify({ pad: "x".repeat(70 * 1024) })}\n${JSON.stringify({ sessionId: "late" })}\n`,
+  // Rows that name no session or only its own are read past, to the end of a session's own transcript.
+  const own = b.transcript(
+    "own",
+    Array.from({ length: 2000 }, () => ({ sessionId: "own", pad: "x".repeat(1024) })),
   );
-  assert.equal(forkParent(big, "own"), "");
+  assert.equal(forkParent(own, "own"), "");
+  fs.appendFileSync(
+    own,
+    `${JSON.stringify({ pad: "y".repeat(70 * 1024) })}\n${JSON.stringify({ sessionId: "late" })}\n`,
+  );
+  assert.equal(forkParent(own, "own"), "late");
+});
+
+test("forkParent reads rows whole, so a fork of an off session with a pasted image starts off", (t) => {
+  const b = box(t);
+  // A first prompt with a pasted screenshot runs to megabytes, and Claude
+  // Code writes the row's `sessionId` after its `message`.
+  const image = { type: "image", source: { type: "base64", media_type: "image/png", data: "A".repeat(3 << 20) } };
+  const prompt = { parentUuid: null, type: "user", message: { role: "user", content: [image] }, sessionId: "Parent-1" };
+  const tp = b.transcript("fork", [prompt, { type: "assistant", sessionId: "Parent-1" }]);
+  assert.equal(forkParent(tp, "own"), "parent-1");
+  assert.equal(forkParent(tp, "parent-1"), "", "its own transcript");
+  // Codex: the fork's own `session_meta` comes first, the copied one after
+  // it, and both hold the checkout's instructions.
+  const meta = (id, text) => ({ type: "session_meta", payload: { id, instructions: text } });
+  const long = "x".repeat(80 * 1024);
+  for (const first of ["short", long]) {
+    const codex = b.transcript("codex", [meta("own", first), meta("Parent-2", long)]);
+    assert.equal(forkParent(codex, "own"), "parent-2", first.length);
+  }
+  b.put("parent-1", { off: true, ever_off: true, spans: [[10, null]] });
+  const view = start(b, { session_id: "fork-1", source: "resume", transcript_path: tp });
+  assert.deepEqual([view.off, view.forked], [true, true]);
+});
+
+test("a transcript that runs past 32 MiB before a row names another session starts as a fork of an unknown session (rule 4)", (t) => {
+  const b = box(t);
+  // Past what forkParent reads, a row may still name the parent: its copied history is never sent.
+  const image = { type: "image", source: { type: "base64", media_type: "image/png", data: "A".repeat(33 << 20) } };
+  const tp = b.transcript("fork", [{ type: "user", message: { content: [image] }, sessionId: "parent-1" }]);
+  assert.equal(forkParent(tp, "own"), null);
+  b.put("parent-1", { off: true, ever_off: true, spans: [[10, null]] });
+  const view = start(b, { session_id: "own", source: "resume", transcript_path: tp });
+  assert.deepEqual([view.off, view.forked, view.inheritedBeforeMs, view.lineage], [false, true, NOW, "own"]);
+  assert.equal(b.read("own").value.parent, "");
+});
+
+test("a transcript that ends at 32 MiB or whose read fails also starts as a fork of an unknown session (rule 4)", (t) => {
+  const b = box(t);
+  // The file fills what forkParent reads with the session's own rows: it never reaches the end.
+  const row = `${JSON.stringify({ sessionId: "own", pad: "x".repeat(1000) })}\n`;
+  const own = path.join(b.dir, "own.jsonl");
+  fs.writeFileSync(own, row.repeat((32 << 20) / row.length));
+  fs.appendFileSync(own, "x".repeat((32 << 20) - fs.statSync(own).size));
+  assert.equal(forkParent(own, "own"), null);
+  if (WINDOWS) return; // a directory does not open there
+  // A directory opens and its read fails: what it holds is never known.
+  assert.equal(forkParent(b.dir, "own"), null);
+  const view = start(b, { session_id: "own", source: "resume", transcript_path: b.dir });
+  assert.deepEqual([view.off, view.forked, view.inheritedBeforeMs], [false, true, NOW]);
 });
 
 test("capSpans merges the two oldest past 50, so the off range only widens", () => {
