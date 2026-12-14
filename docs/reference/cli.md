@@ -35,9 +35,10 @@ Commands fall into two kinds:
     then the file `LOOM_API_KEY_FILE` names, then `~/.loom/config.json` `token`, then, with
     that variable unset, `~/.loom/token`.
   - `memory-search`, `ingest-transcript`, `import-native-memory`, `export-okf`, `import-okf`,
-    `workers status` and the `knowledge source`, `knowledge vector-search` and
-    `knowledge schema-checks` commands take `--server-url` (also spelled `--server`), `--token`
-    and `--profile`, and put the session `loom login` stored into both orders. The URL: the
+    `workers status` and the `knowledge source`, `knowledge vector-search`,
+    `knowledge schema-checks` and `knowledge query-history` commands take `--server-url` (also
+    spelled `--server`), `--token` and `--profile`, and put the session `loom login` stored into
+    both orders. The URL: the
     flag, then `LOOM_BASE_URL`, then the server the profile `LOOM_PROFILE` (else `default`)
     signed in to, then `~/.loom/config.json` `url`, else `http://localhost:7777`. The token: the
     flag, then `LOOM_API_KEY`, then the file `LOOM_API_KEY_FILE` names, then that profile's
@@ -322,6 +323,10 @@ python scripts/codegen/docs_reference.py
 | `loom knowledge schema-checks` | A namespace's schema checks, over a running server. |  |
 | `loom knowledge schema-checks list` | Print every schema check attached in the namespace with its state, then the count of each state (knowledge.schema_checks.list). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--state` |
 | `loom knowledge schema-checks run` | Run one target's schema check against its source, or with --all every check the namespace lists, one at a time (knowledge.schema_checks.run). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `<target_key>`, `--kind`, `--agent`, `--all` |
+| `loom knowledge query-history` | A namespace's ClickHouse sources for schema checks and definition drafts, over a running server. |  |
+| `loom knowledge query-history add` | Register a read-only ClickHouse source in the namespace; the server probes it with the account and stores nothing when the probe fails (knowledge.query_history.add, namespace admin). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `<name>`, `--host`, `--port`, `--insecure`, `--user`, `--database`, `--cluster`, `--no-query-log`, `--password-env` |
+| `loom knowledge query-history list` | List the namespace's registered ClickHouse sources, one line each: name, host and port, databases, and whether the query log is read (knowledge.query_history.list, namespace admin). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--json` |
+| `loom knowledge query-history remove` | Remove a source's registration and clear its stored password (knowledge.query_history.remove, namespace admin). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `<name>`, `--apply`, `--dry-run` |
 | `loom knowledge migrate-originals` | Move the document originals still held in ClickHouse, that a document, upload or ingestion needs, to LOOM_DOCUMENT_S3_BUCKET: each is copied to its own object, hash-verified and switched, fenced by… | `--org`, `--namespace`, `--dry-run` |
 | `loom export-okf` | Render a namespace as an OKF v0.2 bundle (Markdown + frontmatter) — the git-reviewable projection of Loom memory. | `--server`, `--token`, `--profile`, `--org`, `--namespace`, `--out`, `--title`, `--include-tombstoned`, `--limit`, `--dry-run`, `--no-evidence`, `--no-links`, `--include-high` |
 | `loom import-okf` | Write the concepts of an OKF v0.2 bundle into a namespace via memory.set. | `<path>`, `--server`, `--token`, `--profile`, `--org`, `--namespace`, `--agent`, `--user-id`, `--session-id`, `--keep-sessions`, `--verify`, `--dry-run`, `--no-evidence`, `--no-lint`, `--force-import`, `--no-links`, `--prune` |

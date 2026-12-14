@@ -9264,6 +9264,682 @@
           }
          ]
         },
+        "query-history": {
+         "prog": "loom knowledge query-history",
+         "usage": null,
+         "description": null,
+         "epilog": null,
+         "formatter_class": "argparse:HelpFormatter",
+         "add_help": true,
+         "allow_abbrev": true,
+         "defaults": {},
+         "groups": [
+          {
+           "title": "positional arguments",
+           "description": null,
+           "dests": [
+            "query_history_command"
+           ]
+          },
+          {
+           "title": "options",
+           "description": null,
+           "dests": [
+            "help"
+           ]
+          }
+         ],
+         "mutually_exclusive": [],
+         "arguments": [
+          {
+           "option_strings": [
+            "-h",
+            "--help"
+           ],
+           "dest": "help",
+           "action": "_HelpAction",
+           "default": "==SUPPRESS==",
+           "const": null,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "show this help message and exit",
+           "metavar": null
+          },
+          {
+           "option_strings": [],
+           "dest": "query_history_command",
+           "action": "_SubParsersAction",
+           "default": null,
+           "const": null,
+           "choices": null,
+           "nargs": "A...",
+           "type": null,
+           "required": true,
+           "help": null,
+           "metavar": null,
+           "subcommands": {
+            "add": {
+             "prog": "loom knowledge query-history add",
+             "usage": null,
+             "description": "Register a read-only ClickHouse source in the namespace; the server probes it with the account and stores nothing when the probe fails (knowledge.query_history.add, namespace admin). The password is read from standard input, at a terminal from a prompt that does not echo, or from the environment variable --password-env names; no flag takes the password itself. A name that is registered is refused: remove it first.",
+             "epilog": null,
+             "formatter_class": "argparse:HelpFormatter",
+             "add_help": true,
+             "allow_abbrev": true,
+             "defaults": {
+              "func": "server.cli.knowledge_query_history:_cmd_add"
+             },
+             "groups": [
+              {
+               "title": "positional arguments",
+               "description": null,
+               "dests": [
+                "name"
+               ]
+              },
+              {
+               "title": "options",
+               "description": null,
+               "dests": [
+                "help",
+                "namespace",
+                "org",
+                "server_url",
+                "token",
+                "profile",
+                "host",
+                "port",
+                "insecure",
+                "user",
+                "databases",
+                "cluster",
+                "no_query_log",
+                "password_env"
+               ]
+              }
+             ],
+             "mutually_exclusive": [],
+             "arguments": [
+              {
+               "option_strings": [
+                "-h",
+                "--help"
+               ],
+               "dest": "help",
+               "action": "_HelpAction",
+               "default": "==SUPPRESS==",
+               "const": null,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "show this help message and exit",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--namespace"
+               ],
+               "dest": "namespace",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The namespace the source is registered in",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--org"
+               ],
+               "dest": "org",
+               "action": "_StoreAction",
+               "default": "",
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Default: the token's org",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--server-url",
+                "--server"
+               ],
+               "dest": "server_url",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Server URL (default: $LOOM_BASE_URL, the server `loom login` signed in to, ~/.loom/config.json url, http://localhost:7777)",
+               "metavar": "URL"
+              },
+              {
+               "option_strings": [
+                "--token"
+               ],
+               "dest": "token",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "JWT (default: $LOOM_API_KEY, the file $LOOM_API_KEY_FILE names, the `loom login` session, ~/.loom/config.json token, ~/.loom/token; an agent, LOOM_CLIENT_ID with a workload token, takes only this flag or $LOOM_API_KEY)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--profile"
+               ],
+               "dest": "profile",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The `loom login` profile whose session signs the call, on the server it signed in to (default: $LOOM_PROFILE, else default)",
+               "metavar": "NAME"
+              },
+              {
+               "option_strings": [],
+               "dest": "name",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The registration's name in the namespace",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--host"
+               ],
+               "dest": "host",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The source's ClickHouse host",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--port"
+               ],
+               "dest": "port",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": "builtins:int",
+               "required": false,
+               "help": "The ClickHouse HTTP interface port (default: 8443)",
+               "metavar": "N"
+              },
+              {
+               "option_strings": [
+                "--insecure"
+               ],
+               "dest": "insecure",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Connect over HTTP without TLS (default: TLS)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--user"
+               ],
+               "dest": "user",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The read-only ClickHouse account",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--database"
+               ],
+               "dest": "databases",
+               "action": "_AppendAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "A database the source may be read in; repeatable. Only queries that stay inside the listed databases are read, and a schema check declares columns in them only",
+               "metavar": "NAME"
+              },
+              {
+               "option_strings": [
+                "--cluster"
+               ],
+               "dest": "cluster",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The ClickHouse cluster whose replicas' query logs are read (default: the connected node only)",
+               "metavar": "NAME"
+              },
+              {
+               "option_strings": [
+                "--no-query-log"
+               ],
+               "dest": "no_query_log",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Register the source for schema checks only: its query log is never read and no definition is drafted from it",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--password-env"
+               ],
+               "dest": "password_env",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The environment variable that holds the account's password (default: read from standard input)",
+               "metavar": "VAR"
+              }
+             ]
+            },
+            "list": {
+             "prog": "loom knowledge query-history list",
+             "usage": null,
+             "description": "List the namespace's registered ClickHouse sources, one line each: name, host and port, databases, and whether the query log is read (knowledge.query_history.list, namespace admin). No answer holds a password; --json prints the answer whole.",
+             "epilog": null,
+             "formatter_class": "argparse:HelpFormatter",
+             "add_help": true,
+             "allow_abbrev": true,
+             "defaults": {
+              "func": "server.cli.knowledge_query_history:_cmd_list"
+             },
+             "groups": [
+              {
+               "title": "positional arguments",
+               "description": null,
+               "dests": []
+              },
+              {
+               "title": "options",
+               "description": null,
+               "dests": [
+                "help",
+                "namespace",
+                "org",
+                "server_url",
+                "token",
+                "profile",
+                "json"
+               ]
+              }
+             ],
+             "mutually_exclusive": [],
+             "arguments": [
+              {
+               "option_strings": [
+                "-h",
+                "--help"
+               ],
+               "dest": "help",
+               "action": "_HelpAction",
+               "default": "==SUPPRESS==",
+               "const": null,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "show this help message and exit",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--namespace"
+               ],
+               "dest": "namespace",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The namespace the source is registered in",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--org"
+               ],
+               "dest": "org",
+               "action": "_StoreAction",
+               "default": "",
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Default: the token's org",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--server-url",
+                "--server"
+               ],
+               "dest": "server_url",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Server URL (default: $LOOM_BASE_URL, the server `loom login` signed in to, ~/.loom/config.json url, http://localhost:7777)",
+               "metavar": "URL"
+              },
+              {
+               "option_strings": [
+                "--token"
+               ],
+               "dest": "token",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "JWT (default: $LOOM_API_KEY, the file $LOOM_API_KEY_FILE names, the `loom login` session, ~/.loom/config.json token, ~/.loom/token; an agent, LOOM_CLIENT_ID with a workload token, takes only this flag or $LOOM_API_KEY)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--profile"
+               ],
+               "dest": "profile",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The `loom login` profile whose session signs the call, on the server it signed in to (default: $LOOM_PROFILE, else default)",
+               "metavar": "NAME"
+              },
+              {
+               "option_strings": [
+                "--json"
+               ],
+               "dest": "json",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Print the answer as JSON",
+               "metavar": null
+              }
+             ]
+            },
+            "remove": {
+             "prog": "loom knowledge query-history remove",
+             "usage": null,
+             "description": "Remove a source's registration and clear its stored password (knowledge.query_history.remove, namespace admin). Without --apply it is a dry run: it prints the registration and removes nothing. Drafts and definitions already made are kept. A schema check that names the source answers unable until a source of that name is registered again.",
+             "epilog": null,
+             "formatter_class": "argparse:HelpFormatter",
+             "add_help": true,
+             "allow_abbrev": true,
+             "defaults": {
+              "dry_run": true,
+              "apply_gated": true,
+              "func": "server.cli.knowledge_query_history:_cmd_remove"
+             },
+             "groups": [
+              {
+               "title": "positional arguments",
+               "description": null,
+               "dests": [
+                "name"
+               ]
+              },
+              {
+               "title": "options",
+               "description": null,
+               "dests": [
+                "help",
+                "namespace",
+                "org",
+                "server_url",
+                "token",
+                "profile",
+                "dry_run",
+                "dry_run"
+               ]
+              }
+             ],
+             "mutually_exclusive": [
+              {
+               "required": false,
+               "dests": [
+                "dry_run",
+                "dry_run"
+               ]
+              }
+             ],
+             "arguments": [
+              {
+               "option_strings": [
+                "-h",
+                "--help"
+               ],
+               "dest": "help",
+               "action": "_HelpAction",
+               "default": "==SUPPRESS==",
+               "const": null,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "show this help message and exit",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--namespace"
+               ],
+               "dest": "namespace",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The namespace the source is registered in",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--org"
+               ],
+               "dest": "org",
+               "action": "_StoreAction",
+               "default": "",
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Default: the token's org",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--server-url",
+                "--server"
+               ],
+               "dest": "server_url",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "Server URL (default: $LOOM_BASE_URL, the server `loom login` signed in to, ~/.loom/config.json url, http://localhost:7777)",
+               "metavar": "URL"
+              },
+              {
+               "option_strings": [
+                "--token"
+               ],
+               "dest": "token",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "JWT (default: $LOOM_API_KEY, the file $LOOM_API_KEY_FILE names, the `loom login` session, ~/.loom/config.json token, ~/.loom/token; an agent, LOOM_CLIENT_ID with a workload token, takes only this flag or $LOOM_API_KEY)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--profile"
+               ],
+               "dest": "profile",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": false,
+               "help": "The `loom login` profile whose session signs the call, on the server it signed in to (default: $LOOM_PROFILE, else default)",
+               "metavar": "NAME"
+              },
+              {
+               "option_strings": [],
+               "dest": "name",
+               "action": "_StoreAction",
+               "default": null,
+               "const": null,
+               "choices": null,
+               "nargs": null,
+               "type": null,
+               "required": true,
+               "help": "The registration's name in the namespace",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--apply"
+               ],
+               "dest": "dry_run",
+               "action": "_StoreFalseAction",
+               "default": true,
+               "const": false,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "remove the registration (default: dry run)",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--dry-run"
+               ],
+               "dest": "dry_run",
+               "action": "_StoreTrueAction",
+               "default": true,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "report what --apply would write, write nothing (the default)",
+               "metavar": null
+              }
+             ]
+            }
+           },
+           "aliases_of": {
+            "add": "loom knowledge query-history add",
+            "list": "loom knowledge query-history list",
+            "remove": "loom knowledge query-history remove"
+           },
+           "choices_help": [
+            {
+             "dest": "add",
+             "help": "Register a read-only ClickHouse source in the namespace; the server probes it with the account and stores nothing when the probe fails (knowledge.query_history.add, namespace admin). The password is read from standard input, at a terminal from a prompt that does not echo, or from the environment variable --password-env names; no flag takes the password itself. A name that is registered is refused: remove it first.",
+             "metavar": "add"
+            },
+            {
+             "dest": "list",
+             "help": "List the namespace's registered ClickHouse sources, one line each: name, host and port, databases, and whether the query log is read (knowledge.query_history.list, namespace admin). No answer holds a password; --json prints the answer whole.",
+             "metavar": "list"
+            },
+            {
+             "dest": "remove",
+             "help": "Remove a source's registration and clear its stored password (knowledge.query_history.remove, namespace admin). Without --apply it is a dry run: it prints the registration and removes nothing. Drafts and definitions already made are kept. A schema check that names the source answers unable until a source of that name is registered again.",
+             "metavar": "remove"
+            }
+           ]
+          }
+         ]
+        },
         "migrate-originals": {
          "prog": "loom knowledge migrate-originals",
          "usage": null,
@@ -9363,6 +10039,7 @@
         "source": "loom knowledge source",
         "vector-search": "loom knowledge vector-search",
         "schema-checks": "loom knowledge schema-checks",
+        "query-history": "loom knowledge query-history",
         "migrate-originals": "loom knowledge migrate-originals"
        },
        "choices_help": [
@@ -9385,6 +10062,11 @@
          "dest": "schema-checks",
          "help": "A namespace's schema checks, over a running server.",
          "metavar": "schema-checks"
+        },
+        {
+         "dest": "query-history",
+         "help": "A namespace's ClickHouse sources for schema checks and definition drafts, over a running server.",
+         "metavar": "query-history"
         },
         {
          "dest": "migrate-originals",
