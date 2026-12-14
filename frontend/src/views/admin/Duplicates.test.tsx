@@ -279,7 +279,7 @@ const sent = () =>
 /** The tab with `preview` on screen for the agent `claude-code` and, when `user` is typed, that user. */
 async function previewed(preview: api.ConsolidationPreview, user = "") {
   vi.mocked(api.consolidateMemories).mockResolvedValue(preview);
-  const view = render(<DuplicatesPanel />);
+  render(<DuplicatesPanel />);
   const button = await screen.findByRole("button", { name: "Preview merges" });
   expect(button).toBeDisabled();
   await userEvent.click(screen.getByLabelText("Agent"));
@@ -294,7 +294,6 @@ async function previewed(preview: api.ConsolidationPreview, user = "") {
   if (user) await userEvent.type(screen.getByLabelText("User"), user);
   await userEvent.click(button);
   await waitFor(() => expect(api.consolidateMemories).toHaveBeenCalledWith(scope, "claude-code", user.trim()));
-  return view;
 }
 
 /** The note under the agent and the user, for a preview of no user's memories or of `user`'s. */
