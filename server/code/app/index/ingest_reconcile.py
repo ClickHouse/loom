@@ -130,10 +130,11 @@ async def write_symbol_diff(
         }
         for s in symbols
     ]
-    stats.definition_outputs = definition_outputs(
-        {**row, "name": s.name, "return_type": s.return_type}
-        for row, s in zip(stats.symbol_summaries, symbols, strict=True)
-    )
+    published = {
+        **existing_sym_keys,
+        **{(r["qualified_name"], r["symbol_id"]): r for r in sym_rows},
+    }
+    stats.definition_outputs = definition_outputs(published[key] for key in new_sym_keys)
     await repo.insert_rows("code_symbols", sym_rows + sym_tombstones)
     return bool(sym_rows or sym_tombstones)
 

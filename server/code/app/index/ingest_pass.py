@@ -992,7 +992,10 @@ async def _rechunk_batch(
                 publications[stats.path] = version
             outputs = getattr(stats, "definition_outputs", None)
             if definitions is not None and outputs is not None:
-                definitions.update(outputs)
+                for key, output in outputs.items():
+                    previous = definitions.get(key)
+                    if previous is None or int(output[2]) >= int(previous[2]):
+                        definitions[key] = output
     result.rechunked += healed.files
     result.rechunk_identical += identical
     attempted = int(getattr(healed, "attempted", len(batch)) or 0)
@@ -1095,11 +1098,12 @@ async def _definition_page(
         if "definition_versions" not in repair:
             repair.update(
                 definition_versions={},
-                definition_outputs={},
                 definition_through="",
                 definition_stages=sorted(stages),
                 definition_languages=sorted(langs),
             )
+            if "symbol" in stages:
+                repair["definition_outputs"] = {}
         if rechunk_dependents.rewind_definitions(repair, paths, publications):
             repairing = False
         if repair.get("phase") == "definitions":
@@ -1137,7 +1141,7 @@ async def _checkpoint_definitions(
 def _resume_definitions(repair: dict[str, Any]) -> bool:
     from server.code.app.index import rechunk_dependents
 
-    if not repair or "definition_versions" in repair:
+    if not repair or repair.get("phase") != "edges" or "definition_versions" in repair:
         return False
     # A receipt without an inventory cannot certify an older writer's rows.
     rechunk_dependents.clear_inputs(repair)

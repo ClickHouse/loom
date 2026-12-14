@@ -304,7 +304,7 @@ class SymbolsMixin(CodeRepoBase):
             match, params = _reconcile_key_match(batch)
             rows = await self._ch.query_all(
                 f"""
-                SELECT qualified_name, symbol_id, name, kind, signature, return_type, path
+                SELECT qualified_name, symbol_id, name, kind, signature, return_type, path, version
                 FROM loom.code_symbols FINAL
                 WHERE org = {{org:String}} AND namespace = {{ns:String}}
                   AND tier = 'treesitter' AND {match} AND tombstoned_at IS NULL

@@ -16,5 +16,6 @@ def definition_outputs(rows: Iterable[Mapping[str, Any]]) -> dict[str, list[str]
         outputs[json.dumps(values[:2])] = [
             values[-1],
             sha256(json.dumps(values).encode()).hexdigest(),
+            str(row.get("version") or 0),
         ]
     return outputs

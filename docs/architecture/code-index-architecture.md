@@ -773,7 +773,8 @@ after heal and dependency writes, and before completion. An overwrite after fina
 validation is discovered by a later pass.
 The receipt also retains expected parser outputs by the store's global symbol key.
 Names, kinds, signatures, return types and paths must match after writes flush.
-A later healed file replaces the expectation for a shared key. This detects an
+The highest symbol row version supplies the expectation for a shared key, independently
+of file-ingest completion order. This detects an
 old symbol writer followed by the heal's own file publication without requiring
 colliding files to hold the same key simultaneously. Definition pages check their
 own paths; symbol publication hints bound reuse of the full inventory check during

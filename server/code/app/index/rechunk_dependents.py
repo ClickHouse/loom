@@ -151,9 +151,6 @@ async def validate_definitions(
         return True
     if "definition_outputs" not in detail:
         return False
-    selected = symbol_paths if symbol_paths is not None else list(detail["definition_versions"])
-    selected_set = set(selected)
-    expected = {k: v for k, v in detail["definition_outputs"].items() if v[0] in selected_set}
     hint = await repo.symbol_corpus_revision(cfg.org, cfg.namespace)
     now = time.time()
     if (
@@ -165,12 +162,15 @@ async def validate_definitions(
         < settings.code_reconcile_interval_seconds
     ):
         return False
+    selected = symbol_paths if symbol_paths is not None else list(detail["definition_versions"])
+    selected_set = set(selected)
+    expected = {k: v for k, v in detail["definition_outputs"].items() if v[0] in selected_set}
     actual = await repo.live_definition_outputs(cfg.org, cfg.namespace, selected, list(expected))
     changed = next(
         (
             (actual.get(key) or expected[key])[0]
             for key in sorted(expected.keys() | actual.keys())
-            if expected.get(key) != actual.get(key)
+            if (expected.get(key) or [])[:2] != (actual.get(key) or [])[:2]
             and (actual.get(key) or expected[key])[0] in selected_set
         ),
         None,
