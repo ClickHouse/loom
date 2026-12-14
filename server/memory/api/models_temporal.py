@@ -148,6 +148,11 @@ class MemoryBacklinksOutput(BaseModel):
     links_in: list[_BacklinkEdge] = Field(default_factory=list)
     # Live operator links from this key: the target key and relation.
     links_out: list[_BacklinkEdge] = Field(default_factory=list)
+    # The `depends_on` and `derived_from` links into this key, a run's reflection links
+    # aside, whose source key holds a live memory the reader can see: one per resting key
+    # and relation, however many rows that key holds. A change here raises an upstream
+    # note through each. Uncapped, unlike `links_in`.
+    dependents_total: int = 0
     # Distinct live evidence items (belief sources) that support this key.
     evidence_count: int = 0
     # Other memories sharing an entity with this key, most shared first

@@ -431,6 +431,36 @@ REFUSALS: dict[str, str] = {
         "Hidden passages are served only to a person. Work from the visible text; tell the "
         "user if you need the hidden part."
     ),
+    # `hidden_visible` from an agent or over MCP (403).
+    "person_only": ("Only a person can choose which hidden passages agents read. Tell the user."),
+    # A write every live replica must understand, before every replica runs its migration
+    # (503, retried after 30 s).
+    "rollout_incomplete": (
+        "Not every replica runs this version yet. Finish the rollout, then retry."
+    ),
+    # A `hidden_visible` entry that is not a passage the document holds now (422).
+    "hidden_passage_unknown": (
+        "Entry {index} of hidden_visible names no hidden passage this document holds now; "
+        "read it with include_hidden."
+    ),
+    # A `hidden_visible` of more than `hidden_text.VISIBLE_MAX` entries (422).
+    "hidden_visible_too_many": (
+        "hidden_visible holds at most {limit} entries; send all_current to show every "
+        "passage the document holds."
+    ),
+    # knowledge.ingest with both or neither of upload_id and recheck_hidden (422).
+    "upload_or_recheck": (
+        "Send upload_id to ingest a file, or recheck_hidden to re-check a live document; not both."
+    ),
+    # knowledge.ingest recheck_hidden with a field that describes an upload (422).
+    "recheck_fields": (
+        "A recheck keeps the live document's revision, title, tags, metadata and options: "
+        "send it without {fields}."
+    ),
+    # A recheck of a document Loom did not extract from DOCX, HTML or PDF (422).
+    "not_extracted": "Only DOCX, HTML and PDF files Loom extracted are checked for hidden text.",
+    # A recheck of a document whose original is not stored (409).
+    "no_original": "This document's original is not stored: it stays not checked.",
     # A download of an original that holds hidden text, by an agent or over MCP (403).
     "download_hidden": (
         "This original holds text hidden from agents; read it with knowledge.get, which "

@@ -142,6 +142,30 @@ class Note:
     changes: tuple[Change, ...]
 
 
+class KeepArgs(NamedTuple):
+    """The arguments of the `memory.link` re-affirm that keeps a row resting on its
+    upstream, in the row's namespace."""
+
+    namespace: str
+    from_key: str
+    to_key: str
+    relation: str
+    successor_key: str | None
+
+
+def keep_args(namespace: str, note: Note) -> KeepArgs:
+    """The re-affirm that settles `note`'s edge: moved to the successor of the newest of
+    its changed rows that was replaced at another key, if any was."""
+    moved = [
+        c.successor
+        for c in sorted(note.changes, key=lambda c: c.changed_at, reverse=True)
+        if c.successor is not None and c.successor.memory_key != note.edge.to_key
+    ]
+    edge = note.edge
+    successor = moved[0].memory_key if moved else None
+    return KeepArgs(namespace, edge.from_key, edge.to_key, edge.relation, successor)
+
+
 def watches_upstream(relation: str, from_key: str, run_id: str) -> bool:
     """An edge of `relation` from `from_key`, written under `run_id`, raises notes: a
     watched relation, and not the reflection `run.complete` writes for its run."""

@@ -16,9 +16,9 @@ from __future__ import annotations
 
 import json
 from bisect import bisect_right
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import dataclass, replace
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from server.knowledge.domain import section_split
 
@@ -45,6 +45,10 @@ DETECTED: frozenset[str] = frozenset(
 REASONS: frozenset[str] = DETECTED | LABELLED_ONLY
 CHECKED_FORMATS: tuple[str, ...] = ("docx", "html", "pdf")
 PLACE_CHARS_MAX = 200  # not a setting: the contract's bound on `place`
+VISIBLE_MAX = 1_000  # not a setting: entries one `hidden_visible` holds
+# The migration that adds `hidden_visible`: every live replica runs it before a person's
+# choice or a recheck is written, so no older build drops or republishes them.
+HIDDEN_VISIBLE_MIGRATION = 231
 SEPARATOR = "\n\n"  # what both renderers join parts with, and what `served` removes
 _LABELS: Mapping[str, str] = {
     "vanish": "hidden text",
@@ -263,18 +267,18 @@ def verified(content: str, spans: Sequence[HiddenSpan]) -> bool:
     return True
 
 
-def excluded(span: HiddenSpan) -> bool:
+def excluded(span: HiddenSpan, visible: Collection[str] = ()) -> bool:
     """Whether default reads leave the passage out: a detected reason, not a hidden slide
-    or sheet."""
-    return span.reason not in LABELLED_ONLY
+    or sheet, whose passage no person shows to agents (`visible`)."""
+    return span.reason not in LABELLED_ONLY and span.passage_sha256 not in visible
 
 
-def holds_hidden_text(hidden_json: str) -> bool:
+def holds_hidden_text(hidden_json: str, visible: Collection[str] = ()) -> bool:
     """Whether a row's original holds a passage default reads leave out, so only a person
     downloads its bytes. Unverified: those bytes do not change with the text. Spans that
     cannot be read count as such a passage."""
     spans = _load(hidden_json)
-    return spans is None or any(excluded(s) for s in spans)
+    return spans is None or any(excluded(s, visible) for s in spans)
 
 
 def _passage(s: HiddenSpan, start: int, *, excluded: bool) -> ServedPassage:
@@ -283,7 +287,7 @@ def _passage(s: HiddenSpan, start: int, *, excluded: bool) -> ServedPassage:
 
 
 def _without(
-    content: str, spans: Sequence[HiddenSpan]
+    content: str, spans: Sequence[HiddenSpan], visible: Collection[str]
 ) -> tuple[str, tuple[tuple[int, int], ...], tuple[ServedPassage, ...]]:
     """`content` with every excluded span cut out together with one separator beside it
     (the one before it while that one is still in the text, else the one after it), the
@@ -294,7 +298,7 @@ def _without(
     pos = removed = 0
     sep = len(SEPARATOR)
     for s in spans:
-        if not excluded(s):
+        if not excluded(s, visible):
             kept.append(_passage(s, s.start - removed, excluded=False))
             continue
         cut, end = s.start, s.end
@@ -310,7 +314,9 @@ def _without(
     return "".join(out), tuple(cuts), tuple(kept)
 
 
-def served(content: str, hidden_json: str, *, include: bool = False) -> Served:
+def served(
+    content: str, hidden_json: str, visible: Collection[str] = (), *, include: bool = False
+) -> Served:
     """The text one read serves of a document: with `include` (a person's opt-in) the
     stored text, every passage listed; else the stored text without its excluded
     passages, the labelled ones listed. Spans that do not verify serve the stored text,
@@ -319,13 +325,15 @@ def served(content: str, hidden_json: str, *, include: bool = False) -> Served:
     if spans is None or not verified(content, spans):
         return Served(content, 0, (), True)
     if include:
-        passages = tuple(_passage(s, s.start, excluded=excluded(s)) for s in spans)
+        passages = tuple(_passage(s, s.start, excluded=excluded(s, visible)) for s in spans)
         return Served(content, 0, passages, False)
-    text, cuts, kept = _without(content, spans)
+    text, cuts, kept = _without(content, spans, visible)
     return Served(text, len(cuts), kept, False, cuts)
 
 
-def served_slice(body: str, hidden_json: str, *, offset: int) -> Served:
+def served_slice(
+    body: str, hidden_json: str, visible: Collection[str] = (), *, offset: int
+) -> Served:
     """`served` of `body`, a section's slice of the stored text from code point
     `offset`: the excluded spans over it removed, each verified against it. A span
     crossing the slice's edge does not verify: a record parsed with the spans blanked
@@ -343,7 +351,7 @@ def served_slice(body: str, hidden_json: str, *, offset: int) -> Served:
     ]
     if not verified(body, over):
         return Served(body, 0, (), True)
-    text, cuts, kept = _without(body, over)
+    text, cuts, kept = _without(body, over, visible)
     return Served(text, len(cuts), kept, False, cuts)
 
 
@@ -361,7 +369,7 @@ def labelled(s: Served) -> str:
 
 def without_hidden(content: str, spans: Sequence[HiddenSpan]) -> tuple[str, int]:
     """`content` without the excluded `spans` (already verified), and how many."""
-    text, cuts, _ = _without(content, spans)
+    text, cuts, _ = _without(content, spans, ())
     return text, len(cuts)
 
 
@@ -379,12 +387,43 @@ def blank_ranges(text: str, ranges: Sequence[tuple[int, int]]) -> str:
     return "".join(parts)
 
 
-def row_ranges(row: Any) -> list[tuple[int, int]]:
-    """The ranges a document row's parse record and sections are computed with: its
-    stored spans when they verify against its text, else none. Its chunks were cut with
-    the same ranges as `apart`."""
+def shape_changed(
+    text: str, before: Sequence[tuple[int, int]], after: Sequence[tuple[int, int]]
+) -> bool:
+    """Whether hiding `after` in place of `before` changes the section split of `text`:
+    a hidden passage that holds a heading, a fence or a marker line. The split reads
+    the text the chunker reads (`chunking.chunk_document`)."""
+    unmarked = section_split.blank_markers(text)
+
+    def split(ranges: Sequence[tuple[int, int]]) -> list[tuple[Any, ...]]:
+        sections = section_split.detect_sections(blank_ranges(unmarked, ranges))
+        return [(s.path, s.depth, s.start, s.end) for s in sections]
+
+    return split(before) != split(after)
+
+
+def new_since_review(spans: Sequence[HiddenSpan], reviewed: Collection[str]) -> list[str]:
+    """The detected passages of `spans` no person has reviewed, in order, unique."""
+    seen = set(reviewed)
+    out: list[str] = []
+    for s in spans:
+        if s.reason in DETECTED and s.passage_sha256 not in seen:
+            seen.add(s.passage_sha256)
+            out.append(s.passage_sha256)
+    return out
+
+
+def row_spans(row: Any) -> list[HiddenSpan]:
+    """A document row's stored spans when they verify against its text, else none."""
     spans = spans_of(row.hidden_json)
-    return [(s.start, s.end) for s in spans] if verified(row.content, spans) else []
+    return spans if verified(row.content, spans) else []
+
+
+def row_ranges(row: Any) -> list[tuple[int, int]]:
+    """The ranges a document row's parse record and sections are computed with
+    (`row_spans`). Its chunks were cut with the same ranges as `apart`, unless they were
+    re-flagged in place by a recheck that left the section split as it was."""
+    return [(s.start, s.end) for s in row_spans(row)]
 
 
 def row_shape(row: Any) -> str:
@@ -393,30 +432,38 @@ def row_shape(row: Any) -> str:
     return blank_ranges(row.content, row_ranges(row))
 
 
-def mark_for(reason: str, passage: str) -> ChunkMark:
-    """The mark of a chunk cut from one block: hidden when the reason is detected."""
+def mark_for(reason: str, passage: str, visible: Collection[str] = ()) -> ChunkMark:
+    """The mark of a chunk cut from one block: hidden when the reason is detected and no
+    person shows its passage."""
     if not reason:
         return VISIBLE
-    return ChunkMark(reason, passage, int(reason in DETECTED))
+    return ChunkMark(reason, passage, int(reason in DETECTED and passage not in visible))
 
 
 def chunk_marks(
-    ranges: Sequence[tuple[int, int] | None], spans: Sequence[HiddenSpan]
+    ranges: Sequence[tuple[int, int] | None],
+    spans: Sequence[HiddenSpan],
+    visible: Collection[str] = (),
 ) -> list[ChunkMark]:
     """Per chunk (its (start, end) in the text, or None when not located): the first span
     it overlaps names its reason and passage; it is hidden when it overlaps any excluded
-    span (a chunk mixing visible and hidden text is left out). A chunk not located is
-    hidden when any span is excluded."""
+    span (a chunk mixing visible and hidden text is left out). A chunk not located may
+    hold any passage: the first excluded span names it, else the first detected one, and
+    it is hidden when any span is excluded. So a chunk marked without a reason holds no
+    detected passage (`reflagged` relies on it)."""
     ends = [s.end for s in spans]
-    first_excluded = next((s for s in spans if excluded(s)), None)
+    named = next((s for s in spans if excluded(s, visible)), None) or next(
+        (s for s in spans if s.reason in DETECTED), None
+    )
+    unlocated = (
+        VISIBLE
+        if named is None
+        else ChunkMark(named.reason, named.passage_sha256, int(excluded(named, visible)))
+    )
     out: list[ChunkMark] = []
     for r in ranges:
         if r is None:
-            out.append(
-                ChunkMark(first_excluded.reason, first_excluded.passage_sha256, 1)
-                if first_excluded is not None
-                else VISIBLE
-            )
+            out.append(unlocated)
             continue
         start, end = r
         i = bisect_right(ends, start)
@@ -427,7 +474,7 @@ def chunk_marks(
         if not over:
             out.append(VISIBLE)
             continue
-        hidden = int(any(excluded(s) for s in over))
+        hidden = int(any(excluded(s, visible) for s in over))
         out.append(ChunkMark(over[0].reason, over[0].passage_sha256, hidden))
     return out
 
@@ -443,6 +490,44 @@ def stored(content: str, hidden_json: str, checked: int) -> HiddenMarks | None:
     return HiddenMarks(tuple(spans), bool(checked))
 
 
+def reflagged(
+    content: str,
+    spans: Sequence[HiddenSpan],
+    chunks: Sequence[tuple[str, ChunkMark]],
+    visible: Collection[str],
+) -> list[ChunkMark]:
+    """The marks of a revision's stored chunks, each (text, mark), once a person shows the
+    passages of `visible`: a chunk keeps its reason and passage, and is hidden while its
+    own passage or any of `spans` its text overlaps where it is found in `content` is
+    excluded, one not found overlapping every span (`chunk_marks`). A chunk may hold
+    several passages (a recheck re-flags an older cut that packed them together) but
+    stores one. A chunk stored without a reason holds no detected passage: it stays
+    served."""
+    found = chunk_marks(locate(content, [text for text, _ in chunks]), spans, visible)
+    out: list[ChunkMark] = []
+    for (_, stored), seen in zip(chunks, found, strict=True):
+        own = mark_for(stored.reason, stored.passage, visible)
+        out.append(ChunkMark(own.reason, own.passage, 1) if own.reason and seen.hidden else own)
+    return out
+
+
+def locate(content: str, texts: Sequence[str]) -> list[tuple[int, int] | None]:
+    """Each chunk text's (start, end) in `content`, in chunk order: searched from one
+    past the previous chunk's start (windows overlap), then from 0; None when absent."""
+    out: list[tuple[int, int] | None] = []
+    after = 0
+    for t in texts:
+        at = content.find(t, after)
+        if at < 0:
+            at = content.find(t)
+        if at < 0:
+            out.append(None)
+            continue
+        out.append((at, at + len(t)))
+        after = at + 1
+    return out
+
+
 def carried(prior: Any, content: str) -> HiddenMarks | None:
     """The marks a write of `content` keeps from `prior`, the live head it replaces: its
     stored marks when the text is the same; None otherwise."""
@@ -451,12 +536,23 @@ def carried(prior: Any, content: str) -> HiddenMarks | None:
     return stored(content, prior.hidden_json, prior.hidden_checked)
 
 
-def preview(text: str, hidden_json: str) -> str:
+def rendering_of(fmt: str, metadata: Mapping[str, Any]) -> Literal["blocks", "markdown"] | None:
+    """How a document's text was rendered from an extraction that may have checked it:
+    `blocks` for an ingested file, `markdown` for a synced one; None for text no
+    extraction checks."""
+    if fmt in CHECKED_FORMATS:
+        return "blocks"
+    if fmt == "" and metadata.get("ingested_format") in CHECKED_FORMATS:
+        return "markdown"
+    return None
+
+
+def preview(text: str, hidden_json: str, visible: Collection[str] = ()) -> str:
     """A list preview (a prefix of the stored text) cut at the first excluded passage
     that starts inside it."""
     for s in spans_of(hidden_json):
         if s.start >= len(text):
             break
-        if excluded(s):
+        if excluded(s, visible):
             return text[: s.start].rstrip()
     return text

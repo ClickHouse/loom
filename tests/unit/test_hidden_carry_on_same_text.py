@@ -92,7 +92,7 @@ def test_a_head_whose_spans_no_longer_verify_keeps_none() -> None:
 def test_carried_marks_chunk_the_passage_apart_and_flag_it() -> None:
     marks = writes._marks(None, _head(), RENDERED.content)
     chunks = writes.chunk_text(RENDERED.content, marks=marks)
-    flags = writes._chunk_marks(marks, chunks)
+    flags = writes._chunk_marks(marks, chunks, None)
     assert flags is not None
     hidden = [c.text for c, m in zip(chunks, flags, strict=True) if m.hidden]
     assert hidden == [PASSAGE]
@@ -106,12 +106,12 @@ def test_chunks_cut_without_the_spans_are_flagged_by_overlap() -> None:
     chunks = writes.chunk_text(RENDERED.content)
     assert len(chunks) == 1 and PASSAGE in chunks[0].text
     marks = writes._marks(None, _head(), RENDERED.content)
-    flags = writes._chunk_marks(marks, chunks)
+    flags = writes._chunk_marks(marks, chunks, None)
     assert flags is not None and [m.hidden for m in flags] == [1]
 
 
 def test_no_marks_flag_nothing() -> None:
-    assert writes._chunk_marks(None, writes.chunk_text("plain text")) is None
+    assert writes._chunk_marks(None, writes.chunk_text("plain text"), None) is None
 
 
 def _upsert(content: str) -> Coroutine[Any, Any, Any]:

@@ -14,6 +14,7 @@ from loom.session_protection import (
     SessionProtectionUnavailable,
     observation_scope,
     observe_response,
+    refuse_constant,
     refuse_response,
 )
 
@@ -50,7 +51,7 @@ class _Frames:
             text = "\n".join(data)
             if text == "[DONE]":
                 return
-            value = json.loads(text)
+            value = json.loads(text, parse_constant=refuse_constant)
             if not isinstance(value, dict):
                 self.refuse()
         except (ValueError, UnicodeError, RecursionError):

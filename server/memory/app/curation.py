@@ -72,6 +72,7 @@ from server.memory.app import identity as identity_app
 from server.memory.app import webhooks
 from server.memory.app.past_time import HistoryGuard, history_guard
 from server.memory.app.provenance import writer_actor
+from server.memory.app.upstream_worklist import dependents_total
 from server.memory.domain.decision_schema import is_decision
 from server.memory.domain.past_time import is_correction, retirement_time, world_start
 from server.memory.domain.promotion_source import promotion_source
@@ -304,8 +305,8 @@ async def handle_memory_outline(input: MemoryOutlineInput) -> MemoryOutlineOutpu
 
 async def handle_memory_backlinks(input: MemoryBacklinksInput) -> MemoryBacklinksOutput:
     """What points at one memory: version chain, digests whose lineage names it, typed links
-    in and out, evidence count, and the memories sharing its entities. Six indexed reads, no
-    model call."""
+    in and out, the links of the memories resting on it, evidence count, and the memories
+    sharing its entities. Eight indexed reads, no model call."""
     from server.core.ch import get_client as _get_client
 
     ch = _get_client()
@@ -390,6 +391,9 @@ async def handle_memory_backlinks(input: MemoryBacklinksInput) -> MemoryBacklink
             )
             for r in links_out
         ],
+        dependents_total=await dependents_total(
+            input.org, input.namespace, input.memory_key, scope=request_scope()
+        ),
         evidence_count=int((ev or [{}])[0].get("c") or 0),
         related=[
             _BacklinkRelated(

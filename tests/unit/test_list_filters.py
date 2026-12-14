@@ -41,6 +41,8 @@ _NON_DEFAULT: dict[str, Any] = {
     "stale": True,
     "mine": True,
     "repo": "widgets",
+    "holds_hidden_text": True,
+    "hidden_not_checked": True,
 }
 LISTED = KnowledgeListOutput(rows=[])
 

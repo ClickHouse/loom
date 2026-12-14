@@ -2985,6 +2985,32 @@ document extracted by a service without the capability is not checked:
 are carried and served is in
 [living documents](../architecture/living-documents.md#hidden-text).
 
+A person decides which passages agents read with `knowledge.update_metadata` and
+`hidden_visible`: the passage hashes `hidden_passages` lists, `"all_current"` for every
+passage the document holds now, or `[]` to show none again. Agents then read the shown
+passages, labelled; the others stay out. The choice stays across writes, and applies to a
+passage only while the text still holds it. Only a person over HTTP may make it (403
+`person_only`); a hash that is not a passage of the document is refused with 422
+`hidden_passage_unknown`. The dashboard's document page shows a banner over a document
+that holds hidden text, with the passages and the buttons that show or hide them.
+
+`knowledge.list` with `holds_hidden_text: true` lists the documents that hold hidden text,
+and with `hidden_not_checked: true` the DOCX, HTML and PDF documents no extraction checked.
+A row says `holds_hidden_text`, `hidden_checked` (null for text no extraction checks),
+`hidden_reviewed_by`, and `hidden_new_since_review` when a passage arrived after the
+review; the arrival is audited as `knowledge.hidden_text_new`. `knowledge.inspect` counts
+them per namespace in `hidden_text`.
+
+Documents extracted before the extractor checked for hidden text are checked again from
+their stored originals with `loom docs recheck-hidden`: without `--apply` it prints how
+many are not checked in each namespace, and with it queues one `knowledge.ingest` job with
+`recheck_hidden: true` per document. A job publishes the same revision again with the
+passages marked, or, when the extracted text differs from the live revision, fails
+`text_changed` and changes nothing. A document without a stored original stays not
+checked, and one deleted after it was listed is counted as `gone`. A count the server
+could not read is said, never printed as zero, and the command then exits 1. With
+`--json` it prints one JSON object per namespace, and every other line on standard error.
+
 ## Browsing documents like files
 
 Addresses read as paths: `knowledge.list` with `delimiter` lists one folder of a
@@ -3724,7 +3750,10 @@ default 20) bounds the listed documents and every finding's samples.
   and ingestion. For `mixed_live_versions` on an ingested document, a job of the source
   still processing at its publish stage settles the state on its next run, so it is
   re-ingested only when no ingest of the source is open. Each finding's text says this
-  in plain words, and its `refs` lists the exact names it means.
+  in plain words, and its `refs` lists the exact names it means. After them come the
+  [document check](./living-documents.md#the-document-check)'s findings on anchors,
+  links and built-from sources, each naming its documents and sections in `sections`;
+  `finding` with `sample_cursor` pages every place of one of them.
 - **`ingestions`**: the namespace's `knowledge.ingest` jobs (their rows are kept 30
   days) by state, `stalled` for a processing job no worker has updated within its lease,
   when the oldest open job was queued, and the sources with a job and no live document (a

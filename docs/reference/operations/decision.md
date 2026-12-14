@@ -10,7 +10,7 @@ Every op is served at `POST /v1/<op>` over HTTP and, unless its line says otherw
 
 ## `decision.chain`
 
-Trace a decision's causal chain: upstream (what caused or influenced it) and/or downstream (what it went on to cause), up to 4 hops over the authored graph.
+Trace a decision's chain: upstream (what caused or influenced it, and what it depends_on or is derived_from) and/or downstream (what it went on to cause, and what rests on it), up to 4 hops over the…
 
 `POST /v1/decision.chain` · MCP `loom_decision_chain` · role `viewer` · read · not listed under the MCP `all` toolset
 
@@ -19,14 +19,14 @@ Trace a decision's causal chain: upstream (what caused or influenced it) and/or 
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `memory_key` | `str` | required | The key to start the walk from, usually a decision's. |
-| `direction` | `Literal['upstream', 'downstream', 'both']` | `'both'` | `upstream` follows what led here, `downstream` what it led to, `both` walks each. |
+| `direction` | `Literal['upstream', 'downstream', 'both']` | `'both'` | `upstream` follows what led here and what it rests on, `downstream` what it led to and what rests on it, `both` walks each. |
 | `max_hops` | `int` | `3` | How many edges away to walk, 1-4. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `seed` | `str` | The starting key, echoed. |
 | `seed_decision` | `DecisionRow \| None` | The seed's decision record; null when the seed is not an active decision. |
-| `nodes` | `list[ChainNodeRow]` | Every key reached over `caused`, `influenced` or `derived_from` edges, each once, nearest hop first. |
+| `nodes` | `list[ChainNodeRow]` | Every key reached over `caused`, `influenced`, `derived_from` or `depends_on` edges, each once, nearest hop first. |
 
 ## `decision.outcome`
 
@@ -92,8 +92,9 @@ Record a DECISION as a first-class object — call it whenever you choose betwee
 | `confidence` | `float` | `0.0` | The decider's confidence, 0-1; 0 records none (the memory row and edges then carry 1.0). |
 | `stage` | `Literal['decided', 'proposed']` | `'decided'` | "decided" (default), or "proposed" for an option put forward and not yet chosen or built (a proposal, a plan, an action item); unrelated to memory.set's `proposed`, a fact on trial. |
 | `decision_maker` | `str` | `''` | Who decided, a person or an agent; "" records the calling `agent`. |
-| `caused_by` | `list[str]` | *(computed)* | memory_keys (decisions, facts, procedures) that CAUSED or INFLUENCED this decision; each becomes an authored edge (memory.link) with this call as its evidence. |
-| `influenced_by` | `list[str]` | *(computed)* | Keys that shaped the decision without causing it; each becomes an `influenced` edge. |
+| `caused_by` | `list[str]` | *(computed)* | What prompted the decision; never flagged. |
+| `influenced_by` | `list[str]` | *(computed)* | What shaped the decision without causing it; never flagged. |
+| `depends_on` | `list[str]` | *(computed)* | Memory keys of facts that must stay true for this decision to hold: when one changes, the decision is flagged. |
 | `tags` | `list[str]` | *(computed)* | Extra tags on the memory row, beside `decision` and `decision:category:<category>`; a `decision:proposed` tag here is dropped (set it with `stage`). |
 | `valid_at` | `datetime \| None` | `None` | Real-world time the decision took effect; None = now. |
 | `files` | `list[str] \| None` | `None` | The repo files this decision governs (repo-relative path or bare filename); memory.for_file serves it before an edit of them. |
@@ -106,6 +107,11 @@ Record a DECISION as a first-class object — call it whenever you choose betwee
 | `record_id` | `str` | The id of the `decision` record version written. |
 | `superseded_prior` | `bool` | True when an active decision for the same category + scenario existed and is now superseded by this one. |
 | `edges_written` | `int` | How many `caused` / `influenced` edges were written; a failed link is skipped. |
+| `depends_on_linked` | `list[str]` | The depends_on keys now linked. |
+| `depends_on_unknown` | `list[str]` | depends_on keys no memory has ever been written at, still linked: check them for a typo. |
+| `upstream_not_live` | `list[NotLive]` | depends_on keys with memory history and no live row, still linked: rest on the successor_key instead, where there is one. |
+| `watches_upstream` | `bool` | A depends_on edge written raises a note when its upstream changes. |
+| `notes_settled` | `list[SettledNote]` | Each upstream change this call cleared, with every row it cleared it on: a depends_on edge written again clears its note on every row at the decision's key, and new decision text clears every note on the decision's own row. |
 | `next` | `str` | Plain-text hint naming the follow-up operations. |
 
 <!-- prettier-ignore-end -->

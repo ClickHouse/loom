@@ -22,6 +22,8 @@ from server.knowledge.domain.sections import SectionCol
 TABLE = "loom.document_parses"
 # not a setting: a record per document; one write or outline reads a handful
 _RECORDS_MAX = 1_000
+# The elements of an `md_links` tuple, in column order.
+_LINK_FIELDS = ("section_key", "line", "raw", "target_namespace", "target_uri", "alt_uri")
 
 
 class ParseRow(TypedDict):
@@ -46,6 +48,9 @@ class ParseRow(TypedDict):
     properties: dict[str, str]
     properties_skipped: list[str]
     fm_links: list[tuple[str, str]]
+    # The links the document check follows (`md_links.DocLink.as_column`), in text order.
+    md_links: list[tuple[str, int, str, str, str, str]]
+    md_links_cut: int  # 1 when the text holds more links than `md_links` keeps
     fm_auto_anchors: int
     fm_check: int
     anchor_warnings: str
@@ -207,6 +212,7 @@ def _record(row: dict[str, Any]) -> ParseRow:
     """A row read back, its named tuples (which the driver reads as dicts) as tuples."""
     row["sections"] = [SectionCol(**s) for s in row["sections"]]
     row["fm_links"] = [(str(link["kind"]), str(link["address"])) for link in row["fm_links"]]
+    row["md_links"] = [tuple(link[k] for k in _LINK_FIELDS) for link in row["md_links"]]
     return cast(ParseRow, row)
 
 
@@ -355,16 +361,16 @@ async def repos_of_namespaces(
     ch: _CHClient | None = None,
 ) -> list[str]:
     """The repositories (ids) the live records of `namespaces` are scoped to, readable or
-    not, at most `limit`."""
+    not: the first `limit` by id, so a cut list is the same at every read."""
     if not namespaces:
         return []
     rows = await (ch or _default_client()).query_all(
         f"SELECT DISTINCT arrayJoin(repo_ids) AS repo_id FROM {TABLE} FINAL"
         " WHERE org = {org:String} AND namespace IN {ns:Array(String)}"
-        " AND tombstoned_at IS NULL LIMIT {limit:UInt32}",
+        " AND tombstoned_at IS NULL ORDER BY repo_id LIMIT {limit:UInt32}",
         {"org": org, "ns": list(namespaces), "limit": int(limit)},
     )
-    return sorted(str(r["repo_id"]) for r in rows if r["repo_id"])
+    return [str(r["repo_id"]) for r in rows if r["repo_id"]]
 
 
 def tombstone(row: ParseRow, at: datetime, *, actor: str) -> ParseRow:
@@ -380,3 +386,215 @@ async def insert(rows: Sequence[ParseRow], *, ch: _CHClient | None = None) -> No
         return
     ch = ch or _default_client()
     await ch.insert(TABLE, cast(list[dict[str, Any]], list(rows)), settings={"async_insert": 0})
+
+
+# A record is current for the live document when it holds the same text: the same
+# content_sha256, or for a record stored without one the same version (`is_current`).
+# `p` is the record, `d` the document row.
+CURRENT_SQL = (
+    "if(p.content_sha256 != '', p.content_sha256 = d.content_sha256, p.doc_version = d.version)"
+)
+_LIVE_DOCUMENTS = (
+    "SELECT source_uri, {cols} FROM loom.documents FINAL WHERE org = {{org:String}}"
+    " AND namespace = {{ns:String}}{one} AND superseded_at IS NULL"
+)
+
+
+def _one(column: str, source_uri: str) -> str:
+    """The predicate that narrows a read to the one document a report names; '' for all."""
+    return f" AND {column} = {{uri:String}}" if source_uri else ""
+
+
+def _current_of_live(source_uri: str) -> str:
+    """CURRENT_SQL as a semi-join on `p`, the records current for the namespace's live
+    documents or for the one at `source_uri`: two key-prefix reads of light columns, never
+    `content`, point reads for one document."""
+    one = _one("source_uri", source_uri)
+    return (
+        "((p.content_sha256 != '' AND (p.source_uri, p.content_sha256) IN ("
+        + _LIVE_DOCUMENTS.format(cols="content_sha256", one=one)
+        + ")) OR (p.content_sha256 = '' AND (p.source_uri, p.doc_version) IN ("
+        + _LIVE_DOCUMENTS.format(cols="version", one=one)
+        + f"))){_one('p.source_uri', source_uri)}"
+    )
+
+
+class ParseCoverage(TypedDict):
+    live: int  # live documents
+    unparsed: int  # with no record current for their text
+    before_links: int  # current, at a parse version before the links were stored
+    links_cut: int  # current, at the links' parse version, holding more links than it keeps
+
+
+async def parse_coverage(
+    org: str,
+    namespace: str,
+    *,
+    links_since: int,
+    source_uri: str = "",
+    ch: _CHClient | None = None,
+) -> ParseCoverage:
+    """The namespace's live documents (or the one at `source_uri`), how many have no
+    record current for their text, how many have one older than `links_since`, and how
+    many have one at `links_since` or later that holds fewer links than their text."""
+    current = f"p.source_uri != '' AND {CURRENT_SQL}"
+    row = await (ch or _default_client()).query_one(
+        f"""
+        SELECT count() AS live,
+               countIf(p.source_uri = '' OR NOT {CURRENT_SQL}) AS unparsed,
+               countIf({current} AND p.parse_version < {{since:UInt16}}) AS before_links,
+               countIf({current} AND p.parse_version >= {{since:UInt16}}
+                       AND p.md_links_cut = 1) AS links_cut
+        FROM (SELECT source_uri, version, content_sha256 FROM loom.documents FINAL
+              WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                AND superseded_at IS NULL{_one("source_uri", source_uri)}) AS d
+        LEFT JOIN (SELECT source_uri, doc_version, content_sha256, parse_version, md_links_cut
+                   FROM {TABLE} FINAL
+                   WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                     AND tombstoned_at IS NULL{_one("source_uri", source_uri)}) AS p
+        ON p.source_uri = d.source_uri
+        """,
+        {"org": org, "ns": namespace, "uri": source_uri, "since": int(links_since)},
+    )
+    return ParseCoverage(
+        live=int(row["live"]) if row else 0,
+        unparsed=int(row["unparsed"]) if row else 0,
+        before_links=int(row["before_links"]) if row else 0,
+        links_cut=int(row["links_cut"]) if row else 0,
+    )
+
+
+async def warned(
+    org: str,
+    namespace: str,
+    *,
+    after_uri: str,
+    limit: int,
+    source_uri: str = "",
+    ch: _CHClient | None = None,
+) -> list[tuple[str, str]]:
+    """(source_uri, anchor_warnings) of each document whose current record holds a
+    warning, from `after_uri` on, in order, at most `limit`."""
+    rows = await (ch or _default_client()).query_all(
+        f"""
+        SELECT p.source_uri AS uri, p.anchor_warnings AS warnings
+        FROM {TABLE} AS p FINAL
+        WHERE p.org = {{org:String}} AND p.namespace = {{ns:String}} AND p.tombstoned_at IS NULL
+          AND p.anchor_warnings != '[]' AND {_current_of_live(source_uri)}
+          AND p.source_uri >= {{after:String}}
+        ORDER BY p.source_uri
+        LIMIT {{limit:UInt32}}
+        """,
+        {"org": org, "ns": namespace, "uri": source_uri, "after": after_uri, "limit": int(limit)},
+    )
+    return [(str(r["uri"]), str(r["warnings"])) for r in rows]
+
+
+class MdLinkRow(TypedDict):
+    source_uri: str
+    ordinal: int  # 1-based in the record's `md_links`, which are in text order
+    section_key: str
+    line: int
+    raw: str
+    target_namespace: str  # '' the namespace the document is in
+    target_uri: str
+
+
+def _link_rows(rows: Sequence[dict[str, Any]]) -> list[MdLinkRow]:
+    return [
+        MdLinkRow(
+            source_uri=str(r["uri"]),
+            ordinal=int(r["ordinal"]),
+            section_key=str(r["section_key"]),
+            line=int(r["line"]),
+            raw=str(r["raw"]),
+            target_namespace=str(r["target_namespace"]),
+            target_uri=str(r["target_uri"]),
+        )
+        for r in rows
+    ]
+
+
+# A link into the namespace the document is in: a relative one, or one naming it.
+_OWN_NAMESPACE = "l.target_namespace IN ('', {ns:String})"
+
+
+def _links_of_live(source_uri: str, where: str) -> str:
+    """The links holding `where` of the records current for live documents (or the one at
+    `source_uri`) at `since` or later. The records are chosen in a subquery: a filter beside
+    the ARRAY JOIN moves to PREWHERE, where ClickHouse refuses the statement whose sets of
+    live documents are empty (a report of a deleted document)."""
+    return f"""
+        SELECT p.source_uri AS uri, i AS ordinal, l.section_key AS section_key, l.line AS line,
+               l.raw AS raw, l.target_namespace AS target_namespace, l.target_uri AS target_uri
+        FROM (SELECT source_uri, md_links FROM {TABLE} AS p FINAL
+              WHERE p.org = {{org:String}} AND p.namespace = {{ns:String}}
+                AND p.tombstoned_at IS NULL AND p.parse_version >= {{since:UInt16}}
+                AND {_current_of_live(source_uri)}) AS p
+        ARRAY JOIN p.md_links AS l, arrayEnumerate(p.md_links) AS i
+        WHERE {where}"""
+
+
+async def unresolved_links(
+    org: str,
+    namespace: str,
+    *,
+    links_since: int,
+    after: tuple[str, int] | None,
+    limit: int,
+    source_uri: str = "",
+    ch: _CHClient | None = None,
+) -> list[MdLinkRow]:
+    """The links of current records (at `links_since` or later) into their own namespace
+    whose address and second address are both no live document, after `after` (source_uri,
+    ordinal) in that order, at most `limit`. The anti-join runs in ClickHouse; a one-user
+    document exists for every reader of the namespace, as knowledge.get serves it."""
+    since = f" AND {after_key_sql(('p.source_uri', 'i'), ('String', 'UInt32'))}" if after else ""
+    live = (
+        "SELECT source_uri FROM loom.documents FINAL WHERE org = {org:String}"
+        " AND namespace = {ns:String} AND superseded_at IS NULL"
+    )
+    rows = await (ch or _default_client()).query_all(
+        f"""{_links_of_live(source_uri, _OWN_NAMESPACE)} AND l.target_uri NOT IN ({live})
+          AND (l.alt_uri = '' OR l.alt_uri NOT IN ({live})){since}
+        ORDER BY uri, ordinal
+        LIMIT {{limit:UInt32}}
+        """,
+        {
+            "org": org,
+            "ns": namespace,
+            "uri": source_uri,
+            "since": int(links_since),
+            "limit": int(limit),
+            **after_key_params(after or ()),
+        },
+    )
+    return _link_rows(rows)
+
+
+async def cross_links(
+    org: str,
+    namespace: str,
+    *,
+    links_since: int,
+    limit: int,
+    source_uri: str = "",
+    ch: _CHClient | None = None,
+) -> list[MdLinkRow]:
+    """The links of current records (at `links_since` or later) into other namespaces, in
+    (source_uri, ordinal) order, at most `limit`: whether each target exists for the caller
+    is decided by its reader."""
+    rows = await (ch or _default_client()).query_all(
+        f"""{_links_of_live(source_uri, f"NOT ({_OWN_NAMESPACE})")}
+        ORDER BY uri, ordinal
+        LIMIT {{limit:UInt32}}
+        """,
+        {
+            "org": org,
+            "ns": namespace,
+            "uri": source_uri,
+            "since": int(links_since),
+            "limit": int(limit),
+        },
+    )
+    return _link_rows(rows)

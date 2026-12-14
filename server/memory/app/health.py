@@ -17,7 +17,11 @@ saved over the runs closed in the same window (`store_writes`, `health_store_wri
 rows in the caller's read scope (`conflicted`): the count the session primer's conflicts
 line and the Review queue badge read, cached per read scope for
 `settings.memory_conflicts_count_ttl_s`, and the weekly rate of user corrections
-(`user_corrections`, `user_corrections_ops.user_corrections_rate`).
+(`user_corrections`, `user_corrections_ops.user_corrections_rate`), and, under
+`events_only` too, the memories resting on a memory that changed after they were written
+or last confirmed (`staleness.upstream_*`, `upstream_worklist.count_upstream_flagged`): one
+statement where the namespace holds no edge that raises such a note, else a count bounded
+by what is left of the op's budget.
 """
 
 from __future__ import annotations
@@ -29,6 +33,7 @@ from typing import Any
 
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
+from server.identity.app.request_scope import request_scope
 from server.memory.api.models_admin import (
     MemoryHealthInput,
     MemoryHealthOutput,
@@ -38,6 +43,7 @@ from server.memory.api.models_admin import (
 from server.memory.app.conflicts_ops import conflicted_count
 from server.memory.app.event_ref_reads import event_staleness
 from server.memory.app.health_store_writes import store_write_health
+from server.memory.app.upstream_worklist import count_upstream_flagged
 from server.memory.app.user_corrections_ops import user_corrections_rate
 from server.memory.domain.request_repo import current_request_repo
 from server.observability import degradations
@@ -274,15 +280,21 @@ async def handle_memory_health(input: MemoryHealthInput) -> MemoryHealthOutput:
     # The served rows' `day` is the UTC date the server wrote; the cutoff is bound in it
     # too, whatever the ClickHouse server's own zone.
     since = naive_utc_now().date() - timedelta(days=input.silent_after_days)
-    rows, events, conflicted, store_writes, corrections = await asyncio.gather(
+    rows, events, conflicted, store_writes, corrections, upstream = await asyncio.gather(
         _live_rows(input, since),
         _event_fields(input.org, input.namespace),
         conflicted_count(input.org, input.namespace),
         _store_writes(input, since),
         _correction_rate(input),
+        count_upstream_flagged(input.org, input.namespace, scope=request_scope()),
     )
     report = summarise(rows, silent_after_days=input.silent_after_days, top_k=input.top_k)
-    report["staleness"].update(events)
+    report["staleness"].update(
+        events,
+        upstream_flagged=upstream.flagged,
+        upstream_flagged_lower_bound=upstream.lower_bound,
+        upstream_edges=upstream.edges,
+    )
     return MemoryHealthOutput(
         **report, conflicted=conflicted, store_writes=store_writes, user_corrections=corrections
     )

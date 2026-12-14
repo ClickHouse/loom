@@ -74,6 +74,15 @@ def both(*terms: Term | None) -> Term:
     return term
 
 
+def hidden_filters(input: KnowledgeListInput) -> tuple[documents_repo.HiddenFilter, ...]:
+    """The hidden-text filters the list asks for (`documents.hidden_sql`)."""
+    asked: tuple[tuple[documents_repo.HiddenFilter, bool], ...] = (
+        ("holds", input.holds_hidden_text),
+        ("not_checked", input.hidden_not_checked),
+    )
+    return tuple(f for f, on in asked if on)
+
+
 # ---- Selection ----
 
 
@@ -116,12 +125,14 @@ class Selection:
     ) -> Term | None:
         """The stale list's document filter: only when a filter of the documents is set
         (a document a page drops for having no live row is read past)."""
+        hidden = hidden_filters(input)
         if not (
             input.tags
             or input.tags_none
             or input.since
             or input.until
             or input.property_equals
+            or hidden
             or withheld.pairs
             or withheld.unread
             or self.mine is not None
@@ -136,6 +147,7 @@ class Selection:
             dated=date_range(input.since, input.until),
             property_equals=input.property_equals,
             exclude=both(withheld.sql, self._mine_term()),
+            hidden=hidden,
         )
 
     def _mine_term(self) -> Term | None:
