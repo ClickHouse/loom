@@ -378,10 +378,10 @@ def frontmatter_end(text: str) -> int:
     return frontmatter_block(text)[2]
 
 
-def marker_lines(text: str) -> Iterator[tuple[int, str]]:
+def marker_lines(text: str, *, frontmatter: bool = True) -> Iterator[tuple[int, str]]:
     """(offset, line) of each MARKER_LINE outside fenced code and outside the frontmatter,
-    in text order."""
-    body_start = frontmatter_end(text)
+    in text order. `frontmatter=False` for a slice of a document, which opens with none."""
+    body_start = frontmatter_end(text) if frontmatter else 0
     offset = 0
     fence = ""
     for line in text.split("\n"):
@@ -395,12 +395,12 @@ def marker_lines(text: str) -> Iterator[tuple[int, str]]:
         offset += len(line) + 1
 
 
-def blank_markers(text: str) -> str:
+def blank_markers(text: str, *, frontmatter: bool = True) -> str:
     """`text` with each line `marker_lines` finds replaced by spaces (every character but
     the newline), so offsets are kept."""
     parts: list[str] = []
     end = 0
-    for offset, line in marker_lines(text):
+    for offset, line in marker_lines(text, frontmatter=frontmatter):
         parts += (text[end:offset], " " * len(line))
         end = offset + len(line)
     parts.append(text[end:])

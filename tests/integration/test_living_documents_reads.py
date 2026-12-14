@@ -51,9 +51,9 @@ class _Repo:
     ns: str  # the documents' namespace
     head: str = ""
 
-    async def commit(self, files: dict[str, str]) -> str:
-        self.head = self.repo.commit(files)
-        await index_commit(ORG, self.trunk, self.repo, self.head, list(files))
+    async def commit(self, files: dict[str, str], *, mv: tuple[str, str] | None = None) -> str:
+        self.head = self.repo.commit(files, mv=mv)
+        await index_commit(ORG, self.trunk, self.repo, self.head, [*files, *(mv or ())])
         return self.head
 
     async def write(self, uri: str, text: str, **fields: Any) -> None:

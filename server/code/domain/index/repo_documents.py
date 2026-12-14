@@ -197,6 +197,11 @@ def repo_id(git_remote: str, repo: str) -> str:
     return repo_tag(git_remote or repo).removeprefix("repo:")
 
 
+def is_markdown(path: str) -> bool:
+    """Whether a repository file is Markdown by its name: only those become documents."""
+    return path.lower().endswith(_MARKDOWN)
+
+
 def address_prefix(rid: str) -> str:
     return f"repo-doc:{rid}:"
 
@@ -247,7 +252,7 @@ def selector(paths: Sequence[str]) -> Callable[[str], bool]:
     matches = re.compile("|".join(f"(?:{_pattern(g)})" for g in paths)).fullmatch
 
     def selects(path: str) -> bool:
-        return path.lower().endswith(_MARKDOWN) and matches(path) is not None
+        return is_markdown(path) and matches(path) is not None
 
     return selects
 

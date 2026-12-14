@@ -69,6 +69,11 @@ section is marked, that a mark a branch already fixes clears at the merge. A
 `loom_search` lean result keeps the first two `stale_anchors` of a hit and counts the rest
 in `stale_anchors_more`: the note already names what changed.
 
+The [framework retrievers](./integrations/frameworks.md#langchain) put a hit's
+`code_state`, `stale_note` and `use_guidance` into the metadata of the document they
+return for it, each only when the hit carries it, so a program built on LangChain,
+LlamaIndex, DSPy or the Python Google ADK service sees the stale signal too.
+
 ## Where the text is fixed
 
 `text_owner.kind` says where a fix goes, and the note's last clause says it in words:
@@ -157,6 +162,82 @@ When the marks cannot be read, the search still answers, every hit's code reads
 The three fields are null on a read with `known_as_of` or `revision`: they describe the
 document now.
 
+## What a write answers about marks
+
+`knowledge.add`, `knowledge.upsert`, `knowledge.delete`, `knowledge.update_metadata` and
+each written `knowledge.bulk_add` entry answer two lists:
+
+- `marks_cleared`: each mark the call settled, with the anchors it closed (`parts`, as
+  the text declares them). A write that changes a marked section's text, its anchor
+  declaration, removes the section or deletes the document settles them.
+- `marks_open`: the document's marks still open after the call, with their open anchors.
+  A write that changes another section leaves the mark open and lists it here.
+
+Each entry names the `mark_id`, the `section` address (`""` for the document level) and
+the `cause`.
+
+## Confirming a section still holds
+
+When the code changed but the section still describes it, confirm it instead of
+rewriting it: `knowledge.update_metadata` with `confirm`, one entry per section, each
+with the commit you read (the mark's `latest_commit`, full or 7 or more hex
+characters), and a `note` that says why the text still holds:
+
+```json
+{
+  "source_uri": "doc://billing.md",
+  "confirm": [{ "section": "Refunds", "seen_commit": "a1b2c3d4e5f6" }],
+  "note": "refund still takes the amount in cents; only its logging changed"
+}
+```
+
+`section` is the section's address as a read serves it: its heading, or the heading
+path joined with `" > "` (`" › "` accepted), with `[2]` for a second same-named sibling,
+or `""` for the document level. The confirm closes the mark `confirmed` with the note, and
+settles each of its anchors: one whose code moved or changed is anchored again where
+the code is now, one whose code is missing or no longer resolves is muted until its
+declaration changes. The answer carries `confirm_results`, one per entry in order
+(`cleared`, `conflict`, `skipped` or `not_open`, the `mark_id` and the mark's worst
+`state`), and `marks_cleared` and `marks_open` as above.
+
+The confirm is all or nothing:
+
+| Case                                             | Answer                                                                                                                                                                                                                |
+| ------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| The code changed again since the commit you sent | `outcome: "conflict"`, the entry's `latest_commit`, and a `note`: `Not confirmed: Refunds changed again in a1b2c3d4e5f6. Read that change first.` Nothing of the call is stored, the title or tags it sends included. |
+| An agent sends no `note`                         | 422 `VALIDATION_FAILED`, reason `note_required`                                                                                                                                                                       |
+| An address names no single section               | 422, reason `section_unknown` with the entry's `index`                                                                                                                                                                |
+| `seen_commit` is not 7 to 40 hex characters      | 422, reason `seen_commit_required` with the entry's `index`                                                                                                                                                           |
+| You cannot read a repository of the mark         | 403 `AUTH_INSUFFICIENT`, reason `cannot_read_change`, naming no repository; someone who can read the change must check the section                                                                                    |
+| A grant could not be read                        | 503 `BACKEND_UNAVAILABLE`; nothing is stored                                                                                                                                                                          |
+
+On a conflict, an entry whose mark would have closed answers `skipped`: its mark stays
+open, so send it again with the entry you read again. An entry whose section has no open
+mark answers `not_open`. Never confirm a section that your own unmerged branch changes:
+its mark clears when the change reaches trunk.
+
+Each close records who closed it (`by`, the actor), their kind (`person`, `agent` or
+`worker`) and the client: `mcp` for any call over MCP, `worker` for a write made outside
+any client request (Loom's own workers and background jobs), otherwise what the client
+states in `client_channel` (`dashboard`, `cli`, `cli_unattended` for a terminal-less run,
+`http` when it states none). The field is hidden from MCP tools, whose calls always
+record `mcp`.
+
+## A document's history and outline
+
+`knowledge.inspect` with `source_uri` answers `stale_history`: every episode of the
+document's marks, open and closed, newest first, at most 200, with
+`stale_history_more` when there are more. A closed episode carries `closed`: when, how
+(`text_changed`, `anchor_changed`, `auto_anchors_off`, `confirmed`, `section_removed`,
+`document_deleted`, `moved`, `scope_changed`), by whom, their kind and client, the note,
+and for a text change the revision and, in a repository document, its commit and
+author. Each part carries its own `closed`. `interrupted` marks an episode a write cut
+off before it recorded the mark's state; a later state of the section holds. Code
+details are redacted as on every read.
+
+`knowledge.outline` serves each section's open mark on its entry (`mark`), and the marks
+of the document level and of sections no entry lists in `document_marks`.
+
 ## Repository documents are edited in their file
 
 A repository's Markdown file that `code.repo.set_documents` mirrors as a document is
@@ -243,6 +324,61 @@ repository it runs in that its client reads at startup (`host_loaded`: `CLAUDE.m
 `CLAUDE.local.md` and `.claude/rules/**/*.md` for Claude Code; `AGENTS.md` and
 `AGENTS.override.md` for Codex; either when the client is unknown), and a section anchored
 only by a glob with no literal directory, such as `**/*.ts` (`glob_without_prefix`).
+
+## The file hook's documents
+
+`memory.for_file` with `include_documents: true` also answers the sections that cover the
+file, in the repository the request names (the trunk of an `extra_namespaces` entry, else
+the first `repo:` tag), and `rendered` ends with them after a blank line:
+
+```text
+Docs covering src/auth/token.ts (Loom):
+  - docs/specs/auth.md › Token validation (describes validateToken)
+    Read it in your checkout: docs/specs/auth.md › Token validation
+    (code_state=changed) (the code this section describes changed: …; fix docs/specs/auth.md in widgets and commit)
+  - [specs/billing.md] Billing spec › Rounding (covers src/**)
+    (nearer sections are possibly stale; showing [specs/billing.md] Billing spec › Rounding)
+    Amounts are rounded half to even, to the cent, before tax is added.
+  2 more covering sections: loom_op knowledge.covering {path: "src/auth/token.ts", repo: "widgets"}
+A mark your branch already fixes clears at the merge: don't confirm it.
+```
+
+- At most three rows print, nearest first, each with its mark's note. Only the rows the
+  hook offers count (`in_hook`), and the client the request names in `X-Loom-Client`
+  decides which files it loads by itself.
+- The text of one section prints: the nearest whose text holds no possibly stale
+  section and fits the budget, whole or not at all. Text that holds a section with a
+  demoting mark never prints (for a heading with no text of its own, its subsections are
+  its text); the nearest row then prints where to read it, and the text shown in its
+  place says so. A section written by an agent names it on its line
+  (`, by ci-bot (agent)`).
+- `document_token_budget` (0-2,000, default 300) caps the part; the line that names the
+  sections left out, the pointer and the branch sentence print outside it. The marks and
+  the sections each print, with their line naming the ones left out, only when the budget
+  keeps at least one of them. 0 prints no section and still answers `anchored_symbols`.
+- A read of a repository's Markdown file prints its open marks first, under
+  `Marked sections in <path> (Loom):`, then any sections that cover the file.
+- Characters that render as nothing (tag characters, bidirectional controls, zero-width
+  characters, variation selectors, Hangul fillers) print as `⟨U+XXXX⟩`, and inside a
+  ready-to-run call as a JSON `\uXXXX` escape, so the call still runs.
+- The part is read beside the memory rows within 120 ms; past that the answer carries no
+  documents field and `degraded` names `memory.for_file: documents_dropped`. An unknown
+  repository, one you cannot read, and a request that names none answer no documents
+  field.
+
+| Field                                                            | What it holds                                                                                                                                   |
+| ---------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------- |
+| `documents`                                                      | The rows printed: a `knowledge.covering` row with its `line`, `short_line`, `pointer`, `note`, `text`, `substituted`, writer and checkout lines |
+| `documents_header`, `documents_more`, `documents_rendered`       | The part's header, the line naming the rows left out, and the part as `rendered` ends with it                                                   |
+| `documents_tokens_estimate`                                      | The part's size at four characters a token                                                                                                      |
+| `document_marks`, `document_marks_header`, `document_marks_more` | The open marks of a repository document read                                                                                                    |
+| `anchored_symbols`, `anchored_more`                              | The symbols of the file sections describe, with their indexed lines and blob and the line to print before an edit of each                       |
+| `repository_documents`                                           | The repository's Markdown files are not documents: who may turn them on, the notice for the person and, apart, the agent's instruction          |
+
+Every documents field is absent when empty, so a request without `include_documents` gets
+the answer it got before. The MCP result leaves out the fields `rendered` already prints
+and the material only the plugins print (`anchored_symbols`, `anchored_more`,
+`repository_documents`).
 
 ## Related
 

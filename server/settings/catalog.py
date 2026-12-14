@@ -6513,11 +6513,11 @@ class StorageSettings(BaseModel):
     # ClickHouse send, an intake check, a shared-row write, the digest) or a
     # `memory.redact` waits for any one lock before answering a retryable 503, so a long
     # knowledge erasure, a forget or a slow commit does not hold every pooled connection
-    # it blocks. A memory write does not wait for its organization's or namespace's
-    # refusal lock: an erasure holding one answers it 503 at once. It is also how long a
-    # read that judges a head once it settles (a write whose commit answer was lost, a
-    # sensitivity relabel's close of its owed facts, by the sweep or the projection
-    # repair) waits on each head's lock.
+    # it blocks. A memory write does not wait for its namespace's refusal lock or its
+    # user's erasure lock: an erasure holding one answers it 503 at once. It is also how
+    # long a read that judges a head once it settles (a write whose commit answer was
+    # lost, a sensitivity relabel's close of its owed facts, by the sweep or the
+    # projection repair) waits on each head's lock.
     pg_commit_lock_timeout_ms: int = Field(default=2000, ge=1)
     # Milliseconds a memory.set or memory.bulk_set keeps re-reaching its verdict while
     # writes commit in its namespace (each round adds only those writes) before answering
@@ -6606,10 +6606,11 @@ class StorageSettings(BaseModel):
     # evidence per insert: what one page of a large scope holds in memory.
     pg_erasure_evidence_page_rows: int = Field(default=10_000, ge=1)
     # Heads and revisions one transaction of an erasure's Postgres step removes. Each page
-    # holds the scope's refusal locks, and a user erasure the organization's, so a page
-    # should end well inside pg_commit_lock_timeout_ms, which a commit queued behind a
-    # migration's ALTER waits. A memory with more revisions is a page of its own, and a
-    # user page also scans the consolidated heads of the namespaces it removes rows from.
+    # holds the scope's refusal locks, and a user page those of the namespaces it removes
+    # rows from, so a page should end well inside pg_commit_lock_timeout_ms, which a
+    # commit queued behind a migration's ALTER waits. A memory with more revisions is a
+    # page of its own, and a user page also scans the consolidated heads of those
+    # namespaces.
     pg_erasure_page_rows: Annotated[int, LIVE] = Field(default=2000, ge=1)
 
     # ---- timeouts, budgets and caches ----
@@ -8141,7 +8142,9 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     "memory.bulk_get": {"audited": 130},
     # "own_namespaces": the caller's other namespaces were read too, beside the base scan
     # and within their own 500 ms bound (a deployment whose default scope is all_mine).
-    "memory.for_file": {"own_namespaces": 550},
+    # "documents": the covering sections were read beside the memory reads, within their
+    # own 120 ms bound (`include_documents`); "own_namespaces" wins when both ran.
+    "memory.for_file": {"own_namespaces": 550, "documents": 200},
     "memory.append_batch": {"webhook": 350},
     "memory.apply_everywhere": {"webhook": 300},
     "memory.bulk_set": {"webhook": 350},

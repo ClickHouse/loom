@@ -25,6 +25,7 @@ from server.knowledge.api.models_anchors import (
     MarkOut,
     PartOut,
     PlaceOut,
+    ServedCloseHow,
 )
 from server.knowledge.app import check_state
 from server.knowledge.app.code_readers import CodeReaders, repo_display_names
@@ -39,7 +40,7 @@ from server.knowledge.domain.mark_notes import (
     WriteMode,
 )
 from server.knowledge.domain.marks import Mark, Part, Place, parsed_at
-from server.knowledge.domain.section_split import SEPARATOR, heading_start
+from server.knowledge.domain.section_split import heading_start
 from server.knowledge.domain.sections import DOCUMENT_KEY, DocSection, SectionLookup, from_record
 from server.knowledge.domain.text_owner import TextOwner
 from server.knowledge.store import document_anchors, document_marks, document_parses
@@ -48,6 +49,7 @@ from server.knowledge.store.document_parses import SectionIndexRow
 from server.memory.domain.use_guidance import CodeState
 
 Key = tuple[str, str]  # (namespace, source_uri) of the stored row
+HISTORY_MAX = 200  # not a setting: the episodes a document's history serves
 
 
 @dataclass(frozen=True)
@@ -166,18 +168,36 @@ class ServedDocumentMarks:
         return idx
 
 
-async def marks_for(org: str, docs: Sequence[Key], *, tracking: bool = True) -> PageMarks:
+async def marks_for(
+    org: str,
+    docs: Sequence[Key],
+    *,
+    tracking: bool = True,
+    history: bool = False,
+) -> PageMarks:
     """The open marks, parse records, tracking sections, readability and check states of
     `docs`, in two dependent rounds of concurrent statements. Without `tracking` (a get,
-    whose answer names no tracking section) round two reads only for the repositories the
-    open code marks name; a page where nothing names a repository has no round two."""
+    an outline or a history, whose answer names no tracking section) round two reads only
+    for the repositories the code marks name; a page where nothing names a repository has
+    no round two. With `history`, each document's marks are its episodes, open and closed,
+    newest first, at most HISTORY_MAX + 1 (`with_history`)."""
     keys = sorted(set(docs))
     names = repo_display_names(org)
     if not keys:
         return PageMarks(org, {}, {}, {}, names)
-    rows_m, rows_p = await asyncio.gather(
-        document_marks.open_reads(org, keys), document_parses.section_index(org, keys)
+    reads = [
+        document_marks.history_reads(org, ns, uri, limit=HISTORY_MAX + 1)
+        for ns, uri in (keys if history else ())
+    ]
+    rows_m, rows_p, episodes = await asyncio.gather(
+        document_marks.open_reads(org, keys),
+        document_parses.section_index(org, keys),
+        asyncio.gather(*reads),
     )
+    if history:
+        rows_m = {
+            k: with_history(rows_m.get(k, []), ep) for k, ep in zip(keys, episodes, strict=True)
+        }
     index = {k: SectionIndex.of(r) for k, r in rows_p.items()}
     scoped = [k for k in keys if k in index and index[k].repo_ids] if tracking else []
     code = [r.mark for rs in rows_m.values() for r in rs if r.mark.cause == "code"]
@@ -209,6 +229,24 @@ async def marks_for(org: str, docs: Sequence[Key], *, tracking: bool = True) -> 
         checks=checks,
         names=names,
     )
+
+
+def with_history(open_reads: Sequence[OpenRead], episodes: Sequence[OpenRead]) -> list[OpenRead]:
+    """A document's episodes as history serves them: an open one as the open table holds
+    it, one history reads open while the open table holds another id for its section and
+    cause (or none) closed `interrupted`, then any open mark the episodes did not reach."""
+    held = {r.mark.mark_id: r for r in open_reads}
+    out: list[OpenRead] = []
+    for r in episodes:
+        if not r.mark.open:
+            out.append(r)
+        elif r.mark.mark_id in held:
+            out.append(held[r.mark.mark_id])
+        else:
+            m = marks.interrupted(r.mark)
+            out.append(OpenRead(m, marks.worst_state(m), demotes=False, sorts_last=True))
+    reached = {r.mark.mark_id for r in episodes}
+    return out + [r for r in open_reads if r.mark.mark_id not in reached]
 
 
 def _anchor_view(row: Mapping[str, object]) -> AnchorView:
@@ -250,7 +288,7 @@ def _served_document(page: PageMarks, doc: DocumentMarks) -> ServedDocumentMarks
     order = {s.key: i for i, s in enumerate(doc.index.sections)} if doc.index else {}
     served_marks = sorted(
         (_served_mark(page, doc.index, lookup, r) for r in doc.marks),
-        key=lambda m: _text_order(order, m),
+        key=lambda m: marks.text_order(order, m),
     )
     named = {r for m in doc.marks if m.mark.cause == "code" for r in m.mark.repo_ids}
     named.update(r for a in doc.tracking for r in a.repo_ids)
@@ -263,16 +301,6 @@ def _served_document(page: PageMarks, doc: DocumentMarks) -> ServedDocumentMarks
             label = declared_label(doc.index, rid)
             checks[rid] = check_view(state, label, readable=False)
     return ServedDocumentMarks(doc.key, doc.index, tuple(served_marks), doc.tracking, checks)
-
-
-def _text_order(order: Mapping[str, int], m: ServedMark) -> tuple[int, int, str]:
-    """The document level first, then sections in text order, then those the record does
-    not hold, by path."""
-    if m.section_key == DOCUMENT_KEY:
-        return (0, 0, m.cause)
-    if m.section_key in order:
-        return (1, order[m.section_key], m.cause)
-    return (2, 0, SEPARATOR.join(m.section_path))
 
 
 def check_view(state: CheckState, label: str, *, readable: bool) -> CheckView:
@@ -355,17 +383,11 @@ def _served_mark(
         for rid in m.repo_ids
     )
     open_changed = [p for p in parts if p.open and p.state == "changed"]
-    if m.section_key == DOCUMENT_KEY:
-        section = ""
-    elif lookup is not None and (address := lookup.address(m.section_key)):
-        section = address
-    else:
-        section = SEPARATOR.join(m.section_path)
     return ServedMark(
         mark_id=m.mark_id,
         cause=m.cause,
         section_key=m.section_key,
-        section=section,
+        section=marks.section_address(m, lookup),
         section_path=m.section_path,
         repo_ids=m.repo_ids,
         code_namespaces=m.code_namespaces,
@@ -386,6 +408,29 @@ def _served_mark(
             and bool(open_changed)
             and all(p.change_kind == "body" for p in open_changed)
         ),
+        closed=_mark_close(m, parts),
+    )
+
+
+def _mark_close(m: Mark, parts: Sequence[ServedPart]) -> ServedClose | None:
+    """How the closed `m` closed: as the last of its parts that closed with it (redacted
+    as that part), else as the mark's row records it; None while it is open."""
+    if m.open or m.closed_at is None:
+        return None
+    last = marks.iso(m.closed_at)
+    for raw, served_part in zip(m.parts, parts, strict=True):
+        if raw["closed_at"] == last and raw["how"] == m.closed_how and served_part.closed:
+            return served_part.closed
+    return ServedClose(
+        at=m.closed_at,
+        how=m.closed_how,
+        by=m.closed_by,
+        by_kind=marks.actor_kind(m.closed_by) if m.closed_by else "",
+        by_channel=m.closed_channel,
+        note="",
+        revision=0,
+        commit="",
+        commit_author="",
     )
 
 
@@ -455,9 +500,9 @@ def _close_out(c: ServedClose | None) -> CloseOut | None:
         return None
     return CloseOut(
         at=c.at,
-        how=cast(marks.CloseHow, c.how),
+        how=cast(ServedCloseHow, c.how),
         by=c.by,
-        by_kind=cast(Literal["person", "agent", "worker"], c.by_kind),
+        by_kind=cast(Literal["person", "agent", "worker", ""], c.by_kind),
         by_channel=c.by_channel,
         note=c.note,
         revision=c.revision,
@@ -505,8 +550,10 @@ def mark_out(
     draft_clears: bool = False,
     line: int = 0,
 ) -> MarkOut:
-    """One open mark of `doc` on the wire, with its note, trust class and, for a caller
-    who cannot read its change, who can check it."""
+    """One mark of `doc` on the wire: an open one with its note, trust class and, for a
+    caller who cannot read its change, who can check it; a closed one (a history's) with
+    how it closed and no note."""
+    is_open = m.closed is None
     return MarkOut(
         mark_id=m.mark_id,
         cause=m.cause,
@@ -515,7 +562,7 @@ def mark_out(
         state=cast(marks.PartState, m.worst_state),
         demotes=m.demotes,
         sorts_last=m.sorts_last,
-        repos=sorted({p.repo_id for p in m.open_parts if p.repo_id}),
+        repos=sorted({p.repo_id for p in (m.open_parts if is_open else m.parts) if p.repo_id}),
         change_readable=m.change_readable,
         first_commit=m.first_commit,
         latest_commit=m.latest_commit,
@@ -526,10 +573,13 @@ def mark_out(
         parts=[part_out(p) for p in m.parts],
         note=mark_notes.mark_note(
             m, _check_of(doc, m), owner=owner, mode=mode, draft_clears=draft_clears
-        ),
+        )
+        if is_open
+        else "",
         trust=mark_notes.trust_class(m),
-        cannot_check_note=mark_notes.cannot_check_note(m),
+        cannot_check_note=mark_notes.cannot_check_note(m) if is_open else "",
         line=line,
+        closed=_close_out(m.closed),
     )
 
 
@@ -541,8 +591,8 @@ def mark_outs(
     draft_clears: Callable[[ServedMark], bool] = lambda _m: False,
     lines: Mapping[str, int] | None = None,
 ) -> list[MarkOut]:
-    """The open marks of `doc` on the wire (`mark_out`), in text order. `lines`
-    (knowledge.get only): section key -> its heading's line in the served text."""
+    """The marks of `doc` on the wire (`mark_out`), in its order. `lines` (knowledge.get
+    only): section key -> its heading's line in the served text."""
     return [
         mark_out(
             doc,

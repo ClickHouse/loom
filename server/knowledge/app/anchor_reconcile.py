@@ -22,7 +22,6 @@ import time
 import uuid
 from collections import defaultdict
 from collections.abc import Iterator, Sequence
-from dataclasses import replace
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -383,11 +382,9 @@ async def _plan(row: DocumentRow, at: datetime, wave: WaveReads) -> RevisionPlan
             identity=DocIdentity(row.agent, row.user_id, row.session_id),
             at=at,
             wave=wave,
-            close=replace(
-                anchoring.housekeeping_close("document_deleted", row.actor, at), channel="worker"
-            ),
+            channel="worker",
         )
-    close = replace(anchoring.close_of(row, row.actor, at), channel="worker")
+    close = anchoring.close_of(row, row.actor, at, channel="worker")
     return await anchoring.plan_revision(
         row, writer=row.actor, writer_reads=None, at=at, wave=wave, close=close
     )

@@ -563,6 +563,71 @@ def test_a_part_opens_in_the_sections_code_mark_never_in_its_source_mark() -> No
     assert [(p["key"], p["state"]) for p in opened.parts] == [(w.anchor_key, "missing")]
 
 
+def test_an_edited_paths_entry_closes_anchor_changed() -> None:
+    """AC 16: the follow pass found the `paths:` file moved; the writer points the entry at
+    where it went, and the old declaration's part closes `anchor_changed`."""
+    from dataclasses import replace
+
+    from server.knowledge.domain import marks
+
+    text = "---\npaths: [src/billing.py]\n---\n" + TEXT
+    sections = _sections(text)
+    w = Wanted(
+        anchor_key(DOCUMENT_KEY, "frontmatter", "src/billing.py"),
+        DOCUMENT_KEY,
+        "frontmatter",
+        "file",
+        "src/billing.py",
+    )
+    (row,) = _plan(
+        _input(sections, [w]), [_resolved(w, sections, channel="frontmatter", kind="file")], at=T0
+    ).rows
+    moved = {**row, "state": "moved", "path": "src/payments.py", "mark_id": "m1"}
+    change = marks.PartChange(
+        key=row["anchor_key"],
+        kind="file",
+        channel="frontmatter",
+        declared=row["declared"],
+        state="moved",
+        change_kind="",
+        commit=NEXT,
+        author="ada",
+        place=None,
+        was=None,
+        repo_id=row["repo_id"],
+        code_namespace=CNS,
+        row_version=row["version"],
+    )
+    mark = marks.raise_parts(
+        None,
+        [change],
+        namespace="docs",
+        source_uri=URI,
+        cause="code",
+        section_key=DOCUMENT_KEY,
+        section_path=(),
+        section_sha256="",
+        at=T0,
+        mark_id="m1",
+    )
+    edited_text = text.replace("paths: [src/billing.py]", "paths: [src/payments.py]")
+    edited = _sections(edited_text, sections)
+    w2 = replace(
+        w,
+        anchor_key=anchor_key(DOCUMENT_KEY, "frontmatter", "src/payments.py"),
+        declared="src/payments.py",
+    )
+    inp = _input(edited, [w2], [moved], previous=sections, text_changed=True)  # type: ignore[list-item]
+    found = _resolved(w2, edited, channel="frontmatter", kind="file", path="src/payments.py")
+    out = _plan(inp, [found], at=T1)
+    assert [(r["anchor_key"], cause) for r, cause in out.removed] == [
+        (row["anchor_key"], "declaration_removed")
+    ]
+    ((before, after),) = _marks_of(out, edited, sections, mark).changes
+    assert before is mark and not after.open
+    assert (after.closed_how, after.closed_by) == ("anchor_changed", "human:ada")
+
+
 def _automatic(sections: Sequence[DocSection], name: str = "charge") -> AnchorRowIn:
     key = _key(sections, "Billing")
     w = Wanted(anchor_key(key, "automatic", name), key, "automatic", "symbol", name)
