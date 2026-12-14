@@ -740,6 +740,20 @@ Watermarks say which commits were walked, not whether every row is current.
 and `indexed_commit`. One `git ls-tree -r <head>` marks a path stale when its blob
 differs and gone when it is absent. Rows without a blob fall back to one
 `git diff --name-only` per distinct commit, up to `LOOM_CODE_RECONCILE_MAX_COMMITS`.
+The entry's rules, not the row, say what its namespace holds: an indexed path the
+scope refuses — a branch a worker of an earlier build bootstrapped under `.loomignore`
+before the row's `ignore_file` was readable, a prefix list or ignore file narrowed
+since — is tombstoned. Every `code_ingest` pass does that for an entry whose first index
+exists, whether or not reconciliation is enabled, from the rules at head and the file rows,
+with no commit walk. The pass reads the rows in ordered pages of `path`, as many rows as
+`LOOM_CODE_RECONCILE_HEAL_PER_PASS` allows it to retire at once, and checks its budget before
+each page. When the budget ends the scan it saves the last path read in the namespace's state
+(`retire_scan_after`), the next pass resumes after that path, and a scan that reaches the last
+path starts again from the first, so a large namespace is covered across passes. A reconcile
+that still finds such a row reports it `dropped` and judges
+it gone with the paths head lacks, so the heal never re-indexes it. A file refused only as
+generated stays: ingest keeps its declarations. A worker of an earlier build that is still
+running can index a retired path again, and the next pass of a current worker retires it again.
 
 The hourly check in `code_ingest` (`LOOM_CODE_RECONCILE_ENABLED`,
 `LOOM_CODE_RECONCILE_INTERVAL_SECONDS`) re-ingests up to
@@ -1041,8 +1055,9 @@ so one spelling names the same scope in both ops.
   hand-written file of short declarations between blank lines can have no chunk at 40
   characters or more too, and comes back as its outline. Without a mirror, the bundle
   holds outlines only.
-- **Budget.** The default is 16,000 estimated tokens; HTTP, the SDK and the primer take up
-  to 64,000, filled whole. Over MCP the budget is capped at 20,000 and filled to 85 %, and
+- **Budget.** The default is 16,000 estimated tokens; HTTP and the SDK take up to 64,000,
+  filled whole, and the session primer's bundle at most 2,500, what session start can
+  carry. Over MCP the budget is capped at 20,000 and filled to 85 %, and
   the effective budget is at most 12,000, so the reply stays under the 48,000 characters
   past which an MCP client may save a result to a file.
 - **Cost model.** A whole file costs
@@ -1163,8 +1178,13 @@ nothing but its cache rows; the agent applies the diff.
   `conftest.py` files among them declare (`py_layouts`, the manifests read from the
   mirror at `as_of`). Re-exporting files join the set. The files they import from, and a
   module a receiver reads the name through (for that name and `__getattr__`), are read
-  in up to four rounds. An import whose module cannot be traced is unresolved, never
-  guessed.
+  in up to four rounds. For a module-level target, the rounds also read each file whose
+  include edges reach a file of the set and whose text at `as_of` holds a star import
+  (`git grep -E` over those files), whether or not it names the old name: the star import
+  would hand it the new name, so it is parsed for that name. One the plan cannot read, a
+  notebook included, is a `star_import` site, a grep that fails or runs out of time
+  answers the retryable 503, and an include-edge read cut at its bound makes the plan
+  `edges_capped`. An import whose module cannot be traced is unresolved, never guessed.
 - **Edges check; they do not drive.** For a module-level target, a binding comes from
   scope resolution and the module set; an index edge at the same line that names another
   definition makes the site `ambiguous_binding`. A member target, whose receiver a parse
@@ -1176,8 +1196,9 @@ nothing but its cache rows; the agent applies the diff.
   definition files count against the caps. Its other files give mentions at most: one
   outside the index is parsed for them as the rest are, and one left unread caps them
   (`mentions_capped`). A parse that places it in a class the index does not hold refuses
-  the plan. Shadowing is checked on the edited files: a new name
-  that would capture another binding, or be captured, refuses the plan.
+  the plan. Shadowing is checked on the edited files and on the files that star-import a
+  file of the module set: a new name that would capture another binding, or be captured,
+  refuses the plan.
 - **`complete`** means every edit is backed by a syntactic binding or a strong edge,
   every occurrence of the old name in a candidate file was classified, nothing is
   unresolved, and no plan cause says evidence was cut short. A repository without a
@@ -1737,15 +1758,33 @@ The hook is one policy and a thin adapter per client:
   policy prints the client's allow output and exits 0.
 - An adapter (`lib/adapters/<client>.mjs`) knows its client's shapes. `parse` turns the
   payload into a call: a read, a grep or a shell command, with the session, the tool
-  call and the directory. `reply` turns the verdict into the client's output. Its allow
-  output comes from `lib/allow-output.mjs`, the one place an allow literal is written.
+  call and the directory; under Claude Code and Codex also a call of the Loom
+  rename-plan tool (`rename_plan`). `reply` turns the verdict into the client's
+  output. Its allow output comes from `lib/allow-output.mjs`, the one place an allow
+  literal is written.
   The Claude Code adapter also holds the helpers the other adapters import (`field`,
-  `record`, `toolInput`, `sessionOf`, `loomTool`, `hookOutput`, `answerToolOp`).
+  `record`, `toolInput`, `sessionOf`, `loomTool`, `hookOutput`, `answerToolOp`,
+  `isRenamePlan`).
 - The policy (`lib/code-policy.mjs`) applies the rules of `lib/code-shunt.mjs` and returns
   a verdict: allow, deny with the refusal text, or rewrite with a new tool input. Each
   read or search it judged is one event of the server's `CodeHookEvent` shape:
   `answered`, `ran_locally` or `no_full_answer` with its reason, or `observed`. A
   GitHub issue search is judged apart (`lib/tracker-shunt.mjs`) and records no event.
+  So is a rename plan (`fillRenamePlan`): its `changed_paths` become the sorted union of
+  the caller's list and the files the checkout changed since the indexed commit (the
+  committed part the hook keeps, and `git status` with untracked files), so the plan
+  never edits a file that differs locally. A call that names no namespace also gets the
+  checkout's org and namespace. The server fills an absent namespace from the code scope
+  of the checkout the MCP connection was opened in (the plugins' own entries send it),
+  else from the deployment's default repository; the filler names the call's own
+  checkout, so the plan and its changed files are of one repository. The reply is
+  `permissionDecision: "allow"` with `updatedInput`, since `code.rename_plan` is a read
+  that edits nothing: Codex 0.177.3 was recorded applying the input to the MCP call with
+  that decision and ignoring it without one. A plan for another repository, a checkout
+  whose changes cannot be told, a hook turned off, a list over the op's 5,000 paths, a
+  caller's `changed_paths` that is not a list of strings (the input model refuses it)
+  and a list holding a path the op refuses (`changed_paths()` in
+  `server/code/app/rename/handler.py`, which refuses the whole call) run as sent.
 - The spool (`lib/code-events.mjs`) keeps the events before the verdict returns, and a
   detached flusher posts them to `code.hook_events` (below).
 
@@ -1854,7 +1893,9 @@ under another key or listed directly). OpenCode 2.5.1 serves no built-in tool to
 Mode program; a read, grep or shell call marked `codemode` would be only observed, as
 `observed` with `refusal_unverified`, and ask the index nothing, since a refusal would
 reach the program, not the model. The payloads in `tests/fixtures/hook-payloads/opencode/`
-and `tests/fixtures/hook-payloads/gemini/` were recorded from the clients' own sessions.
+and `tests/fixtures/hook-payloads/gemini/`, and Codex's Loom tool calls
+(`tests/fixtures/hook-payloads/codex/mcp-symbol.json` and `mcp-rename-plan.json`), were
+recorded from the clients' own sessions.
 
 ### Hook events
 

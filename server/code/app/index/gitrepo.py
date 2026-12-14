@@ -451,10 +451,12 @@ async def grep_paths(
     timeout_s: float = 20.0,
     literal_paths: bool = False,
     word: bool = False,
+    extended: bool = False,
 ) -> list[str]:
     """Paths at `rev` whose content contains `literal`, or one of several (fixed strings,
-    case sensitive; as a whole word with `word`), under `pathspecs` (file paths taken as
-    written with `literal_paths`, else pathspecs with their magic) — `git grep -l -F`.
+    or extended regular expressions with `extended`; case sensitive; as a whole word with
+    `word`), under `pathspecs` (file paths taken as written with `literal_paths`, else
+    pathspecs with their magic) — `git grep -l -F` (`-E`).
     Exit 1 with nothing on stderr is git's "no match", not an error."""
     literals = [literal] if isinstance(literal, str) else list(literal)
     # several are lines of source, which may hold a literal: an error names their count
@@ -469,7 +471,7 @@ async def grep_paths(
             "grep",
             "-l",
             "-z",
-            "-F",
+            "-E" if extended else "-F",
             *(["-w"] if word else []),
             *(arg for one in literals for arg in ("-e", one)),
             _rev(rev),

@@ -1127,20 +1127,25 @@ until `graph_support.applies` answers for it:
   matched relation at their current value, which the test's read of the rows gathers.
   A relation stored only as facet edges has no row and returns no key.
 - The top entities of `namespace.summary` and the hubs of `memory.outline`
-  (`server/memory/app/graph_entities.py`) rank as before, test the first
-  `limit * WINDOW` ranked entities with the hop statement of a walk that keeps one pair
+  (`server/memory/app/graph_entities.py`) list three times the entities asked for
+  (`limit` here) and add them up per cluster of the namespace's identity
+  (`identity.per_cluster`). They rank as before, test the first `limit * WINDOW` ranked
+  entities with the hop statement of a walk that keeps one pair
   a parent, and rank once more, to `limit * SCAN`, when fewer than `limit` pass. A
   candidate that hop cannot decide (`short`) has every pair tested in a second
   statement that reads those candidates alone: a row of the first is the answer for
-  its entity. `loom.entity_degree` ranks and names no fact: it is not read under the
-  test.
+  its entity. Each statement binds its candidates in parts that fit one form field
+  (`ch_params.chunks`), one after the other. `loom.entity_degree` ranks and names no
+  fact: it is not read under the test.
 - The communities pass (`community_pairs_sql`) tests the strongest pairs it reads. A
   pass with no row replaces none, so where the tested read finds no pair the pass
   counts the pairs that read held (the same statement, `counted`). A read that held
   every pair of the namespace has shown that no live row names one: the pass removes
   the namespace's rows from `loom.entity_communities` with a lightweight delete
-  (`retire_passes`), and the entities of its last pass leave with it. A read that was
-  cut tested the strongest pairs only, so the pass removes nothing.
+  (`retire_passes`), and the entities of its last pass leave with it. A read that
+  held every pair and left none between two clusters of the namespace's identity
+  (`clustered_edges`) removes them the same way. A read that was cut tested the
+  strongest pairs only, so the pass removes nothing.
 - `loom entity-export` (`export_pairs_sql`, `export_relations_sql`) tests every fact of
   the namespace. With `--all` it exports the stored rows and its description says so.
 - `memory.backlinks` (`sharing_memories_sql`) lists the keys of the rows that hold a

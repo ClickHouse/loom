@@ -2263,7 +2263,7 @@ describe("the review's suite checks", () => {
     const panel = await within(dialog).findByRole("region", { name: "Suite checks" });
     expect(await within(panel).findByText("No regression suite covers this key.")).toBeInTheDocument();
     expect(vi.mocked(readSuiteResults).mock.calls.map((call) => call.slice(0, 3))).toEqual([
-      [SCOPE, P.memory_key, currentHash],
+      [SCOPE, { memoryKey: P.memory_key }, currentHash],
     ]);
     const after = (a: Element, b: Element) => !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING);
     expect(after(within(dialog).getByText("The complete proposal text"), panel)).toBe(true);

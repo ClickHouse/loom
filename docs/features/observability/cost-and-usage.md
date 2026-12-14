@@ -308,7 +308,10 @@ lookups have run for a quarter of the pass's time budget
 (`LOOM_MEMORY_USAGE_FOLD_PASS_TIME_BUDGET_S`). An org whose lookup failed twice or was not
 started in time is left uncredited and marks the pass partial; the other orgs are credited.
 The next pass re-reads only the last two minutes of writes, or after a full page that page's
-last second, so it credits that org's writes inside that window and the older ones are lost.
+last second if that is earlier, so it credits that org's writes inside that window and the
+older ones are lost. Once a page that one second fills is two minutes old, the watermark moves
+past that second: any more of its pairs beyond the page go uncredited, none of it is re-read,
+and the pass logs a warning naming `LOOM_MEMORY_USAGE_FOLD_ACTED_MAX_ROWS_PER_PASS`.
 
 `recall_count` counts **recall credits** only: a `memory.search` from a reader that closes
 the loop (`server/memory/app/recall_credit.py`). How often agents were shown a memory is

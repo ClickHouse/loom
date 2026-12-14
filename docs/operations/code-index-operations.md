@@ -1802,7 +1802,7 @@ past that row: a batch that publishes meanwhile holds a later version and keeps 
 and its batch id, and the next pass builds from it (a Go pass runs every module). A batch
 the previous build publishes during a rolling upgrade can take the pass's version when
 ClickHouse's clock is not past the row the pass read
-([rolling upgrades](../architecture/rolling-upgrades.md), rule 284). The Python and C++
+([rolling upgrades](../architecture/rolling-upgrades.md), rule 287). The Python and C++
 workers, and `code_scip_apply` for an uploaded batch, stamp the watermark two seconds
 before their last read of the files to mark (below), so on those tiers a file the fast
 tier writes while a build runs can read current against that build when its row was

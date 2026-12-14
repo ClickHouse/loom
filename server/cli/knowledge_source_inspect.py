@@ -37,11 +37,12 @@ INSPECT_BLOCKS = ("access_rule", "sync", "assignment", "worker")
 # section with no cell prints each row whole.
 INSPECT_SECTIONS = (
     ("items", "", ()),
+    ("channels", "", ("id", "name", "status", "read_from")),
     ("resources", "worker", ()),
     ("documents", "", ("source_uri", "title", "ingested_at")),
     ("exclusions", "", ("source_uri", "title")),
 )
-CHECK_SECTIONS = (("sample", "", ()),)
+CHECK_SECTIONS = (("sample", "", ()), ("channels", "", ("id", "name", "status")))
 # The transport's keys of an answer, never a line of the source: `_notes` words the
 # first and the last on standard error.
 NOTE_KEYS = ("ignored_args", "did_you_mean", "degraded")

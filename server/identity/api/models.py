@@ -18,7 +18,7 @@ from server.memory.domain.code_change import CodeChangePolicy
 from server.memory.domain.curator import Mode as CuratorMode
 from server.memory.domain.proposal_policy import ProposalPolicy
 from server.memory.domain.rerank_names import RerankName
-from server.operations.base import GrantRoleStr
+from server.operations.base import MCP_HIDDEN, GrantRoleStr
 
 VisibilityStr = Literal["private", "public"]
 # What lives in the namespace. 'memory' is the agent-memory default; 'code'
@@ -220,6 +220,12 @@ class NamespaceRegisterInput(BaseModel):
     # Whether names written as code in this namespace's documents become anchors
     # (automatic anchors). None keeps the stored value; a fresh namespace has them on.
     document_auto_anchors: bool | None = None
+    # The address prefixes under which only a person may change a document, created or
+    # existing ('' covers every document): the whole list, replacing the stored one. A
+    # person's change only. None keeps the stored list.
+    protected_prefixes: list[str] | None = Field(
+        default=None, max_length=20, json_schema_extra=MCP_HIDDEN
+    )
 
     @field_validator("captured_conflict_policy", "captured_conflict_confidence", mode="before")
     @classmethod
@@ -290,8 +296,8 @@ class NamespaceRegisterOutput(BaseModel):
     retention_applies_by: datetime | None = None
     # The review rule stored by this write: `off`, or the stored word.
     review_policy: str = "off"
-    # The namespace's document rules as stored, when the call named `document_repo` or
-    # `document_auto_anchors`; None otherwise.
+    # The namespace's document rules as stored, when the call named `document_repo`,
+    # `document_auto_anchors` or `protected_prefixes`; None otherwise.
     document_rules: DocumentRulesOut | None = None
 
 
@@ -458,9 +464,13 @@ class NamespaceGetOutput(BaseModel):
     guide_revision: int | None = None
     # The guide's one-line summary; empty when there is no guide or it was cleared.
     guide_summary: str | None = None
-    # The repository the namespace's documents describe when they name none, and whether
-    # their names written as code become anchors. None when not found.
+    # The repository the namespace's documents describe when they name none, whether
+    # their names written as code become anchors, and its protected prefixes. None when
+    # not found.
     document_rules: DocumentRulesOut | None = None
+    # To a person whose token writes as a person where documents are protected: that
+    # protection does not hold that token's writes. '' otherwise.
+    document_rules_note: str = ""
     # When the namespace was first registered (UTC).
     created_at: datetime | None = None
     # When the registry row was last written (UTC).

@@ -126,3 +126,14 @@ def test_both_sdks_carry_the_table() -> None:
         for name, fields in re.findall(r'name: "([^"]+)".*?appliedFields: (\{[^}]*\})', ops_ts)
     }
     assert in_ts == table.APPLIED_FIELDS
+
+
+def test_a_slack_source_s_attestation_and_window_are_checked() -> None:
+    """An older server answers a Slack add or update without the attestation applied:
+    both SDKs must raise rather than report a channel added with its members untold."""
+    assert {"members_notified", "backfill_days"} <= set(
+        table.APPLIED_FIELDS["knowledge.source.add"]
+    )
+    assert "members_notified" in table.APPLIED_FIELDS["knowledge.source.update"]
+    for op in ("knowledge.source.add", "knowledge.source.update"):
+        assert SDK_APPLIED_FIELDS[op] == table.APPLIED_FIELDS[op]
