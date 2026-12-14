@@ -271,6 +271,14 @@ def _org_address(row: dict[str, Any]) -> str:
     return _cell_origin(row["host"])
 
 
+def sign_in_link(row: dict[str, Any]) -> str:
+    """The page a person signs in to `row`'s org from: its org host's dashboard, else its
+    cell host's SSO start naming the org."""
+    if org_host.suffix() and not row["legacy_name"]:
+        return f"{org_host.origin(row['org'])}/"
+    return f"{_cell_origin(row['host'])}/oauth/sso?{urlencode({'org': row['org']})}"
+
+
 async def _land(
     pending: dict[str, Any], row: dict[str, Any], email: str, vouched: dict[str, Any], upstream: str
 ) -> Response:

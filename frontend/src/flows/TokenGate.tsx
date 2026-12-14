@@ -37,7 +37,8 @@ interface TokenGateProps {
  * `loom mint-token` CLI, which is not exposed here.
  *
  * With SSO on (the `__LOOM_SSO` boot flag) the gate is one button instead:
- * the server refuses password sign-in and sign-up there.
+ * the server refuses password sign-in and sign-up there. Where the server mails a
+ * person their orgs (`__LOOM_ORG_FIND`), it links to that form too.
  */
 export function TokenGate({ onLogin, reason = null, ssoAsked = false }: TokenGateProps) {
   if (window.__LOOM_SSO === true) return <SsoGate reason={reason} ssoAsked={ssoAsked} />;
@@ -112,6 +113,11 @@ function SsoGate({ reason, ssoAsked }: { reason?: GateReason; ssoAsked: boolean 
         <a href="/oauth/sso" onClick={startSso} className="gate-sso flex w-full items-center justify-center gap-2">
           <Icon name="lock" size="sm" aria-hidden="true" /> Sign in with SSO
         </a>
+        {window.__LOOM_ORG_FIND === true && (
+          <p className="m-0 text-sm text-text-muted">
+            Not sure which org you are in? <a href="/org/find">Get your orgs by email</a>
+          </p>
+        )}
       </Panel>
     </GateShell>
   );

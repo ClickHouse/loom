@@ -1278,6 +1278,8 @@ ROUTES: dict[str, str] = {
     "/oauth/platform GET": "starts an IdP round trip for an org host this cell serves: no data",
     "/oauth/revoke POST": "revokes this cell's own refresh token or JWT",
     "/org/claim GET": "the claim form: no data",
+    "/org/find GET": "the form: no data",
+    "/org/find POST": "mails an email the orgs the router's index lists for it: no cell row",
     "/org/claim POST": "named",
     "/org/claim/redeem POST": "named",
     "/org/signup/verify GET": "the confirmation page: no data",

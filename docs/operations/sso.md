@@ -189,6 +189,11 @@ their own on first sign-in, routed by the router's email-to-org index
 3. Set `LOOM_OIDC_JIT_ORG_MODE=personal` on every cell, with `LOOM_ORG_REGISTRY_REQUIRED`
    and `LOOM_OAUTH_LOGIN_PROVIDER=oidc`, and restart. A cell missing one refuses to start.
 
+With mail set up (`LOOM_SMTP_URL`), the shared host also serves `/org/find`, linked from
+the dashboard's sign-in: a person enters an email and gets the sign-in link of each org it
+has an account or an invitation in, for example when their org signs in through its own
+identity provider.
+
 `LOOM_OIDC_JIT_EMAIL_DOMAINS` still limits who gets a new org; `LOOM_OIDC_JIT_PROVISION`
 and `LOOM_OIDC_JIT_ORG` are not read. Setting the mode back to `fixed` and restarting stops
 new personal orgs at once; the orgs already made keep serving.

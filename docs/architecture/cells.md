@@ -549,6 +549,18 @@ with accounts in several orgs signs in to the one it names, and nothing is place
   host, where that page sends it, routes the same way among its own orgs, the only rows the
   router answers it, but makes no org: with no row there it resolves the accounts of that
   cell's orgs, as under `fixed`.
+- **Finding one's org.** The shared host's `/org/find` form, which the dashboard's sign-in
+  links to, takes an email and mails it the sign-in link of each org the index lists for
+  it, verified or not, invitations included: the org host's dashboard, or for an org with
+  no host the cell host's `/oauth/sso?org=<org>`. The mail holds org names and links only,
+  never a display name an org's admin wrote. It reaches the people a platform sign-in
+  cannot route, such as those whose org signs in through its own connection. The answer is
+  the same page for every address. Both gates count every request before anything reads
+  the index: self-signup's 20 an hour per client address and 3 an hour per mailbox,
+  normalized as [self-service sign-up](#self-service-sign-up) counts it. The lookup and the
+  mail run in a task started once the page is sent, so neither the answer nor its timing
+  says whether the email has an org, and an email with no org gets no mail. The form is
+  served only under `personal` and with mail (`LOOM_SMTP_URL`); elsewhere it answers 404.
 - **Admission.** A member or invited row only routes. The org host makes an account only for
   the owner of a personal org (the router's `check`) in which no account was ever made, so
   its `loom.namespaces` holds no row, active or not; that account also becomes the org's

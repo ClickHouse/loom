@@ -214,6 +214,7 @@ describe("TokenGate", () => {
   describe("with single sign-on on", () => {
     afterEach(() => {
       delete window.__LOOM_SSO;
+      delete window.__LOOM_ORG_FIND;
       sessionStorage.clear();
     });
 
@@ -260,6 +261,16 @@ describe("TokenGate", () => {
       expect(screen.getByRole("link", { name: "Sign in with SSO" })).toHaveAttribute("href", "/oauth/sso");
       expect(screen.queryByLabelText(/password/i)).not.toBeInTheDocument();
       expect(screen.queryByRole("status")).not.toBeInTheDocument();
+    });
+
+    it("links to the form that mails a person their orgs only where the server serves it", () => {
+      window.__LOOM_SSO = true;
+      const { unmount } = render(<TokenGate onLogin={() => undefined} reason={null} />);
+      expect(screen.queryByRole("link", { name: "Get your orgs by email" })).not.toBeInTheDocument();
+      unmount();
+      window.__LOOM_ORG_FIND = true;
+      render(<TokenGate onLogin={() => undefined} reason={null} />);
+      expect(screen.getByRole("link", { name: "Get your orgs by email" })).toHaveAttribute("href", "/org/find");
     });
 
     it("says a session expired", () => {
