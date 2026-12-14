@@ -241,13 +241,15 @@ async def _take(
     every name, in waves (`_take_all`)."""
     if not slots:
         return await _take_all(names, ttl, ch)
-    first, rest = names[: _wave_size()], names[_wave_size() :]
+    size = _wave_size()
+    first, rest = names[:size], names[size:]
     try:
         held = await leases.take_one_of_each(slots, fixed=first, ttl_s=ttl, ch=ch)
     except leases.Gated as gated:
         raise _ScopeBusy(_GATED, kind="busy", fence=fence_id(gated.name)) from None
     except leases.LeaseBusy as busy:
-        # A held key fence admits one waiter when it frees; a full scope admits many.
+        # A held key fence admits one waiter when it frees; a full scope is saturation,
+        # paced like a gate.
         refused = FenceUnavailableError if busy.name in first else _ScopeBusy
         raise refused(_SETTLING, kind="busy", fence=fence_id(busy.name)) from None
     if held is None:  # the insert or a takeover raced another holder
@@ -281,10 +283,11 @@ async def _pause_before_retry(
     refused: FenceUnavailableError, pause: float, remaining: float
 ) -> float:
     """Wait before an admission takes again, and return the pause to grow from next time.
-    A deletion's gate or a full scope frees for every waiter at once, so its writers back
-    off with growing, jittered pauses, each cut at the deadline so the next check ends the
-    wait there. A held key, or a race, admits one waiter when it frees: a long pause would
-    hand it to a newcomer, so it is polled every 0.1 s as ever."""
+    A deletion's gate frees every waiter at once, and a full scope is saturated, where
+    polling lengthens every hold, so its writers back off with growing, jittered pauses,
+    each cut at the deadline so the next check ends the wait there. A held key, or a race,
+    admits one waiter when it frees: a long pause would hand it to a newcomer, so it is
+    polled every 0.1 s."""
     if isinstance(refused, _ScopeBusy):
         await asyncio.sleep(min(leases._pause(pause, jitter=True), remaining))
         return min(pause * 1.5, _PAUSE_MAX_S)

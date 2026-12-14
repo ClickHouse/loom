@@ -232,7 +232,8 @@ async def test_deletions_under_publisher_load_hold_their_scopes_alone(
     finally:
         await _delete(ch, _scope_names(org))
     gates = {ns: refusals._gate(refusals._scope("namespace", org, ns)) for ns in ("ns0", "ns1")}
-    print(f"publication attempts gated: { ({ns: gated[g] for ns, g in gates.items()}) }")
+    gated_by_ns = {ns: gated[gate] for ns, gate in gates.items()}
+    logging.getLogger(__name__).warning("publication attempts gated: %s", gated_by_ns)
 
 
 @pytest.mark.asyncio

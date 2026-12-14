@@ -118,9 +118,10 @@ a forget takes of a scope it does not cover whole ignores that scope's gate, so 
 holding its own gates never waits on another's in a cycle. The gate carries no safety: one that is missing, stale or ignored never
 admits a send a stripe would refuse. A publisher ignores a gate idle past its holder's
 block deadline: a live deletion's pass ends at half its work time and its block within the
-rest, so such a gate's holder died. A publisher refused for a gate or for a scope with
-every stripe held waits with growing, jittered pauses up to 1 s, since the gate or the
-scope frees for every waiting writer at once. One refused for a held key fence polls every
+rest, so such a gate's holder died. A publisher refused for a gate waits with growing,
+jittered pauses up to 1 s, since the gate frees every waiting writer at once; one refused
+for a scope with every stripe held does the same, since that scope is saturated and polling
+would only lengthen every holder's hold. One refused for a held key fence polls every
 0.1 s, since the key admits one waiter when it frees and a long pause would hand it to a
 newcomer. The number of stripes is a protocol constant that every build shares: a deletion
 of a build with fewer stripes would miss a write on a stripe beyond them.

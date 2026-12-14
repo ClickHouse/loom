@@ -322,6 +322,37 @@ async def test_a_gated_publisher_retries_with_growing_jitter(clock, store) -> No
 
 
 @pytest.mark.asyncio
+async def test_a_full_scope_retries_with_growing_jitter(clock, store) -> None:
+    """A scope with all 32 stripes held is saturated: its writers back off as from a gate."""
+    for n in range(32):
+        store.hold(_stripe("org", "", n), until=clock.t + 3)
+    async with _publication(store, _rows("a", 3), wait_s=60):
+        assert len(store.mine()) == 3
+    naps = [seconds for _, seconds in clock.naps]
+    assert 0.025 <= naps[0] <= 0.05
+    assert all(nap <= min(0.05 * 1.5**i, 1.0) for i, nap in enumerate(naps))
+    assert max(naps) > 0.1 and clock.t - 1000.0 >= 3
+
+
+@pytest.mark.asyncio
+async def test_a_busy_key_fence_past_the_first_wave_releases_what_it_took(clock, store) -> None:
+    """A value write of 20 keys whose 18th key is held: it takes its first wave of 16 keys
+    with its stripes, meets the held key in the next wave, releases everything it took,
+    and takes it all again every 0.1 s until the key frees."""
+    keys = [_key(n) for n in range(20)]
+    store.hold(sorted(keys)[17], until=clock.t + 0.35)
+    held_while_asleep: list[set[str]] = []
+    clock.on_sleep = lambda: held_while_asleep.append(store.mine())
+    rows = _rows("a", 3)
+    async with _publication(store, rows, keys=keys, wait_s=1):
+        assert set(keys) <= store.mine() and len(store.mine()) == 23
+        assert _scopes_held(store, rows) == [1, 1, 1]
+    assert held_while_asleep and all(held == set() for held in held_while_asleep)
+    assert [seconds for _, seconds in clock.naps] == [pytest.approx(0.1)] * 4
+    assert store.keys == {}
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("case", ["writer mutex", "key fence of a value write"])
 async def test_a_held_name_is_retried_every_100_ms(clock, store, case) -> None:
     """A held name admits one waiter when it is released, so it is polled at the fixed
