@@ -763,6 +763,26 @@ describe("ServedRevisions opened by a report", () => {
     expect(screen.queryByRole("table")).toBeNull();
     expect(screen.queryByText(/No served read recorded/)).toBeNull();
     expect(screen.queryByLabelText("Served before")).toBeNull();
+    // Fails when the panel says what a comparison needs where there is no item to compare.
+    expect(screen.queryByText(NEEDS_TWO)).toBeNull();
+  });
+
+  // Fails when Compare stands over rows the panel does not draw: an answer of a kind this
+  // build does not know lists no revision.
+  it("a report's item of a kind the panel does not know offers no comparison", async () => {
+    const SENTENCE = "The record holds reads of 2 revisions of this bundle.";
+    getRevisionRuns.mockResolvedValue(
+      answer([revision({ versions: ["4"] }), revision({ versions: ["3"] })], {
+        kind: "bundle",
+        report: report({ target_version: "", resolution_revision: "" }),
+        statement: SENTENCE,
+      }),
+    );
+    showReport();
+    expect(await screen.findByText(SENTENCE)).toBeVisible();
+    expect(screen.queryByRole("table")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Compare" })).toBeNull();
+    expect(screen.queryByText(NEEDS_TWO)).toBeNull();
   });
 
   // Fails on a badge with no text, a date field with no label, or a focusable cell axe refuses.

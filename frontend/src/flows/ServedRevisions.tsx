@@ -328,7 +328,9 @@ export function ServedRevisions({
   };
   const namedBy = comparisonNames(revisions);
   // The checkboxes and the button are drawn for a listing of two revisions with a version.
-  const comparing = !cannotCompare && revisions.filter(comparable).length >= 2;
+  // A report's answer that names no item, or one of a kind this build does not know, draws
+  // no rows: nothing stands there to compare.
+  const comparing = !cannotCompare && kind !== null && revisions.filter(comparable).length >= 2;
   const pick = (version: string) =>
     setPicked((was) =>
       was.includes(version) ? was.filter((v) => v !== version) : was.length < 2 ? [...was, version] : was,
@@ -413,7 +415,7 @@ export function ServedRevisions({
           selection={comparing ? { picked, names: namedBy, onPick: pick } : null}
         />
       )}
-      {load.at === "ready" && !comparing && !cannotCompare && (
+      {load.at === "ready" && kind !== null && !comparing && !cannotCompare && (
         <p className="m-0 text-xs text-text-muted">A comparison needs two revisions with a recorded version.</p>
       )}
       {cannotCompare && (
