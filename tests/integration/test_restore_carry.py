@@ -230,7 +230,30 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
     early = {"scope_type": "user_id", "scope_value": "u3", "purge": True, "requester": "drill"}
     assert (await o.call("erasure.request", early))["status"] == "completed"
     await o.call("memory.delete", {"agent": "a", "user_id": "u2", "memory_key": "k0"})
-    await asyncio.sleep(2.1)  # both before the point less the bound
+    # A session erasure's first receipt, which its saga wrote before a completed row that
+    # failed: the recovery worker's run after the backup deletes the turns written since
+    # and writes another (below).
+    old_session = str(uuid.uuid4())
+    session_scope = json.dumps({"namespace": o.ns, "session_id": "s-erased"}, sort_keys=True)
+    completion = {
+        "erasure_id": old_session,
+        "scope_type": "session",
+        "scope_value": session_scope,
+        "requester": "drill",
+    }
+
+    def receipt() -> None:
+        ch_client.insert(
+            "loom.audit_log",
+            [
+                [datetime.now(UTC), "erasure.completed", o.org, o.ns, "drill"]
+                + [json.dumps(completion), old_session]
+            ],
+            column_names=["ts", "event_type", "org", "namespace", "actor", "subject", "request_id"],
+        )
+
+    receipt()
+    await asyncio.sleep(2.1)  # before the point less the bound
     point = datetime.now(UTC).replace(microsecond=0)
     await asyncio.sleep(1.1)  # every later write is after the point's second
     await o.set("u2", "k4", "written after the point, never deleted")
@@ -267,25 +290,10 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
     erasure = await o.call("erasure.request", erased)
     assert erasure["status"] == "completed", erasure
     assert (await o.call("grants.revoke", {"subject": "carol"}))["revoked"]
-    # A session erased after the backup whose rows the ledger no longer holds, as after
-    # the 6 days it keeps a session saga's for a reader: the audit row of its completion,
-    # as its saga writes it, is what the store holds of it.
-    old_session = str(uuid.uuid4())
-    session_scope = json.dumps({"namespace": o.ns, "session_id": "s-erased"}, sort_keys=True)
-    completion = {
-        "erasure_id": old_session,
-        "scope_type": "session",
-        "scope_value": session_scope,
-        "requester": "drill",
-    }
-    ch_client.insert(
-        "loom.audit_log",
-        [
-            [datetime.now(UTC), "erasure.completed", o.org, o.ns, "drill"]
-            + [json.dumps(completion), old_session]
-        ],
-        column_names=["ts", "event_type", "org", "namespace", "actor", "subject", "request_id"],
-    )
+    # That session erased again after the backup, its rows no longer in the ledger, as
+    # after the 6 days it keeps a session saga's for a reader: the audit rows of its
+    # completions, as its saga writes them, are what the store holds of it.
+    receipt()
 
     # The store's refusal rows and the pattern as written, to read back from the copy.
     refusals_sql = (
@@ -312,6 +320,8 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
     assert {"refusal", "memory_delete", "blacklist", "erasure", "grant_revoke"} <= set(kinds)
     (carried_session,) = [e for e in entries if e["kind"] == "erasure" and e["id"] == old_session]
     assert carried_session["scope_value"] == session_scope
+    # Its last run: the point falls between its receipts.
+    assert datetime.fromisoformat(carried_session["at"]) > point
     assert _DELETED not in record.read_text()
     redactions = {(e["memory_id"], e["version"]): e for e in entries if e["kind"] == "redaction"}
     # The head of k11's own key serves the version's text, not the restored namespace's.
@@ -524,7 +534,7 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
             rc = await restore_carry.apply_record(mixed, point, apply=True, ch=store)
         assert rc == 2
         err = capsys.readouterr().err
-        assert "older than 7 days after the last run of a build that wrote a" in err, err
+        assert "older than the last run of a build that wrote a" in err, err
     finally:
         ch_client.command(
             "ALTER TABLE loom.instances DELETE WHERE instance_id = {i:String}",

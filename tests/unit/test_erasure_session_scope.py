@@ -477,7 +477,12 @@ async def test_a_session_saga_writes_its_receipt_before_its_completed_row(
     monkeypatch.setattr(saga.audit, "emit_strict", receipt)
     input, row, erasure_id, now = await saga.begin_erasure(_request(_scope(), purge=True))
     out = await saga.run_saga(
-        input=input, row=row, erasure_id=erasure_id, requested_at=now, previously_completed=set()
+        input=input,
+        row=row,
+        erasure_id=erasure_id,
+        requested_at=now,
+        previously_completed=set(),
+        started=True,
     )
     assert out.status == "failed" and str(out.failure_reason).startswith("audit.receipt: ")
     assert "completed" not in written and written[-1] == "failed"
@@ -493,6 +498,67 @@ async def test_a_session_saga_writes_its_receipt_before_its_completed_row(
     assert result.completed == 1 and written[-2:] == ["erasure.completed", "completed"]
     # It names the request's time, which the ledger's rows take with them.
     assert [r["requested_at"] for r in receipts] == [now.replace(tzinfo=UTC).isoformat()]
+
+
+async def test_a_session_saga_run_again_writes_its_start_before_any_step(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A completed row that fails after the receipt leaves the saga to the recovery
+    worker, whose run deletes the turns written to the session since and writes another
+    receipt. Its start row, before any step, tells `loom restore-carry export` that it may
+    delete past the first receipt: one not written fails the run before any step, and the
+    worker runs it again. The run that follows the request writes no second one."""
+    saga_runner(monkeypatch)
+    ran = _recorded_steps(monkeypatch)
+    written: list[str] = []
+    failing = {"completed"}
+
+    async def checkpoint_row(row: Any) -> None:
+        if (status := str(row["status"])) in failing:
+            failing.discard(status)
+            raise BackendUnavailableError("erasure ledger unavailable")
+        written.append(status)
+
+    async def strict(event_type: str, **kw: Any) -> str:
+        if event_type in failing:
+            raise BackendUnavailableError("audit log unavailable")
+        written.append(event_type)
+        return ""
+
+    monkeypatch.setattr(erasure_ledger, "insert_request_checkpoint", checkpoint_row)
+    monkeypatch.setattr(saga.audit, "emit_strict", strict)
+    input, row, erasure_id, now = await saga.begin_erasure(_request(_scope(), purge=True))
+    with pytest.raises(BackendUnavailableError):
+        await saga.run_saga(
+            input=input,
+            row=row,
+            erasure_id=erasure_id,
+            requested_at=now,
+            previously_completed=set(),
+            started=True,
+        )
+    assert written[:2] == ["erasure.started", "in_progress"]
+    assert written.count("erasure.started") == 1 and written[-1] == "erasure.completed"
+    assert ran == STEP_NAMES
+    # The turns written since, which the census finds: their owner step runs again.
+    since = _ledger_row(
+        erasure_id,
+        now,
+        steps_completed=[*STEP_NAMES, "verify.residue"],
+        residue=json.dumps({"loom.memory_evidence": 1}),
+    )
+    failing.add("erasure.started")
+    written.clear()
+    ran.clear()
+    result = recovery.RecoveryResult()
+    await recovery._resume_one(row=since, cfg=recovery.RecoveryConfig(), result=result)
+    assert ran == [] and written == ["failed"] and result.completed == 0
+    failing.clear()
+    written.clear()
+    await recovery._resume_one(row=since, cfg=recovery.RecoveryConfig(), result=result)
+    assert ran == ["raw_evidence.delete"] and result.completed == 1
+    assert written[0] == "erasure.started"
+    assert written[-2:] == ["erasure.completed", "completed"]
 
 
 @pytest.mark.parametrize("scope_type", ["session", "user_id"])
@@ -582,7 +648,12 @@ async def test_failed_step_resumes(monkeypatch: pytest.MonkeyPatch) -> None:
     input = _request(_scope())
     input, row, erasure_id, now = await saga.begin_erasure(input)
     out = await saga.run_saga(
-        input=input, row=row, erasure_id=erasure_id, requested_at=now, previously_completed=set()
+        input=input,
+        row=row,
+        erasure_id=erasure_id,
+        requested_at=now,
+        previously_completed=set(),
+        started=True,
     )
     assert out.status == "failed" and out.steps_completed == ["conversations.tombstone"]
     ran.clear()

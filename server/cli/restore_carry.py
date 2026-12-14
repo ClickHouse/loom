@@ -256,14 +256,16 @@ _ERASURES = (
     "requested_at, status, completed_at FROM loom.erasure_requests FINAL WHERE "
 )
 # The session erasures each org completed, by the audit row of their completion, which
-# outlives the ledger's rows: the first of each id (a rerun writes another). A session saga
-# writes it before its completed row, and fails when it is not written.
+# outlives the ledger's rows. A session saga writes it before its completed row, and fails
+# when it is not written. A run again writes another under its id, with the request it
+# names: one after a completed row that failed, or an apply's rerun, deletes the turns
+# written since the last run, so the last stands.
 _SESSION_ERASURES = (
     "SELECT JSONExtractString(subject, 'erasure_id') AS id, org, "
     "JSONExtractString(subject, 'scope_value') AS scope_value, "
     "argMin(JSONExtractString(subject, 'requester'), ts) AS requester, "
     "argMin(JSONExtractString(subject, 'requested_at'), ts) AS requested_at, "
-    "min(ts) AS completed_at "
+    "max(ts) AS completed_at "
     "FROM loom.audit_log WHERE event_type = 'erasure.completed' "
     "AND JSONExtractString(subject, 'scope_type') = 'session' "
     "GROUP BY id, org, scope_value ORDER BY completed_at"
@@ -275,10 +277,11 @@ _SESSION_OF = (
     "JSONExtractString(JSONExtractString(subject, 'scope_value'), 'session_id') AS sid"
 )
 # The session erasures an `erasure.started` row names that no receipt closes: a saga that
-# never completed, or a receipt that was lost. Its own `erasure.completed` row closes a
-# start, and so does another request's of the session from `run_days` after the start on,
-# once the started saga deletes no more: one before then may be followed by its resumed
-# deletes. A session is its parsed namespace and id, however its scope was spelled; one
+# never completed, or a receipt that was lost. Each run of the saga writes a start before
+# its steps (`saga.run_saga`), so its own `erasure.completed` row closes it from its last
+# start on, and so does another request's of the session from `run_days` after its first
+# start on, once the started saga deletes no more: one before then may be followed by its
+# resumed deletes. A session is its parsed namespace and id, however its scope was spelled; one
 # with no completion row reads as completed at 1970 (`join_use_nulls = 0`). Starts from
 # `since`, from where the audit log holds every row (`audit_retention.kept_from`), on, or
 # every start the log holds when its record is not whole: expired rows go at each
@@ -292,14 +295,16 @@ _SESSIONS_OPEN = (
     "SELECT s.id AS id, s.org AS org, s.scope_value AS scope_value, s.started_at AS started_at "
     "FROM (SELECT JSONExtractString(subject, 'erasure_id') AS id, org, "
     f"any(JSONExtractString(subject, 'scope_value')) AS scope_value, {_SESSION_OF}, "
-    "min(ts) AS started_at FROM loom.audit_log WHERE event_type = 'erasure.started' "
-    "AND JSONExtractString(subject, 'scope_type') = 'session' AND ts >= {since:DateTime64(3)} "
-    "GROUP BY id, org, ns, sid) AS s "
+    "min(ts) AS started_at, max(ts) AS last_started FROM loom.audit_log "
+    "WHERE event_type = 'erasure.started' AND JSONExtractString(subject, 'scope_type') = "
+    "'session' AND ts >= {since:DateTime64(3)} GROUP BY id, org, ns, sid) AS s "
     f"LEFT JOIN (SELECT org, {_SESSION_OF}, max(ts) AS done_at {_SESSION_RECEIPTS} "
     "GROUP BY org, ns, sid) AS c ON s.org = c.org AND s.ns = c.ns AND s.sid = c.sid "
+    "LEFT JOIN (SELECT org, JSONExtractString(subject, 'erasure_id') AS id, "
+    f"max(ts) AS own_at {_SESSION_RECEIPTS} GROUP BY org, id) AS r "
+    "ON s.org = r.org AND s.id = r.id "
     "WHERE c.done_at < s.started_at + INTERVAL {run_days:UInt32} DAY "
-    "AND (s.org, s.id) NOT IN (SELECT org, JSONExtractString(subject, 'erasure_id') "
-    f"{_SESSION_RECEIPTS}) ORDER BY started_at SETTINGS join_use_nulls = 0"
+    "AND r.own_at < s.last_started ORDER BY started_at SETTINGS join_use_nulls = 0"
 )
 # When a process that may have written a session saga's audit rows best effort last beat,
 # on the server's clock as written: a build from the session scope's migration to the
@@ -408,10 +413,9 @@ def _add_restore_carry_parser(sub: Any) -> None:
         action="store_true",
         help="apply although the point is older than the erasures the record holds (its "
         "export less the ledger's 89 days), or than its session erasures (from where the "
-        "audit log held every row, under its retention and a shorter one before, and from "
-        "the last run of a build that wrote their "
-        "audit rows best effort; each then with a session saga's 7 days after it): every "
-        "other kind is carried, and an erasure "
+        "audit log held every row, under its retention and a shorter one before, with a "
+        "session saga's 7 days after it, and from the last run of a build that wrote their "
+        "audit rows best effort): every other kind is carried, and an erasure "
         "requested before then is not. The apply names the line of the record that holds "
         "the refusals of each, says when session erasures may be missing, and exits 3: "
         "send `erasure.request` for its user, namespace or session again",
@@ -419,8 +423,9 @@ def _add_restore_carry_parser(sub: Any) -> None:
     a.add_argument(
         "--checkpoints-after-point",
         action="store_true",
-        help="run again from the steps done before the point each carried erasure the copy "
-        "holds a later checkpoint of, which is refused otherwise: for a backup that copied "
+        help="run again from the steps done before the point (a session's saga from its "
+        "first) each carried erasure the copy holds a later checkpoint of, which is "
+        "refused otherwise: for a backup that copied "
         "the erasure ledger after a saga's later steps, which a checkpoint at or before "
         "the backup's end time shows. A store that is not a restored copy, or a point "
         "earlier than the backup's start, holds such checkpoints too",
@@ -665,9 +670,10 @@ async def _open_sessions(
     ch: Any, held: list[dict[str, Any]], kept: Callable[[str], bool], since: datetime
 ) -> list[dict[str, Any]]:
     """The session erasures the ledger read leaves out that may have deleted turns with no
-    receipt to carry: a session saga writes its `erasure.started` row before any step
-    (`begin_erasure`), and one whose receipt failed until the recovery worker abandoned
-    it, or that the ledger dropped unfinished, has no `erasure.completed` row. Another
+    receipt to carry: each run of a session saga writes an `erasure.started` row before
+    any step (`begin_erasure`, `run_saga`), and one whose receipt failed until the
+    recovery worker abandoned it, or that the ledger dropped unfinished, has no
+    `erasure.completed` row after its last start. Another
     request's receipt stands for it only once it deletes no more (`_SESSIONS_OPEN`). Each
     names its org's `state` when the org is not active."""
     from server.cli.instance_export import stream_rows
@@ -718,11 +724,11 @@ async def _receipts_from(ch: Any) -> datetime:
     last beat of a process that may have (`_BEST_EFFORT_BEAT`; the leader keeps the newest
     beat of each schema version for good, `instances._prune`), plus how long it may have
     taken requests after it, a live window while its beats failed, then its shutdown
-    drain, and how long a saga it requested may run on. A session such a saga erased may
-    have neither row once the ledger drops the saga."""
+    drain. A session such a saga erased may have neither row once the ledger drops the
+    saga. One it requested that this build runs again writes its start row first
+    (`saga.run_saga`), and its receipt before its completed row."""
     from server.core import instances
     from server.erasure.app.saga import SESSION_RECEIPTS_MIGRATION
-    from server.erasure.domain.ledger_sql import SESSION_RUN_DAYS
     from server.erasure.domain.scopes import SESSION_ERASURE_MIGRATION
 
     # The ledger's 6 days of session rows do not narrow it: a saga resumed days after its
@@ -736,11 +742,8 @@ async def _receipts_from(ch: Any) -> datetime:
     row = await ch.query_one(_BEST_EFFORT_BEAT, params)
     if row is None:
         raise ValueError("loom.instances returned no row")
-    # A saga such a build requested and wrote no start row for may run on under this build
-    # (`SESSION_RUN_DAYS`): the recovery worker resumes it with no start row of its own.
     after = instances.live_window_s() + instances.SHUTDOWN_DRAIN_BUDGET_S
-    runs_on = timedelta(days=SESSION_RUN_DAYS)
-    return UNIX_EPOCH + timedelta(milliseconds=int(row["newest_ms"]), seconds=after) + runs_on
+    return UNIX_EPOCH + timedelta(milliseconds=int(row["newest_ms"]), seconds=after)
 
 
 def _start_line(r: dict[str, Any]) -> str:
@@ -980,10 +983,9 @@ async def _apply_refusal(
     receipts_from = _instant(header, "receipts_from", "")
     if point < receipts_from and not past_window:
         return (
-            f"the point {point.isoformat()} is older than 7 days after the last run of a "
-            "build that wrote a session erasure's audit rows best effort "
-            f"({receipts_from.isoformat()}, since a session saga it requested may run on that "
-            "long): a session it erased may have neither row. Pass --past-erasure-window to carry "
+            f"the point {point.isoformat()} is older than the last run of a build that "
+            f"wrote a session erasure's audit rows best effort ({receipts_from.isoformat()}): "
+            "a session it erased may have neither row. Pass --past-erasure-window to carry "
             "every other kind, then send `erasure.request` again for each session erased "
             "since the point"
         )
@@ -1232,10 +1234,9 @@ def _uncarried_sessions(run: _Apply) -> bool:
         )
     if run.point < run.receipts_from:
         lines.append(
-            "  the session erasures an older build requested, to "
-            f"{run.receipts_from.isoformat()} (with the 7 days one may run on under this "
-            "build), are carried only where the ledger or a receipt still held them: that "
-            "build wrote their audit rows best effort"
+            "  the session erasures an older build ran, to "
+            f"{run.receipts_from.isoformat()}, are carried only where the ledger or a "
+            "receipt still held them: that build wrote their audit rows best effort"
         )
     for line in lines:
         print(line)
@@ -1794,8 +1795,10 @@ async def _erasure(run: _Apply, e: dict[str, Any], _held: Any) -> str:
     """The erasure run again under its own id and request time. It skips the steps the
     copy's ledger shows done in a row checkpointed before the point or written by an
     earlier apply of this record (`ledger.trusted_row`), and no others: a table the backup
-    copied before it reached the ledger may lack a later step's deletes. The copy's ledger
-    row then reads completed, with a census of the copy."""
+    copied before it reached the ledger may lack a later step's deletes. A session saga's
+    run skips none: it fences no write, so the turns written after a step ran are in the
+    copy, and its last run deleted them. The copy's ledger row then reads completed, with
+    a census of the copy."""
     from server.erasure.app.saga import audit_namespace, input_from_ledger_row
     from server.erasure.store.ledger import trusted_row
 
@@ -1807,7 +1810,7 @@ async def _erasure(run: _Apply, e: dict[str, Any], _held: Any) -> str:
     applied = {"id": erasure_id, "org": org, "actor": run.actor}
     if await run.ch.query_one(_APPLY_COMPLETED, params=applied):
         return "skipped: completed in the copy by an earlier apply"
-    done = set(trusted["done"]) if trusted is not None else set()
+    done = set(trusted["done"]) if trusted is not None and e["scope_type"] != "session" else set()
     if not run.apply:
         return f"{WOULD} ({len(done)} steps done in the copy)" if done else WOULD
     out = await _rerun(e, done, run.actor)
@@ -1834,7 +1837,6 @@ async def _rerun(e: dict[str, Any], done: set[str], actor: str) -> Any:
     """The saga of erasure `e` run past the steps `done` and those `_not_restored`, its
     ledger rows written as `actor`."""
     from server.erasure.app.saga import (
-        audit_started,
         input_from_ledger_row,
         request_row_template,
         run_saga,
@@ -1856,10 +1858,8 @@ async def _rerun(e: dict[str, Any], done: set[str], actor: str) -> Any:
         attempts=1,
         mirror_marked=bool(e["mirror_marked"]),
     )
-    if input_obj.scope_type == "session":
-        # The copy's audit log holds no start of it: one before any step, as a request
-        # writes it, so an export of the copy refuses on the rerun until it completes.
-        await audit_started(input_obj, row, str(e["id"]), strict=True)
+    # A session saga's run writes its start before any step (`run_saga`): an export of the
+    # copy refuses on the rerun until it completes.
     async with saga_session():
         return await run_saga(
             input=input_obj,

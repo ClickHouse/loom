@@ -136,6 +136,7 @@ def saga_runner(monkeypatch: pytest.MonkeyPatch) -> Any:
             erasure_id=erasure_id,
             requested_at=now,
             previously_completed=set(),
+            started=True,
         )
         assert out.status == "completed", out.failure_reason
         assert [s.step for s in out.steps] == order

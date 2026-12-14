@@ -5619,30 +5619,30 @@ full stop covers it.
      serve. The mixed-version gate checks that a schema the base build registered gains
      the fields and that the base build still records into it.
 
-287. **A session erasure's audit rows around its ledger rows** (migration
+288. **A session erasure's audit rows around its ledger rows** (migration
      `239_session_erasure_receipts.sql`, no schema change: its number tells N's heartbeats
      from N-1's): N writes a session saga's `erasure.started` audit row before its
-     `in_progress` row and fails the request when the write fails, and its
+     `in_progress` row and fails the request when the write fails, another before the
+     steps of each run again, failing that run, and its
      `erasure.completed` row before the completed ledger row, recording the saga `failed`
      when that write fails, which the recovery worker runs again.
      `loom restore-carry export` refuses while the ledger no longer holds a session saga whose
-     `erasure.started` row neither its own `erasure.completed` row nor another request's of
-     the session from 7 days after the start on closes. N-1 writes
+     last `erasure.started` row neither its own later `erasure.completed` row nor another
+     request's of the session from 7 days after the first start on closes. N-1 writes
      both after those rows and passes a failed write, so a session erasure N-1 ran may have
      neither once the ledger's 6 days have passed, and the export neither carries nor names
      it. N-1 here is a build from migration `205_session_erasure.sql`, which brought the
      session scope, to 238: a deployment upgraded from 1.4 by the full stop ran none
      before N. The export's file holds session erasures from the last beat of such a
      process in `loom.instances`, or of an older one after migration 205 was applied (a
-     rollback past it), plus a live window, the shutdown drain and the 7 days a session
-     saga N-1 requested may run on under N, whose recovery worker resumes it with no start
-     row of its own (`receipts_from`), and
-     the apply refuses a point before then. With
+     rollback past it), plus a live window and the shutdown drain (`receipts_from`), and
+     the apply refuses a point before then: N's recovery worker writes the start row of a
+     session saga N-1 requested before running it again. With
      `--past-erasure-window` it carries the rest and exits 3: send `erasure.request` again
      for each session N-1 erased since the point
      ([restore-carry](../operations/backup-and-recovery.md#a-backup-from-before-a-delete)).
      A rollback changes no data, and N's export after it holds session erasures from the
-     rollback's last N-1 beat on, with the window, the drain and the 7 days.
+     rollback's last N-1 beat on, with the window and the drain.
      N's reconcile pass writes a `retention.audit_log_ttl` audit row before an ALTER that
      changes the audit log's delete retention, which waits when the row fails, and
      another once a pass sees the TTL carry it, or carry days no row explains, or when no

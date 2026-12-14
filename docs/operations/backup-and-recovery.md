@@ -658,13 +658,17 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   it, as long as the audit log keeps the row (`LOOM_RETENTION_AUDIT_LOG_DAYS` as the server
   installed it, for good at 0): a session saga writes that row before its completed row, and
   fails when the write fails
-  ([one session](../features/memory/retention-and-erasure.md#one-session)). The export also
+  ([one session](../features/memory/retention-and-erasure.md#one-session)). A run again of
+  the saga, as after a completed row that failed, writes another, and the file holds the
+  last: that run deleted the turns written to the session since the one before. The export also
   refuses while the ledger no longer holds a session saga that wrote its `erasure.started`
   row and that no receipt closes: one whose receipt failed until the recovery worker
   abandoned it, one the ledger dropped unfinished, or a request that failed after the row,
-  as long as the audit log keeps the row. Its own `erasure.completed` row closes it, and so
-  does another request's of the session from 7 days after the start on, once the saga
-  deletes no more: one before then may be followed by the saga's resumed deletes. A
+  as long as the audit log keeps the row. Each run of the saga writes a start row before
+  its steps, a resumed one too, and one not written fails the run before any delete. Its
+  own `erasure.completed` row from its last start on closes it, and so does another
+  request's of the session from 7 days after its first start on, once the saga deletes no
+  more: one before then may be followed by the saga's resumed deletes. A
   request for it again also removes the turns written to the session since. It names each,
   with its org's state when the org is suspended and the time from which a receipt closes
   it: start the deployment, resume a suspended org, send `erasure.request` for the session
@@ -700,9 +704,8 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   both audit rows after the ledger's and passed a failed write, so a session it erased may
   have neither once the ledger drops the saga: the file holds session erasures from the
   last beat of such a build's process in `loom.instances`, which keeps it for good, plus
-  the time it may have run on after it and the 7 days a session saga it requested may
-  run on under this build, whose recovery worker resumes it with no start row of its own
-  (`receipts_from`). A build before 205, 1.4's among
+  the time it may have run on after it (`receipts_from`): this build's recovery worker
+  writes the start row of a session saga it requested before running it again. A build before 205, 1.4's among
   them, erased no session: its beats set that bound only after migration 205 was applied,
   as after a rollback past it. Any other erasure requested
   before those 89 days is not in it:
@@ -733,7 +736,9 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   user wrote after it. With `--point` the backup's start time, a checkpoint at or before
   the backup's end (`end_time` in `system.backup_log`) is one the backup copied after a
   saga's later steps: pass `--checkpoints-after-point`, and each runs again from the
-  steps done before the point. A checkpoint after the backup's end says the store is not
+  steps done before the point. A session's saga runs every step again: it fences no
+  write, so the copy holds the turns written after a step ran, which its last run
+  deleted. A checkpoint after the backup's end says the store is not
   that backup's copy, and a Lite copy of a stopped directory shows none. One an apply of
   the file completed is not counted. The dry run does not run the erasures, so it lists
   an entry a carried erasure removes as it would issue it; the apply runs the erasures
@@ -741,7 +746,7 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   unread, a point later than the export, and a run while a worker reported a pass within
   two lease terms (a minute by default) or a process's heartbeat is live. A point older than the erasures the file holds,
   than the session erasures the file holds (7 days after the audit log's bound),
-  or than 7 days after the last run of such an older build, is refused too;
+  or than the last run of such an older build, is refused too;
   `--past-erasure-window` carries every other kind and the session erasures the ledger
   or a receipt still held, and says the others are not carried. The apply names each
   erasure whose refusals the file holds from the point on and which it does not carry,

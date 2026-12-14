@@ -60,10 +60,10 @@ def _ms(at: datetime) -> int:
 
 def _after_beat(instances: Any) -> timedelta:
     """How long after an older build's last beat `receipts_from` falls: a live window while
-    its beats failed, its shutdown drain, and the 7 days a session saga it requested may
-    run on under this build, which resumes it with no start row."""
+    its beats failed and its shutdown drain. This build writes the start row of a session
+    saga it requested before running it again."""
     window = instances.live_window_s() + instances.SHUTDOWN_DRAIN_BUDGET_S
-    return timedelta(seconds=window, days=7)
+    return timedelta(seconds=window)
 
 
 def _change(
@@ -2008,9 +2008,8 @@ def test_a_point_before_an_older_build_last_ran_is_refused_unless_asked(
 ) -> None:
     """A build from migration 205 to 238 wrote a session erasure's audit rows best
     effort, so one it ran may have neither once the ledger drops the saga, whatever the
-    audit log keeps. The record holds session erasures from that build's last beat,
-    the time it may have run on after it and a session saga's 7 days; a point before
-    then is refused."""
+    audit log keeps. The record holds session erasures from that build's last beat and
+    the time it may have run on after it; a point before then is refused."""
     from server.core import instances
 
     out = tmp_path / "carry.jsonl"
@@ -2032,9 +2031,9 @@ def test_a_point_before_an_older_build_last_ran_is_refused_unless_asked(
     before = cutover - timedelta(seconds=1)
     assert _run(out, apply=True, ch=copy.ch, point=before) == 2
     err = capsys.readouterr().err
-    assert "older than 7 days after the last run of a build that wrote a session" in err
+    assert "older than the last run of a build that wrote a session" in err
     assert (
-        f"best effort ({cutover.isoformat()}, since a session saga" in err
+        f"best effort ({cutover.isoformat()}): a session it erased" in err
         and "--past-erasure-window" in err
     )
     assert copy.issued == []
@@ -2043,27 +2042,26 @@ def test_a_point_before_an_older_build_last_ran_is_refused_unless_asked(
     )
     assert rc == restore_carry.UNCARRIED_EXIT
     captured = capsys.readouterr()
-    assert f"older build requested, to {cutover.isoformat()} (with the 7 days" in captured.out
+    assert f"older build ran, to {cutover.isoformat()}, are carried only" in captured.out
     assert "the record may lack session erasures since the point" in captured.err
     # From the cutover on, the record holds them all.
     assert _run(out, apply=False, ch=copy.ch, point=cutover) == 0
     captured = capsys.readouterr()
     assert "older build" not in captured.out + captured.err
-    # Within a saga's 7 days of an older build's run, the bound is past the export: every
-    # point is refused.
+    # Within an older build's live window and drain of its beat, the bound is past the
+    # export: every point is refused.
     recent = tmp_path / "recent.jsonl"
-    assert asyncio.run(restore_carry.export(_store(older_build=timedelta(days=1)), recent)) == 0
+    assert asyncio.run(restore_carry.export(_store(older_build=timedelta(seconds=1)), recent)) == 0
     header = json.loads(recent.read_text().splitlines()[0])
     bound = datetime.fromisoformat(header["receipts_from"])
     assert bound > datetime.fromisoformat(header["exported_at"])
     assert _run(recent, apply=True, ch=copy.ch, point=NOW - timedelta(hours=1)) == 2
-    assert f"best effort ({bound.isoformat()}, since a session saga" in capsys.readouterr().err
+    assert f"best effort ({bound.isoformat()}): a session" in capsys.readouterr().err
 
 
 def test_the_exports_bounds_hold_however_long_its_scans_take(tmp_path: Path) -> None:
     """90 s of scans between the export's clock read and its heartbeat query leave the
-    cutoff at the older build's beat itself, plus its live window, drain and a session
-    saga's 7 days. The ledger's and the audit log's bounds are taken on the server's
+    cutoff at the older build's beat itself, plus its live window and drain. The ledger's and the audit log's bounds are taken on the server's
     clock once every scan ended, the open starts' scan from the retention's bound on the
     same clock."""
     from server.core import instances
@@ -2221,42 +2219,32 @@ _SESSION = {
 
 
 def test_a_carried_session_erasure_runs_again(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """A session's erasure records no refusal: no scope of the record waits on it. Its
     rerun's ledger rows, which leave 7 days after their request, are written at the
-    apply's time, for a later apply to read."""
-    from server.observability import audit
+    apply's time, for a later apply to read. Its run writes its start row before any step,
+    as every run of a session saga does (`run_saga`), and skips no step the copy shows
+    done: the saga fences no write, so the copy holds the turns written after a step ran,
+    which its last run deleted."""
+    from server.erasure.app.saga_steps import SESSION_STEPS
 
-    copy = _Copy(monkeypatch, _copy())
-    down = [True]
-
-    async def started(**kwargs: Any) -> str:
-        if down[0]:
-            raise RuntimeError("audit log unavailable")
-        copy.issued.append((kwargs["event_type"], kwargs))
-        return ""
-
-    monkeypatch.setattr(audit, "emit_strict", started)
+    ledger = _ledger("in_progress", [n for n, _ in SESSION_STEPS]) | {"saga_scope": "session"}
+    copy = _Copy(
+        monkeypatch,
+        _copy(RecordingCH().on("AND (last_checkpoint_at < {before:DateTime}", [ledger])),
+    )
     old = {"requested_at": _iso(NOW - timedelta(days=20))}
     entry = _erasure(AFTER) | _SESSION | old
     path = _record(tmp_path, entry)
-    # Its start before any step, as a request writes it: none written, no step runs.
-    assert _run(path, apply=True, ch=copy.ch) == 1
-    assert copy.issued == []
-    down[0] = False
+    assert _run(path, apply=False, ch=copy.ch) == 0
+    assert f"{entry['id']} (o session) at {_iso(AFTER)}: would issue\n" in capsys.readouterr().out
     assert _run(path, apply=True, ch=copy.ch) == 0
-    (_, start), (name, saga) = copy.issued
-    # As a request writes it: the scope, the requester, the run's actor.
-    assert start["actor"] == saga["row"]["actor"] and start["request_id"] == entry["id"]
-    assert start["actor"].startswith(f"{restore_carry.ACTOR}/")
-    assert start["subject"] == {
-        "erasure_id": entry["id"],
-        "scope_type": "session",
-        "scope_value": _SESSION["scope_value"],
-        "requester": entry["requester"],
-    }
-    assert name == "erasure" and saga["requested_at"] >= NOW.replace(tzinfo=None)
+    ((name, saga),) = copy.issued
+    assert name == "erasure" and "started" not in saga
+    assert saga["previously_completed"] == restore_carry._not_restored()
+    assert saga["row"]["actor"].startswith(f"{restore_carry.ACTOR}/")
+    assert saga["requested_at"] >= NOW.replace(tzinfo=None)
     assert saga["row"]["requested_at"] == saga["requested_at"]
 
 
@@ -2799,7 +2787,8 @@ def test_the_open_sessions_read_names_a_start_no_receipt_of_its_session_follows(
     closes it, and so does a later request's of its session, however the request spelled
     the scope, from 7 days after the start on, when the started saga deletes no more; an
     earlier one, one before then, or another org's does not, and another scope's start is
-    no session's. A start row as a request writes it is read the same way."""
+    no session's. A run again writes another start, which only a receipt after it closes.
+    A start row as a request writes it is read the same way."""
     from server.erasure.api.erasure import ErasureRequestInput
     from server.erasure.app import saga
     from server.observability.audit import audit_row
@@ -2859,6 +2848,15 @@ def test_the_open_sessions_read_names_a_start_no_receipt_of_its_session_follows(
         audit("erasure.completed", "e-17", "2026-01-01 00:09:01", "s11"),
         # Another org's start of the same id is not closed by this org's receipt.
         audit("erasure.started", "e-17", "2026-01-01 00:10:00", "s11", org="p"),
+        # Run again after its receipt, as after a completed row that failed: the run's
+        # start is closed only by a receipt after it.
+        audit("erasure.started", "e-18", "2026-01-01 00:11:00", "s12"),
+        audit("erasure.completed", "e-18", "2026-01-01 00:11:05", "s12"),
+        audit("erasure.started", "e-18", "2026-01-01 00:20:00", "s12"),
+        audit("erasure.started", "e-19", "2026-01-01 00:12:00", "s13"),
+        audit("erasure.completed", "e-19", "2026-01-01 00:12:05", "s13"),
+        audit("erasure.started", "e-19", "2026-01-01 00:21:00", "s13"),
+        audit("erasure.completed", "e-19", "2026-01-01 00:21:05", "s13"),
     ]
     setup.append(audit("erasure.started", "e-11", "2025-12-01 00:00:00", "s8"))
     # Written by the request's own writer, in another spelling; closed by a receipt.
@@ -2885,6 +2883,7 @@ def test_the_open_sessions_read_names_a_start_no_receipt_of_its_session_follows(
         ("e-6", "o", scope("s5"), "2026-01-01 00:04:00"),
         ("e-14", "o", scope("s10"), "2026-01-01 00:08:00"),
         ("e-17", "p", scope("s11"), "2026-01-01 00:10:00"),
+        ("e-18", "o", scope("s12"), "2026-01-01 00:11:00"),
     ]
     older = clickhouse_local.run(
         setup, restore_carry._SESSIONS_OPEN, {"since": datetime(1970, 1, 1), "run_days": 7}
@@ -2948,11 +2947,12 @@ def test_the_best_effort_beat_is_of_a_session_build_or_an_older_one_after_the_sc
     __import__("tests.unit.clickhouse_local", fromlist=["CLICKHOUSE"]).CLICKHOUSE is None,
     reason="clickhouse binary not installed",
 )
-def test_the_session_receipts_read_keeps_the_first_of_each_id() -> None:
-    """On clickhouse-local, against audit_log as schema.sql has it. A crash between a
-    session saga's receipt and its completed row, or an apply's rerun, writes another
-    receipt under its id: the first stands, with the request time it names. One an
-    older build wrote names none."""
+def test_the_session_receipts_read_keeps_the_last_run_of_each_id() -> None:
+    """On clickhouse-local, against audit_log as schema.sql has it. A completed row that
+    failed after a session saga's receipt, or an apply's rerun, runs the saga again, which
+    deletes the turns written since and writes another receipt under its id: the last
+    stands, with the requester and request time the first names. One an older build
+    wrote names none."""
     from server.observability.audit import audit_row
     from tests.unit import clickhouse_local
 
@@ -2977,8 +2977,8 @@ def test_the_session_receipts_read_keeps_the_first_of_each_id() -> None:
     rows = clickhouse_local.run(setup, restore_carry._SESSION_ERASURES)
     got = [(r["id"], r["requester"], r["requested_at"], r["completed_at"][:19]) for r in rows]
     assert got == [
-        ("e-1", "u1", "2025-12-28T09:00:00+00:00", "2026-01-01 00:00:05"),
         ("e-2", "u1", "", "2026-01-01 00:10:00"),
+        ("e-1", "u1", "2025-12-28T09:00:00+00:00", "2026-01-02 00:00:00"),
     ]
 
 
