@@ -715,6 +715,22 @@ def test_a_file_over_the_size_limit_or_not_utf8_keeps_none_of_its_edits(
     _apply(world, out.diff)
 
 
+def test_a_changed_file_over_the_size_limit_does_not_cap_the_read(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(build_mod.settings, "code_ingest_max_file_bytes", 200)
+    _add(world, {"app/big.py": BIG})
+    world.includes["app/big.py"] = frozenset({"pkg/models.py"})
+    code = ("app/use.py", "pkg/__init__.py", "pkg/models.py")
+    # one byte past the other code files: counting the oversized file caps the plan
+    monkeypatch.setattr(build_mod, "MAX_READ_BYTES", sum(len(FILES[p]) for p in code) + 1)
+    out = _call(name="Foo", changed_paths=["app/big.py"])
+    assert out.verdict == "review_unresolved" and "bytes_capped" not in out.causes
+    assert ("app/big.py:0:", "file_too_large") in [(u.site, u.cause) for u in out.unresolved]
+    assert [f.path for f in out.files] == ["app/use.py", "pkg/__init__.py", "pkg/models.py"]
+    _apply(world, out.diff)
+
+
 @pytest.mark.parametrize("cut", ["size_limit", "read_bytes"])
 def test_text_and_notebooks_past_a_limit_are_left_unread_and_keep_the_diff(
     world: World, monkeypatch: pytest.MonkeyPatch, cut: str
@@ -1003,6 +1019,21 @@ def test_an_offset_past_the_files_is_a_422(world: World) -> None:
         _call(name="Foo", offset=4)
 
 
+def test_format_patch_with_an_offset_returns_every_file(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(limits, "PAGE_TOKENS", 1)
+    monkeypatch.setattr(reply_mod.patch, "page_tokens", lambda start, lists: 1)
+    whole = _call(name="Foo", format="patch", changed_paths=["app/use.py"])
+    paged = _call(name="Foo", format="patch", changed_paths=["app/use.py"], offset=1)
+    assert paged.next_offset is None and paged.diff == whole.diff
+    assert [f.path for f in paged.files] == [f.path for f in whole.files]
+    assert paged.unresolved == whole.unresolved and paged.unresolved
+    # an offset past the files is still the whole plan: patch does not page
+    past = _call(name="Foo", format="patch", changed_paths=["app/use.py"], offset=50)
+    assert past.diff == whole.diff and past.next_offset is None
+
+
 def test_a_page_blob_that_does_not_match_answers_503(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1099,6 +1130,64 @@ def test_a_late_parse_lands_in_the_facts_cache(monkeypatch: pytest.MonkeyPatch) 
     got = asyncio.run(go())
     assert got.late == ["a.py"] and got.facts == {}
     assert parse_pool._FACTS.get(parse_pool._key(item)) is not None
+
+
+def test_a_subclass_in_a_late_definition_file_keeps_the_plan(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Foo.size lives in pkg/models.py, which also defines Sub. The definition file's
+    first parse misses the window and is cached when it finishes; the family follow
+    reads those facts. The plan keeps the rename."""
+    source = FILES["pkg/models.py"] + b"\nclass Sub(Foo):\n    pass\n"
+    _add(world, {"pkg/models.py": source})
+    owner = index_reads.def_of(ROWS["Foo"][0])
+    sub = index_reads.def_of(_row("pkg.models::Sub", "class", "pkg/models.py", 12, 13))
+
+    async def family(*args: Any, **kwargs: Any) -> Family:
+        return Family(
+            owner=owner,
+            subclasses=(sub,),
+            bases=(),
+            external_bases=(),
+            overriders=(),
+            overridden=(),
+            complete=True,
+        )
+
+    monkeypatch.setattr(index_reads, "family", family)
+    parse_pool._FACTS.clear()
+    release = threading.Event()
+    real = parse_pool.file_facts
+
+    def slow(path: str, *args: Any) -> Any:
+        if path == "pkg/models.py" and not release.is_set():
+            release.wait(10)
+        return real(path, *args)
+
+    real_for = parse_pool.facts_for
+
+    async def spy(items: Any, *, deadline: float) -> Any:
+        got = await real_for(items, deadline=deadline)
+        if any(item.path == "pkg/models.py" for item in items) and "pkg/models.py" in got.late:
+            release.set()
+            item = next(item for item in items if item.path == "pkg/models.py")
+            for _ in range(100):
+                if parse_pool._cached(item) is not None:
+                    break
+                await asyncio.sleep(0.02)
+        return got
+
+    monkeypatch.setattr(parse_pool, "file_facts", slow)
+    monkeypatch.setattr(parse_pool, "facts_for", spy)
+    monkeypatch.setattr(build_mod, "PARSE_WINDOW_S", 0.5)
+    parse_pool.bounded_parse.parse(parse_pool.declaration.parser_for("python"), b"x = 1\n")
+    try:
+        out = _call(name="pkg/models.py:5", new_name="length")
+    finally:
+        release.set()
+    assert out.files and "parse_deadline" not in out.causes, (out.causes, out.unresolved)
+    assert "+    def length(self):" in out.diff
+    _apply(world, out.diff)
 
 
 def test_a_retry_keeps_the_request_start_deadline(

@@ -310,7 +310,9 @@ async def _planned(b: _Build, live: asyncio.Task[tuple[frozenset[str], Layout | 
     await _parse(b, {p: b.names_for(p) for p in parsed if p in b.sources and p not in b.facts})
     await _follow(b, [(p, ()) for p in sorted(b.family_files)])  # every subclass's bases
     b.live, b.layout = await live
-    if late_defs := {d.path for d in b.index().target} & set(b.late):
+    # `late` keeps a path whose first parse missed the window. A later parse of that
+    # file, a subclass defined beside the member, can fill `facts` from the cache.
+    if late_defs := ({d.path for d in b.index().target} & set(b.late)) - set(b.facts):
         return assemble.unparsed_definition(late_defs, b.head, info)
     placed = place(b.index(), b.facts)
     # A nested target's other files were read for mentions alone, and no class family for
@@ -535,8 +537,10 @@ async def _file_states(
     """Each code candidate's blob at as_of and its state, its content read; None when
     `code` holds more than MAX_READ_BYTES. `mention_only` is read within what `code`
     leaves, and one left unread is `mentions_capped`. A file with no blob at as_of is
-    dropped; a code file over the index's size limit, or no UTF-8, is a failed file; one
-    the index does not hold is outside it, or a mention when its denylist refuses it.
+    dropped; a code file over the index's size limit is a failed file before any other
+    state, so a path the caller changed is not read either. A file that is no UTF-8 is a
+    failed file; one the index does not hold is outside it, or a mention when its
+    denylist refuses it.
     The blobs of `later`, the text and unsupported candidates, are only looked up here
     (`_read_last`)."""
     req = b.req
@@ -559,11 +563,11 @@ async def _file_states(
         if path not in meta:
             continue
         oid, size = meta[path]
-        if path in req.changed:
-            states[path] = "changed"
-        elif size > settings.code_ingest_max_file_bytes:
+        if size > settings.code_ingest_max_file_bytes:
             b.facts[path] = failed_facts(path, oid, b.t.grammar, b.names, "too_large")
             continue
+        if path in req.changed:
+            states[path] = "changed"
         elif path not in rows:
             outside.append(path)
         elif rows[path]["blob_sha"] != oid:

@@ -11,7 +11,7 @@ from __future__ import annotations
 import logging
 import re
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Any
 
 from server.code.api.models_rename import (
@@ -61,11 +61,14 @@ class Ask:
 
 
 async def reply(plan: Plan, ask: Ask, blobs: Mapping[str, bytes]) -> Page:
-    """The page of `plan` at `ask.offset`. `blobs` holds old contents a fresh build still
-    has, by blob id; the rest are read from the mirror. ValidationError for an offset past
-    the plan's files; OverloadedError when a page's blob is missing or does not give the
-    plan's new blob."""
+    """The page of `plan` at `ask.offset`, or every file when `ask.patch`. `blobs` holds
+    old contents a fresh build still has, by blob id; the rest are read from the mirror.
+    ValidationError for an offset past the plan's files; OverloadedError when a page's
+    blob is missing or does not give the plan's new blob."""
     files = plan.files
+    if ask.patch:
+        # one reply of every file: offset pages the json form only
+        ask = replace(ask, offset=0)
     if ask.offset > len(files):
         raise ValidationError(f"offset: beyond the plan's {len(files)} files")
     base = list(plan.causes)
