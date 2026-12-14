@@ -92,6 +92,8 @@ def _passage(now: datetime, version: int, revision: int) -> dict[str, Any]:
         "doc_version": version,
         "ingested_at": now,
         "user_id": "-",
+        "hidden_reason": "",
+        "hidden": 0,
     }
 
 

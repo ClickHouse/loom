@@ -543,7 +543,7 @@ async def test_rows_pick_a_live_document_behind_and_a_deleted_one_whose_record_l
             "revision": 1,
             "parse_version": anchor_reconcile.anchor_grammar.PARSE_VERSION,
             "rules_digest": "",
-            "inputs_sha256": anchor_reconcile.anchor_grammar.row_inputs([], 0),
+            "inputs_sha256": anchor_reconcile.anchor_grammar.row_inputs([], 0, ""),
             "repo_ids": [],
             "scope_via": "none",
             "scope_ref": "",
@@ -580,6 +580,7 @@ async def test_rows_pick_a_live_document_behind_and_a_deleted_one_whose_record_l
             "content_sha256": "h",
             "tags": [],
             "auto_anchors_off": 0,
+            "hidden_json": "",
             "superseded_at": gone,
         }
 
@@ -619,7 +620,7 @@ async def test_a_loom_repo_name_configured_later_is_rescoped(
         "doc_version": 1,
         "parse_version": anchor_reconcile.anchor_grammar.PARSE_VERSION,
         "rules_digest": "",
-        "inputs_sha256": anchor_reconcile.anchor_grammar.row_inputs([], 0),
+        "inputs_sha256": anchor_reconcile.anchor_grammar.row_inputs([], 0, ""),
         "repo_ids": [],
         "scope_via": "frontmatter",
         "scope_ref": "acme/widgets",
@@ -631,6 +632,7 @@ async def test_a_loom_repo_name_configured_later_is_rescoped(
         "version": 1,
         "tags": [],
         "auto_anchors_off": 0,
+        "hidden_json": "",
     }
     rules = anchor_reconcile._Rules(ORG)
     assert await anchor_reconcile.needs(ORG, cur, doc, rules) is False

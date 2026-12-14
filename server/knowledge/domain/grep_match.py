@@ -10,6 +10,7 @@ lowers them; a pattern with no such literal keeps every document. RE2 on each li
 from __future__ import annotations
 
 import time
+from bisect import bisect_right
 from collections.abc import Iterable, Iterator
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -47,6 +48,9 @@ class DocText:
     # False for a hit row whose text was not served: it counts in stop positions, not in
     # scanned_documents.
     counted: bool = True
+    # The hidden passages the served text lists, as (first line, last line, reason) in
+    # line order: a matching line inside one is labelled with its reason.
+    hidden: tuple[tuple[int, int, str], ...] = ()
 
 
 @dataclass(frozen=True)
@@ -57,6 +61,7 @@ class Found:
     text: str
     before: tuple[str, ...]
     after: tuple[str, ...]
+    hidden: str = ""  # the reason of the listed hidden passage the line lies in
 
 
 @dataclass(frozen=True)
@@ -203,10 +208,17 @@ def _document_lines(
                 _cut(lines[n - 1], start),
                 tuple(_cut(lines[k], 0) for k in range(lo - 1, n - 1)),
                 tuple(_cut(lines[k], 0) for k in range(n, hi)),
+                _hidden_at(row.hidden, n),
             )
         )
         shown = max(n, hi)
     return found
+
+
+def _hidden_at(passages: tuple[tuple[int, int, str], ...], line: int) -> str:
+    """The reason of the passage of `passages` that holds `line`; '' outside them."""
+    i = bisect_right(passages, line, key=lambda p: p[0]) - 1
+    return passages[i][2] if i >= 0 and passages[i][1] >= line else ""
 
 
 def _cut(line: str, start: int) -> str:

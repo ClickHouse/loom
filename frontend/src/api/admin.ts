@@ -3,6 +3,7 @@
 // still import from `api.ts`.
 import { post } from "../api";
 import type { BudgetStatus, ClaimReleaseResponse, ConnectedAgentRow, Identity, RequestOpts } from "../api";
+import type { DocumentRulesOut } from "./knowledge";
 
 /** One row of the coding agent's own spend (`server/insights/api/models_cost.py`). */
 export interface AgentSpendRow {
@@ -312,6 +313,9 @@ export interface NamespaceInfo {
   kind?: "memory" | "code" | "qa" | "bench";
   /** "restricted": only a named-namespace ADMIN token with a direct grant may update it. */
   classification?: "standard" | "restricted" | null;
+  /** The repository its documents describe when they name none, and whether their names
+   *  written as code become anchors; absent from a server without them. */
+  document_rules?: DocumentRulesOut | null;
   created_at: string;
   updated_at: string;
 }
@@ -371,9 +375,23 @@ export interface NamespaceRegisterFields {
   curator_mode?: CuratorMode;
   /** Omit to keep the stored rule. */
   review_policy?: "off" | "independent";
+  /** The repository the namespace's documents describe when they name none; "" clears it.
+   *  Omit to keep the stored one. */
+  document_repo?: string;
+  /** Whether names written as code in its documents become anchors. Omit to keep it. */
+  document_auto_anchors?: boolean;
 }
 
-type RegisterResult = { registered: boolean; namespace: string; updated_at: string; visibility?: string };
+export type RegisterResult = {
+  registered: boolean;
+  namespace: string;
+  updated_at: string;
+  visibility?: string;
+  /** The fields the server did not read (a build a release behind names the new ones). */
+  ignored_args?: string[];
+  /** The document rules as stored, when the call named one. */
+  document_rules?: DocumentRulesOut | null;
+};
 
 /** Register or update the namespace. Doubles as the flag-flip op: a
  * re-register with a different flag value supersedes the prior row. */
@@ -431,6 +449,12 @@ export async function registerNamespace(
   }
   if (opts.review_policy !== undefined) {
     body["review_policy"] = opts.review_policy;
+  }
+  if (opts.document_repo !== undefined) {
+    body["document_repo"] = opts.document_repo;
+  }
+  if (opts.document_auto_anchors !== undefined) {
+    body["document_auto_anchors"] = opts.document_auto_anchors;
   }
   return post("/v1/namespace.register", body);
 }

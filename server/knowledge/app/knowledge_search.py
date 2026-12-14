@@ -33,8 +33,8 @@ from server.knowledge.api.models_live_search import (
     LiveSourceOutcome,
     LiveSourceRef,
 )
-from server.knowledge.app import gaps as gaps_app
 from server.knowledge.app import (
+    document_rules,
     hit_documents,
     hit_marks,
     lexical_leg,
@@ -42,6 +42,7 @@ from server.knowledge.app import (
     source_publication,
     vector_index_read,
 )
+from server.knowledge.app import gaps as gaps_app
 from server.knowledge.app.marks_read import Key
 from server.knowledge.app.readable import readable_namespaces
 from server.knowledge.app.source_access import ReadPlan
@@ -281,6 +282,8 @@ class SearchRequest:
 
 
 async def handle_knowledge_search(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
+    if input.include_hidden:  # before any read
+        document_rules.require_person("include_hidden", reason="include_hidden_person_only")
     # Under the Postgres authority every ClickHouse read below counts on one of the org's
     # scan slots, as a memory search's do.
     with scan_slots.counting(input.org):
@@ -749,6 +752,7 @@ def _cursor_digest(input: KnowledgeSearchInput) -> str:
     # In the digest only when the request sets one, so a cursor of a request that sets
     # neither reads the same on a build without these fields.
     exact = tuple(name for name in ("match", "contains") if _narrows(input, name))
+    exact += ("include_hidden",) if input.include_hidden else ()
     return filters_digest(
         {
             "tokens": knowledge_bm25.tokenize(input.query),
@@ -881,6 +885,7 @@ def _namespaces_search(
             recent=recent,
             after=after if recent else None,
             brute_force=input.brute_force,
+            include_hidden=input.include_hidden,
         )
         return await collect(
             base,
@@ -1027,6 +1032,7 @@ def _as_search_hits(results_per_ns: list[tuple[str, list[ChunkHit]]]) -> list[_S
                 locator=h.locator,
                 keys_matched=list(h.keys_matched),
                 noise=h.noise,
+                hidden=h.hidden,
             )
             hit._context = h.context  # per hit: two versions of one chunk carry their own
             hit._stored_at = h.stored_at

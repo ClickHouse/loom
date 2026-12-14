@@ -9,6 +9,7 @@ from typing import Any, Literal
 from server.core.errors import caller_text
 from server.core.paths import SCHEMA_SQL
 from server.insights.api.models_ops import (
+    ExtractorRoute,
     OpCapability,
     OpsCapabilitiesInput,
     OpsCapabilitiesOutput,
@@ -782,11 +783,13 @@ async def handle_projection_failures_retry(
 
 
 async def handle_ops_capabilities(input: OpsCapabilitiesInput) -> OpsCapabilitiesOutput:
+    from server.knowledge.app import extractors
     from server.observability.budgets import held_budget_ms
     from server.observability.consumer import current_consumer
     from server.operations.capabilities import capability_snapshot
 
     snap = capability_snapshot()
+    routes = extractors.hidden_text_routes() or ()
     # the consumer this request resolves to (token claim, else the body's `consumer`, else
     # the subject class), as enforcement resolves it for every request
     consumer = current_consumer()
@@ -807,4 +810,11 @@ async def handle_ops_capabilities(input: OpsCapabilitiesInput) -> OpsCapabilitie
             OpCapability(name=name, **spec, **held(name, spec))
             for name, spec in snap["ops"].items()
         ],
+        extractors=[
+            ExtractorRoute(setting=r.setting, formats=list(r.formats), hidden_text=r.hidden_text)
+            for r in routes
+        ],
+        hidden_text_unchecked=sorted(
+            {f for r in routes if r.hidden_text is False for f in r.formats}
+        ),
     )

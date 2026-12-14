@@ -337,6 +337,7 @@ async def _text_page(q: search.HybridSearchQuery, ch: search._CHClient) -> Lexic
     the best of its scores, and the row read returns one row of it. The group
     statement returns rows, so a key repeated among a group's nearest rows fills its
     places once and the page is shorter by the repeats."""
+    # served: hidden_text.served
     where, common = await search._where(q, ch)
     scored = {
         **common,
@@ -352,6 +353,7 @@ async def _text_page(q: search.HybridSearchQuery, ch: search._CHClient) -> Lexic
     _count(plan.resolution)
 
     async def group() -> list[dict[str, Any]]:
+        # served: hidden_text.served
         return await lexical.tie_group(ch, where, scored, bits=plan.bits, places=plan.places)
 
     return await _page(
@@ -406,6 +408,7 @@ class _Postings:
             tokens=len(self.q.tokens),
             window=self.window,
             shared_only=self.q.shared_only,
+            include_hidden=self.q.include_hidden,
             key_set=self.where if self.narrowed else (),
             after=self.after,
         )
@@ -440,9 +443,9 @@ def _id(ranked: dict[str, Any]) -> _Id:
 
 
 async def _narrowed(q: search.HybridSearchQuery, ch: search._CHClient) -> bool:
-    """Whether the request's WHERE over loom.chunks holds a term beside its scope's and
-    `shared_only`'s, which the postings carry: a filter of the request, whichever
-    `search._filters` renders, or the copies of a source that are withheld."""
+    """Whether the request's WHERE over loom.chunks holds a term beside its scope's,
+    `shared_only`'s and `hidden = 0`, which the postings carry: a filter of the request,
+    whichever `search._filters` renders, or the copies of a source that are withheld."""
     filters, _ = search._filters(dataclasses.replace(q, shared_only=False))
     if filters:
         return True
@@ -485,6 +488,7 @@ async def _postings_page(q: search.HybridSearchQuery, ch: search._CHClient) -> L
             bits=plan.bits,
             places=plan.places,
             shared_only=q.shared_only,
+            include_hidden=q.include_hidden,
         )
 
     ranked = await reads.next()
@@ -643,7 +647,7 @@ def _hit(key: source_candidates.VersionKey, row: dict[str, Any], score: float) -
         context=row["context"],
         tags=list(row["tags"] or []),
         distance=float(row["distance"]),
-        **search._structure(row.get("chunk_metadata")),
+        **search._structure(row),
         lexical_score=score,
         ingested_at=row.get("ingested_at"),
         score=score,

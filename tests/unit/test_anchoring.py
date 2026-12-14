@@ -21,8 +21,15 @@ from server.code.domain.index import repo_documents
 from server.core.hashing import sha256_document_text
 from server.knowledge.app import anchor_views, anchoring
 from server.knowledge.app.document_rules import NamespaceAnchorRules
-from server.knowledge.domain.anchor_grammar import WARNINGS_MAX, AnchorWarning, AutoPolicy
+from server.knowledge.domain import hidden_text
+from server.knowledge.domain.anchor_grammar import (
+    PARSE_VERSION,
+    WARNINGS_MAX,
+    AnchorWarning,
+    AutoPolicy,
+)
 from server.knowledge.domain.anchor_rows import AnchorRow
+from server.knowledge.domain.hidden_text import Part
 from server.knowledge.domain.marks import Mark
 from server.knowledge.domain.sections import SectionLookup, from_record
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
@@ -1041,6 +1048,34 @@ async def test_a_marker_added_alone_turns_its_section_off_and_removed_turns_it_o
     assert [r["declared"] for r in _automatic_rows(on)] == ["refund"]
 
 
+async def test_a_marker_in_a_hidden_passage_never_turned_its_section_off(
+    world: _World,
+) -> None:
+    """Fails when the sections a marker turned off at the live record are read from the
+    replaced row's stored text: the parse never read a marker in a passage the original
+    hid, so a write that changes only another section finds nothing again."""
+
+    def written(intro: str, version: int) -> DocumentRow:
+        r = hidden_text.join_parts(
+            [
+                Part("# Guide"),
+                Part(intro),
+                Part("## Pay"),
+                Part("<!-- loom:auto-anchors off -->", "vanish"),
+                Part("Call `refund`."),
+            ]
+        )
+        hidden_json = hidden_text.spans_json(r.spans, checked=True)
+        return _doc(r.content, version=version).model_copy(update={"hidden_json": hidden_json})
+
+    first = written("Intro.", 1)
+    plan = await _plan(first)
+    assert [r["declared"] for r in _automatic_rows(plan)] == ["refund"]
+    world.store(plan)
+    again = await _plan(written("Intro, again.", 2), prior=first, at=T0 + timedelta(minutes=1))
+    assert again.parse is not None and not again.read_index
+
+
 async def test_a_followed_automatic_anchor_whose_definition_went_is_judged_in_its_repository(
     world: _World,
 ) -> None:
@@ -1283,7 +1318,7 @@ async def test_a_record_parsed_before_automatic_anchors_is_parsed_again_quietly(
     narrowed = _by_declared(again)["src/billing.py"]
     assert (narrowed["cited_names"], narrowed["tracks"], narrowed["mark_id"]) == ([], 0, "m1")
     assert again.marks.transitions == []
-    assert again.parse is not None and again.parse["parse_version"] == 2
+    assert again.parse is not None and again.parse["parse_version"] == PARSE_VERSION
 
 
 async def test_a_waiting_name_is_kept_in_the_index_that_trails_its_tip(world: _World) -> None:

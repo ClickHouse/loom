@@ -131,6 +131,9 @@ class HealthState:
     # here, or linking is off.
     memory_links_behind: int | None = None
     document_anchors_behind: int | None = None
+    # `<setting> (<formats>)` of each extractor route that takes a checked format and does
+    # not detect hidden text (`extractors.hidden_text_missing`). None = not read here.
+    extractor_hidden_text_missing: tuple[str, ...] | None = None
     # Why out-of-date checks do not run for the repositories whose memories name a PR or
     # issue, one row per cause (`server.memory.app.event_coverage_gaps.gaps`): cause, word,
     # reason (with `{host}` unfilled), hosts, setting, action, names. None = not read here.
@@ -1215,6 +1218,27 @@ def _document_anchor_problems(st: HealthState) -> list[Problem]:
     ]
 
 
+def _hidden_text_problems(st: HealthState) -> list[Problem]:
+    """One `extractor_hidden_text_missing` warning naming the extractor routes (by
+    setting, never URL) whose service extracts a checked format without detecting hidden
+    text."""
+    routes = st.extractor_hidden_text_missing
+    if not routes:
+        return []
+    return [
+        Problem(
+            "extractor_hidden_text_missing",
+            "warn",
+            f"The configured extractor does not detect hidden text: {', '.join(routes)}. "
+            "Documents it extracts count as not checked, and text hidden in them reaches "
+            "agents.",
+            "Deploy an extractor that declares hidden_text in GET /v1/capabilities (the "
+            "reference extractor does), then ingest the documents it extracted again.",
+            source="settings",
+        )
+    ]
+
+
 # How many repositories and forge hosts the doctor's `out_of_date_checks_*` problem names,
 # and how many event types the `audit_writes_dropped` problem names.
 _OUT_OF_DATE_NAMED = 5
@@ -1320,6 +1344,7 @@ def collect_problems(settings: Any, state: HealthState | None = None) -> list[Pr
         + _code_tier_problems(st)
         + _memory_link_problems(st)
         + _document_anchor_problems(st)
+        + _hidden_text_problems(st)
         + _out_of_date_problems(st)
         + _audit_problems(st)
     )

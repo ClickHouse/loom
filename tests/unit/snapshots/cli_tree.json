@@ -27621,6 +27621,30 @@
      ],
      "mutually_exclusive": [],
      "arguments": []
+    },
+    "git-hook": {
+     "prog": "loom git-hook",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": false,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": []
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": []
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": []
     }
    },
    "aliases_of": {
@@ -27722,7 +27746,8 @@
     "definitions": "loom definitions",
     "learnings": "loom learnings",
     "stewardship": "loom stewardship",
-    "tasks": "loom tasks"
+    "tasks": "loom tasks",
+    "git-hook": "loom git-hook"
    },
    "choices_help": [
     {
@@ -28219,6 +28244,11 @@
      "dest": "tasks",
      "help": "List the tasks of an inbox or the ones you posted, read one with a weekly reminder's counts, and accept, complete, dismiss or reassign it (`loom tasks --help`).",
      "metavar": "tasks"
+    },
+    {
+     "dest": "git-hook",
+     "help": "Add or remove the opt-in Loom-Run commit trailer hook in a repository, and say whether it is installed (`loom git-hook --help`).",
+     "metavar": "git-hook"
     }
    ]
   }

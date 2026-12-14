@@ -985,10 +985,10 @@ async def _below_rewritten_classes(run: _Run, python: set[str], since: int) -> l
     """The `python` files holding a class up to `PY_BASES_DEPTH` levels below a class of
     a `python` file whose `inherits` rows were written from `since` on: the levels a
     file's hierarchy read climbs; the walk passes through classes of other files. A row
-    whose base its own file declares leaves that file out, since the file binds the base
-    from its parse and never uses its rows; the walk still passes through the subclass.
-    Read sequentially, right after other connections' inserts: a replica that lags them
-    would miss a class."""
+    to a base declared in the subclass's own file does not add that file: the file takes
+    that base's bases from its parse, not from the base's rows. The walk still passes
+    through the subclass. Read sequentially, right after other connections' inserts: a
+    replica that lags them would miss a class."""
     from server.code.app.index.ingest_edges import PY_BASES_DEPTH
     from server.code.store.index.edges import EDGE_READ_IDS_MAX as cap
     from server.code.store.index.edges import INHERITS_WRITTEN_PAGE
@@ -1005,7 +1005,6 @@ async def _below_rewritten_classes(run: _Run, python: set[str], since: int) -> l
                 break
             after = page[-1][0]
         ids = list(file_of)
-        seen = set(ids)
         for _ in range(PY_BASES_DEPTH):
             below = []
             for i in range(0, len(ids), cap):
@@ -1021,8 +1020,7 @@ async def _below_rewritten_classes(run: _Run, python: set[str], since: int) -> l
                     frm, path = str(r["from_symbol_id"]), str(r["path"])
                     if file_of[str(r["to_symbol_id"])] != path:
                         paths.add(path)
-                    if frm not in seen:
-                        seen.add(frm)
+                    if frm not in file_of:
                         file_of[frm] = path
                         below.append(frm)
             ids = below

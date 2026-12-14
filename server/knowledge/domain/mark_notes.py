@@ -319,6 +319,11 @@ TEMPLATES: dict[str, str] = {
         "Don't run loom docs enable yourself or call code.repo.set_documents: only a person "
         "turns repository documents on, from their own terminal."
     ),
+    # A read that left hidden passages out of the text it served (`hidden_omitted_note`).
+    "hidden.omitted": (
+        "{n} hidden passage{s} of the original {was_were} left out of this text; a whole-text "
+        "write built on it removes them."
+    ),
 }
 
 REFUSALS: dict[str, str] = {
@@ -381,6 +386,16 @@ REFUSALS: dict[str, str] = {
     "stale_since_needs_stale": (
         "order stale_since lists stale sections: send it with stale: true."
     ),
+    # `include_hidden` from an agent or over MCP (403).
+    "include_hidden_person_only": (
+        "Hidden passages are served only to a person. Work from the visible text; tell the "
+        "user if you need the hidden part."
+    ),
+    # A download of an original that holds hidden text, by an agent or over MCP (403).
+    "download_hidden": (
+        "This original holds text hidden from agents; read it with knowledge.get, which "
+        "leaves the hidden passages out."
+    ),
 }
 
 _WORKER_PREFIX = "worker:"
@@ -429,6 +444,15 @@ def conflict_note(source_uri: str, current: DocumentCurrent, *, expected: int) -
         actor_label=label,
         written_when=written_when(current.written_at),
         expected=expected,
+    )
+
+
+def hidden_omitted_note(n: int) -> str:
+    """The sentence of a read that left `n` hidden passages out of its text; '' for 0."""
+    if not n:
+        return ""
+    return TEMPLATES["hidden.omitted"].format(
+        n=n, s="" if n == 1 else "s", was_were="was" if n == 1 else "were"
     )
 
 

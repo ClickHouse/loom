@@ -683,6 +683,19 @@ def start_tracker_sources_refresher(ch: Any) -> asyncio.Task[None]:
     return asyncio.create_task(_loop(), name="loom-tracker-sources-refresh")
 
 
+async def probe_providers(ch: Any) -> None:
+    """The providers' boot checks, once the process is ready to serve: the provider
+    report, the vector capabilities and the similarity gates; none while the model work
+    gate is closed."""
+    from server.core.model_work_gate import get_model_work_gate
+
+    if get_model_work_gate().closed:
+        return
+    await provider_report()
+    await probe_vector_capabilities(ch)
+    await calibrate_similarity_gates()
+
+
 async def provider_report() -> None:
     """What the two providers resolved to, said once at boot.
 

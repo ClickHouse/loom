@@ -34,6 +34,19 @@ export interface KnowledgeEntry {
    *  absent or null for a document without one, and from a server that serves neither. */
   source_link?: string | null;
   source_modified_at?: string | null;
+  // Living documents: each rides when set, named in `fields` or not; a server that predates
+  // them sends none.
+  /** Where the document's text is changed. */
+  text_owner?: TextOwner | null;
+  /** The open marks, the document level first, then by section order. */
+  marks?: MarkOut[];
+  /** The repositories (ids) whose code the document's sections track. */
+  tracks_code_in?: string[];
+  /** With `stale` or `mine`: the steward and the account that should act; "" for nobody. */
+  steward?: string | null;
+  responsible?: string | null;
+  /** How many anchor warnings the document's latest parse record holds. */
+  anchor_warnings?: number;
 }
 
 export interface KnowledgeListResponse {
@@ -41,6 +54,206 @@ export interface KnowledgeListResponse {
   next_cursor: string | null;
   /** The request fields the server did not know (a build a release behind names `namespaces`). */
   ignored_args?: string[];
+  /** The check state of each repository the rows name and, with `stale`, of each one the
+   *  places' documents describe: answered with no rows too. */
+  checked?: CheckStateOut[];
+  /** With `mine`, when nothing listed is the caller's to act on: why. */
+  mine_note?: string;
+}
+
+// ===== Living documents (server/knowledge/api/models_anchors.py) =====
+
+/** How a list counts a mark (`MarkOut.trust`): `back` is counted nowhere. */
+export type TrustClass = "possibly_stale" | "code_changed_body" | "code_moved" | "back";
+
+/** Where the document's text is changed. */
+export interface TextOwner {
+  kind: "loom" | "repository" | "source" | "file";
+  repo?: string;
+  /** The repository's display name (its trunk code namespace), the file's path and link. */
+  repo_name?: string;
+  repo_path?: string;
+  link?: string;
+  source_name?: string;
+  source_link?: string;
+}
+
+/** Where the code is, or was. */
+export interface PlaceOut {
+  path: string;
+  name?: string;
+  start_line?: number;
+  end_line?: number;
+}
+
+/** How a mark or one of its parts closed. */
+export interface CloseOut {
+  at: string;
+  how: string;
+  by: string;
+  by_kind: "person" | "agent" | "worker" | "";
+  by_channel?: string;
+  note?: string;
+  revision?: number;
+  commit?: string;
+  commit_author?: string;
+}
+
+/** One anchor of a mark. */
+export interface PartOut {
+  key: string;
+  kind: "symbol" | "file" | "glob" | "derived_from";
+  channel?: "frontmatter" | "inline" | "automatic" | "";
+  declared?: string;
+  /** The frontmatter key that declared it; "" otherwise. */
+  declared_in?: string;
+  state: string;
+  repo?: string;
+  change_readable?: boolean;
+  change_kind?: "" | "signature" | "body";
+  latest_commit?: string;
+  latest_author?: string;
+  place?: PlaceOut | null;
+  /** Where the code was when the part opened. */
+  was?: PlaceOut | null;
+  opened_at: string;
+  returned_at?: string | null;
+  closed?: CloseOut | null;
+}
+
+/** One stale episode of one section for one cause. */
+export interface MarkOut {
+  mark_id: string;
+  cause: "code" | "source";
+  /** The section's address; "" for the document level. */
+  section: string;
+  section_path?: string[];
+  state: string;
+  demotes: boolean;
+  sorts_last: boolean;
+  repos?: string[];
+  change_readable: boolean;
+  first_commit?: string;
+  latest_commit?: string;
+  latest_commit_author?: string;
+  since: string;
+  changed_at: string;
+  parts?: PartOut[];
+  /** What changed and where to fix the text, worded by the server. */
+  note?: string;
+  trust?: TrustClass;
+  /** Who can check a change the caller cannot read, worded by the server. */
+  cannot_check_note?: string;
+  /** knowledge.get only: the first line of the section's heading; 0 for the document level. */
+  line?: number;
+  /** In a history: how the mark closed; null while open. */
+  closed?: CloseOut | null;
+}
+
+/** One repository's check: whether the marks follow its code, and why not. */
+export interface CheckStateOut {
+  repo: string;
+  state: "checked" | "behind" | "failing" | "backfilling" | "not_checked";
+  reason?: string;
+  reason_text?: string;
+  name?: string;
+  code_namespace?: string;
+  checked_commit?: string;
+  documents_off?: boolean;
+  /** The state in one line, worded by the server. */
+  note?: string;
+}
+
+/** What one confirm entry did. */
+export interface ConfirmResultOut {
+  index: number;
+  section: string;
+  mark_id?: string;
+  /** `skipped`: another entry conflicted, so nothing of the call was written. */
+  result: "cleared" | "conflict" | "not_open" | "skipped";
+  latest_commit?: string;
+}
+
+/** One section confirmed: its address and the commit read. */
+export interface ConfirmIn {
+  section: string;
+  seen_commit: string;
+}
+
+/** What `knowledge.update_metadata` answers the living-documents views. */
+export interface MetadataAnswer extends DocumentWriteAnswer {
+  ignored_args?: string[];
+}
+
+export interface ConfirmAnswer extends MetadataAnswer {
+  /** An entry's `conflict`: its section's code changed again since the commit it named,
+   *  which `note` words; nothing of the call was written. */
+  confirm_results?: ConfirmResultOut[];
+}
+
+/** One anchor of a document (`knowledge.outline`). The code details are blank for a caller
+ *  who cannot read the repository (`code_details` false). */
+export interface AnchorOut {
+  anchor_key: string;
+  section: string;
+  channel: "frontmatter" | "inline" | "automatic";
+  kind: "symbol" | "file" | "glob";
+  declared: string;
+  state: string;
+  tracks: boolean;
+  coverage_only?: "" | "glob" | "file_no_names" | "auto_off";
+  code_details?: boolean;
+  path?: string;
+  name?: string;
+  start_line?: number;
+  end_line?: number;
+  anchored_commit?: string;
+}
+
+export interface AnchorWarningOut {
+  code: string;
+  declared?: string;
+  section?: string;
+  /** What is wrong, in one sentence. */
+  text?: string;
+}
+
+/** The anchors of one document, as `knowledge.outline` serves them. */
+export interface DocumentAnchors {
+  found: boolean;
+  sections?: { anchors?: AnchorOut[] }[];
+  document_anchors?: AnchorOut[];
+  anchor_warnings?: AnchorWarningOut[];
+  anchors_current?: boolean;
+  automatic?: { allowed: boolean; off_by?: string; excluded_by?: string } | null;
+}
+
+/** A namespace's rules for its documents' anchors (`namespace.get`'s `document_rules`). */
+export interface DocumentRulesOut {
+  namespace: string;
+  /** The repository id its documents describe when they name none; "" for none. */
+  document_repo: string;
+  /** That repository's owner/name, for a caller who reads it. */
+  document_repo_name?: string;
+  /** The repository as the administrator wrote it (a URL as host/owner/name). */
+  document_repo_ref?: string;
+  document_auto_anchors: boolean;
+}
+
+/** One UTC day of a repository's open code marks. */
+export interface MarkTrendDay {
+  day: string;
+  open: number;
+  raised: number;
+  cleared: number;
+}
+
+/** One repository the namespace's documents describe that the caller reads. */
+export interface RepoAnchorTotals {
+  repo: string;
+  checked: CheckStateOut;
+  open_marks?: number | null;
+  trend?: MarkTrendDay[];
 }
 
 export async function listKnowledge(
@@ -57,13 +270,18 @@ export async function listKnowledge(
     namespaces?: string[];
     /** Newest first by upload (`ingested`, the default) or by the document's date at its
      *  source (`recent`); a cursor continues only in the order it was made in. */
-    order?: "ingested" | "recent";
+    order?: "ingested" | "recent" | "stale_since";
     /** Only documents dated at or after `since` and at or before `until` (ISO 8601 with an
      *  offset), by the date at the source, else the upload time. */
     since?: string;
     until?: string;
     /** Leave out the documents carrying any one of these tags, as written. */
     tagsNone?: string[];
+    /** Only documents with an open mark; with `repo`, the stale sections of that repository. */
+    stale?: boolean;
+    repo?: string;
+    /** Only documents the caller is responsible for. */
+    mine?: boolean;
   } & RequestOpts = {},
 ): Promise<KnowledgeListResponse> {
   const body: Record<string, unknown> = {
@@ -80,11 +298,15 @@ export async function listKnowledge(
     limit: opts.limit || 100,
     ...(opts.uriPrefix?.length ? { uri_prefix: opts.uriPrefix } : {}),
     // The default order is sent as no key: the request a build without `order` reads.
-    ...(opts.order === "recent" ? { order: opts.order } : {}),
+    ...(opts.order && opts.order !== "ingested" ? { order: opts.order } : {}),
     ...(opts.since ? { since: opts.since } : {}),
     ...(opts.until ? { until: opts.until } : {}),
     // The fields the caller reads; unset, every field.
     ...(opts.fields ? { fields: opts.fields } : {}),
+    // Each is sent only when set: a build that predates it names it in `ignored_args`.
+    ...(opts.stale ? { stale: true } : {}),
+    ...(opts.repo ? { repo: opts.repo } : {}),
+    ...(opts.mine ? { mine: true } : {}),
   };
   if (opts.cursor) body["cursor"] = opts.cursor;
   return post<KnowledgeListResponse>("/v1/knowledge.list", body, opts.signal);
@@ -120,7 +342,7 @@ export interface RevisionGuard {
 
 /** The guard as the request carries it: no key when unset, the request an unguarded
  *  write sends. */
-function guardOf(guard: RevisionGuard): RevisionGuard {
+export function guardOf(guard: RevisionGuard): RevisionGuard {
   return guard.expected_revision === undefined ? {} : { expected_revision: guard.expected_revision };
 }
 
@@ -327,6 +549,12 @@ export interface KnowledgeDocument {
    *  deleted then. */
   restored_since?: boolean;
   history_coverage?: Coverage | null;
+  // Living documents: null on a read at a record time or of one revision.
+  text_owner?: TextOwner | null;
+  /** How to change this document, worded by the server. */
+  write_note?: string | null;
+  /** Every open mark, the document level first, then by section order. */
+  stale_sections?: MarkOut[] | null;
 }
 
 /** One passage of a document as an earlier ingestion wrote it. */
@@ -463,6 +691,8 @@ export interface KnowledgeAddResponse extends DocumentWriteAnswer {
   duplicate_of_uri?: string;
   duplicate_chunk_count?: number;
   chunks_superseded?: number;
+  /** What is wrong with the anchors of the text stored; the document is stored either way. */
+  anchor_warnings?: AnchorWarningOut[];
 }
 
 export async function addKnowledge(
@@ -579,6 +809,9 @@ export interface KnowledgeSearchResult {
   next_cursor?: string | null;
   /** The request fields the server did not know (a build a release behind). */
   ignored_args?: string[];
+  /** What the answer left out or fell back on, one note each; absent when nothing was
+   *  noted. */
+  degraded?: string[];
 }
 
 /** What narrows or orders a passage search; each is sent only when set. */
@@ -597,6 +830,8 @@ export interface PassageFilters {
   allWords?: boolean;
   /** The passage holds this exact text, in any case. */
   contains?: string;
+  /** Only passages of documents whose address starts with it. */
+  folder?: string;
   /** The `next_cursor` of the page before, with the same query and filters. */
   cursor?: string;
 }
@@ -611,11 +846,20 @@ export function passageFilterFields(filters: PassageFilters): Record<string, unk
     ...(filters.recent ? { order: "recent" } : {}),
     ...(filters.allWords ? { match: "all" } : {}),
     ...(filters.contains ? { contains: filters.contains } : {}),
+    // One prefix of the eight the op takes.
+    ...(filters.folder ? { uri_prefix: [filters.folder] } : {}),
     ...(filters.cursor ? { cursor: filters.cursor } : {}),
   };
 }
 
-type SearchOpts = RequestOpts & { namespaces?: string[]; knownAsOf?: string; filters?: PassageFilters };
+type SearchOpts = RequestOpts & {
+  namespaces?: string[];
+  knownAsOf?: string;
+  filters?: PassageFilters;
+  /** Hears the `X-Request-Id` of the search's response, "" without the header: a report of
+   *  the search names it. */
+  onRequestId?: (id: string) => void;
+};
 
 /** What a search posts: the namespace shown alone, or with exactly `namespaces`. */
 function searchBody(id: Pick<Identity, "org" | "namespace">, query: string, topK: number, opts: SearchOpts) {
@@ -640,7 +884,9 @@ export async function searchKnowledge(
   topK: number,
   opts: SearchOpts = {},
 ): Promise<KnowledgeSearchResult> {
-  return post<KnowledgeSearchResult>("/v1/knowledge.search", searchBody(id, query, topK, opts), opts.signal);
+  return post<KnowledgeSearchResult>("/v1/knowledge.search", searchBody(id, query, topK, opts), opts.signal, {
+    onRequestId: opts.onRequestId,
+  });
 }
 
 /** A connected source a search names: the namespace that holds it and its name there. */
@@ -686,12 +932,18 @@ export async function searchKnowledgeLive(
   id: Pick<Identity, "org" | "namespace">,
   query: string,
   topK: number,
-  opts: RequestOpts & { namespaces?: string[]; liveSources: LiveSourceRef[]; filters?: PassageFilters },
+  opts: RequestOpts & {
+    namespaces?: string[];
+    liveSources: LiveSourceRef[];
+    filters?: PassageFilters;
+    onRequestId?: (id: string) => void;
+  },
 ): Promise<KnowledgeSearchResult & { live: KnowledgeLive | null }> {
   const found = await post<KnowledgeSearchResult & { live?: KnowledgeLive | null }>(
     "/v1/knowledge.search",
     { ...searchBody(id, query, topK, opts), live_sources: opts.liveSources },
     opts.signal,
+    { onRequestId: opts.onRequestId },
   );
   return { ...found, live: found.live ?? null };
 }
