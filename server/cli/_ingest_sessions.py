@@ -406,11 +406,11 @@ def session_export_turns(
     ]
     off = 0
     if c.plugin:
-        said = [
+        switch_texts = [
             body if t.switch_text is None else redact_secrets(t.switch_text, token)
             for t, body in zip(turns, contents, strict=True)
         ]
-        export, off = kept_turns(export, view, said)
+        export, off = kept_turns(export, view, switch_texts)
     export = normalize_turn_timestamps(export, conv_ts=_parse_iso_ts(info.first_ts))
     return [t for t in export if t.content.strip()], off
 

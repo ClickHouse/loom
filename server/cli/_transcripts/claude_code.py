@@ -27,13 +27,15 @@ _CLIENT_TEXT_RE = re.compile(
 )
 
 
-def _client_row_left_out(text: str, said: str) -> bool:
+def _client_row_left_out(text: str, switch_text: str) -> bool:
     """A row the client wrote (`isMeta`) that the person did not say: one that opens with a
     tag, known or not, or with hook feedback, as the plugin's `transcriptTurns` drops it, or
-    the caveat; or one whose text (`said`) reads as a `loom:` switch, which the plugin's
-    `keptObjs` drops and never lets set a switch."""
+    the caveat; or one whose text blocks (`switch_text`) read as a `loom:` switch, which
+    the plugin's `keptObjs` drops and never lets set a switch."""
     return (
-        text.startswith("<") or bool(_CLIENT_TEXT_RE.match(text)) or switch_word(said) is not None
+        text.startswith("<")
+        or bool(_CLIENT_TEXT_RE.match(text))
+        or switch_word(switch_text) is not None
     )
 
 
@@ -134,13 +136,13 @@ def _turn(rec: dict[str, Any]) -> SessionTurn | None:
     content = msg.get("content")
     # The switch is read from a prompt's text blocks, as the plugin's `keptObjs` reads a
     # row: the line of an image pasted before `loom: off-record` must not hide it.
-    said: str | None = None
+    switch_text: str | None = None
     if rec_type == "user" and _has_tool_result(content):
         role, text = "tool", _tool_image_turn(content)
     elif rec_type == "user":
         raw = _extract_claude_text(content)
-        said = _strip_injected_tags(_extract_claude_text(content, images=False))
-        if rec.get("isMeta") and _client_row_left_out(raw, said):
+        switch_text = _strip_injected_tags(_extract_claude_text(content, images=False))
+        if rec.get("isMeta") and _client_row_left_out(raw, switch_text):
             return None
         role, text = "user", _strip_injected_tags(raw)
     elif rec_type == "assistant":
@@ -152,7 +154,7 @@ def _turn(rec: dict[str, Any]) -> SessionTurn | None:
     ts = str(rec.get("timestamp") or "").strip()
     uid = rec.get("uuid")
     native = uid.strip() if isinstance(uid, str) else ""
-    return SessionTurn(role, text, ts, native, None if said == text else said)
+    return SessionTurn(role, text, ts, native, None if switch_text == text else switch_text)
 
 
 def parse_claude_jsonl(path: Path) -> tuple[SessionInfo, list[SessionTurn]] | None:

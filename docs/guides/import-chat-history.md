@@ -195,11 +195,14 @@ copied: the line says to close the tool and run again. A file or store in a form
 command does not know is listed on standard error (`skipped <path>: <reason>`) and the
 rest are read.
 
+### What a session's turns hold
+
 A Claude Code or Codex session's turns are the person's prompts, the assistant's text,
-and the rows Claude Code writes as user turns: the body of a slash command or a skill the
-person ran, and the notes of an active goal (`Goal check-in: …`). In a Claude Code
-session, a pasted image is an `[image: <media type>]` line, with its URL after the type
-when it was given by URL, and the images a tool returned are one `tool` turn,
+and the rows Claude Code writes as user turns: the body of a slash command or of a skill,
+whether the person ran it or the model loaded it, and the notes of an active goal
+(`Goal check-in: …`). In a Claude Code session, a pasted image is an
+`[image: <media type>]` line, with its URL after the type when it was given by URL, and
+the images a tool returned are one `tool` turn,
 `[image: <N> image results returned by a tool]` (for one image,
 `[image: 1 image result returned by a tool]`). A `loom:` switch is read from a prompt's
 text, so an image pasted before it does not hide it. An image in a Codex session leaves
