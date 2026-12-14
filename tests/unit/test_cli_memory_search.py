@@ -432,9 +432,9 @@ def test_the_human_output_prints_the_dispute_items(
         f"      {lead} ninety days",
     ]
     # The lead of a hit's own excerpt quotes stored text: a control character in it is a space.
-    rung = _disputed_hit()
-    rung["use_guidance"]["definition_dispute"]["names"] = ["active\x07user"]
-    _answering(monkeypatch, {"results": [rung, other]})
+    hit = _disputed_hit()
+    hit["use_guidance"]["definition_dispute"]["names"] = ["active\x07user"]
+    _answering(monkeypatch, {"results": [hit, other]})
     assert shell._cmd_memory_search(_search_args()) == 0
     assert capsys.readouterr().out.splitlines()[-1] == (
         '      DISPUTED with definition/a (name "active user"): none is preferred, so show '
