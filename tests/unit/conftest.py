@@ -197,15 +197,18 @@ def _retention_clauses_name_namespaces(request: pytest.FixtureRequest) -> Iterat
         retention_overrides.backfilled_stamps,
         retention_overrides.fetch_org_defaults,
         retention_state.note_defaults,
+        retention_state.note_installed,
     )
     retention_overrides.backfilled_stamps = _none  # type: ignore[assignment]
     retention_overrides.fetch_org_defaults = _none  # type: ignore[assignment]
     retention_state.note_defaults = _unrecorded  # type: ignore[assignment]
+    retention_state.note_installed = _unrecorded  # type: ignore[assignment]
     yield
     (
         retention_overrides.backfilled_stamps,
         retention_overrides.fetch_org_defaults,
         retention_state.note_defaults,
+        retention_state.note_installed,
     ) = before
 
 

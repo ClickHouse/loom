@@ -382,7 +382,7 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/storage/retention_overrides.py": {
         ("compute_alters", "ALTER TABLE", "{target.table}"): 1,
         ("installed_ttl", "ALTER TABLE", "{table}"): 1,
-        ("apply", "ALTER TABLE", "{target.table}"): 1,
+        ("_install", "ALTER TABLE", "{table}"): 1,
     },
 }
 

@@ -590,7 +590,10 @@ and `chunks` where a patch part turns off the codes-first vector read, it is a t
 `ALTER … UPDATE` looked for at the next pass. `ch.insert`
 refuses to start an attempt for a batch whose stamps were read longer ago than the
 cache cap, so the delay covers every stamp of the old value. `loom.retention_tables`
-holds each table's recorded default, run times and fold.
+holds each table's recorded default, run times and fold. The reconcile pass records a
+first or lower default before its ALTER, and a longer one once the table's TTL carries
+it, after a `retention.default_raised` audit row: until then the shorter one's merges may
+drop a row past it.
 
 A metadata-only `MODIFY TTL` leaves each part's recorded expiry as it was, so a namespace
 whose window was shortened keeps rows that automatic TTL merges do not pick.

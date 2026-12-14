@@ -75,15 +75,19 @@ def _after_beat(instances: Any) -> timedelta:
 
 
 def _instances(
-    ch: RecordingCH, older_build: timedelta | None = None, clock: list[datetime] | None = None
+    ch: RecordingCH,
+    older_build: timedelta | None = None,
+    clock: list[datetime] | None = None,
+    raised: datetime = EPOCH,
 ) -> RecordingCH:
     """`ch` with the heartbeats' answer, the last beat of a process that wrote session
     receipts best effort (a build from migration 205 to 226) `older_build` before `NOW`,
-    by default none ever (the epoch), and the server's clock, `clock[0]` when it is read
-    (`NOW` by default)."""
+    by default none ever (the epoch), the server's clock, `clock[0]` when it is read
+    (`NOW` by default), and the audit log's raises' bound, `raised` (none by default)."""
     beat = NOW - older_build if older_build is not None else EPOCH
     server = clock or [NOW]
     ch.on("toUnixTimestamp64Milli(now64(3)) AS ms", lambda *_: [{"ms": _ms(server[0])}])
+    ch.on("JSONExtractUInt(subject, 'from_days')", [{"ms": _ms(raised)}])
     return ch.on("WHERE schema_version <", [{"newest_ms": _ms(beat)}])
 
 
@@ -97,6 +101,7 @@ def _store(
     audit_days: int = 0,
     older_build: timedelta | None = None,
     clock: list[datetime] | None = None,
+    raised: datetime = EPOCH,
 ) -> RecordingCH:
     """A current store holding one removal of each kind and no running erasure; with
     `patterns` false, its blacklist read fails. `tombstone` overrides columns of the
@@ -104,8 +109,9 @@ def _store(
     holds, `started` those of sessions no receipt follows; `states` the directory's orgs
     that are not active; `audit_days` the audit log's retention the server recorded;
     `older_build` how long ago a process of a build from migration 205 to 226 last beat
-    (none ever, by default); `clock` the server's (`_instances`)."""
-    ch = _instances(_authority(RecordingCH()), older_build, clock)
+    (none ever, by default); `clock` the server's and `raised` the bound the audit log's
+    lengthenings set (`_instances`)."""
+    ch = _instances(_authority(RecordingCH()), older_build, clock, raised)
     ch.on("FROM loom.org_directory", [{"org": o, "state": st} for o, st in (states or {}).items()])
     recorded = {"table_name": "loom.audit_log", "default_days": audit_days}
     recorded |= dict.fromkeys(_RETENTION_TIMES)
@@ -1821,6 +1827,54 @@ def test_a_point_older_than_the_audit_logs_session_erasures_is_refused_unless_as
     assert "erasures are not carried" not in captured.err
 
 
+def test_a_point_before_a_longer_audit_retention_was_installed_is_refused_unless_asked(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A shorter audit retention followed by a longer one: until the longer one was
+    installed, the shorter one's merges may have dropped a session's rows, so the record
+    holds session erasures from then less the shorter retention, and a saga's 7 days, not
+    from the longer one's bound. A 15-day-old point is refused, as under a 7-day retention."""
+    from server.core.retention_stamps import FOREVER_DAYS
+
+    raised = NOW - timedelta(days=2 + 7)  # 30 days installed 2 days ago, in place of 7
+    out = tmp_path / "carry.jsonl"
+    store = _store(audit_days=30, raised=raised)
+    assert asyncio.run(restore_carry.export(store, out)) == 0
+    header = json.loads(out.read_text().splitlines()[0])
+    (started,) = store.statements("event_type = 'erasure.started'")
+    assert started.params["since"].replace(tzinfo=UTC) == raised
+    assert datetime.fromisoformat(header["sessions_from"]) == NOW - timedelta(days=2)
+    copy = _Copy(monkeypatch, _copy())
+    old = NOW - timedelta(days=15)
+    assert _run(out, apply=False, ch=copy.ch, point=old) == 2
+    assert "older than the session erasures the record holds" in capsys.readouterr().err
+    rc = asyncio.run(
+        restore_carry.apply_record(out, old, apply=False, ch=copy.ch, past_window=True)
+    )
+    assert rc == restore_carry.UNCARRIED_EXIT
+    assert "the record may lack session erasures since the point" in capsys.readouterr().err
+    assert _run(out, apply=False, ch=copy.ch, point=NOW - timedelta(days=1)) == 0
+    capsys.readouterr()
+    # Once the longer retention's bound is later, it stands.
+    settled = tmp_path / "settled.jsonl"
+    assert (
+        asyncio.run(
+            restore_carry.export(_store(audit_days=30, raised=NOW - timedelta(days=40)), settled)
+        )
+        == 0
+    )
+    header = json.loads(settled.read_text().splitlines()[0])
+    assert datetime.fromisoformat(header["sessions_from"]) == NOW - timedelta(days=23)
+    # Kept for good after a shorter retention: the shorter one's bound stays.
+    forever = tmp_path / "forever.jsonl"
+    store = _store(audit_days=FOREVER_DAYS, raised=raised)
+    assert asyncio.run(restore_carry.export(store, forever)) == 0
+    header = json.loads(forever.read_text().splitlines()[0])
+    assert datetime.fromisoformat(header["sessions_from"]) == NOW - timedelta(days=2)
+    (started,) = store.statements("event_type = 'erasure.started'")
+    assert started.params["since"].replace(tzinfo=UTC) == raised
+
+
 def test_a_point_before_an_older_build_last_ran_is_refused_unless_asked(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -2673,6 +2727,41 @@ def test_the_open_sessions_read_names_a_start_no_receipt_of_its_session_follows(
         setup, restore_carry._SESSIONS_OPEN, {"since": datetime(1970, 1, 1)}
     )
     assert [r["id"] for r in older][0] == "e-11"
+
+
+@pytest.mark.skipif(
+    __import__("tests.unit.clickhouse_local", fromlist=["CLICKHOUSE"]).CLICKHOUSE is None,
+    reason="clickhouse binary not installed",
+)
+def test_the_audit_logs_raises_bound_it_from_the_latest_of_their_shorter_bounds() -> None:
+    """On clickhouse-local, against audit_log as schema.sql has it. Each longer retention
+    installed on the audit log vouches for its rows from its time less the retention it
+    replaced; the latest of those stands, whichever raise came last. Another table's raise,
+    and a row of the same event a tenant's org holds, do not count."""
+    from server.observability.audit import audit_row
+    from server.storage.retention_state import DEFAULT_RAISED
+    from tests.unit import clickhouse_local
+
+    def raised(
+        at: str, from_days: int, to_days: int, table: str = "loom.audit_log", org: str = "-"
+    ) -> str:
+        subject = {"table": table, "from_days": from_days, "to_days": to_days}
+        row = audit_row(DEFAULT_RAISED, org, org, "retention-reconcile", subject)
+        return _insert("audit_log", json.dumps(row | {"ts": at}, default=str))
+
+    def bound(*rows: str) -> datetime:
+        setup = [clickhouse_local.ddl("audit_log"), *rows]
+        (got,) = clickhouse_local.run(setup, restore_carry._AUDIT_RAISED, {"event": DEFAULT_RAISED})
+        return EPOCH + timedelta(milliseconds=int(got["ms"]))
+
+    assert bound() == EPOCH
+    rows = (
+        raised("2026-01-05 00:00:00.250", 1, 14),  # from 01-04
+        raised("2026-01-10 00:00:00", 7, 30),  # lowered to 7 between: from 01-03
+        raised("2026-01-20 00:00:00", 1, 30, table="loom.memory"),
+        raised("2026-01-21 00:00:00", 1, 30, org="o"),
+    )
+    assert bound(*rows) == datetime(2026, 1, 4, 0, 0, 0, 250_000, tzinfo=UTC)
 
 
 @pytest.mark.skipif(

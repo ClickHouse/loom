@@ -5168,9 +5168,17 @@ full stop covers it.
      ([restore-carry](../operations/backup-and-recovery.md#a-backup-from-before-a-delete)).
      A rollback changes no data, and N's export after it holds session erasures from the
      rollback's last N-1 beat on, with the window, the drain and the 7 days.
-     `tests/unit/test_erasure_session_scope.py` and
-     `tests/unit/test_restore_carry_cli.py` check N's side, and the mixed-version gate does
-     not check this rule.
+     N's reconcile pass records a longer table default once the table's TTL carries it,
+     after a `retention.default_raised` audit row, and N's export holds session erasures
+     from no earlier than such a row of the audit log less the shorter default plus the 7
+     days. N-1 records a longer default before its ALTER and writes no row: the TTL it
+     installs while it runs lands before `receipts_from`. One N-1 recorded and never
+     installed is one N installs with no row, and the export's bound then rests on
+     `receipts_from` alone, which holds while N installs it within 8 days of N-1's last
+     beat (`loom.retention.ttl_unapplied` names a table whose ALTER fails).
+     `tests/unit/test_erasure_session_scope.py`, `tests/unit/test_restore_carry_cli.py` and
+     `tests/unit/test_retention_overrides.py` check N's side, and the mixed-version gate
+     does not check this rule.
 
 ## What checks them
 

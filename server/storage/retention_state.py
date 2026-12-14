@@ -14,7 +14,7 @@ from __future__ import annotations
 import logging
 import time
 from dataclasses import dataclass, replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from server.core.retention_stamps import EPOCH, FOREVER_DAYS, read_time
@@ -34,6 +34,9 @@ WARM = "warm"  # warm_days
 # the names. A table whose list is longer keeps the clause that names each namespace.
 HOLD_PAIRS_CAP = 2000  # not a setting: the clause size measured on ClickHouse
 HOLD_ORGS_CAP = 2000  # not a setting: the clause size measured on ClickHouse
+
+# The audit row of a longer default a table's TTL now carries (`note_installed`).
+DEFAULT_RAISED = "retention.default_raised"
 
 # The earliest a hold run starts after the last one when the hold list fills.
 EARLY_HOLD_S = 3_600  # not a setting: the floor of retention_hold_restamp_interval_s
@@ -293,9 +296,10 @@ async def write_table_state(ch: Any, state: TableState) -> None:
 
 async def note_defaults(ch: Any, defaults: dict[str, int]) -> None:
     """Record the default each table's installed TTL is about to carry (days, 0 for
-    none). A lower one than recorded starts a recalculation of every partition of the
-    table (`retention_recalc`): rows that follow it would keep the later expiry their
-    parts recorded."""
+    none), when it is the first or lower than recorded. A lower one starts a
+    recalculation of every partition of the table (`retention_recalc`): rows that follow
+    it would keep the later expiry their parts recorded. A longer one is recorded once
+    the TTL carries it (`note_installed`)."""
     from server.core.datetimes import naive_utc_now
 
     states = await table_states(ch)
@@ -303,9 +307,9 @@ async def note_defaults(ch: Any, defaults: dict[str, int]) -> None:
     for table, days in defaults.items():
         days = days or FOREVER_DAYS
         state = states.get(table, TableState(table))
-        if state.default_days == days:
+        if state.default_days == days or _raises(state, days):
             continue
-        lowered = bool(state.default_days) and days < state.default_days
+        lowered = bool(state.default_days)
         await write_table_state(
             ch,
             replace(
@@ -314,6 +318,45 @@ async def note_defaults(ch: Any, defaults: dict[str, int]) -> None:
                 default_lowered_at=now if lowered else state.default_lowered_at,
             ),
         )
+
+
+def _raises(state: TableState, days: int) -> bool:
+    """Whether `days` lengthens the default recorded for the table."""
+    return days > state.default_days > 0
+
+
+async def note_installed(ch: Any, installed: dict[str, int]) -> None:
+    """Record a longer default once the table's TTL carries it (days, 0 for none), after
+    a `retention.default_raised` audit row at the server's time. Until then a merge may
+    drop a row past the shorter default, so the table holds every row from that time,
+    and from before it only those the shorter default kept (`loom restore-carry export`
+    reads the audit log's). A row that is not written leaves the shorter default
+    recorded, and the next pass writes both."""
+    from server.observability import audit
+
+    states = await table_states(ch)
+    for table, days in installed.items():
+        days = days or FOREVER_DAYS
+        state = states.get(table, TableState(table))
+        if not _raises(state, days):
+            continue
+        row = await ch.query_one("SELECT toUnixTimestamp64Milli(now64(3)) AS ms")
+        if row is None:
+            raise ValueError("the server's clock returned no row")
+        await audit.emit_strict(
+            DEFAULT_RAISED,
+            org="-",
+            namespace="-",
+            actor="retention-reconcile",
+            subject={
+                "table": table,
+                "from_days": state.default_days,
+                "to_days": 0 if days == FOREVER_DAYS else days,
+            },
+            ts=datetime(1970, 1, 1, tzinfo=UTC) + timedelta(milliseconds=int(row["ms"])),
+            ch=ch,
+        )
+        await write_table_state(ch, replace(state, default_days=days))
 
 
 async def lightweight_tables(ch: Any) -> frozenset[str]:
@@ -367,6 +410,7 @@ __all__ = [
     "CLOCK_MARGIN_S",
     "EARLY_HOLD_S",
     "FIRST_SEEN_S",
+    "DEFAULT_RAISED",
     "HOLD_ORGS_CAP",
     "HOLD_PAIRS_CAP",
     "RESTAMP_MIGRATION",
@@ -381,6 +425,7 @@ __all__ = [
     "holds",
     "lightweight_tables",
     "note_defaults",
+    "note_installed",
     "older_build_live",
     "publish",
     "readings",

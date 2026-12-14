@@ -290,6 +290,15 @@ _SESSIONS_OPEN = (
     "GROUP BY org, ns, sid) AS c ON s.org = c.org AND s.ns = c.ns AND s.sid = c.sid "
     "WHERE c.done_at < s.started_at ORDER BY started_at SETTINGS join_use_nulls = 0"
 )
+# From when each longer default the retention reconcile pass installed on the audit log
+# found it holding every row: the time it was installed, on the server's clock, less the
+# shorter default it replaced (`retention_state.note_installed`). The epoch when none was.
+_AUDIT_RAISED = (
+    "SELECT toUnixTimestamp64Milli(max(ts - toIntervalDay(JSONExtractUInt(subject, "
+    "'from_days')))) AS ms FROM loom.audit_log "
+    "WHERE org = '-' AND namespace = '-' AND event_type = {event:String} "
+    "AND JSONExtractString(subject, 'table') = 'loom.audit_log'"
+)
 # When a process that may have written a session saga's audit rows best effort last beat,
 # on the server's clock as written: a build from the session scope's migration to the
 # receipts'. An older build erased no session, but one before migration 176 prunes every
@@ -680,6 +689,26 @@ async def _audit_days(ch: Any) -> int:
     return 0 if recorded.default_days == FOREVER_DAYS else recorded.default_days
 
 
+async def _audit_raised(ch: Any) -> datetime:
+    """From when the audit log held every row when its retention was last lengthened:
+    until the longer one was installed, the shorter one's merges may have dropped a row
+    past it (`_AUDIT_RAISED`). A row of a raise outlives every bound it sets. The epoch
+    when it never was. A build older than the receipts' migration records no raise, but
+    installs the TTL while it runs, before `receipts_from`."""
+    from server.storage.retention_state import DEFAULT_RAISED
+
+    row = await ch.query_one(_AUDIT_RAISED, {"event": DEFAULT_RAISED})
+    if row is None:
+        raise ValueError("loom.audit_log returned no row")
+    return UNIX_EPOCH + timedelta(milliseconds=int(row["ms"]))
+
+
+def _audit_kept_from(audited: int, raised: datetime, at: datetime) -> datetime:
+    """From when the audit log holds every row, by the server's clock at `at`: its
+    retention's bound (none for good), or `_audit_raised` when that is later."""
+    return max(raised, at - timedelta(days=audited)) if audited else raised
+
+
 async def _receipts_from(ch: Any) -> datetime:
     """From when no session saga runs that may have written its audit rows best effort: the
     last beat of a process that may have (`_BEST_EFFORT_BEAT`; the leader keeps the newest
@@ -766,9 +795,9 @@ async def export(ch: Any, out: Path, *, orgs: Collection[str] | None = None) -> 
             return 2
         now = datetime.now(UTC)
         audited = await _audit_days(ch)  # 0 keeps the audit log for good
-        # From the audit log's retention bound, on the server's clock: an older row may be
-        # dropped at any merge.
-        since = await _server_time(ch) - timedelta(days=audited) if audited else UNIX_EPOCH
+        raised = await _audit_raised(ch)
+        # From where the audit log holds every row: an older one may be dropped at any merge.
+        since = _audit_kept_from(audited, raised, await _server_time(ch))
         if open_ := await _open_sessions(ch, erasures, kept, since):
             listed = ", ".join(_start_line(r) for r in open_)
             print(
@@ -785,16 +814,18 @@ async def export(ch: Any, out: Path, *, orgs: Collection[str] | None = None) -> 
         # The ledger's window and the audit log's retention run on the server's clock: a
         # time read after every scan is no earlier than any scan's start.
         read = await _server_time(ch)
+        bound = _audit_kept_from(audited, raised, read)
         # A saga whose start row the retention may have dropped, and whose receipt never
         # landed, may have deleted until `SESSION_RUN_DAYS` after the bound.
-        held = timedelta(days=audited - SESSION_RUN_DAYS)
+        run_on = timedelta(days=SESSION_RUN_DAYS)
+        sessions_from = bound + run_on if bound > UNIX_EPOCH else None
         header = {
             "format": FORMAT,
             "version": VERSION,
             "deployment_id": await _deployment_id(ch),
             "exported_at": now.isoformat(),
             "erasures_from": (read - timedelta(days=LIVE_LEDGER_DAYS)).isoformat(),
-            "sessions_from": (read - held).isoformat() if audited else None,
+            "sessions_from": sessions_from.isoformat() if sessions_from else None,
             "receipts_from": (await _receipts_from(ch)).isoformat(),
         }
         try:
