@@ -35,6 +35,45 @@ class _CH:
         return []
 
 
+class _Capture(_CH):
+    """The last statement `audit.list` ran, and its parameters."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.params: dict = {}
+        self.sql = ""
+
+    async def query_all(self, sql, params=None, **k):
+        self.sql, self.params = sql, dict(params or {})
+        return []
+
+
+@pytest.fixture()
+def member_of_own_ns(monkeypatch) -> _Capture:
+    """`own-ns` is what the caller's claim and grants reach: no grant, no cap, no hidden
+    restricted namespace. Returns the client the handler reads through."""
+    import server.auth.authz as authz
+    import server.auth.context as ctx
+    from server.insights.app import audit as h
+
+    async def _mine(org, subject=None):
+        return ["own-ns"]
+
+    async def _none(*a, **k):
+        return None
+
+    async def _hidden(org):
+        return []
+
+    monkeypatch.setattr(ctx, "resolve_my_namespaces", _mine)
+    monkeypatch.setattr(ctx, "restricted_namespaces_hidden_from", _hidden)
+    monkeypatch.setattr(authz, "claim_cap", _none)
+    monkeypatch.setattr(authz, "grant_role_for", _none)
+    ch = _Capture()
+    monkeypatch.setattr(h, "get_client", lambda: ch)
+    return ch
+
+
 @pytest.mark.asyncio
 async def test_non_admin_cannot_read_foreign_namespace(monkeypatch) -> None:
     import server.auth.context as ctx
@@ -241,45 +280,19 @@ async def test_restricted_namespace_reads_for_a_named_token_with_a_grant(monkeyp
 
 
 @pytest.mark.asyncio
-async def test_an_org_admin_with_a_listed_claim_reads_the_same_span_both_ways(monkeypatch) -> None:
+async def test_an_org_admin_with_a_listed_claim_reads_the_same_span_both_ways(
+    monkeypatch, member_of_own_ns
+) -> None:
     """An org admin whose claim lists namespaces reads, org-wide, the namespaces its
     claim and grants reach, the span naming one admits it to; a `*` claim reads
     the org."""
-    import server.auth.authz as authz
     import server.auth.context as ctx
     from server.insights.api.models_audit import AuditListInput
     from server.insights.app import audit as h
 
-    class _Capture(_CH):
-        def __init__(self) -> None:
-            super().__init__()
-            self.params: dict = {}
-            self.sql = ""
-
-        async def query_all(self, sql, params=None, **k):
-            self.sql, self.params = sql, dict(params or {})
-            return []
-
-    async def _mine(org, subject=None):
-        return ["own-ns"]
-
-    async def _no_cap(*a, **k):
-        return None
-
-    async def _no_grant(org, namespace, subject):
-        return None
-
-    async def _hidden(org):
-        return []
-
-    monkeypatch.setattr(ctx, "resolve_my_namespaces", _mine)
-    monkeypatch.setattr(ctx, "restricted_namespaces_hidden_from", _hidden)
-    monkeypatch.setattr(authz, "claim_cap", _no_cap)
-    monkeypatch.setattr(authz, "grant_role_for", _no_grant)
+    ch = member_of_own_ns
     listed = _auth("ops", ("own-ns",), (Role.ORG_ADMIN,))
     monkeypatch.setattr(ctx, "current_auth", lambda: listed)
-    ch = _Capture()
-    monkeypatch.setattr(h, "get_client", lambda: ch)
     # Org-wide: the member span.
     await h.handle_audit_list(AuditListInput(org="dev"))
     assert "namespace IN {ns_list:Array(String)}" in ch.sql and ch.params["ns_list"] == ["own-ns"]
@@ -298,42 +311,18 @@ async def test_an_org_admin_with_a_listed_claim_reads_the_same_span_both_ways(mo
 
 
 @pytest.mark.asyncio
-async def test_an_org_admin_token_with_a_role_map_reads_only_its_map(monkeypatch) -> None:
+async def test_an_org_admin_token_with_a_role_map_reads_only_its_map(
+    monkeypatch, member_of_own_ns
+) -> None:
     """A token scoped to namespaces reads as a member does, whatever its flat roles and
     claim: with no namespace named it reads the namespaces its map lets it read, and a
     namespace the map does not name is the empty page. Fails when the org-wide branch
     takes the token on its flat `org_admin` and `*` claim."""
-    import server.auth.authz as authz
     import server.auth.context as ctx
     from server.insights.api.models_audit import AuditListInput
     from server.insights.app import audit as h
 
-    class _Capture(_CH):
-        def __init__(self) -> None:
-            super().__init__()
-            self.params: dict = {}
-            self.sql = ""
-
-        async def query_all(self, sql, params=None, **k):
-            self.sql, self.params = sql, dict(params or {})
-            return []
-
-    async def _mine(org, subject=None):
-        return ["own-ns"]
-
-    async def _no_cap(*a, **k):
-        return None
-
-    async def _no_grant(org, namespace, subject):
-        return None
-
-    async def _hidden(org):
-        return []
-
-    monkeypatch.setattr(ctx, "resolve_my_namespaces", _mine)
-    monkeypatch.setattr(ctx, "restricted_namespaces_hidden_from", _hidden)
-    monkeypatch.setattr(authz, "claim_cap", _no_cap)
-    monkeypatch.setattr(authz, "grant_role_for", _no_grant)
+    ch = member_of_own_ns
     mapped = AuthInfo(
         subject="ops",
         org="dev",
@@ -343,8 +332,6 @@ async def test_an_org_admin_token_with_a_role_map_reads_only_its_map(monkeypatch
         ns_roles=(("own-ns", "viewer"),),
     )
     monkeypatch.setattr(ctx, "current_auth", lambda: mapped)
-    ch = _Capture()
-    monkeypatch.setattr(h, "get_client", lambda: ch)
     await h.handle_audit_list(AuditListInput(org="dev"))
     assert "namespace IN {ns_list:Array(String)}" in ch.sql and ch.params["ns_list"] == ["own-ns"]
     ch.sql = ""

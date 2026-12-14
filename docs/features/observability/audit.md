@@ -248,8 +248,10 @@ it cannot read, and a platform admin reads the org except the restricted namespa
 cannot read, whatever its claim (a dashboard session names only the person's own
 namespaces). Any other caller, an org admin whose token lists namespaces included, reads
 the namespaces its token or grants reach. A token scoped to namespaces (a bot's, or one
-minted with `--namespace-role`) reads the namespaces its token names, with or without
-`namespace`, never the org as a whole, and its subject's grants add none.
+minted with `--namespace-role`) never reads the org as a whole. With no `namespace` it reads
+the namespaces its token names, and its subject's grants add none. Naming a namespace its
+token does not name returns the empty page, except a repository, which it reads as any read
+of a repository does: one the org reads, or one its subject holds a viewer grant on.
 
 ```bash
 curl -s "$LOOM_BASE_URL/v1/audit.list" \
