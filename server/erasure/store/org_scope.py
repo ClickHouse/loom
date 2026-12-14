@@ -199,6 +199,7 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
     Batch("loom.namespace_write_stamps", (("namespace", "text"),)),
     Batch("loom.graph_inflight", (("namespace", "text"), ("token", "uuid"))),
     Batch("loom.graph_writes", (("namespace", "text"),)),
+    Batch("loom.org_scan_slots", (("slot", "integer"),)),
     Batch(
         "loom.suite_revisions", (("namespace", "text"), ("suite", "text"), ("revision", "integer"))
     ),

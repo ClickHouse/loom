@@ -1070,6 +1070,7 @@ async def handle_knowledge_source_worker_put(
                 author=src.worker_subject,
                 commit_guard=functools.partial(_commit_guard, turn),
                 duplicate_hints=False,  # no caller reads a sync write's answer
+                review_route="knowledge.source.worker.put",
             )
     except ModelCallDeferred:
         raise  # the gateway asked for a wait: the worker retries the put

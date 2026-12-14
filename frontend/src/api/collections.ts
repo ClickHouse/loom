@@ -37,6 +37,9 @@ export interface CollectionEntry {
   title?: string;
   /** Live documents directly in this collection; unknown unless counts were requested. */
   document_count?: number | null;
+  /** Whether the caller took it up, so the coding plugins' file hook offers its documents;
+   *  null or absent states nothing. */
+  in_sessions?: boolean | null;
 }
 
 export interface CollectionListPage {

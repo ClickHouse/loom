@@ -27,11 +27,13 @@ from server.knowledge.api.models_anchors import (
     AnchorWarningOut,
     AutomaticOut,
     CoverageOnly,
+    MarkOut,
 )
 from server.knowledge.api.models_knowledge import KnowledgeOutlineOutput, _OutlineEntry
 from server.knowledge.app.anchoring import decode_warnings, rules_now
 from server.knowledge.app.code_readers import CodeReaders
 from server.knowledge.domain import anchor_grammar as grammar
+from server.knowledge.domain import mark_notes
 from server.knowledge.domain.anchor_grammar import (
     PARSE_VERSION,
     AnchorWarning,
@@ -141,11 +143,17 @@ def served(
     ]
 
 
+def warning_out(w: AnchorWarning) -> AnchorWarningOut:
+    """`w` on the wire, with its sentence."""
+    return AnchorWarningOut.model_validate(w.as_json() | {"text": mark_notes.warning_text(w)})
+
+
 def _warning_served(w: AnchorWarning, *, reads_scope: bool) -> AnchorWarningOut:
-    out = AnchorWarningOut.model_validate(w.as_json())
     if reads_scope or w.code not in _CODE_STATE_DETAILS:
-        return out
-    return out.model_copy(update={"detail": ""})
+        return warning_out(w)
+    # The sentence keeps the reason, which the anchor serves every reader, without the commit
+    text = mark_notes.warning_text(w, with_commit=False)
+    return AnchorWarningOut.model_validate(replace(w, detail="").as_json() | {"text": text})
 
 
 def warnings_served(
@@ -247,12 +255,14 @@ async def outline(
     doc: DocumentRow,
     chunks: Sequence[Chunk],
     found: DocumentAnchors,
+    marks: Sequence[tuple[str, MarkOut]] = (),
 ) -> KnowledgeOutlineOutput:
-    """`output` with the anchors of `doc`: each entry's section and anchors, and the
-    document's other anchors, warnings and scope, as served to the caller. `automatic`
-    goes only to a reader of every scope repository; each anchor's `tracks` goes to
-    everyone with its state, though a file anchor tracks names only where automatic
-    anchors are on."""
+    """`output` with the anchors of `doc`: each entry's section, anchors and open code
+    mark, and the document's other anchors, marks, warnings and scope, as served to the
+    caller. `marks`: the document's open marks as served, each with its section key.
+    `automatic` goes only to a reader of every scope repository; each anchor's `tracks`
+    goes to everyone with its state, though a file anchor tracks names only where
+    automatic anchors are on."""
     rec = found.record
     if rec is None:
         return output
@@ -278,6 +288,11 @@ async def outline(
         by_section[a.section_key].append(a)
     placed = _entry_sections(output.sections, {c.idx: c for c in chunks}, where)
     placed_keys = {s.key for s in placed if s is not None}
+    # an entry carries its section's code mark; the document level's, a built-from mark
+    # and a mark of a section no entry lists go with the document
+    marked = {
+        k: m for k, m in marks if m.cause == "code" and k in placed_keys and k != DOCUMENT_KEY
+    }
     entries = [
         e
         if s is None
@@ -287,6 +302,7 @@ async def outline(
                 "address": where.address(s.key),
                 "section_sha256": s.text_hash,
                 "anchors": by_section.get(s.key, []),
+                "mark": marked.get(s.key),
             }
         )
         for e, s in zip(output.sections, placed, strict=True)
@@ -295,6 +311,7 @@ async def outline(
         update={
             "sections": entries,
             "document_anchors": [a for a in anchors if a.section_key not in placed_keys],
+            "document_marks": [m for k, m in marks if marked.get(k) is not m],
             "anchor_warnings": warnings_served(
                 decode_warnings(rec["anchor_warnings"]), reads_scope=reads_scope
             ),

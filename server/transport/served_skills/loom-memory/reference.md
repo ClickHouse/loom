@@ -192,6 +192,12 @@ carry on. "Cannot check here" is a loud degraded path, never the quiet default.
 - Nothing in this skill overrides a human's explicit correction. A fact the
   user rejected stays rejected until they reopen it.
 
+## Docs about code
+
+`loom_op knowledge.covering {path, repo}` (or `{symbol, repo}`) lists the
+sections that describe a file or a symbol, nearest first, with any stale mark;
+read the section before you change that code.
+
 ## Reporting a problem with knowledge that is not yours to change
 
 Report an item that is not yours to change: a document passage, a fact

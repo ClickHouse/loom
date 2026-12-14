@@ -24,12 +24,13 @@ from server.code.domain.index import repo_documents
 from server.code.store.index import CodeRepo
 from server.erasure.store import steps_living_documents as living_steps
 from server.knowledge.app import anchor_reconcile, anchoring
-from server.knowledge.domain import anchor_grammar
+from server.knowledge.domain import anchor_grammar, marks
 from server.knowledge.domain.anchor_grammar import AnchorRules, AnchorWarning, RepoAnchorOptions
 from server.knowledge.domain.anchor_plan import plan, to_resolve
 from server.knowledge.domain.anchor_rows import AnchorRow, anchor_row, version_ns
 from server.knowledge.domain.frontmatter import read_frontmatter
-from server.knowledge.store import document_anchors, document_parses
+from server.knowledge.store import document_anchors, document_marks, document_parses
+from server.knowledge.store.document_marks import DocIdentity, DocRow
 from server.knowledge.store.document_parses import ParseRow
 from server.knowledge.store.documents import DocumentRow
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
@@ -42,25 +43,6 @@ pytestmark = [
 AT = datetime(2026, 1, 5, 12, 0, 0, 123000)  # naive UTC, as the write path takes it
 HEAD = "c" * 40
 BILLING = Repository("0123456789", "acme/billing", "acme-billing")
-# The read that finds the anchors covering a path: point ranges at the path and at each
-# bucket a covering glob is stored at, then RE2 for the `#regex:` rows. Inside the lambda
-# each file is a column, the haystack shape `match` takes with a column pattern.
-COVERING = """
-SELECT namespace, source_uri, section_key, section_path, anchor_key, channel, kind, declared,
-       path, qualified_name, start_line, end_line, state, glob_class, glob_rank, tracks,
-       cited_names
-FROM loom.document_anchors FINAL
-WHERE org = {org:String}
-  AND code_namespace = {cns:String}
-  AND (path IN {paths:Array(String)}
-       OR (path, qualified_name) IN {points:Array(Tuple(String, String))})
-  AND namespace IN {scope:Array(String)}
-  AND tombstoned_at IS NULL
-  AND resolvable = 1
-  AND (glob_class != 'regex' OR arrayExists(f -> match(f, glob_re2), {files:Array(String)}))
-ORDER BY kind, glob_rank DESC
-LIMIT {limit:UInt32}
-"""
 TEXT = (
     "---\npaths: [src/billing.py]\nowner: ada\nreplaces: doc://old.md\nloom-check: true\n---\n"
     "# Guide\n\n## Billing\n\n<!-- loom:covers #charge -->\n\nCall `charge`.\n"
@@ -360,8 +342,9 @@ async def _glob_rows(globs: Sequence[str]) -> list[AnchorRow]:
 async def test_the_globs_a_write_stores_are_found_from_a_path_by_their_buckets(
     ch: KeptCH,
 ) -> None:
-    """A path finds every stored glob that matches it, and no other: the subtree, ext,
-    basename and all classes by their bucket alone, a regex one by RE2 as well."""
+    """`covering_candidates` finds from a path every stored glob that matches it, and no
+    other: the subtree, ext, basename and all classes by their bucket alone, a regex one
+    by RE2 as well."""
     globs = [
         "src/**",
         "**/*.ts",
@@ -383,17 +366,15 @@ async def test_the_globs_a_write_stores_are_found_from_a_path_by_their_buckets(
         "tools/Makefile",
         "docs/guide.md",
     ):
-        found = await ch.query_all(
-            COVERING,
-            {
-                "org": "acme",
-                "cns": BILLING.code_namespace,
-                "paths": [path],
-                "points": buckets(path),
-                "scope": ["docs"],
-                "files": [path],
-                "limit": 2_000,
-            },
+        found = await document_anchors.covering_candidates(
+            "acme",
+            BILLING.code_namespace,
+            paths=[path],
+            points=buckets(path),
+            files=[path],
+            scope=["docs"],
+            limit=2_000,
+            ch=ch,  # type: ignore[arg-type]
         )
         assert {r["declared"] for r in found} == {
             g for g in globs if matches(compile_glob(g), path)
@@ -629,8 +610,6 @@ async def test_a_users_erasure_blanks_each_of_their_names_in_the_anchor_rules(
 async def test_a_repositorys_open_marks_are_read_page_after_page(
     ch: KeptCH, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    from server.knowledge.store import document_marks
-
     monkeypatch.setattr(document_marks, "_REPO_OPEN_PAGE", 2)
 
     def mark(namespace: str, uri: str, repo_id: str, **fields: Any) -> dict[str, Any]:
@@ -661,3 +640,102 @@ async def test_a_repositorys_open_marks_are_read_page_after_page(
     )
     pages = [p async for p in document_marks.open_key_pages("acme", "r1", ch=ch)]  # type: ignore[arg-type]
     assert pages == [[("docs", "doc://a.md"), ("docs", "doc://b.md")], [("ops", "doc://c.md")]]
+
+
+async def test_tracking_sections_are_aggregated_live_resolved_and_unmuted(ch: KeptCH) -> None:
+    """Q-A4: one row per section that tracks code, from live, resolved, followed, not
+    muted anchors resolved at least once; a tombstoned newest version hides its older
+    live one before the grouping."""
+    await document_anchors.insert(  # type: ignore[arg-type]
+        [
+            _anchor("a1"),
+            _anchor("a2", qualified_name="Invoice.total", repo_id="9876543210"),
+            _anchor("b1", section_key="notes", section_path=["Guide", "Notes"], tracks=0),
+            _anchor("c1", section_key="pending", qualified_name="*"),  # never resolved
+            _anchor("d1", section_key="muted", muted_at=AT),
+            _anchor("e1", section_key="refused", resolvable=0),
+            _anchor("f1", section_key="gone", version=1),
+            _anchor("f1", section_key="gone", version=2, tombstoned_at=AT),
+            _anchor("g1", section_key="other", code_namespace="acme-other"),
+        ],
+        ch=ch,
+    )
+    docs = [("docs", "doc://guide.md")]
+    found = await document_anchors.tracking_of("acme", ["acme-billing"], docs, ch=ch)  # type: ignore[arg-type]
+    (row,) = found[("docs", "doc://guide.md")]
+    assert (row["section_key"], list(row["section_path"])) == ("billing", ["Guide", "Billing"])
+    assert sorted(row["repo_ids"]) == ["0123456789", "9876543210"]
+    assert list(row["code_namespaces"]) == ["acme-billing"]
+    assert await document_anchors.tracking_of("acme", [], docs, ch=ch) == {}  # type: ignore[arg-type]
+
+
+async def test_the_open_marks_of_a_page_come_with_their_stored_flags(ch: KeptCH) -> None:
+    """Q-M1: a page's open marks by document, each with its stored worst state and
+    flags; a closed mark's tombstone hides it."""
+
+    def raised(key: str, uri: str = "doc://guide.md") -> marks.Mark:
+        change = marks.PartChange(
+            key="p1",
+            kind="symbol",
+            channel="inline",
+            declared="#charge",
+            state="changed",
+            change_kind="body",
+            commit=HEAD,
+            author="ada",
+            place=None,
+            was=None,
+            repo_id="0123456789",
+            code_namespace="acme-billing",
+        )
+        out = marks.raise_parts(
+            None,
+            [change],
+            namespace="docs",
+            source_uri=uri,
+            cause="code",
+            section_key=key,
+            section_path=("Guide", key),
+            section_sha256="h",
+            at=AT,
+            mark_id=marks.episode_id("acme", "docs", uri, key, "code", marks.opened_by(change)),
+        )
+        assert out is not None
+        return out
+
+    w = DocRow("acme", DocIdentity("writer", "ada", "s1"), "user:ada", {}, 1)
+    kept, closed = raised("billing"), raised("notes")
+    shut = marks.close_parts(
+        closed, {"p1"}, marks.Close("text_changed", "user:ada", "person", "", AT)
+    )
+    assert shut is not None
+    rows = [
+        document_marks.open_row(kept, w),
+        document_marks.open_row(closed, w),
+        document_marks.open_row(shut, w._replace(version=2)),
+        document_marks.open_row(raised("billing", "doc://other.md"), w),
+    ]
+    await document_marks.insert(document_marks.OPEN, rows, ch=ch)  # type: ignore[arg-type]
+    found = await document_marks.open_reads("acme", [("docs", "doc://guide.md")], ch=ch)  # type: ignore[arg-type]
+    (read,) = found[("docs", "doc://guide.md")]
+    assert read.mark.mark_id == kept.mark_id and read.mark.parts == kept.parts
+    assert (read.worst_state, read.demotes, read.sorts_last) == ("changed", True, False)
+
+
+async def test_the_section_index_of_a_page_reads_live_records(ch: KeptCH) -> None:
+    """Q-P3: a page's live records with what decides their currency, their scope and
+    their sections; a tombstoned record and a document with none are absent."""
+    gone = {**_record("doc://gone.md"), "tombstoned_at": AT, "version": 10**18}
+    await document_parses.insert([_record(), gone], ch=ch)  # type: ignore[arg-type,list-item]
+    keys = [("docs", "doc://guide.md"), ("docs", "doc://gone.md"), ("docs", "doc://none.md")]
+    found = await document_parses.section_index("acme", keys, ch=ch)  # type: ignore[arg-type]
+    assert list(found) == [("docs", "doc://guide.md")]
+    record = _record()
+    row = found[("docs", "doc://guide.md")]
+    assert (row["content_sha256"], row["doc_version"], row["repo_ids"]) == (
+        record["content_sha256"],
+        record["doc_version"],
+        record["repo_ids"],
+    )
+    assert (row["scope_via"], row["scope_ref"]) == (record["scope_via"], record["scope_ref"])
+    assert row["sections"] == record["sections"]

@@ -135,11 +135,13 @@ class BatchRetry:
     deadline: float | None = None
     contexts: dict[tuple[str, ...], list[str]] = field(default_factory=dict)
 
-    def start(self) -> None:
+    def start(self) -> float:
+        """The deadline, started at the first call."""
         from server.settings import settings
 
         if self.deadline is None:
             self.deadline = time.monotonic() + settings.pg_admission_deadline_ms / 1000
+        return self.deadline
 
     def passed(self) -> bool:
         return self.deadline is not None and time.monotonic() >= self.deadline

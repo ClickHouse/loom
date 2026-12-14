@@ -4,7 +4,8 @@
 the body here. A token is typed from the op table of the installed SDK (`loom.ops`):
 `name=text` is sent as the type the op's body declares for `name`, a list field takes one
 token per element, `a.b=text` sets a key inside an object and `name=@file` reads the text
-from a file. `forms` names each field of an op with how to write it.
+from a file. `with_flags` joins the fields a command's flags set with its tokens, and
+`forms` names each field of an op with how to write it.
 
 The name and type checks are the client's convenience. `--data` and a `/path` target pass
 anything through, and the server validates every call itself.
@@ -294,6 +295,17 @@ def build_body(
     for token in tokens:
         stdin_taken = _apply(op, body, token, given, stdin_taken)
     return body
+
+
+def with_flags(flags: Mapping[str, Any], token_fields: Mapping[str, Any]) -> dict[str, Any]:
+    """The body of a command that sets some fields from flags and takes the rest as
+    tokens: a new dict of both. Raises `FieldError` for the first name of `flags` that
+    `token_fields` also holds, a list field included: a token never replaces or adds to
+    what a flag set."""
+    for name in flags:
+        if name in token_fields:
+            raise FieldError(f"{name} is set by a flag and by a field; give it once")
+    return {**flags, **token_fields}
 
 
 def forms(op: str) -> list[FieldForm]:

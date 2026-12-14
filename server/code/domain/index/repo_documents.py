@@ -139,13 +139,19 @@ def _text(held: Mapping[str, Any], key: str) -> str:
     return value if isinstance(value, str) else ""
 
 
-def repo_path_of(source_uri: str, tags: Sequence[str]) -> str:
-    """The path in its repository of a repository's own document (tagged KIND_TAG, at an
-    address `repo-doc:<id>:<path>`); '' for any other document."""
+def repo_document_of(source_uri: str, tags: Sequence[str]) -> tuple[str, str] | None:
+    """(repository id, path in it) of a repository's own document (tagged KIND_TAG, at an
+    address `repo-doc:<id>:<path>`); None for any other document."""
     if KIND_TAG not in tags or not source_uri.startswith("repo-doc:"):
-        return ""
-    _, _, path = source_uri.removeprefix("repo-doc:").partition(":")
-    return path
+        return None
+    rid, _, path = source_uri.removeprefix("repo-doc:").partition(":")
+    return rid, path
+
+
+def repo_path_of(source_uri: str, tags: Sequence[str]) -> str:
+    """The path in its repository of a repository's own document; '' for any other."""
+    found = repo_document_of(source_uri, tags)
+    return found[1] if found else ""
 
 
 @dataclass(frozen=True)
@@ -189,6 +195,11 @@ def repo_id(git_remote: str, repo: str) -> str:
     """The id of a repository's `repo:<id>` tag, which its documents' addresses carry;
     '' for an entry whose remote names no host, owner and name."""
     return repo_tag(git_remote or repo).removeprefix("repo:")
+
+
+def is_markdown(path: str) -> bool:
+    """Whether a repository file is Markdown by its name: only those become documents."""
+    return path.lower().endswith(_MARKDOWN)
 
 
 def address_prefix(rid: str) -> str:
@@ -241,7 +252,7 @@ def selector(paths: Sequence[str]) -> Callable[[str], bool]:
     matches = re.compile("|".join(f"(?:{_pattern(g)})" for g in paths)).fullmatch
 
     def selects(path: str) -> bool:
-        return path.lower().endswith(_MARKDOWN) and matches(path) is not None
+        return is_markdown(path) and matches(path) is not None
 
     return selects
 

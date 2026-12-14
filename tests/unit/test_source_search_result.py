@@ -150,6 +150,9 @@ def _rerank_fails_then(monkeypatch, *checks):
     monkeypatch.setattr(app, "_search_marked", AsyncMock(return_value=(mirrored, ordinary, 0)))
     monkeypatch.setattr(app, "_rerank", rerank)
     monkeypatch.setattr(app, "_missed", lambda *_a, **_k: False)
+    monkeypatch.setattr(
+        app.hit_marks, "read", AsyncMock(return_value=app.hit_marks.ServedPage({}, {}))
+    )
     degradations.begin()
     request = app.SearchRequest(
         KnowledgeSearchInput(org="acme", namespace="team", query="q"), ("team",), ()

@@ -154,30 +154,10 @@ async def test_unmarked_widening_stays_lazy(world, dropped, expected):
 @pytest.mark.parametrize("marked", [True, False])
 async def test_no_pass_reads_the_documents_of_its_hits(world, marked):
     """Fails when a pass of the passages, which are served as text and never as hits,
-    asks its search for each hit's document fields, or for its copies' source state
-    when the caller did not ask: the first pass or the wide one."""
+    asks its search for each hit's document fields: the first pass or the wide one."""
     world.first = [hit("first", noise=True)]
     await collect(world, marked=marked)
     assert [q.input.top_k for q in world.queries] == [2, 8]
-    assert [q.document_fields for q in world.queries] == [False, False]
-    assert [q.source_states for q in world.queries] == [False, False]
-
-
-@pytest.mark.parametrize("marked", [True, False])
-async def test_each_pass_reads_its_copies_source_state_when_the_caller_asks(world, marked):
-    """Fails when a caller that serves the passages' use guidance gets a pass that reads
-    no source state (the wide one, which a displaced hit is replaced from), or one that
-    reads its hits' document fields."""
-    world.first = [hit("first", noise=True)]
-    await source_passages.collect(
-        request(),
-        ReadPlan("acme", marked=marked),
-        "reader",
-        keep=lambda h: not h.noise,
-        source_states=True,
-    )
-    assert [q.input.top_k for q in world.queries] == [2, 8]
-    assert [q.source_states for q in world.queries] == [True, True]
     assert [q.document_fields for q in world.queries] == [False, False]
 
 

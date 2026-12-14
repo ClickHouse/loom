@@ -71,6 +71,16 @@ settingsFileWithPostgres:
   # A quarter of each process's pools kept for orgs that hold little of them, so one org
   # cannot take a process from the others (docs/architecture/failure-and-recovery.md).
   tenant_pool_reserve: 0.25
+  # Search scan slots counted across the cell: 8 an org and a pool of 30 the orgs past
+  # theirs share, each running at most 2 statements of 2 threads, so one org runs at most
+  # 152 ClickHouse threads and all orgs past their own 8 at most 120. Size ClickHouse for
+  # the cell's peak plus those 120 threads
+  # (docs/operations/cell-administration.md#size-a-cells-search-scan-slots).
+  memory_search_org_vector_slots: 8
+  memory_search_cell_pool_slots: 30
+  memory_search_slot_linger_ms: 25
+  memory_search_slot_statements: 2
+  memory_search_scan_max_threads: 2
 
 workers:
   enabled: true

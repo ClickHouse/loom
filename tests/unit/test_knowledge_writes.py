@@ -137,8 +137,12 @@ def _ingest(monkeypatch: pytest.MonkeyPatch, **over: Any) -> list[dict[str, Any]
     async def submit(row: dict[str, Any]) -> None:
         jobs.append(row)
 
+    async def no_prior(*_a: Any, **_k: Any) -> None:
+        return None  # a new source: the review reads its owner from the address
+
     monkeypatch.setattr(ingestions, "get_upload", get_upload)
     monkeypatch.setattr(ingest.ingest_jobs, "submit", submit)
+    monkeypatch.setattr(documents_repo, "get_one", no_prior)
     body = KnowledgeIngestInput(
         org="o",
         namespace="n",

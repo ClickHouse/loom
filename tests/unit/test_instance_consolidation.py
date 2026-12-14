@@ -2707,7 +2707,8 @@ async def test_two_merges_into_one_namespace_land_an_address_once(
     async def held(ch: Any, org: str, ns: str, uri: str) -> bool:
         return bool(landed) and uri == "own.md"  # the owners wrote it since; not one asked
 
-    async def upsert(body: Any) -> None:
+    async def upsert(body: Any, *, review_route: str = "") -> None:
+        assert review_route == "instance.import"
         landed.append(body.content)
         if body.source_uri == "runbook.md":
             raise PublicationPending()  # committed; the worker publishes it
@@ -3746,7 +3747,8 @@ async def test_a_document_a_required_suite_holds_is_counted_and_the_import_goes_
     async def held(ch: Any, org: str, ns: str, uri: str) -> bool:
         return False
 
-    async def upsert(body: Any) -> None:
+    async def upsert(body: Any, *, review_route: str = "") -> None:
+        assert review_route == "instance.import"
         if body.source_uri == "policy.md":
             raise ChecksRequiredError(
                 [HeldDocument(body.source_uri, "billing", 1, "missing", 0, 0, 0, "a" * 64)]
@@ -3792,7 +3794,8 @@ async def test_a_held_document_leaves_its_address_to_a_later_copy(
     async def held(ch: Any, org: str, ns: str, uri: str) -> bool:
         return bool(landed)
 
-    async def upsert(body: Any) -> None:
+    async def upsert(body: Any, *, review_route: str = "") -> None:
+        assert review_route == "instance.import"
         if body.content == "notes":
             raise ChecksRequiredError(
                 [HeldDocument(body.source_uri, "billing", 1, "missing", 0, 0, 0, "a" * 64)]

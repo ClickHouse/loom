@@ -683,7 +683,7 @@ HTTP 422, raised as `server.core.errors.KnownAsOfInFutureError`. 422 — a read 
 
 #### `LOCKED`
 
-Raised in `server/memory/domain/lock.py`. What to do: [common errors](#common-errors-and-what-to-do).
+HTTP 423, raised as `server.core.errors.DocumentLockedError`. 423 — nothing was stored because what the call changes is locked: a memory under a lock (only its user unlocks it), or a document mirrored from a repository file (edit that file and commit). Category `input`, retryable: no. What to do: [common errors](#common-errors-and-what-to-do).
 
 #### `MAIL_UNAVAILABLE`
 
