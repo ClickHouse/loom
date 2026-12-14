@@ -534,12 +534,17 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
 - after a Postgres restore, in the cleanup step: deletes again the worker accounts,
   enrollment challenges and reader links of each owner the identity provider deleted;
 - after a Postgres restore, before any erasure runs again: copies back into Postgres the
-  refusal rows the captures of each erasure it lists recorded, from ClickHouse's
-  `loom.memory_refusals`, where each capture page writes them once Postgres has committed
-  them. It reads every row of the erasure's scope, whatever its time, and keeps a row
-  Postgres holds. A capture run again reads only what ClickHouse still holds, so without
-  these rows the value of a memory written after the point and then erased could be written
-  again. If the copy fails, nothing else runs, and the reconcile exits 1;
+  refusal rows the captures of each erasure it lists recorded, and of each abandoned or
+  left pending by a replay since the point, from ClickHouse's `loom.memory_refusals`,
+  where each capture page writes them. It reads every row of the erasure's scope, whatever
+  its time, and keeps a row Postgres holds. A capture run again reads only what ClickHouse
+  still holds, so without these rows the value of a memory written after the point and
+  then erased could be written again. If the copy fails, nothing else runs, and the
+  reconcile exits 1. A ClickHouse restore loses the twin rows written after its point,
+  and nothing writes them again: a memory written and erased after that point keeps its
+  refusals in Postgres alone, which a later Postgres restore to a point between the write
+  and the erasure loses
+  ([rolling-upgrade rule 259](../architecture/rolling-upgrades.md#the-rules));
 - after a Postgres restore: runs the erasures' Postgres steps and the replay answers'
   on the restored copy, and every redaction ClickHouse records after the point; a
   redacted version that is the copy's live head again (the write that replaced it was

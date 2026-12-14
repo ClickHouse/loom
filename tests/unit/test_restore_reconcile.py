@@ -351,7 +351,7 @@ def _erasure_order(monkeypatch: pytest.MonkeyPatch, order: list[str]) -> None:
 
         return step
 
-    async def copy(entries: list[dict[str, Any]]) -> int:
+    async def copy(entries: list[dict[str, Any]], point: datetime) -> int:
         assert entries == [completed, still_open]
         order.append("copy")
         return 3
@@ -399,7 +399,7 @@ def test_refusals_not_copied_back_run_no_erasure(
     order: list[str] = []
     _erasure_order(monkeypatch, order)
 
-    async def unreachable(entries: list[dict[str, Any]]) -> int:
+    async def unreachable(entries: list[dict[str, Any]], point: datetime) -> int:
         raise ConnectionError("clickhouse unreachable")
 
     monkeypatch.setattr(replay, "copy_refusals", unreachable)
@@ -417,19 +417,27 @@ def test_each_erasure_copies_back_the_scopes_its_captures_recorded(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A user's scope, and each namespace of a namespace scope with its mirrors, as the
-    saga's captures ran over them; a session erasure captures nothing."""
-    from server.erasure.store import refusals
+    saga's captures ran over them; a session erasure captures nothing. An erasure that
+    stopped for good since the point is copied too: neither listed nor run again, its
+    captures may still have recorded refusals after the point."""
+    from server.erasure.store import ledger, refusals
 
     copied: list[tuple[str, str, str]] = []
+    point = _now()
 
-    async def copy_twin(org: str, kind: str, value: str) -> int:
-        copied.append((org, kind, value))
+    async def copy_twin(org: str, scope_kind: str, value: str) -> int:
+        copied.append((org, scope_kind, value))
         return 1
 
     async def mirrors_of(org: str, names: list[str], **_: Any) -> dict[str, str]:
         return {f"{ns}-mirror": ns for ns in names if ns == "b"}
 
+    async def stopped_since(since: datetime) -> list[dict[str, Any]]:
+        assert since == point
+        return [{"org": "q", "scope_type": "user_id", "scope_value": "abandoned"}]
+
     monkeypatch.setattr(refusals, "copy_twin", copy_twin)
+    monkeypatch.setattr(ledger, "stopped_since", stopped_since)
     monkeypatch.setattr("server.knowledge.app.mirrors.mirrors_of", mirrors_of)
     entries = [
         {"org": "o", "scope_type": "user_id", "scope_value": "u"},
@@ -441,13 +449,14 @@ def test_each_erasure_copies_back_the_scopes_its_captures_recorded(
             "scope_value": '{"namespace": "n", "session_id": "s"}',
         },
     ]
-    assert asyncio.run(replay.copy_refusals(entries)) == 5
+    assert asyncio.run(replay.copy_refusals(entries, point)) == 6
     assert copied == [
         ("o", "user_id", "u"),
         ("o", "namespace", "n"),
         ("p", "namespace", "a"),
         ("p", "namespace", "b"),
         ("p", "namespace", "b-mirror"),
+        ("q", "user_id", "abandoned"),
     ]
 
 
@@ -1323,6 +1332,43 @@ def test_a_requeue_keeps_the_postgres_steps_the_authority_records(
         assert ck["steps_completed"] == ["pg_memory.delete"]
     else:  # marked in the copy, though ClickHouse's checkpoint had not named it yet
         assert ck["steps_completed"] == ["pg_knowledge.delete", "pg_memory.delete"]
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+def test_the_erasures_stopped_since_the_point_are_those_abandoned_since_and_any_pending() -> None:
+    """Fails when the copy after a Postgres restore leaves out an erasure no reconcile
+    runs whose captures may have run after the point: one abandoned since the point, or
+    one a replay left pending, whose row is written before the steps it runs. One
+    abandoned before the point captured before it; a completed, failed or running one is
+    listed with the erasures run again or requeued."""
+    from server.erasure.domain.failure_reason import (
+        ABANDONED_REASON_PREFIX,
+        REPLAY_PENDING_REASON,
+    )
+    from server.erasure.store import ledger
+
+    before, after = "2026-01-02 11:00:00", "2026-01-02 13:00:00"
+    abandoned = f"{ABANDONED_REASON_PREFIX}5) exceeded"
+    rows = {
+        "abandoned after": ("failed", abandoned, after),
+        "abandoned before": ("failed", abandoned, before),
+        "pending before": ("failed", REPLAY_PENDING_REASON, before),
+        "failed after": ("failed", "a step failed", after),
+        "completed after": ("completed", "", after),
+        "running after": ("in_progress", "", after),
+    }
+    setup = [
+        clickhouse_local.ddl("erasure_requests"),
+        *(
+            "INSERT INTO loom.erasure_requests (id, org, scope_type, scope_value, status, "
+            f"failure_reason, last_checkpoint_at, version) VALUES (generateUUIDv4(), 'o', "
+            f"'namespace', '{value}', '{status}', '{reason}', '{at}', 1)"
+            for value, (status, reason, at) in rows.items()
+        ),
+    ]
+    point = datetime(2026, 1, 2, 12, 0, 0, 500_000, tzinfo=UTC)
+    stopped = asyncio.run(ledger.stopped_since(point, ch=clickhouse_local.LocalCH(*setup)))
+    assert sorted(r["scope_value"] for r in stopped) == ["abandoned after", "pending before"]
 
 
 @pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")

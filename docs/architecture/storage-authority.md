@@ -1443,17 +1443,22 @@ which a send that started before the refusal step's read may have landed after i
 replay after a restore does not run it; a resumed saga that runs `pg_memory.delete`
 again runs it again too, and an erasure requeued after a Postgres restore runs both
 captures again, which record only what ClickHouse still holds. So each capture page's
-refusal rows also go to ClickHouse's `loom.memory_refusals`, the refusal twin, once their
-transaction has committed and before the step's checkpoint, and `loom reconcile` copies an
-erasure's rows from there back into Postgres before any of its steps runs again: a refusal
-the restore undid whose source rows the saga already removed comes back too ([backup and
-recovery](../operations/backup-and-recovery.md#restoring-one-store)). The twin holds the
-rows Postgres committed and is read only by that copy. Each removed id's evidence in
+refusal rows also go to ClickHouse's `loom.memory_refusals`, the refusal twin: a page of
+`memory.refusals` or `memory.refusals.delivered` once its transaction has committed and
+before the step's checkpoint, and a page of `pg_memory.delete`, whose commit removes the
+history its refusals come from, before it commits, so a twin insert that fails rolls the
+page back. `loom reconcile` copies an erasure's rows from there back into Postgres
+before any of its steps runs again: a refusal the restore undid whose source rows the
+saga already removed comes back too ([backup and
+recovery](../operations/backup-and-recovery.md#restoring-one-store)). The twin holds
+every row Postgres committed and is read only by that copy; a ClickHouse restore loses
+those written after its point ([rolling-upgrade rule 259](rolling-upgrades.md#the-rules)
+says what that leaves). Each removed id's evidence in
 `loom.erased_memories` keeps `quiet_at`, when no publisher of what that run removed can
-still land a row: a run that finds the rows already gone (an earlier one deleted them and
-stopped before its wait) waits until then: for a namespace scope, that namespace's evidence;
-for a user's, the org's, which names no user, so another erasure's wait in the org is waited
-out too.
+still land a row: a run that finds the rows already gone (an earlier one deleted them
+and stopped before its wait) waits until then: for a namespace scope, that namespace's
+evidence; for a user's, the org's, which names no user, so another erasure's wait in
+the org is waited out too.
 The idempotency step fences the org's claims in flight (a new token: none of them
 stores an answer) and records when in `loom.idempotency_fences`, holding the org's claim
 lock for those two statements only; a request that meets the lock answers

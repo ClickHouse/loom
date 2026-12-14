@@ -418,11 +418,9 @@ async def _capture_history(
 
     Delivered revisions may retain only typed metadata. Their plaintext is captured
     from ClickHouse history by the refusal step; their keys still find raw dependents.
+    Each batch's refusals also go to the refusal twin before the page commits.
     """
-    from server.erasure.store.consent import current_policy
-    from server.erasure.store.refusals import capture_native_chunks
-
-    refusals = current_policy()
+    from server.erasure.store.refusals import capture_native_chunks, record_with_twin
 
     async def capture(batch: list[dict[str, Any]]) -> None:
         payloads = [
@@ -430,7 +428,7 @@ async def _capture_history(
             for source in batch
             if source["row"] is not None
         ]
-        await refusals.record_postgres(
+        await record_with_twin(
             conn,
             payloads,
             scope_kind="namespace" if user_id is None else "user_id",

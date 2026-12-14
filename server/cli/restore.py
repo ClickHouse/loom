@@ -305,7 +305,9 @@ async def _reconcile(
     with _timed(steps, "source_cleanup"):
         if await _private_sources(ch, apply=True, restored=store):
             return 1
-    if store == "postgres" and not await _refusals_copied([*erasures, *still_open], steps):
+    if store == "postgres" and not await _copy_refusals_back(
+        [*erasures, *still_open], point, steps
+    ):
         return 1
     failed = await _erasures(store, point, erasures, still_open, steps)
     if store == "clickhouse":
@@ -367,14 +369,17 @@ async def _erasures(
     return failed
 
 
-async def _refusals_copied(entries: list[dict[str, Any]], steps: list[StepTime]) -> bool:
-    """After a Postgres restore, before any erasure runs again and before writes reopen:
-    the refusals the restore undid, copied back from ClickHouse's twin. False, with the
-    failure printed, when they are not all back; then nothing else runs."""
+async def _copy_refusals_back(
+    entries: list[dict[str, Any]], point: datetime, steps: list[StepTime]
+) -> bool:
+    """After a Postgres restore to `point`, before any erasure runs again: the refusals
+    the restore undid, copied back from ClickHouse's twin for the erasures listed and
+    those stopped for good since the point. False, with the failure printed, when they
+    are not all back; then nothing else runs."""
     from server.erasure.app import replay as erasure_replay
 
     with _timed(steps, "refusals") as step:
-        copied = await _run_entry(erasure_replay.copy_refusals(entries))
+        copied = await _run_entry(erasure_replay.copy_refusals(entries, point))
         if copied == "failed":
             print("loom reconcile: refusals not copied back; run again", file=sys.stderr)
             return False

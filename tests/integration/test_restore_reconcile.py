@@ -340,14 +340,17 @@ async def _pg_refusals(org: str) -> set[tuple[Any, ...]]:
     return {tuple(r.values()) for r in rows}
 
 
+@pytest.mark.parametrize("delivered", [True, False])
 async def test_a_postgres_restore_takes_an_erasures_refusals_back_from_the_twin(
-    control_plane_url: str, mint_test_token: Any, stores: Any, ch_client: Any
+    control_plane_url: str, mint_test_token: Any, stores: Any, ch_client: Any, delivered: bool
 ) -> None:
     """After a user erasure ClickHouse's `loom.memory_refusals` holds the refusal rows its
     captures recorded in Postgres. A Postgres restore to a point before the erasure loses
     them with the memory written after the point, and no step run again can record them:
     the erasure removed their sources. The reconcile copies them back before it runs the
-    erasure again, so the erased value written again is refused."""
+    erasure again, so the erased value written again is refused. A memory whose delivery
+    was not sent when the erasure ran is in no ClickHouse table, so only
+    `pg_memory.delete` records its refusals, and its page writes them to the twin."""
     from server.cli import restore as cli_restore
 
     o = _Org(control_plane_url, mint_test_token)
@@ -359,6 +362,14 @@ async def test_a_postgres_restore_takes_an_erasures_refusals_back_from_the_twin(
     erased = f"alpha: {_SECRET}"
     await o.set("u1", "k1", erased)  # after the point: the restore loses it
     await _settled(o.org)
+    if not delivered:
+        for table in _CH_TABLES[:3]:
+            ch_client.command(
+                f"ALTER TABLE loom.{table} DELETE WHERE org = {{o:String}} AND user_id = 'u1'",
+                parameters={"o": o.org},
+                settings={"mutations_sync": 2},
+            )
+        assert _ch_text(ch_client, o.org, _SECRET) == 0
     done = await o.call(
         "erasure.request",
         {"scope_type": "user_id", "scope_value": "u1", "purge": True, "requester": "drill"},

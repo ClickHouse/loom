@@ -6524,7 +6524,7 @@ async def test_a_claim_that_lost_its_delivery_moves_no_audit_row(
 
 
 async def test_an_erasure_run_again_waits_out_what_an_earlier_run_removed(
-    call: Any, pg_conn: Any, org: str
+    call: Any, pg_conn: Any, org: str, process_ch: None
 ) -> None:
     """A run that committed its deletes and stopped before its wait leaves only evidence:
     the next run finds nothing to delete and still waits out the publishers it removed. A
@@ -7398,7 +7398,7 @@ async def test_redacting_an_older_version_leaves_a_live_head_of_the_same_text(
 
 
 async def test_a_committed_replay_whose_memory_was_erased_is_not_found(
-    call: Any, pg_conn: Any, org: str
+    call: Any, pg_conn: Any, org: str, process_ch: None
 ) -> None:
     """A key whose commit an erasure removed answers 404, never 200 with no memory."""
     from server.core import pg
