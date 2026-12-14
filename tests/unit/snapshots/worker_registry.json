@@ -259,22 +259,6 @@
    }
   },
   {
-   "behind_interval_seconds": null,
-   "deadline_seconds()": 900.0,
-   "due_scope": null,
-   "first_pass_due": null,
-   "git_fetch_budgets": 0,
-   "has_first_pass_hook": false,
-   "idle_interval_seconds": null,
-   "interval_seconds": 300,
-   "max_pass_seconds": null,
-   "name": "suites_backfill",
-   "owned_tables": [],
-   "pass_callable": {
-    "id": "server.knowledge.workers.suites_backfill:run_pass"
-   }
-  },
-  {
    "behind_interval_seconds": 10,
    "deadline_seconds()": 900.0,
    "due_scope": null,
@@ -1434,22 +1418,6 @@
    }
   },
   {
-   "behind_interval_seconds": null,
-   "deadline_seconds()": 900.0,
-   "due_scope": null,
-   "first_pass_due": null,
-   "git_fetch_budgets": 0,
-   "has_first_pass_hook": false,
-   "idle_interval_seconds": null,
-   "interval_seconds": 300,
-   "max_pass_seconds": null,
-   "name": "suites_backfill",
-   "owned_tables": [],
-   "pass_callable": {
-    "id": "server.knowledge.workers.suites_backfill:run_pass"
-   }
-  },
-  {
    "behind_interval_seconds": 10,
    "deadline_seconds()": 900.0,
    "due_scope": null,
@@ -2414,18 +2382,18 @@
   },
   {
    "behind_interval_seconds": null,
-   "deadline_seconds()": 900.0,
+   "deadline_seconds()": 60.0,
    "due_scope": null,
    "first_pass_due": null,
    "git_fetch_budgets": 0,
    "has_first_pass_hook": false,
    "idle_interval_seconds": null,
-   "interval_seconds": 300,
+   "interval_seconds": 10,
    "max_pass_seconds": null,
-   "name": "suites_backfill",
+   "name": "pg_journal_partitions",
    "owned_tables": [],
    "pass_callable": {
-    "id": "server.knowledge.workers.suites_backfill:run_pass"
+    "id": "server.memory.workers.pg_journal_partitions:run_pass"
    }
   },
   {
@@ -3665,22 +3633,6 @@
    "owned_tables": [],
    "pass_callable": {
     "id": "server.memory.workers.projection_repair:run_pass"
-   }
-  },
-  {
-   "behind_interval_seconds": null,
-   "deadline_seconds()": 900.0,
-   "due_scope": null,
-   "first_pass_due": null,
-   "git_fetch_budgets": 0,
-   "has_first_pass_hook": false,
-   "idle_interval_seconds": null,
-   "interval_seconds": 300,
-   "max_pass_seconds": null,
-   "name": "suites_backfill",
-   "owned_tables": [],
-   "pass_callable": {
-    "id": "server.knowledge.workers.suites_backfill:run_pass"
    }
   },
   {

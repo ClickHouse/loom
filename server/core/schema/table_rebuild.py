@@ -59,7 +59,9 @@ TOOL = "scripts/ops/table_rebuild.py"
 _DIRECTIVE_RE = re.compile(
     r"^--[ \t]*loom:[ \t]*rebuild-if-empty[ \t]+(\w+)[ \t]*(?:--.*)?$", re.MULTILINE
 )
-_TARGET_RE = re.compile(r"^\s*CREATE\s+TABLE\s+loom\.(\w+)\s*\(", re.IGNORECASE)
+_CREATE_RE = re.compile(
+    r"^\s*CREATE\s+TABLE\s+(IF\s+NOT\s+EXISTS\s+)?loom\.(\w+)\s*\(", re.IGNORECASE
+)
 _ORDER_RE = re.compile(r"^\s*ORDER BY\s+(.+?)\s*$", re.MULTILINE)
 _PARTITION_RE = re.compile(r"^\s*PARTITION BY\s+(.+?)\s*$", re.MULTILINE)
 CONSISTENT = {"select_sequential_consistency": 1}
@@ -84,8 +86,14 @@ def declared_tables(sql: str) -> list[str]:
 
 def target_table(stmt: str) -> str | None:
     """`x` for a bare `CREATE TABLE loom.x (` statement (no IF NOT EXISTS), else None."""
-    m = _TARGET_RE.match(stmt)
-    return m.group(1) if m else None
+    m = _CREATE_RE.match(stmt)
+    return m.group(2) if m and not m.group(1) else None
+
+
+def created_table(stmt: str) -> str | None:
+    """`x` for a `CREATE TABLE [IF NOT EXISTS] loom.x (` statement, else None."""
+    m = _CREATE_RE.match(stmt)
+    return m.group(2) if m else None
 
 
 def _split_top(expr: str) -> list[str]:
@@ -131,6 +139,14 @@ def layout_of(stmt: str) -> Layout:
         sorting_key=_key(order.group(1)) if order else "",
         partition_key=_key(part.group(1)) if part else "",
     )
+
+
+def without_partition_key(stmt: str) -> str:
+    """`stmt` without the `PARTITION BY` line `layout_of` reads; unchanged if it has none."""
+    part = _PARTITION_RE.search(stmt)
+    if part is None:
+        return stmt
+    return stmt[: part.start()] + stmt[part.end() :].removeprefix("\n")
 
 
 def twin_statement(stmt: str, table: str, twin: str) -> str:

@@ -1,6 +1,6 @@
-"""Erasure of the Postgres memory authority: heads, revisions, their deliveries and
-the replay answers, the first step of a saga so nothing is published again from
-what it removes.
+"""Erasure of the Postgres memory authority: heads, revisions, their deliveries, journal
+rows, staged vectors and redaction rows, and the replay answers, the first step of a saga
+so nothing is published again from what it removes.
 
 The step deletes in pages: transactions of at most `pg_erasure_page_rows` heads and
 revisions, each cut from what the scope still holds, so a page's hold grows with the
@@ -42,6 +42,7 @@ from uuid import UUID
 
 from server.core import org_quota, pg, usage_counts
 from server.knowledge.domain.suites import PG_TABLES
+from server.memory.domain.head_row import TYPED_HEAD_FIELDS, head_row
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -104,6 +105,21 @@ _KEY_ORDER = "ORDER BY org, namespace, agent, user_id, session_id, memory_key"
 # `pg_documents._KEY_ORDER`, which this layer cannot import (pinned equal in
 # test_pg_authority).
 _KNOWLEDGE_KEY_ORDER = "ORDER BY org, namespace, source_uri"
+
+# The tables whose rows leave a page with its memories' revisions: each has the columns a
+# page's predicate on the revisions reads.
+_FOLLOWERS = ("memory_journal", "memory_vector_stage", "memory_redactions")
+
+
+def _delete_followers(where_r: str) -> str:
+    """The statement deleting a page's rows of `_FOLLOWERS` (`where_r`, aliased `r.`): how
+    many it removed."""
+    deletes = ", ".join(
+        f"gone_{t} AS (DELETE FROM loom.{t} r WHERE {where_r} RETURNING 1)" for t in _FOLLOWERS
+    )
+    counts = " + ".join(f"(SELECT count(*) FROM gone_{t})" for t in _FOLLOWERS)
+    return f"WITH {deletes} SELECT {counts}"
+
 
 _BUMP_SCOPES = (
     "INSERT INTO loom.scope_generations AS g (org, scope, generation) "
@@ -256,6 +272,8 @@ async def _erase_page(
             *args,
         )
         await _capture_history(conn, where_r, where_c, args, user_id)
+        # The page's journal rows, staged vectors and redaction rows go with its memories.
+        follow = await conn.fetchval(_delete_followers(where_r), *args)
         # The deliveries go with their revisions (ON DELETE CASCADE). This statement locks
         # them and reads their leases, any committed since the locks above included, and
         # moves the audit rows ClickHouse lacks to the outbox: the audit trail outlives the
@@ -303,7 +321,7 @@ async def _erase_page(
         # Last, so the counter row is the last lock taken and held only to the commit.
         await usage_counts.apply(conn, org, org_quota.MEMORIES, -int(heads["live"]), key=org)
     leases = [float(x) for x in [*removed["left_s"], *earlier]]
-    return int(removed["n"] or 0) + int(heads["n"]), leases, last
+    return int(removed["n"] or 0) + int(heads["n"]) + int(follow), leases, last
 
 
 def _page_where(alias: str) -> str:
@@ -396,19 +414,25 @@ async def _capture_history(
                 user_id,
             )
 
-    batch: list[dict[str, Any]] = []
-    async for source in conn.cursor(
+    revisions = (
         "SELECT r.row, r.org, r.namespace, coalesce(r.agent, r.row->>'agent', '') AS agent, "
         "r.user_id, coalesce(r.memory_key, r.row->>'memory_key', '') AS memory_key "
-        f"FROM loom.memory_revisions r WHERE {where_r} "
-        "UNION ALL SELECT row, org, namespace, agent, user_id, memory_key "
-        f"FROM loom.memory_current WHERE {where_c}",
-        *args,
-    ):
-        batch.append(dict(source))
+        f"FROM loom.memory_revisions r WHERE {where_r}"
+    )
+    heads = f"SELECT {', '.join(TYPED_HEAD_FIELDS)}, row FROM loom.memory_current WHERE {where_c}"
+    batch: list[dict[str, Any]] = []
+
+    async def add(source: dict[str, Any]) -> None:
+        batch.append(source)
         if len(batch) >= 1000:
             await capture(batch)
-            batch = []
+            batch.clear()
+
+    async for source in conn.cursor(revisions, *args):
+        await add(dict(source))
+    async for source in conn.cursor(heads, *args):
+        # A head's payload is its row with its typed columns laid over it.
+        await add({**dict(source), "row": head_row(source)})
     await capture(batch)
 
 
@@ -723,6 +747,9 @@ _PG_SUITES = tuple(PG_TABLES.values())
 PG_CENSUS: dict[str, str] = {
     "pg:loom.memory_current": "pg_memory.delete",
     "pg:loom.memory_revisions": "pg_memory.delete",
+    "pg:loom.memory_journal": "pg_memory.delete",
+    "pg:loom.memory_vector_stage": "pg_memory.delete",
+    "pg:loom.memory_redactions": "pg_memory.delete",
     "pg:loom.idempotency": "idempotency.delete",
     "pg:loom.knowledge_heads": "pg_knowledge.delete",
     "pg:loom.knowledge_deliveries": "pg_knowledge.delete",
@@ -776,6 +803,16 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "a revoked grant is, and no erasure deletes a row: org.update remove_org_admin "
         "revokes one. Move class: fenced."
     ),
+    "loom.org_oidc_connections": (
+        "auth plane: an org's own OIDC sign-in connections (issuer, client id, the sealed "
+        "client secret, email domains, roles, admin group), which the org's admin writes "
+        "with org.sso.set; no memory content; deleted with the org. Move class: fenced."
+    ),
+    "loom.org_token_issuers": (
+        "auth plane: an org's own end-user token issuers (issuer, the URL of its keys, "
+        "audiences), which the org's admin writes with org.issuers.set; no memory content; "
+        "deleted with the org. Move class: fenced."
+    ),
     "loom.org_usage_counts": (
         "each org's counts of live memory heads and live sources, sharded, and when the org "
         "was last recounted; no memory content. An erasure's own deletes lower the counts."
@@ -808,13 +845,11 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
     ),
     "loom.graph_writes": "a graph-write counter and its last time per namespace; no content.",
     "loom.suites_backfill": (
-        "the suites backfill's last walk, the walk in progress with the last (org, "
-        "namespace) it copied, and when a Postgres-only build first booted; no content."
+        "when the boot's copy of the ClickHouse suite rows ended, or the copy in progress "
+        "with the last (org, namespace) it copied; no content."
     ),
     "loom.suite_sends": (
-        "a random token and a deadline per regression suite insert that may still land in "
-        "ClickHouse; no content; deleted by the write's commit, the namespace's erasure, or "
-        "the namespace's next send once expired."
+        "a random token and a deadline per row; no content, and no build writes it."
     ),
     "loom.memory_usage_counters": (
         "the usage fold's counts and last recall time per (org, namespace, memory_id); no "
@@ -824,6 +859,10 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.memory_deliveries": (
         "which targets a revision still owes, by (org, namespace, seq); deleted with "
         "the revision it references (ON DELETE CASCADE)."
+    ),
+    "loom.memory_journal_floor": (
+        "per namespace, the highest seq of a dropped journal partition; no content; erasure "
+        "deletes none."
     ),
     "loom.pg_migrations": "the migration ledger; no tenant data.",
     "loom.idempotency_fences": (
@@ -850,10 +889,14 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
 
 
 # The Postgres tables a namespace's memory, knowledge documents, ingestion jobs,
-# datasets or source worker metadata live in, which the in-use check reads.
+# datasets or source worker metadata live in, which the in-use check reads. A redaction's
+# row is not among them: it would hold the namespace in use for the journal's horizon
+# after its last memory went. Nor is the journal: each of its rows has its revision, and
+# a statement on it plans and locks every hourly partition.
 PG_IN_USE_TABLES = (
     "loom.memory_current",
     "loom.memory_revisions",
+    "loom.memory_vector_stage",
     "loom.knowledge_heads",
     "loom.knowledge_deliveries",
     "loom.knowledge_jobs",
@@ -864,10 +907,11 @@ PG_IN_USE_TABLES = (
 
 
 async def pg_holds_namespace(org: str, namespace: str) -> bool:
-    """Whether the Postgres authority holds a memory head or revision, a knowledge
-    document head or delivery, an ingestion job, a dataset catalog row or a source
-    worker enrollment challenge, approval, account or reader row of (org, namespace):
-    one committed but not yet delivered to ClickHouse is in no census table there."""
+    """Whether the Postgres authority holds a memory head, revision or staged vectors, a
+    knowledge document head or delivery, an ingestion job, a dataset catalog row or a
+    source worker enrollment challenge, approval, account or reader row of (org,
+    namespace): one committed but not yet delivered to ClickHouse is in no census table
+    there."""
     if not pg.enabled() or pg.unstorable(org) or pg.unstorable(namespace):
         return False
     branches = [f"SELECT 1 FROM {t} WHERE org = $1 AND namespace = $2" for t in PG_IN_USE_TABLES]
@@ -900,7 +944,9 @@ async def pg_residue(org: str, scope_type: str, scope_value: str | Sequence[str]
     # residue.
     census = pg_census(scope_type)
     async with pg.dedicated(session_class="long") as conn:
-        for table in PG_IN_USE_TABLES:
+        # The journal's and the redactions' rows count though neither holds a namespace in
+        # use.
+        for table in (*PG_IN_USE_TABLES, "loom.memory_journal", "loom.memory_redactions"):
             if "pg:" + table not in census:
                 continue
             in_scope = await conn.fetchval(

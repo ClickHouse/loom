@@ -43,7 +43,6 @@ from typing import Any
 import httpx
 import pytest
 
-from server.code.api.models_agent_use import CodeSessionTimelineInput
 from server.identity.api.models import NamespaceSnapshotOutput
 from server.knowledge.api.models_suites import SuiteCaseDraft
 from server.memory.api.models_apply import ApplyTarget, MemoryApplyInput
@@ -182,10 +181,6 @@ _SHAPED_HINTS: dict[str, dict[type, Any]] = {
 _MODEL_FIELDS: dict[type, dict[str, Any]] = {
     # memory.apply is per agent, so it refuses `*`; its label is a structured change.
     MemoryApplyInput: {"agent": "a", "label": None},
-    # code.session_timeline takes exactly one of session_id and run_id and reads the
-    # identity's '-' as neither: a session id makes its model accept the body, and the
-    # answer is the gate's.
-    CodeSessionTimelineInput: {"session_id": "canary"},
 }
 
 

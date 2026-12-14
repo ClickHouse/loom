@@ -9,8 +9,8 @@ Each publish writes one frozen revision and names the revision it was made from;
 two publishes made from one revision the second is refused with the current revision.
 A memory key is covered by at most one suite of its namespace, and so is a document
 address. The check and the insert run under a deployment-wide claim on the namespace's
-suites, and under the Postgres authority inside the namespace's suite transaction too,
-its lock taken exclusive before the claim (`server/knowledge/app/suite_stores.py`).
+suites, and under the Postgres authority in the namespace's suite transaction instead,
+its lock taken exclusive (`server/knowledge/app/suite_stores.py`).
 
 A publish that omits `source_uris` and `source_uri_prefixes` keeps the document
 selection in force, and its revision states none: the row a build without the columns
@@ -40,7 +40,6 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
-from contextlib import nullcontext
 from typing import Any
 
 from server.auth import machines
@@ -48,7 +47,7 @@ from server.auth.authz import CachedGate
 from server.auth.context import current_auth
 from server.auth.sharing import is_personal
 from server.core import leases, pg, shielded
-from server.core.ch import get_client, own_write_reads, statement_timeout
+from server.core.ch import get_client, own_write_reads
 from server.core.datetimes import naive_utc_now_ms
 from server.core.errors import (
     BackendUnavailableError,
@@ -88,9 +87,7 @@ REQUIRED_MIGRATION = 138  # tests/unit/test_proposal_requirement.py ties it to t
 DOCUMENTS_MIGRATION = 189  # tests/unit/test_knowledge_suites.py ties it to the file
 REQUIREMENT_EVENT = "knowledge.suites.requirement"
 # The TTL of a publish's claim on its namespace's suites, which bounds the work under it.
-# The Postgres transaction's idle bound counts on it and on the take's `wait_s`
-# (`pg_suites._idle_ms`).
-_CLAIM_TTL_S = 30
+_CLAIM_TTL_S = 30  # not a setting: the statement bound under the claim is derived from it
 
 
 async def handle_knowledge_suites_publish(
@@ -126,25 +123,21 @@ async def _publish(
     prefixes: list[str],
     cases: list[suites.Case],
 ) -> KnowledgeSuitesPublishOutput:
+    if pg.enabled():
+        # Exclusive: no other publish reads the head before this one's revision commits.
+        async with suite_stores.writing(input.org, input.namespace, exclusive=True) as write:
+            return await _publish_held(input, keys, prefixes, cases, write)
     name = "knowledge-suites:" + json.dumps([input.org, input.namespace])
-    # Exclusive: the claim ends before the transaction commits, so a second publish
-    # could take it and read the head before this one's revision is visible.
-    async with suite_stores.writing(input.org, input.namespace, exclusive=True) as write:
-        # Under the Postgres authority the transaction sits idle while the claim is taken
-        # and released too: those statements get the bound of the ones under the claim.
-        claim_bound = leases.statement_bound(_CLAIM_TTL_S)
-        with statement_timeout(claim_bound) if write.conn is not None else nullcontext():
-            # A lease has no fencing: `settle_writes` keeps the claim until an insert whose
-            # reply was lost can no longer land, so the next publish never reads a head
-            # that an older insert then follows with the same revision number.
-            async with leases.holding(
-                name, ttl_s=_CLAIM_TTL_S, wait_s=5.0, settle_writes=True
-            ) as held:
-                if not held:
-                    raise OverloadedError(
-                        "another publish to this namespace's suites is being saved; retry shortly"
-                    )
-                return await _publish_held(input, keys, prefixes, cases, write)
+    # A lease has no fencing: `settle_writes` keeps the claim until an insert whose reply
+    # was lost can no longer land, so the next publish never reads a head that an older
+    # insert then follows with the same revision number.
+    async with leases.holding(name, ttl_s=_CLAIM_TTL_S, wait_s=5.0, settle_writes=True) as held:
+        if not held:
+            raise OverloadedError(
+                "another publish to this namespace's suites is being saved; retry shortly"
+            )
+        write = suite_stores.Writing(input.org, input.namespace, None)
+        return await _publish_held(input, keys, prefixes, cases, write)
 
 
 async def _publish_held(
@@ -154,7 +147,7 @@ async def _publish_held(
     cases: list[suites.Case],
     write: suite_stores.Writing,
 ) -> KnowledgeSuitesPublishOutput:
-    """The checks and the insert of a publish, under its claim."""
+    """The checks and the insert of a publish, under its claim or its lock."""
     conn = write.conn
     with own_write_reads():
         heads = await suite_stores.heads(input.org, input.namespace, conn=conn)
@@ -183,10 +176,7 @@ async def _publish_held(
             written=False, conflict=True, revision=current, required=was
         )
     _check_namespace(input.suite, heads, (keys, prefixes), documents)
-    with own_write_reads():
-        revision = await suite_stores.next_revision(
-            input.org, input.namespace, input.suite, current
-        )
+    revision = current + 1
     states = input.source_uris is not None or input.source_uri_prefixes is not None
     change = suites.requirement_change(
         was,
@@ -259,8 +249,8 @@ async def _record_requirement(
 ) -> None:
     """The audit row of a publish that turns the requirement on or off, or takes a key, a
     document address, a prefix of either or a case out of a required suite. Written
-    under the claim, before the
-    revision, and waited for: a requirement is never lowered without its record."""
+    under the claim or the lock, before the revision, and waited for: a requirement is
+    never lowered without its record."""
     try:
         await audit.emit_strict(
             REQUIREMENT_EVENT,

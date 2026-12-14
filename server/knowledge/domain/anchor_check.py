@@ -25,7 +25,8 @@ log = logging.getLogger(__name__)
 CURSOR_NS = "code_doc_anchors"  # the state namespace of the anchor worker's cursors
 CHECKED_MARK = "doc_anchors_checked"  # the state key of the commit a trunk's anchors are checked at
 PASS_KEY = "doc_anchors_pass"  # the state key of a trunk's last pass: value outcome, detail JSON
-FETCH_TRAIL_S = 600  # how long the documents clause may hold the gate before it is forced
+# how long the documents clause may hold the gate before it is forced
+FETCH_TRAIL_S = 600  # not a setting: the lag check's grace adds it (`anchor_lag.behind`)
 
 
 @dataclass(frozen=True)
@@ -73,7 +74,7 @@ class PassDetail:
 
     at: str = ""  # ISO 8601 UTC, when the pass finished the repository
     outcome: Outcome = ""
-    error: str = ""  # failed: the error, first 500 characters
+    error: str = ""  # failed: the error as `caller_text` shows it, first 500 characters
     skipped_reason: str = ""  # skipped: why (no git mirror on this host)
     failures: int = 0  # consecutive failed passes
     head: str = ""  # the indexed head the pass saw

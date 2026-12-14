@@ -369,13 +369,15 @@ _WORKERS: tuple[_Worker, ...] = (
         "pg_payload_clear_interval_seconds",
         runs_under="postgres",
     ),
-    # Copies the regression suite rows a ClickHouse-only build wrote into Postgres; idle
-    # under the ClickHouse authority.
+    # Always on under the Postgres authority: the memory journal's hourly partitions, 48 h
+    # ahead, and the drop of empty past ones. Every 10 s, which is how soon a partition whose
+    # lock was refused is tried again.
     _Worker(
-        "suites_backfill",
-        "server.knowledge.workers.suites_backfill",
+        "pg_journal_partitions",
+        "server.memory.workers.pg_journal_partitions",
         None,
-        "suites_backfill_interval_seconds",
+        10,
+        runs_under="postgres",
     ),
     _Worker(
         "usage_fold",
@@ -1004,6 +1006,7 @@ ORG_FREE_WORKERS: dict[str, str] = {
     "pg_retention_sweep": "deletes rows past their retention, by age",
     "knowledge_pg_retention_sweep": "deletes rows past their retention, by age",
     "pg_payload_clear": "drops payloads ClickHouse's history holds: a deletion",
+    "pg_journal_partitions": "adds and drops the journal's empty hourly partitions; no org's rows",
     "orphan_vector_reconcile": "tombstones vectors whose memory is gone: a deletion",
     "delete_version_check": "finishes deletes their writers asked for",
     "erasure_recovery": "resumes erasures their writers asked for: a deletion",

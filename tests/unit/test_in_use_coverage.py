@@ -127,6 +127,9 @@ EXEMPT: dict[str, str] = {
 PG_EXEMPT: dict[str, str] = {
     "loom.memory_refusals": "hash-only refusal policy intentionally survives namespace reuse; no content or outside target",
     "loom.memory_deliveries": "which targets a revision still owes; beside its revision",
+    "loom.memory_journal": "each row beside its revision, which the in-use check reads",
+    "loom.memory_journal_floor": "the highest seq of a namespace's dropped journal partitions",
+    "loom.memory_redactions": "a redaction's record; kept past its namespace's last memory",
     "loom.memory_usage_counters": "the usage fold's counts of a memory; beside its head",
     "loom.erased_memories": "evidence that rows were erased; holds no content",
     "loom.erased_documents": "evidence that documents were erased; holds no content",
@@ -135,8 +138,8 @@ PG_EXEMPT: dict[str, str] = {
     "loom.namespace_write_stamps": "a namespace's last write time; no content",
     "loom.graph_inflight": "the graph projections in flight; ids and start times, no content",
     "loom.graph_writes": "a graph-write counter per namespace; no content",
-    "loom.suite_sends": "the suite inserts that may still land; tokens and deadlines, no content",
-    "loom.suites_backfill": "the suites backfill's one row: the last namespace its walk copied",
+    "loom.suite_sends": "written by no build; tokens and deadlines, no content",
+    "loom.suites_backfill": "the boot copy's one row: the last namespace its walk copied",
     "loom.erasure_ledger": "the erasures requested of an org; holds no content",
     "loom.authority_mover_scopes": "a pre-copy's progress per scope; holds no content",
 }

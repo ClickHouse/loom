@@ -347,8 +347,8 @@ _CODE_LESSONS = "the code index; its memory lessons are left out for a narrowed 
 # Ops a narrowed token may call as they are, with the reason: they return no
 # other user's memory, either none at all or only what they read under the
 # caller's own scope (code.ask, code.search, code.symbol). A key ending in "."
-# names an op group. Code ops are listed one by one, so a new one stays refused
-# until someone classifies it.
+# names an op group. Code ops are listed one by one, here or in NARROW_REFUSED_OPS, so a
+# new one stays refused until someone classifies it.
 NARROW_SAFE_OPS: dict[str, str] = {
     # Memory enrichment searches under the caller's scope. The shared answer cache
     # has no user or session in its key, so a narrowed caller skips it (answers.ask).
@@ -549,9 +549,18 @@ NARROW_REFUSED_PREFIXES: tuple[str, ...] = (
     "knowledge.suites.",
 )
 # Single ops refused the same way: a live source read and worker setup answer only a
-# namespace-scoped caller.
+# namespace-scoped caller, and so do the agent-use ops.
 NARROW_REFUSED_OPS = frozenset(
     {
+        # An agent-use row belongs to the principal that wrote it, never to a user: the
+        # report, the session list and a session's timeline show it to that principal and
+        # to its namespace's maintainers, with no statement filtered by user, so a token of
+        # one user would read the sessions of every user its principal serves. The hook's
+        # post writes the events they show and is refused with them.
+        "code.agent_sessions",
+        "code.agent_use",
+        "code.hook_events",
+        "code.session_timeline",
         # A sync writes refs for every user's memories in the namespace and moves the
         # namespace's watermark.
         "memory.instructions_sync",

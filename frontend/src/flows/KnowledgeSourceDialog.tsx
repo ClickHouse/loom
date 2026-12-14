@@ -1,5 +1,6 @@
 /**
- * Adding, checking, syncing, rotating and retiring a namespace's document source.
+ * Adding, checking, syncing, rotating and retiring a namespace's document source, and
+ * accepting the loss of the copies an assigned source's held retirement keeps.
  * Loaded on first use, behind `lazy()`, by the Sources list (a repository card's, or the
  * Library's).
  *
@@ -24,7 +25,7 @@ import {
   parseKnowledgeSourceLinks,
   type KnowledgeSourceParsedLink,
 } from "../api/knowledgeSources";
-import { ApiError } from "../lib/errors";
+import { ApiError, writeWarning } from "../lib/errors";
 import { humanizeError } from "../lib/errorWords";
 import { canCallOwnConnections } from "../lib/ownConnections";
 import { useStore } from "../lib/state";
@@ -33,6 +34,12 @@ import { useSourceAccount } from "./SourceAccountField";
 import { SourceRegistrationFields, type SetField } from "./SourceRegistrationFields";
 import { SourceLinkPreview, validateSourceLinkPreview } from "./SourceLinkPreview";
 import {
+  ACCEPT_ABSENT_IGNORED,
+  ACCEPT_ABSENT_SUBMIT,
+  acceptAbsentDescription,
+  acceptAbsentOnly,
+  acceptAbsentRequested,
+  acceptAbsentTitle,
   accessRuleWords,
   actorScope,
   copiesWords,
@@ -41,6 +48,7 @@ import {
   KIND_FORM,
   KIND_OPTIONS,
   normalisedName,
+  NOTHING_CHANGED,
   probeCount,
   retiredMessage,
   sourceFormFingerprint,
@@ -610,6 +618,81 @@ export function SyncNowDialog({
           onCheckedChange={(v) => setFull(v === true)}
         />
       )}
+      {error && <ErrorNote>{error}</ErrorNote>}
+    </DialogFrame>
+  );
+}
+
+/** A refused acceptance in words. The server takes one only from the subject that
+ *  assigned the source and from a platform admin, and says so by its code. Any other
+ *  refusal ends "Nothing was changed." when the request cannot have been recorded: a lost
+ *  connection, a timeout and a failure the server did not mark retryable keep their own
+ *  warning and claim nothing, and the unserved sentence already begins "Not changed:". */
+function acceptAbsentError(e: unknown, managedBy: string): string {
+  const code = e instanceof ApiError ? e.code : "";
+  if (code === "SOURCE_MANAGED_BY_REGISTRANT") return `${acceptAbsentOnly(managedBy)} ${NOTHING_CHANGED}`;
+  const words = workerSourceError(e, "assigned");
+  return writeWarning(e) || code === "SOURCE_WORKER_OWNED" ? words : `${words} ${NOTHING_CHANGED}`;
+}
+
+/** Accepts the loss of the copies an assigned source's held retirement keeps: a request
+ *  for a full sync that retires every copy the source no longer lists. It names how many
+ *  copies go, as the list row counted them when the dialog opened, and sends once per
+ *  press. */
+export function AcceptAbsentDialog({
+  open,
+  onOpenChange,
+  org,
+  namespace,
+  source,
+  onRequested,
+}: DialogProps & {
+  /** The assigned source's list entry. */
+  source: KnowledgeSource;
+  /** The server recorded a request: the list is read again. */
+  onRequested: () => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  // The server that answered did not read the acceptance and recorded a plain full request.
+  const [ignored, setIgnored] = useState(false);
+  const { name } = source;
+  const submit = async () => {
+    setBusy(true);
+    setError(null);
+    setIgnored(false);
+    try {
+      const out = await syncKnowledgeSourceNow({ org, namespace }, name, true, true);
+      // A server a release behind retires nothing: no success is reported, and the row is
+      // read again for the request it did record.
+      const accepted = !out.ignored_args?.includes("accept_absent");
+      if (accepted) toast(acceptAbsentRequested(name), "ok");
+      else setIgnored(true);
+      onRequested();
+      if (accepted) onOpenChange(false);
+    } catch (e) {
+      setError(acceptAbsentError(e, source.managed_by ?? ""));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <DialogFrame
+      open={open}
+      onOpenChange={onOpenChange}
+      width={460}
+      title={acceptAbsentTitle(source.sync)}
+      description={acceptAbsentDescription(name, source.sync)}
+      footer={
+        <>
+          <CancelButton />
+          <Button type="danger" htmlType="button" loading={busy} onClick={() => void submit()}>
+            {ACCEPT_ABSENT_SUBMIT}
+          </Button>
+        </>
+      }
+    >
+      {ignored && <Alert role="alert" state="warning" text={ACCEPT_ABSENT_IGNORED} />}
       {error && <ErrorNote>{error}</ErrorNote>}
     </DialogFrame>
   );

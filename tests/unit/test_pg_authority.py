@@ -333,7 +333,9 @@ def test_a_named_users_peers_keep_only_its_rows_and_every_pinned_one() -> None:
 def test_every_postgres_table_is_classified_for_erasure() -> None:
     tables: set[str] = set()
     for f in PG_MIGRATIONS_DIR.glob("*.sql"):
-        tables |= set(re.findall(r"CREATE TABLE IF NOT EXISTS (loom\.\w+)", f.read_text()))
+        tables |= set(
+            re.findall(r"CREATE (?:UNLOGGED )?TABLE IF NOT EXISTS (loom\.\w+)", f.read_text())
+        )
     tables.add("loom.pg_migrations")  # the runner's ledger
     census = {t.removeprefix("pg:") for t in PG_CENSUS}
     assert tables == census | set(PG_NO_MEMORY_CONTENT)
@@ -4004,7 +4006,7 @@ async def test_a_search_caps_its_barrier_wait_on_a_reentrant_pass_only(
 
     seen: list[tuple[str, list[str], float | None]] = []
 
-    async def _admit(org: str, namespaces: Any, cap_s: float | None) -> bool:
+    async def _admit(org: str, namespaces: Any, cap_s: float | None, **_: Any) -> bool:
         seen.append((org, list(namespaces), cap_s))
         return False
 
@@ -4031,7 +4033,7 @@ async def test_only_a_reentrant_pass_waits_at_the_barrier_less_than_its_bound(
 
     waits: list[float] = []
 
-    async def _behind(org: str, namespaces: Any, owed: int, window_s: float) -> Any:
+    async def _behind(org: str, namespaces: Any, owed: int, window_s: float, **_: Any) -> Any:
         return pg_memory.Barrier({"n": 3}, False)
 
     async def _wait(org: str, namespace: str, through: int, *, deadline: float, owed: int) -> None:
@@ -7048,7 +7050,7 @@ async def test_a_commit_owes_the_retirement_from_the_head_it_locks(
             if "loom.memory_refusals" in sql:
                 return []
             if "loom.memory_current c" in sql:
-                return [{**row, "row": pg_memory.encode_row(head)}]
+                return [{**head, "content_sha256": "", "row": pg_memory.encode_row(head)}]
             return [{"org": "o", "scope": "n", "generation": 5}]
 
         async def fetchval(self, sql: str, *args: Any) -> bool:

@@ -46,8 +46,11 @@ if [[ -z "${LOOM_NAMESPACE:-}" ]]; then
   log "LOOM_NAMESPACE is not set; nothing sent"
   finish 2
 fi
-if [[ -z "${LOOM_API_KEY:-}" && ! -s "$HOME/.loom/token" ]]; then
-  log "no token: set LOOM_API_KEY or save one to ~/.loom/token; nothing sent"
+# The CLI also reads the token from its config file, where `loom install` writes it.
+config="${LOOM_CONFIG_FILE:-$HOME/.loom/config.json}"
+if [[ -z "${LOOM_API_KEY:-}" && ! -s "$HOME/.loom/token" ]] \
+  && ! grep -q '"token"' "$config" 2>/dev/null; then
+  log "no token: set LOOM_API_KEY, or save one to ~/.loom/token or ~/.loom/config.json; nothing sent"
   finish 2
 fi
 LOOM_BIN="${LOOM_BIN:-loom}"

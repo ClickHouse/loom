@@ -600,7 +600,9 @@ class _InsertFailsCH(_GraphCH):
 async def test_a_replayed_triples_insert_is_dated_at_the_write(monkeypatch) -> None:
     # W1 states london and its insert fails; W2 states paris later. A replay dated at
     # its own clock would key london after paris and close paris. It inserts the
-    # triples as seen when W1 arrived, and repairs them as of then.
+    # triples as seen when W1 arrived, and repairs them as of then. Their key links are
+    # seen when the replay lands them: dated at W1, one could land after a relink sweep
+    # that began later had passed the namespace, and no later sweep would read it.
     import json
     from datetime import datetime
 
@@ -622,12 +624,15 @@ async def test_a_replayed_triples_insert_is_dated_at_the_write(monkeypatch) -> N
     assert "triples_inserted_at" not in payload
 
     inserted: list = []
+    linked: list = []
     repaired: list = []
 
     class _Recording(_GraphCH):
         async def insert(self, table, rows, settings=None):
             if table == "loom.entity_triples":
                 inserted.extend((r["object"], r["seen_at"], r["last_seen"]) for r in rows)
+            if table == "loom.entity_triple_memories":
+                linked.extend((r["object"], r["seen_at"]) for r in rows)
             await super().insert(table, rows, settings)
 
     async def repair(input, triples, *, ch, at):
@@ -639,6 +644,7 @@ async def test_a_replayed_triples_insert_is_dated_at_the_write(monkeypatch) -> N
     failure.payload.update(payload)
     assert (await retry_failures([failure], ch=_Recording()))[0].resolved
     assert inserted == [("bob", arrived, arrived.replace(microsecond=0))]
+    assert linked == [("bob", datetime(2026, 10, 16))]
     assert repaired == [arrived]
 
 

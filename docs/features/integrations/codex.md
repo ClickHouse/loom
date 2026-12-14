@@ -91,15 +91,15 @@ http_headers_helper = '''node -e "const f=require('fs'),p=require('path');if(pro
 [mcp_servers.loom.tools.loom_code_read]
 output_token_limit = 25000
 
-[mcp_servers.loom.tools.loom_code_rename_plan]
-output_token_limit = 25000
-
 [mcp_servers.loom.tools.loom_op]
 output_token_limit = 25000
 ```
 
-Without the three `tools` tables, Codex cuts a long reply of those tools to its default
-output limit.
+Without the `tools` tables, Codex cuts a long reply of those tools to its default
+output limit. `loom doctor --client` warns (`client:codex:mcp-limits`) when a started
+`[mcp_servers.*]` entry for this server lacks one of these tables. Its fix is
+`loom install --client codex` (with `--name <entry>` for an entry not named `loom`) or
+adding the table by hand.
 
 Codex runs the helper through `sh -c` on macOS and Linux and through `cmd.exe` on
 Windows, with a reduced environment (`HOME` or `USERPROFILE`, `PATH`, the locale and a few
@@ -253,7 +253,9 @@ line about memories waiting for review, which costs the run one more model reque
   `loom agent-use --client codex`
   ([agent use and session timelines](../code-index/agent-use.md)).
 - Nothing arrives: run the `loom-status` skill. It checks the Node runtime and runs
-  `bin/loom-client-status.mjs` from the plugin, with no Loom checkout or Python needed.
+  `bin/loom-client-status.mjs` from the plugin, with no Loom checkout or Python needed;
+  its `code hook: …` lines say whether the code shunt can answer in the checkout
+  ([a wrong answer from the index](../../guides/code-hook-wrong-answer.md)).
   `loom doctor --client` (operator CLI) adds the wiring checks.
 
 ## Troubleshooting

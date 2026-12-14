@@ -1679,8 +1679,8 @@ The hook is one policy and a thin adapter per client:
   detached flusher posts them to `code.hook_events` (below).
 
 The code hook bundle (below) also carries adapters for Cursor (Grok Build), GitHub Copilot
-CLI, Gemini CLI and OpenCode. Each client starts the hook and reads its verdict its own
-way:
+CLI, Gemini CLI and OpenCode, whose hook `loom install` installs (below). Each client
+starts the hook and reads its verdict its own way:
 
 | Client              | Started as                                                                                    | Refusal in                                                        | Allow output     | Shell segments    | Events posted by   |
 | ------------------- | --------------------------------------------------------------------------------------------- | ----------------------------------------------------------------- | ---------------- | ----------------- | ------------------ |
@@ -1694,7 +1694,34 @@ way:
 Which calls each client refuses or only observes:
 [Clients with a code hook](../features/code-index/agent-use.md#clients-with-a-code-hook).
 
-No Loom command installs the Cursor, Copilot CLI, Gemini CLI and OpenCode hook entries yet.
+`loom install --client <client>` installs the hook of these four clients
+(`server/cli/install_hooks.py`). It copies the bundle to `~/.loom/code-hook/<version>/`
+through a temporary directory and a rename, so no hook runs a half-copied bundle, writes
+the server URL and token to `~/.loom/config.json`, which the hook reads, and points the
+client's hook configuration at that copy: entries merged into Cursor's
+`~/.cursor/hooks.json` and Gemini CLI's `settings.json`, a file of its own in Copilot CLI's
+hooks directory, and a plugin directory of its own for OpenCode. The entries are shell
+command lines naming an absolute Node 18 or newer binary and the bundle, so the hook
+installs on macOS and Linux only. An entry is Loom's when it names a path under
+`~/.loom/code-hook/<version>/` (`_OURS`): install replaces such entries, which moves them
+to a new version, `--remove` deletes exactly those, and a bundle version no configuration
+names is deleted. Install also adds `X-Loom-Client: <client>` to the client's MCP entry,
+and `--remove` deletes only an entry that carries it, since no other writer adds it.
+
+Cursor blocks a call whose hook output does not match its schema, so
+`HookClient.allow_verified` (`server/code/domain/clients.py`) gates its entries: until a
+recorded Cursor session confirms `CURSOR_ALLOW`, install writes none. Once it is set,
+install first runs the installed hook on an allowed `Shell` payload in Cursor's documented
+shape and writes `hooks.json` only when the hook exits 0 printing exactly the bundle's
+`CURSOR_ALLOW`.
+
+The repository-root packages (`.cursor-plugin/`, `plugin.json`, `gemini-extension.json`)
+carry no hooks. A root `hooks/hooks.json` would be the default hooks path of a Cursor
+plugin, a Gemini CLI extension and an Agent Plugins package alike, in three formats; a
+marketplace install writes no token or server URL for the hook to read; and a static
+manifest cannot check for Node, without which Copilot CLI denies the call and Cursor gets
+no valid output. `tests/unit/test_cursor_plugin.py` keeps a `hooks/` directory and a
+`hooks` field out of the root packages.
 
 - A call the client may not show a refusal of (the adapter's `enforce: false`) is never
   refused: where the rules would refuse it, it runs as `observed`, `refusal_unverified`,
@@ -1828,8 +1855,9 @@ files.
 
 The hook runs on its own too: `scripts/codegen/agent_plugin_sync.py` writes
 `integrations/code-hook/`, the closure of the entry's, the flusher's, the OpenCode
-module's and the agent token renewal script's (`bin/loom-agent-token.mjs`, which a hook
-starts rather than imports) imports with Cursor's session-capture script
+module's, the agent token renewal script's (`bin/loom-agent-token.mjs`, which a hook
+starts rather than imports) and the checkout check's (`bin/loom-code-check.mjs`, which
+`loom doctor --client` runs) imports with Cursor's session-capture script
 (`integrations/cursor/cursor-session-hook.sh`) and a `code-hook.json` that carries the
 plugin's version, and the wheel ships it.
 

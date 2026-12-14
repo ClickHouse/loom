@@ -152,11 +152,28 @@ async def test_no_repo_keeps_the_full_listing(plane) -> None:
 
 @pytest.mark.asyncio
 async def test_a_field_list_without_the_newer_row_fields_still_gets_them(plane) -> None:
-    """A client does not name `tier_health`, `groups` or `default_branch`: a replica of a
-    build before the field would refuse it during a rolling upgrade. The server sends all
-    three anyway."""
+    """A client does not name `tier_health`, `groups`, `default_branch` or `documents`: a
+    replica of a build before the field would refuse it during a rolling upgrade. The
+    server sends all four anyway."""
     from server.code.api.models_repos import CodeReposInput
 
     out = await repos_mod.handle_code_repos(CodeReposInput(org=ORG, fields=["org"]))
     row = out.model_dump()["repos"][0]
-    assert set(row) == {"org", "namespace", "tier_health", "groups", "default_branch"}
+    assert set(row) == {
+        "org",
+        "namespace",
+        "tier_health",
+        "groups",
+        "default_branch",
+        "documents",
+    }
+    # a repository whose option was never set
+    assert row["documents"] == {
+        "enabled": False,
+        "paths": ["**/*.md"],
+        "link_template": "",
+        "namespace": "code-clickhouse",
+        "count": 0,
+        "head": "",
+        "left_out": 0,
+    }

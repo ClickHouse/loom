@@ -72,7 +72,14 @@ built from it is right.
   `memory.ask` configurations on the same ingest with a paired bootstrap.
   `--evidence-position` / `--context-scale` apply the robustness variants of
   `lme_variants.py`; `--stale-check` labels wrong knowledge-update answers
-  that returned the superseded value.
+  that returned the superseded value. `--answerer agent` answers with one
+  bounded agent loop per arm over extracted memory, raw sessions, both, or the
+  plugin's shipped surface (`--agent-arms`; `--listing-ab` adds the shipped arm
+  with `conversation.search` in its listing). `make bench-raw-vs-extracted`
+  runs the staged study, and
+  `python -m bench.raw_sessions stage-check|decide|blind-score` reads its
+  records. Its numbers are internal
+  ([running](../docs/benchmarks/running.md#raw-sessions-vs-extracted-memory)).
 - **`lme_rescore.py`** — lexical columns for an existing hypotheses file, no
   ingest, no reader, no judge.
 - **`lme_diagnose.py`** — failure-mode dump for `longmemeval.py` misses, each
@@ -100,7 +107,8 @@ built from it is right.
 - **`chunk_granularity.py`** — which raw-chunk unit (turns, characters,
   session, topic segment) finds the evidence.
 - **`judge_calibration.py`** — the LoCoMo judge's TPR / FPR on answers of
-  known truth, for `--judge-calibration`.
+  known truth, or the LongMemEval judge's with `--harness longmemeval`, for
+  `--judge-calibration`.
 - **`memoryagentbench.py`** — MemoryAgentBench: accurate retrieval,
   test-time learning, long-range understanding and conflict resolution under
   the incremental protocol. `--memorize knowledge|extract`,
@@ -114,6 +122,11 @@ built from it is right.
   with BEAM's rubric judge plus its event-ordering metric. `--fetch` pulls
   chats; `--dry` runs with no network. `--answerer agent` runs the
   raw-sessions-versus-extracted agent study on the same chats.
+- **`record_claude_code_request.py`** — records what Claude Code sends with
+  the Loom plugin (its tool search, hook context, request headers and rendered
+  tool results) against two local stubs, so no request leaves the machine.
+  Its output, `fixtures/claude_code_request.json`, is what the shipped arms of
+  `raw_sessions.py` replay.
 - **`musique.py`** — MuSiQue-Ans multi-hop QA (200-question sample):
   supporting-paragraph recall@k reported separately from fixed-reader EM/F1.
 - **`msc_dmr.py`** — Multi-Session Chat deep-memory retrieval, the public
@@ -245,7 +258,9 @@ External harnesses with loom plugged in live in their own folders:
 - **`op_planning.py`** — did the agent pick the right loom operation (tool,
   required args, literal args, no extras), and does the gold plan leave the
   store in the right state? Tasks in `fixtures/op_planning_tasks.jsonl`, or
-  the public Text2Mem set via `text2mem_convert.py`.
+  the public Text2Mem set via `text2mem_convert.py`. `--profile plugin` scores
+  the plugin's listing, `--with-tool OP` appends one op's listed descriptor,
+  and `--dry` prints the listing and the tasks with no model call.
 - **`op_trajectories.py`** — create / read / update / delete mix per task,
   from `agent_events`, grouped by run, session or pause.
 - **`route_replay.py`** — freeze `memory.search` once, then replay the
@@ -409,6 +424,17 @@ Latency, throughput and storage at scale.
   providers; `load`, `run` and `slow-send` refuse a ClickHouse holding memory of an org
   the harness does not write to
   ([results](../docs/benchmarks/results.md#namespace-write-contention)).
+- **`fence_admission.py`** — refusal fence admission under concurrent extractions: one or
+  more servers whose fake model sleeps a set time per completion and writes one fact per
+  transcript sentence, closed-loop writers of `memory.set_from_messages` in 8 namespaces of
+  one org, a forget every 2 s, one user erasure at 120 s and deferred captures. Probes time
+  each admission (wait, kind, last busy fence, restarts) and the model completions; the
+  report gives completions per extraction, the model-bound rate, throughput and 503s
+  outside the erasure window, the admission waits cross-checked from `system.query_log`,
+  forget and drain waits against their bounds, refusals on deletion stripes by scope, and
+  whether every refusal left its log line. Free: `serve` refuses an LLM provider or
+  embedder other than the fake ones and running background workers, and `run` refuses a
+  ClickHouse holding memory of an org that does not start with `fa`.
 - **`scale_load.py`** — memory at scale: loads synthetic memories straight into
   ClickHouse (`loom.memory`, `loom.memory_versions`, `loom.memory_embeddings`) and
   copies them into the Postgres authority's heads and revisions, in one namespace or
@@ -726,6 +752,7 @@ Langfuse's run-comparison view shows which queries moved. Details:
 | Did I just regress cross-tool retrieval?                                       | `cross_tool_validate.py` (fast, 6 queries)                                    |
 | Did the extractor write what the turns say, and every gold turn?               | `memory_integrity.py` (MI + FMR via `memory.evidence`)                        |
 | Does a corrected fact stay current when the question needs a second fact?      | `make bench-revision` (`make bench-revision-dry` for the offline check)       |
+| Does an agent answer as well from raw sessions as from extracted memory?       | `make bench-raw-vs-extracted` (and its cost; `DRY=1` for the free plan)       |
 | Does aggregation still work?                                                   | `aggregate.py`                                                                |
 | Does a coding agent get the right answer and reuse prior fixes?                | `coding_agent_qa.py` (`--dry` for the offline gate)                           |
 | Does write/search latency degrade at scale?                                    | `locomo.py`                                                                   |

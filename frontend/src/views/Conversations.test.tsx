@@ -385,6 +385,52 @@ describe("Conversations: answers follow the current thread and namespace", () =>
     expect(must(screen.getByText("plan it").closest("[id^='msg-']"), "turn p1")).toHaveTextContent("planner");
   });
 
+  /** A thread Ben started in a shared namespace, which the caller later joined. */
+  const bensThread = (): ConversationThreadDetail => {
+    const now = new Date().toISOString();
+    return {
+      ...detail("thread-t", "Ben's retry"),
+      msg_count: 3,
+      messages: [
+        { msg_id: "t1", agent: "a", by: "ben@example.com", role: "user", content: "Ben asked this", ts: now },
+        { msg_id: "t2", agent: "a", by: "ben@example.com", role: "assistant", content: "the answer", ts: now },
+        { msg_id: "t3", agent: "a", by: "", role: "user", content: "I asked this", ts: now },
+      ],
+    };
+  };
+
+  const expectBenOnHisTurns = async () => {
+    const replay = await screen.findByRole("dialog", { name: "Ben's retry" });
+    const turn = async (text: string) => must((await within(replay).findByText(text)).closest("[id^='msg-']"), text);
+    expect(await turn("Ben asked this")).toHaveTextContent("ben@example.com");
+    expect(await turn("I asked this")).toHaveTextContent("You");
+    expect(within(replay).getAllByText("You")).toHaveLength(1);
+  };
+
+  // Fails when a replay opened from the thread list or a memory labels a teammate's turns
+  // "You": neither opener knows the session's writer, and the thread read names it per turn.
+  it("names a teammate on their turns in a thread opened from the list", async () => {
+    listConversationThreads.mockResolvedValue({ threads: [summary("thread-t", "Ben's retry")] });
+    getNamespace.mockResolvedValue({ conversation_logging_enabled: true });
+    getConversationThread.mockResolvedValue(bensThread());
+    listMemories.mockResolvedValue(noMemories);
+
+    render(<Conversations />);
+    fireEvent.click(await screen.findByText("Ben's retry"));
+    await expectBenOnHisTurns();
+  });
+
+  it("names a teammate on their turns in a memory's source thread", async () => {
+    listConversationThreads.mockResolvedValue({ threads: [] });
+    getNamespace.mockResolvedValue({ conversation_logging_enabled: true });
+    getConversationThread.mockResolvedValue(bensThread());
+    listMemories.mockResolvedValue(noMemories);
+    useStore.setState({ pendingConversationThread: { threadId: "thread-t" } });
+
+    render(<Conversations />);
+    await expectBenOnHisTurns();
+  });
+
   it("opens a memory's source thread with every agent's turns", async () => {
     listConversationThreads.mockResolvedValue({ threads: [] });
     getNamespace.mockResolvedValue({ conversation_logging_enabled: true });

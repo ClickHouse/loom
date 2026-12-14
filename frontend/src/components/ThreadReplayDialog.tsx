@@ -35,7 +35,8 @@ export interface ReplayThread {
   /** The name its opener shows (`threadTitle`), until the thread's own detail lands. */
   knownTitle?: string;
   /** Who wrote the session, as a search hit or a ref read names it: "" for the caller, else
-   *  the writer's name. Unset when the opener does not know, and the user's turns read "You". */
+   *  the writer's name. Labels the user's turns only when the thread read names no writer per
+   *  turn (a previous build); unset there too, they read "You". */
   by?: string;
 }
 
@@ -467,13 +468,14 @@ export function ThreadReplayDialog({
           >
             {threadDetail.messages.map((m) => {
               const meta = ROLE_META[m.role] || ROLE_META.assistant;
-              // The thread read names no writer per turn: the user's turns take the session's
-              // writer when the opener knows it.
+              // A user turn names the writer the thread read gives it. A previous build's read
+              // gives none: the session's writer when the opener knows it, else "You".
+              const writer = m.by ?? thread?.by;
               const label =
                 m.role === "assistant"
                   ? displayAgent(m.agent || threadDetail.agent || "assistant")
-                  : m.role === "user" && thread?.by !== undefined
-                    ? speakerLabel("user", thread.by)
+                  : m.role === "user" && writer !== undefined
+                    ? speakerLabel("user", writer)
                     : meta.label;
               const highlighted = turnId(m) === highlightedTurn;
               return (

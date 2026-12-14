@@ -89,7 +89,7 @@ Sessions outside the pool take a place of their class first, waiting as above:
 | Class | Cap                                   | Sessions                                                                                                                                                                                                                                             |
 | ----- | ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | short | `LOOM_PG_DEDICATED_MAX_SESSIONS`      | a document source write's lock, on a session kept idle for up to 5 minutes after the write unless a task needs its place; a regression suite write (publish, submit_results, add_draft, dismiss_drafts); the capacity read; a CLI command's sessions |
-| long  | `LOOM_PG_DEDICATED_LONG_MAX_SESSIONS` | an erasure's steps (the regression suites' step included), an erasure's or redaction's removal from a pre-copy and its census count, the boot migration, a pre-copy pass's lock                                                                      |
+| long  | `LOOM_PG_DEDICATED_LONG_MAX_SESSIONS` | an erasure's steps (the regression suites' step included), an erasure's or redaction's removal from a pre-copy and its census count, the boot migration and its copy of the regression suites, a pre-copy pass's lock                                |
 | proof | 1                                     | the participant retirement proof, at shutdown and for a stopped process                                                                                                                                                                              |
 
 Work with no statement timeout takes the long class, except in a CLI process: nothing
@@ -98,8 +98,9 @@ migrate` pre-copy take short ones. The pass holds its lock on a long place, so t
 still open under a short cap of 1.
 
 A regression suite write holds its short place for its namespace lock's wait (2 s at
-most), its ClickHouse reads and one ClickHouse insert, so a slow ClickHouse holds it
-longer. Suite writes and document source writes share the short places, and nothing
+most) and its Postgres reads and insert. A publish that changes a suite's requirement
+also waits there for its audit row's ClickHouse insert, so a slow ClickHouse holds that
+one longer. Suite writes and document source writes share the short places, and nothing
 reserves one for either: the chart's three are sized for a source write beside two suite
 writes, and a request that finds all of them in use waits `pg_acquire_wait_ms` and
 answers 503 `OVERLOADED`. A suite write refused this way sends nothing.
@@ -400,8 +401,13 @@ HTTP status or Postgres SQLSTATE, never its text, which may quote the memory. Un
 retried or released, one that still owes its memory row (`targets` holds 1) and has a
 payload to send starts every `graph_relink` sweep no later than its commit, so each sweep
 reads every row written since then
-([delivery](../architecture/storage-authority.md#delivery)). This statement retries one
-(never a reconcile hold, which `loom reconcile` releases itself):
+([delivery](../architecture/storage-authority.md#delivery)). While one owes its memory row
+or search document (`targets` holds 1 or 2) and its revision is its key's live head, a
+`memory.search` of its namespace answers with `memory.search: writes_parked` in `degraded`;
+a search with a time field does so for any revision that owes its memory row (`targets`
+holds 1) and whose payload is not cleared
+([search](../architecture/storage-authority.md#search)). This statement retries one (never a
+reconcile hold, which `loom reconcile` releases itself):
 
 ```sql
 UPDATE loom.memory_deliveries SET attempts = 0, held = false, lease_until = now() WHERE …

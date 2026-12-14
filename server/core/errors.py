@@ -297,7 +297,13 @@ class PreconditionFailedError(LoomServerError):
     open, with its `request_id` and `state` (`queued` or `running`): ask again once
     `curator.status` reports it closed. `code.repo_group.set` answers it with
     `current_version` when `if_version` is stale, 0 where no live group has the name: list
-    the group again and send that version, or 0 to create it."""
+    the group again and send that version, or 0 to create it. `org.sso.set`, `org.sso.get`
+    and `org.sso.delete` answer it on a ClickHouse-only deployment, and `org.sso.set` where
+    an org's connection would not serve (no org hosts, or a cell that requires SCIM), for
+    an issuer that is the deployment's own or not a public https host, and for a second
+    connection with an issuer the org has or a second enabled one: the message says which.
+    Any other op that answers it names the precondition in its own description, and the
+    message says which one failed."""
 
     code = "PRECONDITION_FAILED"
     status_code = 409

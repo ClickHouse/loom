@@ -217,6 +217,8 @@ GENERIC_SQL_EXCLUSIONS = {
     },
     # Each namespace's Postgres write stamp, only ever raised.
     "server/core/write_stamps.py": {("", "INSERT INTO", "{TABLE}"): 1},
+    # The secret reseal over its fixed list of sealed Postgres columns.
+    "server/cli/secrets.py": {("reseal_postgres", "UPDATE", "{table}"): 1},
     # Each index table, emptied when a re-embedding publishes.
     "server/insights/store/provider_index.py": {("truncate", "TRUNCATE TABLE", "loom.{table}"): 1},
     "server/core/schema/table_rebuild.py": {
@@ -249,7 +251,6 @@ GENERIC_SQL_EXCLUSIONS = {
     },
     "server/knowledge/store/pg_suites.py": {
         ("_insert_sql", "INSERT INTO", "{table}"): 1,
-        ("delete_ids", "DELETE FROM", "{table}"): 1,
     },
     # The pre-copy's staging tables, its scope's own rows replaced in its transaction, and
     # an erasure's removal from the copy, each over a fixed list of the copy's tables.
@@ -258,8 +259,12 @@ GENERIC_SQL_EXCLUSIONS = {
         ("copy_scope", "DELETE FROM", "loom.{table}"): 1,
     },
     "server/core/authority_copy.py": {("_forget", "DELETE FROM", "loom.{table}"): 1},
-    # Worker metadata erasure binds the scope and iterates a fixed list of worker metadata tables.
-    "server/erasure/store/steps_pg.py": {("_delete_worker_metadata", "DELETE FROM", "{table}"): 1},
+    # Worker metadata erasure binds the scope and iterates a fixed list of worker metadata
+    # tables; an erasure page deletes its memories' rows of a fixed list of memory tables.
+    "server/erasure/store/steps_pg.py": {
+        ("_delete_worker_metadata", "DELETE FROM", "{table}"): 1,
+        ("_delete_followers", "DELETE FROM", "loom.{t}"): 1,
+    },
     "server/erasure/store/steps_memory.py": {
         ("_scrub_link_cursors", "DELETE FROM", "{_CURSORS}"): 1
     },
@@ -361,6 +366,12 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/core/tombstone_purge.py": {("purge_tombstones", "DELETE FROM", "{table}"): 1},
     # A row-link table's links, written again with their row's sort key.
     "server/memory/store/graph_relink.py": {("_key_links_sql", "INSERT INTO", "{tables.rowed}"): 1},
+    # The memory journal's hourly partitions, each named from its hour: the next one made,
+    # a past empty one dropped.
+    "server/memory/store/pg_journal.py": {
+        ("add_partition", "CREATE TABLE", "loom.{name}"): 1,
+        ("_drop_if_empty", "DROP TABLE", "loom.{name}"): 1,
+    },
     "server/memory/store/graph_projections.py": {("KeeperLayout", "INSERT INTO", "{TABLE}"): 1},
     "server/memory/store/lifecycle.py": {("_tombstone_where", "ALTER TABLE", "{table}"): 1},
     "server/memory/store/redaction.py": {("delete_by_key", "ALTER TABLE", "{table}"): 1},

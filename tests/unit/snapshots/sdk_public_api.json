@@ -1965,6 +1965,18 @@
               "body",
               "options"
             ],
+            "issuers_delete": [
+              "body",
+              "options"
+            ],
+            "issuers_get": [
+              "body",
+              "options"
+            ],
+            "issuers_set": [
+              "body",
+              "options"
+            ],
             "list": [
               "body",
               "options"
@@ -1982,6 +1994,18 @@
               "options"
             ],
             "set_retention": [
+              "body",
+              "options"
+            ],
+            "sso_delete": [
+              "body",
+              "options"
+            ],
+            "sso_get": [
+              "body",
+              "options"
+            ],
+            "sso_set": [
               "body",
               "options"
             ],

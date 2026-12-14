@@ -401,11 +401,17 @@ module ClickHouse
         "org.create" => OpSpec.new("org.create", "org", "create", true, false, "platform_admin", "experimental", %w[name display_name].freeze, %w[name].freeze),
         "org.delete" => OpSpec.new("org.delete", "org", "delete", true, false, "platform_admin", "experimental", %w[name immediate reason].freeze, %w[name].freeze),
         "org.get" => OpSpec.new("org.get", "org", "get", true, false, "platform_admin", "experimental", %w[name].freeze, %w[name].freeze),
+        "org.issuers.delete" => OpSpec.new("org.issuers.delete", "org", "issuers_delete", true, false, "org_admin", "experimental", %w[org issuer].freeze, %w[org issuer].freeze),
+        "org.issuers.get" => OpSpec.new("org.issuers.get", "org", "issuers_get", true, false, "org_admin", "experimental", %w[org].freeze, %w[org].freeze),
+        "org.issuers.set" => OpSpec.new("org.issuers.set", "org", "issuers_set", true, false, "org_admin", "experimental", %w[org issuer jwks_url audiences enabled].freeze, %w[org issuer].freeze),
         "org.list" => OpSpec.new("org.list", "org", "list", true, false, "platform_admin", "experimental", %w[cursor limit state cell origin unclaimed_before].freeze, [].freeze),
         "org.model_calls" => OpSpec.new("org.model_calls", "org", "model_calls", true, false, "org_admin", "experimental", %w[org].freeze, %w[org].freeze),
         "org.retention" => OpSpec.new("org.retention", "org", "retention", true, false, "org_admin", "experimental", %w[org].freeze, %w[org].freeze),
         "org.set_model_calls" => OpSpec.new("org.set_model_calls", "org", "set_model_calls", true, false, "org_admin", "experimental", %w[org enabled reason locked].freeze, %w[org enabled].freeze),
         "org.set_retention" => OpSpec.new("org.set_retention", "org", "set_retention", true, false, "org_admin", "experimental", %w[org retention_days].freeze, %w[org retention_days].freeze),
+        "org.sso.delete" => OpSpec.new("org.sso.delete", "org", "sso_delete", true, false, "org_admin", "experimental", %w[org connection_id].freeze, %w[org connection_id].freeze),
+        "org.sso.get" => OpSpec.new("org.sso.get", "org", "sso_get", true, false, "org_admin", "experimental", %w[org].freeze, %w[org].freeze),
+        "org.sso.set" => OpSpec.new("org.sso.set", "org", "sso_set", true, false, "org_admin", "experimental", %w[org connection_id issuer client_id client_secret email_domains jit_role admin_group enabled].freeze, %w[org].freeze),
         "org.update" => OpSpec.new("org.update", "org", "update", true, false, "platform_admin", "experimental", %w[name version display_name reissue_owner_claim state remove_org_admin].freeze, %w[name version].freeze),
         "policy.check" => OpSpec.new("policy.check", "policy", "check", true, true, "viewer", "stable", %w[org namespace operation agent user_id session_id args at rules].freeze, %w[org namespace operation].freeze),
         "policy.decisions" => OpSpec.new("policy.decisions", "policy", "decisions", true, true, "viewer", "experimental", %w[org namespace decision limit].freeze, %w[org namespace].freeze),
@@ -3206,6 +3212,27 @@ module ClickHouse
           call_op("org.get", body, fields, request_options)
         end
 
+        # `org.issuers.delete` (org_admin, writes, Idempotency-Key, experimental).
+        # Remove one of the org's own end-user token issuers.
+        # Required: org, issuer.
+        def issuers_delete(body = nil, request_options: nil, **fields)
+          call_op("org.issuers.delete", body, fields, request_options)
+        end
+
+        # `org.issuers.get` (org_admin, writes, Idempotency-Key, experimental).
+        # List the org's own end-user token issuers, enabled or not.
+        # Required: org.
+        def issuers_get(body = nil, request_options: nil, **fields)
+          call_op("org.issuers.get", body, fields, request_options)
+        end
+
+        # `org.issuers.set` (org_admin, writes, Idempotency-Key, experimental).
+        # Register or change one of the org's own end-user token issuers.
+        # Required: org, issuer.
+        def issuers_set(body = nil, request_options: nil, **fields)
+          call_op("org.issuers.set", body, fields, request_options)
+        end
+
         # `org.list` (platform_admin, writes, Idempotency-Key, experimental).
         def list(body = nil, request_options: nil, **fields)
           call_op("org.list", body, fields, request_options)
@@ -3233,6 +3260,25 @@ module ClickHouse
         # Required: org, retention_days.
         def set_retention(body = nil, request_options: nil, **fields)
           call_op("org.set_retention", body, fields, request_options)
+        end
+
+        # `org.sso.delete` (org_admin, writes, Idempotency-Key, experimental).
+        # Required: org, connection_id.
+        def sso_delete(body = nil, request_options: nil, **fields)
+          call_op("org.sso.delete", body, fields, request_options)
+        end
+
+        # `org.sso.get` (org_admin, writes, Idempotency-Key, experimental).
+        # Required: org.
+        def sso_get(body = nil, request_options: nil, **fields)
+          call_op("org.sso.get", body, fields, request_options)
+        end
+
+        # `org.sso.set` (org_admin, writes, Idempotency-Key, experimental).
+        # A field left out keeps its stored value on a change, or takes its default on a create.
+        # Required: org.
+        def sso_set(body = nil, request_options: nil, **fields)
+          call_op("org.sso.set", body, fields, request_options)
         end
 
         # `org.update` (platform_admin, writes, Idempotency-Key, experimental).

@@ -50,3 +50,17 @@ def test_every_page_field_list_is_a_subset_of_its_row_model() -> None:
             f"{name} names fields {sorted(fields - known)} that {model.__name__} does not have"
         )
         assert fields, name
+
+
+def test_the_dashboard_test_doubles_keep_what_code_repos_always_sends() -> None:
+    """The two stand-ins for `code.repos` project a row as the server does. One that keeps
+    a key the server drops lets a page pass its tests on a field its own read never
+    brings."""
+    from server.code.app.repos import CODE_REPOS_ALWAYS
+
+    for path in ("frontend/src/test/codeRepos.ts", "frontend/e2e/fixtures.ts"):
+        assert _const(path, "CODE_REPOS_ALWAYS") == set(CODE_REPOS_ALWAYS), path
+    # The page names none of them but `namespace`: a replica of the build before a field
+    # refuses a list that names it.
+    named = _const("frontend/src/api.ts", "CODE_REPOS_FIELDS") & set(CODE_REPOS_ALWAYS)
+    assert named == {"namespace"}

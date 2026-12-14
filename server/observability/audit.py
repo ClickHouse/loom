@@ -42,11 +42,11 @@ def _count_dropped(event_type: str, rows: int) -> None:
 
 def stats() -> dict[str, Any]:
     """Rows of this process's fail-open audit writes that raised, in total and by event
-    type, for `/v1/health?include=events` and `loom.audit.dropped`. An upper bound on the
-    rows missing (an insert that raised may have landed, and a failed
-    `memory.auto_supersede` record is owed to the projection repair, which writes it),
-    except an op's row a ClickHouse server queued and then failed to flush, which only
-    `system.asynchronous_insert_log` records."""
+    type, for `/v1/health` (the `audit_writes_dropped` problem and `?include=events`) and
+    `loom.audit.dropped`. An upper bound on the rows missing (an insert that raised may
+    have landed, and a failed `memory.auto_supersede` record is owed to the projection
+    repair, which writes it), except an op's row a ClickHouse server queued and then
+    failed to flush, which only `system.asynchronous_insert_log` records."""
     by_event_type = dict(_dropped)
     return {"dropped": sum(by_event_type.values()), "by_event_type": by_event_type}
 

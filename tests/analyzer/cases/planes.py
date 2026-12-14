@@ -2489,9 +2489,15 @@ async def _ranked_lexical_leg(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The three statements of knowledge.search's ranked lexical leg (the ranking, the
     one that orders a tie group at the page's cut and the row read at the page's keys),
     bare and narrowed by every tag, by the time Loom wrote the chunk and by the
-    document's date."""
-    from server.knowledge.app import lexical_leg
-    from server.knowledge.app.search import HybridSearchQuery
+    document's date. Then a fused search's reads at keys: which ranked keys the scope
+    holds, the distances of hits that share a score, and the rows of the page's hits,
+    one of them with the distance a tie gave it."""
+    import math
+    from dataclasses import replace
+
+    from server.knowledge.app import lexical_leg, search
+    from server.knowledge.app.search import ChunkHit, HybridSearchQuery
+    from server.knowledge.store import source_candidates
 
     at = _DT.replace(tzinfo=None)
     f = c["filtered"]
@@ -2510,6 +2516,15 @@ async def _ranked_lexical_leg(ch: RecordingCH, c: dict[str, Any]) -> None:
         avgdl=10.0,
     )
     await lexical_leg.rank(query, ch=ch)
+    hits = [
+        ChunkHit(NS, "policies/refunds.md", i, "", [], math.inf, doc_version=2, unread=True)
+        for i in range(2)
+    ]
+    where, params = await search._where(query, ch)
+    held = {name: value for name, value in params.items() if name not in ("q", "top_k")}
+    await source_candidates.chunks_at([search.key_of(hit) for hit in hits], "", where, held, ch=ch)
+    await lexical_leg.distances(query, hits, ch=ch)
+    await lexical_leg.read(query, [hits[0], replace(hits[1], distance=0.5)], ch=ch)
 
 
 async def _matched_search_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -2571,12 +2586,6 @@ async def _regression_suites(ch: RecordingCH, c: dict[str, Any]) -> None:
     await suites.heads(ORG, NS, ch=ch)
     await suites.head(ORG, NS, "billing", ch=ch)
     await suites.head(ORG, NS, "billing", 2, ch=ch)
-    # The ClickHouse tail the Postgres authority reads, and the number a publish takes.
-    tail = _dt.datetime(2026, 1, 1)
-    await suites.heads(ORG, NS, tail=tail, ch=ch)
-    await suites.head(ORG, NS, "billing", tail=tail, ch=ch)
-    await suites.head(ORG, NS, "billing", 2, tail=tail, ch=ch)
-    await suites.max_revision(ORG, NS, "billing", ch=ch)
     await runs.existing_run_ids(ch, ORG, [(NS, "run-1")])
     await reports.reporters(ORG, [(NS, "a" * 32)], ch=ch)
 
@@ -2597,15 +2606,6 @@ async def _suite_results(ch: RecordingCH, c: dict[str, Any]) -> None:
     await suite_results.newest_counts(
         ORG, NS, ["billing/refunds", "billing/plans/pro"], target_kind="memory", ch=ch
     )
-    tail = _dt.datetime(2026, 1, 1)
-    await suites.heads_with_ids(ORG, NS, "billing", tail=tail, ch=ch)
-    await suites.selections(ORG, NS, tail=tail, ch=ch)
-    await suite_results.sets_for(
-        ORG, NS, "billing/refunds", "billing", "a" * 64, 2, target_kind="memory", tail=tail, ch=ch
-    )
-    await suite_results.newest_counts(
-        ORG, NS, ["billing/refunds"], target_kind="document", tail=tail, ch=ch
-    )
 
 
 async def _suite_drafts(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -2620,22 +2620,15 @@ async def _suite_drafts(ch: RecordingCH, c: dict[str, Any]) -> None:
     await suite_drafts.pending_counts(ORG, NS, ch=ch)
     await suite_drafts.pending_counts(ORG, NS, "billing", ch=ch)
     await suite_drafts.pending_ids(ORG, NS, "billing", ids, ch=ch)
-    # The ClickHouse tail the Postgres authority reads.
-    tail = _dt.datetime(2026, 1, 1)
-    for suite in ("billing", ""):
-        await suite_drafts.tail_pending(ORG, NS, suite, tail, ch=ch)
-        await suite_drafts.tail_marks(ORG, NS, suite, tail, ch=ch)
-    await suite_drafts.tail_pending(ORG, NS, "billing", tail, ids, text=False, ch=ch)
-    await suite_drafts.tail_marks(ORG, NS, "billing", tail, ids, ch=ch)
 
 
 async def _suite_copies(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The reads that copy a ClickHouse-only build's suite rows into Postgres and find
-    each Postgres row's twin."""
+    """The reads of the boot's copy of a ClickHouse-only deployment's suite rows into
+    Postgres: the namespaces that hold one, and a page of a namespace's rows."""
     from server.knowledge.store import suite_copies
 
-    await suite_copies.tail_namespaces(None, ("", ""), ch=ch)
-    await suite_copies.tail_namespaces(_dt.datetime(2026, 1, 1), (ORG, NS), ch=ch)
+    await suite_copies.namespaces(("", ""), ch=ch)
+    await suite_copies.namespaces((ORG, NS), ch=ch)
     at = _dt.datetime(2026, 1, 1)
     after = {
         "loom.knowledge_suites": ("billing", 3),
@@ -2643,9 +2636,8 @@ async def _suite_copies(ch: RecordingCH, c: dict[str, Any]) -> None:
         "loom.knowledge_suite_drafts": ("billing", "draft-0123456789ab", at),
     }
     for table in suite_copies.TABLES:
-        await suite_copies.tail_page(table, ORG, NS, None, None, ch=ch)
-        await suite_copies.tail_page(table, ORG, NS, at, after[table], ch=ch)
-        await suite_copies.twin_ids(table, ORG, NS, ch=ch)
+        await suite_copies.page(table, ORG, NS, None, ch=ch)
+        await suite_copies.page(table, ORG, NS, after[table], ch=ch)
 
 
 def cases() -> list[Case]:

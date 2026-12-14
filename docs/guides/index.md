@@ -32,6 +32,10 @@ Choose a task to connect an agent, put shared context to work, or evaluate a wor
   Cite a report from two collections, with a third outside the reply's audience.
 - [Answer repository questions without a checkout](repository-questions.md).
   Retrieve code and cite its file, lines, and revision.
+- [Make the agent use the code index in Cursor, Copilot CLI, Gemini CLI and OpenCode](code-hook-in-other-clients.md).
+  Install the code hook with `loom install --client <client>`, and remove it.
+- [The agent got a wrong answer from the index](code-hook-wrong-answer.md).
+  Check what the code hook knows about the checkout, turn it off, and report the answer.
 - [Give a coding agent code pointers before it starts](issue-code-pointers.md).
   Ask the index once for the code an issue is about and put the pointers in the task prompt.
 - [Find who calls this across our repositories](find-callers-across-repositories.md).

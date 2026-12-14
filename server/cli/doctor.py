@@ -447,7 +447,7 @@ def _doctor_block_columns_check(settings: Any) -> tuple[str, str, str]:
 # (`fail`) is a WARN, as every other ClickHouse read of the doctor is: session search
 # still answers, and a FAIL makes the doctor's exit code fail a deployment.
 _GRADE_BY_STATUS = {"ok": PASS, "warn": WARN, "fail": WARN}
-_SESSION_SEARCH_READ_S = 10.0  # a bound on a diagnostic read, not on serving
+_SESSION_SEARCH_READ_S = 10.0  # not a setting: a bound on one diagnostic read, not on serving
 
 
 def _doctor_session_search_checks() -> list[tuple[str, str, str]]:
@@ -685,28 +685,6 @@ def _problem_checks(problems: list[Any]) -> list[tuple[str, str, str]]:
     return [(f"problem:{p.code}", grade(p), f"{p.message} Fix: {p.fix}") for p in problems]
 
 
-def _doctor_suites_backfill_check() -> tuple[str, str, str]:
-    """Whether the suites backfill has run (`loom.suites_backfill`), and since when a
-    build that writes Postgres alone has booted."""
-    import asyncio
-
-    from server.core import pg
-    from server.knowledge.store import pg_suites
-
-    async def read() -> tuple[Any, Any]:
-        async with pg.dedicated(statement_timeout_ms=5000) as conn:
-            return await pg_suites.marker(conn)
-
-    try:
-        through, pg_only_since = asyncio.run(read())
-    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
-        return ("suites_backfill", WARN, f"not read: {type(e).__name__}: {e}")
-    detail = "no pass yet" if through is None else f"copied through {through.isoformat()}"
-    if pg_only_since is not None:
-        detail += f"; Postgres-only build since {pg_only_since.isoformat()}"
-    return ("suites_backfill", PASS, detail)
-
-
 def _run_doctor_checks(allowed_roles: tuple[str, ...] = ()) -> list[tuple[str, str, str]]:
     """The live checks (Python, settings, JWT, ClickHouse, LLM) followed
     by the shared problem list, as (name, grade, detail). `allowed_roles` is
@@ -814,12 +792,6 @@ def _run_live_checks(allowed_roles: tuple[str, ...] = ()) -> list[tuple[str, str
 
         checks += doctor_cell.cell_checks(allowed_roles)
 
-    # 4d. The suites backfill's marker (the Postgres authority only).
-    from server.core import pg
-
-    if settings_ok and pg.enabled():
-        checks.append(_doctor_suites_backfill_check())
-
     # 5. LLM provider resolution: what extraction runs on and
     # what decided it; WARN when the provider was inferred (or named) but its
     # key is absent — the runtime then falls back to the echo client.
@@ -853,6 +825,26 @@ def _client_checks(args: argparse.Namespace) -> list[tuple[str, str, str]]:
         return client_checks(args, get_json=get_json, post_json=post_op)
     except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
         return [("client", FAIL, f"client checks crashed: {type(e).__name__}: {e}")]
+
+
+def _without_repeated_problems(
+    checks: list[tuple[str, str, str]], client: list[tuple[str, str, str]]
+) -> list[tuple[str, str, str]]:
+    """The client lines without each `client:server:<code>` whose code the host's own
+    list prints as a `problem:<code>` line graded WARN or FAIL: on the server's host both
+    lists hold it. A host PASS (an `info` there) hides nothing, or a server's warning
+    would be lost. The whole code is compared: a code can hold a colon."""
+    printed = {
+        name.removeprefix("problem:")
+        for name, grade, _ in checks
+        if name.startswith("problem:") and grade in (WARN, FAIL)
+    }
+    return [
+        line
+        for line in client
+        if not line[0].startswith("client:server:")
+        or line[0].removeprefix("client:server:") not in printed
+    ]
 
 
 def _client_machine_grades(
@@ -898,6 +890,7 @@ def _cmd_doctor(_args: argparse.Namespace) -> int:
         checks += _stray_org_checks(_args.stray_orgs_budget)
     # The client's side of the same picture, when asked.
     client = _client_checks(_args) if getattr(_args, "client", False) else []
+    client = _without_repeated_problems(checks, client)
     checks = _client_machine_grades(checks, client) + client
     failed = [name for name, grade, _ in checks if grade == FAIL]
     warned = [name for name, grade, _ in checks if grade == WARN]
@@ -1010,7 +1003,8 @@ def _add_doctor_flags(p_doc: argparse.ArgumentParser) -> None:
             "Also examine this machine as a coding-agent client: the "
             "server the hooks would call, the token they would present, whether it is "
             "accepted and can write the intended namespace, the Claude Code / Codex "
-            "wiring, and capture jobs that never reached the server."
+            "wiring, the code hook of each client and what it answers in the current "
+            "checkout, and capture jobs that never reached the server."
         ),
     )
     p_doc.add_argument("--server-url", default=None, help="Override the client's server URL.")

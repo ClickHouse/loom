@@ -124,9 +124,9 @@ const installStatePath = (tmp) => tmpStatePath("install", PLUGIN_ROOT, { tmp });
  *  agent's shell does not carry: the endpoint's URL and mode, the setting of
  *  the prompt's code pointers (`prompt_pack` alone: a session that turns the
  *  prompt's context off leaves the answer as it is), the `prompt_context`,
- *  `prompt_recall`, `native_memory` and `capture_review` options as written,
- *  and whether Claude Code ran the hook as its plugin's. A session whose
- *  Claude entry is not in use removes a stale file. */
+ *  `prompt_recall`, `native_memory`, `capture_review` and `local_first`
+ *  options as written, and whether Claude Code ran the hook as its plugin's.
+ *  A session whose Claude entry is not in use removes a stale file. */
 export function saveInstall(env = process.env, { tmp } = {}) {
   if (!claudeCodeHooks(env)) return;
   if (!claudeEntryInUse(env)) {
@@ -150,6 +150,7 @@ export function saveInstall(env = process.env, { tmp } = {}) {
     recall: String(env.CLAUDE_PLUGIN_OPTION_PROMPT_RECALL || ""),
     native: String(env.CLAUDE_PLUGIN_OPTION_NATIVE_MEMORY || ""),
     review: String(env.CLAUDE_PLUGIN_OPTION_CAPTURE_REVIEW || ""),
+    localFirst: String(env.CLAUDE_PLUGIN_OPTION_LOCAL_FIRST || ""),
   });
 }
 
@@ -208,6 +209,11 @@ export function installNative({ tmp } = {}) {
 /** The saved `capture_review` option, "" when no session saved one. */
 function installCaptureReview({ tmp } = {}) {
   return String(readJsonFile(installStatePath(tmp), {}).review || "");
+}
+
+/** The saved `local_first` option, "" when no session saved one. */
+export function installLocalFirst({ tmp } = {}) {
+  return String(readJsonFile(installStatePath(tmp), {}).localFirst || "");
 }
 
 /** The environment a script in the agent's shell reads capture review's

@@ -1,10 +1,10 @@
 """The entity graph's marks under the Postgres authority, on a live ClickHouse with its
-Keeper and a Postgres database of the test's own: a projection one process records in
-either store alone holds a walk of another process, and a write recorded in Postgres
-alone retires the other process's remembered walk (docs/architecture/rolling-upgrades.md,
-"The entity graph's marks in Postgres"). The other process is a second set of layouts:
-the marks a walk reads are only those in the stores. Skips without LOOM_CH_HOST or
-LOOM_PG_DSN."""
+Keeper and a Postgres database of the test's own: a projection another process records
+in Postgres holds a walk here, this process records its own in Postgres alone, and a
+write another process records in Postgres retires the walk remembered here
+(docs/architecture/rolling-upgrades.md, "The entity graph's marks in Postgres"). The
+other process is a second set of layouts: the marks a walk reads are only those in the
+stores. Skips without LOOM_CH_HOST or LOOM_PG_DSN."""
 
 from __future__ import annotations
 
@@ -55,39 +55,43 @@ def _namespace() -> tuple[str, str]:
     return unique_org("graphmarks"), "ns"
 
 
-@pytest.mark.parametrize("store", [gp.KEEPER, gp.POSTGRES])
-async def test_a_walk_waits_on_another_processs_projection_in_one_store(
-    stores: Any, store: str
-) -> None:
+async def test_a_walk_waits_on_another_processs_projection(stores: Any) -> None:
     org, ns = _namespace()
-    other = gp.KeeperLayout() if store == gp.KEEPER else gp.PostgresLayout()
-    ch = get_client()
-
-    async def call(name: str, *args: Any, **kw: Any) -> Any:
-        method = getattr(other, name)
-        return await (method(ch, *args, **kw) if store == gp.KEEPER else method(*args, **kw))
-
-    token = await call("begin", org, ns, stale_s=15)
-    assert token is not None
+    other = gp.PostgresLayout()
+    token = await other.begin(org, ns, stale_s=15)
 
     async def lands() -> None:
         await asyncio.sleep(0.4)
-        await call("note_writes", [(org, ns)])
-        if store == gp.KEEPER:
-            await call("end", org, ns, token, held_s=0.4, stale_s=15, certain=True)
-        else:
-            await call("end", org, ns, token)  # a Postgres end always deletes its row
+        await other.note_writes([(org, ns)])
+        await other.end(org, ns, token)
 
     landing = asyncio.create_task(lands())
     t0 = time.monotonic()
     marks = await graph_write_marks.last_write(org, ns, wait_s=3.0)
     await landing
     assert 0.4 <= time.monotonic() - t0 < 2.5
-    assert not marks.write_now
-    if store == gp.POSTGRES:
-        assert marks.generation == 1 and marks.keeper_written is None
-    else:
-        assert marks.generation == 0 and marks.keeper_written is not None
+    assert not marks.write_now and marks.generation == 1
+
+
+async def test_a_projection_here_is_recorded_in_postgres_alone(stores: Any) -> None:
+    """Another process's walk waits on it, and no KeeperMap key is written."""
+    org, ns = _namespace()
+    landed = asyncio.Event()
+
+    async def projection() -> None:
+        await landed.wait()
+
+    task = asyncio.create_task(projection())
+    await graph_write_marks.track(org, ns, task)
+    other = await gp.PostgresLayout().snapshot(org, ns, stale_s=15)
+    assert len(other.busy) == 1
+    keeper = await gp.KeeperLayout().snapshot(get_client(), org, ns, stale_s=15)
+    assert keeper.busy == frozenset() and keeper.written is None
+    landed.set()
+    await task
+    await graph_write_marks.drain(timeout_s=3.0)
+    after = await gp.PostgresLayout().snapshot(org, ns, stale_s=15)
+    assert after.busy == frozenset() and after.generation == 1
 
 
 async def test_a_postgres_only_write_retires_another_processs_memo(
@@ -107,7 +111,7 @@ async def test_a_postgres_only_write_retires_another_processs_memo(
     await facts.handle_facts_traverse(inp)
     await facts.handle_facts_traverse(inp)
     assert len(walks) == 1
-    await gp.PostgresLayout().note_writes([(org, ns)])  # a process that writes Postgres alone
+    await gp.PostgresLayout().note_writes([(org, ns)])  # another process's write
     await facts.handle_facts_traverse(inp)
     assert len(walks) == 2
 
