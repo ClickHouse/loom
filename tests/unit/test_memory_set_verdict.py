@@ -602,12 +602,24 @@ async def test_a_new_key_dry_run_or_proposal_embeds_no_replaced_value(
 
 
 @pytest.mark.asyncio
-async def test_a_retyped_set_probes_the_type_it_replaced(monkeypatch) -> None:
-    """The rows that restate the replaced value are of the type that value had."""
+async def test_a_retyped_set_probes_the_type_it_replaced_and_the_new_one(monkeypatch) -> None:
     _, probes = _revise(monkeypatch)
     await write_mod.handle_memory_set(_input(memory_type="preference"))
     (probe,) = probes
-    assert probe.retired_type == "semantic"
+    assert (probe.retired_type, probe.successor_type) == ("semantic", "preference")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("memory_type", ["episodic", "profile"])
+async def test_a_set_retyped_to_a_type_with_no_vectors_probes_nothing(
+    monkeypatch, memory_type: str
+) -> None:
+    """A row with no vector is compared with no other: the plain insert embeds nothing,
+    the replaced value included, and runs no probe."""
+    embedder, probes = _revise(monkeypatch)
+    out = await write_mod.handle_memory_set(_input(memory_type=memory_type))
+    assert out.memory_id == _OWN_ID and out.version > 0
+    assert embedder.requests == [] and probes == []
 
 
 @pytest.mark.asyncio

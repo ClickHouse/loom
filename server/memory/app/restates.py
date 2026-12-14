@@ -3,11 +3,12 @@ that still state the replaced value.
 
 The replaced text rides the write's own embed request, and after the write its vector
 is probed as a new write's text is (`conflicts.peer_rows`), against the rows of the
-replaced value's type at that type's threshold, with the policy and allowlist the write
-was judged by. Each row within the threshold that does not restate the new value is
-flagged `conflicted` against the row that replaced it, one-sided
-(`conflicts.mark_restaters`): the successor is never written, so a resolve of the
-restater decides it alone. Nothing is deleted.
+replaced value's type and, when the write changed the key's type, of the new type, each
+at its type's threshold, with the policy and allowlist the write was judged by. Each row
+within the threshold that does not restate the new value is flagged `conflicted` against
+the row that replaced it, one-sided (`conflicts.mark_restaters`): the successor is never
+written, so a resolve of the restater decides it alone. Nothing is deleted. A write of a
+type with no vectors, or `high`, disputes nothing and probes nothing.
 
 The probe's reads run before the write answers; the mark, which waits for each
 restater's key write lock and writes about fifteen statements, runs after it
@@ -85,9 +86,11 @@ class RestateProbe:
     namespace: str
     successor_id: str
     successor_key: str
-    # The replaced value's type, not the successor's: memory.set and memory.bulk_set can
-    # change a key's type, and the rows that restate the replaced value are of its own.
+    # memory.set and memory.bulk_set can change a key's type: the probe reads the rows of
+    # the replaced value's type, which a write of that value is compared with, and of the
+    # successor's, which the conflict resolver can judge against the successor.
     retired_type: str
+    successor_type: str
     new_value: str  # the successor's stored value, as written
     successor_sha: str  # the mark writes nothing once the successor moved from it
     retired_sha: str  # the replaced value's, for the audit row
@@ -155,15 +158,9 @@ def revision_probe(
     cfg: WriteConfig,
 ) -> RestateProbe | None:
     """The probe of a write that replaced `retired` with the version row `successor` it
-    built; None when nothing searchable was replaced or the successor disputes nothing:
-    not served, a definition, `high`, or undecided."""
-    if (
-        not retired_embedding
-        or str(successor.get("status") or "active") not in SERVED_STATUSES
-        or successor["memory_type"] == DEFINITION
-        or successor.get("sensitivity") == "high"
-        or memory_stage.row_stage(successor) == "undecided"
-    ):
+    built; None when nothing searchable was replaced or the successor disputes nothing
+    (`_disputes`)."""
+    if not retired_embedding or not _disputes(successor):
         return None
     return RestateProbe(
         org=str(successor["org"]),
@@ -171,6 +168,7 @@ def revision_probe(
         successor_id=str(successor["memory_id"]),
         successor_key=str(successor["memory_key"]),
         retired_type=str(retired.memory_type),
+        successor_type=str(successor["memory_type"]),
         new_value=str(successor["value"]),
         successor_sha=str(successor.get("content_sha256") or ""),
         retired_sha=str(retired.content_sha256 or ""),
@@ -181,6 +179,18 @@ def revision_probe(
         ),
         op=op,
         cfg=cfg,
+    )
+
+
+def _disputes(successor: Mapping[str, Any]) -> bool:
+    """Whether the row a replacement built disputes other rows: served, decided, and of a
+    type with vectors that is not a definition, nor `high`. A row with no vector is never
+    compared with another, as memory.set's plain insert compares it with none."""
+    return (
+        str(successor.get("status") or "active") in SERVED_STATUSES
+        and successor["memory_type"] != DEFINITION
+        and is_embedded(str(successor["memory_type"]), str(successor.get("sensitivity") or ""))
+        and memory_stage.row_stage(successor) != "undecided"
     )
 
 
@@ -325,10 +335,10 @@ async def _key_locks(
 async def _restaters(
     probe: RestateProbe, verdict_peer_ids: Collection[str]
 ) -> list[dict[str, Any]]:
-    """The live rows to flag, read while the successor still holds the new value: the
-    write's policy and allowlist, and the threshold of the replaced value's type, each
-    read here only when the write's config lacks it. A known append_only policy reads
-    nothing."""
+    """The live rows to flag, read while the successor still holds the new value: rows of
+    the replaced value's type and, on a retype, of the successor's, each at its type's
+    threshold, with the write's policy and allowlist. Each is read here only when the
+    write's config lacks it. A known append_only policy reads nothing."""
     org, ns, cfg = probe.org, probe.namespace, probe.cfg
     policy, ns_row = cfg.policy, None
     if policy is None:
@@ -336,23 +346,25 @@ async def _restaters(
         policy = conflicts.policy_from(ns_row)
     if policy == APPEND_ONLY_POLICY:
         return []  # under append_only a write disputes no peer
-    threshold = cfg.threshold if cfg.memory_type == probe.retired_type else None
-    if threshold is None:
-        threshold = (
-            await conflicts.resolve_conflict_floor(org, ns, probe.retired_type, ns_row=ns_row)
-        )[0]
-    heads, rows = await asyncio.gather(
+    thresholds = {
+        mt: await _threshold(probe, mt, ns_row)
+        for mt in dict.fromkeys((probe.retired_type, probe.successor_type))
+    }
+    heads, *typed = await asyncio.gather(
         memory_repo.heads_by_ids(org, ns, [probe.successor_id], strong=True),
-        conflicts.peer_rows(
-            org=org,
-            namespace=ns,
-            memory_type=probe.retired_type,
-            memory_key=probe.successor_key,
-            embedding=probe.retired_embedding,
-            # A restatement is flagged at the threshold, never at the resolver's lower floor.
-            max_distance=query_max_distance(threshold),
-            user_id=probe.user_id,
-            write_scope=probe.write_scope,
+        *(
+            conflicts.peer_rows(
+                org=org,
+                namespace=ns,
+                memory_type=mt,
+                memory_key=probe.successor_key,
+                embedding=probe.retired_embedding,
+                # A restatement is flagged at the threshold, never at the resolver's lower floor.
+                max_distance=query_max_distance(threshold),
+                user_id=probe.user_id,
+                write_scope=probe.write_scope,
+            )
+            for mt, threshold in thresholds.items()
         ),
     )
     head = heads.get(probe.successor_id)
@@ -364,13 +376,18 @@ async def _restaters(
     ):
         # Replaced, retired or rescoped since the write: the new value is no claim there now.
         return []
-    kept = candidates(
-        await conflicts.without_erased(org, ns, rows),
-        threshold=threshold,
-        successor_id=probe.successor_id,
-        verdict_peer_ids=verdict_peer_ids,
-        new_value=probe.new_value,
-    )
+    kept = [
+        r
+        for threshold, rows in zip(thresholds.values(), typed, strict=True)
+        for r in candidates(
+            rows,
+            threshold=threshold,
+            successor_id=probe.successor_id,
+            verdict_peer_ids=verdict_peer_ids,
+            new_value=probe.new_value,
+        )
+    ]
+    kept = await conflicts.without_erased(org, ns, kept)
     if not kept:
         return []
     allowlisted = (
@@ -379,6 +396,20 @@ async def _restaters(
         else await conflicts_repo.allowlisted_peers(org, ns, probe.successor_key, ch=get_client())
     )
     return conflicts.without_exempt(kept, allowlisted, probe.new_value)
+
+
+async def _threshold(
+    probe: RestateProbe, memory_type: str, ns_row: Mapping[str, Any] | None
+) -> float:
+    """The conflict threshold of `memory_type`: the write's when the write was judged at
+    that type, else read."""
+    cfg = probe.cfg
+    if cfg.memory_type == memory_type and cfg.threshold is not None:
+        return cfg.threshold
+    floor = await conflicts.resolve_conflict_floor(
+        probe.org, probe.namespace, memory_type, ns_row=ns_row
+    )
+    return floor[0]
 
 
 async def _mark(probe: RestateProbe, kept: list[dict[str, Any]]) -> conflicts.MarkedRestaters:
@@ -518,7 +549,7 @@ async def flag_bulk(
 
     probes = []
     for retired, successor, vector in items:
-        mt = str(retired.memory_type)  # the type the probe reads, whose floor it needs
+        mt = str(successor["memory_type"])
         floor = state.floors.get(mt)
         cfg = WriteConfig(threshold=floor[0] if floor else None, policy=policy, memory_type=mt)
         probe = revision_probe(retired, successor, vector, op="memory.bulk_set", cfg=cfg)
@@ -549,7 +580,12 @@ async def _bulk_items(
         ):
             items.append((retired, row, vector))
     by_id = {str(r["memory_id"]): r for r in rows.values()}
-    pairs = [(loser, winner) for loser, winner in same_key_pairs if winner in by_id]
+    # A winner that disputes nothing probes nothing: its loser's text is not embedded.
+    pairs = [
+        (loser, winner)
+        for loser, winner in same_key_pairs
+        if winner in by_id and _disputes(by_id[winner])
+    ]
     room = _bulk_cap(state) - len(items)
     if not pairs or room <= 0:
         return items

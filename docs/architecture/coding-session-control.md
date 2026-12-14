@@ -417,11 +417,15 @@ reads the successor's head and the replaced text's peers together
 decided, unpinned rows of other keys at the conflict threshold that the write's own
 verdict did not flag, that do not restate the new value, and whose pair is not allowed
 against the new text (`candidates`, `conflicts.without_exempt`). The peers are of the
-replaced value's type (`RestateProbe.retired_type`), which is not the new value's when
-`memory.set` or `memory.bulk_set` changes the key's type, and are kept at that type's
-threshold. The policy, allowlist and threshold are the ones the write was judged by
-(`WriteConfig`), the threshold only when it is of that type; the probe reads the rest.
-Under `append_only` it reads nothing.
+replaced value's type (`RestateProbe.retired_type`), the rows a write of that value is
+compared with. When `memory.set` or `memory.bulk_set` changes the key's type, the probe
+also reads the peers of the new type (`successor_type`), whose flags the conflict
+resolver can judge against the successor; rows of any other type are not read. Each
+type's peers are kept at that type's threshold. The policy, allowlist and threshold are
+the ones the write was judged by (`WriteConfig`), a threshold only for the type the
+write was judged at; the probe reads the rest. Under `append_only` it reads nothing,
+and a successor with no vector (`high`, `episodic`, `profile`) probes nothing
+(`_disputes`).
 
 **Mark.** `conflicts.mark_restaters` writes each kept row through
 `write_versions_by_ids`, judged, with the successor's content hash as a guard: the row

@@ -169,11 +169,11 @@ nothing about the new value is close to it. So the replaced text is embedded in 
 write's own embed request, and after the write its vector is compared, as a new write's
 is, with the live (active or conflicted) rows of other keys of the replaced value's type
 in the writer's scope, at that type's conflict threshold and the policy and allowlist the
-write was judged by. When the write changes the key's type, these are rows of the type
-the key had: the rows that state the old value are of that type. Each row at or above
-the threshold that does not restate the new value is flagged `conflicted` against the
-row that holds the new value: its `conflict_with` names that row, its version goes up,
-and nothing else of it changes.
+write was judged by. When the write changes the key's type, the rows of the new type are
+read too, at the new type's threshold; rows of any other type are not. Each row at or
+above its threshold that does not restate the new value is flagged `conflicted` against
+the row that holds the new value: its `conflict_with` names that row, its version goes
+up, and nothing else of it changes.
 
 The flag is one-sided. The row that replaced the value is not written and names none of
 the rows flagged against it, so deciding a flagged row decides that row alone
@@ -188,9 +188,10 @@ Replacements that are judged so:
   conflict-check cap of them in all; the replaced texts of its revisions ride the
   batch's one embed request, and the retired rows' texts take one more after the insert.
 
-None is judged when the write is a dry run, a proposal, a `definition`, `high`, an
-undecided write, an unchanged value, a write the verdict made a merge or a duplicate,
-a pipeline's revision, or under `append_only`. A pinned row and an undecided row are
+None is judged when the write is a dry run, a proposal, a `definition`, an undecided
+write, an unchanged value, a write the verdict made a merge or a duplicate, a pipeline's
+revision, or under `append_only`, nor when the new row or the replaced one has no vector
+(`high`, or of type `episodic` or `profile`). A pinned row and an undecided row are
 never flagged, nor a row the write's own verdict already flagged, nor one whose pair is
 allowed against the new text ([what an exception binds](#what-an-exception-binds)). A row
 whose pair was allowed against the old text is flagged: the allow was about that text.
