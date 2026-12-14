@@ -1,6 +1,6 @@
 """A maintainer retires a repository index — registry and
-directory rows inactive, every code_* table keyed by the namespace, but the
-registry, purged (through a detached erasure saga), the mirror removed
+directory rows inactive, every other code_* table keyed by the namespace purged
+(through a detached erasure saga), the mirror removed
 when orphaned; the ingest worker skips deleted rows."""
 
 from __future__ import annotations
@@ -933,15 +933,17 @@ async def test_the_mirror_goes_only_after_the_erasure_is_registered(widgets, mon
     assert sagas_at_mirror == [1, 2, 2]
 
 
+# A page entry's registry write, and an operator entry's: (namespace, repository, entry).
+_ENTRIES = [
+    ("code-widgets", "acme/widgets", "page"),
+    ("code-clickhouse", "ClickHouse/ClickHouse", "operator"),
+]
+_WRITERS = {"page": (retire, "deactivate_registry_row"), "operator": (reg, "retire_operator_entry")}
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("op", ["remove", "remove_all"])
-@pytest.mark.parametrize(
-    ("ns", "repo", "entry"),
-    [
-        ("code-widgets", "acme/widgets", "page"),
-        ("code-clickhouse", "ClickHouse/ClickHouse", "operator"),
-    ],
-)
+@pytest.mark.parametrize(("ns", "repo", "entry"), _ENTRIES)
 async def test_a_registry_write_the_change_bound_cuts_still_retires(
     plane, monkeypatch, caplog, op: str, ns: str, repo: str, entry: str
 ) -> None:
@@ -954,18 +956,28 @@ async def test_a_registry_write_the_change_bound_cuts_still_retires(
     async def _reach(org: str, ns: str, role: Any = None) -> bool:
         return True
 
-    module, name = (
-        (retire, "deactivate_registry_row") if entry == "page" else (reg, "retire_operator_entry")
-    )
+    module, name = _WRITERS[entry]
     real = getattr(module, name)
+    change_s, made, bounds = 7.25, asyncio.timeout, []  # 7.25: tells the bound's timeout apart
 
-    async def _slow(*a: Any, **k: Any) -> Any:
-        await asyncio.sleep(0.5)  # past the change bound below
+    def _timeout(delay: float | None) -> Any:
+        made_one = made(delay)
+        if delay == change_s:
+            bounds.append(made_one)
+        return made_one
+
+    async def _cut(*a: Any, **k: Any) -> Any:
+        (bound,) = bounds
+        bound.reschedule(asyncio.get_running_loop().time())  # the bound ends mid-write
+        # A timer due later than the bound's: the caller takes the cancel first, however
+        # slow the loop, and waits for this write.
+        await asyncio.sleep(0.01)
         return await real(*a, **k)
 
     monkeypatch.setattr(authz, "row_reach", _reach)
-    monkeypatch.setattr(grant_claims, "CHANGE_S", 0.2)
-    monkeypatch.setattr(module, name, _slow)
+    monkeypatch.setattr(grant_claims, "CHANGE_S", change_s)
+    monkeypatch.setattr(asyncio, "timeout", _timeout)
+    monkeypatch.setattr(module, name, _cut)
     if op == "remove":
         one = await admin.handle_code_repo_remove(
             CodeRepoRemoveInput(org=ORG, namespace=ns, confirm=ns)
@@ -980,20 +992,17 @@ async def test_a_registry_write_the_change_bound_cuts_still_retires(
     registry = [rows for table, rows in plane.inserted if table == "loom.code_repos"]
     if entry == "page":  # its row went inactive
         assert not plane.registry_active and registry == []
-    else:  # the operator entry's row stays; a removed page row replaces it
-        assert [(r["row_kind"], r["active"]) for (r,) in registry] == [("page", False)]
+    else:  # an operator entry has no row to deactivate: it gets a removed page row
+        assert plane.registry_active
+        assert [
+            (r["namespace"], r["row_kind"], r["active"], r["created_by"]) for (r,) in registry
+        ] == [(ns, "page", False, "alice@x")]
     assert "retired, then:" in caplog.text  # the bound's error, logged past the write
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("op", ["remove", "remove_all"])
-@pytest.mark.parametrize(
-    ("ns", "repo", "entry"),
-    [
-        ("code-widgets", "acme/widgets", "page"),
-        ("code-clickhouse", "ClickHouse/ClickHouse", "operator"),
-    ],
-)
+@pytest.mark.parametrize(("ns", "repo", "entry"), _ENTRIES)
 async def test_a_registry_write_that_fails_leaves_the_branch_listed(
     plane, monkeypatch, op: str, ns: str, repo: str, entry: str
 ) -> None:
@@ -1007,11 +1016,8 @@ async def test_a_registry_write_that_fails_leaves_the_branch_listed(
     async def _refused(*a: Any, **k: Any) -> Any:
         raise RuntimeError("insert refused")
 
-    module, name = (
-        (retire, "deactivate_registry_row") if entry == "page" else (reg, "retire_operator_entry")
-    )
     monkeypatch.setattr(authz, "row_reach", _reach)
-    monkeypatch.setattr(module, name, _refused)
+    monkeypatch.setattr(*_WRITERS[entry], _refused)
     if op == "remove":
         with pytest.raises(RuntimeError, match="insert refused"):
             await admin.handle_code_repo_remove(
@@ -1022,7 +1028,10 @@ async def test_a_registry_write_that_fails_leaves_the_branch_listed(
             CodeRepoRemoveAllInput(org=ORG, namespace=ns, confirm=repo, namespaces=[ns])
         )
         assert out.removed == []
-        assert [(r.namespace, r.retired) for r in out.refused] == [(ns, False)]
+        # INTERNAL_ERROR: the refused write's RuntimeError, not a refusal before it
+        assert [(r.namespace, r.code, r.retired) for r in out.refused] == [
+            (ns, "INTERNAL_ERROR", False)
+        ]
     assert plane.inserted == [] and plane.sagas == []
 
 
