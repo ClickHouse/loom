@@ -795,12 +795,25 @@ def test_switch_line_without_a_record_starts_an_off_span(
     assert _out(capsys)[-3].endswith(", 4 kept off the record")
 
 
+# A user row of tool results holding one image: the import's `tool` turn.
+_TOOL_IMAGES = [{"type": "tool_result", "tool_use_id": "t1", "content": [{"type": "image"}]}]
+
+
+def _set_content(path: Path, content: dict[int, Any]) -> None:
+    """Replace the message content of the session file's rows at the given indexes."""
+    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    for i, blocks in content.items():
+        rows[i]["message"]["content"] = blocks
+    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+
+
 def test_a_client_row_sets_no_switch_and_the_switch_skill_body_is_dropped(
     home: Path, srv: Server
 ) -> None:
     """Rows Claude Code writes itself (`isMeta`): a slash command's body that opens with
     `loom: on the record` ends no `loom: off` the person typed, as in the plugin's
-    `keptObjs`, and the loom-switch skill's body is never imported."""
+    `keptObjs`, and the loom-switch skill's body is never imported. A slash command's body
+    and a tool's images inside the stretch stay off like the person's turns."""
     skill_body = (
         "Base directory for this skill: /x/loom-switch\n\n"
         "<!-- loom-switch skill body -->\nThe person typed a Loom switch."
@@ -812,12 +825,16 @@ def test_a_client_row_sets_no_switch_and_the_switch_skill_body_is_dropped(
         ("assistant", "ok"),
         ("user", "loom: on the record\nRun the review."),
         ("assistant", "reviewed the secret"),
+        ("user", "# Review\n\nReview the diff."),
+        ("user", "tool images"),
+        ("assistant", "reviewed"),
         ("user", "loom: on the record\nback"),
         ("assistant", "welcome"),
         ("user", skill_body),
         ("assistant", "switch noted"),
     ]
-    write_claude_session(home, "s1", turns, meta={4, 8})
+    path = write_claude_session(home, "s1", turns, meta={4, 6, 11})
+    _set_content(path, {7: _TOOL_IMAGES})
     assert _run("--discover", *APPLY) == 0
     assert _imported(srv) == [
         ("user", "hi"),
@@ -831,25 +848,32 @@ def test_a_client_row_sets_no_switch_and_the_switch_skill_body_is_dropped(
 def test_an_image_pasted_before_a_switch_line_does_not_hide_it(home: Path, srv: Server) -> None:
     """A switch is read from a prompt's text blocks, as the plugin's `keptObjs` reads it, so
     the `[image: …]` line of an image pasted before `loom: off-record` is not the line read:
-    the prompt is off whether its hook did not run or recorded the span a moment after it."""
-    at = times(6)
+    the prompt is off whether its hook did not run or recorded the span a moment after it.
+    A slash command's body and a tool's images inside the stretch stay off too."""
+    at = times(8)
     turns = [
         ("user", "loom: off-record\nthe secret"),
         ("assistant", "noted"),
         ("user", "more secret"),
+        ("user", "# Review\n\nReview the diff."),
+        ("user", "tool images"),
         ("assistant", "kept"),
         ("user", "loom: on-record\nback"),
         ("assistant", "welcome"),
     ]
-    path = write_claude_session(home, "s1", turns, start=at[0])
-    rows = [json.loads(line) for line in path.read_text().splitlines()]
+    path = write_claude_session(home, "s1", turns, start=at[0], meta={3})
     image = {"type": "image", "source": {"type": "base64", "media_type": "image/png"}}
-    for i in (0, 4):
-        rows[i]["message"]["content"] = [image, {"type": "text", "text": turns[i][1]}]
-    path.write_text("".join(json.dumps(r) + "\n" for r in rows))
+    _set_content(
+        path,
+        {
+            0: [image, {"type": "text", "text": turns[0][1]}],
+            4: _TOOL_IMAGES,
+            6: [image, {"type": "text", "text": turns[6][1]}],
+        },
+    )
     assert _run("--discover", *APPLY) == 0
     assert _imported(srv) == [("user", "back"), ("assistant", "welcome")]
-    write_session_record(home, "s1", spans=[(ms(at[0]) + 500, ms(at[4]))])
+    write_session_record(home, "s1", spans=[(ms(at[0]) + 500, ms(at[6]))])
     srv.requests.clear()
     assert _run("--discover", *APPLY) == 0
     assert _imported(srv) == [("user", "back"), ("assistant", "welcome")]
