@@ -159,8 +159,13 @@ Total: 1 changed, 1 unchanged, 1 skipped.
 
 `--undo` with the batch id the import printed removes what that import wrote. A key it
 created is deleted, a proposal it made is withdrawn, a key it revised gets its earlier
-value back (or is deleted when that value was redacted), and a key changed in Loom since
-is kept. Without `--apply` it only lists them; with `--apply` it removes them:
+value back, and a key changed in Loom since is kept. A revised key is deleted instead
+when its earlier value was redacted, or when Loom holds that value under another key,
+which the undo names. It is kept when Loom refuses that value, because it was deleted or
+because the key or a memory close to the value is pinned; when only a memory outside your
+read scope holds that value; or when the same import wrote that value under another key,
+whose own undo takes it away. Without `--apply` it only lists them, asking Loom what each
+would do; with `--apply` it removes them:
 
 ```console
 $ loom import-native-memory --client claude-code --server-url http://localhost:7777 --namespace coding --agent claude-code --undo imp_40de03264309814e --apply
@@ -265,11 +270,16 @@ counts off with the session's run.
 - A note held only by a memory outside your read scope, such as another person's, is
   listed `in Loom` and not written, and your sessions do not recall it; the
   `Now served` count leaves it out.
-- A dry run cannot tell that Loom refuses a note's text because it was deleted; it lists
-  the note as `new`, and the run with `--apply` lists it as `deleted`.
+- A dry run cannot tell that Loom refuses a text because it was deleted. An import lists
+  such a note as `new`, and the run with `--apply` lists it as `deleted`; an undo lists a
+  key whose earlier value Loom refuses as `restored`, and the run with `--apply` keeps it.
+- An undo without `--apply` asks Loom about each key before any key is undone. A key
+  whose earlier value the same import wrote under another key is listed `kept`; with
+  `--apply` it is `restored` when that other key is listed before it and gets its own
+  earlier value back.
 - `deleted` lasts while Loom keeps the key's tombstone. The import names only the
   namespace's own retention window; a window set for the org or the server is not shown.
-- A run checks and writes at most 500 notes and checks at most 500 sessions; run it
-  again for the rest.
+- A run checks and writes at most 500 notes; run it again for the rest. A note skipped
+  as off the record is checked again by every run.
 - The import draws on the namespace's rate limits and waits when Loom asks it to: about
   a minute to write 500 notes, and up to two to check 500 sessions.
