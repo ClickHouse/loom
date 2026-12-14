@@ -6,7 +6,9 @@ ids are what code.agent_sessions and code.session_timeline take, its worklist ca
 kind in full at the largest `limit` namespace.worklist takes, its audit card's Over time
 windows are days namespace.findings_history answers, its bulk label takes as many tags as
 memory.apply, a report's reason and a report id are cut to what knowledge.reports.update
-and knowledge.corrections.list take, a hit it names in a report's search reference has a key
+and knowledge.corrections.list take, a request id is cut to what run.reliance takes, a
+served key is one run.list takes, its Served revisions panel asks for no more revisions
+than run.revision_runs lists, a hit it names in a report's search reference has a key
 knowledge.reports.submit takes, its passage search's folder is one `uri_prefix` entry
 knowledge.search takes, and its confirms keep to the note and entry bounds of
 knowledge.update_metadata. Each constant in frontend/src/api, the session id pattern in
@@ -39,7 +41,8 @@ from server.knowledge.api.models_reports import (
     KnowledgeReportsUpdateInput,
 )
 from server.memory.api.models_apply import ApplyLabel
-from server.tasks.api.models_run import RunListInput
+from server.tasks.api.models_revision import RunRevisionRunsInput
+from server.tasks.api.models_run import RunListInput, RunRelianceInput
 
 FRONTEND_API = Path(__file__).resolve().parents[2] / "frontend/src/api"
 
@@ -71,6 +74,21 @@ def test_the_pager_limit_is_the_ops_offset_bound(model: type, file: str, name: s
 
 def test_the_runs_search_limit_is_run_list_q_max_length() -> None:
     assert _constant("runs.ts", "RUN_LIST_MAX_Q") == _bound(RunListInput, "q", "max_length")
+
+
+def test_a_request_id_and_a_served_key_are_within_the_ops_bounds() -> None:
+    assert _constant("runs.ts", "REQUEST_ID_MAX") == _bound(
+        RunRelianceInput, "request_id", "max_length"
+    )
+    assert _constant("runs.ts", "RUN_LIST_MAX_SERVED_KEY") == _bound(
+        RunListInput, "served_key", "max_length"
+    )
+
+
+def test_the_served_revisions_limit_is_run_revision_runs_limit_le() -> None:
+    assert _constant("runs.ts", "REVISION_RUNS_MAX_LIMIT") == _bound(
+        RunRevisionRunsInput, "limit", "le"
+    )
 
 
 def test_the_quote_bounds_are_the_citation_checks() -> None:

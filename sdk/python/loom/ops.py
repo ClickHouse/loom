@@ -7193,6 +7193,7 @@ PAST_TIME_OPS: dict[str, tuple[tuple[str, ...], str]] = {
 # field only a server that applied it sends ('': only `ignored_args` tells). A field
 # of each `entries` item is written `entries[].<name>`.
 APPLIED_FIELDS: dict[str, dict[str, str]] = {
+    "code.review_brief": {"order": ""},
     "code.repo.set_documents": {"auto_anchor_exclude": "", "auto_anchors": "", "body_marks": ""},
     "namespace.register": {
         "document_auto_anchors": "document_rules",
@@ -7208,6 +7209,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "knowledge.delete": {"expected_revision": "outcome"},
     "knowledge.get": {"include_hidden": "", "lines": ""},
     "knowledge.grep": {"include_hidden": ""},
+    "knowledge.inspect": {"finding": "", "sample_cursor": ""},
     "knowledge.list": {"delimiter": "", "mine": "", "property_equals": "", "repo": "", "stale": ""},
     "knowledge.outline": {"include_hidden": ""},
     "knowledge.search": {"include_hidden": ""},
@@ -10296,6 +10298,7 @@ class CodeReviewBriefInput(TypedDict, total=False):
     store: NotRequired[bool]
     open: NotRequired[bool]
     history_at_merge: NotRequired[bool]
+    order: NotRequired[Literal["stored", "reading"]]
 
 
 class CodeReviewBriefBody(TypedDict, total=False):
@@ -10333,6 +10336,7 @@ class CodeReviewBriefBody(TypedDict, total=False):
     store: NotRequired[bool]
     open: NotRequired[bool]
     history_at_merge: NotRequired[bool]
+    order: NotRequired[Literal["stored", "reading"]]
 
 
 class CodeReviewBriefOutput(TypedDict, total=False):
@@ -10360,6 +10364,7 @@ class CodeReviewBriefOutput(TypedDict, total=False):
     decisions: NotRequired[dict[str, bool]]
     sections: NotRequired[dict[str, dict[str, Any]]]
     trace_run_id: NotRequired[str]
+    order: NotRequired[Literal["stored", "reading"]]
 
 
 class CodeScipIngestInput(TypedDict, total=False):
@@ -15894,6 +15899,8 @@ class KnowledgeInspectInput(TypedDict, total=False):
     namespace: Required[str]
     sample_limit: NotRequired[int]
     source_uri: NotRequired[str]
+    finding: NotRequired[str]
+    sample_cursor: NotRequired[Optional[str]]
 
 
 class KnowledgeInspectBody(TypedDict, total=False):
@@ -15903,6 +15910,8 @@ class KnowledgeInspectBody(TypedDict, total=False):
     namespace: NotRequired[str]
     sample_limit: NotRequired[int]
     source_uri: NotRequired[str]
+    finding: NotRequired[str]
+    sample_cursor: NotRequired[Optional[str]]
 
 
 class KnowledgeInspectOutput(TypedDict, total=False):
@@ -16156,6 +16165,9 @@ class DocumentFinding(TypedDict, total=False):
     detail: Required[str]
     remedy: Required[str]
     refs: NotRequired[list[str]]
+    sections: NotRequired[list["FindingSection"]]
+    next_sample_cursor: NotRequired[Optional[str]]
+    repositories: NotRequired[list["LowPrecision"]]
 
 
 class FindingEvidence(TypedDict, total=False):
@@ -16171,6 +16183,26 @@ class FindingEvidence(TypedDict, total=False):
     memory_type: Required[str]
     source_class: Required[str]
     updated_at: Required[str]  # date-time as ISO-8601 text
+
+
+class FindingSection(TypedDict, total=False):
+    "One place a finding names: a document and a section of it."
+
+    source_uri: Required[str]
+    section: Required[str]
+    detail: NotRequired[str]
+    line: NotRequired[int]
+
+
+class LowPrecision(TypedDict, total=False):
+    "One repository and kind whose marks were mostly confirmed rather than fixed."
+
+    repo: Required[str]
+    dimension: Required[Literal["channel", "change_kind"]]
+    value: Required[str]
+    precision: Required[float]
+    closed: Required[int]
+    remedy: Required[str]
 
 
 class ReportCoverage(TypedDict, total=False):
@@ -16270,6 +16302,7 @@ class RepoAnchorTotals(TypedDict, total=False):
     checked: Required["CheckStateOut"]
     open_marks: NotRequired[int]
     trend: NotRequired[list["MarkTrendDay"]]
+    precision: NotRequired[Optional["RepoPrecision"]]
 
 
 class MarkTrendDay(TypedDict, total=False):
@@ -16279,6 +16312,35 @@ class MarkTrendDay(TypedDict, total=False):
     open: Required[int]
     raised: Required[int]
     cleared: Required[int]
+
+
+class RepoPrecision(TypedDict, total=False):
+    "Flag precision of a repository's code marks in the namespaces you can read."
+
+    window_days: NotRequired[int]
+    buckets: NotRequired[list["PrecisionBucket"]]
+    confirms: Required["ConfirmShares"]
+    open_over_window: Required[int]
+
+
+class PrecisionBucket(TypedDict, total=False):
+    "The code marks of one kind closed in the window."
+
+    dimension: Required[Literal["channel", "state", "change_kind", "def_kind", "closer"]]
+    value: Required[str]
+    by_text: Required[int]
+    by_confirm: Required[int]
+    format_only: NotRequired[int]
+    returned: NotRequired[int]
+    other: NotRequired[int]
+    precision: NotRequired[Optional[float]]
+
+
+class ConfirmShares(TypedDict, total=False):
+    confirms: Required[int]
+    by_person: Required[int]
+    by_agent: Required[int]
+    agent_share: NotRequired[Optional[float]]
 
 
 class KnowledgeListInput(TypedDict, total=False):

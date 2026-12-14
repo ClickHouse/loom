@@ -55,9 +55,11 @@ class KnowledgeInspectInput(BaseModel):
     chunks, the decisions recorded from them, what the extractor kept and their
     knowledge.ingest jobs; the namespace's jobs, among them sources with a job and no live
     document (a first ingest, or one after a delete, queued or failed); findings on the
-    chunks, the jobs and the extractions; and the namespace audit's findings on memories
-    shaped like documents. It reads what is stored and never parses a document. A section
-    that cannot be read is named in `skipped` and its fields are null or empty.
+    chunks, the jobs and the extractions; the document check's findings on anchors, links
+    and built-from sources, each naming its documents and sections; and the namespace
+    audit's findings on memories shaped like documents. It reads what is stored and never
+    parses a document. A section that cannot be read is named in `skipped` and its fields
+    are null or empty.
     """
 
     org: str
@@ -65,9 +67,20 @@ class KnowledgeInspectInput(BaseModel):
     # Newest live documents listed with their chunks and decisions, and the most sample URIs
     # per finding, 0 to 100 (default 20).
     sample_limit: int = Field(default=20, ge=0, le=100)
-    # Report this one document, live or deleted, with its `revisions`; every other
-    # section is left unread and named in `skipped`. Empty = the namespace's report.
+    # Report this one document, live or deleted, with its `revisions` and the document
+    # check's findings over it; every other section, the chunk checks among them, is left
+    # unread and named in `skipped`. Empty = the namespace's report.
     source_uri: str = Field(default="", max_length=2048)
+
+    # Document check
+
+    # Report this one document-check code alone (anchor_broken, anchor_invalid,
+    # document_link_broken, derived_from_gone, anchor_precision_low), its places paged from
+    # `sample_cursor`; with `source_uri`, over that one document.
+    finding: str = Field(default="", max_length=64)
+    # Where the places of `finding` resume: a finding's `next_sample_cursor`. The finding's
+    # count then covers the places from there on.
+    sample_cursor: str | None = Field(default=None, max_length=4096)
 
 
 class DocumentCount(BaseModel):
@@ -393,12 +406,43 @@ class DecisionTotals(BaseModel):
     all_documents: DocumentDecisions | None = None
 
 
+class FindingSection(BaseModel):
+    """One place a finding names: a document and a section of it."""
+
+    source_uri: str
+    # The section's address: its heading text when no other heading has it, else its
+    # heading path joined with " > ", with " [n]" for the n-th of duplicate siblings;
+    # "(preamble)" for the text above the first heading; "" for the whole document.
+    section: str
+    # What is wrong there, in one line: the anchor as declared and its state, the warning,
+    # the link as written, or the source's state.
+    detail: str = ""
+    # The link's 1-based line in the stored text; 0 when the finding has none.
+    line: int = 0
+
+
+class LowPrecision(BaseModel):
+    """One repository and kind whose marks were mostly confirmed rather than fixed."""
+
+    # The repository id the documents declare.
+    repo: str
+    dimension: Literal["channel", "change_kind"]
+    # frontmatter, inline or automatic; signature or body.
+    value: str
+    # Closes by a text or anchor change over closes by those and by a confirm, 0 to 1.
+    precision: float
+    # The closes counted (by a text or anchor change, and by a confirm) in the window.
+    closed: int
+    remedy: str
+
+
 class DocumentFinding(FindingContract):
     """A finding on the namespace's documents and chunks.
 
     `kind` is `system_state` for the server's own state (chunks missing, unembedded, or
-    under another model, postings a search does not rank from) and `usage_heuristic` for
-    a pattern in how the documents were written."""
+    under another model, postings a search does not rank from), `contract_violation` for a
+    declared anchor, link or source that resolves to nothing, and `usage_heuristic` for a
+    pattern in how the documents were written or marked."""
 
     code: str
     severity: InspectSeverity
@@ -417,6 +461,15 @@ class DocumentFinding(FindingContract):
     remedy: str
     # Each exact name the text above says in words (an op, setting, command, code or field).
     refs: list[str] = Field(default_factory=list)
+    # A document-check finding: each place it names, at most `sample_limit`, in the rule's
+    # order (`samples` holds their documents).
+    sections: list[FindingSection] = Field(default_factory=list)
+    # Pass it as `sample_cursor` with `finding: <code>` for the next places; null when the
+    # places listed are all of them, when `sample_limit` is 0, or when the last one's
+    # document address is too long for a cursor (`skipped` says so).
+    next_sample_cursor: str | None = None
+    # anchor_precision_low: each repository and kind below one half, with its remedy.
+    repositories: list[LowPrecision] = Field(default_factory=list)
 
 
 class IngestFinding(FindingContract):
@@ -538,6 +591,49 @@ class MarkTrendDay(BaseModel):
     cleared: int
 
 
+class PrecisionBucket(BaseModel):
+    """The code marks of one kind closed in the window."""
+
+    # channel (frontmatter, inline, automatic), state (changed, missing, unresolved, moved),
+    # change_kind (signature, body), def_kind (leaf, container) or closer (mirror, person,
+    # agent, worker).
+    dimension: Literal["channel", "state", "change_kind", "def_kind", "closer"]
+    value: str
+    # Parts closed by a text or anchor change (or by removing the section of code that is
+    # gone), and by a confirm (or by turning automatic anchors off).
+    by_text: int
+    by_confirm: int
+    # Beside the ratio: text changes that changed no visible word, parts whose code had
+    # returned to the text when they closed, and the rest (replaced, deleted, moved, a
+    # removed section whose code had changed).
+    format_only: int = 0
+    returned: int = 0
+    other: int = 0
+    # by_text / (by_text + by_confirm); null under 10 such closes.
+    precision: float | None = None
+
+
+class ConfirmShares(BaseModel):
+    # Confirms in the window, by a person and by an agent (a person through the CLI
+    # without a terminal is counted with agents).
+    confirms: int
+    by_person: int
+    by_agent: int
+    # by_agent / confirms; null without a confirm.
+    agent_share: float | None = None
+
+
+class RepoPrecision(BaseModel):
+    """Flag precision of a repository's code marks in the namespaces you can read."""
+
+    window_days: int = 30
+    buckets: list[PrecisionBucket] = Field(default_factory=list)
+    confirms: ConfirmShares
+    # Open code marks of the repository whose oldest open alarm predates the window:
+    # never closed, so never judged.
+    open_over_window: int
+
+
 class RepoAnchorTotals(BaseModel):
     """One repository you can read that the namespace's documents describe, across every
     namespace you can read. A repository you cannot read is not listed."""
@@ -548,6 +644,8 @@ class RepoAnchorTotals(BaseModel):
     # read.
     open_marks: int = 0
     trend: list[MarkTrendDay] = Field(default_factory=list)
+    # Flag precision over the last 30 days; null when the document check did not read it.
+    precision: RepoPrecision | None = None
 
 
 class KnowledgeInspectOutput(BaseModel):
@@ -572,9 +670,10 @@ class KnowledgeInspectOutput(BaseModel):
     # Postgres authority, every document commit of the namespace was published and the
     # listed rows were checked against it.
     listed_complete: bool = False
-    # One per check that ran over the documents and chunks; a clean check is an `info`
-    # finding with count 0. `lexical_ranks_from_text` is listed only when it holds: an
-    # `info` finding whose count is the namespace's rankable chunks.
+    # One per check that ran over the documents and chunks, then one per document-check
+    # code; a clean check is an `info` finding with count 0. `lexical_ranks_from_text` is
+    # listed only when it holds: an `info` finding whose count is the namespace's rankable
+    # chunks.
     findings: list[DocumentFinding] = Field(default_factory=list)
     # Which document checks ran and which were skipped.
     coverage: ReportCoverage

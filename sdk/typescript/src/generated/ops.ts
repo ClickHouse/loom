@@ -2240,6 +2240,7 @@ export interface CodeReviewBriefInput {
   store?: boolean;
   open?: boolean;
   history_at_merge?: boolean;
+  order?: "stored" | "reading";
 }
 
 export interface CodeReviewBriefOutput {
@@ -2265,6 +2266,7 @@ export interface CodeReviewBriefOutput {
   decisions?: Record<string, boolean>;
   sections?: Record<string, Record<string, unknown>>;
   trace_run_id?: string;
+  order?: "stored" | "reading";
 }
 
 export interface CodeScipIngestInput {
@@ -6174,6 +6176,8 @@ export interface KnowledgeInspectInput {
   namespace: string;
   sample_limit?: number;
   source_uri?: string;
+  finding?: string;
+  sample_cursor?: string | null;
 }
 
 export interface DocumentTotals {
@@ -6364,6 +6368,9 @@ export interface DocumentFinding {
   detail: string;
   remedy: string;
   refs?: string[];
+  sections?: FindingSection[];
+  next_sample_cursor?: string | null;
+  repositories?: LowPrecision[];
 }
 
 export interface FindingEvidence {
@@ -6377,6 +6384,22 @@ export interface FindingEvidence {
   memory_type: string;
   source_class: string;
   updated_at: string; // date-time
+}
+
+export interface FindingSection {
+  source_uri: string;
+  section: string;
+  detail?: string;
+  line?: number;
+}
+
+export interface LowPrecision {
+  repo: string;
+  dimension: "channel" | "change_kind";
+  value: string;
+  precision: number;
+  closed: number;
+  remedy: string;
 }
 
 export interface ReportCoverage {
@@ -6462,6 +6485,7 @@ export interface RepoAnchorTotals {
   checked: CheckStateOut;
   open_marks?: number;
   trend?: MarkTrendDay[];
+  precision?: RepoPrecision | null;
 }
 
 export interface MarkTrendDay {
@@ -6469,6 +6493,31 @@ export interface MarkTrendDay {
   open: number;
   raised: number;
   cleared: number;
+}
+
+export interface RepoPrecision {
+  window_days?: number;
+  buckets?: PrecisionBucket[];
+  confirms: ConfirmShares;
+  open_over_window: number;
+}
+
+export interface PrecisionBucket {
+  dimension: "channel" | "state" | "change_kind" | "def_kind" | "closer";
+  value: string;
+  by_text: number;
+  by_confirm: number;
+  format_only?: number;
+  returned?: number;
+  other?: number;
+  precision?: number | null;
+}
+
+export interface ConfirmShares {
+  confirms: number;
+  by_person: number;
+  by_agent: number;
+  agent_share?: number | null;
 }
 
 export interface KnowledgeInspectOutput {
@@ -18232,7 +18281,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "code.repo_group.list", group: "code", method: "repoGroupList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true },
   { name: "code.repo_group.set", group: "code", method: "repoGroupSet", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "code.repos", group: "code", method: "repos", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 800, audit: false, readOnly: true },
-  { name: "code.review_brief", group: "code", method: "reviewBrief", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 8000, audit: false, readOnly: true },
+  { name: "code.review_brief", group: "code", method: "reviewBrief", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 8000, audit: false, readOnly: true, appliedFields: {"order": ""} },
   { name: "code.scip_ingest", group: "code", method: "scipIngest", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 2000, audit: true, readOnly: false },
   { name: "code.scip_status", group: "code", method: "scipStatus", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: true },
   { name: "code.search", group: "code", method: "search", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 400, audit: false, readOnly: true },
@@ -18355,7 +18404,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.ingest", group: "knowledge", method: "ingest", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: false },
   { name: "knowledge.ingest_cancel", group: "knowledge", method: "ingestCancel", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: false },
   { name: "knowledge.ingest_status", group: "knowledge", method: "ingestStatus", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 40, audit: false, readOnly: true },
-  { name: "knowledge.inspect", group: "knowledge", method: "inspect", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 4000, audit: false, readOnly: true },
+  { name: "knowledge.inspect", group: "knowledge", method: "inspect", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 4000, audit: false, readOnly: true, appliedFields: {"finding": "", "sample_cursor": ""} },
   { name: "knowledge.list", group: "knowledge", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"delimiter": "", "mine": "", "property_equals": "", "repo": "", "stale": ""} },
   { name: "knowledge.move", group: "knowledge", method: "move", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 8000, audit: true, readOnly: false, clientTimeoutMs: 300000 },
   { name: "knowledge.outline", group: "knowledge", method: "outline", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"include_hidden": ""} },

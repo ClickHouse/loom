@@ -54,6 +54,7 @@ from loom.session_protection import (
     has_protection,
     observation_scope,
     observe_response,
+    refuse_constant,
     refuse_response,
     require_automatic_allowed,
     response_roots,
@@ -430,7 +431,7 @@ class Transport:
                 decoded = (
                     {}
                     if not response.content and response.status_code in {204, 304}
-                    else response.json()
+                    else response.json(parse_constant=refuse_constant)
                 )
             except (ValueError, RecursionError):
                 refuse_response(self.session_protection)

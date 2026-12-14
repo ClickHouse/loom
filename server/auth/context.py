@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any
 from server.auth.directory import ClassificationUnavailable, directory
 from server.auth.fail_closed import note_answered_unverified, refused_unverified, reset
 from server.core.ch import set_quota_key
-from server.core.naming import is_reserved_name, not_reserved_sql
+from server.core.naming import is_reserved_name, not_reserved_sql, present
 from server.core.principals import COLLECTION_PREFIX
 
 if TYPE_CHECKING:
@@ -175,10 +175,12 @@ async def resolve_my_namespaces(org: str, subject: str | None = None) -> list[st
 def named_claims(auth: AuthInfo, org: str) -> list[str]:
     """The namespaces of `org` the token's claim names, in order, without `*`. A claim
     names namespaces of the token's own org (of every org for an org-wide token): in
-    another org it names none, as a namespace there only shares a claimed name."""
+    another org it names none, as a namespace there only shares a claimed name. A `-` or
+    blank entry names no namespace: an org-level row is filed under `-`, which is no
+    namespace a claim names."""
     if auth.org not in ("*", org):
         return []
-    return list(dict.fromkeys(ns for ns in auth.namespaces if ns and ns != "*"))
+    return list(dict.fromkeys(ns for ns in auth.namespaces if present(ns) and ns != "*"))
 
 
 async def _gate_readable(auth: AuthInfo, org: str, namespaces: list[str]) -> list[str]:
@@ -370,13 +372,17 @@ def reads_every_namespace(auth: AuthInfo, org: str) -> bool:
 
     An org admin administers its own org; only a platform admin spans orgs. An org
     admin whose token lists namespaces reads as a member does: the gate admits it to
-    no other namespace by name. A platform admin reads the org whole whatever its
-    claim: its dashboard session lists only the person's own namespaces
-    (`login._identity_from_rows`)."""
+    no other namespace by name. A token scoped to namespaces reads as a member does,
+    whatever its flat roles and claim, as the gate reads its role on a namespace from
+    its map. A platform admin reads the org whole whatever its claim: its dashboard
+    session lists only the person's own namespaces (`login._identity_from_rows`)."""
     from server.operations.base import Role
 
     return auth.has_role(Role.PLATFORM_ADMIN) or (
-        auth.has_role(Role.ORG_ADMIN) and auth.org in ("*", org) and "*" in auth.namespaces
+        not auth.has_ns_roles()
+        and auth.has_role(Role.ORG_ADMIN)
+        and auth.org in ("*", org)
+        and "*" in auth.namespaces
     )
 
 
@@ -394,7 +400,9 @@ async def resolve_org_scope(org: str, *, column: str = "namespace") -> OrgScopeF
     param names, so equal lists never read as the same scope.
     """
     auth = current_auth()
-    if auth is None or not auth.subject:
+    # A token scoped to namespaces is never the auth-off caller, subject or no subject:
+    # it takes the member branch, which reads its map.
+    if auth is None or (not auth.subject and not auth.has_ns_roles()):
         return OrgScopeFilter(accessible=True, where=f" AND {not_reserved_sql(column)}", params={})
     if reads_every_namespace(auth, org):
         return await every_namespace_scope(org, column=column)

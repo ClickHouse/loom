@@ -479,9 +479,10 @@ architecture](../../architecture/memory-architecture.md#the-conflict-resolver).
 ### The Review queue
 
 The dashboard's Review queue (`<server>/admin/review_queue`, `g r`) lists conflicted pairs and
-applies `conflicts.resolve`. Three more tabs appear when they have content: **Learnings**
-([learnings](./procedures-and-learnings.md#learnings-review-queue)), **Auto-resolved**
-(below) and **Exceptions** (the allowlist). See [the dashboard](../dashboard.md).
+applies `conflicts.resolve`. Its tabs include **Learnings**
+([learnings](./procedures-and-learnings.md#learnings-review-queue)), **Auto-resolved** (below)
+and **Exceptions** (the allowlist); [the dashboard](../dashboard.md#the-review-queue) says when
+each is shown.
 
 The queue summary and `mentor.brief` report **conflicted rows**, grouped by whether a resolver
 judgement is owed, the resolver judged but left the conflict open, or only cosine similarity

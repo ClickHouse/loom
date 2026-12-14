@@ -5,6 +5,8 @@ claiming a clean bill."""
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 
 import server.code.app.conventions as h
@@ -509,6 +511,112 @@ def test_wide_callers_untested_counts_directories_and_needs_the_control() -> Non
     )
 
 
+def test_break_rules_leave_out_only_the_rules_that_never_show_a_break() -> None:
+    # `setting_docs` and `test_only_change` answer only unknown, not_applicable or satisfied
+    left_out = set(cv.RULES) - set(conventions_rules.BREAK_RULES)
+    assert left_out == {"setting_docs", "test_only_change"}
+    assert [r for r in cv.RULES if r not in left_out] == list(conventions_rules.BREAK_RULES)
+
+
+def _breaks(rule: cv.RuleResult) -> list[tuple[str, str]]:
+    return conventions_rules.break_lines(rule.as_dict())
+
+
+def test_break_lines_name_the_prs_file_and_leave_out_what_it_got_right() -> None:
+    # one setting has its history entry in the diff, the other none
+    d = cv.parse_unified_diff(SETTINGS_DIFF + HISTORY_DIFF.replace("max_widgets", "other"))
+    history = cv.rule_setting_history(cv.setting_changes(d), d, history_chunks=[])
+    assert history.verdict == cv.VIOLATED and len(history.evidence) == 2
+    assert _breaks(history) == [
+        ("src/Core/Settings.cpp", '2004: DECLARE(UInt64, max_widgets, 20, R"(')
+    ]
+    # one code declared in the file, one added in the diff, one undeclared
+    d = cv.parse_unified_diff(ERROR_DIFF)
+    declared = {
+        ("src/Storages/Foo.cpp", "BAD_ARGUMENTS"): True,
+        ("src/Storages/Foo.cpp", "NEW_CODE"): False,
+    }
+    codes = cv.rule_error_code_declared(cv.error_code_uses(d), d, declared)
+    assert codes.verdict == cv.VIOLATED and len(codes.evidence) == 3
+    assert _breaks(codes) == [
+        (
+            "src/Storages/Foo.cpp",
+            '82: throw Exception(ErrorCodes::NEW_CODE, "no");  // ErrorCodes::values is API',
+        )
+    ]
+    # one new test with its reference, one without
+    new = conventions_rules.new_stateless_tests(TEST_FILES, TEST_STATUSES)
+    ref = conventions_rules.rule_reference_missing(TEST_FILES, TEST_STATUSES, new)
+    assert ref.verdict == cv.VIOLATED and len(ref.evidence) == 2
+    assert _breaks(ref) == [
+        (
+            "tests/queries/0_stateless/04652_no_ref.sh",
+            "no tests/queries/0_stateless/04652_no_ref.reference in the diff",
+        )
+    ]
+    # one name an earlier PR's file of another extension holds, one the PR's own
+    # conversion frees: the break is on the PR's new test, and names the file that holds it
+    no_ref = "tests/queries/0_stateless/04652_no_ref.sh"
+    held = "tests/queries/0_stateless/04652_new_case.sh"
+    names = conventions_rules.rule_stateless_test_number(
+        new,
+        [held, no_ref],
+        {held: (100, "2026-09-01 00:00:00"), no_ref: (90, "2026-08-01 00:00:00")},
+        merged_at="2026-09-05 00:00:00",
+        max_number=0,
+        deleted={no_ref},
+    )
+    assert names.verdict == cv.VIOLATED and len(names.evidence) == 2
+    assert _breaks(names) == [
+        (
+            "tests/queries/0_stateless/04652_new_case.sql",
+            f"name held by {held}, added by #100",
+        )
+    ]
+    names.evidence[0]["owner_pr"] = 0  # a file older than the ledger
+    assert _breaks(names)[0][1] == f"name held by {held}, older than the PR ledger"
+    # two widely called functions, one a test names
+    funcs = [
+        conventions_rules.TouchedFunction(
+            sid, f"DB::{sid}", sid, f"src/{sid}.cpp", 10, 20, caller_dirs={"a", "b", "c"}
+        )
+        for sid in ("covered", "bare")
+    ]
+    wide = conventions_rules.rule_wide_callers_untested(
+        funcs, {"covered": ("covered_by", 2), "bare": ("uncovered", 0)}, min_dirs=2, control_ok=True
+    )
+    assert wide.verdict == cv.VIOLATED and len(wide.evidence) == 2
+    assert _breaks(wide) == [("src/bare.cpp", "10: DB::bare")]
+    # a bug fix with no test: every file it touches shows the break, its title is on none
+    fix = conventions_rules.rule_bugfix_has_test(
+        ["src/a.cpp", "src/b.cpp"], {}, "Fix a crash", ["pr-bugfix"], ""
+    )
+    assert _breaks(fix) == [
+        ("src/a.cpp", "in a bug fix that adds no test"),
+        ("src/b.cpp", "in a bug fix that adds no test"),
+    ]
+    # a lead: the dominant prefix its verdict reads, not the others listed beside it
+    census = {"src/Storages": {"bug_fix": 80, "documentation": 2}, "tests/queries": {"bug_fix": 1}}
+    lead = conventions_rules.rule_changelog_category("documentation", "label", census)
+    assert lead.verdict == cv.UNUSUAL and _breaks(lead) == [
+        (
+            "src/Storages",
+            "documentation is 2.4% of the 82 merged PRs under src/Storages, most bug_fix",
+        )
+    ]
+    # a share that whole percents would round up to the cut, and one whose stored
+    # 3-decimal rounding reaches it: each still reads below 10%
+    for docs, total, share in ((96, 1000, "9.6%"), (199, 2000, "9.9%")):
+        near = {"src": {"bug_fix": total - docs, "documentation": docs}}
+        lead = conventions_rules.rule_changelog_category("documentation", "label", near)
+        assert lead.verdict == cv.UNUSUAL and _breaks(lead) == [
+            ("src", f"documentation is {share} of the {total} merged PRs under src, most bug_fix")
+        ]
+    # any other verdict has none
+    clean = conventions_rules.rule_changelog_category("bug_fix", "label", census)
+    assert clean.verdict == cv.SATISFIED and _breaks(clean) == []
+
+
 # ---- the handler ------------------------------------------------------------
 
 
@@ -737,6 +845,26 @@ async def test_handler_replays_a_merged_pr_from_the_ledger_and_the_mirror(wired)
     n = len([c for c in repo.calls if c.startswith("census")])
     await h.handle_code_conventions(CodeConventionsInput(org=ORG, namespace=NS, pr_number=4242))
     assert len([c for c in repo.calls if c.startswith("census")]) == n
+
+
+@pytest.mark.asyncio
+async def test_a_call_that_starts_no_clone_takes_the_mirror_as_it_stands(
+    wired, monkeypatch
+) -> None:
+    clones: list[bool] = []
+
+    async def absent(cfg: Any, *, clone: bool = True) -> tuple[str, str]:
+        clones.append(clone)
+        return "", "no_git_mirror: widgets not cloned"
+
+    monkeypatch.setattr(h, "history_dir", absent)
+    out = await h.handle_code_conventions(
+        CodeConventionsInput(org=ORG, namespace=NS, pr_number=4242), clone=False
+    )
+    assert clones and not any(clones)
+    by = {r["rule"]: r for r in out.rules}
+    assert by["setting_history"]["verdict"] == cv.UNKNOWN
+    assert "no_git_mirror: widgets not cloned: diff-dependent rules are unknown" in out.notes
 
 
 @pytest.mark.asyncio

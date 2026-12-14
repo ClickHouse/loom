@@ -246,8 +246,15 @@ it; naming one you cannot read returns an empty page, not a 403. With no `namesp
 admin whose token claims `*` reads the org except the restricted namespaces and collections
 it cannot read, and a platform admin reads the org except the restricted namespaces it
 cannot read, whatever its claim (a dashboard session names only the person's own
-namespaces). Any other caller, an org admin whose token lists namespaces included, reads
-the namespaces its token or grants reach.
+namespaces). Any other caller, an org admin whose token lists namespaces included, reads the
+namespaces its token or grants reach. A token scoped to namespaces (a bot's, or one minted
+with `--namespace-role`) never reads the org as a whole. With no `namespace` it reads the
+namespaces its token names that the gate admits at viewer, and its subject's grants add
+none. Naming a namespace its token does not name returns the empty page, except a
+repository, which it reads as any read of a repository does: one the org reads, or one its
+subject holds a viewer grant on. An event that belongs to no namespace, such as
+`auth.machine_token`, is filed under `-`, which is no namespace a token names: a token
+scoped to namespaces reads no such row, and a call that names `-` names no namespace.
 
 ```bash
 curl -s "$LOOM_BASE_URL/v1/audit.list" \

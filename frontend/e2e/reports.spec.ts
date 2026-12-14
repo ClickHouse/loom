@@ -97,3 +97,86 @@ test("an opened report lists its correction, and the link opens it from the keyb
     new RegExp(`tab=reports&report=${REPORT}`),
   );
 });
+
+// The runs that were served the revisions of the item a report names: a fold of the opened
+// report, read by the report's id when it opens.
+test("an opened report unfolds the runs of its revision", async ({ page }) => {
+  const revision = (version: string, over: Record<string, unknown>) => ({
+    versions: [version],
+    written_at: "2026-11-01T08:00:00.000Z",
+    comparable: true,
+    revision_recorded: true,
+    first_served_at: "2026-11-01T09:00:00.000Z",
+    last_served_at: "2026-11-02T08:00:00.000Z",
+    receipts: 3,
+    unlabelled_receipts: 0,
+    runs: 1,
+    runs_readable: 1,
+    grades: { pass: 1, fail: 0, ungraded: 0 },
+    reported: 1,
+    retrieved_only: 0,
+    reliance_unknown: 0,
+    runs_elsewhere: 0,
+    runs_ambiguous: 0,
+    reports: { open: 0, closed: 0, ids: [] },
+    resolved_reports: [],
+    flags: [],
+    runs_listed: [],
+    session_runs: 0,
+    readers: 2,
+    statement: "The record holds 3 reads of it by 2 readers. 1 run read it.",
+    ...over,
+  });
+  const SERVED = {
+    found: true,
+    kind: "memory",
+    key: ROW.target_key,
+    since: "2026-10-04T00:00:00Z",
+    until: "2026-11-03T12:00:00Z",
+    revisions: [
+      revision("1765000000000000456", { resolved_reports: [REPORT] }),
+      revision(ROW.target_version_text, { reports: { open: 1, closed: 0, ids: [REPORT] } }),
+    ],
+    revisions_total: 2,
+    truncated: false,
+    statement: "This report names the older of the 2 revisions of this memory that reads were served.",
+    report: {
+      report_id: REPORT,
+      state: "open",
+      target_version: ROW.target_version_text,
+      resolution_revision: "1765000000000000456",
+    },
+    reason: "",
+  };
+
+  await installApi(page);
+  // Registered after installApi, so these answer first.
+  await page.route("**/v1/knowledge.reports.list", (route) => route.fulfill({ json: { reports: [ROW] } }));
+  await page.route("**/v1/knowledge.reports.get", (route) => route.fulfill({ json: { found: true, report: DETAIL } }));
+  await page.route("**/v1/knowledge.corrections.list", (route) =>
+    route.fulfill({ json: { items: [], next_cursor: "" } }),
+  );
+  const asked: Record<string, unknown>[] = [];
+  await page.route("**/v1/run.revision_runs", (route) => {
+    asked.push(route.request().postDataJSON());
+    return route.fulfill({ json: SERVED });
+  });
+
+  await page.goto(`/admin/review_queue?tab=reports&report=${REPORT}`);
+  const dialog = page.getByRole("dialog", { name: "Problem report", exact: true });
+  const fold = dialog.getByRole("button", { name: "Runs of this revision", exact: true });
+  await expect(fold).toHaveAttribute("aria-expanded", "false");
+  // Nothing is read until the section opens.
+  expect(asked).toHaveLength(0);
+  await fold.click();
+  const table = dialog.getByRole("table", { name: "Served revisions", exact: true });
+  await expect(table).toBeVisible();
+  await expect(table.getByText("Reported", { exact: true }).first()).toBeVisible();
+  await expect(table.getByText("Resolved here", { exact: true })).toBeVisible();
+  // The read names the report, and neither a kind nor a key.
+  expect(asked).toHaveLength(1);
+  expect(asked[0]).toMatchObject({ report_id: REPORT, limit: 10 });
+  expect(asked[0]).not.toHaveProperty("kind");
+  expect(asked[0]).not.toHaveProperty("key");
+  expect(await violations(page)).toEqual([]);
+});

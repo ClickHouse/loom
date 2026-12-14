@@ -2280,6 +2280,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "a file the extractor rejected (contract_violation) and an extraction that lost "
         "structure (usage_heuristic), each with source samples and their job ids (a source a "
         "later write or delete replaced is judged by none); "
+        "document checks (broken and unusable anchors, broken Markdown links to Loom "
+        "documents, built-from sources gone, repositories whose marks were mostly confirmed), "
+        "each naming documents and `sections`; `finding` with `sample_cursor` pages one "
+        "finding's every place; "
         "namespace.audit's document-shaped memory findings. `skipped` names sections not "
         "read; their fields are null or empty, not zero."
     ),
