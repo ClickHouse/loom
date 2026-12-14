@@ -999,34 +999,38 @@ async def served_heads_holding(
     ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The live, served row of each `(memory_key, content_sha256)` pair of `said` that some
-    identity of the namespace holds, one row a pair (the namespace's own row first): its
-    key, stored hash, `agent` and `memory_id`, with no value. ClickHouse's rows under
-    either authority."""
+    identity of the namespace holds, and of each key of `said` a row that stores no hash
+    (`content_sha256` '' or the column's '0', read as ''), one row each (the namespace's
+    own row first): its key, stored hash, `agent`, `memory_id` and `version`, with no
+    value. ClickHouse's rows under either authority."""
     pairs = sorted(set(said))
     if not pairs:
         return []
+    keys = sorted({key for key, _ in pairs})
     rows = await (ch or _default_client()).query_all(
         f"""
-        SELECT memory_key, content_sha256, agent, memory_id
+        SELECT memory_key, if(content_sha256 IN ('', '0'), '', toString(content_sha256)) AS sha,
+               agent, memory_id, version
         FROM loom.memory FINAL
         WHERE org = {{org:String}} AND namespace = {{ns:String}}
           AND memory_key IN {{keys:Array(String)}}
-          AND (memory_key, content_sha256) IN {{pairs:Array(Tuple(String, String))}}
+          AND ((memory_key, content_sha256) IN {{pairs:Array(Tuple(String, String))}}
+               OR content_sha256 IN ('', '0'))
           AND {served_status_sql()} AND tombstoned_at IS NULL
-        ORDER BY memory_key, content_sha256, (agent, user_id, session_id) = ('-', '-', '-') DESC
-        LIMIT 1 BY memory_key, content_sha256
+        ORDER BY memory_key, sha, (agent, user_id, session_id) = ('-', '-', '-') DESC
+        LIMIT 1 BY memory_key, sha
         LIMIT {{n:UInt32}}
         """,
         params={
             "org": org,
             "ns": namespace,
-            "keys": sorted({key for key, _ in pairs}),
+            "keys": keys,
             "pairs": pairs,
-            "n": len(pairs),
+            "n": len(pairs) + len(keys),
         },
     )
     for r in rows:
-        r["content_sha256"] = hash_text(r.get("content_sha256"))
+        r["content_sha256"] = hash_text(r.pop("sha"))
     return rows
 
 

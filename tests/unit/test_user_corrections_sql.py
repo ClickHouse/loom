@@ -2,12 +2,16 @@
 
 The worklist's `user_contradicted` kind lists a key when some identity's served row still
 holds the revision two people contradicted, however many other identities hold the key,
-and not when only a rejected or deleted row holds that revision. An offer an undecline
-reopened names when, and one declined since its last correction is closed."""
+and not when only a rejected or deleted row holds that revision; a row with no stored hash
+holds it while it was written before their corrections. An offer an undecline reopened
+names when, and one declined since its last correction is closed; an offer states the
+memory its newest correction names."""
 
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -15,7 +19,7 @@ import pytest
 from server.memory.app import user_corrections_worklist
 from server.memory.domain.worklist import Caller
 from server.memory.store import user_corrections as store
-from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, LocalCH, ddl
 
 pytestmark = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
@@ -102,4 +106,86 @@ def test_an_undeclined_offer_is_open_and_names_its_reopening() -> None:
     offers = asyncio.run(store.open_offers("o", "n", "human:dana", ch=local))
     assert [(r["group_key"], int(r["n"]), int(r["reopened"])) for r in offers] == [
         ("reopened", 2, 1_795_000_000_123_456_789)
+    ]
+
+
+def test_an_offer_states_the_memory_its_newest_correction_names() -> None:
+    """Two sessions' corrections share the group of memory `package_manager`: one names it
+    as stating the instruction, the other says it is wrong. The offer takes its stated key
+    from its newest correction with the rest of its text, so an offer whose newest
+    correction contradicts the memory states none, and an accept never pins that memory."""
+    said = {
+        # (group, session): (day, memory_key, stated_key, instruction)
+        ("now_wrong", "s1"): (1, "", "package_manager", "use pnpm"),
+        ("now_wrong", "s2"): (2, "package_manager", "", "use bun, not pnpm"),
+        ("now_right", "s1"): (1, "package_manager", "", "use pnpm, not npm"),
+        ("now_right", "s2"): (2, "", "package_manager", "use pnpm"),
+    }
+    rows = [
+        f"('o', 'n', 'correction', 'human:dana', '{group}', '{group}-{sid}', '{sid}',"
+        f" '2026-11-0{day} 10:00:00', 'package_manager', '{instruction}', '{key}',"
+        f" '{stated}', 1)"
+        for (group, sid), (day, key, stated, instruction) in said.items()
+    ]
+    local = LocalCH(
+        ddl("memory_user_corrections"),
+        "INSERT INTO loom.memory_user_corrections (org, namespace, kind, author, group_key,"
+        " event_id, session_id, observed_at, subject, instruction, memory_key, stated_key,"
+        f" version) VALUES {', '.join(rows)}",
+    )
+    offers = asyncio.run(store.open_offers("o", "n", "human:dana", ch=local))
+    assert sorted((r["group_key"], r["instruction"], r["stated_key"]) for r in offers) == [
+        ("now_right", "use pnpm", "package_manager"),
+        ("now_wrong", "use bun, not pnpm", ""),
+    ]
+
+
+def test_a_served_row_with_no_stored_hash_is_listed_by_when_it_was_written(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Corrections of a row whose `content_sha256` is unset (the column's '0' default, or
+    '') carry the hash of its value, which the row never stores: the row is listed while
+    it was written before two of the corrections, as a mark matches it, and not once it
+    was written after them."""
+
+    def ns(day: int) -> int:
+        return int((datetime(2026, 11, day) - datetime(1970, 1, 1)).total_seconds()) * 10**9
+
+    # (memory_key, content_sha256 or None for the column default, version, memory_id)
+    memory = [
+        ("legacy_default", None, ns(1), _id(11)),
+        ("legacy_empty", "", ns(1), _id(12)),
+        ("rewritten", "", ns(25), _id(13)),
+    ]
+    # Kept, so its reads answer datetimes as the driver does.
+    local = KeptCH(
+        tmp_path,
+        ddl("memory"),
+        ddl("memory_user_corrections"),
+        *(
+            "INSERT INTO loom.memory (org, namespace, agent, user_id, session_id, memory_key,"
+            f" memory_type, value, version, status, memory_id{hashed[0]}) VALUES ('o', 'n',"
+            f" 'bot', '-', '-', '{key}', 'semantic', 'v', {version}, 'active', '{memory_id}'"
+            f"{hashed[1]})"
+            for key, sha, version, memory_id in memory
+            for hashed in [("", "") if sha is None else (", content_sha256", f", '{sha}'")]
+        ),
+        "INSERT INTO loom.memory_user_corrections (org, namespace, kind, author, event_id,"
+        " observed_at, memory_key, memory_sha256, served, version) VALUES "
+        + ", ".join(
+            f"('o', 'n', 'correction', '{author}', '{key}-{author}', '2026-11-18 10:00:00',"
+            f" '{key}', '{SAID}', 1, 1)"
+            for key, _, _, _ in memory
+            for author in ("human:ann", "human:bo")
+        ),
+    )
+    for module in ("reads", "user_corrections"):
+        monkeypatch.setattr(f"server.memory.store.{module}._default_client", lambda: local)
+    total, _, entries = asyncio.run(
+        user_corrections_worklist.contradicted_by_users("o", "n", 5, Caller("viewer", "ann"))
+    )
+    assert total == 2
+    assert sorted((e.target_key, e.ref) for e in entries) == [
+        ("legacy_default", _id(11)),
+        ("legacy_empty", _id(12)),
     ]
