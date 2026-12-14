@@ -984,9 +984,11 @@ async def _edge_round(
 async def _below_rewritten_classes(run: _Run, python: set[str], since: int) -> list[str]:
     """The `python` files holding a class up to `PY_BASES_DEPTH` levels below a class of
     a `python` file whose `inherits` rows were written from `since` on: the levels a
-    file's hierarchy read climbs; the walk passes through classes of other files. Read
-    sequentially, right after other connections' inserts: a replica that lags them would
-    miss a class."""
+    file's hierarchy read climbs; the walk passes through classes of other files. A row
+    whose base its own file declares leaves that file out, since the file binds the base
+    from its parse and never reads its rows; the walk still passes through the subclass.
+    Read sequentially, right after other connections' inserts: a replica that lags them
+    would miss a class."""
     from server.code.app.index.ingest_edges import PY_BASES_DEPTH
     from server.code.store.index.edges import EDGE_READ_IDS_MAX as cap
     from server.code.store.index.edges import INHERITS_WRITTEN_PAGE
@@ -996,7 +998,9 @@ async def _below_rewritten_classes(run: _Run, python: set[str], since: int) -> l
     paths: set[str] = set()
     with sequential_reads():
         ids, after = [], ""
+        file_of: dict[str, str] = {}  # each walked class's declaring file
         while page := await repo.inherits_written_since(org, ns, since, after=after):
+            file_of |= {cls: path for cls, path in page if path in python}
             ids += [cls for cls, path in page if path in python]
             if len(page) < INHERITS_WRITTEN_PAGE:
                 break
@@ -1014,9 +1018,12 @@ async def _below_rewritten_classes(run: _Run, python: set[str], since: int) -> l
                     limit=100_000,
                 )
                 for r in rows:
-                    paths.add(str(r["path"]))
-                    if (frm := str(r["from_symbol_id"])) not in seen:
+                    frm, path = str(r["from_symbol_id"]), str(r["path"])
+                    if file_of[str(r["to_symbol_id"])] != path:
+                        paths.add(path)
+                    if frm not in seen:
                         seen.add(frm)
+                        file_of[frm] = path
                         below.append(frm)
             ids = below
     return sorted(paths & python)
