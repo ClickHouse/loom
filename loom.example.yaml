@@ -4731,8 +4731,10 @@ settings:
   # [restart]
   # memory_retrieval_empty_block_retry_sleep_s: 0.2
 
-  # Most exposure rows one usage-fold pass reads to credit acted-on memories; the
-  # watermark holds until a pass drains below it. [restart]
+  # Most acted pairs one usage-fold pass reads; a full page moves the watermark to the
+  # second before its last write, past that second when one second fills the page (its
+  # pairs beyond the limit go uncredited), never past the write lag behind the pass
+  # clock. [restart]
   # memory_usage_fold_acted_max_rows_per_pass: 5000
 
   # ===== memory.ask: evidence assembly and answer synthesis =====

@@ -1,6 +1,6 @@
 """The finding counts of a curator pass: a namespace's usage report, its integrity
-report and its worklist, each run as its op runs it at the op's default inputs, and
-folded to how many each rule counted.
+report, its worklist and its document check, each run as its op runs it at the op's
+default inputs, and folded to how many each rule counted.
 
 The reports run in process, side by side, each under its own bound and its own read
 barrier. Nothing of the transport runs, so a report writes no usage row, no audit row
@@ -33,6 +33,9 @@ from server.identity.api.models_worklist import NamespaceWorklistInput
 from server.identity.app.namespace_audit import handle_namespace_audit
 from server.identity.app.namespace_validate import handle_namespace_validate
 from server.identity.app.request_scope import request_scope
+from server.knowledge.app import copy_freshness, document_checks, marks_read
+from server.knowledge.app.document_checks import DocumentChecks
+from server.knowledge.domain import check_rules
 from server.memory.app import curator_gates, worklist
 from server.memory.app.search import pg_validation
 from server.memory.domain import curator as codes
@@ -45,15 +48,16 @@ from server.workers import pass_context
 
 log = logging.getLogger(__name__)
 
-_AUDIT, _VALIDATE, _WORKLIST = SOURCES
+_AUDIT, _VALIDATE, _WORKLIST, _KNOWLEDGE = SOURCES
 
 
 def fold(
     audit: NamespaceAuditOutput | None,
     validate: NamespaceValidateOutput | None,
     waiting: Waiting | None,
+    knowledge: DocumentChecks | None,
 ) -> Counts:
-    """The counts of three reports, each its answer or None for one that did not
+    """The counts of four reports, each its answer or None for one that did not
     answer. A finding of a rule its report skipped is left out, so no skipped rule has a
     count."""
     found = Counts({}, {}, {}, [], [])
@@ -76,9 +80,15 @@ def fold(
             found.rule_versions[key] = finding.rule_version
         found.rules_run.extend(f"{source}.{name}" for name in report.coverage.rules_run)
         found.rules_skipped.extend(f"{source}.{name}" for name in report.coverage.rules_skipped)
+    _fold_worklist(found, waiting)
+    _fold_knowledge(found, knowledge)
+    return found
+
+
+def _fold_worklist(found: Counts, waiting: Waiting | None) -> None:
     if waiting is None:
         found.rules_skipped.append(_WORKLIST)
-        return found
+        return
     for counted in waiting.kinds:
         key = f"{_WORKLIST}.{counted.kind.kind}"
         # A capped kind stores its total, which is a floor.
@@ -88,7 +98,21 @@ def fold(
     found.rules_skipped.extend(
         f"{_WORKLIST}.{kind.kind}" for kind in waiting.not_listed if kind.cause == "unavailable"
     )
-    return found
+
+
+def _fold_knowledge(found: Counts, checks: DocumentChecks | None) -> None:
+    if checks is None:
+        found.rules_skipped.append(_KNOWLEDGE)
+        return
+    ran = set(checks.rules_run)
+    for finding in checks.findings:
+        if finding.code in ran:
+            key = f"{_KNOWLEDGE}.{finding.code}"
+            found.counts[key] = finding.count
+            found.severity[key] = finding.severity
+            found.rule_versions[key] = finding.rule_version
+    found.rules_run.extend(f"{_KNOWLEDGE}.{code}" for code in checks.rules_run)
+    found.rules_skipped.extend(f"{_KNOWLEDGE}.{code}" for code in checks.rules_skipped)
 
 
 async def _waiting(org: str, namespace: str) -> Waiting:
@@ -112,7 +136,7 @@ async def _bounded[T](source: str, org: str, namespace: str, report: Awaitable[T
     """The report's answer, or None for one that raised or ran past `REPORT_SECONDS`."""
     try:
         return await asyncio.wait_for(report, codes.REPORT_SECONDS)
-    except Exception as e:  # noqa: BLE001 — one report's failure must not lose the other two
+    except Exception as e:  # noqa: BLE001 — one report's failure must not lose the others
         log.warning(
             "curator: the %s report failed in %s/%s: %s", source, org, namespace, type(e).__name__
         )
@@ -120,9 +144,32 @@ async def _bounded[T](source: str, org: str, namespace: str, report: Awaitable[T
         return None
 
 
+async def _document_check(org: str, namespace: str) -> DocumentChecks:
+    """The namespace's document check over every code, as knowledge.inspect runs it with
+    no principal: a source copy past the withhold bound is left out, and each
+    repository's mark namespaces are read once."""
+    withheld: copy_freshness.Withheld | None = None
+
+    async def hides(source_uri: str) -> bool:
+        nonlocal withheld
+        if withheld is None:  # read once, at the first address the check asks about
+            withheld = await copy_freshness.withheld(org, [namespace])
+        return withheld.hides(namespace, source_uri)
+
+    return await document_checks.run_checks(
+        org,
+        namespace,
+        codes=check_rules.CODES,
+        sample_limit=0,
+        hides=hides,
+        mark_namespaces=marks_read.MarkNamespaces(org, op="knowledge.inspect"),
+        full=True,
+    )
+
+
 async def reports(org: str, namespace: str) -> Counts:
-    """Run the three reports of the namespace side by side and fold what answered."""
-    audit, validate, waiting = await asyncio.gather(
+    """Run the four reports of the namespace side by side and fold what answered."""
+    audit, validate, waiting, knowledge = await asyncio.gather(
         _bounded(
             _AUDIT,
             org,
@@ -136,8 +183,14 @@ async def reports(org: str, namespace: str) -> Counts:
             handle_namespace_validate(NamespaceValidateInput(org=org, namespace=namespace)),
         ),
         _bounded(_WORKLIST, org, namespace, _waiting(org, namespace)),
+        _bounded(
+            _KNOWLEDGE,
+            org,
+            namespace,
+            _document_check(org, namespace),
+        ),
     )
-    return fold(audit, validate, waiting)
+    return fold(audit, validate, waiting, knowledge)
 
 
 async def scheduled(org: str, namespace: str) -> bool:

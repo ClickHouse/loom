@@ -834,6 +834,51 @@ type CheckStateOut struct {
 	Note          *string `json:"note,omitempty"`
 }
 
+// CheckTextAnchor is a model used by Loom operations.
+type CheckTextAnchor struct {
+	Section      string    `json:"section"`
+	Anchor       AnchorOut `json:"anchor"`
+	GlobRe2      *string   `json:"glob_re2,omitempty"`
+	DeclaredPath *string   `json:"declared_path,omitempty"`
+	Finding      *string   `json:"finding,omitempty"`
+}
+
+// CheckTextIn is a model used by Loom operations.
+type CheckTextIn struct {
+	Repo     string `json:"repo"`
+	RepoPath string `json:"repo_path"`
+	Content  string `json:"content"`
+}
+
+// CheckTextLink is a model used by Loom operations.
+type CheckTextLink struct {
+	Section    string  `json:"section"`
+	Line       int64   `json:"line"`
+	Link       string  `json:"link"`
+	TargetPath *string `json:"target_path,omitempty"`
+}
+
+// CheckTextResult is a model used by Loom operations.
+type CheckTextResult struct {
+	Repo          string              `json:"repo"`
+	RepoPath      string              `json:"repo_path"`
+	Known         bool                `json:"known"`
+	Selected      *bool               `json:"selected,omitempty"`
+	IndexedCommit *string             `json:"indexed_commit,omitempty"`
+	Anchors       *[]CheckTextAnchor  `json:"anchors,omitempty"`
+	Warnings      *[]CheckTextWarning `json:"warnings,omitempty"`
+	LinksBroken   *[]CheckTextLink    `json:"links_broken,omitempty"`
+}
+
+// CheckTextWarning is a model used by Loom operations.
+type CheckTextWarning struct {
+	Code     string `json:"code"`
+	Declared string `json:"declared"`
+	Channel  string `json:"channel"`
+	Section  string `json:"section"`
+	Text     string `json:"text"`
+}
+
 // CheckoutLinesOut is a model used by Loom operations.
 type CheckoutLinesOut struct {
 	MarkingCommit string             `json:"marking_commit"`
@@ -8201,6 +8246,7 @@ type KnowledgeInspectInput struct {
 	SampleCursor        Optional[string] `json:"sample_cursor,omitempty"`
 	DocumentBudgetBytes *int64           `json:"document_budget_bytes,omitempty"`
 	SectionBudgetBytes  *int64           `json:"section_budget_bytes,omitempty"`
+	CheckTexts          *[]CheckTextIn   `json:"check_texts,omitempty"`
 }
 
 // KnowledgeInspectOutput is the response from knowledge.inspect.
@@ -8227,6 +8273,7 @@ type KnowledgeInspectOutput struct {
 	HiddenText     *HiddenTextTotals       `json:"hidden_text,omitempty"`
 	Anchors        *AnchorTotals           `json:"anchors,omitempty"`
 	Repositories   *[]RepoAnchorTotals     `json:"repositories,omitempty"`
+	CheckResults   *[]CheckTextResult      `json:"check_results,omitempty"`
 	Skipped        *[]string               `json:"skipped,omitempty"`
 }
 

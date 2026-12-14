@@ -518,7 +518,9 @@ def test_a_schema_without_the_credits_table_still_credits(events) -> None:
     assert len(events) == 1
 
 
-def test_a_full_page_holds_the_watermark_at_the_last_credited_write(events, monkeypatch) -> None:
+def test_a_full_page_moves_the_watermark_to_the_second_before_its_last_write(
+    events, monkeypatch
+) -> None:
     monkeypatch.setattr(settings, "memory_usage_fold_acted_max_rows_per_pass", 2)
     ch = StubCH()
     ch.query_one_returns.append(None)
@@ -530,19 +532,61 @@ def test_a_full_page_holds_the_watermark_at_the_last_credited_write(events, monk
     ch.query_all_returns.append(rows)
     ch.query_all_returns.append(_id_rows("k1", "k2"))
     asyncio.run(acted_pass(ch, pass_budget_s=BUDGET_S, now=T0))
-    assert usage_fold.current_acted_watermark() == T0 - timedelta(hours=4) - timedelta(
+    # The last write's second may hold more pairs than the page took.
+    assert usage_fold.current_acted_watermark() == T0 - timedelta(hours=4, seconds=1)
+
+
+# Fails when the full page's hold is measured from its last write: a page whose writes
+# all fall within one lag window after the watermark would hold it there, and every later
+# pass would read the same page.
+def test_a_full_page_within_one_lag_window_still_moves_the_watermark(events, monkeypatch) -> None:
+    monkeypatch.setattr(settings, "memory_usage_fold_acted_max_rows_per_pass", 2)
+    ch = StubCH()
+    ch.query_one_returns.append(None)  # cold start: a day back
+    start = T0 - timedelta(days=1)
+    rows = [_acted_row("k1"), _acted_row("k2")]
+    rows[0]["first_write"] = (start + timedelta(seconds=10)).replace(tzinfo=None)
+    rows[1]["first_write"] = (start + timedelta(seconds=20)).replace(tzinfo=None)
+    ch.query_all_returns.append(rows)
+    ch.query_all_returns.append(_id_rows("k1", "k2"))
+    asyncio.run(acted_pass(ch, pass_budget_s=BUDGET_S, now=T0))
+    assert usage_fold.current_acted_watermark() == start + timedelta(seconds=19)
+    # The next page reads the last write's second again: k2 is credited once. A page of
+    # writes newer than the lag window moves the watermark no further than the lag.
+    late = [rows[1], _acted_row("k3")]
+    late[1]["first_write"] = (T0 - timedelta(seconds=10)).replace(tzinfo=None)
+    ch.query_all_returns.append(late)
+    ch.query_all_returns.append(_id_rows("k3"))
+    asyncio.run(acted_pass(ch, pass_budget_s=BUDGET_S, now=T0))
+    assert [e["memory_id"] for e in events] == ["id-k1", "id-k2", "id-k3"]
+    assert usage_fold.current_acted_watermark() == T0 - timedelta(
         seconds=usage_fold.ACTED_WRITE_LAG_SECONDS
     )
+
+
+# Fails without the one-second cut: a page filled by the second after the watermark would
+# keep the watermark where it is, and every later pass would read the same page.
+def test_a_full_page_within_one_second_moves_the_watermark_past_it(events, monkeypatch) -> None:
+    monkeypatch.setattr(settings, "memory_usage_fold_acted_max_rows_per_pass", 2)
+    ch = StubCH()
+    ch.query_one_returns.append(None)  # cold start: a day back
+    second = T0 - timedelta(days=1) + timedelta(seconds=1)
+    rows = [_acted_row("k1"), _acted_row("k2")]
+    for r in rows:
+        r["first_write"] = second.replace(tzinfo=None)
+    ch.query_all_returns.append(rows)
+    ch.query_all_returns.append(_id_rows("k1", "k2"))
+    asyncio.run(acted_pass(ch, pass_budget_s=BUDGET_S, now=T0))
+    assert usage_fold.current_acted_watermark() == second
 
 
 def test_a_full_page_with_a_failed_org_holds_the_watermark_for_its_retry(
     events, monkeypatch
 ) -> None:
     """A full page whose last write is of an org whose lookup failed: the watermark is held
-    at that write less the lag, so the next pass reads it again and credits it, and does not
-    credit again the pair of the org that answered."""
+    at the second before that write, so the next pass reads it again and credits it."""
     monkeypatch.setattr(settings, "memory_usage_fold_acted_max_rows_per_pass", 2)
-    lag = timedelta(seconds=usage_fold.ACTED_WRITE_LAG_SECONDS)
+    held = T0 - timedelta(hours=4, seconds=1)
     last = T0 - timedelta(hours=4)
     page = [_acted_row("k1", at=last - timedelta(seconds=30)), _acted_row("k2", org="bad", at=last)]
     ch = LookupDown("bad")
@@ -554,14 +598,14 @@ def test_a_full_page_with_a_failed_org_holds_the_watermark_for_its_retry(
         assert asyncio.run(acted_pass(ch, pass_budget_s=BUDGET_S, now=T0)).acted_emitted == 1
     finally:
         pass_context.clear()
-    assert ctx.count == 1 and usage_fold.current_acted_watermark() == last - lag
-    # The next pass reads the writes past last - lag: both pairs again.
+    assert ctx.count == 1 and usage_fold.current_acted_watermark() == held
+    # The next pass reads the writes past the held watermark: the failed org's pair again.
     ch.down.clear()
     ch.lookups.clear()
-    ch.query_all_returns.append(page)
+    ch.query_all_returns.append(page[1:])
     ch.query_all_returns.append(_id_rows("k2"))
     res = asyncio.run(acted_pass(ch, pass_budget_s=BUDGET_S, now=T0 + timedelta(seconds=60)))
-    assert [p for sql, p in ch.query_all_calls if sql == ACTED_STATEMENT][-1]["since"] == last - lag
+    assert [p for sql, p in ch.query_all_calls if sql == ACTED_STATEMENT][-1]["since"] == held
     assert res.acted_emitted == 1 and ch.lookups == ["bad"]
     assert [e["memory_id"] for e in events] == ["id-k1", "id-k2"] and len(ch.credits) == 2
 
