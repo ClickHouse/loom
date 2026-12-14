@@ -177,8 +177,12 @@ earlier turns of the session as context, none of them older than the namespace's
 conversation retention. A window shorter than two turns, without a user turn, or under 40
 bytes of text is not sent. When the last window of a long session would be one of those
 (its 201st turn alone, or the turns after its last prompt), the window before it gives up
-as few turns as make it one the plugins send. The other clients' sessions import their
-turns only.
+as few turns as make it one the plugins send. Turns a session gained since an earlier run
+that make no such window alone, such as a prompt or a reply alone, are still sent as one
+when they hold 40 bytes of text and would make one with the stored turns before them;
+those ride as its context and are not extracted again. Left out, the gained turns would
+never be extracted, since a later run finds them stored. The other clients' sessions
+import their turns only.
 
 ```console
 $ loom ingest-transcript --namespace local --extract --apply
@@ -252,12 +256,14 @@ error or on Ctrl-C keeps its own exit code and prints the same line.
 
 ### Undo an import
 
-An import that wrote a turn ends with its `undo:` line, and so does one that Ctrl-C stops
-after it sent a turn. The line names the server the import wrote to, the `--profile` it
-was given and, when it is not the token's, the `--org`, so the command reaches the batch
-from any shell. It carries no token: run it signed in as you were for the import.
-`--undo` with the batch id removes the turns that run wrote. Alone it counts them;
-`--apply` removes them:
+An import that wrote a turn ends with its `undo:` line, and so does one that stops on a
+turn the server may have stored (no answer, an error, or an answer that ignored `ts` or
+`source_class`) or that Ctrl-C stops after it sent a turn. The line names the server the
+import wrote to, the `--profile` it was given and, when it is not the token's, the
+`--org`, so the command reaches the batch from any shell. It carries no token: run it
+signed in as you were for the import. `--undo` with the batch id removes the turns that
+run wrote. Alone it counts them, and the sessions a stopped `--apply` emptied but left
+titled; `--apply` removes them and blanks those titles:
 
 ```console
 $ loom ingest-transcript --undo imp_3c0d9a71e25b4f86 --namespace local --server-url http://localhost:7777

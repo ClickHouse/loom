@@ -408,6 +408,9 @@ class Tally:
     unembedded: int = 0
     logging_off: bool = False
     rc: int = 0
+    # The post the run stopped on may have stored its turn uncounted: it got no answer or
+    # an error (a proxy's 504 can follow the store), or one that ignored ts/source_class.
+    maybe_stored: bool = False
 
 
 def unembedded_line(tally: Tally, *, use_import: bool) -> str:
@@ -466,14 +469,14 @@ def import_turns(
             written=tally.written,
         )
         if rc:
-            tally.rc = rc
+            tally.rc, tally.maybe_stored = rc, True
             break
         if use_import and {"ts", "source_class"} & {str(x) for x in resp.get("ignored_args") or []}:
             print(
                 "ERROR: server ignored ts/source_class on conversation.import; aborting import",
                 file=sys.stderr,
             )
-            tally.rc = 4
+            tally.rc, tally.maybe_stored = 4, True
             break
         reason = str(resp.get("reason") or "")
         if resp.get("stored") is False and reason == "logging_disabled":
@@ -560,7 +563,8 @@ def interrupted(target: ImportTarget, tally: Tally) -> int:
 def finish_import(target: ImportTarget, tally: Tally, done: str, *, use_import: bool) -> int:
     """The end of a file or export import: its error, the recording-off stop, or `done`,
     then the turns whose embed failed (`unembedded_line`, `use_import` saying the turns
-    went through conversation.import) and the undo line when anything was written."""
+    went through conversation.import) and the undo line when a turn was written, or may
+    have been by the post an error stopped on."""
     if tally.logging_off:
         print(recording_off_line(target.org, target.namespace, None, None))
         print(f"stopped after {tally.written} turn(s)")
@@ -568,7 +572,7 @@ def finish_import(target: ImportTarget, tally: Tally, done: str, *, use_import: 
         print(done)
     if unembedded := unembedded_line(tally, use_import=use_import):
         print(unembedded)
-    if tally.written:
+    if tally.written or tally.maybe_stored:
         print(undo_line(target))
     return tally.rc
 
@@ -1199,12 +1203,12 @@ def _with_ignored(run: _Run, rc: int) -> int:
 
 def _stopped(run: _Run, total: Tally, rc: int) -> int:
     """A run stopped before its end: the extraction calls it queued, which the server
-    runs anyway, and the undo line once it wrote a turn; its exit code `rc`, as
-    `_with_ignored` sets it."""
+    runs anyway, and the undo line once it wrote a turn, or the post it stopped on may
+    have; its exit code `rc`, as `_with_ignored` sets it."""
     t = run.target
     if queued := queued_line(total.queued, t.batch):
         print(queued)
-    if total.written:
+    if total.written or total.maybe_stored:
         print(undo_line(t))
     return _with_ignored(run, rc)
 
@@ -1390,8 +1394,9 @@ def _undo_failed(r: OpReply, total: int) -> int | None:
 
 
 def run_undo(args: argparse.Namespace) -> int:
-    """`--undo imp_…`: count the batch's live turns (the default), or remove them page by
-    page with `--apply`; a rerun after any failure continues with what is left."""
+    """`--undo imp_…`: count the batch's live turns and the threads a stopped `--apply`
+    emptied and left titled (the default), or remove them page by page with `--apply`; a
+    rerun after any failure continues with what is left."""
     token, source = connect(args)
     if refused_for_agent(source):
         return 2
@@ -1412,9 +1417,15 @@ def run_undo(args: argparse.Namespace) -> int:
         if (failed := _undo_failed(r, 0)) is not None:
             return failed
         n, threads = int(r.body.get("turns_removed") or 0), int(r.body.get("threads") or 0)
-        if not n:
+        if not n and not threads:
             print(nothing)
             _nothing_to_apply(args)
+            return 0
+        if not n:
+            print(
+                f"would blank the titles of {threads} threads a stopped --apply of batch "
+                f"{batch} emptied in {ns}; the batch holds no live turns you wrote"
+            )
             return 0
         print(
             f"would remove {n} turns in {threads} threads of batch {batch} from {ns}; turns "

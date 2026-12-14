@@ -23,6 +23,7 @@ from server.cli._transcripts.model import (
 from server.cli._transcripts.sqlite_read import has_columns, read_store, tables
 
 UNKNOWN = "unknown opencode database format"
+UNKNOWN_V1 = "opencode 1.x tables in an unknown format"
 _SESSION_COLS = ("id", "directory", "title", "parent_id", "time_created", "time_updated")
 _V2_MESSAGE_COLS = ("id", "session_id", "type", "time_created", "data", "seq")
 _V2_PART_COLS = ("message_id", "session_id", "type", "ordinal", "data")  # session_part: optional
@@ -31,9 +32,10 @@ _V1_PART_COLS = ("id", "message_id", "session_id", "data")
 _GENERATIONS = ("v2", "v1", "tree")
 
 
-def _generations(conn: sqlite3.Connection) -> tuple[str, ...]:
-    """The generations the store holds, newest first; () when it holds none, or a table
-    set with columns this reader does not know."""
+def _generations(conn: sqlite3.Connection) -> tuple[list[str], bool]:
+    """The generations of the store this reader knows, newest first, and whether the store
+    also holds a table set with columns it does not know. An unknown 2.x set leaves out
+    the 1.x one too, whose copy of a session could stand in for the newer one."""
     have = tables(conn)
     gens: list[str] = []
     if {"session_v2", "session_message"} & have:
@@ -43,7 +45,7 @@ def _generations(conn: sqlite3.Connection) -> tuple[str, ...]:
             and has_columns(conn, "session_message", _V2_MESSAGE_COLS)
             and ("session_part" not in have or has_columns(conn, "session_part", _V2_PART_COLS))
         ):
-            return ()
+            return [], True
         gens.append("v2")
     if {"session", "message", "part"} <= have:
         if not (
@@ -51,9 +53,9 @@ def _generations(conn: sqlite3.Connection) -> tuple[str, ...]:
             and has_columns(conn, "message", _V1_MESSAGE_COLS)
             and has_columns(conn, "part", _V1_PART_COLS)
         ):
-            return ()
+            return gens, True
         gens.append("v1")
-    return tuple(gens)
+    return gens, False
 
 
 _SESSIONS_SQL = {
@@ -68,11 +70,14 @@ _SESSIONS_SQL = {
 }
 
 
-def _read_sessions(conn: sqlite3.Connection) -> list[tuple[str, list[tuple[Any, ...]]]]:
-    """Per generation the store holds, its top-level sessions with their stored bytes;
-    [] for a store in an unknown format."""
+def _read_sessions(
+    conn: sqlite3.Connection,
+) -> tuple[list[tuple[str, list[tuple[Any, ...]]]], bool]:
+    """Per generation of the store this reader knows, its top-level sessions with their
+    stored bytes, and whether the store holds a table set in an unknown format too."""
+    gens, unknown = _generations(conn)
     out = []
-    for gen in _generations(conn):
+    for gen in gens:
         sizes_sql, sessions_sql = _SESSIONS_SQL[gen]
         sizes = dict(conn.execute(sizes_sql).fetchall())
         rows = [
@@ -81,13 +86,13 @@ def _read_sessions(conn: sqlite3.Connection) -> list[tuple[str, list[tuple[Any, 
             if row[0] in sizes and not row[3]  # a child session is a subagent's
         ]
         out.append((gen, rows))
-    return out
+    return out, unknown
 
 
 def _read_turn_rows(
     conn: sqlite3.Connection, session_id: str
 ) -> tuple[str, list[tuple[Any, ...]], list[tuple[Any, ...]]]:
-    gens = _generations(conn)
+    gens, _ = _generations(conn)
     in_v2 = (
         "v2" in gens
         and conn.execute("SELECT 1 FROM session_v2 WHERE id=? LIMIT 1", (session_id,)).fetchone()
@@ -250,14 +255,17 @@ def _databases(ctx: ScanContext, data: Path) -> list[Path]:
 
 
 def _db_sessions(ctx: ScanContext, db: Path) -> list[tuple[str, list[SessionInfo]]]:
-    def read() -> list[tuple[str, list[tuple[Any, ...]]]]:
+    def read() -> tuple[list[tuple[str, list[tuple[Any, ...]]]], bool]:
         return read_store(db, _read_sessions, label=LABEL, say=ctx.say, copies=ctx.copies)
 
     got = guarded(ctx, db, LABEL, read)
     if got is None:
         return []
-    if not got:
+    known, unknown = got
+    if not known:
         ctx.skipped.append(Skipped(db, UNKNOWN))
+    elif unknown:
+        ctx.skipped.append(Skipped(db, UNKNOWN_V1))
     return [
         (
             gen,
@@ -275,7 +283,7 @@ def _db_sessions(ctx: ScanContext, db: Path) -> list[tuple[str, list[SessionInfo
                 for sid, directory, _title, _parent, created, updated, size in rows
             ],
         )
-        for gen, rows in got
+        for gen, rows in known
     ]
 
 
