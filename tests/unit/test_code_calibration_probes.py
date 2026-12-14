@@ -868,6 +868,7 @@ async def test_code_calibrate_falls_back_to_the_fixture_after_sampling(
     result = await admin.handle_code_calibrate(CodeCalibrateInput())
     assert (result.probe_source, result.positives, result.distractors) == ("fixture", 6, 6)
     assert [read[0] for read in reads] == ["units", "pool"]
+    assert admin.CodeRepo.written == {"calibration_source": "chunks-at"}
 
 
 async def test_code_calibrate_falls_back_to_the_fixture_when_its_probes_do_not_separate(

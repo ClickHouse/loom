@@ -254,6 +254,32 @@ async def test_a_fixture_row_is_recalibrated_once_the_chunks_reach_the_running_s
     assert calibrated == ["before"]
 
 
+async def test_a_namespace_with_no_row_is_calibrated_before_an_outgrown_fixture_row(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A release that moves the chunk-stage stamp outgrows every fixed-corpus row; a
+    namespace with no row still goes first, whatever the configured order."""
+    running = stage_stamps()["chunk"]
+    outgrown = {"extractor_stamp_chunk": running, CALIBRATION_SOURCE_KEY: "older"}
+    _namespaces(
+        monkeypatch,
+        {"fixture": (0, 5), "new": (0, 5)},
+        {"fixture": _stored(SERVED)},
+        index_state={"fixture": outgrown},
+    )
+    await _pass()
+    assert world.calibrated == ["new"]
+    world.calibrated.clear()
+    _namespaces(
+        monkeypatch,
+        {"fixture": (0, 5), "new": (0, 5)},
+        {"fixture": _stored(SERVED), "new": _stored(SERVED)},
+        index_state={"fixture": outgrown},
+    )
+    await _pass()
+    assert world.calibrated == ["fixture"], "with no namespace missing a row, it is taken"
+
+
 async def test_one_namespace_is_calibrated_a_pass(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

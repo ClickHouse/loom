@@ -475,10 +475,12 @@ Then:
   its vocabulary, so an unrelated one, read as indexed with its doc comment, scores
   close to the right one read without it, and the distractor percentile alone would
   abstain on many right answers. When the distractors' 90th percentile reaches the
-  probes' 75th, no cosine separates a right function from an unrelated one, and the
-  namespace is calibrated on the fixed corpus as well. The 10th-percentile cap is over the probe pairs
-  and does not bound abstention for unsampled functions or a query whose correct hit
-  never enters the candidate set. Run it for every code namespace, and again
+  probes' 75th, no cosine separates a right function from an unrelated one, so the
+  namespace is calibrated on the fixed corpus, like one with too few probes; when the
+  fixed corpus does not separate either, the cap is skipped and the calibration has no
+  confidence scale. The 10th-percentile cap is over the probe pairs and does not bound
+  abstention for unsampled functions or a query whose correct hit never enters the
+  candidate set. Run it for every code namespace, and again
   after a change of embedding model. A namespace without its own calibration
   (`calibration.get` reads `source: cluster`) reads code on the embedder's boot
   calibration, which is derived from prose. On an embedding model that scores a right

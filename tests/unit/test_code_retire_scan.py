@@ -282,7 +282,7 @@ def test_a_failed_symbol_read_before_the_scan_is_recorded_and_stops_the_scan(
     repo.owed = {"src/f01.py": []}
     result = ingest_budget.CodeIngestResult()
     asyncio.run(w._retire_refused(repo, _cfg(), "h", result, budget=None))
-    assert result.errors == ["retire: dependents: RuntimeError: RuntimeError"]
+    assert result.errors == ["o/code-a: retire: dependents: RuntimeError: RuntimeError"]
     assert settled == []  # the owed record stays in storage
     assert repo.pages == []  # no page is read after the failure
     assert repo.state[w._RETIRE_SCAN_KEY] == "src/f02.py"
@@ -300,7 +300,7 @@ def test_a_failed_symbol_read_after_a_batch_is_recorded_and_stops_the_scan(
     result = ingest_budget.CodeIngestResult()
     asyncio.run(w._retire_refused(repo, _cfg(), "h", result, budget=None))
     assert repo.tombstoned == ["src/a_refused.py"]
-    assert result.errors == ["retire: dependents: RuntimeError: RuntimeError"]
+    assert result.errors == ["o/code-a: retire: dependents: RuntimeError: RuntimeError"]
     assert settled == []
     assert repo.pages == [""]  # the first page only: the scan stopped at the failure
     assert repo.state.get(w._RETIRE_SCAN_KEY, "") == ""
@@ -312,7 +312,7 @@ def test_a_failed_tombstone_is_recorded_and_retried_by_the_next_scan(
     monkeypatch.setattr(settings, "code_reconcile_enabled", False)
     repo = _Repo(["src/a_refused.py", *_live(7)])
     repo.refuses = {"src/a_refused.py"}
-    _pass(repo, errors=["retire: o/code-a: 1 of 1 tombstones failed"])
+    _pass(repo, errors=["o/code-a: retire: 1 of 1 tombstones failed"])
     assert repo.pages == ["", "src/f01.py", "src/f04.py"] and repo.tombstoned == []
     assert repo.state.get(w._RETIRE_SCAN_KEY, "") == "" and repo.state[w._RETIRE_DONE_KEY]
     repo.refuses = set()
@@ -330,7 +330,7 @@ def test_failing_paths_do_not_hold_the_scan_at_their_page(
     failing = [f"src/a{i}_refused.py" for i in range(PAGE)]
     repo = _Repo([*failing, "src/b_refused.py", *_live(2)])
     repo.refuses = set(failing)
-    _pass(repo, errors=[f"retire: o/code-a: {PAGE} of {PAGE} tombstones failed"])
+    _pass(repo, errors=[f"o/code-a: retire: {PAGE} of {PAGE} tombstones failed"])
     assert repo.tombstoned == ["src/b_refused.py"] and not repo.state.get(w._RETIRE_SCAN_KEY)
 
 
@@ -344,10 +344,10 @@ def test_a_batch_cut_short_by_the_cap_is_read_again_before_the_scan_moves_on(
     live += ["src/g_refused.py", "src/h_refused.py", "src/i_refused.py", "src/j.py"]
     repo = _Repo(live)
     repo.refuses = {"src/g_refused.py"}
-    _pass(repo, errors=["retire: o/code-a: 1 of 2 tombstones failed"])
+    _pass(repo, errors=["o/code-a: retire: 1 of 2 tombstones failed"])
     assert repo.tombstoned == ["src/a_refused.py", "src/h_refused.py"]
     assert repo.state[w._RETIRE_SCAN_KEY] == "src/f01.py"  # the cut page's start
-    _pass(repo, errors=["retire: o/code-a: 1 of 2 tombstones failed"])
+    _pass(repo, errors=["o/code-a: retire: 1 of 2 tombstones failed"])
     assert "src/i_refused.py" in repo.tombstoned
 
 

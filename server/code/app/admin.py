@@ -127,17 +127,16 @@ async def _namespace_probes(org: str, ns: str) -> Probes:
 
 
 async def handle_code_calibrate(input: CodeCalibrateInput) -> CodeCalibrateOutput:
-    """Derive this namespace's calibration and persist it: the code-specific
-    abstention thresholds and the confident-hit cosine at the top of the
-    `retrieval_confidence` scale. The probes are the namespace's own documented
-    functions (the doc comment's first paragraph as the query, the unit without it as
-    the positive, a unit in another language or another directory two levels deep as the
-    distractor, or in another file when every unit shares one language and directory); a
-    namespace that yields fewer than `MIN_NAMESPACE_PROBES` probes with a distractor, or
-    whose distractors score as close as most of its answers, is calibrated on the fixed
-    corpus. Cosine distributions for code differ from prose, and
-    from one repository to the next: the namespace must not inherit another corpus's
-    gates."""
+    """Derive this namespace's calibration and persist it: the code-specific abstention
+    thresholds and the confident-hit cosine at the top of the `retrieval_confidence`
+    scale. The probes are the namespace's own documented functions (the doc comment's
+    first paragraph as the query, the unit without it as the positive, a unit in another
+    language or another directory two levels deep as the distractor, or in another file
+    when every unit shares one language and directory); a namespace that yields fewer
+    than `MIN_NAMESPACE_PROBES` probes with a distractor, or whose distractors score as
+    close as most of its answers, is calibrated on the fixed corpus. Cosine
+    distributions for code differ from prose, and from one repository to the next: the
+    namespace must not inherit another corpus's gates."""
     require_code_intel()
     org, ns = resolve_code_identity(input.org, input.namespace)
     return await calibrate_namespace(org, ns)
@@ -169,8 +168,8 @@ async def calibrate_namespace(org: str, ns: str) -> CodeCalibrateOutput:
         calibration = await _probe(probes)
 
     await persist_namespace_calibration(org, ns, calibration)
-    stamp = chunks_at if source == "fixture" else "namespace"
-    await repo.set_state(org, ns, CALIBRATION_SOURCE_KEY, stamp)
+    recorded_source = chunks_at if source == "fixture" else "namespace"
+    await repo.set_state(org, ns, CALIBRATION_SOURCE_KEY, recorded_source)
     return CodeCalibrateOutput(
         noise_floor=calibration.noise_floor,
         abstain_threshold=calibration.abstain_threshold,

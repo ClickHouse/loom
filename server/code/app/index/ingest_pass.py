@@ -140,13 +140,12 @@ def selected_repos(org: str = "", namespace: str = "") -> list[Any]:
 async def _run(result: CodeIngestResult, org: str = "", namespace: str = "") -> None:
     """One pass over the selected entries, in this order: every entry's new commits (the
     watermark is the cursor, written per commit) → the bootstrap slices owed → the walk
-    (retiring the paths an entry's rules refuse, the queued dependents while reconciliation
-    is off, the reconcile heal and the extractor re-chunk; their cursors are written per
-    leg) → the
-    repositories' Markdown files as documents (`repo_documents`) → the cheap post-steps
-    (the `embedding` → `ready` flip and the table counts). Each loop checks the pass
-    budget before starting a unit; past it the pass records where it stopped and returns
-    a success with `partial: true`."""
+    (retiring the paths an entry's rules refuse, the queued dependents while
+    reconciliation is off, the reconcile heal and the extractor re-chunk; their cursors
+    are written per leg) → the repositories' Markdown files as documents
+    (`repo_documents`) → the cheap post-steps (the `embedding` → `ready` flip and the
+    table counts). Each loop checks the pass budget before starting a unit; past it the
+    pass records where it stopped and returns a success with `partial: true`."""
     # A repository a person added since the last pass is
     # picked up here — the registry snapshot is what configured_repos() reads.
     from server.code.app.index.maintainers import sync_restricted_page_branches
@@ -604,7 +603,9 @@ async def _settle_retired_dependents(
         await keep(after)
         raise
     except Exception as e:  # noqa: BLE001 — recorded here; the record stays
-        result.errors.append(f"retire: dependents: {type(e).__name__}: {caller_text(e)}")
+        result.errors.append(
+            f"{cfg.label}: retire: dependents: {type(e).__name__}: {caller_text(e)}"
+        )
         logger.warning("code_ingest: retirement dependents failed for %s: %s", cfg.label, e)
         await keep(after)
         return False
@@ -617,7 +618,7 @@ def _report_retired(result: CodeIngestResult, cfg: Any, done: int, batch: int) -
         "code_ingest: %s: retired %d of %d paths the entry's rules refuse", cfg.label, done, batch
     )
     if done < batch:
-        result.errors.append(f"retire: {cfg.label}: {batch - done} of {batch} tombstones failed")
+        result.errors.append(f"{cfg.label}: retire: {batch - done} of {batch} tombstones failed")
 
 
 def _retire_scan_due(after: str, done_at: str) -> bool:
@@ -657,19 +658,18 @@ async def _retire_refused(
     it can read, and no later commit need touch what it wrote. It reads the rules at
     `head` and the file rows in ordered pages of `path` (`code_reconcile_heal_per_pass`
     rows, the size of a batch it retires), and walks no commits. A pass retires at most
-    one such batch. The budget is checked before each page and each batch; when it, the
-    batch or a batch the cap cut short (refused paths left on the page) ends the scan,
-    the position is saved in the namespace's state
+    one such batch. The budget is checked before each page and each batch. When the
+    budget runs out, the batch is retired, or the cap cuts a batch short (refused paths
+    left on the page), the pass ends: the position is saved in the namespace's state
     (`_RETIRE_SCAN_KEY`) and the next pass resumes there. The owed record and both marks
-    come from one read of the namespace's state. A scan that reaches the last
-    path starts again from the first once `code_reconcile_interval_seconds` has passed
-    (`_RETIRE_DONE_KEY`). A tombstone that fails is recorded in `result.errors`, and
-    its path, still live and refused, is retried by the next scan; it does not count
-    toward the batch, so failing paths cannot hold the scan at their page.
-    Dependents are recorded before each batch is written, as the reconcile records
-    them. A pass that stopped after the last
-    tombstone and before the dependents step left that record with no refused path to
-    find, so the record is settled first, ahead of the scan."""
+    come from one read of the namespace's state. A scan that reaches the last path
+    starts again from the first once `code_reconcile_interval_seconds` has passed
+    (`_RETIRE_DONE_KEY`). A tombstone that fails is recorded in `result.errors`, and its
+    path, still live and refused, is retried by the next scan; it does not count toward
+    the batch, so failing paths cannot hold the scan at their page. Dependents are
+    recorded before each batch is written, as the reconcile records them. A pass that
+    stopped after the last tombstone and before the dependents step left that record
+    with no refused path to find, so the record is settled first, ahead of the scan."""
     try:
         from server.code.app.index.dependents import owed_in
         from server.code.app.index.reconcile import owe_dependents
@@ -736,7 +736,7 @@ async def _retire_refused(
     except customer.HOLDS:
         raise  # the dependents step re-ingests: the repository waits
     except Exception as e:
-        result.errors.append(f"retire: {type(e).__name__}: {caller_text(e)}")
+        result.errors.append(f"{cfg.label}: retire: {type(e).__name__}: {caller_text(e)}")
         logger.exception("code_ingest: retiring refused paths failed for %s", cfg.label)
         result.tier_failed(cfg, "ingest", f"retire: {caller_text(e)}")
 
