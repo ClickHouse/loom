@@ -31,6 +31,7 @@ _CASE_FILES = {
     "notion": "test_notion_source_sync.py",
     "linear": "test_knowledge_source_sync_linear.py",
     "recording": "test_knowledge_source_recordings.py",
+    "slack": "test_knowledge_source_slack.py",
     "crawl": "test_crawl_composed_flow.py",
     "snapshot": "test_worker_source_copies.py",
     "selected_refresh": "test_worker_source_copies.py",
