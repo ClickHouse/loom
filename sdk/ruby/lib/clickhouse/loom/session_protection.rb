@@ -1,0 +1,146 @@
+# frozen_string_literal: true
+
+require "json"
+
+module ClickHouse
+  module Loom
+    # An answer could not be checked for the mirrored mark, the store did not confirm
+    # the protected state, or a call the application sends on its own was made on a
+    # client without a store. The answer is withheld. Not an Error: it carries no
+    # status, no code and no text of any answer.
+    class SessionProtectionUnavailable < StandardError
+      def initialize
+        super("Session protection state could not be confirmed")
+      end
+    end
+
+    # A call the application sends on its own was refused because the store reads
+    # anything but clean. Nothing was sent. Not an Error.
+    class AutomaticCaptureSuppressed < StandardError
+      def initialize
+        super("Automatic session capture is suppressed")
+      end
+    end
+
+    # Session protection: the declaration a client sends, the walk that finds the
+    # mirrored mark in an answer, and the latch over the application's store.
+    #
+    # The store is the durable state of one logical conversation, an object with +read+
+    # and +mark+. Its contract:
+    #
+    # - The application owns it and gives one store to every client of the conversation.
+    # - +read+ returns :clean or :protected. It raises for a missing, damaged or
+    #   unreadable state and never answers :clean for a state it did not find.
+    # - +mark+ returns only after the protected state is durably stored.
+    # - The state only moves from clean to protected: a store has no reset.
+    # - Neither method calls a client that holds the store. The client holds its lock
+    #   while it calls the store, so such a call raises ThreadError and sends nothing.
+    module SessionProtection
+      # The header a declaring client sends with every request, and its value.
+      HEADER = "X-Loom-Session-Protection"
+      DECLARATION = "v1"
+
+      # The limits of one answer's walk: the nodes visited and the bytes of text blocks read.
+      NODE_LIMIT = 10_000
+      TEXT_BYTE_LIMIT = 4 * 1024 * 1024
+
+      module_function
+
+      # Whether a decoded answer carries "mirrored": true: at the top level, under
+      # result, structuredContent or error.data, in a row of items, or in the JSON object
+      # a text block of content holds. Raises SessionProtectionUnavailable, and nothing
+      # else, for a mark that is not a Boolean, a text block that starts an object and is
+      # not one, and an answer past the limits.
+      def marked?(envelope)
+        stack = [envelope]
+        remaining = NODE_LIMIT
+        text_bytes = TEXT_BYTE_LIMIT
+        until stack.empty?
+          remaining -= 1
+          raise SessionProtectionUnavailable.new, cause: nil if remaining.negative?
+
+          item = stack.pop
+          next unless item.is_a?(Hash)
+
+          if item.key?("mirrored")
+            mirrored = item["mirrored"]
+            raise SessionProtectionUnavailable.new, cause: nil unless true.equal?(mirrored) || false.equal?(mirrored)
+            return true if mirrored
+          end
+          %w[result structuredContent].each { |key| stack << item[key] if item[key].is_a?(Hash) }
+          failure = item["error"]
+          stack << failure["data"] if failure.is_a?(Hash) && failure["data"].is_a?(Hash)
+          items = item["items"]
+          if items.is_a?(Array)
+            raise SessionProtectionUnavailable.new, cause: nil if stack.length + items.length > remaining
+
+            stack.concat(items)
+          end
+          content = item["content"]
+          next unless content.is_a?(Array)
+          raise SessionProtectionUnavailable.new, cause: nil if stack.length + content.length > remaining
+
+          remaining -= content.length
+          content.each do |block|
+            next unless block.is_a?(Hash) && block["type"] == "text" && block["text"].is_a?(String)
+
+            text_bytes -= block["text"].bytesize
+            raise SessionProtectionUnavailable.new, cause: nil if text_bytes.negative?
+
+            trimmed = block["text"].strip
+            stack << JSON.parse(trimmed) if trimmed.start_with?("{")
+          end
+        end
+        false
+      rescue StandardError
+        # A text block that is not the JSON it starts, or not valid UTF-8, fails here.
+        # The parser's own error quotes the block, so it is not kept as the cause.
+        raise SessionProtectionUnavailable.new, cause: nil
+      end
+
+      # The latch of one client over its store, held in memory. It only moves to
+      # protected. Its lock is held across the store's calls and is not reentrant.
+      class Latch
+        def initialize(store)
+          @store = store
+          @mutex = Mutex.new
+          @tainted = false
+        end
+
+        # Whether a call the application sends on its own is refused. A store that
+        # cannot be read, or that reads anything but the Symbol :clean, latches; the
+        # store is not read again after that.
+        def protected?
+          @mutex.synchronize do
+            unless @tainted
+              begin
+                @tainted = !:clean.equal?(@store.read)
+              rescue StandardError
+                @tainted = true
+              end
+            end
+            @tainted
+          end
+        end
+
+        # Latches first, so no call the application sends on its own starts while the
+        # store is written, then asks the store to confirm. Every marked answer asks
+        # again: nothing is remembered as confirmed. Raises SessionProtectionUnavailable,
+        # without the store's own error, when the store does not read :protected.
+        def mark!
+          @mutex.synchronize do
+            @tainted = true
+            confirmed = begin
+              @store.mark
+              :protected.equal?(@store.read)
+            rescue StandardError
+              false
+            end
+            raise SessionProtectionUnavailable.new, cause: nil unless confirmed
+          end
+          nil
+        end
+      end
+    end
+  end
+end

@@ -538,6 +538,47 @@ module ClickHouse
         "skill.get" => [%w[known_as_of].freeze, "coverage"].freeze,
       }.freeze
 
+      # The session-content ops: a client with a session protection store refuses to send
+      # one on its own once the store reads anything but clean.
+      SESSION_CONTENT_OPS = [
+        "code.diagram",
+        "code.edit_context",
+        "code.enclosing",
+        "code.hook_events",
+        "code.impact",
+        "code.outcome",
+        "code.outline",
+        "code.read",
+        "code.search",
+        "code.symbol",
+        "code.test_gate",
+        "context.pack",
+        "conversation.append",
+        "conversation.create",
+        "conversation.import",
+        "conversation.save_message",
+        "conversation.update",
+        "cost.record_turns",
+        "knowledge.search",
+        "memory.append_batch",
+        "memory.bulk_set",
+        "memory.for_file",
+        "memory.instructions_plan",
+        "memory.search",
+        "memory.set",
+        "memory.set_from_messages",
+        "namespace.validate",
+        "observe.crystallize",
+        "observe.record",
+        "run.begin",
+        "run.complete",
+        "session.brief_save",
+        "tracker.duplicate_check",
+        "ui.vitals",
+        "working_memory.append",
+        "working_memory.set",
+      ].freeze
+
       # The `admin.*` operations.
       class AdminOps < OpGroup
         # `admin.users` (org_admin, writes, Idempotency-Key, experimental).
