@@ -1572,3 +1572,58 @@ def test_a_tombstone_carries_the_entrys_own_namespace(env: dict[str, Any]) -> No
         answers_cache._tombstone_entry(repo, {"org": "", "namespace": "", "question_id": "x"})
     )  # type: ignore[arg-type]
     assert all(r["namespace"] for r in repo.inserts)
+
+
+# ---- 13. an ask that reads a namespace a build from a base moves under -----------
+
+
+@pytest.mark.parametrize("moved", [True, False])
+def test_an_answer_whose_read_a_seed_moved_under_is_not_cached(
+    env: dict[str, Any], monkeypatch: pytest.MonkeyPatch, moved: bool
+) -> None:
+    """The ask's read found the namespace published at generation 1. A copied file it read
+    was replaced by the heal while the answer was synthesized, so the generation is 2 when
+    the cache would store it, under the replacement's hash. The final check drops the
+    answer, and the cache must not keep it: the same ask after publication synthesizes
+    again, and its entry is the one that is served after that."""
+    from server.code.app import common
+    from server.core.errors import BackendUnavailableError
+
+    repo, q = env["repo"], "how does TTL drop old parts?"
+    pair = (ORG, NS)
+    generation = {"now": 1}
+
+    async def publication(pairs: list[tuple[str, str]]) -> Any:
+        return [], {p: generation["now"] for p in pairs}
+
+    monkeypatch.setattr(common, "_publication", publication)
+
+    async def read() -> Any:
+        common._LEDGER.get()[pair] = 1  # type: ignore[index]  # the gate found it published
+        generation["now"] = 2 if moved else 1  # the seed moved while the ask synthesized
+        return await ca.ask(
+            repo,
+            ORG,
+            NS,
+            question=q,
+            embedder=_Embedder(),  # type: ignore[arg-type]
+            llm=_LLM(),
+            search_kwargs={"top_k": 10, "token_budget": 4000},
+            no_cache=False,
+            index_head=HEAD,
+        )
+
+    async def bound() -> Any:
+        return await common.bound_to_publication(read)
+
+    if moved:
+        with pytest.raises(BackendUnavailableError):
+            asyncio.run(bound())
+        assert repo.inserts == [] and repo._ch.live() == []
+        generation["now"] = 2
+        again = _ask(repo, q)
+        assert again.source == "synthesized" and again.cache == "miss"
+    else:
+        assert asyncio.run(bound()).source == "synthesized"
+        assert len(repo.inserts) == 1
+    assert _ask(repo, q).cache == "hit"

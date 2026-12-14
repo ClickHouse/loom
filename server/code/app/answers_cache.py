@@ -391,9 +391,16 @@ async def _erasure_may_have_passed(ctx: _AskCtx) -> bool:
 
 
 async def _answer_may_be_gone(ctx: _AskCtx, memory_namespace: str, memory_keys: list[str]) -> bool:
-    """Whether an answer must not be cached: an erasure may have passed it, or one of the
+    """Whether an answer must not be cached: an erasure may have passed it, a namespace
+    the ask read has moved under a build from a base since the read found it published
+    (the answer's file hashes are read at the write, so an answer synthesized from rows
+    the heal replaced would be kept under the replacement's hash), or one of the
     `memory_keys` it quoted has a redacted version."""
+    from server.code.app.common import publication_moved
+
     if await _erasure_may_have_passed(ctx):
+        return True
+    if await publication_moved():
         return True
     if not memory_keys:
         return False

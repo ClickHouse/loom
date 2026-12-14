@@ -337,12 +337,28 @@ async def bound_to_publication[T](read: Callable[[], Awaitable[T]]) -> T:
         answer = await read()
     finally:
         _LEDGER.reset(token)
-    if ledger:
-        held, generations = await _publication(list(ledger))
-        moved = [pair for pair in ledger if pair in held or generations[pair] != ledger[pair]]
-        if moved:
-            raise seeding_refusal(moved[0][1])
+    if moved := await _moved(ledger):
+        raise seeding_refusal(moved[0][1])
     return answer
+
+
+async def _moved(ledger: dict[tuple[str, str], int]) -> list[tuple[str, str]]:
+    """The namespaces of `ledger` that a seed has taken or moved on since they were found
+    published, in the ledger's order."""
+    if not ledger:
+        return []
+    held, generations = await _publication(list(ledger))
+    return [pair for pair in ledger if pair in held or generations[pair] != ledger[pair]]
+
+
+async def publication_moved() -> bool:
+    """Whether a namespace the read in flight found published has moved since
+    (`bound_to_publication`; False outside one). The final check drops the answer and not
+    what the read stored on its way: a caller about to keep something the read learned (the
+    `code.ask` cache) asks first, and again after it has written, so an entry made of rows a
+    seed had not reconciled is never left to be served as the published namespace's."""
+    ledger = _LEDGER.get()
+    return bool(ledger and await _moved(ledger))
 
 
 # (org, ns) -> (note, failed read's text or ""). Sixty seconds per namespace; the count
