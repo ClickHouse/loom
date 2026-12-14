@@ -87,8 +87,14 @@ test("firstUserPrompt skips the local-command caveat and the echo of a command r
     type: "user",
     message: { role: "user", content: "<local-command-stdout>Set model to opus</local-command-stdout>" },
   };
+  const stderr = {
+    type: "user",
+    message: { role: "user", content: "<local-command-stderr>Unknown command: /modle</local-command-stderr>" },
+  };
   const request = { type: "user", message: { role: "user", content: "fix the failing search test" } };
   assert.equal(firstUserPrompt([caveat, echo, request]), "fix the failing search test");
+  // The error output is the one local-command block `userRowText` leaves in place.
+  assert.equal(firstUserPrompt([stderr, request]), "fix the failing search test");
   assert.equal(firstUserPrompt([echo, request]), "fix the failing search test");
   assert.equal(firstUserPrompt([caveat, echo, stdout, request]), "fix the failing search test");
   const messageFirst = {

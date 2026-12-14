@@ -1085,8 +1085,9 @@ const DECLINES =
  *  one back. Tool results and rows the client injected (isMeta: hook
  *  feedback, a skill body) are not the person speaking, nor is a row with
  *  nothing past the client blocks that open a prompt (`userRowText`): a
- *  shell line typed at the prompt or its output. A prompt after an IDE's
- *  open-file block is read without the block. */
+ *  shell line typed at the prompt, its output or a background task's
+ *  notice. A prompt after an IDE's open-file block is read without the
+ *  block. */
 export function declinesTests(objs) {
   let prompt = "";
   for (const o of objs || []) {

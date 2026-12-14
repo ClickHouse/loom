@@ -1875,9 +1875,9 @@ section.`` The words claim no more than the match: what the file
     by saying not to run tests (`declinesTests`); the transcript is read
     for that only when there is a line to send. The prompt is read without
     the client blocks that open it, such as an IDE's open-file block, and a
-    shell line typed at the prompt or its output is not a prompt. The file
-    then stays unasked, so its next change after a prompt that takes that
-    back gets the line.
+    shell line typed at the prompt, its output or a background task's
+    notice is not a prompt. The file then stays unasked, so its next change
+    after a prompt that takes that back gets the line.
 
   **A pytest command is the checkout's.** `pytest <path>` is printed as
   `<python> -m pytest <options> <path>`, each part read from the file
