@@ -719,7 +719,7 @@ async function fillRenamePlan(call, ctx) {
   if (!worktree) return ALLOW;
   const paths = [...new Set([...state.committed, ...worktree, ...given])].sort();
   if (paths.length > RENAME_CHANGED_PATHS_MAX || !paths.every(repoRelative)) return ALLOW;
-  const scope = { org: input.org || repo.org, namespace: repo.namespace };
+  const scope = { org: repo.org, namespace: repo.namespace };
   // Allowed: a rewrite with no decision can be refused in auto mode, and Codex
   // 0.177.3 was recorded applying the input only with one. The plan edits nothing.
   return { action: "rewrite", input: { ...input, ...scope, changed_paths: paths }, events: [], decision: "allow" };

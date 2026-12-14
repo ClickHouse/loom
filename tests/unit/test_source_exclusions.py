@@ -155,7 +155,7 @@ def test_excluding_retires_the_copy_at_once(
     wrote: list[int] = []
     delete = library.bulk_delete
 
-    async def after_the_list(input: Any) -> None:
+    async def after_the_list(input: Any, **_: Any) -> None:
         wrote.append(len(exclusion_rows.writes))
         await delete(input)
 
@@ -737,7 +737,7 @@ def test_a_native_source_does_not_write_an_excluded_page(
     async def upsert(request: Any, **_: Any) -> None:
         wrote.append(request.source_uri)
 
-    async def delete(request: Any) -> Any:
+    async def delete(request: Any, **_: Any) -> Any:
         deleted.append(request.source_uri)
         return SimpleNamespace(deleted=library.docs.pop(request.source_uri, None) is not None)
 

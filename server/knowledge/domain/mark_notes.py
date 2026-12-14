@@ -451,7 +451,9 @@ REFUSALS: dict[str, str] = {
         "user if you need the hidden part."
     ),
     # `hidden_visible` from an agent or over MCP (403).
-    "person_only": ("Only a person can choose which hidden passages agents read. Tell the user."),
+    "hidden_visible_person_only": (
+        "Only a person can choose which hidden passages agents read. Tell the user."
+    ),
     # A write every live replica must understand, before every replica runs its migration
     # (503, retried after 30 s).
     "rollout_incomplete": (
@@ -512,6 +514,92 @@ REFUSALS: dict[str, str] = {
     "confirm_mark_names_sources": (
         "confirm[{index}]: this mark still names sources you can read: confirm each with "
         "seen_source."
+    ),
+    # An agent's act on a document a person protected, or on one under a protected prefix
+    # (423); `{person}` is the protector's `actor_label`.
+    "document_protected": (
+        "{op} refused: {uri} is protected by {person}; only a person can change it. Leave it "
+        "as it is and tell the user what you would change. Don't look for another way to "
+        "write it."
+    ),
+    # As `document_protected`, under a prefix whose setter a user erasure blanked: the
+    # prefix stays protected and the refusal names no one.
+    "document_protected_no_actor": (
+        "{op} refused: {uri} is protected; only a person can change it. Leave it as it is and "
+        "tell the user what you would change. Don't look for another way to write it."
+    ),
+    # An agent's write whose `replaces` names a protected document the page does not
+    # replace yet, or one under a protected prefix (423, `refused_action: "replaces"`),
+    # by the entry as sent: the write's own document is not what was refused.
+    "replaces_protected": (
+        "{op} refused: {declared} is protected by {person}, and only a person can mark it "
+        "replaced. Leave it out of replaces and tell the user what your document replaces. "
+        "Don't look for another way to replace it."
+    ),
+    # As `replaces_protected`, under a prefix whose setter a user erasure blanked.
+    "replaces_protected_no_actor": (
+        "{op} refused: {declared} is protected, and only a person can mark it replaced. "
+        "Leave it out of replaces and tell the user what your document replaces. Don't "
+        "look for another way to replace it."
+    ),
+    # An agent's create of a document under a protected prefix (423).
+    "prefix_protected": (
+        "Not created: documents under {prefix} are protected (prefix set by {person}); tell "
+        "the user what you would write. Don't look for another way to write it."
+    ),
+    # As `prefix_protected`, for a prefix whose setter a user erasure blanked.
+    "prefix_protected_no_actor": (
+        "Not created: documents under {prefix} are protected; tell the user what you would "
+        "write. Don't look for another way to write it."
+    ),
+    # As `prefix_protected`, under the prefix '', which covers the whole namespace.
+    "namespace_protected": (
+        "Not created: every document in {ns} is protected (set by {person}); tell the user "
+        "what you would write. Don't look for another way to write it."
+    ),
+    # As `namespace_protected`, for a setter a user erasure blanked.
+    "namespace_protected_no_actor": (
+        "Not created: every document in {ns} is protected; tell the user what you would "
+        "write. Don't look for another way to write it."
+    ),
+    # An agent's setting change that would close marks on protected documents of a
+    # namespace it reads (423); it names no document.
+    "scope_protected": (
+        "{op} refused: turning automatic anchors off or changing the repository here would "
+        "close marks on documents a person protected in {ns}; only a person can do it. Tell "
+        "the user. Don't do it yourself another way."
+    ),
+    # As `scope_protected`, for a namespace the caller cannot read (403): it names nothing
+    # of it.
+    "scope_person_only": (
+        "{op} refused: this change would close marks on documents that a person protected "
+        "or holds for review; only a person can make it. Tell the user. Don't do it yourself "
+        "another way."
+    ),
+    # An agent token, or any call not over HTTP, setting protection or protected prefixes
+    # (403).
+    "protection_person_only": "Only a person can change protection. Tell the user.",
+    # A person who neither set the protection nor administers the namespace removing it.
+    "protection_owner": ("Only {person} or an admin of {ns} can remove this protection; ask them."),
+    # Protecting a repository's document (409): it is read-only in Loom already.
+    "protect_repository_document": (
+        "{uri} is already read-only in Loom except to the repository mirror; protect "
+        "{repo_path} in the repository instead."
+    ),
+    # An agent's write whose namespace's review rules could not be read (503).
+    "rules_unread": ("Could not read {ns}'s review settings; nothing was written. Retry in {n} s."),
+    # As `rules_unread`, naming no namespace: a setting change's scope may hold one the
+    # caller cannot read.
+    "rules_unread_many": (
+        "Could not read the review settings of the namespaces this change reaches; nothing "
+        "was changed. Retry in {n} s."
+    ),
+    # namespace.get's note to a person whose session token writes as a person in a
+    # namespace holding protection.
+    "person_token_rules": (
+        "This session's Loom token writes as a person ({subject}): document protection in "
+        "{ns} does not hold its writes. Use a coding-agent token (Settings › Tokens) so it "
+        "applies."
     ),
 }
 

@@ -1149,6 +1149,63 @@ async def _record_language_stamps(
         )
 
 
+# The stages a re-chunk that re-derived symbols walks again, over the same paths from the
+# first: each file's edges and guards resolved against the name table as its batch found
+# it, so a caller that sorts before a definition the walk added or removed resolved
+# against the table from before that change.
+_EDGE_WALK = frozenset({"edge", "guard"})
+
+
+async def _end_walk(
+    repo: Any,
+    cfg: Any,
+    value: str,
+    current: str,
+    current_stages: dict[str, str],
+    recorded: dict[str, str],
+    current_langs: Mapping[str, str],
+    recorded_langs: Mapping[str, str],
+    progress: dict[str, Any],
+    total: int,
+) -> None:
+    """A re-chunk walk reached its last path. A walk that re-derived symbols starts the
+    edge walk over the same files and leaves every stage key at its recorded stamp, so a
+    stamp that moves again re-plans from the stamps the namespace last converged on;
+    `code.impact` reads the symbols as current from the walk's stages. Any other walk
+    completes the stamp and the keys."""
+    import json
+
+    if "symbol" in progress["stages"]:
+        walk = {**progress, "stages": sorted(_EDGE_WALK), "identical": 0}
+        walk.update(target=current, cursor=0, total=total, through="")
+        await repo.set_state(cfg.org, cfg.namespace, "extractor_stamp", value, json.dumps(walk))
+        logger.info(
+            "code_ingest: %s re-derived stages %s onto extractor stamp %s (%d files, "
+            "languages %s, %d identical); walking edges again",
+            cfg.label,
+            ",".join(progress["stages"]),
+            current,
+            total,
+            ",".join(progress["languages"]),
+            progress["identical"],
+        )
+        return
+    record = {**progress, "from": value, "files": total, "completed": True}
+    await repo.set_state(cfg.org, cfg.namespace, "extractor_stamp", current, json.dumps(record))
+    await _record_stage_stamps(repo, cfg, current_stages, recorded, "completed")
+    await _record_language_stamps(repo, cfg, current_langs, recorded_langs, "completed")
+    logger.info(
+        "code_ingest: %s re-chunked onto extractor stamp %s (%d files, "
+        "stages %s, languages %s, %d identical)",
+        cfg.label,
+        current,
+        total,
+        ",".join(progress["stages"]),
+        ",".join(progress["languages"]),
+        progress["identical"],
+    )
+
+
 async def _rechunk_batch(
     repo: Any,
     cfg: Any,
@@ -1217,7 +1274,10 @@ async def _maybe_rechunk(
     repair, and it never touches the git_head watermark — scoped to the
     stages whose stamp moved, so an unchanged file skips the blocks whose
     extractor did not. When the cursor reaches the end the value becomes the
-    target and the stage keys are rewritten. A new stamp appearing
+    target and the stage keys are rewritten, except after a walk that re-derived
+    symbols: that walk restarts the cursor over the edge and guard stages alone
+    (`_end_walk`), so the files it re-derived resolve their calls against the
+    finished name table before the stamp says they do. A new stamp appearing
     mid-migration restarts the cursor at 0 against the new target with the
     stages re-derived from the recorded (pre-migration) stage stamps, so the
     scope is the union of everything that moved since the namespace last
@@ -1307,26 +1367,17 @@ async def _maybe_rechunk(
             "identical": identical,
         }
         if cursor >= len(paths):
-            await repo.set_state(
-                cfg.org,
-                cfg.namespace,
-                "extractor_stamp",
+            await _end_walk(
+                repo,
+                cfg,
+                value,
                 current,
-                detail=json.dumps(
-                    {**progress, "from": value, "files": len(paths), "completed": True}
-                ),
-            )
-            await _record_stage_stamps(repo, cfg, current_stages, recorded, "completed")
-            await _record_language_stamps(repo, cfg, current_langs, recorded_langs, "completed")
-            logger.info(
-                "code_ingest: %s re-chunked onto extractor stamp %s (%d files, "
-                "stages %s, languages %s, %d identical)",
-                cfg.label,
-                current,
+                current_stages,
+                recorded,
+                current_langs,
+                recorded_langs,
+                progress,
                 len(paths),
-                ",".join(sorted(stages)),
-                ",".join(sorted(langs)),
-                identical,
             )
         else:
             await repo.set_state(

@@ -353,6 +353,27 @@ _READ_ONLY_CONNECTION = (
 )
 
 
+# What to do instead of giving a field only a person may give (`Operation.person_fields`).
+_PERSON_FIELD_INSTEAD = {
+    "members_notified": (
+        "A person confirms that channel members were told, in the dashboard or with "
+        "`loom knowledge source add --members-notified`. Show the person the notice from a "
+        f"dry run (members_notified false) and ask them. {_NO_WORKAROUND}"
+    ),
+}
+
+
+def person_field_refusal(name: str, fields: tuple[str, ...]) -> dict[str, Any]:
+    """The refusal of a call to `name` that gives `fields`, which only a person may give:
+    the op stays on MCP without them."""
+    return {
+        "error": f"{name} with {', '.join(fields)} is not callable on this MCP connection",
+        "code": "OP_NOT_ON_MCP",
+        "fields": list(fields),
+        "instead": _PERSON_FIELD_INSTEAD[fields[0]],
+    }
+
+
 def hidden_refusal(
     name: str, toolset: str | None, schema_profile: str | None = None
 ) -> dict[str, Any] | None:

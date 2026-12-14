@@ -21,3 +21,6 @@ export function helpAddressDocs({ pathname, search, hash }: Pick<Location, "path
   if (!help) return null;
   return docsUrl(query.get("page") || "index.md", hash.slice(1));
 }
+
+/** The guide that sets up a Slack source: the app, the invitation and the notice. */
+export const DOCS_SLACK_GUIDE = docsUrl("guides/slack-channels.md");

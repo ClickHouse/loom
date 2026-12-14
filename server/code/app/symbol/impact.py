@@ -276,7 +276,9 @@ def _stage_of(state: dict[str, Any]) -> SymbolStage:
     it, only when it is onto the running stamps (its target is the running combined
     stamp) and its detail names the last path healed and the families healed; a detail
     an older build wrote names neither, and holds every file. A list naming no family
-    this build knows holds by `through` in every family."""
+    this build knows holds by `through` in every family. A re-extraction onto the running
+    stamps whose stages leave out `symbol` (the edge walk after a symbol walk) places
+    every file: the stage keys move only when it completes."""
     recorded = state_value(state, "extractor_stamp_symbol")
     if (
         bool(recorded)
@@ -285,6 +287,8 @@ def _stage_of(state: dict[str, Any]) -> SymbolStage:
     ):
         return SymbolStage(True)
     detail = _stamp_detail(state) or {}
+    if detail.get("target") == extractor_stamp() and "symbol" not in heal_stages(detail):
+        return SymbolStage(True)
     through, languages = detail.get("through"), detail.get("languages")
     if (
         detail.get("target") != extractor_stamp()

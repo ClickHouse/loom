@@ -78,8 +78,8 @@ a changed path and you could commit by mistake.
 ```bash
 patch=$(mktemp)
 loom rename-plan Foo Account --namespace code-api --patch > "$patch"
-status=$?
-[ "$status" -le 1 ] && git -C "$(git rev-parse --show-toplevel)" apply --3way < "$patch"
+code=$?
+[ "$code" -le 1 ] && git -C "$(git rev-parse --show-toplevel)" apply --3way < "$patch"
 rm -f "$patch"
 ```
 
