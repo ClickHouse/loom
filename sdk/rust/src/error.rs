@@ -376,7 +376,7 @@ pub enum Error {
     /// A call of [`Client::with_automatic_capture`](crate::Client::with_automatic_capture)
     /// was refused because the session protection store reads anything but clean.
     /// The refused attempt was not sent; when the refusal stops a resend, an earlier
-    /// attempt of the same call was.
+    /// attempt of the same call was, and the failure carries that attempt's metadata.
     #[display("automatic session capture is suppressed")]
     AutomaticCaptureSuppressed,
 }

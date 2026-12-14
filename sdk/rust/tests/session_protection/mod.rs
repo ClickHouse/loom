@@ -97,11 +97,38 @@ async fn no_request_arrived(server: &Server) -> bool {
     server.requests.lock().await.try_recv().is_err()
 }
 
+/// Wait for a mark the client handed to the blocking pool when an answer was dropped.
+pub(super) async fn until_marked(store: &TestStore) {
+    let marked = async {
+        while !store.is_protected() {
+            tokio::time::sleep(Duration::from_millis(2)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(3), marked)
+        .await
+        .expect("the store was not marked");
+}
+
+/// Drop `call` once `head_written` says the response head is on the wire and the
+/// body is still to come.
+pub(super) async fn drop_after_head<T>(
+    call: impl std::future::Future<Output = T>,
+    head_written: impl std::future::Future,
+) {
+    let mut call = std::pin::pin!(call);
+    tokio::select! {
+        _ = &mut call => panic!("the body never arrives"),
+        _ = head_written => {}
+    }
+    let pending = tokio::time::timeout(Duration::from_millis(200), &mut call).await;
+    assert!(pending.is_err(), "the body never arrives");
+}
+
 fn found() -> String {
     response(200, json!({"found": true, "value": "v"}), "")
 }
 
-fn written() -> String {
+pub(super) fn written() -> String {
     response(200, json!({"version": VERSION, "memory_id": "row"}), "")
 }
 
@@ -680,6 +707,287 @@ async fn a_terminal_401_body_is_observed() {
         server.request().await;
         assert!(no_request_arrived(&server).await);
     }
+}
+
+#[tokio::test]
+async fn only_a_200_download_is_a_document() {
+    let json_type = "Content-Type: application/json\r\n";
+    for status in [201, 206] {
+        // Another 2xx is an answer: its mark is stored before it is returned.
+        let marked = json!({"mirrored": true});
+        let server = Server::new(vec![response(status, &marked, json_type)]);
+        let store = TestStore::clean();
+        let bytes = protected_client(&server, &store, true)
+            .knowledge_download("repo://a.json")
+            .await
+            .unwrap();
+        assert_eq!(bytes, marked.to_string().into_bytes(), "{status}");
+        assert!(store.is_protected(), "{status}");
+        assert_eq!(store.marks(), 1, "{status}");
+
+        // And one that is not a JSON object cannot be checked.
+        let server = Server::new(vec![response(status, "private-text", "")]);
+        let store = TestStore::clean();
+        let error = protected_client(&server, &store, true)
+            .knowledge_download("repo://a.txt")
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, Error::SessionProtectionUnavailable),
+            "{status}: {error}"
+        );
+        assert!(store.is_protected(), "{status}");
+    }
+
+    let server = Server::new(vec![response(200, "{\"mirrored\": true}", json_type)]);
+    let store = TestStore::clean();
+    let bytes = protected_client(&server, &store, true)
+        .knowledge_download("repo://a.json")
+        .await
+        .unwrap();
+    assert_eq!(bytes, b"{\"mirrored\": true}");
+    assert_eq!((store.marks(), store.reads()), (0, 0));
+}
+
+#[tokio::test]
+async fn a_route_body_that_does_not_arrive_whole_is_withheld_and_protects() {
+    for status in [200, 503] {
+        let cut_off = format!(
+            "HTTP/1.1 {status} Test\r\nContent-Length: 64\r\nConnection: close\r\nContent-Type: application/json\r\n\r\n{{\"subject\": \"private-text\""
+        );
+        let server = Server::new(vec![cut_off, routes::unused_response()]);
+        let store = TestStore::clean();
+        let failure = protected_client(&server, &store, true)
+            .request_with_options(RouteRequest::get("/v1/whoami"), CallOptions::default())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(failure.error, Error::SessionProtectionUnavailable),
+            "{status}: {failure}"
+        );
+        assert_eq!(
+            failure.metadata.as_ref().unwrap().status,
+            Some(status),
+            "{status}"
+        );
+        let printed = format!("{failure} {failure:?}");
+        assert!(!printed.contains("private-text"), "{status}: {printed}");
+        assert!(store.is_protected(), "{status}");
+        assert_eq!(store.marks(), 1, "{status}");
+        server.request().await;
+        assert!(no_request_arrived(&server).await, "{status}");
+    }
+}
+
+#[tokio::test]
+async fn a_marked_401_or_429_is_stored_before_the_request_is_sent_again() {
+    use clickhouse_loom::{CredentialFuture, CredentialProvider};
+
+    struct Provider;
+    impl CredentialProvider for Provider {
+        fn token(&self) -> CredentialFuture<'_> {
+            Box::pin(async { Ok("old".into()) })
+        }
+        fn refresh<'a>(&'a self, _: &'a str) -> CredentialFuture<'a> {
+            Box::pin(async { Ok("new".into()) })
+        }
+    }
+    for status in [401, 429] {
+        for route in [false, true] {
+            let case = format!("{status} route={route}");
+            let refusal = response(
+                status,
+                json!({"mirrored": true, "detail": {"code": "REFUSED"}}),
+                "Retry-After: 0.001\r\n",
+            );
+            let (server, release) = Server::with_response_gate(vec![refusal, found()], 1);
+            let store = TestStore::clean();
+            let client = Client::builder("org", "ns", "bot")
+                .base_url(&server.url)
+                .credential_provider(Provider)
+                .session_protection(store.clone())
+                .build()
+                .unwrap();
+            let call = tokio::spawn(async move {
+                if route {
+                    let whoami = RouteRequest::get("/v1/whoami");
+                    client.request_json::<Value>(whoami).await.map(|_| ())
+                } else {
+                    client.get("key").await.map(|_| ())
+                }
+            });
+            server.request().await;
+            server.request().await;
+            // The resend is on the wire and unanswered: the refusal's mark is stored.
+            assert!(store.is_protected(), "{case}");
+            assert_eq!(store.marks(), 1, "{case}");
+            release.send(()).unwrap();
+            call.await.unwrap().unwrap();
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_mark_between_attempts_stops_the_resend_of_a_route() {
+    let paced = response(
+        429,
+        json!({"mirrored": true, "detail": {"code": "RATE_LIMITED"}}),
+        "Retry-After: 0.001\r\nX-Request-Id: first-attempt\r\n",
+    );
+    let server = Server::new(vec![paced, routes::unused_response()]);
+    let store = TestStore::clean();
+    let failure = protected_client(&server, &store, true)
+        .with_automatic_capture()
+        .request_with_options(RouteRequest::get("/v1/whoami"), CallOptions::default())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(failure.error, Error::AutomaticCaptureSuppressed),
+        "{failure}"
+    );
+    let metadata = failure.metadata.unwrap();
+    assert_eq!(
+        (metadata.request_id.as_str(), metadata.status),
+        ("first-attempt", Some(429))
+    );
+    assert!(store.is_protected());
+    server.request().await;
+    assert!(no_request_arrived(&server).await);
+}
+
+#[tokio::test]
+async fn a_refused_resend_carries_the_metadata_of_the_attempt_that_was_sent() {
+    let busy = response(
+        503,
+        json!({"mirrored": true, "detail": {"code": "UNAVAILABLE", "message": "busy"}}),
+        "X-Request-Id: first-attempt\r\n",
+    );
+    let server = Server::new(vec![busy, routes::unused_response()]);
+    let store = TestStore::clean();
+    let failure = protected_client(&server, &store, true)
+        .with_automatic_capture()
+        .set_with_options(SetRequest::new("key", "fact"), CallOptions::default())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(failure.error, Error::AutomaticCaptureSuppressed),
+        "{failure}"
+    );
+    let metadata = failure.metadata.expect("the attempt that was sent");
+    assert_eq!(metadata.request_id, "first-attempt");
+    assert_eq!((metadata.status, metadata.attempts), (Some(503), 1));
+    server.request().await;
+    assert!(no_request_arrived(&server).await);
+
+    // Nothing was sent: there is no attempt to describe.
+    let server = Server::new(vec![routes::unused_response()]);
+    let store = TestStore::already_protected();
+    let failure = protected_client(&server, &store, true)
+        .with_automatic_capture()
+        .set_with_options(SetRequest::new("key", "fact"), CallOptions::default())
+        .await
+        .unwrap_err();
+    assert!(failure.metadata.is_none());
+    assert!(no_request_arrived(&server).await);
+}
+
+#[tokio::test]
+async fn the_file_ingest_helpers_wrap_a_refusal() {
+    let server = Server::new(vec![routes::unused_response()]);
+    let store = TestStore::already_protected();
+    let client = protected_client(&server, &store, true).with_automatic_capture();
+    let directory = tempfile::tempdir().unwrap();
+    let path = directory.path().join("notes.txt");
+    std::fs::write(&path, b"abc").unwrap();
+    let error = client.knowledge_start_file_ingest(&path).await.unwrap_err();
+    assert!(
+        matches!(&error, Error::Ingest { source, .. }
+            if matches!(**source, Error::AutomaticCaptureSuppressed)),
+        "{error}"
+    );
+    assert_eq!(error.category(), ErrorCategory::Input);
+    assert!(!error.retryable());
+    assert!(no_request_arrived(&server).await);
+}
+
+#[tokio::test]
+async fn a_call_dropped_after_its_head_arrived_marks_the_store() {
+    for route in [false, true] {
+        let server = Server::new(vec!["hold-body".into()]);
+        let store = TestStore::clean();
+        let client = protected_client(&server, &store, true);
+        if route {
+            let call = client.request(RouteRequest::get("/v1/whoami"));
+            drop_after_head(call, server.request()).await;
+        } else {
+            drop_after_head(client.get("key"), server.request()).await;
+        }
+        // The latch is set at the drop, so the store is not read to refuse.
+        let error = client
+            .with_automatic_capture()
+            .set(SetRequest::new("key", "fact"))
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(error, Error::AutomaticCaptureSuppressed),
+            "route={route}: {error}"
+        );
+        assert_eq!(store.reads(), 0, "route={route}");
+        until_marked(&store).await;
+        assert_eq!(store.marks(), 1, "route={route}");
+    }
+}
+
+/// An answer that was checked, and one that was refused, marks nothing when the call
+/// that read it ends. The blocking pool has one thread, so the probe task runs after
+/// any mark handed to the pool before it.
+#[test]
+fn an_answer_that_was_checked_or_refused_marks_no_second_time() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let settled = || async { tokio::task::spawn_blocking(|| ()).await.unwrap() };
+        let server = Server::new(vec![
+            stream_of(&[chunk("answer")]),
+            found(),
+            response(200, "abc", "Content-Type: text/plain\r\n"),
+            written(),
+            stream_of(&[json!({"mirrored": true}), chunk("answer")]),
+            response(200, json!(["private-text"]), ""),
+        ]);
+        let store = TestStore::clean();
+        let client = protected_client(&server, &store, true);
+
+        // A stream read to its end, a clean answer and a clean route answer.
+        client.assistant().ask("question").await.unwrap();
+        client.get("key").await.unwrap();
+        client.request(RouteRequest::get("/metrics")).await.unwrap();
+        settled().await;
+        assert_eq!((store.marks(), store.reads()), (0, 0));
+        // The latch is clear: a send of the application's own goes out.
+        client
+            .with_automatic_capture()
+            .set(SetRequest::new("key", "fact"))
+            .await
+            .unwrap();
+
+        // A flagged stream read to its end marks for its first event only.
+        assert!(client.assistant().ask("question").await.unwrap().mirrored);
+        settled().await;
+        assert_eq!(store.marks(), 1);
+
+        // A refused answer marks once.
+        let error = client.get("key").await.unwrap_err();
+        assert!(
+            matches!(error, Error::SessionProtectionUnavailable),
+            "{error}"
+        );
+        settled().await;
+        assert_eq!(store.marks(), 2);
+    });
 }
 
 #[cfg(feature = "blocking")]

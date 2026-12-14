@@ -25,15 +25,23 @@ pub enum SessionProtectionState {
 /// The application owns the store and gives the same store to every client of that
 /// conversation. The state only moves from clean to protected; the trait has no reset.
 /// The client calls both methods on Tokio's blocking thread pool, possibly from several
-/// threads at once, so a store may do file or database I/O.
+/// threads at once, so a store may do file or database I/O. The client's timeouts
+/// bound the HTTP exchange and not the store: a store call that does not return
+/// holds the client's call that waits for it.
+///
+/// The client waits for `mark` before it returns an answer it marked or withheld.
+/// One mark is not awaited by the caller: when a call or a stream is dropped after
+/// its answer began, or a stream passes its total deadline, the client stops its own
+/// automatic sends at once and hands `mark` to the blocking pool, or calls it on the
+/// dropping thread where no runtime is entered.
 pub trait SessionProtectionStore: Send + Sync + 'static {
     /// The stored state. Return an error for a missing, damaged or unreadable state;
     /// never report such a state as clean.
     fn read(&self) -> Result<SessionProtectionState, Box<dyn std::error::Error + Send + Sync>>;
 
     /// Store the protected state, and return only after it is durably stored. The
-    /// client calls this for every flagged answer, so it succeeds on a state that is
-    /// already protected.
+    /// client calls this for every flagged answer and for every answer it cannot
+    /// check, so it succeeds on a state that is already protected.
     fn mark(&self) -> Result<(), Box<dyn std::error::Error + Send + Sync>>;
 }
 
@@ -146,6 +154,51 @@ impl SessionProtection {
             Ok(true) => Err(Error::SessionProtectionUnavailable),
             Err(Unobservable) => Err(self.refuse().await),
         }
+    }
+}
+
+/// The mark for an answer the server began and the client did not check to its end.
+///
+/// Armed once a response head has arrived on a client with a store, and disarmed when
+/// the answer was checked or refused. Dropped while armed (a call or a stream the
+/// caller drops, a stream past its total deadline) it sets the latch at once, so no
+/// clone sends on its own after it, and hands the store's mark to the runtime's
+/// blocking pool. Where no runtime is entered it marks on the dropping thread.
+pub(crate) struct Unchecked(Option<Arc<SessionProtection>>);
+
+impl Unchecked {
+    pub(crate) fn armed(protection: Option<&Arc<SessionProtection>>) -> Self {
+        Self(protection.cloned())
+    }
+
+    pub(crate) fn disarm(&mut self) {
+        self.0 = None;
+    }
+}
+
+impl Drop for Unchecked {
+    fn drop(&mut self) {
+        let Some(protection) = self.0.take() else {
+            return;
+        };
+        protection.tainted.store(true, Ordering::Release);
+        let mark = MarkOnDrop(protection.store.clone());
+        if let Ok(runtime) = tokio::runtime::Handle::try_current() {
+            // A pool that is shutting down drops the task unrun, which marks there.
+            runtime.spawn_blocking(move || drop(mark));
+        }
+    }
+}
+
+/// Marks the store where it is dropped: on the blocking pool, or on the thread that
+/// drops it when no pool runs it.
+struct MarkOnDrop(Arc<dyn SessionProtectionStore>);
+
+impl Drop for MarkOnDrop {
+    fn drop(&mut self) {
+        // A store that panics is a store that failed, and the latch is already set.
+        let mark = std::panic::AssertUnwindSafe(|| self.0.mark());
+        let _ = std::panic::catch_unwind(mark);
     }
 }
 
@@ -310,6 +363,125 @@ mod tests {
             );
             assert_eq!(outcome, vector.expect, "{}", vector.name);
         }
+    }
+
+    /// A store of atomics for the cases that call the latch directly.
+    #[derive(Default)]
+    struct Counting {
+        protected: AtomicBool,
+        marks: std::sync::atomic::AtomicUsize,
+    }
+
+    impl SessionProtectionStore for Counting {
+        fn read(&self) -> Result<SessionProtectionState, Box<dyn std::error::Error + Send + Sync>> {
+            Ok(match self.protected.load(Ordering::SeqCst) {
+                true => SessionProtectionState::Protected,
+                false => SessionProtectionState::Clean,
+            })
+        }
+
+        fn mark(&self) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+            self.marks.fetch_add(1, Ordering::SeqCst);
+            self.protected.store(true, Ordering::SeqCst);
+            Ok(())
+        }
+    }
+
+    fn latch() -> (Arc<Counting>, Arc<SessionProtection>) {
+        let store = Arc::new(Counting::default());
+        let protection = Arc::new(SessionProtection::new(store.clone()));
+        (store, protection)
+    }
+
+    /// How `serde_json`, built as this crate builds it, reads bodies on which JSON
+    /// decoders differ. Each row that is not one JSON object is withheld and marks.
+    #[tokio::test]
+    async fn bodies_on_which_decoders_differ_are_read_as_pinned() {
+        let nested = format!("{{\"value\": {}1{}}}", "[".repeat(200), "]".repeat(200));
+        let number = "$serde_json::private::Number";
+        for (case, body, expected) in [
+            ("nesting past the depth limit", nested.into_bytes(), None),
+            (
+                "a leading byte order mark",
+                b"\xef\xbb\xbf{\"found\": true}".to_vec(),
+                None,
+            ),
+            (
+                "an escaped lone surrogate",
+                br#"{"value": "\ud800"}"#.to_vec(),
+                None,
+            ),
+            (
+                "a byte that is not UTF-8",
+                b"{\"value\": \"\xff\"}".to_vec(),
+                None,
+            ),
+            (
+                "a repeated mark reads as its last value",
+                br#"{"mirrored": true, "mirrored": false}"#.to_vec(),
+                Some(false),
+            ),
+            (
+                "a repeated mark reads as its last value",
+                br#"{"mirrored": false, "mirrored": true}"#.to_vec(),
+                Some(true),
+            ),
+            // The decoder reads an object whose first key is its number key as a
+            // number, which is not an object, and refuses a second key after it.
+            (
+                "the decoder's number key alone",
+                format!(r#"{{"{number}": "1"}}"#).into_bytes(),
+                None,
+            ),
+            (
+                "the decoder's number key before the mark",
+                format!(r#"{{"{number}": "1", "mirrored": true}}"#).into_bytes(),
+                None,
+            ),
+            (
+                "the decoder's number key after the mark",
+                format!(r#"{{"mirrored": true, "{number}": "1"}}"#).into_bytes(),
+                Some(true),
+            ),
+            (
+                "the decoder's number key in a nested object",
+                format!(r#"{{"mirrored": true, "value": {{"{number}": "1"}}}}"#).into_bytes(),
+                Some(true),
+            ),
+        ] {
+            let (store, protection) = latch();
+            let observed = protection.observe(200, &body).await;
+            let marks = store.marks.load(Ordering::SeqCst);
+            match expected {
+                // Withheld: the answer cannot be checked.
+                None => {
+                    assert!(
+                        matches!(observed, Err(Error::SessionProtectionUnavailable)),
+                        "{case}"
+                    );
+                    assert_eq!(marks, 1, "{case}");
+                }
+                Some(marked) => {
+                    assert!(observed.is_ok(), "{case}");
+                    assert_eq!(marks, usize::from(marked), "{case}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn an_armed_guard_marks_where_no_runtime_is_entered() {
+        let (store, protection) = latch();
+        let mut disarmed = Unchecked::armed(Some(&protection));
+        disarmed.disarm();
+        drop(disarmed);
+        drop(Unchecked::armed(None));
+        assert_eq!(store.marks.load(Ordering::SeqCst), 0);
+        assert!(!protection.tainted.load(Ordering::Acquire));
+
+        drop(Unchecked::armed(Some(&protection)));
+        assert!(protection.tainted.load(Ordering::Acquire));
+        assert_eq!(store.marks.load(Ordering::SeqCst), 1);
     }
 
     #[test]

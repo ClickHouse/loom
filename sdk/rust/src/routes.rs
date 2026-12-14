@@ -12,6 +12,7 @@ use serde::{de::DeserializeOwned, Serialize};
 use serde_json::Value;
 
 use crate::client::{pacing_delay, request_id, send};
+use crate::session_protection::Unchecked;
 use crate::{ApiError, CallFailure, CallMetadata, CallOptions, CallResult, Client, Error};
 
 /// The route that serves a stored document's own bytes.
@@ -151,8 +152,8 @@ impl Client {
     /// Read a route's whole answer. `decoded` says the caller decodes the body as
     /// JSON. A client with a session protection store checks the body first: always
     /// when the caller decodes it, the media type names JSON or the document route
-    /// refused; never for a document the route served, which carries no mark; and an
-    /// event stream read whole is refused.
+    /// answered anything but 200; never for a document the route served with 200,
+    /// which carries no mark; and an event stream read whole is refused.
     async fn route_response(
         &self,
         request: RouteRequest,
@@ -181,7 +182,11 @@ impl Client {
                 metadata: Some(Box::new(metadata)),
             }
         };
-        let bytes = match response.bytes().await {
+        // From the head until the body is in hand, a dropped request marks the store.
+        let mut unchecked = Unchecked::armed(self.protection.as_ref());
+        let read = response.bytes().await;
+        unchecked.disarm();
+        let bytes = match read {
             Ok(bytes) => bytes.to_vec(),
             Err(error) => {
                 return Err(match self.unobserved().await {
@@ -204,7 +209,7 @@ impl Client {
                 .unwrap_or_default()
                 .trim()
                 .to_ascii_lowercase();
-            let checked = if document && (200..300).contains(&status) {
+            let checked = if document && status == 200 {
                 Ok(())
             } else if media_type == "text/event-stream" {
                 Err(protection.refuse().await)
@@ -351,6 +356,8 @@ impl Client {
                     metadata,
                 });
             }
+            // While the refusal's body is read, a dropped request marks the store.
+            let mut unchecked = Unchecked::armed(self.protection.as_ref());
             let body = async {
                 Ok::<_, CallFailure>(if let Some(limit) = stream_limit {
                     // Headers and the entire error body share one response budget.
@@ -394,6 +401,7 @@ impl Client {
                 })
             }
             .await;
+            unchecked.disarm();
             // Checked before the body is read as an error or the request is resent.
             let withheld = match &body {
                 Ok(bytes) => self.observed(status.as_u16(), bytes).await.err(),

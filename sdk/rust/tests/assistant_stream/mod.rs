@@ -34,6 +34,8 @@ enum Action {
     Bytes(Vec<u8>),
     Finish,
     Close,
+    /// End the connection inside the body.
+    Cut,
 }
 
 /// The peer waits for the consumer to release each chunk and observes disconnect.
@@ -107,6 +109,10 @@ impl Peer {
                         break;
                     }
                     Action::Close => break,
+                    Action::Cut => {
+                        let _ = socket.shutdown(std::net::Shutdown::Both);
+                        break;
+                    }
                 }
             }
             let mut byte = [0];
@@ -136,6 +142,17 @@ impl Peer {
             .base_url(&self.url)
             .api_key("token")
             .timeout(Duration::from_millis(100))
+            .build()
+            .unwrap()
+    }
+
+    /// A client over `store` that waits longer for a response than any case here takes.
+    fn protected(&self, store: &Arc<session_protection::TestStore>) -> Client {
+        Client::builder("org", "ns", "bot")
+            .base_url(&self.url)
+            .api_key("token")
+            .timeout(Duration::from_secs(5))
+            .session_protection(store.clone())
             .build()
             .unwrap()
     }
@@ -994,9 +1011,509 @@ async fn a_stream_event_that_is_not_a_json_object_is_withheld_and_protects() {
     }
 }
 
+/// The stream's next item is the refusal, the store was marked once and the stream
+/// has ended.
+async fn refused(
+    stream: &mut clickhouse_loom::AssistantStream,
+    store: &session_protection::TestStore,
+    case: &str,
+) {
+    let failure = stream.next().await.unwrap().unwrap_err();
+    assert!(
+        matches!(failure.error, Error::SessionProtectionUnavailable),
+        "{case}: {failure}"
+    );
+    assert!(
+        !format!("{failure} {failure:?}").contains("private-text"),
+        "{case}"
+    );
+    assert!(store.is_protected(), "{case}");
+    assert_eq!(store.marks(), 1, "{case}");
+    assert!(stream.next().await.is_none(), "{case}");
+}
+
+#[tokio::test]
+async fn an_answer_that_is_not_an_event_stream_is_withheld_and_protects() {
+    use session_protection::{protected_client, TestStore};
+
+    let answers = || {
+        [
+            response(
+                200,
+                json!({"mirrored": true, "choices": []}),
+                "Content-Type: application/json\r\n",
+            ),
+            response(204, "", "Content-Type: text/event-stream\r\n"),
+        ]
+    };
+    for (index, answer) in answers().into_iter().enumerate() {
+        let server = Server::new(vec![answer]);
+        let store = TestStore::clean();
+        let client = protected_client(&server, &store, true);
+        let failure = client.assistant().stream("q").await.err().unwrap();
+        assert!(
+            matches!(failure.error, Error::SessionProtectionUnavailable),
+            "{index}: {failure}"
+        );
+        assert!(failure.metadata.unwrap().status.is_some(), "{index}");
+        assert!(store.is_protected(), "{index}");
+        assert_eq!(store.marks(), 1, "{index}");
+    }
+    // Without a store the same answer is a protocol failure.
+    for (index, answer) in answers().into_iter().enumerate() {
+        let server = Server::new(vec![answer]);
+        let failure = server.client().assistant().stream("q").await.err().unwrap();
+        assert!(
+            matches!(failure.error, Error::Stream(AssistantStreamError::Protocol)),
+            "{index}: {failure}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_stream_body_that_fails_while_it_is_read_is_withheld_and_protects() {
+    use session_protection::{protected_client, TestStore};
+
+    // The body is longer than the caller allows.
+    let server = Server::new(vec![sse("data: unfinished")]);
+    let store = TestStore::clean();
+    let mut stream = protected_client(&server, &store, true)
+        .assistant()
+        .stream_with_options("q", AssistantOptions::default().max_stream_bytes(5))
+        .await
+        .unwrap();
+    refused(&mut stream, &store, "the body limit").await;
+
+    // The peer sends the head and nothing else.
+    let mut peer = Peer::new();
+    let store = TestStore::clean();
+    let mut stream = peer
+        .protected(&store)
+        .assistant()
+        .stream_with_options(
+            "q",
+            AssistantOptions::default().read_timeout(Duration::from_millis(20)),
+        )
+        .await
+        .unwrap();
+    refused(&mut stream, &store, "a read timeout").await;
+    peer.disconnected().await;
+
+    // The peer sends one delta and ends the connection inside the body.
+    let peer = Peer::new();
+    let store = TestStore::clean();
+    let mut stream = peer
+        .protected(&store)
+        .assistant()
+        .stream("q")
+        .await
+        .unwrap();
+    peer.send(delta("first"));
+    assert!(matches!(
+        stream.next().await.unwrap().unwrap(),
+        AssistantEvent::Text(_)
+    ));
+    peer.commands.send(Action::Cut).unwrap();
+    refused(&mut stream, &store, "a transport failure").await;
+}
+
+#[tokio::test]
+async fn a_stream_body_that_is_not_utf8_is_withheld_and_protects() {
+    use session_protection::TestStore;
+
+    // The decoder reads the stray byte as U+FFFD, which would hide the mark's key.
+    let stray = b"data: {\"mirrored\xff\": true, \"value\": \"private-text\"}\n\n".to_vec();
+    let mut peer = Peer::new();
+    let store = TestStore::clean();
+    let mut stream = peer
+        .protected(&store)
+        .assistant()
+        .stream("q")
+        .await
+        .unwrap();
+    peer.commands.send(Action::Bytes(stray.clone())).unwrap();
+    refused(&mut stream, &store, "a byte that is not UTF-8").await;
+    peer.disconnected().await;
+
+    // A character split across two reads is one character.
+    let whole = delta("世界").into_bytes();
+    let split = whole.iter().position(|byte| *byte >= 0x80).unwrap() + 1;
+    let mut peer = Peer::new();
+    let store = TestStore::clean();
+    let mut stream = peer
+        .protected(&store)
+        .assistant()
+        .stream("q")
+        .await
+        .unwrap();
+    for part in [&whole[..split], &whole[split..]] {
+        peer.commands.send(Action::Bytes(part.to_vec())).unwrap();
+    }
+    assert_eq!(
+        stream.next().await.unwrap().unwrap(),
+        AssistantEvent::Text("世界".into())
+    );
+    peer.send("data: [DONE]\n\n");
+    assert!(matches!(
+        stream.next().await.unwrap().unwrap(),
+        AssistantEvent::Answer(_)
+    ));
+    assert_eq!((store.marks(), store.reads()), (0, 0));
+    peer.disconnected().await;
+
+    // Without a store the event is read as the decoder gives it.
+    let mut peer = Peer::new();
+    let mut stream = peer.client().assistant().stream("q").await.unwrap();
+    peer.commands.send(Action::Bytes(stray)).unwrap();
+    peer.send(delta("later"));
+    assert_eq!(
+        stream.next().await.unwrap().unwrap(),
+        AssistantEvent::Text("later".into())
+    );
+    drop(stream);
+    peer.disconnected().await;
+}
+
+#[tokio::test]
+async fn a_byte_order_mark_and_lone_cr_line_ends_do_not_lose_the_mark() {
+    use session_protection::{protected_client, TestStore};
+
+    let flagged = format!(
+        "{}{}data: [DONE]\n\n",
+        event(json!({"mirrored": true})),
+        delta("private-text")
+    );
+    for (case, body) in [
+        ("a byte order mark", format!("\u{feff}{flagged}")),
+        ("lone CR line ends", flagged.replace('\n', "\r")),
+        ("CRLF line ends", flagged.replace('\n', "\r\n")),
+    ] {
+        let server = Server::new(vec![sse(&body)]);
+        let store = TestStore::clean();
+        let client = protected_client(&server, &store, true);
+        let mut stream = client.assistant().stream("q").await.unwrap();
+        assert_eq!(
+            stream.next().await.unwrap().unwrap(),
+            AssistantEvent::Mirrored,
+            "{case}"
+        );
+        assert!(store.is_protected(), "{case}");
+        assert_eq!(store.marks(), 1, "{case}");
+        assert_eq!(
+            stream.next().await.unwrap().unwrap(),
+            AssistantEvent::Text("private-text".into()),
+            "{case}"
+        );
+        assert!(
+            matches!(
+                stream.next().await.unwrap().unwrap(),
+                AssistantEvent::Answer(_)
+            ),
+            "{case}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_body_that_ends_inside_an_event_is_withheld_and_a_clean_end_marks_nothing() {
+    use session_protection::{protected_client, TestStore};
+
+    for cut in [
+        "data: {\"mirr",
+        "data: {\"mirrored\": true}\n",
+        "data: {\"mirrored\": true}\r\n",
+        "data: {\"mirrored\": true}\r",
+        ": comment",
+    ] {
+        let server = Server::new(vec![sse(&format!("{}{cut}", delta("first")))]);
+        let store = TestStore::clean();
+        let client = protected_client(&server, &store, true);
+        let mut stream = client.assistant().stream("q").await.unwrap();
+        assert_eq!(
+            stream.next().await.unwrap().unwrap(),
+            AssistantEvent::Text("first".into()),
+            "{cut:?}"
+        );
+        refused(&mut stream, &store, cut).await;
+
+        // Without a store the stream ends as incomplete.
+        let server = Server::new(vec![sse(cut)]);
+        let mut stream = server.client().assistant().stream("q").await.unwrap();
+        let failure = stream.next().await.unwrap().unwrap_err();
+        assert!(
+            matches!(
+                failure.error,
+                Error::Stream(AssistantStreamError::Incomplete)
+            ),
+            "{cut:?}: {failure}"
+        );
+    }
+
+    // The body ends after a whole event and before `[DONE]`: every byte was checked.
+    for ending in ["\n\n", "\r\n\r\n", "\r\r"] {
+        let whole = delta("first").replace("\n\n", ending);
+        let server = Server::new(vec![sse(&whole), session_protection::written()]);
+        let store = TestStore::clean();
+        let client = protected_client(&server, &store, true);
+        let mut stream = client.assistant().stream("q").await.unwrap();
+        assert_eq!(
+            stream.next().await.unwrap().unwrap(),
+            AssistantEvent::Text("first".into()),
+            "{ending:?}"
+        );
+        let failure = stream.next().await.unwrap().unwrap_err();
+        assert!(
+            matches!(
+                failure.error,
+                Error::Stream(AssistantStreamError::Incomplete)
+            ),
+            "{ending:?}: {failure}"
+        );
+        assert!(stream.next().await.is_none(), "{ending:?}");
+        drop(stream);
+        assert_eq!((store.marks(), store.reads()), (0, 0), "{ending:?}");
+        // The latch is clear: a send of the application's own goes out.
+        client
+            .with_automatic_capture()
+            .set(SetRequest::new("key", "fact"))
+            .await
+            .unwrap();
+        assert_eq!(store.marks(), 0, "{ending:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_message_with_empty_data_is_refused_with_a_store_and_skipped_without() {
+    use session_protection::{protected_client, TestStore};
+
+    for body in [
+        format!("data:\n\n{}data: [DONE]\n\n", delta("private-text")),
+        format!("data\n\n{}data: [DONE]\n\n", delta("private-text")),
+    ] {
+        let server = Server::new(vec![sse(&body)]);
+        let store = TestStore::clean();
+        let client = protected_client(&server, &store, true);
+        let mut stream = client.assistant().stream("q").await.unwrap();
+        refused(&mut stream, &store, &body).await;
+
+        let server = Server::new(vec![sse(&body)]);
+        let answer = server.client().assistant().ask("q").await.unwrap();
+        assert_eq!(answer.text, "private-text");
+    }
+}
+
+#[tokio::test]
+async fn a_stream_mark_that_is_not_a_boolean_or_arrives_late_protects() {
+    use session_protection::{protected_client, TestStore};
+
+    // A mark that is not a Boolean cannot be read either way.
+    let body = format!(
+        "{}{}data: [DONE]\n\n",
+        event(json!({"mirrored": "true"})),
+        delta("private-text")
+    );
+    let server = Server::new(vec![sse(&body)]);
+    let store = TestStore::clean();
+    let client = protected_client(&server, &store, true);
+    let mut stream = client.assistant().stream("q").await.unwrap();
+    refused(&mut stream, &store, "a mark that is not a Boolean").await;
+
+    // A mark after text is stored before the stream fails for its place.
+    let body = format!(
+        "{}{}{}data: [DONE]\n\n",
+        delta("first"),
+        event(json!({"mirrored": true})),
+        delta("private-text")
+    );
+    let server = Server::new(vec![sse(&body)]);
+    let store = TestStore::clean();
+    let client = protected_client(&server, &store, true);
+    let mut stream = client.assistant().stream("q").await.unwrap();
+    assert_eq!(
+        stream.next().await.unwrap().unwrap(),
+        AssistantEvent::Text("first".into())
+    );
+    assert_eq!(store.marks(), 0);
+    let failure = stream.next().await.unwrap().unwrap_err();
+    assert!(
+        matches!(
+            failure.error,
+            Error::Stream(AssistantStreamError::LateMirrored)
+        ),
+        "{failure}"
+    );
+    assert!(store.is_protected());
+    assert_eq!(store.marks(), 1);
+    assert!(stream.next().await.is_none());
+
+    // A stream without the mark leaves the store untouched.
+    let body = format!("{}data: [DONE]\n\n", delta("ok"));
+    let server = Server::new(vec![sse(&body)]);
+    let store = TestStore::clean();
+    let client = protected_client(&server, &store, true);
+    assert_eq!(client.assistant().ask("q").await.unwrap().text, "ok");
+    assert_eq!((store.marks(), store.reads()), (0, 0));
+}
+
+#[tokio::test]
+async fn a_stream_the_client_stops_reading_marks_and_one_the_server_ended_does_not() {
+    use session_protection::{protected_client, until_marked, TestStore};
+
+    // The client stops at an event it checked and leaves the rest of the answer unread.
+    let unreadable = json!({"object": "chat.completion.chunk", "choices": "invalid"});
+    for (body, options, expected) in [
+        (
+            format!("{}{}", delta("世界"), delta("private-text")),
+            AssistantOptions::default().max_text_bytes(5),
+            AssistantStreamError::TextLimit,
+        ),
+        (
+            format!("{}{}", event(unreadable), delta("private-text")),
+            AssistantOptions::default(),
+            AssistantStreamError::Protocol,
+        ),
+    ] {
+        let server = Server::new(vec![sse(&body)]);
+        let store = TestStore::clean();
+        let client = protected_client(&server, &store, true);
+        let mut stream = client
+            .assistant()
+            .stream_with_options("q", options)
+            .await
+            .unwrap();
+        let failure = stream.next().await.unwrap().unwrap_err();
+        assert!(
+            matches!(failure.error, Error::Stream(ref actual) if *actual == expected),
+            "{expected}: {failure}"
+        );
+        until_marked(&store).await;
+        assert_eq!(store.marks(), 1, "{expected}");
+    }
+
+    // The server ended the stream, with an error event or with `[DONE]` and no
+    // answer: every byte it sent was checked.
+    let failed = json!({"error": {"status": 503, "code": "BACKEND_UNAVAILABLE"}});
+    for body in [event(failed), "data: [DONE]\n\n".to_owned()] {
+        let server = Server::new(vec![sse(&body), session_protection::written()]);
+        let store = TestStore::clean();
+        let client = protected_client(&server, &store, true);
+        let mut stream = client.assistant().stream("q").await.unwrap();
+        let failure = stream.next().await.unwrap().unwrap_err();
+        assert!(
+            matches!(
+                failure.error,
+                Error::Api(_) | Error::Stream(AssistantStreamError::Incomplete)
+            ),
+            "{body}: {failure}"
+        );
+        drop(stream);
+        // The latch is clear: a send of the application's own goes out.
+        client
+            .with_automatic_capture()
+            .set(SetRequest::new("key", "fact"))
+            .await
+            .unwrap();
+        assert_eq!(store.marks(), 0, "{body}");
+    }
+}
+
+#[tokio::test]
+async fn a_stream_dropped_or_past_its_deadline_marks_the_store() {
+    use session_protection::{drop_after_head, until_marked, TestStore};
+
+    // The caller drops the stream after its first text.
+    let mut peer = Peer::new();
+    let store = TestStore::clean();
+    let client = peer.protected(&store);
+    let mut stream = client.assistant().stream("q").await.unwrap();
+    peer.send(delta("first"));
+    assert!(matches!(
+        stream.next().await.unwrap().unwrap(),
+        AssistantEvent::Text(_)
+    ));
+    drop(stream);
+    // The latch is set at the drop, so the store is not read to refuse.
+    let error = client
+        .with_automatic_capture()
+        .set(SetRequest::new("key", "fact"))
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(error, Error::AutomaticCaptureSuppressed),
+        "{error}"
+    );
+    assert_eq!(store.reads(), 0);
+    until_marked(&store).await;
+    assert_eq!(store.marks(), 1);
+    peer.disconnected().await;
+
+    // The total deadline passes inside the body.
+    let mut peer = Peer::new();
+    let store = TestStore::clean();
+    let mut stream = peer
+        .protected(&store)
+        .assistant()
+        .stream_with_options(
+            "q",
+            AssistantOptions::default().total_timeout(Duration::from_millis(100)),
+        )
+        .await
+        .unwrap();
+    peer.send(delta("first"));
+    let failure = loop {
+        let next = tokio::time::timeout(Duration::from_secs(1), stream.next());
+        match next.await.unwrap().unwrap() {
+            Ok(AssistantEvent::Text(_)) => {}
+            Ok(event) => panic!("{event:?}"),
+            Err(failure) => break failure,
+        }
+    };
+    assert!(matches!(failure.error, Error::Timeout), "{failure}");
+    until_marked(&store).await;
+    assert_eq!(store.marks(), 1);
+    peer.disconnected().await;
+
+    // The caller drops the call while a refusal's body is read.
+    let mut peer = Peer::with_status(503);
+    let store = TestStore::clean();
+    let client = peer.protected(&store);
+    let head_written = peer.request.take().unwrap();
+    drop_after_head(client.assistant().stream("q"), head_written).await;
+    until_marked(&store).await;
+    assert_eq!(store.marks(), 1);
+    peer.disconnected().await;
+}
+
 #[cfg(feature = "blocking")]
 mod blocking_tests {
     use super::*;
+
+    #[test]
+    fn a_blocking_stream_dropped_early_marks_the_store() {
+        let mut peer = Peer::new();
+        let store = session_protection::TestStore::clean();
+        let client = clickhouse_loom::blocking::Client::builder("org", "ns", "bot")
+            .base_url(&peer.url)
+            .api_key("token")
+            .session_protection(store.clone())
+            .build()
+            .unwrap();
+        let mut stream = client.assistant().stream("q").unwrap();
+        peer.send(delta("first"));
+        assert!(matches!(
+            stream.next().unwrap().unwrap(),
+            AssistantEvent::Text(_)
+        ));
+        drop(stream);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        while !store.is_protected() {
+            assert!(Instant::now() < deadline, "the store was not marked");
+            thread::park_timeout(Duration::from_millis(2));
+        }
+        assert_eq!(store.marks(), 1);
+        peer.commands.send(Action::Close).unwrap();
+        assert!(peer.closed.take().unwrap().blocking_recv().unwrap());
+    }
 
     #[test]
     fn error_body_chunks_share_one_timeout_budget() {

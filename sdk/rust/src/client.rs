@@ -20,9 +20,9 @@ use serde::{de::DeserializeOwned, Serialize};
 use serde_json::{json, Value};
 
 use crate::{
-    capabilities::supports_namespace_hint, ApiError, CallFailure, CallMetadata, CallOptions,
-    CallResult, Capabilities, DeleteResponse, Error, GetResponse, RetryPolicy, SearchRequest,
-    SearchResponse, SetRequest, SetResponse, TokenClaims,
+    capabilities::supports_namespace_hint, session_protection::Unchecked, ApiError, CallFailure,
+    CallMetadata, CallOptions, CallResult, Capabilities, DeleteResponse, Error, GetResponse,
+    RetryPolicy, SearchRequest, SearchResponse, SetRequest, SetResponse, TokenClaims,
 };
 use tokio::sync::Mutex;
 use unicode_general_category::{get_general_category, GeneralCategory};
@@ -487,8 +487,9 @@ impl Client {
         }
     }
 
-    /// The error for an answer whose headers arrived and whose body did not: with a
-    /// store the conversation is protected and the answer withheld.
+    /// The error for an answer whose headers arrived and whose body did not, or was
+    /// dropped unread: with a store the conversation is protected and the answer
+    /// withheld.
     pub(crate) async fn unobserved(&self) -> Option<Error> {
         match &self.protection {
             Some(protection) => Some(protection.refuse().await),
@@ -671,9 +672,16 @@ impl Client {
             None => self.auth.token().await?,
         };
         let mut ambiguity = None;
+        let mut last_metadata = None;
         loop {
-            // Checked before every dispatch: a mark between attempts stops the resend.
-            self.automatic_allowed(session_content).await?;
+            // Checked before every dispatch: a mark between attempts stops the resend,
+            // and the refusal carries the metadata of the attempt that was sent.
+            if let Err(error) = self.automatic_allowed(session_content).await {
+                return Err(CallFailure {
+                    error,
+                    metadata: last_metadata.take(),
+                });
+            }
             attempt += 1;
             let mut request = self
                 .identified(
@@ -702,6 +710,8 @@ impl Client {
                     submission.store(true, Ordering::Release);
                 }
                 let (status, headers, response) = send(request, &mut metadata).await?;
+                // From the head until the body is in hand, a dropped call marks the store.
+                let mut unchecked = Unchecked::armed(self.protection.as_ref());
                 if status == StatusCode::UNAUTHORIZED {
                     self.auth.reject(&token);
                 }
@@ -711,8 +721,9 @@ impl Client {
                         submission.store(previously_submitted, Ordering::Release);
                     }
                 }
-                let bytes = response.bytes().await?;
-                Ok::<_, reqwest::Error>((status, headers, bytes))
+                let bytes = response.bytes().await;
+                unchecked.disarm();
+                Ok::<_, reqwest::Error>((status, headers, bytes?))
             }
             .await;
             let (error, allowed, hint) = match received {
@@ -775,6 +786,7 @@ impl Client {
                                     }
                                 }
                                 token = replacement;
+                                last_metadata = Some(Box::new(metadata));
                                 continue;
                             }
                             Ok(None) => {}
@@ -826,6 +838,7 @@ impl Client {
                             paced += delay;
                             attempt = 0;
                             slept = Duration::ZERO;
+                            last_metadata = Some(Box::new(metadata));
                             continue;
                         }
                     }
@@ -872,6 +885,7 @@ impl Client {
             }
             tokio::time::sleep(delay).await;
             slept = slept.saturating_add(delay);
+            last_metadata = Some(Box::new(metadata));
         }
     }
 
