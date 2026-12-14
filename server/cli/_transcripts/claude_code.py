@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import re
 from collections.abc import Iterator
 from functools import partial
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeGuard
 
 from server.cli._transcripts.model import (
     ScanContext,
@@ -18,24 +19,56 @@ from server.cli._transcripts.model import (
     ts_bounds,
 )
 
+# A row the client wrote itself (`isMeta`) that carries a hook's feedback, which the person
+# did not say. Another `isMeta` row stays: the body of a slash command or a skill the person
+# ran is one, and can be the session's only prompt.
+_HOOK_FEEDBACK_RE = re.compile(r"^[\w:]+ hook feedback:")
+
+
+def _block_text(block: Any) -> str:
+    """A content block's text, or an `[image: <media type>]` line for a pasted image, as
+    the plugin's `blockText` reads it."""
+    if isinstance(block, str):
+        return block
+    if not isinstance(block, dict):
+        return ""
+    if block.get("type") == "text":
+        text = block.get("text")
+        return text if isinstance(text, str) else ""
+    if block.get("type") == "image":
+        raw = block.get("source")
+        src: dict[str, Any] = raw if isinstance(raw, dict) else {}
+        media = src.get("media_type")
+        url = src.get("url")
+        where = f" {url}" if src.get("type") == "url" and isinstance(url, str) else ""
+        return f"[image: {media if isinstance(media, str) and media else 'image'}{where}]"
+    return ""
+
 
 def _extract_claude_text(content: Any) -> str:
     if isinstance(content, str):
         return content.strip()
     if isinstance(content, list):
-        parts: list[str] = []
-        for block in content:
-            if isinstance(block, str):
-                parts.append(block)
-            elif isinstance(block, dict) and block.get("type") == "text":
-                text = block.get("text")
-                if isinstance(text, str):
-                    parts.append(text)
-        return "\n".join(parts).strip()
+        return "\n".join(text for block in content if (text := _block_text(block).strip()))
     return ""
 
 
-def _has_tool_result(content: Any) -> bool:
+def _tool_image_turn(content: list[Any]) -> str:
+    """One line for the images a row's tool results hold, "" for none (the plugin's
+    `toolImageTurn`)."""
+    n = sum(
+        1
+        for block in content
+        if isinstance(block, dict)
+        and block.get("type") == "tool_result"
+        and isinstance(block.get("content"), list)
+        for item in block["content"]
+        if isinstance(item, dict) and item.get("type") == "image"
+    )
+    return f"[image: {n} image result{'' if n == 1 else 's'} returned by a tool]" if n else ""
+
+
+def _has_tool_result(content: Any) -> TypeGuard[list[Any]]:
     return isinstance(content, list) and any(
         isinstance(b, dict) and b.get("type") == "tool_result" for b in content
     )
@@ -79,26 +112,28 @@ def _active_claude_branch(records: list[dict[str, Any]]) -> list[dict[str, Any]]
 
 
 def _turn(rec: dict[str, Any]) -> SessionTurn | None:
-    if rec.get("isSidechain") or rec.get("isMeta") or rec.get("isCompactSummary"):
+    if rec.get("isSidechain") or rec.get("isCompactSummary"):
         return None
     msg = rec.get("message")
     if not isinstance(msg, dict):
         return None
     rec_type = rec.get("type")
     content = msg.get("content")
-    if rec_type == "user":
-        if _has_tool_result(content):
+    if rec_type == "user" and _has_tool_result(content):
+        role, text = "tool", _tool_image_turn(content)
+    elif rec_type == "user":
+        role, text = "user", _strip_injected_tags(_extract_claude_text(content))
+        if rec.get("isMeta") and _HOOK_FEEDBACK_RE.match(text):
             return None
-        text = _strip_injected_tags(_extract_claude_text(content))
     elif rec_type == "assistant":
-        text = _extract_claude_text(content)
+        role, text = "assistant", _extract_claude_text(content)
     else:
         return None
     if not text:
         return None
     ts = str(rec.get("timestamp") or "").strip()
     uid = rec.get("uuid")
-    return SessionTurn(str(rec_type), text, ts, uid.strip() if isinstance(uid, str) else "")
+    return SessionTurn(role, text, ts, uid.strip() if isinstance(uid, str) else "")
 
 
 def parse_claude_jsonl(path: Path) -> tuple[SessionInfo, list[SessionTurn]] | None:

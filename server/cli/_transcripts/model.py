@@ -19,7 +19,8 @@ _INJECTED_TAG_NAMES = (
     "system-reminder|environment_context|command-name|command-message|"
     "command-args|local-command-stdout|local-command-caveat|user_instructions|"
     "turn_aborted|ide_opened_file|ide_selection|ide_context|task-notification|"
-    "user_shell_command|subagent_notification"
+    "user_shell_command|subagent_notification|bash-input|bash-stdout|bash-stderr|"
+    "skill-format"
 )
 _INJECTED_TAG_RE = re.compile(
     rf"<({_INJECTED_TAG_NAMES})\b[^>]*>[\s\S]*?</\1>",
@@ -33,7 +34,7 @@ def _strip_injected_tags(text: str) -> str:
 
 @dataclass(frozen=True)
 class SessionTurn:
-    role: str  # "user" | "assistant"
+    role: str  # "user" | "assistant" | "tool" (images a Claude Code tool returned)
     content: str
     timestamp: str = ""  # ISO-8601; "" unknown
     native_id: str = ""  # the source's message id; "" none

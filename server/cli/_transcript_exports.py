@@ -618,16 +618,21 @@ def parse_selection(spec: str, convs: list[ExportConversation]) -> list[ExportCo
 
 
 _CONTROL_ESCAPE = {"\n": r"\n", "\r": r"\r", "\t": r"\t", "\u2028": r"\u2028", "\u2029": r"\u2029"}
+# A bidi control reorders the text after it on a terminal, so a title or a path could read
+# as another.
+_BIDI_CONTROLS = frozenset("\u200e\u200f\u202a\u202b\u202c\u202d\u202e\u2066\u2067\u2068\u2069")
 
 
 def sanitize_display_title(title: str) -> str:
-    """Keep `title` on a single line and escape terminal control characters."""
+    """Keep `title` on a single line and escape terminal control and bidi characters."""
     out: list[str] = []
     for ch in title:
         if ch in _CONTROL_ESCAPE:
             out.append(_CONTROL_ESCAPE[ch])
         elif ord(ch) < 0x20 or ord(ch) == 0x7F or 0x80 <= ord(ch) <= 0x9F:
             out.append(f"\\x{ord(ch):02x}")
+        elif ch in _BIDI_CONTROLS:
+            out.append(f"\\u{ord(ch):04x}")
         else:
             out.append(ch)
     return "".join(out)

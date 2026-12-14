@@ -235,7 +235,10 @@ def test_claude_jsonl_parsing_and_dry_run(
                 "cwd": "/tmp/my-app",
                 "timestamp": "2026-11-01T10:00:00Z",
                 "isMeta": True,
-                "message": {"role": "user", "content": "caveat"},
+                "message": {
+                    "role": "user",
+                    "content": "<local-command-caveat>Caveat: ...</local-command-caveat>",
+                },
             },
             {
                 "type": "user",
@@ -722,6 +725,99 @@ def test_injected_tags_stripped_without_dropping_real_prompts_or_xml_replies(
     assert shell._cmd_ingest_transcript(_args(src, dry_run=True)) == 0
     out = capsys.readouterr().out
     assert "would ingest 2 turns" in out
+
+
+def test_claude_turn_text_matches_what_the_plugin_captures(tmp_path: Path) -> None:
+    """The plugin's `transcriptTurns`: trimmed blocks with an image placeholder, one `tool`
+    turn for the images tool results hold, and a slash command's or skill's body the client
+    wrote (`isMeta`). Hook feedback, a subagent's turns, the compaction summary and
+    bash-mode rows are not what the person said."""
+    from server.cli._transcripts.claude_code import parse_claude_jsonl
+
+    def user(content: Any, **extra: Any) -> dict[str, Any]:
+        return {
+            "type": "user",
+            "sessionId": "s-text",
+            "timestamp": "2026-12-01T10:00:00Z",
+            "message": {"role": "user", "content": content},
+            **extra,
+        }
+
+    src = tmp_path / "s-text.jsonl"
+    _write_jsonl(
+        src,
+        [
+            user(
+                [
+                    {"type": "text", "text": "  look at this  "},
+                    {"type": "image", "source": {"type": "base64", "media_type": "image/png"}},
+                ]
+            ),
+            user([{"type": "image", "source": {"type": "url", "url": "https://x/a.png"}}]),
+            user(
+                [
+                    {"type": "tool_result", "content": [{"type": "image"}, {"type": "image"}]},
+                    {"type": "tool_result", "content": [{"type": "image"}]},
+                ]
+            ),
+            user([{"type": "tool_result", "content": [{"type": "text", "text": "ok"}]}]),
+            user("Stop hook feedback: fix lint", isMeta=True),
+            user(
+                [{"type": "text", "text": "# Review\n\nReview the diff for regressions."}],
+                isMeta=True,
+            ),
+            user(
+                "<command-message>review</command-message>\n<command-name>review</command-name>"
+                "\n<skill-format>true</skill-format>",
+                isMeta=True,
+            ),
+            user("<bash-input>git status</bash-input>"),
+            user("<bash-stdout>nothing to commit</bash-stdout><bash-stderr></bash-stderr>"),
+            user("subagent prompt", isSidechain=True),
+            user("This session is being continued...", isCompactSummary=True),
+            user("< 10ms p99 target"),
+        ],
+    )
+    parsed = parse_claude_jsonl(src)
+    assert parsed is not None
+    assert [(t.role, t.content) for t in parsed[1]] == [
+        ("user", "look at this\n[image: image/png]"),
+        ("user", "[image: image https://x/a.png]"),
+        ("tool", "[image: 3 image results returned by a tool]"),
+        ("user", "# Review\n\nReview the diff for regressions."),
+        ("user", "< 10ms p99 target"),
+    ]
+
+
+def test_codex_agents_md_message_is_not_a_user_turn(tmp_path: Path) -> None:
+    from server.cli._transcripts.codex import parse_codex_jsonl
+
+    def user(*texts: str) -> dict[str, Any]:
+        return {
+            "type": "response_item",
+            "timestamp": "2026-12-02T09:00:01Z",
+            "payload": {
+                "type": "message",
+                "role": "user",
+                "content": [{"type": "input_text", "text": t} for t in texts],
+            },
+        }
+
+    src = tmp_path / "rollout-agents.jsonl"
+    _write_jsonl(
+        src,
+        [
+            {"type": "session_meta", "payload": {"id": "cx-agents", "cwd": "/tmp/p"}},
+            user(
+                "<environment_context>cwd=/tmp/p</environment_context>",
+                "# AGENTS.md instructions for /tmp/p\n\n<INSTRUCTIONS>Run make test.</INSTRUCTIONS>",
+            ),
+            user("Where are the AGENTS.md instructions for this repo?"),
+        ],
+    )
+    parsed = parse_codex_jsonl(src)
+    assert parsed is not None
+    assert [t.content for t in parsed[1]] == ["Where are the AGENTS.md instructions for this repo?"]
 
 
 def test_empty_jsonl_reports_jsonl_specific_error(
