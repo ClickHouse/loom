@@ -1,9 +1,9 @@
 """Shadowing: where the new name would change what a name means once the plan's edits
-apply. It reads the files that keep edits and the files a star import puts in the module
-set, with the new name's own occurrences and bindings already in their facts, and the
-index's definitions of the new name. A star import from outside the module set never
-shadows an edit: `bind.certain` keeps every module-scope binding it may rebind out of
-the diff, and the module set holds no file with one. Pure."""
+apply. It reads the files that keep edits and the files with a star import of a file of
+the module set, with the new name's own occurrences and bindings already in their facts,
+and the index's definitions of the new name. A star import from outside the module set
+never shadows an edit: `bind.certain` keeps every module-scope binding it may rebind out
+of the diff, and the module set holds no file with one. Pure."""
 
 from __future__ import annotations
 
@@ -38,12 +38,12 @@ def shadowing(
     """(path, line) of every conflict, sorted, at most MAX_CONFLICTS: the new name
     already bound where the target binds (declared), bound between an edited reference
     and the target (capture), or read through the target's scope today (reverse
-    capture: a rename to `len` would take over `len(...)`); in a file a star import puts
-    in the module set, a binding or a free read of the new name, which the star import
-    would then supply; for a member target, a member of that name in the owner's class
-    family or in another base of one of its subclasses; and for a fixture target, each
-    fixture of that name in the repository (`_fixtures`). `modules` is the module set
-    `bind` read."""
+    capture: a rename to `len` would take over `len(...)`); in a file with a star import
+    of a file of the module set, whether or not it keeps edits, a binding or a free read
+    of the new name, which the star import would then supply; for a member target, a
+    member of that name in the owner's class family or in another base of one of its
+    subclasses; and for a fixture target, each fixture of that name in the repository
+    (`_fixtures`). `modules` is the module set `bind` read."""
     out: set[tuple[str, int]] = set()
     for path, targets in sites.targets.items():
         ff = facts[path]

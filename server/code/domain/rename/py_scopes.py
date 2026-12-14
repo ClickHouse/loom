@@ -91,6 +91,7 @@ _ALL_PARTS = frozenset(
     " conditional_expression".split()
 )
 _ALL_METHODS = frozenset({"__all__.extend", "__all__.append", "__all__.insert"})
+_LOOPS = frozenset({"for_statement", "while_statement"})
 # Statements and expressions that may run a part of themselves or none: a binding
 # in one may leave its name unbound.
 _BRANCHES = frozenset(
@@ -118,6 +119,7 @@ NODE_TYPES = IDENT_TYPES.union(
     _LITERAL_TYPES,
     _ALL_PARTS,
     _BRANCHES,
+    _LOOPS,
     _STRING_PARTS,
     _RECEIVER_PARTS,
     _OTHER_TYPES,
@@ -137,13 +139,15 @@ _TYPE_MAKERS = frozenset(
 )
 _STAR = re.compile(rb"\bimport\s*\*")
 # What may bind a name by a computed one anywhere in a file (`_dynamic`): a call of `exec`
-# or `eval` (a walrus binds), of `setattr`, or of what returns a namespace's dict; a use
-# of an object's `__dict__`; and the module looked up by its own name
-# (`sys.modules[__name__]`).
+# or `eval` (a walrus binds), of `setattr`, or of what returns a namespace's dict, bare or
+# through `builtins`; a use of an object's `__dict__` or a frame's `f_globals` or
+# `f_locals`; and the module looked up by its own name (`sys.modules[__name__]`,
+# `sys.modules.get(__name__)`).
 _DYNAMIC = re.compile(
-    rb"\b(exec|eval|globals|vars|locals|setattr)\s*\(|\b(__dict__)\b"
-    rb"|\bmodules\s*\[\s*(__name__)\s*\]"
+    rb"\b(exec|eval|globals|vars|locals|setattr)\s*\(|\b(__dict__|f_globals|f_locals)\b"
+    rb"|\bmodules\s*\[\s*(__name__)\s*\]|\bmodules\s*\.\s*get\s*\(\s*(__name__)\b"
 )
+_BUILTINS_MODULES = frozenset({"builtins", "__builtins__"})
 
 
 def _is(parent: Any, field: str, node: Any) -> bool:
@@ -249,22 +253,29 @@ def scope_info(node: Any, source: bytes) -> ScopeInfo:
 
 def _dynamic(module: Any, source: bytes) -> bool:
     """Whether the file's code may bind a name by a computed one anywhere: it calls
-    `exec`, `eval`, `setattr`, `globals`, `vars` or `locals`, uses an object's `__dict__`,
-    or looks its module up by name (`sys.modules[__name__]`). A read of a namespace's dict
-    counts too: code it is handed to may write it, and a class body's `locals()` is the
-    class's own namespace."""
+    `exec`, `eval`, `setattr`, `globals`, `vars` or `locals`, by that name or as an
+    attribute of `builtins` or `__builtins__`, uses an object's `__dict__` or a frame's
+    `f_globals` or `f_locals`, or looks its module up by name (`sys.modules[__name__]`,
+    `sys.modules.get(__name__)`). A read of a namespace's dict counts too: code it is
+    handed to may write it, and a class body's `locals()` is the class's own namespace."""
     for m in _DYNAMIC.finditer(source):
         group = m.lastindex or 0  # the one alternative that matched
         name = module.descendant_for_byte_range(m.start(group), m.end(group))
         if name is None or name.type != "identifier":
             continue  # in a string or a comment
         use = name.parent
-        if group == 1:  # a call, not a method of that name (`job.exec(...)`)
-            hit = use.type == "call" and _is(use, "function", name)
-        elif group == 2:  # `__dict__`, read or written
+        if group == 1:  # the builtin called, bare or through `builtins`, not `job.exec(...)`
+            obj = use.child_by_field_name("object") if use.type == "attribute" else None
+            callee = name if obj is None else use
+            builtin = obj is None or node_text(obj, source) in _BUILTINS_MODULES
+            call = callee.parent
+            hit = builtin and call.type == "call" and _is(call, "function", callee)
+        elif group == 2:  # a namespace's dict, read or written
             hit = True
-        else:  # `__name__` as the key of `modules[...]`
+        elif group == 3:  # `__name__` as the key of `modules[...]`
             hit = use.type == "subscript" and _is(use, "subscript", name)
+        else:  # `__name__` as the argument of `modules.get(...)`
+            hit = use.type == "argument_list"
         if hit:
             return True
     return False
@@ -461,6 +472,21 @@ def receiver(node: Any, role: Role, source: bytes) -> tuple[str, str, str]:
     if call is not None and call.type == "call":
         return node_text(call.child_by_field_name("function"), source), "", ""
     return "", "", ""
+
+
+def loop_end(node: Any) -> int:
+    """The end of the outermost `for` or `while` statement a read at `node` runs in with
+    the code of its def or lambda, or of the module; 0 outside one. When the loop runs
+    again, a class or module binding later in it, which the read does not see by
+    position, may answer it. A read in a function's body sees every binding anyway."""
+    end, child = 0, node
+    while (parent := child.parent) is not None:
+        if parent.type in ("function_definition", "lambda") and _is(parent, "body", child):
+            break
+        if parent.type in _LOOPS:
+            end = parent.end_byte
+        child = parent
+    return int(end)
 
 
 def in_annotation(node: Any) -> bool:

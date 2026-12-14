@@ -125,10 +125,11 @@ class Occ:
     # calls that make a type): the name the call's value is assigned to, or ''
     spec: str
     # the other values `var`, or a member's `receiver_var`, may take: in an annotation, its
-    # answer by position, which an eager evaluation reads, when its late one differs; and
-    # past a class or module binding that may leave the name unbound
-    # (`Language.conditional`), what the read finds beyond it. Free (-1, ROOT_FREE for a
-    # root) only where a star import or a builtin may answer.
+    # answer by position, which an eager evaluation reads, when its late one differs; in a
+    # loop, its answer through a class or module binding later in the loop
+    # (`Language.loop_end`); and past a class or module binding that may leave the name
+    # unbound (`Language.conditional`), what the read finds beyond it. Free (-1, ROOT_FREE
+    # for a root) only where a star import or a builtin may answer.
     also: tuple[int, ...] = ()
 
 
@@ -199,6 +200,7 @@ class Language(Protocol):
     def is_call(self, node: Any, role: Role) -> bool: ...
     def receiver(self, node: Any, role: Role, source: bytes) -> tuple[str, str, str]: ...
     def in_annotation(self, node: Any) -> bool: ...
+    def loop_end(self, node: Any) -> int: ...
     def scope_head(self, node: Any) -> Any: ...
     def import_spec(self, node: Any, source: bytes) -> str: ...
     def binding(self, node: Any, kind: VarKind, source: bytes) -> Binding: ...
@@ -245,6 +247,7 @@ class _Raw:
     bound_at: int = 0
     conditional: bool = False  # a binding token that may leave its name unbound
     annotation: bool = False  # read in an annotation: it may name a later binding
+    loop_end: int = 0  # a read in a loop: its end, before which a binding may answer it
 
 
 def failed_facts(
@@ -361,6 +364,7 @@ class _Walk:
             raw.spec = lang.import_spec(node, self.source)
         else:
             raw.annotation = lang.in_annotation(node)
+            raw.loop_end = lang.loop_end(node)
             if role in ("member", "kwarg"):
                 raw.receiver, raw.root, raw.call_name = lang.receiver(node, role, self.source)
         self.raws.append(raw)
@@ -411,11 +415,14 @@ class _Walk:
             look = past if skip else find
             return self.lang.resolve(name, lookup_chain(scopes, scope), look, redirected, at)
 
-        def read(name: str, scope: int, at: int, late: bool) -> tuple[int, tuple[int, ...]]:
+        def read(
+            name: str, scope: int, at: int, late: bool, loop_end: int
+        ) -> tuple[int, tuple[int, ...]]:
             """The variable a read of `name` at byte `at` resolves to, late in an
-            annotation, and the others it may (`Occ.also`)."""
+            annotation, and the others it may (`Occ.also`): by position in an annotation,
+            and through a binding before `loop_end`, the end of a loop around it."""
             found = []
-            for when in (-1, at) if late else (at,):
+            for when in (-1, at) if late else (at, loop_end) if loop_end else (at,):
                 skip: frozenset[int] = frozenset()
                 while (got := resolve(name, scope, when, skip)) in partial:
                     found.append(got)
@@ -523,7 +530,7 @@ def _occ(
     r: _Raw,
     i: int,
     var_at: Mapping[int, int],
-    read: Callable[[str, int, int, bool], tuple[int, tuple[int, ...]]],
+    read: Callable[[str, int, int, bool, int], tuple[int, tuple[int, ...]]],
     newlines: list[int],
     unread: frozenset[str],
 ) -> Occ:
@@ -534,12 +541,12 @@ def _occ(
     if r.kind is not None:
         var = var_at[i]
     elif r.role in RESOLVED:
-        var, also = read(r.name, r.scope, r.b0, r.annotation)
+        var, also = read(r.name, r.scope, r.b0, r.annotation, r.loop_end)
     root = r.root if r.role == "member" else ""
     if root in unread:
         receiver_var = ROOT_UNREAD
     elif root:
-        got, others = read(root, r.scope, r.b0, r.annotation)
+        got, others = read(root, r.scope, r.b0, r.annotation, r.loop_end)
         receiver_var, also = (
             got if got >= 0 else ROOT_FREE,
             tuple(v if v >= 0 else ROOT_FREE for v in others),

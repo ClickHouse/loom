@@ -528,6 +528,16 @@ def test_a_receiver_word_resolves_to_the_scope_that_binds_it() -> None:
         ("if a:\n    id = 2\ndef f():\n    return id\n", "id", ("module:", ("free",))),
         # a binding a function makes by `global` only when it runs
         ("def f():\n    global id\n    id = 2\nid\n", "id", ("module:", ("free",))),
+        # the loop's next pass reads a class or module binding below the read, and so
+        # does a default it evaluates; a function's body reads every binding anyway
+        ("for i in xs:\n    if i:\n        x = Foo\n    Foo = 1\n", "Foo", ("free", ("module:",))),
+        (
+            "Foo = 1\nclass C:\n    while a:\n        x = Foo\n        Foo = 2\n",
+            "Foo",
+            ("module:", ("class:C",)),
+        ),
+        ("for i in xs:\n    def f(a=Foo): pass\n    Foo = 1\n", "Foo", ("free", ("module:",))),
+        ("for i in xs:\n    def f():\n        return Foo\n    Foo = 1\n", "Foo", ("module:", ())),
     ],
 )
 def test_a_read_that_may_find_another_binding_holds_it(
@@ -603,13 +613,20 @@ def test_a_function_a_fixture_decorator_marks_has_its_scope_marked() -> None:
         ("def load():\n    vars().update(plugins)\n", True),
         ("obj.__dict__.update(state)\n", True),
         ("mod = sys.modules[__name__]\n", True),
+        ("mod = sys.modules.get(__name__)\n", True),
+        # the builtins by their module, and a frame's namespaces
+        ("builtins.exec(code)\n", True),
+        ("__builtins__.setattr(mod, name, impl)\n", True),
+        ('sys._getframe().f_globals["Foo"] = int\n', True),
+        ("frame.f_locals.update(ns)\n", True),
         # a read counts too: no rule proves where the dict goes
         ("x = globals()['Foo']\n", True),
         ("'Foo' in vars(obj)\n", True),
         ("same = self.__dict__ == other.__dict__\n", True),
         (
             "job.exec(code)\nobj.setattr(k)\n# exec(code)\ns = 'globals().update(x)'\n"
-            "# sys.modules[__name__]\nt = 'x.__dict__'\n",
+            "# sys.modules[__name__]\nt = 'x.__dict__'\nbuiltins.print(x)\n"
+            "# sys.modules.get(__name__)\nu = 'frame.f_globals'\n",
             False,
         ),
     ],

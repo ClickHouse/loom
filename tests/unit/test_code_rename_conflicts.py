@@ -90,6 +90,9 @@ def test_a_module_targets_conflicts(source: str, new: str, lines: list[int]) -> 
         ("from m import *\nx = Foo()\nlen([])\n", "len", [3]),
         ("from m import *\nlen([])\n", "len", [2]),
         ("from m import *\nx = Foo()\n", "Bar", []),
+        # a star import from outside the set leaves the file no edits, but the later star
+        # import of the set would then supply Bar in place of other's
+        ("from other import *\nfrom m import *\nx = Bar()\ny = Foo()\n", "Bar", [3]),
     ],
 )
 def test_conflicts_in_a_file_that_imports_the_target(use: str, new: str, lines: list[int]) -> None:

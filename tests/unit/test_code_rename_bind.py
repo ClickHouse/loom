@@ -223,6 +223,12 @@ def _use(source: str) -> dict[int, str]:
             "        handler = pm.Foo\n        pm = kind\n",
             {4: "rebound_name"},
         ),
+        # the read finds no binding by position, but the loop's next pass reads the import
+        (
+            "for attempt in range(2):\n    if attempt:\n        handler = Foo\n"
+            "    from pkg.models import Foo\n",
+            {3: "rebound_name", 4: "file_not_edited"},
+        ),
         # a class body's `locals()` is the class's namespace: the loop may bind Foo there,
         # and any code that may bind a name so leaves the whole file to the agent
         (
@@ -1804,7 +1810,9 @@ def test_a_module_receiver_beside_any_star_import_is_left_to_check() -> None:
     [
         "globals().update(PLUGINS)\n",
         "exec(SOURCE)\n",
+        "builtins.exec(SOURCE)\n",
         'globals()["x"] = 1\n',
+        'sys._getframe().f_globals["x"] = 1\n',
         "install_plugins(globals())\n",
     ],
 )

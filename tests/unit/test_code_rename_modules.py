@@ -445,7 +445,7 @@ def test_a_star_import_beside_the_files_own_binding_of_the_name_is_unbound() -> 
     facts = _facts(files, "Foo")
     got = _set("Foo", {"pkg/models.py"}, facts, includes)
     assert got.paths == {"pkg/models.py"} and not got.import_vars
-    assert not got.star_paths
+    assert got.star_paths == {"pkg/compat.py"}  # the star import supplies the new name too
     assert got.unbound_vars == {_var(facts, "app/a.py", 1)}
     assert got.unbound_sites == {_site(facts, "app/b.py", 2), _site(facts, "app/b.py", 3)}
 
