@@ -1,7 +1,8 @@
 """`loom memory apply-everywhere` (the Python SDK's command): an id or a key goes to the op
 as it is; a phrase, a TARGET no memory has as its key, names one scoped memory, which the
-command applies everywhere by key with the hash it read; several candidates are listed and
-nothing is written; each refusal prints its own sentence."""
+command applies everywhere by key, with the hash a listed row carries (a search hit carries
+none); several candidates are listed and nothing is written; each refusal prints its own
+sentence."""
 
 from __future__ import annotations
 
