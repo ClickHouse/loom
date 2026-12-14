@@ -237,6 +237,19 @@ def _by_declared(plan: anchoring.RevisionPlan) -> dict[str, AnchorRow]:
     return {r["declared"]: r for r in plan.anchors if r["tombstoned_at"] is None}
 
 
+def _counted_mark_reads(monkeypatch: pytest.MonkeyPatch) -> list[Sequence[tuple[str, str]]]:
+    """The documents of each open-marks read from here on, answered by the world's fake."""
+    reads: list[Sequence[tuple[str, str]]] = []
+    open_of_documents = document_marks.open_of_documents
+
+    async def counted(org: str, docs: Sequence[tuple[str, str]]) -> Any:
+        reads.append(docs)
+        return await open_of_documents(org, docs)
+
+    monkeypatch.setattr(document_marks, "open_of_documents", counted)
+    return reads
+
+
 GUIDE = (
     "# Guide\n\n## Billing\n\n"
     "<!-- loom:covers src/billing.py#charge src/billing.py src/** -->\n\n"
@@ -677,25 +690,20 @@ async def test_a_document_without_anchors_reads_no_stored_rows(
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Outside every repository scope, its record says it holds none and its text
-    declares none, and neither its write nor its delete reads its rows or its open marks;
-    once the text declares one, the stored rows are read, since a tombstone may hold the
-    key, and no open mark, which only a record holding anchors can have. A document in a
-    repository scope may hold automatic anchors, so its delete reads both."""
+    declares none, and neither a write of its text or of its tags alone nor its delete
+    reads its rows or its open marks; once the text declares one, the stored rows are
+    read, since a tombstone may hold the key, and no open mark, which only a record
+    holding anchors can have. A document in a repository scope may hold automatic
+    anchors, so its delete reads both."""
     reads: list[Sequence[str]] = []
-    mark_reads: list[Sequence[tuple[str, str]]] = []
     for_documents = document_anchors.for_documents
-    open_of_documents = document_marks.open_of_documents
 
     async def counted(org: str, ns: str, uris: Sequence[str], **kw: Any) -> Any:
         reads.append(uris)
         return await for_documents(org, ns, uris, **kw)
 
-    async def marks_counted(org: str, docs: Sequence[tuple[str, str]]) -> Any:
-        mark_reads.append(docs)
-        return await open_of_documents(org, docs)
-
     monkeypatch.setattr(document_anchors, "for_documents", counted)
-    monkeypatch.setattr(document_marks, "open_of_documents", marks_counted)
+    mark_reads = _counted_mark_reads(monkeypatch)
     first = _doc("# Guide\n\nPlain.\n", namespace="docs")
     world.store(await _plan(first))
     plain = _doc("# Guide\n\nStill plain.\n", namespace="docs", version=2)
@@ -703,13 +711,15 @@ async def test_a_document_without_anchors_reads_no_stored_rows(
     assert plan.parse is not None and plan.anchors == []
     world.store(plan)
     at = T0 + timedelta(minutes=2)
+    tagged = plain.model_copy(update={"version": 3, "tags": ["team:billing"]})
+    assert (await _plan(tagged, prior=plain, at=at)).parse is None
     gone = await anchoring.delete_plan(
         ORG, plain.namespace, plain.source_uri, writer="ada", identity=_ANON, at=at, channel="http"
     )
     assert gone.anchors == [] and gone.parse is not None
     assert reads == [] and mark_reads == []
-    anchored = _doc("# Guide\n\n<!-- loom:covers src/billing.py -->\n", namespace="docs", version=3)
-    plan = await _plan(anchored, prior=plain, at=at)
+    anchored = _doc("# Guide\n\n<!-- loom:covers src/billing.py -->\n", namespace="docs", version=4)
+    plan = await _plan(anchored, prior=tagged, at=at)
     assert len(reads) == 1 and len(plan.anchors) == 1 and mark_reads == []
     scoped = _doc("# Guide\n\nPlain.\n", source_uri="doc://scoped.md")
     world.store(await _plan(scoped))
@@ -1420,16 +1430,21 @@ async def test_a_move_into_a_repository_whose_switch_is_off_closes_in_the_writer
     )
 
 
-async def test_a_write_answers_the_marks_it_cleared_and_those_left_open(world: _World) -> None:
-    """FR-28: a metadata write lists the open mark it left; a write that changes the
-    marked section's text names the mark and the anchor it closed, and leaves none open."""
+async def test_a_write_answers_the_marks_it_cleared_and_those_left_open(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """FR-28: a metadata write reads the open marks once and lists the one it left; a
+    write that changes the marked section's text names the mark and the anchor it closed,
+    and leaves none open."""
     first = _doc(GUIDE)
     plan = await _plan(first)
     world.store(plan)
     world.marks = [_open_mark_on(_by_declared(plan)["src/billing.py#charge"])]
+    mark_reads = _counted_mark_reads(monkeypatch)
     tagged = first.model_copy(update={"version": 2, "tags": ["team:billing"]})
     kept = await _plan(tagged, prior=first, at=T0 + timedelta(minutes=1))
     assert kept.parse is None and kept.outcome.marks_cleared == []
+    assert mark_reads == [[(BILLING.code_namespace, "doc://guide.md")]]
     assert [(m.mark_id, m.section, m.cause, m.parts) for m in kept.outcome.marks_open] == [
         ("m1", "Billing", "code", ["src/billing.py#charge"])
     ]
@@ -1442,6 +1457,8 @@ async def test_a_write_answers_the_marks_it_cleared_and_those_left_open(world: _
 
 
 async def test_a_delete_answers_every_mark_it_closed(world: _World) -> None:
+    """The delete closes the marks `document_deleted` in the deleter's name, not the
+    author's, through the delete's channel."""
     plan = await _plan(_doc(GUIDE))
     world.store(plan)
     world.marks = [_open_mark_on(_by_declared(plan)["src/billing.py#charge"])]
@@ -1449,11 +1466,13 @@ async def test_a_delete_answers_every_mark_it_closed(world: _World) -> None:
         ORG,
         BILLING.code_namespace,
         "doc://guide.md",
-        writer="ada",
+        writer="agent:bot",
         identity=_ANON,
         at=T0,
         channel="worker",
     )
     assert [(m.mark_id, m.section) for m in gone.outcome.marks_cleared] == [("m1", "Billing")]
     (t,) = gone.marks.transitions
-    assert {(p["how"], p["by_channel"]) for p in t.after.parts} == {("document_deleted", "worker")}
+    assert {(p["how"], p["by"], p["by_kind"], p["by_channel"]) for p in t.after.parts} == {
+        ("document_deleted", "agent:bot", "agent", "worker")
+    }

@@ -17,9 +17,10 @@ import pytest
 from server.code.app.repo_scope import Repository
 from server.knowledge.api.models_anchors import MarkOut
 from server.knowledge.api.models_knowledge import KnowledgeListInput, KnowledgeOutlineInput
-from server.knowledge.app import anchor_views, anchoring, code_readers, document_reads
+from server.knowledge.app import anchor_views, anchoring, code_readers, document_reads, marks_read
 from server.knowledge.app.anchor_views import DocumentAnchors
 from server.knowledge.app.document_reads import _outline_output
+from server.knowledge.app.marks_read import DocumentMarks, PageMarks
 from server.knowledge.domain import anchor_grammar
 from server.knowledge.domain.anchor_grammar import (
     EXPLICIT_ANCHORS_MAX,
@@ -211,6 +212,24 @@ async def test_an_entry_carries_its_sections_code_mark_and_the_document_the_othe
     out = await _outline(found, marks=marks)
     assert {e.title: e.mark for e in out.sections} == {"Guide": None, "Billing": billing}
     assert [m.mark_id for m in out.document_marks] == ["m-document", "m-built-from", "m-unlisted"]
+
+
+@pytest.mark.document_anchors
+async def test_the_outline_reads_its_marks_without_tracking_sections(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An outline names no tracking section, so its marks read skips them, as a get's."""
+    calls: list[tuple[str, Sequence[tuple[str, str]], bool]] = []
+
+    async def marks_for(
+        org: str, docs: Sequence[tuple[str, str]], *, tracking: bool = True
+    ) -> PageMarks:
+        calls.append((org, docs, tracking))
+        return PageMarks(org, {k: DocumentMarks(k, None, (), ()) for k in docs}, {}, {}, {})
+
+    monkeypatch.setattr(marks_read, "marks_for", marks_for)
+    assert await document_reads._outline_marks(_doc()) == []
+    assert calls == [("acme", [("docs", "doc://guide.md")], False)]
 
 
 async def test_anyone_else_is_served_the_same_anchors_without_code(reads: set[str]) -> None:
