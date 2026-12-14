@@ -145,8 +145,10 @@ export const OFF_RECORDERS = {
   Stop: ["loom-run"],
   SessionEnd: ["loom-capture", "loom-run", "loom-session-memory"],
 };
-// The events recorded only for the run's turn and wait (loom-run).
+// The events recorded only for the run's turn and wait (loom-run); off the
+// record a Stop is one too.
 const SIGNAL_ONLY = new Set(["PreToolUse", "PermissionRequest", "Notification", "Interrupt"]);
+const signalOnly = (event, off) => SIGNAL_ONLY.has(event) || (off && event === "Stop");
 const recordersFor = (event, off) => (off ? (OFF_RECORDERS[event] ?? []) : RECORDERS[event]);
 
 /** Whether `event`'s recording scripts run in the hook, which exits when they
@@ -401,9 +403,9 @@ async function hook(script, event, client) {
       : null;
   if (signal) job = JSON.stringify({ ...sent, loom_run_signal: snapshotOf(signal) });
   // An event recorded only for the run's turn and wait that changed neither
-  // (a permission notification after the PermissionRequest that noted it)
-  // leaves its one recorder nothing to send.
-  if (copied && (signal || !SIGNAL_ONLY.has(event))) {
+  // (a permission notification after the PermissionRequest that noted it), or
+  // with the run ledger off, leaves its one recorder nothing to send.
+  if (copied && (signal || !signalOnly(event, off))) {
     if (event === "UserPromptSubmit") keepBegin(sent, switched.view);
     spawnDetached([script, event, client || "-"], job, { kind: `record-${event}` });
   }

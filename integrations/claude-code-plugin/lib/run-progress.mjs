@@ -113,7 +113,10 @@ export function readProgressMarker(sessionId, { tmp = os.tmpdir() } = {}) {
  *  announced (the sandbox's network prompt). In auto mode a choice the mode
  *  leaves to the person comes as an `agent_needs_input` notification alone,
  *  which waits like a permission prompt inside an open turn. An idle prompt
- *  ends a turn that no Stop or interrupt ended. */
+ *  ends the turn on a host that reports turns, also one the marker reads
+ *  ended: the Stop's report may never have landed (its copy ran before the
+ *  begin was answered, or its post was lost), and this newer stamp settles
+ *  it, at one copy per idle period. */
 export function signalPatch(event, payload, { turns, marker = {} }) {
   const turn = (open) => (turns ? { turn_open: open } : {});
   const asked = () => ({ waiting: "asked_in_session", ...turn(true) });
@@ -129,7 +132,7 @@ export function signalPatch(event, payload, { turns, marker = {} }) {
       return marker.waiting || marker.turn_open === false ? null : { waiting: "permission" };
     }
     if (payload.notification_type === "idle_prompt") {
-      return marker.waiting || (turns && marker.turn_open !== false) ? { ...turn(false), waiting: "" } : null;
+      return turns || marker.waiting ? { ...turn(false), waiting: "" } : null;
     }
     return null;
   }
@@ -292,15 +295,29 @@ export async function sendProgress(body, { token, serverUrl, wait = false, timeo
   else postFireAndForget("run.progress", body, { token, serverUrl, timeoutMs });
 }
 
+/** The checkout at `cwd`: its root and the scope resolved from it, with one
+ *  lookup of the toplevel. */
+export function lookupCheckout(cwd) {
+  const root = gitToplevel(cwd);
+  return { root, scope: resolveScope(cwd, { top: root }) };
+}
+
 /** After a tool call: the run's report, when one is due. A Claude Code copy
  *  sends the snapshot its launcher stamped (none: the launcher decided no
  *  report was due); a Codex hook decides and stamps here, reading the run's
  *  state only for a report that is due. Nothing before the run's begin
- *  answered. `off`: whether the session is off the record, as the caller read it. */
+ *  answered. `off`: whether the session is off the record, as the caller read
+ *  it; `checkout`: the checkout's lookupCheckout, asked only for a report that
+ *  is sent, which the caller reuses. */
 export async function afterToolProgress(
   event,
   payload,
-  { env = process.env, now = Date.now(), off = offView(payload, { env }).off } = {},
+  {
+    env = process.env,
+    now = Date.now(),
+    off = offView(payload, { env }).off,
+    checkout = () => lookupCheckout(payload.cwd),
+  } = {},
 ) {
   const sid = payload.session_id;
   if (!sid) return;
@@ -312,8 +329,8 @@ export async function afterToolProgress(
   if (!marker) return;
   const token = resolveToken();
   if (!token) return;
-  const scope = resolveScope(payload.cwd);
-  const fields = off ? {} : { last_action: lastActionOf(payload, { root: gitToplevel(payload.cwd) }) };
+  const { root, scope } = checkout();
+  const fields = off ? {} : { last_action: lastActionOf(payload, { root }) };
   await sendProgress(progressBody(scope, sid, fields, { marker, turns, off }), {
     token,
     serverUrl: resolveServerUrl(),

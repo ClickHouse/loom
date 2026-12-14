@@ -287,7 +287,8 @@ Code 2.1.346 and Codex 0.177.4, then scrubbed of ids and paths.
   notification, so the run keeps `asked_in_session`. In auto mode a choice
   the mode leaves to the person raises no PermissionRequest, only an
   `agent_needs_input` notification. An `idle_prompt` notification follows a
-  turn that ended; it closes a turn no Stop or interrupt closed.
+  turn that ended. It reports the turn ended under a newer stamp, also after
+  a Stop, whose own report may not have landed.
 - **A wait under Codex.** A command that needs the person's approval raises
   a PermissionRequest that names the shell tool `Bash`, with the command and
   the agent's justification as `tool_input`.
@@ -1853,22 +1854,25 @@ they had already run; none had the flag on its first <program> run.` The
   it), branch, HEAD and its merge base with `origin/HEAD`, and
   `presence: off`. Once the begin is answered, `run.progress` reports the
   run's live state: at each prompt the turn open, at a wait
-  `waiting: permission` or `asked_in_session`, at Stop and at an interrupt
-  the turn ended, and after a tool call what the call did (`last_action`,
-  from `lib/run-progress.mjs`: `ran pytest`, `edited app/models.py`, never
-  an argument). A report after a tool call goes at once when it clears a
-  wait or follows a turn's end, else at most once a minute; deciding that
-  reads one file and runs no git. At Stop the report adds the branch, HEAD
-  and merge base, and, where the namespace's Record conversations switch
-  reads on as last cached, the reply's first sentence as `doing`, at most
-  300 characters, redacted. The turn and wait live in the session's
-  `run-progress` state: only a process the host started writes it, every
-  write is stamped above the last stamp, and the report carries the stamp
-  as `signal_seq`, so the server drops a report that arrives after a newer
-  one. Off the record a report carries the turn and wait alone. The MCP
-  headers helper sends `X-Loom-Run-Id: cc-<session_id>`; Codex's MCP
-  connection names no session, so its SessionStart tells the agent the
-  session's run id instead.
+  `waiting: permission` or `asked_in_session`, at Stop, at an interrupt and
+  at an idle prompt the turn ended, and after a tool call what the call did
+  (`last_action`, from `lib/run-progress.mjs`: `ran pytest`,
+  `edited app/models.py`, never an argument). A report after a tool call
+  goes at once when it clears a wait or follows a turn's end, else at most
+  once a minute; deciding that reads one file and runs no git. A report
+  that is due looks the checkout's root and remote up once, and
+  loom-capture's observation of the call uses the same lookup. At Stop the
+  report adds the branch, HEAD and merge base, and, where the namespace's
+  Record conversations switch reads on as last cached, the reply's first
+  sentence as `doing`, at most 300 characters, redacted. The turn and wait
+  live in the session's `run-progress` state: only a process the host
+  started writes it, every write is stamped above the last stamp, and the
+  report carries the stamp as `signal_seq`, so the server drops a report
+  that arrives after a newer one. Off the record a report carries the turn
+  and wait alone. The MCP headers helper sends
+  `X-Loom-Run-Id: cc-<session_id>`, which the server reads over MCP only on
+  an assistant connection; Codex's MCP connection names no session, so its
+  SessionStart tells the agent the session's run id instead.
 - **loom-run, store writes.** run.complete's metadata carries `store_writes`:
   `{client, loom, native, harness}`, how many times the agent saved to Loom
   (a Loom memory write tool, or `loom_op` naming one), how many native memory

@@ -111,22 +111,22 @@ test("in auto mode a choice left to the person waits like a permission prompt, i
   assert.equal(signalPatch("Notification", input, { turns: true, marker: { turn_open: false, waiting: "" } }), null);
 });
 
-test("an idle prompt ends a turn no Stop or interrupt ended, and adds nothing after one", () => {
+test("an idle prompt ends the turn, also one the marker reads ended, whose Stop report may have been lost", () => {
   const idle = hookPayload("claude-code", "notification-idle");
   const closed = { turn_open: false, waiting: "" };
-  assert.deepEqual(
-    signalPatch("Notification", idle, { turns: true, marker: { turn_open: true, waiting: "" } }),
+  for (const marker of [
+    { turn_open: true, waiting: "" },
+    { turn_open: null, waiting: "" },
+    { turn_open: false, waiting: "permission" },
     closed,
-  );
-  assert.deepEqual(
-    signalPatch("Notification", idle, { turns: true, marker: { turn_open: null, waiting: "" } }),
-    closed,
-  );
-  assert.deepEqual(
-    signalPatch("Notification", idle, { turns: true, marker: { turn_open: false, waiting: "permission" } }),
-    closed,
-  );
-  assert.equal(signalPatch("Notification", idle, { turns: true, marker: closed }), null);
+  ]) {
+    assert.deepEqual(signalPatch("Notification", idle, { turns: true, marker }), closed, JSON.stringify(marker));
+  }
+  // A host that reports no turn's end clears a wait and nothing else.
+  assert.deepEqual(signalPatch("Notification", idle, { turns: false, marker: { waiting: "permission" } }), {
+    waiting: "",
+  });
+  assert.equal(signalPatch("Notification", idle, { turns: false, marker: { waiting: "" } }), null);
 });
 
 test("every stamp is above the last one, also when the clock went back", (t) => {

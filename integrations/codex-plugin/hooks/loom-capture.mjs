@@ -50,7 +50,6 @@ import {
   readStdinJson,
   redactHead,
   redactTail,
-  resolveScope,
   resolveServerUrl,
   resolveToken,
   runHookMain,
@@ -60,7 +59,7 @@ import {
 import { readCache } from "../lib/repo-due.mjs";
 import { commandText, normalizeToolName } from "../lib/shell-command.mjs";
 import { appendRecalledStash, runLedgerEnabled, sessionRunId, servedMemoryKeys } from "../lib/run-hook.mjs";
-import { afterToolProgress } from "../lib/run-progress.mjs";
+import { afterToolProgress, lookupCheckout } from "../lib/run-progress.mjs";
 import { offView } from "../lib/session-switches.mjs";
 import { readJsonFile, removeFile, sessionStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
 
@@ -426,11 +425,16 @@ async function main() {
   const resolvedEvent = event || payload.hook_event_name || "PostToolUse";
   const afterTool = resolvedEvent === "PostToolUse" || resolvedEvent === "PostToolUseFailure";
   const { off } = offView(payload);
+  // The checkout is looked up once, for the run's report and the
+  // observation: a Codex hook runs alone, with no process that shares git's
+  // answers between scripts.
+  let checkout;
+  const checkoutOf = () => (checkout ??= lookupCheckout(payload.cwd));
   // The run's live state first, also off the record, where only the wait it
   // clears or the turn it reopens is sent (lib/run-progress.mjs).
   if (afterTool && planeEnabled("ledger") && runLedgerEnabled()) {
     try {
-      await afterToolProgress(resolvedEvent, payload, { off });
+      await afterToolProgress(resolvedEvent, payload, { off, checkout: checkoutOf });
     } catch {
       /* a lost report heals at the next one */
     }
@@ -470,7 +474,7 @@ async function main() {
     return;
   }
 
-  const scope = resolveScope(payload.cwd);
+  const { scope } = checkoutOf();
   const opts = { token, serverUrl };
 
   if (afterTool && planeEnabled("code")) {

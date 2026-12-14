@@ -2346,15 +2346,20 @@ test("a Stop, an interrupt and an idle prompt close the turn, and a Stop says wh
       const [body] = reports(loom);
       assert.equal(body.turn_open, false, event);
     }
-    // An idle prompt after the turn closed changes nothing, and starts no copy.
+    // An idle prompt after the turn closed reports the end again, under a
+    // newer stamp: the Stop's own report may never have landed.
+    const { seq } = JSON.parse(fs.readFileSync(markerFile(box), "utf8"));
     loom.bodies.length = 0;
     const idle = await runLauncher(
       ["Notification"],
-      env(box, loom.url, dyingCopy(box)),
+      env(box, loom.url),
       payload("Notification", box, { notification_type: "idle_prompt" }),
     );
-    assert.equal(idle.code, 0, idle.stderr);
-    assert.deepEqual(handedOff(box), []);
+    assert.deepEqual(idle, { code: 0, stdout: "", stderr: "" });
+    await until(() => reports(loom).length > 0);
+    const [again] = reports(loom);
+    assert.deepEqual([again.turn_open, again.waiting], [false, ""]);
+    assert.ok(again.signal_seq > seq, `${again.signal_seq} after ${seq}`);
   } finally {
     await loom.close();
     await removeSandbox(box);
@@ -2379,6 +2384,77 @@ test("a question's permission prompt adds nothing to the wait its PreToolUse not
     assert.deepEqual(prompt, { code: 0, stdout: "", stderr: "" });
     assert.deepEqual(handedOff(box), []);
     assert.deepEqual(fs.readFileSync(markerFile(box)), before);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+const RUN_HOOK = path.join(root, "hooks", "loom-run.mjs");
+
+test("a copy's wait report has the hooks' own bound: one the server answers after a second is still answered", async () => {
+  const box = sandbox();
+  begin(box);
+  const loom = await slowLoom({ delays: { "run.progress": 1000 } });
+  try {
+    const hookEnv = env(box, loom.url, { LOOM_HOOK_TIMEOUT_MS: "5000" });
+    const r = await runLauncher(["PermissionRequest"], hookEnv, payload("PermissionRequest", box));
+    assert.deepEqual(r, { code: 0, stdout: "", stderr: "" });
+    assert.ok(await until(() => loom.answered.includes("run.progress")), `dropped before its answer: ${loom.ops}`);
+  } finally {
+    loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("under Codex a wait report prints nothing and gives up within 700 ms on a server that never answers", async () => {
+  const box = sandbox();
+  begin(box);
+  // Held: the server answers nothing.
+  const loom = await heldLoom();
+  try {
+    // A request bound past 700 ms: the cap is the event's, not the install's.
+    const hookEnv = env(box, loom.url, { LOOM_HOOK_TIMEOUT_MS: "5000" });
+    for (const [event, sent] of [
+      ["PermissionRequest", { waiting: "permission" }],
+      ["Interrupt", { waiting: "", turn_open: false }],
+    ]) {
+      loom.bodies.length = 0;
+      const exited = runLauncher([event, "codex"], hookEnv, payload(event, box), { script: RUN_HOOK });
+      await until(() => reports(loom).length > 0);
+      const arrivedAt = Date.now();
+      const r = await exited;
+      // From the report's arrival to the hook's exit: the hook's own wait,
+      // without node's start-up.
+      const spent = Date.now() - arrivedAt;
+      assert.deepEqual(r, { code: 0, stdout: "", stderr: "" }, event);
+      assert.ok(spent < 1200, `${event}: the hook waited ${spent} ms`);
+      const [body] = reports(loom);
+      assert.deepEqual({ waiting: body.waiting, turn_open: body.turn_open }, { turn_open: undefined, ...sent }, event);
+    }
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+test("with the run ledger off an off session's Stop and waits start no copy", async () => {
+  const box = sandbox();
+  offRecord(box);
+  begin(box);
+  const loom = await heldLoom();
+  loom.release();
+  try {
+    const hookEnv = env(box, loom.url, { ...dyingCopy(box), LOOM_NAMESPACE_HEALTH: "off", LOOM_RUN_LEDGER: "off" });
+    for (const [event, extra] of [
+      ["PermissionRequest", {}],
+      ["PostToolUse", CALLS.shellRun],
+      ["Stop", {}],
+    ]) {
+      const r = await runLauncher([event], hookEnv, payload(event, box, extra));
+      assert.deepEqual(r, { code: 0, stdout: "", stderr: "" }, event);
+      assert.deepEqual(handedOff(box), [], event);
+    }
   } finally {
     await loom.close();
     await removeSandbox(box);

@@ -193,9 +193,9 @@ leaves the run. A `namespace` erasure deletes both
 
 ## Before you start
 
-| Capability          | Needs                                                                                                                             | Without it                                                                  |
-| ------------------- | --------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
-| Live state of a run | A Loom token and a client that calls `run.progress`: the plugins at this release, the Python SDK's `run.scope`, or your own calls | A run that reports none reads `unknown` (`no_live_signal`) whatever its age |
+| Capability          | Needs                                                                                                                                   | Without it                                                                  |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| Live state of a run | A Loom token and a client that calls `run.progress`: the Claude Code and Codex plugins, the Python SDK's `run.scope`, or your own calls | A run that reports none reads `unknown` (`no_live_signal`) whatever its age |
 
 ## Live state
 

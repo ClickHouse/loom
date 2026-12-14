@@ -163,6 +163,10 @@ async function main() {
   }
 
   if (event === "SessionEnd") {
+    // The live-state marker goes also where no run was begun: each prompt and
+    // wait wrote it whatever the begin answered. Claude Code's launcher
+    // removes it in the hook.
+    if (inHook) endRunState(sessionId);
     // Read before a request is awaited: loom-session-memory, which runs
     // beside this script, removes the stash.
     const recalled = readRecalledStash(sessionId);
@@ -209,8 +213,6 @@ async function main() {
     // id stays for the other SessionEnd hooks, which run beside this one; the
     // stale-file sweep removes it later.
     writeJsonFile(sp, { run_id: state.run_id });
-    // Claude Code's launcher removes the live-state marker in the hook.
-    if (inHook) endRunState(sessionId);
     if (deadline !== undefined) {
       // Body and state preparation spend the same budget as both requests.
       const remaining = deadline - Date.now();
