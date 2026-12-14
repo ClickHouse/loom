@@ -678,12 +678,12 @@ def _record_fill_outcomes(
 
 
 async def _insert(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """`insert_embedding_rows` of a pass's rows, sent together. When an erasure holds one
-    of their scopes, by its refusal lock (`refusals.RefusalLocked`) or its unfinished
-    ledger row (`refusals.ErasureUnfinished`), they are sent again a namespace at a time,
-    and a namespace the ledger row refuses is sent a session at a time, since a session
-    erasure holds back only its own session's rows: the vectors already paid for land for
-    every other scope, and the held one's stubs wait for the next pass."""
+    """`insert_embedding_rows` of a pass's rows, sent together. When an erasure holds one of
+    their scopes, by its refusal lock (`refusals.RefusalLocked`) or its unfinished ledger
+    row (`refusals.ErasureUnfinished`), they are sent again a namespace at a time, and a
+    namespace that only session erasures refuse is sent a session at a time, since those
+    hold back only their own sessions' rows: the vectors already paid for land for every
+    other scope, and the held one's stubs wait for the next pass."""
     try:
         return await memory_repo.insert_embedding_rows(rows)
     except (refusals.RefusalLocked, refusals.ErasureUnfinished):
@@ -694,9 +694,12 @@ async def _insert(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
             inserted += await memory_repo.insert_embedding_rows(group)
         except refusals.RefusalLocked:
             log.info("embedding worker: an erasure holds %s/%s; its stubs wait", org, namespace)
-        except refusals.ErasureUnfinished:
-            log.info("embedding worker: an erasure holds part of %s/%s", org, namespace)
-            inserted += await _insert_sessions(group)
+        except refusals.ErasureUnfinished as e:
+            if e.whole_namespace:
+                log.info("embedding worker: an erasure holds %s/%s; its stubs wait", org, namespace)
+            else:
+                log.info("embedding worker: an erasure holds part of %s/%s", org, namespace)
+                inserted += await _insert_sessions(group)
     return inserted
 
 
@@ -709,7 +712,10 @@ async def _insert_sessions(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     for (session,), group in sessions.items():
         try:
             inserted += await memory_repo.insert_embedding_rows(group)
-        except (refusals.RefusalLocked, refusals.ErasureUnfinished):
+        except refusals.RefusalLocked:
+            # A page holds the namespace, or a user of these rows, not the session.
+            log.info("embedding worker: an erasure lock holds session %s's stubs", session)
+        except refusals.ErasureUnfinished:
             log.info("embedding worker: an erasure holds session %s; its stubs wait", session)
     return inserted
 

@@ -232,3 +232,29 @@ async def test_a_session_erasure_holds_back_only_its_sessions_vectors(
     ]
     together = ["k1", "k2", "k3"]
     assert [keys for keys in sent if keys] == [together, together, ["k1"], ["k2"], ["k3"]]
+
+
+@pytest.mark.asyncio
+async def test_an_erasure_of_the_whole_namespace_sends_no_session_alone(
+    worker_env, monkeypatch
+) -> None:
+    """A ledger row that reaches every row of the namespace (a namespace or user erasure, or
+    a full page of them) refuses each session's send too: the namespace's stubs wait for the
+    next pass, and no session is sent alone."""
+    from server.memory import store as memory_repo
+    from server.memory.store import refusals
+
+    worker_env["stubs"][:] = [
+        _stub(session_id="s1", memory_key="k1"),
+        _stub(session_id="s2", memory_key="k2"),
+    ]
+    sent: list[list[str]] = []
+
+    async def insert_rows(rows, *a, **kw):
+        sent.append([r["memory_key"] for r in rows])
+        raise refusals.ErasureUnfinished("an erasure holds the namespace", whole_namespace=True)
+
+    monkeypatch.setattr(memory_repo, "insert_embedding_rows", insert_rows)
+    result = await w.run_pass(EmbeddingWorkerConfig(batch_size=10))
+    assert result.embedded == []
+    assert [keys for keys in sent if keys] == [["k1", "k2"], ["k1", "k2"]]

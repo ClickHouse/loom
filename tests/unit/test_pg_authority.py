@@ -4483,29 +4483,37 @@ async def test_a_postgres_error_in_the_last_stub_ends_the_pass_uncounted(
     assert seen["counted"] == [] and seen["released"] == [1]
 
 
+@pytest.mark.parametrize("by", ["lock", "ledger row"])
 @pytest.mark.parametrize("where", ["batch", "alone", "stub"])
 @pytest.mark.asyncio
 async def test_a_pass_releases_an_erased_namespaces_claims_and_goes_on(
-    monkeypatch: pytest.MonkeyPatch, where: str
+    monkeypatch: pytest.MonkeyPatch, where: str, by: str
 ) -> None:
-    """An erasure holding namespace a's refusal lock answers its publishes at once, from
-    a's batch, from a claim sent alone after the batch was refused, or from a spent
-    claim's stub: a's claims are released uncounted and b's are published."""
+    """An erasure holding namespace a, by its refusal lock or by a ledger row that reaches
+    every row of a, answers its publishes at once, from a's batch, from a claim sent alone
+    after the batch was refused, or from a spent claim's stub: a's claims are released
+    uncounted, no other claim of a is sent, and b's are published."""
     from server.memory.app import pg_delivery
     from server.memory.store import refusals
     from server.settings import settings
+
+    def _held() -> Exception:
+        if by == "lock":
+            return refusals.RefusalLocked("an erasure holds the namespace")
+        return refusals.ErasureUnfinished("an erasure holds the namespace", whole_namespace=True)
 
     async def _publish(batch: list[Any]) -> None:
         if batch[0].namespace != "a":
             return
         if where == "alone" and len(batch) > 1:
             raise RuntimeError("ClickHouse refused a row")
-        raise refusals.RefusalLocked("an erasure holds the namespace")
+        raise _held()
 
     seen = _delivery_pass(monkeypatch, _publish)
 
     async def _stub(c: Any, run: Any) -> bool:
-        raise refusals.RefusalLocked("an erasure holds the namespace")
+        seen["stubbed"].append(c.seq)
+        raise _held()
 
     attempts = 0
     if where == "stub":
@@ -4518,7 +4526,9 @@ async def test_a_pass_releases_an_erased_namespaces_claims_and_goes_on(
     ]
     assert await pg_delivery.publish_claims(claims, refused=[]) == (1, 0)
     assert seen["released"] == [1, 2] and seen["counted"] == []
-    assert seen["published"][-1] == [3]
+    published = {"batch": [[1, 2], [3]], "alone": [[1, 2], [1], [3]], "stub": [[3]]}
+    assert seen["published"] == published[where]
+    assert seen["stubbed"] == ([1] if where == "stub" else [])
 
 
 @pytest.mark.parametrize("where", ["batch", "alone", "stub"])
@@ -4554,13 +4564,15 @@ async def test_a_pass_releases_only_the_claims_an_unfinished_erasure_may_reach(
     assert seen["published"] == published[where]
 
 
+@pytest.mark.parametrize("whole", [False, True])
 @pytest.mark.asyncio
 async def test_a_failed_last_publish_counts_when_an_unfinished_erasure_refuses_its_stub(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, whole: bool
 ) -> None:
-    """A claim's last full publish fails, and an unfinished erasure refuses the stub
-    sent in its place: the failed publish counts, unparked, so the next pass finds the
-    claim past the limit and sends only the stub."""
+    """A claim's last full publish fails, and an unfinished erasure refuses the stub sent in
+    its place: the failed publish counts, unparked, so the next pass finds the claim past
+    the limit and sends only the stub. A refusal of the whole namespace then releases the
+    namespace's claims."""
     from server.memory.app import pg_delivery
     from server.memory.store import refusals
     from server.settings import settings
@@ -4577,13 +4589,14 @@ async def test_a_failed_last_publish_counts_when_an_unfinished_erasure_refuses_i
         return len(batch)
 
     async def _stub(c: Any, run: Any) -> bool:
-        raise refusals.ErasureUnfinished("an erasure may reach session s1")
+        raise refusals.ErasureUnfinished("an erasure may reach it", whole_namespace=whole)
 
     monkeypatch.setattr(pg_memory, "record_failure", _record)
     monkeypatch.setattr(pg_delivery, "_publish_stub", _stub)
     claims = [_pass_claim(1, ns="a", attempts=settings.pg_delivery_max_attempts - 1)]
     assert await pg_delivery.publish_claims(claims, refused=[]) == (0, 1)
-    assert seen["counted"] == [1] and parked == [False] and seen["released"] == []
+    assert seen["counted"] == [1] and parked == [False]
+    assert seen["released"] == ([1] if whole else [])
 
 
 @pytest.mark.asyncio

@@ -58,8 +58,14 @@ class RefusalLocked(pg.PostgresUnavailableError):
 
 class ErasureUnfinished(BackendUnavailableError):
     """An unfinished erasure may reach the rows a write checks (`_wait_for_erasures`).
-    Raised before anything is sent: the write was not tried, so a sender counts no
-    attempt for it and holds back only that scope."""
+    Raised before anything is sent: the write was not tried, so a sender counts no attempt
+    for it and holds back only that scope. `whole_namespace` is false only when session
+    erasures refuse it, which reach their own sessions' rows: a send of the namespace's
+    other sessions may land."""
+
+    def __init__(self, message: str = "", *, whole_namespace: bool = False) -> None:
+        super().__init__(message)
+        self.whole_namespace = whole_namespace
 
 
 _CH_SCOPE = (
@@ -452,13 +458,20 @@ def _wait_for_erasures(
 ) -> None:
     """Refuse intake while the policy read lists (units -1) an unfinished erasure that may
     reach rows of `namespace` whose session ids are `sessions` (`scopes.may_cover_intake`),
-    or a full page of them."""
-    erasures = [r for r in rows if int(r["units"]) < 0]
-    if len(erasures) >= _ERASURE_ROWS or any(
-        may_cover_intake(str(r["erasure_type"]), str(r["erasure_value"]), namespace, sessions)
-        for r in erasures
-    ):
-        raise ErasureUnfinished("Memory intake waits for an unfinished erasure that may reach it")
+    or a full page of them. The refusal holds the whole namespace unless only readable
+    session scopes reach the rows."""
+    erasures = [
+        (str(r["erasure_type"]), str(r["erasure_value"])) for r in rows if int(r["units"]) < 0
+    ]
+    full = len(erasures) >= _ERASURE_ROWS
+    if full or any(may_cover_intake(*e, namespace, sessions) for e in erasures):
+        # Asked about no session, only a readable session scope answers no: any other
+        # erasure reaches every row of the namespace.
+        whole = full or any(may_cover_intake(*e, namespace, ()) for e in erasures)
+        raise ErasureUnfinished(
+            "Memory intake waits for an unfinished erasure that may reach it",
+            whole_namespace=whole,
+        )
 
 
 def _sizes(rows: Sequence[Mapping[str, Any]]) -> list[int]:

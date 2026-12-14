@@ -67,6 +67,28 @@ async def test_the_postgres_policy_read_waits_only_for_an_erasure_that_may_reach
         await refusals.check_postgres(conn, [_ROW])
 
 
+@pytest.mark.parametrize(
+    ("erasures", "whole"),
+    [
+        ([("session", '{"namespace": "n", "session_id": "s1"}')], False),
+        ([("session", '{"namespace": "n", "session_id": "s1"}'), ("namespace", "n")], True),
+        ([("user_id", "someone-else")], True),
+        ([("session", "{")], True),
+        ([("namespace_list", f'["other-{i}"]') for i in range(refusals._ERASURE_ROWS)], True),
+    ],
+)
+def test_only_session_erasures_refuse_part_of_a_namespace(
+    erasures: list[tuple[str, str]], whole: bool
+) -> None:
+    """A readable session scope reaches only its own session's rows, so a sender may send
+    the namespace's other sessions; any other refusal, a full page included, holds back
+    every row of the namespace."""
+    rows = [{"units": -1, "erasure_type": t, "erasure_value": v} for t, v in erasures]
+    with pytest.raises(refusals.ErasureUnfinished) as refused:
+        refusals._wait_for_erasures(rows, "n", frozenset({"s1", "s2"}))
+    assert refused.value.whole_namespace is whole
+
+
 class _Locks:
     """Records each statement: a lock as its function and scope, a try of several names
     as its function and their scopes, a SET as itself. The scope `refuse` is held: a try
