@@ -171,7 +171,7 @@ def _refused(e: PreconditionFailed | Locked, key: str) -> tuple[int, list[str]]:
         ]
     if e.code == "EXPIRED":
         return 1, [f"{key} has expired; nothing was changed."]
-    return 1, [f"{key} was not changed: {detail.get('message') or e}"]
+    return 1, [f"{key} was not changed: {_line(detail.get('message') or e)}"]
 
 
 def _answered(answer: dict[str, Any], args: argparse.Namespace, key: str) -> list[str]:

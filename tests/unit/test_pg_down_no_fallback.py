@@ -214,9 +214,10 @@ _SIGNED_IN = (
 )
 _STATIC = "answers from the deployment's configuration"
 _DOCUMENTS_DROPPED = (
-    "its memory rows are ClickHouse's copy of live rows, read without the barrier; its "
-    "documents part asks Postgres for the heads of its page and is dropped, noted, while "
-    "Postgres does not answer"
+    "finds no memory row for the file in the test's ClickHouse, so it asks Postgres for no "
+    "head of one (a row found is kept only by its Postgres head, and the read answers 503); "
+    "its documents part asks Postgres for the heads of its page and is dropped, noted, "
+    "while Postgres does not answer"
 )
 
 EXEMPT: dict[str, str] = {

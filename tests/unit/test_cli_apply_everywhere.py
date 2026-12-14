@@ -323,6 +323,14 @@ def test_identity_option_replaces_wildcard(
             {"message": "the memory is locked"},
             "test_policy_this_session was not changed: the memory is locked",
         ),
+        # The message quotes the lock's reason, its writer's text: a line break or a
+        # control character in it is shown escaped, as one in the key is.
+        (
+            423,
+            "LOCKED",
+            {"message": "locked (rotate\nfirst\x1b[2J)"},
+            "test_policy_this_session was not changed: locked (rotate\\nfirst\\x1b[2J)",
+        ),
     ],
 )
 def test_refusal_texts(
