@@ -42,8 +42,8 @@ SDK_COMMANDS = {
     "merges of an agent's near-duplicates and merge the clusters named by hash; make a "
     "memory kept for one session, branch or person apply everywhere; list, dismiss and "
     "undecline user corrections (`loom memory --help`).",
-    "namespace": "List the namespaces you reach and whether each is in your sessions "
-    "(`loom namespace --help`).",
+    "namespace": "List the namespaces you reach, show and set a namespace's settings, list "
+    "and apply its tune drafts, and take a namespace up (`loom namespace --help`).",
     "instructions": "Render one instruction file into the files other coding agents read, "
     "and check the copies for drift (`loom instructions --help`).",
     "repo-group": "List, set and delete the repository groups of an org: named sets of code "

@@ -218,6 +218,8 @@ async def _add_public_counts(
 @admin_router.get("/v1/admin/workers.status")
 async def admin_workers_status() -> WorkersStatusOutput:
     """Each background worker's configuration, state and most recent pass.
+    `outside_mode` names the mode a disabled worker runs under when this process is not
+    in it.
 
     The union of this process's registry and the latest `loom.worker_status` row per worker
     from ClickHouse, freshest report first — under blue/green the web tier runs no worker, so
@@ -264,6 +266,7 @@ async def admin_workers_status() -> WorkersStatusOutput:
             "idle_interval_seconds": m["idle_interval_seconds"],
             "disabled_reason": reason,
             "disabled_detail": detail,
+            "outside_mode": mode,
             "description": descriptions.get(name) or None,
         }
         out[name] = {**base, **snapshot.get(name, {})}

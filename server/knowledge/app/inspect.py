@@ -1243,7 +1243,9 @@ class _Inspect:
         # not served: the row's owner alone
         i = self.inp
         key = (i.namespace, i.source_uri)
-        page = await marks_read.marks_for(i.org, [key], tracking=False, history=True)
+        page = await marks_read.marks_for(
+            i.org, [key], tracking=False, history=True, replaced_by=True
+        )
         served = marks_read.served(page)[key]
         row = None
         if any(m.closed is None for m in served.marks):

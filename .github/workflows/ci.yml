@@ -1631,6 +1631,7 @@ jobs:
           tests/integration/test_memory_promote.py
           tests/integration/test_memory_search.py
           tests/integration/test_upstream_notes.py
+          tests/integration/test_search_heads_pg.py
           tests/integration/test_write_statement_shapes.py
           tests/integration/test_query_vector_once.py
           tests/integration/test_served_status_fixture.py
@@ -1647,6 +1648,7 @@ jobs:
           tests/integration/test_blacklist.py
           tests/integration/test_idempotency.py
           tests/integration/test_memory_move_rename.py
+          tests/integration/test_move_edges.py
           tests/integration/test_history_rejection_reason.py
           tests/integration/test_redact_clears_rejection_reason.py
           tests/integration/test_graph_walk_support.py
@@ -1654,6 +1656,7 @@ jobs:
           tests/integration/test_suites_postgres.py
           tests/integration/test_erasure.py
           tests/integration/test_erasure_mirror_mark.py
+          tests/integration/test_erasure_ledger_fences_pg.py
           tests/integration/test_sql_surface_live_ch.py
           tests/integration/test_pg_clickhouse_live_ch.py
           tests/integration/test_cell_tenancy_pg.py

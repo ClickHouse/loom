@@ -79,9 +79,9 @@ claude plugin install clickhouse-loom@loom \
 
 | Mode             | The hooks                                                                             | The MCP entry lists                                                  |
 | ---------------- | ------------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
-| `both` (default) | capture the session, recall memory and answer from the code index                     | 19 tools: the `coding` toolset without four of its tools             |
+| `both` (default) | capture the session, recall memory and answer from the code index                     | 20 tools: the `coding` toolset without four of its tools             |
 | `memory`         | capture the session and recall memory; no request reaches the code index              | 7 tools: the listing without its code tools, and the duplicate check |
-| `code`           | answer from the code index; nothing of the session is captured, recalled or extracted | 13 tools: the code tools alone                                       |
+| `code`           | answer from the code index; nothing of the session is captured, recalled or extracted | 14 tools: the code tools alone                                       |
 
 - **`code`** is for a session that wants the index and no memory. The hooks
   record no tool call, chat turn, brief or note and hand the server no session

@@ -735,12 +735,21 @@ describe("Assistant: the worklist card", () => {
     const errors = vi.spyOn(console, "error").mockImplementation(() => {});
     // A memory and a document that share a key, an agent and a state.
     const same = { target_key: "glossary/sla", label: "glossary/sla", ref: "", agent: "-" };
+    // One row resting on two changed upstreams, and on one of them by two relations.
+    const rests = { kind: "upstream_changed", target_kind: "memory", target_key: "decisions/db", ref: "m-1" };
     const card = await openWorklist({
       ...WORKLIST,
-      kinds: [...WORKLIST.kinds, kind("audit_note", 2)],
-      entries: [entry({ ...same, target_kind: "memory" }), entry({ ...same, target_kind: "document" })],
+      kinds: [...WORKLIST.kinds, kind("audit_note", 2), kind("upstream_changed", 3)],
+      entries: [
+        entry({ ...same, target_kind: "memory" }),
+        entry({ ...same, target_kind: "document" }),
+        entry({ ...rests, upstream: { key: "assumption/pg", relation: "depends_on" } }),
+        entry({ ...rests, upstream: { key: "assumption/pg", relation: "derived_from" } }),
+        entry({ ...rests, upstream: { key: "assumption/cache", relation: "depends_on" } }),
+      ],
     });
     expect(rowsOf(card, "Audit note")).toHaveLength(2);
+    expect(rowsOf(card, "Upstream changed")).toHaveLength(3);
     const duplicates = errors.mock.calls.filter((call) => call.map(String).join(" ").includes("same key"));
     errors.mockRestore();
     expect(duplicates).toEqual([]);

@@ -114,10 +114,10 @@ An explicit `LOOM_MCP_ALWAYS_LOAD_TOOLS` list controls loading on every profile.
 It marks tools the listing carries and adds none: on the listing of code tools
 alone, a named tool outside the code tools is not listed.
 
-The entries of `loom_code_read` and `loom_op` set `_meta["anthropic/maxResultSizeChars"]`
-to 100,000, on every listing that carries them: a client that saves a long text
-result to a file and hands the model its path (Claude Code past 50,000 characters)
-shows a long reply of these tools inline.
+The entries of `loom_code_read`, `loom_code_rename_plan` and `loom_op` set
+`_meta["anthropic/maxResultSizeChars"]` to 100,000, on every listing that carries
+them: a client that saves a long text result to a file and hands the model its path
+(Claude Code past 50,000 characters) shows a long reply of these tools inline.
 
 Compact coding connections list grep's main inputs for reading enclosing
 definitions. Use `mode: "files"` to list matching paths. Where `loom_op` is
@@ -434,6 +434,11 @@ result. `Operation.mcp_tool` names it, so no second `loom_search_query` tool is
 listed or callable. See
 [unified search](../features/unified-search.md#searchquery-over-http-and-the-sdks).
 
+`loom_search` passes a document search its query, `top_k`, `tags` and
+`namespace_scope`. Passages filtered by a document's date, folder, format, block type
+or every one of several tags come from `knowledge.search`, called by name through
+`loom_op` on a curated listing.
+
 `reviewed_only: true` keeps only the memory rows a person other than their writer
 verified. The answer's text counts the memory hits as verified by another person and
 names what was not searched,
@@ -455,14 +460,14 @@ The structured result keeps the hit's `use_guidance.definition_dispute`, as the
 the same items.
 
 **Hidden ops** (`_MCP_HIDDEN_OPS` in `server/operations/toolsets.py`) are neither
-listed nor callable over MCP: the per-store searches `loom_search` replaces
-(`memory.search`, `knowledge.search`, `conversation.search`), the learnings review
+listed nor callable over MCP: `memory.search`, which `loom_search`
+replaces, the learnings review
 queue, the conflict queue's suggestions and allowlist, snapshot and restore, policy
 administration, audit and cost dashboards, code-index ingest, adding a repository to the
 code index and setting who reads it. A call to one answers `isError` with code
 `OP_NOT_ON_MCP` and what to use
 instead. They stay reachable over HTTP and the SDKs. On the `assistant` toolset
-`memory.search` and `knowledge.search` are listed and callable, and a call to any
+`memory.search` is listed and callable, and a call to any
 other hidden op answers `UNKNOWN_OP`. The rule for hiding an op: would a typical end
 user, not an operator, reach for it in chat? A namespace-wide view can be hidden
 while a variant bounded to the caller stays on MCP: `namespace.list` is hidden and
@@ -504,7 +509,7 @@ routes read ops only.
 | Toolset     | Lists                                                                                                                                                                                                                                                                                                                                                                                                                                              | For                                            |
 | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------- |
 | `core`      | The memory loop: `memory.set/update/delete/pin/get/history/apply/lock`, `blacklist.add`, `context.pack`. Every other op runs through `loom_op`; no tool listed on `core` logs conversation turns. The code tools join with `LOOM_MCP_CODE_TOOLS=true`.                                                                                                                                                                                             | chat clients (the default)                     |
-| `coding`    | `memory.set/update/get/delete`, `working_memory.set`, `context.pack`, the code tools (`code.search`, `grep`, `enclosing`, `ask`, `symbol`, `outline`, `callers`, `context_pack`), `tracker.duplicate_check`, `code.bisect_candidates`, `code.pr_check`, `code.impact`, `code.read`, `code.edit_context`.                                                                                                                                           | coding agents                                  |
+| `coding`    | `memory.set/update/get/delete`, `working_memory.set`, `context.pack`, the code tools (`code.search`, `grep`, `enclosing`, `ask`, `symbol`, `outline`, `callers`, `context_pack`), `tracker.duplicate_check`, `code.bisect_candidates`, `code.pr_check`, `code.impact`, `code.read`, `code.edit_context`, `code.rename_plan`.                                                                                                                       | coding agents                                  |
 | `tracker`   | `tracker.answer`, `binding`, `component`, `duplicate_check`, `flaky`, `item`, `links`, `release`, `similar`, `test_signal`, plus `code.bisect_candidates`, `code.pr_check`, `code.impact`.                                                                                                                                                                                                                                                         | sessions working a failing test, crash or PR   |
 | `tasks`     | `task.pull/create/complete/fail/wont_do/defer/heartbeat/updates/list/get`, `inbox.list`.                                                                                                                                                                                                                                                                                                                                                           | a session acting as an agent with a task inbox |
 | `atomic`    | `memory.set/get/delete/ask`, `working_memory.set/append`, `run.begin/complete`.                                                                                                                                                                                                                                                                                                                                                                    | minimal, policy-shaped agents                  |
@@ -624,8 +629,9 @@ that serves it, and give it a `viewer` token in any case. On it:
   A call that names no kind answers every kind's `total` and no rows, a call that names
   one kind adds five of its rows, and a call that names two is refused with
   `VALIDATION_FAILED`, where the op over HTTP lists up to 100 rows of every kind.
-  `memory.search` and `knowledge.search`, which the other
-  listings leave to `loom_search`, are listed here so an answer can come from one plane
+  `memory.search`, which the other listings leave to `loom_search`, and
+  `knowledge.search`, which `all` and `readonly` list and the other listings call by
+  name through `loom_op`, are listed here so an answer can come from one plane
   at a time. A `knowledge.search` hit names
   its `source_uri`, heading breadcrumb (`section`) and the `revision` its passage was
   written as (0 when none was recorded), and an ingested file's hit its `locator`. The

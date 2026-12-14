@@ -112,8 +112,8 @@ class KeyRows:
 def key_rows(read: upstream.KeysRead, key: str, now: datetime) -> KeyRows:
     """`key`'s rows in `read`. Under the Postgres authority a row whose head the
     ClickHouse history does not hold yet (a first write answers at its commit, before
-    its flush) counts as written and live: such a key is never called unknown, and an
-    edge to it is never removed."""
+    its flush) counts as written and live (`upstream.live_identities`): such a key is
+    never called unknown, and an edge to it is never removed."""
     versions = read.versions.get(key, [])
     heads: dict[str, Version] = {}
     for v in versions:
@@ -123,10 +123,10 @@ def key_rows(read: upstream.KeysRead, key: str, now: datetime) -> KeyRows:
         (v for v in heads.values() if not alive(v, now)), key=lambda v: v.version, reverse=True
     )
     named = (v.superseded_by or v.duplicate_of for v in departed)
-    behind = any(key_id[3] == key for key_id in upstream.lagging_ids(read.versions, read.heads))
+    live = bool(upstream.live_identities(read, key, now))
     return KeyRows(
-        written=bool(versions) or behind,
-        live=behind or any(alive(v, now) for v in heads.values()),
+        written=bool(versions) or live,
+        live=live,
         replaced=tuple(dict.fromkeys(i for i in named if i)),
     )
 

@@ -730,6 +730,9 @@ async def handle_memory_restore(input: MemoryRestoreInput) -> MemoryRestoreOutpu
             tombstoned_at=None,
             invalid_at=_invalid_at_after_restore(existing),
             expires_at=None,
+            # A move's tombstone names the row it moved to; the restored row stays at its
+            # key. A deleted duplicate keeps naming its original.
+            duplicate_of=existing.duplicate_of if existing.status == "duplicate" else "",
         )
         # Its search document mirrors the delete's logic, for every memory type.
         mirror = functools.partial(

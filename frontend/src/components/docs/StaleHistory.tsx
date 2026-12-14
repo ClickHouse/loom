@@ -2,7 +2,7 @@ import { useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import type { CloseOut, MarkOut } from "../../api/knowledge";
 import { staleHistory } from "../../api/livingDocs";
-import { docsText, type DocsTextKey, shortCommit } from "../../lib/docsText";
+import { docsText, type DocsTextKey, linkedName, shortCommit } from "../../lib/docsText";
 import { errorLine } from "../../lib/errorWords";
 import { useAbortableEffect } from "../../lib/hooks";
 import { markTone, trustLabel } from "../../lib/trust";
@@ -36,8 +36,17 @@ export function howLine(closed: CloseOut): string {
   return [how, [commit, author].filter(Boolean).join(" ")].filter(Boolean).join(" · ");
 }
 
-function Episode({ mark }: { mark: MarkOut }) {
-  const anchors = (mark.parts ?? []).map((p) => p.declared || p.key);
+/** What an episode names: a code part's declaration, or the title or address of a source
+ *  part's source the caller reads (a source part declares nothing). */
+function partNames(mark: MarkOut, pageNs: string): { key: string; name: string }[] {
+  const parts = mark.parts ?? [];
+  if (mark.cause === "code") return parts.map((p) => ({ key: p.key, name: p.declared || p.key }));
+  return parts.flatMap((p) => (p.source?.readable ? [{ key: p.key, name: linkedName(p.source, pageNs) }] : []));
+}
+
+function Episode({ mark, pageNs }: { mark: MarkOut; pageNs: string }) {
+  const names = partNames(mark, pageNs);
+  const Name = mark.cause === "code" ? "code" : "span";
   const commits = commitLine(mark);
   return (
     <li className="space-y-1 border-b border-border py-2 last:border-b-0">
@@ -46,12 +55,12 @@ function Episode({ mark }: { mark: MarkOut }) {
         {!mark.closed && <Badge text={trustLabel(mark)} state={markTone(mark)} size="sm" />}
         <span className="font-semibold text-text">{sectionName(mark)}</span>
       </div>
-      {anchors.length > 0 && (
+      {names.length > 0 && (
         <p className="m-0 text-text-muted">
-          {anchors.map((a) => (
-            <code key={a} className="mr-2">
-              {a}
-            </code>
+          {names.map((n) => (
+            <Name key={n.key} className="mr-2">
+              {n.name}
+            </Name>
           ))}
         </p>
       )}
@@ -84,9 +93,9 @@ type Read = { marks: MarkOut[]; more: boolean } | { error: unknown } | "unread" 
 function HistoryList({ place, sourceUri }: StaleHistoryProps) {
   const [read, setRead] = useState<Read>(null);
   useAbortableEffect(
-    async (signal, live) => {
+    async (_signal, live) => {
       try {
-        const answer = await staleHistory(place, sourceUri, { signal });
+        const answer = await staleHistory(place, sourceUri);
         if (live()) setRead(answer ?? "unread");
       } catch (error) {
         if (live()) setRead({ error });
@@ -102,7 +111,7 @@ function HistoryList({ place, sourceUri }: StaleHistoryProps) {
     <>
       <ul className="m-0 list-none p-0 text-xs">
         {read.marks.map((m) => (
-          <Episode key={`${m.mark_id}:${m.since}`} mark={m} />
+          <Episode key={`${m.mark_id}:${m.since}`} mark={m} pageNs={place.namespace} />
         ))}
       </ul>
       {read.more && <p className="m-0 text-xs text-text-muted">{docsText("ui.history.more")}</p>}
@@ -115,9 +124,9 @@ export interface StaleHistoryProps {
   sourceUri: string;
 }
 
-/** Every stale episode of the document, newest first: its section, anchors and commits,
- *  an open one's class, when it opened and closed, how and by whom, with the person's note.
- *  Read on first open. */
+/** Every stale episode of the document, newest first: its section, anchors or sources and
+ *  commits, an open one's class, when it opened and closed, how and by whom, with the
+ *  person's note. Read on first open. */
 export function StaleHistory(props: StaleHistoryProps) {
   return (
     <FoldedPanel name="stale_history" label={docsText("ui.history.title")}>

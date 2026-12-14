@@ -27,6 +27,7 @@ from server.knowledge.api.models_anchors import (
     AnchorWarningOut,
     AutomaticOut,
     CoverageOnly,
+    LinkWarningOut,
     MarkOut,
 )
 from server.knowledge.api.models_knowledge import KnowledgeOutlineOutput, _OutlineEntry
@@ -43,6 +44,7 @@ from server.knowledge.domain.anchor_grammar import (
 from server.knowledge.domain.anchor_plan import derived
 from server.knowledge.domain.anchor_rows import AnchorRow
 from server.knowledge.domain.chunking import Chunk
+from server.knowledge.domain.document_links import LinkWarning
 from server.knowledge.domain.sections import (
     DOCUMENT_KEY,
     DocSection,
@@ -146,6 +148,17 @@ def served(
 def warning_out(w: AnchorWarning) -> AnchorWarningOut:
     """`w` on the wire, with its sentence."""
     return AnchorWarningOut.model_validate(w.as_json() | {"text": mark_notes.warning_text(w)})
+
+
+def link_warning_out(w: LinkWarning) -> LinkWarningOut:
+    """`w` on the wire, with its sentence."""
+    return LinkWarningOut(
+        code=w.code,
+        key=w.key,
+        declared=w.declared,
+        detail=w.detail,
+        message=mark_notes.link_warning_text(w),
+    )
 
 
 def _warning_served(w: AnchorWarning, *, reads_scope: bool) -> AnchorWarningOut:

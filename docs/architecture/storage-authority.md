@@ -1129,6 +1129,16 @@ ClickHouse retrieves and ranks; Postgres says what is current
   or successor `memory.get` and `memory.list` name, are read from the heads too. Each read
   applies its status and the reader's scope before it picks the newest copy of an id, as the
   ClickHouse statement does, so an id held under two keys answers alike in both modes.
+- **Chunk parents, usage counters and set-chunk values** are read from the heads, not from
+  `loom.memory`. The chunk leg reads its chunks' parent heads by agent, user, session and
+  key, a blank user or session read as `-`: it drops a chunk whose parent has a head the
+  read would not serve, and keeps one whose parent has none. A chunk whose session has no
+  digest takes the newest dates over the live heads of its parent's key under any identity
+  ([`memory.search`](memory-architecture.md#memorysearch)). `include_usage` reads the served
+  keys' live heads by namespace and key, inside the reader's user and session, the evidence
+  count the greater of the head's and its `loom.memory_usage_counters` row's. A set chunk is
+  matched against its row's head. A failed head read leaves out the chunk rows, the counters
+  or the set chunks it was for, noted in `degraded`, as a failed ClickHouse read does.
 - **Refill.** Dropped hits are replaced from the ranked remainder, one round of at most
   a page, without the assembler's per-key, per-session and token caps; the response's
   `stale_dropped` counts them, so a short page says why. A parked page is checked the
@@ -1564,6 +1574,31 @@ its worker confirmed, fails as retryable while one is unconfirmed, marks nothing
 `erasure_ledger.pg_steps` and is never part of a restore replay; an owner's deletion
 makes the same pass before it deletes the subject's rows. Under the
 ClickHouse authority the saga has no Postgres step and the census no Postgres rows.
+
+A reader that must not keep or serve what an erasure removes checks a fence
+(`server/erasure/app/ledger_reads.py`): the erasures unfinished since it started, all of an
+organization's (`unfinished_since`) or those that may reach one namespace
+(`unfinished_reaching`), or the namespace erasures that will still run
+(`open_namespace_erasures`). Under the Postgres authority each fence is one read of
+`loom.erasure_ledger` through the index `erasure_ledger_unfinished` on
+`(org, completed_at)`: the rows with no completion, abandoned ones among them, and those
+completed since the reader started, less the clock margin, are two ranges of it, and the
+write path's reads of the open rows use it too. The row is written before the saga's first
+step and completed after its last, so the fence holds while any step may run, and a
+completion the saga could not record leaves the row open until the recovery pass copies it.
+The row follows ClickHouse's: each `in_progress` checkpoint of a run clears an abandonment
+after ClickHouse's checkpoint lands, so the recovery pass, which reads ClickHouse with
+sequential consistency, finds none to copy back, and a completion replaces one.
+`loom erasure-re-verify --resume` writes that checkpoint before the first step of an
+abandoned saga it runs again. The recovery pass abandons a saga whose attempts are spent once
+its row has had no checkpoint for 300 seconds, so a run whose step takes longer reads as
+abandoned in either mode until its next checkpoint, as it does after a pass that read
+ClickHouse just before one: for that time the fences that leave abandoned sagas out
+(`unfinished_reaching` with `skip_abandoned`, `open_namespace_erasures`) miss the run. A
+completed row is swept after `LOOM_ERASURE_LEDGER_DAYS`, an unfinished one only once
+ClickHouse's ledger TTL (90 days) would drop it, since ClickHouse's fences hold on it until
+then. Under the ClickHouse authority each fence reads `loom.erasure_requests` with `FINAL`
+and sequential consistency.
 
 Under the Postgres authority `namespace.snapshot` reads the heads the authority holds,
 so a delete ClickHouse has not published, or never will (a parked delivery), is not

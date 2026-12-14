@@ -316,6 +316,53 @@ describe("ReportProblemDialog", () => {
     expect(await axeViolations(box)).toEqual([]);
   });
 
+  // Fails when a report sends a reference its filer was not shown, when the reference is
+  // not the result's, or when a report with no result gains an `evidence` key.
+  it("cites a schema check result and says so", async () => {
+    const resultId = "0b6f3d52-9a41-4c1e-8f27-5d3c9e7a1b04";
+    serve({ "knowledge.reports.submit": () => filed() });
+    const { user } = open({
+      place: PLACE,
+      target: { kind: "document", uri: URI },
+      read: { write: { kind: "document", docId: "doc-7", revision: 3 } },
+      checkResult: resultId,
+    });
+    const box = await dialog();
+    expect(within(box).getByText("This report cites the schema check result on screen.")).toBeVisible();
+    await file(user);
+    expect(await screen.findByText("Problem report filed")).toBeVisible();
+    expect(submits()).toHaveLength(1);
+    expect(submits()[0].body).toEqual({
+      ...PLACE,
+      kind: "outdated",
+      target_kind: "document",
+      target_key: URI,
+      target_doc_id: "doc-7",
+      target_version: 3,
+      problem: "The window moved to Tuesday.",
+      evidence: [`schema_check:${resultId}`],
+    });
+    cleanup();
+    calls = [];
+    // Without a result the form says nothing of one and the report cites none.
+    const plain = open();
+    expect(await dialog()).not.toHaveTextContent("cites the schema check result");
+    await file(plain.user);
+    await waitFor(() => expect(submits()).toHaveLength(1));
+    expect("evidence" in submits()[0].body).toBe(false);
+  });
+
+  // Fails when the host's label is not the button's text, or replaces the item's name in
+  // its accessible name.
+  it("names its button by the label it is given", async () => {
+    serve({});
+    render(<ReportProblemButton {...MEMORY} label="Report this result…" />);
+    const button = screen.getByRole("button", { name: "Report this result…: deploy_window" });
+    expect(screen.queryByRole("button", { name: /^Report a problem/ })).toBeNull();
+    await userEvent.click(button);
+    expect(await dialog()).toHaveAccessibleName("Report a problem · deploy_window");
+  });
+
   // Chaos: the item holds another write now. Fails when the dialog reads the item again
   // and files the newer revision, or says the report was filed.
   it("shows that the item changed and files nothing", async () => {

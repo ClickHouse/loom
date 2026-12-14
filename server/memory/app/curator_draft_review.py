@@ -24,6 +24,7 @@ from server.memory.api.models_learnings import LearningsReviewInput, ListedDecis
 from server.memory.app.provenance import deciding_actor
 from server.memory.domain import curator
 from server.memory.domain.definitions import CURATOR_DRAFT_KIND, CURATOR_DRAFT_MIGRATION
+from server.memory.domain.delete_marks import trace_body
 from server.memory.domain.grounding import CITED
 from server.tasks.domain.session_runs import PASS_AGENT
 
@@ -291,9 +292,10 @@ def outcome_known(refusal: Exception) -> bool:
 def candidate_of(agent: str, source_trace: str) -> str:
     """The candidate id the row of an accepted draft names; '' for any other row, one
     whose trace a caller wrote with no id in it included."""
-    if agent != PASS_AGENT or not source_trace.startswith(TRACE):
+    trace = trace_body(source_trace)
+    if agent != PASS_AGENT or not trace.startswith(TRACE):
         return ""
     try:
-        return str(uuid.UUID(source_trace.removeprefix(TRACE)))
+        return str(uuid.UUID(trace.removeprefix(TRACE)))
     except ValueError:
         return ""
