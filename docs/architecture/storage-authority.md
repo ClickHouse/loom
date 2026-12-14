@@ -385,7 +385,7 @@ content.
 
 `loom.memory_journal`, `loom.memory_journal_floor`, `loom.memory_vector_stage`,
 `loom.memory_redactions` and the deliveries' `committed_at` (nullable) and `isolate`
-columns come with migration 041, and no build writes them yet: their erasers and the
+columns come with migration 042, and no build writes them yet: their erasers and the
 redaction ship first, so a build serving beside their first writer leaves no row of it
 behind.
 
