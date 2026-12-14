@@ -1375,6 +1375,42 @@ describe("The skill editor", () => {
     ]);
   });
 
+  // Fails if an entry the person added stays as a second line once a conflict shows a
+  // newer revision that cites it, or if the next save names it twice.
+  it("lists once an added entry the newer revision already cites", async () => {
+    vi.mocked(getLatestSkill).mockResolvedValue(citing([RUN]));
+    vi.mocked(saveSkill).mockResolvedValueOnce({
+      ...SAVED,
+      written: false,
+      conflict: true,
+      revision: 3,
+      current: { revision: 3, content_sha256: "c".repeat(64) },
+    });
+    const theirs: SkillEvidenceEntry = { position: 1, kind: "run", namespace: "team", id: "run-9", available: true };
+    vi.mocked(getSkill).mockResolvedValueOnce({
+      ...citing([theirs]),
+      revision: 3,
+      history: [...HISTORY, act("save", 3)],
+    });
+    const closed = vi.fn();
+    const dialog = await openEditor(closed);
+    const user = userEvent.setup();
+    await user.click(citeButton());
+    await citeById("run-9");
+    await citeById("run-7");
+    await live();
+    await user.click(saveButton());
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(/The latest revision of deploy-notes is/);
+    expect(box("run-9")).toHaveAttribute("aria-checked", "true");
+    expect(within(group(dialog)).queryByRole("button", { name: "Remove run run-9" })).toBeNull();
+    expect(within(group(dialog)).getByRole("button", { name: "Remove run run-7" })).toBeInTheDocument();
+
+    await live();
+    await user.click(saveButton());
+    await waitFor(() => expect(closed).toHaveBeenCalledWith(true));
+    expect(vi.mocked(saveSkill).mock.calls[1]).toEqual([TEAM, FILES, 3, { evidence: [named(theirs), added("run-7")] }]);
+  });
+
   describe("started from memories", () => {
     const BUILT =
       "---\nname:\ndescription:\n---\n\n## deploy-steps\n\nRun the migration first.\n\n## rollback\n\nRevert, then tell the channel.\n";

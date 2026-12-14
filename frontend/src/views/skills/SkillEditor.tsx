@@ -141,6 +141,10 @@ function baseOf(detail: SkillDetail): Base {
  *  the last save refused. */
 type Added = SkillEvidence & { refused?: boolean };
 
+/** Whether two entries name one row. */
+const sameRow = (a: SkillEvidence, b: SkillEvidence) =>
+  a.kind === b.kind && a.namespace === b.namespace && a.id === b.id;
+
 /** The cited entries a save names: the ones the revision cites that exist and were left
  *  checked. Null for a revision that names none: its save sends no evidence unless the
  *  person added an entry. `dropped` holds the positions the person unchecked. */
@@ -336,9 +340,12 @@ export function SkillEditor({
           setHeldCites(held.cited.count);
           setConflict(answer.name);
         } else if (newer.found) {
-          // The entries shown are the newer revision's: the selection starts again from them.
-          setBase(baseOf(newer));
+          // The entries shown are the newer revision's: the selection starts again from them,
+          // and an entry the person added that it already cites is listed once, as its own.
+          const theirs = baseOf(newer);
+          setBase(theirs);
           setDropped(new Set());
+          setAdded(sent.filter((entry) => !theirs.cited.entries.some((cited) => sameRow(cited, entry))));
           setConflict(answer.name);
         } else {
           // What an earlier conflict showed is no longer the latest revision.
@@ -493,11 +500,7 @@ export function SkillEditor({
                 onTyped={setCiteId}
                 busy={busy}
                 full={cites >= SKILL_EVIDENCE_MAX}
-                cites={(kind, id) =>
-                  [...base.cited.entries, ...added].some(
-                    (e) => e.kind === kind && e.namespace === namespace && e.id === id,
-                  )
-                }
+                cites={(kind, id) => [...base.cited.entries, ...added].some((e) => sameRow(e, { kind, namespace, id }))}
                 onAdd={(entry) => setAdded((held) => [...held, entry])}
                 opener={citeButton}
               />
