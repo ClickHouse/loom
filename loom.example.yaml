@@ -6411,7 +6411,7 @@ settings:
   # Milliseconds a memory.set or memory.bulk_set keeps re-reaching its verdict while
   # writes commit in its namespace (each round adds only those writes) before answering
   # 503 ADMISSION_CONTENDED: the bound on how far a namespace's admissions may queue.
-  # Its wait for those writes to reach search, to measure them, ends there too (503
+  # Its wait to measure the gap on ClickHouse's copy ends there too (503
   # PROJECTION_BEHIND). [restart]
   # pg_admission_deadline_ms: 3000
 
@@ -6432,9 +6432,10 @@ settings:
   # publishing them; the delivery worker publishes the rest. [restart]
   # pg_admission_help_rows: 20
 
-  # Milliseconds an admission waits for earlier commits in its scope to reach search
-  # before answering 503 PROJECTION_BEHIND; a diagnostic report waits as long, then
-  # reads on and names `projection` in `skipped`. [restart]
+  # Milliseconds a read or a check waits for earlier commits in its scope to reach
+  # search before answering 503 PROJECTION_BEHIND; a diagnostic report waits as long,
+  # then reads on and names `projection` in `skipped`. A write's wait to measure its gap
+  # on ClickHouse's copy ends at LOOM_PG_ADMISSION_DEADLINE_MS instead. [restart]
   # pg_projection_wait_ms: 2000
 
   # The most deliveries one backlog reading counts per source (`loom.pg.backlog`,

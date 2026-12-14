@@ -294,7 +294,7 @@ class _SetWrite:
     policy: dict[tuple[str, str], int] = field(default_factory=dict)
     peer_rows: list[dict[str, Any]] | None = None
     # time.monotonic() past which its verdict rounds stop (LOOM_PG_ADMISSION_DEADLINE_MS
-    # from the first): a commit's wait for the gap rows it measures ends there too.
+    # from the first): a commit's wait to measure its gap on ClickHouse ends there too.
     admission_deadline: float | None = None
     # A committed write's publication or receipt failure, raised after its follow-ups.
     pending: pg_lease.PublicationPending | BackendUnavailableError | None = None
@@ -363,6 +363,7 @@ async def commit_set_rows(
         pg_admission.restart_on_policy(moved.generations)
         absorbed = None
         if semantic and w.peer_rows is not None and not isinstance(moved, PeerErased):
+            assert w.admission_deadline is not None  # set where its verdict rounds start
             absorbed = await pg_admission.absorb(
                 captured=admission.generations,
                 moved=moved.generations,

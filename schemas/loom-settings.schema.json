@@ -6825,7 +6825,7 @@
           "default": 3000,
           "minimum": 100,
           "type": "integer",
-          "description": "Milliseconds a memory.set or memory.bulk_set keeps re-reaching its verdict while writes commit in its namespace (each round adds only those writes) before answering 503 ADMISSION_CONTENDED: the bound on how far a namespace's admissions may queue. Its wait for those writes to reach search, to measure them, ends there too (503 PROJECTION_BEHIND)."
+          "description": "Milliseconds a memory.set or memory.bulk_set keeps re-reaching its verdict while writes commit in its namespace (each round adds only those writes) before answering 503 ADMISSION_CONTENDED: the bound on how far a namespace's admissions may queue. Its wait to measure the gap on ClickHouse's copy ends there too (503 PROJECTION_BEHIND)."
         },
         "pg_admission_gap_rows": {
           "default": 200,
@@ -6980,7 +6980,7 @@
           "default": 2000,
           "minimum": 0,
           "type": "integer",
-          "description": "Milliseconds an admission waits for earlier commits in its scope to reach search before answering 503 PROJECTION_BEHIND; a diagnostic report waits as long, then reads on and names `projection` in `skipped`."
+          "description": "Milliseconds a read or a check waits for earlier commits in its scope to reach search before answering 503 PROJECTION_BEHIND; a diagnostic report waits as long, then reads on and names `projection` in `skipped`. A write's wait to measure its gap on ClickHouse's copy ends at LOOM_PG_ADMISSION_DEADLINE_MS instead."
         },
         "pg_publish_interval_ms": {
           "default": 250,
