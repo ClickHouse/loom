@@ -1250,8 +1250,8 @@ The Library (`/library`) holds knowledge documents. There a person can:
   place, with the selection when it is in one, opens **Move to…** set to that place, and
   only the places **Move to…** lists take the drop;
 - delete documents: the notice a delete raises carries **Undo** (`knowledge.restore`),
-  which restores the document's last deleted revision, whichever delete retired it, and
-  a bulk delete's notice has none;
+  which restores the document's last deleted revision, whichever delete retired it; a
+  bulk delete's notice has none;
 - review the typed tables a document's file became from its preview's **Tables** and
   approve their column types (`knowledge.dataset_get`, `knowledge.dataset_approve`);
 - find a passage inside the documents with **Find a passage** (`knowledge.search`): each
@@ -1987,10 +1987,11 @@ badge whose read fails is hidden.
 
 ### The Review queue
 
-Learnings appears only while a learning waits for review, Exceptions only while it holds
-an exception, and Auto-resolved while it holds a retirement or, with a notice saying
-why, when the dashboard cannot read retirements for the caller. The tabs, in tab-bar
-order:
+The Review queue's tabs hold the decisions of a namespace that wait for a person.
+Learnings appears only while a learning waits for review, Exceptions only while the
+namespace holds an exception, and Auto-resolved while it holds a retirement or, with a
+notice saying why, when the dashboard cannot read retirements for the caller. The tabs,
+in tab-bar order:
 
 - **Conflicts**: pairs of memories that disagree, each with a suggested decision on
   request, except a sensitive one.
