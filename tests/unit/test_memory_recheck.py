@@ -1106,6 +1106,7 @@ async def test_a_recheck_time_waits_under_postgres_for_every_process_to_keep_it(
         for row in timed:
             with pytest.raises(OverloadedError) as ei:
                 await pg_publish.refuse_recheck_before_rollout([untimed, row])
+            assert ei.value.to_detail()["reason"] == "rollout_incomplete"
             assert ei.value.extra["retry_after_s"] == 30
             # An empty or unread fleet says so, not that a rollout runs.
             assert ("rollout" in ei.value.message) is bool(rows and not down)
@@ -1279,6 +1280,7 @@ async def test_the_revisions_own_commit_raises_the_refusal_of_a_first_write(
     with pytest.raises(pg_publish.RecheckRefusedFirstWrite) as raised:
         await mu._commit_revision(_row(), _timed(), [], None)
     assert raised.value.extra["retry_after_s"] == 30
+    assert raised.value.to_detail()["reason"] == "rollout_incomplete"
 
 
 @pytest.mark.asyncio

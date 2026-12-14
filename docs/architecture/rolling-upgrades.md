@@ -5402,7 +5402,7 @@ full stop covers it.
      would drop both columns, and an N-1 delivery worker cannot publish a head that holds
      them: while a live process of any deployment sharing the ClickHouse runs a build
      without this migration, N refuses a commit of a row with a recheck time with a 503
-     and a 30-second retry, whichever write it is (a set, an update, a restore, an
+     `rollout_incomplete` and a 30-second retry, whichever write it is (a set, an update, a restore, an
      import, a copy, a worker's version), and commits a delete and a row that only clears
      a time. A redacted row that holds a time waits like any other (`memory.redact`
      rewrites heads in place and never meets the check), and a refused row holds the

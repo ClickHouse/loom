@@ -97,9 +97,12 @@ def _request_id() -> str:
 
 
 class RecheckRolloutRefused(OverloadedError):
-    """503 — a commit of a row with a recheck time, refused before it wrote anything, while
-    a live process may drop the time (`refuse_recheck_before_rollout`). The call that
-    raised it may have committed something earlier."""
+    """503 `rollout_incomplete` — a commit of a row with a recheck time, refused before it
+    wrote anything, while a live process may drop the time (`refuse_recheck_before_rollout`).
+    The call that raised it may have committed something earlier."""
+
+    def __init__(self, message: str, *, retry_after_s: int) -> None:
+        super().__init__(message, retry_after_s=retry_after_s, reason="rollout_incomplete")
 
 
 class RecheckRefusedFirstWrite(RecheckRolloutRefused):
