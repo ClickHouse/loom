@@ -1009,7 +1009,9 @@ name in a declaration file or JavaScript file beside the definition's file that 
 declare the definition, or any name in a file with a `declare module "name"` or
 `declare global` block, whose declarations merge into bindings outside the file. A JSX tag
 that starts with a lowercase letter (`<title>`) names an element by a string, so it is a
-mention. Scope rules bind a TypeScript or JavaScript plan, not a type checker, so it is
+mention; for the same reason, a new name that starts with a lowercase letter is a
+`shadowing` conflict at each JSX tag of the definition (`<Card />` would become
+`<card />`, an element). Scope rules bind a TypeScript or JavaScript plan, not a type checker, so it is
 never `complete`: its causes hold `scope_only`, and after applying it you run the
 project's type check and tests.
 

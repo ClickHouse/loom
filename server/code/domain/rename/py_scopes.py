@@ -31,6 +31,7 @@ from server.code.domain.rename.facts import (
 
 IDENT_TYPES = frozenset({"identifier"})
 BUILTINS = frozenset(dir(builtins))  # what a read no binding reaches may find
+ELEMENT_TAGS: frozenset[str] = frozenset()  # no node names an element (`Occ.tag`)
 # The nodes that always open a scope. A def's or class's `type_parameters` opens one too,
 # the annotation scope of its type parameters (PEP 695); a type alias statement is the
 # annotation scope of its own.

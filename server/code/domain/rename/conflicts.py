@@ -6,7 +6,9 @@ never shadows an edit: `bind.certain` keeps every module-scope binding it may re
 of the diff, and the module set holds no file with one. A JavaScript module exports one
 binding per name, and its explicit export beats an `export *` of the name: a file of the
 set that exports another binding under the new name, or whose `export *` hands one out,
-conflicts too, and so does a barrel whose other `export *` does. Pure."""
+conflicts too, and so does a barrel whose other `export *` does. A JSX tag of the target
+renamed to a name that starts with a lowercase letter would name an element by a string,
+not the target. Pure."""
 
 from __future__ import annotations
 
@@ -27,6 +29,7 @@ from server.code.domain.rename.facts import (
     chain,
     class_of,
     exports_by_name,
+    intrinsic,
     lexical,
     lookup_chain,
     variables_by_scope,
@@ -57,12 +60,16 @@ def shadowing(
     the set that keeps edits and has an `export *`, one that reaches a package or a
     module exporting the new name (`_star_walks`, `_other_stars`); for a member target, a
     member of that name in the owner's class family or in another base of one of its
-    subclasses; and for a fixture target, each fixture of that name in the repository
-    (`_fixtures`). `modules` is the module set `bind` read, and `resolve` the resolver it
-    was built with. `facts` must hold every file that star-imports a file of the set,
-    those that never name the old name included, parsed for the new name: the handler
-    adds them from the index's include edges into the set's files."""
+    subclasses; for a fixture target, each fixture of that name in the repository
+    (`_fixtures`); and for a new name that starts with a lowercase letter, each JSX tag of
+    a target variable in a file that keeps edits (`<Card />`), which would then name an
+    element by a string (`facts.intrinsic`). `modules` is the module set `bind` read, and
+    `resolve` the resolver it was built with. `facts` must hold every file that
+    star-imports a file of the set, those that never name the old name included, parsed
+    for the new name: the handler adds them from the index's include edges into the
+    set's files."""
     out: set[tuple[str, int]] = set()
+    tags = intrinsic(new)
     for path, targets in sites.targets.items():
         ff = facts[path]
         bound = variables_by_scope(ff)
@@ -71,6 +78,8 @@ def shadowing(
             out.update((path, line) for line in _declared(ff, bound, v, new))
             out.update((path, line) for line in _captured(ff, bound, v, new))
             out.update((path, line) for line in _reverse(ff, v, new))
+        if tags:
+            out.update((path, o.line) for o in ff.occs if o.tag and o.var in targets)
         if place.scope == "module" and path in modules.paths and exports_by_name(ff):
             out.update((path, line) for line in _exported_as(ff, new))
     if place.scope == "module":

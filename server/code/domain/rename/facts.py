@@ -151,6 +151,9 @@ class Occ:
     # unbound (`Language.conditional`), what the read finds beyond it. Free (-1, ROOT_FREE
     # for a root) only where a star import or a builtin may answer.
     also: tuple[int, ...] = ()
+    # a `ref` that is a JSX element's tag (`Card` of `<Card />`): renamed to a name that
+    # starts with a lowercase letter, it would name an element by a string (`intrinsic`)
+    tag: bool = False
 
 
 @dataclass(frozen=True, slots=True)
@@ -216,6 +219,8 @@ class Language(Protocol):
     def IDENT_TYPES(self) -> frozenset[str]: ...
     @property
     def BUILTINS(self) -> frozenset[str]: ...
+    @property
+    def ELEMENT_TAGS(self) -> frozenset[str]: ...
     def enclosing(self, node: Any) -> Any: ...
     def scope_info(self, node: Any, source: bytes) -> ScopeInfo: ...
     def role(self, node: Any) -> tuple[Role, VarKind | None]: ...
@@ -279,6 +284,7 @@ class _Raw:
     conditional: bool = False  # a binding token that may leave its name unbound
     annotation: bool = False  # read in an annotation: it may name a later binding
     loop_end: int = 0  # a read in a loop: its end, before which a binding may answer it
+    tag: bool = False  # a read that is a JSX element's tag
 
 
 def failed_facts(
@@ -388,6 +394,7 @@ class _Walk:
         raw = _Raw(node.start_byte, node.end_byte, name, role, self._scope_of(node), kind)
         raw.space = lang.space(role, kind)
         raw.call = lang.is_call(node, role)
+        raw.tag = role == "ref" and node.parent.type in lang.ELEMENT_TAGS
         if kind is not None:
             raw.binding = lang.binding(node, kind, self.source)
             raw.bound_at = lang.bound_at(node, kind)
@@ -625,6 +632,7 @@ def _occ(
         call_name=r.call_name,
         spec=r.spec,
         also=also,
+        tag=r.tag,
     )
 
 
@@ -724,6 +732,13 @@ def is_script(grammar: str) -> bool:
     """Whether `grammar` is TypeScript's or JavaScript's (`SCRIPT_GRAMMARS`); a rename
     plan's other grammar is Python's."""
     return grammar in SCRIPT_GRAMMARS
+
+
+def intrinsic(name: str) -> bool:
+    """Whether a JSX tag of `name` names an element by a string (`<title>` is
+    `createElement("title")`) rather than reading its variable: as Babel and TypeScript
+    read a tag, it starts with a lowercase ASCII letter."""
+    return "a" <= name[:1] <= "z"
 
 
 def exports_by_name(ff: FileFacts) -> bool:

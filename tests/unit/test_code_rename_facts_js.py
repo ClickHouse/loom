@@ -176,7 +176,7 @@ def test_member_key_and_shorthand() -> None:
 def test_a_lowercase_jsx_tag_names_an_element_and_reads_no_variable(path: str) -> None:
     """`<title>` is `createElement("title")`, and `<svg:title>` and `xlink:title` pass
     strings too: those tags are mentions, and only the call reads the import. A tag that
-    starts with a capital reads its variable."""
+    starts with a capital reads its variable, flagged as a tag."""
     title = Def("src.strings::title", "title", "function", "src/strings.ts", 1, 1, ("t",))
     files = {
         "src/strings.ts": "export function title(s: string) {}\n",
@@ -193,10 +193,13 @@ def test_a_lowercase_jsx_tag_names_an_element_and_reads_no_variable(path: str) -
     }
     assert sites.unresolved == []
     assert sorted(sites.mentions) == [(path, 2), (path, 3)]
-    assert (
-        _occs("<Foo />;\n<Foo></Foo>;\n", path=path)
-        == [(1, "ref", "free")] + [(2, "ref", "free")] * 2
-    )
+    ff = _facts("<Foo />;\n<Foo>{Foo}</Foo>;\n", "Foo", path=path)
+    assert [(o.line, o.role, o.var, o.tag) for o in ff.occs] == [
+        (1, "ref", -1, True),
+        (2, "ref", -1, True),
+        (2, "ref", -1, False),
+        (2, "ref", -1, True),
+    ]
 
 
 def test_a_type_and_a_value_of_one_name_are_two_variables() -> None:
@@ -624,6 +627,13 @@ def test_an_enum_body_read_of_a_member_of_the_enum_is_the_agents() -> None:
         ("src/models.ts", 4): "rebound_name",
         ("src/models.ts", 6): "dynamic_dispatch",
     }
+    # only its own file names a nested target: another file's enum reads its own member
+    nested = Def("src.a::outer::Read", "Read", "function", "src/a.ts", 2, 2, ("n",))
+    files = {
+        "src/a.ts": "export function outer() {\n  function Read() {}\n  Read();\n}\n",
+        "src/b.ts": "enum Perm { Read = 1, All = Read | 2 }\n",
+    }
+    assert _plan(files, nested, "Grant") == {("src/a.ts", 2): "edit", ("src/a.ts", 3): "edit"}
 
 
 def test_a_shorthand_edit_keeps_its_key() -> None:

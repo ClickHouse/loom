@@ -19,8 +19,10 @@ it binds there as a type and a value. A JavaScript `export * from` re-exports it
 module's names and binds none in the file (`facts.star_binds`). CommonJS (`require`,
 `module.exports`, `exports.X`) and a dynamic `import()`, with the parameters of its
 `.then` callback, are `commonjs` sites, which the plan leaves to the agent. A JSX tag
-that starts with a lowercase letter or holds a `-` (`<title>`), and a namespaced JSX name,
-is a `string`: JSX passes it to `createElement` as one, and reads no variable. An ambient
+that starts with a lowercase letter (`<title>`), and a namespaced JSX name, is a
+`string`: JSX passes it to `createElement` as one, and reads no variable; a hyphenated
+tag (`<my-el>`) is one token, so a name inside it is text. Any other tag is a `ref`
+flagged `Occ.tag`, which a lowercase new name would turn into a string. An ambient
 module or an augmentation (`declare module "./m" {}`, `declare global {}`) merges its
 declarations into bindings outside the file, so its file is read as one a `with` makes
 dynamic.
@@ -41,6 +43,7 @@ from server.code.domain.rename.facts import (
     ScopeKind,
     TextMatch,
     VarKind,
+    intrinsic,
 )
 
 IDENT_TYPES = frozenset(
@@ -150,10 +153,11 @@ _TEXT_TYPES: dict[str, Role] = {
     "html_comment": "comment",
     "jsx_text": "jsx_text",
 }
-# A JSX element's tags, and a namespaced tag or attribute name (`<svg:rect>`, `xlink:href`):
-# the node types the `typescript` grammar lacks and the `tsx` one has.
-_JSX_TAGS = frozenset({"jsx_opening_element", "jsx_closing_element", "jsx_self_closing_element"})
-JSX_ONLY = _JSX_TAGS | {"jsx_namespace_name"}
+# A JSX element's tags, whose `name` reads a variable unless it is `intrinsic`, and a
+# namespaced tag or attribute name (`<svg:rect>`, `xlink:href`): the node types the
+# `typescript` grammar lacks and the `tsx` one has.
+ELEMENT_TAGS = frozenset({"jsx_opening_element", "jsx_closing_element", "jsx_self_closing_element"})
+JSX_ONLY = ELEMENT_TAGS | {"jsx_namespace_name"}
 _OTHER_TYPES = frozenset(
     "program type_parameters import_statement import_specifier import_clause"
     " namespace_import named_imports import_require_clause export_statement"
@@ -590,17 +594,16 @@ def _nested_role(parent: Any, node: Any) -> tuple[Role, VarKind | None]:
 
 
 def _jsx_tag_role(parent: Any, node: Any) -> tuple[Role, VarKind | None] | None:
-    """A JSX tag that starts with a lowercase letter or holds a `-` (`<title>`, `<my-el>`)
-    names an element by a string, as `createElement("title")`, and reads no variable;
-    any other tag reads its variable (`<Title>`)."""
+    """A JSX tag that starts with a lowercase letter (`<title>`) names an element by a
+    string, as `createElement("title")`, and reads no variable; any other tag reads its
+    variable (`<Title>`)."""
     if not _is(parent, "name", node):
         return None
-    text = _text(node)
-    return ("string", None) if "a" <= text[:1] <= "z" or "-" in text else None
+    return ("string", None) if intrinsic(_text(node)) else None
 
 
 _IDENT_RULES: dict[str, Callable[[Any, Any], tuple[Role, VarKind | None] | None]] = {
-    **dict.fromkeys(_JSX_TAGS, _jsx_tag_role),
+    **dict.fromkeys(ELEMENT_TAGS, _jsx_tag_role),
     # JSX passes a namespaced name to `createElement` as a string too
     "jsx_namespace_name": lambda parent, node: ("string", None),
     "import_specifier": _import_role,

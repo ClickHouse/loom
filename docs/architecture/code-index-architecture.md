@@ -1219,7 +1219,9 @@ nothing but its cache rows; the agent applies the diff.
     so an interface and a value of one name are two bindings, and a type reference reads
     only the type space. A JSX tag that starts with a lowercase letter or holds a `-`
     (`<title>`), and a namespaced JSX name (`<svg:title>`, `xlink:href`), is a string
-    that JSX passes to `createElement`: a mention, never a variable read. Inside an enum
+    that JSX passes to `createElement`: a mention, never a variable read. Any other tag
+    reads its variable, so a new name that starts with a lowercase letter is a shadowing
+    conflict at each tag of the target: `<card />` would name an element. Inside an enum
     body, a read of a name that an enum of the same name in the file declares as a
     member is a `rebound_name` site, since TypeScript reads the merged enum's member
     there (`enum E { A = 1 }`, then `enum E { B = A }`). A class member binds through

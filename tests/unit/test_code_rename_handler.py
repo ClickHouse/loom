@@ -1243,6 +1243,40 @@ def test_a_barrel_no_candidate_imports_through_is_read_for_its_other_export_star
     assert [(u.site, u.cause) for u in out.unresolved] == [("src/index.ts:0:", "shadowing")]
 
 
+@pytest.mark.parametrize("ext", ["jsx", "tsx"])
+@pytest.mark.parametrize(
+    ("new_name", "verdict"), [("card", "shadowing"), ("Tile", "review_unresolved")]
+)
+def test_a_component_renamed_to_a_lowercase_name_is_a_conflict_at_each_jsx_tag(
+    world: World, ext: str, new_name: str, verdict: str
+) -> None:
+    """JSX reads a tag that starts with a lowercase letter as an element's name: `<card />`
+    would render an unknown `card` element, not the component, so each tag of `Card` is a
+    `shadowing` site. A name that starts with a capital edits the tags."""
+    app = f"src/App.{ext}"
+    _add(
+        world,
+        {
+            f"src/Card.{ext}": b"export function Card() {}\n",
+            app: (
+                b'import { Card } from "./Card";\nexport const App = () => (\n'
+                b"  <Card>\n    <Card />\n  </Card>\n);\n"
+            ),
+        },
+    )
+    world.rows["Card"] = [_row("src.Card::Card", "function", f"src/Card.{ext}", 1, 1)]
+    out = _call(name="Card", new_name=new_name)
+    assert out.verdict == verdict, (out.causes, out.unresolved)
+    if verdict == "shadowing":
+        tags = [f"{app}:3:<Card>", f"{app}:4:<Card />", f"{app}:5:</Card>"]
+        assert [(u.site, u.cause) for u in out.unresolved] == [(t, "shadowing") for t in tags]
+        assert out.files == [] and out.diff == ""
+    else:
+        assert out.causes[0] == "scope_only" and out.unresolved == []
+        assert "+  <Tile>\n+    <Tile />\n+  </Tile>\n" in out.diff
+        _apply(world, out.diff)
+
+
 def test_a_component_file_that_names_a_typescript_definition_is_a_site_and_never_edited(
     world: World,
 ) -> None:

@@ -726,8 +726,8 @@ def _verdict(f: _File, i: int, o: Occ, answers: Iterable[Occ]) -> Verdict:
     read as `answers`, makes it something else: past a class or module binding that may
     not run, or by position in an annotation an eager evaluation reads. Then which
     binding it reads is the agent's (`rebound_name`), as it is for a read in an enum's
-    body of a member of the enum (`_enum_read`)."""
-    if _enum_read(f, o):
+    body of a member of the enum (`_enum_read`) in a file that can name the target."""
+    if f.plan.can_name(f.path) and _enum_read(f, o):
         return SITE, "rebound_name"
     got = _classified(f, i, o)
     if any(_classified(f, i, a)[0] != got[0] for a in answers):
