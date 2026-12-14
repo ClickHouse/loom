@@ -10,7 +10,8 @@ model too.
 
 `lean(payload)` strips the diagnostic keys at every depth and drops empty
 values (None, "", [], {}), leaving hits, their content, counts, paging,
-abstain flags and confidence. `explain=true` on the call keeps everything.
+abstain flags and confidence; a memory's `said_by` and `stage` stay only on an
+undecided one. `explain=true` on the call keeps everything.
 """
 
 from __future__ import annotations
@@ -18,11 +19,13 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Callable
+from datetime import datetime
 from functools import lru_cache
 from typing import Any, get_args
 
 from server.core.naming import SENTINEL
 from server.core.past_time import Coverage
+from server.knowledge.domain import mark_notes
 from server.observability.degradations import on_response
 from server.transport.assistant_call import assistant_call
 
@@ -82,8 +85,9 @@ DIAGNOSTIC_KEYS: frozenset[str] = frozenset(
 # Flags kept only when set: a row served short says so (`body_truncated`), which nothing
 # else says for a row whose `next` is empty (a shared row whose copy no read returned or
 # that the same search at the largest body budget does not serve whole, and under
-# search.query any shared row); every other hit leaves it off.
-KEEP_WHEN_SET: frozenset[str] = frozenset({"body_truncated"})
+# search.query any shared row); every other hit leaves it off. A conversation section
+# whose words ranking scored only the newest months says so (`lexical_truncated`).
+KEEP_WHEN_SET: frozenset[str] = frozenset({"body_truncated", "lexical_truncated"})
 
 # Keys whose empty value still carries meaning to a reader (a list that is
 # empty says "none"), so they survive the empty-value drop.
@@ -106,6 +110,16 @@ def _empty(v: Any) -> bool:
     return v is None or v == "" or v == [] or v == {}
 
 
+# A memory's speaker and stage (`memory_stage`): only an undecided memory asks something of
+# the reader, so a decided or unlabelled one sends neither. Keyed on `said_by`, so another
+# object's own `stage` (a decision record's) stays.
+_STAGE_KEYS = frozenset({"said_by", "stage"})
+
+
+def _drops_stage(payload: dict[str, Any]) -> bool:
+    return "said_by" in payload and payload.get("stage") != "undecided"
+
+
 def lean(payload: Any, *, top: bool = False) -> Any:
     """The trimmed copy of `payload`: diagnostic keys removed at every depth, a
     KEEP_WHEN_SET flag kept only when true, empty values dropped (except the KEEP_EMPTY
@@ -116,11 +130,13 @@ def lean(payload: Any, *, top: bool = False) -> Any:
     repeats the request's notes, which the top one carries (`on_response`)."""
     if isinstance(payload, dict):
         out: dict[str, Any] = {}
+        drop_stage = _drops_stage(payload)
         for k, v in payload.items():
             if (
                 k in DIAGNOSTIC_KEYS
                 or (k == "degraded" and not (top and v))
                 or (k in KEEP_WHEN_SET and v is not True)
+                or (drop_stage and k in _STAGE_KEYS)
             ):
                 continue
             lv = lean(v)
@@ -229,6 +245,8 @@ _MEMBERSHIP_DEFAULTS: dict[str, Any] = {
     "status": "active",
     "inherited": False,
     "is_new": False,
+    # Not judged. A missing `in_sessions` is never read as taken up.
+    "in_sessions": None,
     "visibility": "private",
     "kind": "memory",
     "pending_role": None,
@@ -285,6 +303,27 @@ def _with_ignored_args(op_name: str, out: Any, arguments: dict[str, Any] | None)
     return attach(out, block)
 
 
+# The memory.for_file fields the MCP result leaves out: `printed` and the documents
+# fields repeat lines of `rendered`, for a reader that takes lines out and for the
+# plugins' own block; the anchored symbols and the documents-off notice only the plugins
+# print.
+_FOR_FILE_NOT_IN_MCP = frozenset(
+    {
+        "printed",
+        "documents",
+        "documents_header",
+        "documents_more",
+        "documents_rendered",
+        "document_marks",
+        "document_marks_header",
+        "document_marks_more",
+        "anchored_symbols",
+        "anchored_more",
+        "repository_documents",
+    }
+)
+
+
 def mcp_op_result(
     op_name: str,
     result: Any,
@@ -302,8 +341,7 @@ def mcp_op_result(
     if op_name == "context.pack":
         out = lean_pack(out)
     if op_name == "memory.for_file" and isinstance(out, dict):
-        # `printed` repeats each row's line of `rendered`, for a reader that takes lines out.
-        out = {k: v for k, v in out.items() if k != "printed"}
+        out = {k: v for k, v in out.items() if k not in _FOR_FILE_NOT_IN_MCP}
     if op_name == "namespace.list_mine":
         out = lean_memberships(out)
     if op_name == "tracker.duplicate_check" and not _explained(arguments):
@@ -375,6 +413,17 @@ def lean_dupcheck(payload: Any) -> Any:
 # `memory_type`, dates that say WHEN the fact holds, and the key and excerpt
 # (the answer).
 SEARCH_HIT_DROP: frozenset[str] = frozenset({"similarity", "status", "source_class", "version"})
+# What a memory hit of a search at another time keeps beside the rest: the version
+# served, when it was recorded, what happened to the key since, which leg matched it
+# and why a hit has no text. An absent value is kept: it is part of the answer.
+PAST_TIME_HIT_KEEP: tuple[str, ...] = (
+    "version",
+    "recorded_at",
+    "since",
+    "superseded_at",
+    "matched_on",
+    "withheld",
+)
 
 
 def _explained_search(payload: dict[str, Any], why: Callable[[dict[str, Any]], str]) -> Any:
@@ -418,19 +467,27 @@ def lean_knowledge_hits(section: Any, bodies: Any, home_ns: str = "") -> None:
             h.pop(k, None)
         if not h.get("noise"):
             h.pop("noise", None)  # only a noise label reaches the model
+        if not h.get("hidden"):
+            h.pop("hidden", None)  # only a hidden-text label reaches the model
         if mode not in ("full", "unit"):
             h.pop("tags", None)
         if mode == "none":
             h.pop("content", None)
         if home_ns and str(h.get("namespace") or "") == home_ns:
             h.pop("namespace", None)
+        anchors = h.get("stale_anchors")
+        if isinstance(anchors, list) and len(anchors) > mark_notes.NAMED:
+            # the first anchors and how many more: the note already names what changed
+            h["stale_anchors_more"] = len(anchors) - mark_notes.NAMED
+            h["stale_anchors"] = anchors[: mark_notes.NAMED]
 
 
 def lean_conversation_hits(section: Any, bodies: Any, home_ns: str = "") -> None:
     """Trim loom_search's conversation hits in place: the
-    per-turn `msg_id` (the `thread_id` opens the thread; 13% of the section's
-    tokens), `ts` to the minute, the home namespace. `bodies="full"` /
-    `"unit"` keep the msg_id."""
+    per-turn `msg_id` (the `ref` reads around the turn and the `thread_id` opens the
+    thread; 13% of the section's tokens), the `source` and `match` the ranking used,
+    `deletable` (the leg never computes it), `ts` to the minute, the home namespace.
+    `bodies="full"` / `"unit"` keep the msg_id."""
     if not isinstance(section, dict):
         return
     keep_ids = str(bodies or "excerpt") in ("full", "unit")
@@ -439,9 +496,12 @@ def lean_conversation_hits(section: Any, bodies: Any, home_ns: str = "") -> None
             continue
         if not keep_ids:
             h.pop("msg_id", None)
+        h.pop("source", None)
+        h.pop("match", None)
+        h.pop("deletable", None)
         ts = h.get("ts")
-        if isinstance(ts, str) and len(ts) > 16:
-            h["ts"] = ts[:16]
+        if isinstance(ts, datetime):  # the payload's timestamps are unconverted
+            h["ts"] = ts.strftime("%Y-%m-%d %H:%M")
         if home_ns and str(h.get("namespace") or "") == home_ns:
             h.pop("namespace", None)
 
@@ -460,7 +520,8 @@ def lean_search_result(
     it is the placeholder of a row no user wrote, and
     `namespace` when it is the caller's home namespace; the memory section
     drops its zero counters. `explain=true` adds a `why` per hit to that shape
-    when `why` is given."""
+    when `why` is given. An answer that has `coverage` keeps the block whole and
+    `PAST_TIME_HIT_KEEP` on each memory hit."""
     explain = bool(arguments and arguments.get("explain"))
     if explain and why is not None and isinstance(payload, dict):
         out: Any = _explained_search(payload, why)
@@ -471,14 +532,22 @@ def lean_search_result(
     bodies = (arguments or {}).get("bodies")
     lean_knowledge_hits(out.get("knowledge"), bodies, home_ns)
     lean_conversation_hits(out.get("conversations"), bodies, home_ns)
+    # An answer for another time carries its coverage block whole.
+    coverage = payload.get("coverage") if isinstance(payload, dict) else None
+    if coverage is not None:
+        out["coverage"] = coverage
     mem = out.get("memory")
     if not isinstance(mem, dict):
         return out
-    for h in mem.get("results") or []:
+    full_hits = (payload.get("memory") or {}).get("results") or [] if coverage is not None else []
+    for i, h in enumerate(mem.get("results") or []):
         if not isinstance(h, dict):
             continue
         for k in SEARCH_HIT_DROP:
             h.pop(k, None)
+        if i < len(full_hits):
+            for k in PAST_TIME_HIT_KEEP:
+                h[k] = full_hits[i].get(k)
         if (h.get("valid_at") or h.get("temporal_anchor")) and not h.get("code_state"):
             h.pop("created_at", None)
         if h.get("user_id") == SENTINEL:

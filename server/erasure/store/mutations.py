@@ -13,13 +13,14 @@ import contextvars
 import hashlib
 import json
 import logging
-import re
 import time
 import uuid
 from collections.abc import Iterator, Sequence
 from datetime import UTC, datetime
 from typing import Any, cast
 
+from server.core.ch import write_limit_s
+from server.core.ch_errors import MEMORY_LIMIT_EXCEEDED_CODE, error_code
 from server.core.ch_names import split_table
 from server.core.datetimes import as_aware_utc, to_naive_utc
 from server.core.repo_base import _CHClient, _default_client
@@ -52,6 +53,11 @@ _MUTATION_POLL_SLOW_AFTER_S = 30.0
 # arbiter, as it is for every other step.
 _MUTATION_FIRST_SEEN_GRACE_S = 15.0
 _MUTATION_FAIL_POLLS = 3
+# Polls that report any failure this long in a row fail the step, under the 60 s floor of
+# a worker's pass deadline, so `erasure_recovery` counts the attempt and resumes the next
+# saga in the same pass.
+# not a setting: past the recovery pass deadline, one such mutation stalls every resume
+_MUTATION_FAIL_WAIT_S = 45.0
 
 
 class MutationFailed(RuntimeError):
@@ -144,14 +150,16 @@ def mutation_tag(
     return f"erasure:{saga}:{digest}"
 
 
-def _mutation_sql(*, pending_only: bool) -> str:
-    """The system.mutations read for the command carrying a tag, newest first."""
+def _mutation_sql(*, pending_only: bool, since: bool = False) -> str:
+    """The system.mutations read for the command carrying a tag, newest first; with
+    `since`, only one created at or after the bound `{since:DateTime}`."""
     pending = "AND is_done = 0 " if pending_only else ""
+    after = "AND create_time >= {since:DateTime} " if since else ""
     return f"""
-        SELECT mutation_id, is_done, parts_to_do, latest_fail_reason
+        SELECT mutation_id, is_done, parts_to_do, latest_fail_reason, create_time
         FROM system.mutations
         WHERE database = {{db:String}} AND table = {{t:String}}
-          {pending}AND command LIKE {{pat:String}}
+          {pending}{after}AND command LIKE {{pat:String}}
         ORDER BY create_time DESC
         LIMIT 1
         """
@@ -160,6 +168,23 @@ def _mutation_sql(*, pending_only: bool) -> str:
 def _mutation_params(table: str, tag: str) -> dict[str, Any]:
     db, name = split_table(table)
     return {"db": db, "t": name, "pat": f"%{tag}%"}
+
+
+async def latest_mutation(
+    table: str, tag: str, *, since: datetime, ch: _CHClient | None = None
+) -> MutationRow | None:
+    """The newest mutation carrying `tag` on `table` created at or after `since`,
+    finished or not. A command that is the same on every run (a MATERIALIZE TTL has no
+    WHERE to carry a tag) is told from an earlier run's by `since`."""
+    ch = ch or _default_client()
+    rows = await ch.query_all(
+        _mutation_sql(pending_only=False, since=True),
+        params={
+            **_mutation_params(table, tag),
+            "since": to_naive_utc(since).replace(microsecond=0),
+        },
+    )
+    return cast("MutationRow", dict(rows[0])) if rows else None
 
 
 async def find_pending_mutation(
@@ -230,16 +255,50 @@ async def run_mutation(
     )
 
 
-# A purge of a WIDE table is a lightweight DELETE, not a part rewrite.
-# `ALTER TABLE … DELETE` rewrites every column of every part the predicate
-# touches and rebuilds its skip indexes (a minute per mutation on a large
-# `memory_embeddings`). `DELETE FROM` writes only the
-# `_row_exists` mask: the rows vanish from every read (FINAL included) at
-# once and the bytes leave at the part's next merge
-# (`vertical_merge_optimize_lightweight_delete`). The narrow tables keep the
-# mutation: their rewrite is cheap and their bytes matter less.
-# `read_receipts` is narrow but large, and one reader's rows sit in every monthly
-# part, so a mutation rewrites the whole table for one erasure.
+async def submit_mutation(
+    table: str,
+    *,
+    mutation: str,
+    where: str,
+    params: dict[str, Any],
+    tag: str,
+    ch: _CHClient | None = None,
+) -> None:
+    """`ALTER TABLE {table} {mutation} WHERE {where}` carrying `tag`, submitted and not
+    waited for: the caller looks for it by tag at its next pass
+    (`find_pending_mutation`, `latest_mutation`)."""
+    await (ch or _default_client()).execute(
+        f"""
+        ALTER TABLE {table}
+        {mutation}
+        WHERE ({where})
+          AND ({{{_MUTATION_TAG_PARAM}:String}} = {{{_MUTATION_TAG_PARAM}:String}})
+        SETTINGS mutations_sync = 0
+        """,
+        params={**params, _MUTATION_TAG_PARAM: tag},
+    )
+
+
+async def kill_mutation(table: str, mutation_id: str, *, ch: _CHClient | None = None) -> None:
+    """Drop a failing mutation, which would hold back every later one on the table."""
+    db, name = split_table(table)
+    await (ch or _default_client()).execute(
+        "KILL MUTATION WHERE database = {db:String} AND table = {t:String}"
+        " AND mutation_id = {id:String}",
+        params={"db": db, "t": name, "id": mutation_id},
+    )
+
+
+# An erasure's delete of a table here is a lightweight DELETE, not a part rewrite.
+# `ALTER TABLE … DELETE` rewrites every column of every part the predicate touches and
+# rebuilds its skip indexes (a minute per mutation on a large `memory_embeddings`).
+# `DELETE FROM` writes only the `_row_exists` mask: the rows vanish from every read (FINAL
+# included) at once, and their bytes stay in the part until a merge rewrites it or the
+# reclaim worker applies the mask. The tables here are wide, hold large rows (a vector, a
+# document, a message, an offloaded blob), or are narrow but large (`read_receipts`, where
+# one reader's rows sit in every monthly part, and `chunk_terms`). Every other table keeps
+# the mutation: its rewrite is cheap, and the bytes leave when it finishes.
+# No table here may carry a projection (tests/unit/test_clickhouse_mutation_inventory.py).
 LIGHTWEIGHT_PURGE_TABLES: frozenset[str] = frozenset(
     {
         "loom.read_receipts",
@@ -248,14 +307,33 @@ LIGHTWEIGHT_PURGE_TABLES: frozenset[str] = frozenset(
         "loom.code_answers",
         "loom.entity_vectors",
         "loom.chunks",
+        "loom.chunk_terms",  # narrow but the plane's largest: one row a term of a chunk
         "loom.code_chunks",
         "loom.code_summaries",
         "loom.session_summaries",
+        "loom.entity_summaries",
         "loom.memory_evidence",
+        # A session saga's turns: one session's rows sit in a few parts of a wide table.
+        "loom.conversations",
         "loom.conversation_embeddings",
         "loom.embedding_cache",
         "loom.instance_transfer_parts",  # rows of up to 4 MiB of a bundle's tar
         "loom.instance_transfers",  # a deleted transfer's older versions
+        # A code hook's events: one user's rows sit in every monthly part, and the
+        # table has no projection.
+        "loom.code_hook_events",
+        # Derived from document text; a user's go by whole key, versions and all.
+        "loom.document_parses",
+        "loom.document_anchors",
+        "loom.document_open_marks",
+        "loom.document_marks",
+        "loom.document_mark_events",
+        "loom.document_rules",
+        "loom.memory",
+        "loom.documents",
+        "loom.context_blobs",
+        "loom.document_links",
+        "loom.document_link_targets",
     }
 )
 
@@ -310,7 +388,11 @@ async def wait_for_mutation(
     budget = float(settings.erasure_mutation_wait_s if wait_s is None else wait_s)
     started = time.monotonic()
     seen = False
+    # The polls in a row that report a failure: when the first came, and how many of them
+    # named a reason other than running out of memory.
+    failing_since: float | None = None
     failing = 0
+    last_reason = ""
     while True:
         rows = await ch.query_all(
             _mutation_sql(pending_only=False), params=_mutation_params(table, tag)
@@ -333,50 +415,43 @@ async def wait_for_mutation(
             if int(row.get("is_done") or 0):
                 return cast("MutationRow", dict(row))
             reason = str(row.get("latest_fail_reason") or "")
-            failing = failing + 1 if reason else 0
-            if failing >= _MUTATION_FAIL_POLLS:
-                raise MutationFailed(
-                    f"mutation {row.get('mutation_id')} on {table} keeps failing: {reason}"
-                )
+            if not reason:
+                failing_since = None
+                failing = 0
+            else:
+                last_reason = reason
+                if failing_since is None:
+                    failing_since = elapsed
+                    # Logged when the polls begin to report a failure, not at every poll.
+                    log.warning(
+                        "erasure: mutation %s on %s failed on a part; the step waits "
+                        "while ClickHouse retries it: %s",
+                        row.get("mutation_id"),
+                        table,
+                        reason,
+                    )
+                # A part that ran out of memory is one ClickHouse retries once the server
+                # has room, so its poll does not count toward `_MUTATION_FAIL_POLLS`.
+                if error_code(reason) != MEMORY_LIMIT_EXCEEDED_CODE:
+                    failing += 1
+                if failing >= _MUTATION_FAIL_POLLS:
+                    raise MutationFailed(
+                        f"mutation {row.get('mutation_id')} on {table} keeps failing: {reason}"
+                    )
+                if elapsed - failing_since >= _MUTATION_FAIL_WAIT_S:
+                    raise MutationFailed(
+                        f"mutation {row.get('mutation_id')} on {table} has failed for "
+                        f"{elapsed - failing_since:.0f}s: {reason}"
+                    )
         if elapsed >= budget:
+            last_failure = f"; last failure: {last_reason}" if last_reason else ""
             raise MutationStillRunning(
                 f"mutation {tag} on {table} still running after {elapsed:.0f}s "
-                f"(parts_to_do={row.get('parts_to_do') if row else '?'})"
+                f"(parts_to_do={row.get('parts_to_do') if row else '?'}{last_failure})"
             )
         await asyncio.sleep(
             _MUTATION_POLL_S if elapsed < _MUTATION_POLL_SLOW_AFTER_S else _MUTATION_POLL_SLOW_S
         )
-
-
-# Set around a saga, and the census that verifies it, for an erasure requested with
-# purge=true; read through purge_mode(). A step may switch it off to stamp rows later
-# steps still read.
-_PURGE: contextvars.ContextVar[bool] = contextvars.ContextVar("loom_erasure_purge", default=False)
-
-
-def purge_mode() -> bool:
-    return bool(_PURGE.get())
-
-
-@contextlib.contextmanager
-def purge_scope(on: bool) -> Iterator[None]:
-    """Inside the block the tombstone steps purge (`on`) or tombstone."""
-    token = _PURGE.set(bool(on))
-    try:
-        yield
-    finally:
-        _PURGE.reset(token)
-
-
-# The tombstone steps count and mutate live rows only. A purge removes every
-# row of the scope, tombstoned ones included — otherwise a re-run in purge mode
-# after a tombstoning pass finds "0 live rows" and leaves every byte in the
-# parts.
-_LIVE_PRED_RE = re.compile(r"\s+AND\s+tombstoned_at IS NULL\b")
-
-
-def _strip_live_predicate(where: str) -> str:
-    return _LIVE_PRED_RE.sub("", where)
 
 
 def ns_list_predicate(where: str) -> str:
@@ -398,7 +473,6 @@ async def count_then_mutate(
     params: dict[str, Any],
     final: bool = True,
     set_now_param: str = "now",
-    lightweight: bool = False,
     ch: _CHClient | None = None,
 ) -> int:
     """Generic erasure step: count, then ALTER UPDATE/DELETE.
@@ -406,9 +480,7 @@ async def count_then_mutate(
     `mutation` is the body after `ALTER TABLE {table}` — e.g.
     `UPDATE tombstoned_at = {now:DateTime}` or `DELETE`. Adds `now` to
     params automatically if `set_now_param` is referenced. Returns row count.
-    `lightweight` runs a `DELETE` as a lightweight delete in every mode, not
-    only under a purge: a wide derived table's rows leave every read at once
-    and the bytes leave at the next merge.
+    A `DELETE` of a table in `LIGHTWEIGHT_PURGE_TABLES` is a lightweight delete.
     """
     ch = ch or _default_client()
     # A list of namespaces in `ns`: the same predicate, once, over every
@@ -418,13 +490,6 @@ async def count_then_mutate(
         count_where = ns_list_predicate(count_where)
         mutation_where = ns_list_predicate(mutation_where)
         params = {**params, "ns": [str(x) for x in params["ns"]]}
-    # Purge: a throwaway namespace's rows leave the parts, not just the
-    # readable set — a tombstone keeps the bytes in every FINAL read and
-    # merge for good.
-    if purge_mode() and mutation.startswith("UPDATE tombstoned_at"):
-        mutation = "DELETE"
-        count_where = _strip_live_predicate(count_where)
-        mutation_where = _strip_live_predicate(mutation_where)
     final_clause = "FINAL" if final else ""
     row = await ch.query_one(
         f"""
@@ -436,7 +501,7 @@ async def count_then_mutate(
     n = int(row["n"]) if row else 0
     if n == 0:
         return 0
-    if mutation == "DELETE" and (purge_mode() or lightweight) and table in LIGHTWEIGHT_PURGE_TABLES:
+    if mutation == "DELETE" and table in LIGHTWEIGHT_PURGE_TABLES:
         await run_lightweight_delete(table, where=mutation_where, params=params, ch=ch)
     else:
         stamp = {}
@@ -455,11 +520,11 @@ async def tombstone_scoped(
     scope_where: str,
     params: dict[str, Any],
     ch: _CHClient | None,
-    final: bool = True,
 ) -> int:
-    """`final=False` for a plain MergeTree that carries `tombstoned_at`
-    (loom.conversations): FINAL is illegal there (code 181) and there is no
-    version to collapse — the count reads the parts as they are."""
+    """Stamp `tombstoned_at` on the scope's live rows of a version table. An erasure
+    deletes every row it reaches; a user erasure stamps the user's `loom.memory` rows
+    first so no read serves them while its later steps still find the user's keys in
+    them, and `memory.retire` deletes them."""
     where = f"org = {{org:String}} AND tombstoned_at IS NULL AND {scope_where}"
     return await count_then_mutate(
         table,
@@ -467,9 +532,20 @@ async def tombstone_scoped(
         mutation="UPDATE tombstoned_at = {now:DateTime}",
         mutation_where=where,
         params={"org": org, **params},
-        final=final,
         ch=ch,
     )
+
+
+# A row tombstoned at or before `{cut}`: what an older build's erasure stamped
+# (`stamped.py`).
+TOMBSTONED_BY = "tombstoned_at <= {cut:DateTime}"
+
+
+def scoped_delete_bound_s() -> float:
+    """The longest one `delete_scoped` runs under `statement_timeout(write_limit_s())`:
+    its count, its read for a pending mutation, its submit and its last poll, each under
+    the write limit, and its wait for the mutation with the slow poll that may pass it."""
+    return 4 * write_limit_s() + settings.erasure_mutation_wait_s + _MUTATION_POLL_SLOW_S
 
 
 async def delete_scoped(
@@ -479,9 +555,14 @@ async def delete_scoped(
     scope_where: str,
     params: dict[str, Any],
     ch: _CHClient | None,
-    lightweight: bool = False,
+    tombstoned_by: datetime | None = None,
 ) -> int:
+    """Delete every row of the scope, a tombstoned one too: counted without FINAL, as
+    the census counts them. With `tombstoned_by`, only the rows tombstoned by then."""
     where = f"org = {{org:String}} AND {scope_where}"
+    if tombstoned_by is not None:
+        where += f" AND {TOMBSTONED_BY}"
+        params = {**params, "cut": tombstoned_by}
     return await count_then_mutate(
         table,
         count_where=where,
@@ -489,6 +570,5 @@ async def delete_scoped(
         mutation_where=where,
         params={"org": org, **params},
         final=False,
-        lightweight=lightweight,
         ch=ch,
     )

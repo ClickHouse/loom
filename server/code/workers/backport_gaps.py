@@ -29,6 +29,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from server.code.store.backport_gaps import FixStamp, GapRow, build_gap_row
+from server.core import org_registry
 from server.core.datetimes import naive_utc_now_seconds as _now
 from server.observability import degradations
 from server.settings import settings
@@ -138,8 +139,9 @@ async def _run(
     code_repo = code_repo or CodeRepo()
     run = runner or run_backport_gap
     # each trunk is asked for its tracker, each fix for its release branches
+    refused = await org_registry.work_refused()
     with derived_once():
-        for cfg, sibs in trunks():
+        for cfg, sibs in org_registry.taken(trunks(), refused, lambda t: t[0].org):
             try:
                 if await awaits_first_index(cfg, code_repo):
                     continue

@@ -423,7 +423,7 @@ def test_one_provider_embed_across_vector_prefix_twin_and_cards_and_a_cache_hit(
     served = CachedEmbedder()
     twin = PrefixEmbedder(base=served, spec="prefix:2:text-embedding-3-large")
     monkeypatch.setattr(settings, "embedding_cache_shared", False)
-    monkeypatch.setattr(_cache._cache, "_store", type(_cache._cache._store)())
+    _cache._cache.clear()
     monkeypatch.setattr("server.embedding.embedder.get_secondary_embedder", lambda spec: twin)
 
     def one_search(repo: _Repo) -> Any:
@@ -475,6 +475,7 @@ def test_llm_legs_none_is_its_own_memo_key_and_auto_keeps_the_old_one() -> None:
             rerank="",
             token_budget=3000,
             recent_dirs=[],
+            thresholds=(0.3, 0.2, 0.6),
         )
 
     assert key() == key(llm_legs="auto") == key(deadline_ms=500)
@@ -501,7 +502,7 @@ def test_code_search_prices_each_shape() -> None:
     from server.operations.registry import OPERATIONS_BY_NAME
 
     op = OPERATIONS_BY_NAME["code.search"]
-    assert set(op.shape_budgets_p99_ms) == {"hybrid", "hybrid_hyde"}
+    assert set(op.shape_budgets_p99_ms) == {"group", "hybrid", "hybrid_hyde"}
     # the base prices the exact symbol route: the cheapest shape
     assert (
         op.budget_p99_ms

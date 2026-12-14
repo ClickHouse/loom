@@ -18,6 +18,8 @@ from pathlib import Path
 import pytest
 
 import server
+from server.cli._client import DEFAULT_BASE_URL
+from server.identity.app.token_clients import codex_tool_limits
 
 ROOT = Path(__file__).resolve().parents[2]
 CLAUDE = ROOT / "integrations" / "claude-code-plugin"
@@ -120,7 +122,9 @@ def test_codex_hands_session_memory_off_before_a_compaction_and_at_stop() -> Non
 def test_every_claude_hook_script_is_wired_or_named_as_left_out() -> None:
     """A script the Claude Code plugin runs is either wired for Codex or the
     Codex hooks.json says why it is not (loom-usage)."""
-    claude_scripts = {p.stem for p in (CLAUDE / "hooks").glob("loom-*.mjs")} - {"loom-flush"}
+    # the detached flushers are started by hooks, never by the host
+    flushers = {"loom-flush", "loom-code-events-flush"}
+    claude_scripts = {p.stem for p in (CLAUDE / "hooks").glob("loom-*.mjs")} - flushers
     codex_hooks = (CODEX / "hooks" / "hooks.json").read_text()
     wired = set(re.findall(r"hooks/(loom-[a-z-]+)\.mjs\" \w+ codex", codex_hooks))
     left_out = claude_scripts - wired
@@ -133,7 +137,8 @@ def test_every_claude_hook_script_is_wired_or_named_as_left_out() -> None:
 def test_manifests_agree_and_marketplace_points_at_the_plugin() -> None:
     codex = json.loads((CODEX / ".codex-plugin" / "plugin.json").read_text())
     claude = json.loads((CLAUDE / ".claude-plugin" / "plugin.json").read_text())
-    assert codex["name"] == claude["name"] == "loom"
+    assert claude["name"] == "clickhouse-loom"
+    assert codex["name"] == "loom"
     assert codex["version"] == claude["version"], "one plugin version, stated twice"
     assert codex["skills"] == "./skills/"
     assert {p.name for p in (CODEX / "skills").iterdir()} == {
@@ -163,9 +168,10 @@ def test_install_codex_registers_through_codex_mcp_add(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     import server.cli.install as cli
+    from server.cli._install_common import INSTALL_CLIENTS
 
     monkeypatch.setattr(shutil, "which", lambda name: None)
-    assert cli._INSTALL_CLIENTS["codex"]["linux"].endswith("config.toml")
+    assert INSTALL_CLIENTS["codex"]["linux"].endswith("config.toml")
     buf = io.StringIO()
     with redirect_stdout(buf):
         assert cli._install_one(
@@ -199,7 +205,9 @@ def test_install_codex_dry_run_runs_nothing_and_capture_writes_loom_config(
     cfg.write_text(json.dumps({"namespace": "keep-me"}))
     buf = io.StringIO()
     with redirect_stdout(buf):
-        assert cli._install_codex_capture("https://h/", "CAP", dry_run=False)
+        assert cli._install_codex_capture(
+            "https://h/", "CAP", dry_run=False, record_sessions=cli.RecordSessions(None, ["codex"])
+        )
     d = json.loads(cfg.read_text())
     assert d == {"namespace": "keep-me", "url": "https://h", "token": "CAP"}
     assert oct(cfg.stat().st_mode & 0o777) == "0o600"
@@ -231,6 +239,12 @@ def test_codex_plugin_bundles_its_mcp_entry() -> None:
     assert entry["type"] == "http"
     defaults = json.loads((CODEX / "plugin-defaults.json").read_text())
     assert entry["url"] == f"{defaults['server_url']}/mcp?toolset=core,coding,tracker,tasks"
+    # `loom doctor --client` judges the plugin add by this URL, and install.sh
+    # prints it as the one the plugin always uses.
+    assert defaults["server_url"] == DEFAULT_BASE_URL
+    installer = (ROOT / "install.sh").read_text()
+    default = re.search(r"^\s*default_url=(\S+)$", installer, re.M)
+    assert default and default[1] == DEFAULT_BASE_URL
     # Codex runs the helper through `sh -c` on Unix and `cmd.exe /C` on
     # Windows, in the session's cwd with a cleared environment (no
     # PLUGIN_ROOT/CODEX_HOME). `node -e`, which both run, loads the newest
@@ -248,15 +262,32 @@ def test_codex_plugin_bundles_its_mcp_entry() -> None:
     assert (CODEX / "bin" / "loom-node").is_file()
 
 
-def test_codex_page_override_carries_the_shipped_helper() -> None:
+def test_codex_plugin_entry_gives_large_replies_their_token_limit() -> None:
+    """The plugin's entry gives each large-reply tool the output token limit a
+    `loom install` entry gives it, so a whole reply reaches the model."""
+    entry = json.loads((CODEX / ".mcp.json").read_text())["mcpServers"]["loom"]
+    assert entry["tools"] == codex_tool_limits()
+
+
+def test_codex_page_override_carries_the_shipped_helper_and_tool_limits() -> None:
     """The config.toml override on the Codex page replaces the plugin's entry
-    whole, so its helper must be the one the plugin ships."""
+    whole, so its helper and tool limits must be the ones the plugin ships."""
     page = (ROOT / "docs" / "features" / "integrations" / "codex.md").read_text()
     block = re.search(r"```toml\n(\[mcp_servers\.loom\]\n.*?)```", page, re.S)
     assert block, "codex.md has no [mcp_servers.loom] override"
     override = tomllib.loads(block.group(1))["mcp_servers"]["loom"]
     entry = json.loads((CODEX / ".mcp.json").read_text())["mcpServers"]["loom"]
     assert override["http_headers_helper"] == entry["http_headers_helper"]
+    assert override["tools"] == entry["tools"]
+
+
+def test_the_mcp_clients_page_appends_the_tables_the_install_appends() -> None:
+    page = (ROOT / "docs" / "features" / "integrations" / "mcp-clients.md").read_text()
+    block = re.search(r"```toml\n(\[mcp_servers\.loom\.tools\..*?)```", page, re.S)
+    assert block, "mcp-clients.md has no tools tables for Codex"
+    assert tomllib.loads(block.group(1)) == {
+        "mcp_servers": {"loom": {"tools": codex_tool_limits()}}
+    }
 
 
 def test_both_plugins_ship_one_version() -> None:
@@ -297,7 +328,7 @@ def test_plugins_carry_nothing_the_plugin_directory_warns_about() -> None:
         g.get("matcher", "") for g in _hooks(CLAUDE / "hooks" / "hooks.json")["PostToolUse"]
     ]
     matchers += re.findall(r'tools: "([^"]+)"', (CLAUDE / "hooks" / "loom-record.mjs").read_text())
-    assert "mcp__plugin_loom_loom__.*" in matchers
+    assert "mcp__plugin_clickhouse-loom_loom__.*" in matchers
     assert not any("mcp__loom__" in m for m in matchers), matchers
 
 
@@ -335,3 +366,17 @@ def test_skills_find_the_codex_plugin_root_under_the_loom_marketplace() -> None:
     assert globs, "no skill locates the plugin under Codex"
     for path, glob in globs:
         assert glob.startswith(".codex/plugins/cache/loom/loom/*/"), f"{path}: {glob}"
+
+
+def test_loom_switch_skill_is_user_only() -> None:
+    """No model invokes the switch skill on its own, under either host: Claude
+    Code reads `disable-model-invocation`, Codex reads `agents/openai.yaml`.
+    A switch is the person's, never the agent's."""
+    for root in (CLAUDE, CODEX):
+        skill = root / "skills" / "loom-switch"
+        text = (skill / "SKILL.md").read_text()
+        front = text.split("\n---\n", 1)[0]
+        assert re.search(r"^disable-model-invocation: true$", front, re.MULTILINE), root.name
+        assert (skill / "agents" / "openai.yaml").read_text() == (
+            "policy:\n  allow_implicit_invocation: false\n"
+        ), root.name

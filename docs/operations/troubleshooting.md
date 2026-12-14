@@ -92,27 +92,52 @@ each field means is in [monitoring](./monitoring.md#health-checks).
   hour). Do not roll back a deploy because of it; contact ClickHouse Cloud support if it
   persists.
 
+### Requests fail with SERVER_BUSY
+
+- **Cause:** the process that took the request was at one of its in-flight limits, and
+  ran nothing: 429 `SERVER_BUSY` with `Retry-After` of 1 to 3 s. The Python, TypeScript,
+  Go, Rust and Ruby SDKs wait it out and resend an op, an upload or a download; the Java and
+  .NET SDKs raise it with `retry_after`, and an assistant answer refused this way reaches
+  the caller. `detail.reason` names the limit: `requests` (`LOOM_MAX_IN_FLIGHT_REQUESTS`,
+  512), `held` (`LOOM_MAX_IN_FLIGHT_HELD`, 1024: `task.watch` streams, assistant answers,
+  downloads and long-polls), `body_bytes` (`LOOM_MAX_IN_FLIGHT_BODY_BYTES`, 192 MiB of JSON
+  bodies counted at their parsed size), `upload_bytes` or `uploads`
+  (`LOOM_MAX_IN_FLIGHT_UPLOAD_BYTES`, `LOOM_MAX_IN_FLIGHT_UPLOADS`). A body that needs more
+  than its whole pool gets 413 `PAYLOAD_TOO_LARGE` instead: send it in parts.
+- **Check:** `loom.admission.in_use` by pool and `loom.admission.refused_total` by reason;
+  the [process admission](../architecture/failure-and-recovery.md#process-admission) page
+  says what each pool counts.
+- **Fix:** more web processes or replicas for sustained refusals. Raise a limit live
+  (`loom settings set max_in_flight_requests <n>`) only where the process has the memory:
+  the server warns at startup when the two byte pools exceed half of a process's share.
+
 ### Requests fail with BACKEND_TIMEOUT or OVERLOADED
 
-- **Cause:** a ClickHouse statement ran past its class deadline (504
-  `BACKEND_TIMEOUT`), or every pooled ClickHouse connection of the process stayed busy
-  (503 `OVERLOADED`). Under a sustained write rate, batched inserts (audit rows,
-  transcript turns, the agent_events flush) hold their connection for up to
-  `LOOM_CH_BATCHED_INSERT_WAIT_MAX_MS` and then the flush, and background ones (the
-  usage-event and write-mark flushes) for up to
+- **Cause:** a ClickHouse statement ran past its class deadline (504 `BACKEND_TIMEOUT`), or
+  every pooled ClickHouse connection of the process stayed busy (503 `OVERLOADED`). A
+  statement of `code.review_brief`'s stored sections first waits for the pool's share up to
+  its class deadline (by default 30 s for a read); one refused after it degrades its
+  section, noted `(OVERLOADED: …)` in `degraded`, and the brief still answers. Under a
+  sustained write rate, batched inserts (audit rows, transcript turns, the agent_events
+  flush) hold their connection for up to `LOOM_CH_BATCHED_INSERT_WAIT_MAX_MS` and then the
+  flush, and background ones (the usage-event and write-mark flushes) for up to
   `LOOM_CH_BATCHED_INSERT_BACKGROUND_WAIT_MAX_MS` and the flush
-  ([batched inserts](../architecture/clickhouse.md#batched-inserts)).
-  `OVERLOADED` can also mean a statement found ClickHouse short of the server's or the
-  ClickHouse user's memory (code 241, shared by every query; the server log has
-  `ClickHouse is short of memory` with ClickHouse's line, once per 5 s).
-  From `conversation.delete` or `conversation.compact`, `OVERLOADED` can also mean writes
-  to the thread's embeddings kept landing for 8 reconcile rounds; resend once the
-  thread's writes settle.
+  ([batched inserts](../architecture/clickhouse.md#batched-inserts)). `OVERLOADED` can also
+  mean a statement found ClickHouse short of the server's or the ClickHouse user's memory
+  (code 241, shared by every query; the server log has `ClickHouse is short of memory` with
+  ClickHouse's line, once per 5 s). From `conversation.compact`, `OVERLOADED` can also
+  mean writes to the thread's embeddings kept landing for 8 reconcile rounds; resend once
+  the thread's writes settle. From `conversation.delete`, it means a replica still runs a
+  build without session erasure (30 s) or the caller has three session deletes unfinished
+  (60 s).
 - **Check:** the slowest sources in `system.query_log` by `log_comment`
   ([monitoring](./monitoring.md#logs-traces-and-query-attribution)); `ops.health` for part
   pressure; for memory, the statements of `system.query_log` with `exception_code = 241`
   and the largest `memory_usage` beside them, against the server's
-  `max_server_memory_usage` and the user's `max_memory_usage_for_user`.
+  `max_server_memory_usage` and the user's `max_memory_usage_for_user`; for a brief, the
+  `loom.ch.pool.share_in_use` and `share_waiters` gauges and its request's
+  `out_ch_share_wait_ms` and `out_ch_share_peak`
+  ([the pool's share](../architecture/clickhouse.md#statement-classes-deadlines-and-traffic-classes)).
 - **Fix:** the query or worker that dominates; for memory, that statement, or more
   memory for the ClickHouse service. A Loom far from its ClickHouse (a WAN)
   needs `LOOM_LATENCY_BUDGET_MULTIPLIER` near 20 so its latency budgets do not fire on
@@ -140,7 +165,7 @@ lists the checks that prove a call reached the intended provider.
   `LOOM_MEMORY_SEARCH_EMBED_BOUND_S` (2.5 s) on both of its attempts by default (one
   retry, `LOOM_MEMORY_SEARCH_EMBED_BOUND_RETRIES`). A query whose vector is in the
   embedding cache still answers.
-- **Check:** the server log's `query embed exceeded …s (attempt n/m)` warnings, and
+- **Check:** the server log's `search embed exceeded …s (attempt n/m)` warnings, and
   `loom.agent_events` rows with `error_code = 'EMBED_TIMEOUT'`. A provider that hangs
   sets no health flag; `/v1/health` shows `provider_failing:<name>` only when it also
   answers errors. Also check the provider's status page.
@@ -175,8 +200,8 @@ lists the checks that prove a call reached the intended provider.
 - **Check:** `loom reembed --dry-run` counts off-model rows; `loom.search.top_similarity`
   shows the shift.
 - **Fix:** `loom reembed` ([maintenance](./maintenance.md#re-embed-and-re-extract)), then
-  re-baseline your alert on `loom.search.top_similarity`. With
-  `LOOM_ADAPTIVE_THRESHOLDS` on (the default) the similarity gates follow the new
+  re-baseline your alert on `loom.search.top_similarity` ([watch](monitoring.md#watch)).
+  With `LOOM_ADAPTIVE_THRESHOLDS` on (the default) the similarity gates follow the new
   embedder after the boot probe; `loom recalibrate` reruns it immediately.
 
 ### A write is missing from search, or was not stored
@@ -331,7 +356,8 @@ lists the checks that prove a call reached the intended provider.
 
     Then drop the org triggers and the `loom.tenancy` guard, in the same session and as the
     same role, after the state transaction (so a migrating boot's `ensure` does not create
-    them again); on a lock failure, `ROLLBACK` if psql is still open, then rerun the step:
+    them again); a partition's copy goes with its parent's trigger. On a lock failure,
+    `ROLLBACK` if psql is still open, then rerun the step:
 
     ```sql
     \set ON_ERROR_STOP on
@@ -342,7 +368,8 @@ lists the checks that prove a call reached the intended provider.
     FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
     JOIN pg_namespace n ON n.oid = c.relnamespace
     WHERE n.nspname = 'loom'
-      AND t.tgname IN ('tenancy_insert', 'tenancy_update', 'tenancy_record') \gexec
+      AND t.tgname IN ('tenancy_insert', 'tenancy_update', 'tenancy_record')
+      AND t.tgparentid = 0 \gexec
     COMMIT;
     ```
 
@@ -484,7 +511,8 @@ lists the checks that prove a call reached the intended provider.
 
 - **Symptom:** `loom.worker.consecutive_failures` stays at 3 or more; the workers log
   repeats `<name>: pass failed` or `pass exceeded its deadline`, then `DEGRADED`.
-- **Check:** `GET /v1/admin/workers.status` for the worker's last error, and
+- **Check:** `loom workers status --worker <name>` (or `GET /v1/admin/workers.status`)
+  for the worker's state, its failure streak and its last error, and
   `docker logs loom-workers 2>&1 | grep -E '<name>: (pass|DEGRADED)'` for the traceback.
 - **Fix:** follow the exception. A provider error usually means a missing key or quota. For
   an LLM worker on the fake provider, disable the worker or configure a real one. To stop
@@ -579,7 +607,13 @@ lists the checks that prove a call reached the intended provider.
   misspelling with 422 `UNKNOWN_ARGUMENT`
   ([unknown and removed fields](../reference/http-api.md#unknown-and-removed-fields)).
 - **429 `RATE_LIMITED`.** See the buckets in
-  [monitoring](./monitoring.md#rate-limits-and-traffic-classes); `Retry-After` says when.
+  [monitoring](./monitoring.md#rate-limits-and-traffic-classes), the per-org caps on
+  requests in flight and on held calls (`LOOM_TENANT_MAX_CONCURRENT_REQUESTS`,
+  `LOOM_TENANT_MAX_CONCURRENT_HELD`,
+  [tenant slots](../architecture/failure-and-recovery.md#tenant-slots)) and the one on
+  requests scanning memory vectors ([search cost per
+  tenant](../architecture/failure-and-recovery.md#search-cost-per-tenant)); `Retry-After`
+  says when.
 
 ## Filing a bug
 

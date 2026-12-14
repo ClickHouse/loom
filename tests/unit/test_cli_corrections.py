@@ -20,7 +20,7 @@ from typing import Any
 
 import httpx
 import pytest
-from loom import cli, cli_proposals
+from loom import cli, cli_corrections, cli_proposals
 
 from server.cli.login import SDK_COMMANDS
 from server.knowledge.api.models_corrections import (
@@ -130,7 +130,9 @@ class _Server:
             assert asked_plan.approved_sha256 == (self.correction or {})["plan_sha256"]
             held = {**(self.correction or _correction()), **self.accepted}
             answer = KnowledgeCorrectionsApplyOutput(
-                correction=Correction(**held), outcomes=held["outcomes"]
+                correction=Correction(**held),
+                outcomes=held["outcomes"],
+                reports=held.get("reports", []),
             )
         else:
             assert op == "knowledge.corrections.cancel", op
@@ -138,7 +140,11 @@ class _Server:
             held = self.correction or _correction()
             # A closed correction with a plan keeps its state and reason: its plan is rejected.
             ended = (
-                {"plan_state": "rejected", "decided_by": "mia"}
+                {
+                    "plan_state": "rejected",
+                    "decided_by": "mia",
+                    "decision_reason": asked.reason.strip(),
+                }
                 if held["state"] == "closed"
                 else {"state": "cancelled", "reason": asked.reason.strip()}
             )
@@ -283,6 +289,7 @@ def test_show_prints_each_input_with_its_revision_and_the_actions(
         "  reason          -",
         "  opened by       human:ann (attempt 2)",
         "  last write      2027-01-15T09:00:00 (3h ago)",
+        "  cost            $0.00",
         "  limits          5 stages, 12 references, 1.5 USD, idle after 600 s",
         "  inputs",
         "    report      report:r1  revision 3",
@@ -391,9 +398,11 @@ def test_show_prints_one_line_a_stage_with_its_cost_and_source(
         "  result          budget_exhausted",
         "  reason          Reported spend is above the limit.",
     ]
+    # The correction's whole cost is the sum of its stages'.
+    assert lines[6] == "  cost            $1.92"
     # One line a stage, under the inputs: a gap is a reference that is missing or not
     # readable, and a line break in a reason stays on the stage's line.
-    assert lines[10:16] == [
+    assert lines[11:17] == [
         "  stages",
         "    1. read.sources  completed  1 read, 2 gaps  1 external  $0.42 reported",
         "    2. draft  failed  0 read, 0 gaps  0 external  $1.50 metered  The page\\nwas down.",
@@ -506,9 +515,15 @@ def test_show_prints_the_diff_the_verdicts_and_the_hash(
     )
     code, out, _ = _run(capsys, "show", CID)
     assert code == 0 and "  accepted by     dan\n" in out
-    # A row the reader cannot read, a row that moved, and who rejected the plan: a
-    # rejecter of a plan that was applied in part accepted nothing.
-    hidden = _planned(plan_state="rejected", decided_by="mia", outcomes=[outcome])
+    assert "reject reason" not in out
+    # A row the reader cannot read, a row that moved, and who rejected the plan and why,
+    # on one line: a rejecter of a plan that was applied in part accepted nothing.
+    hidden = _planned(
+        plan_state="rejected",
+        decided_by="mia",
+        decision_reason="The handbook is old.\nSee the review.",
+        outcomes=[outcome],
+    )
     hidden["plan"][0] |= {"existing": None, "target_changed": None}
     hidden["plan"][1]["target_changed"] = True
     server.correction = hidden
@@ -516,8 +531,18 @@ def test_show_prints_the_diff_the_verdicts_and_the_hash(
     assert code == 0
     assert "      the row is not readable by you\n      --- existing" in out
     assert "      the row has changed since the plan was written" in out
-    assert "  plan state      rejected 0/2" in out and "  rejected by     mia\n" in out
+    assert "  plan state      rejected 0/2" in out
+    assert (
+        "  rejected by     mia\n  reject reason   The handbook is old.\\nSee the review.\n" in out
+    )
     assert "accepted by" not in out
+    # A reason the rejecter's erasure or a redaction removed, and an answer of a server
+    # that does not serve the field, each print a dash.
+    server.correction = {**hidden, "decision_reason": ""}
+    code, out, _ = _run(capsys, "show", CID)
+    assert code == 0 and "  rejected by     mia\n  reject reason   -\n" in out
+    older = {k: v for k, v in hidden.items() if k != "decision_reason"}
+    assert "  rejected by     mia\n  reject reason   -\n" in cli_corrections.render_show(older)
 
 
 def test_a_passage_is_printed_only_as_json(
@@ -619,3 +644,219 @@ def test_accept_exits_nonzero_on_a_partly_applied_plan(
         "plan state: partly_applied 1/2",
         "",
     ]
+
+
+def test_show_and_accept_print_one_line_a_report(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `show` or `accept` hides a report the plan resolves, the revision it
+    was resolved on, the code that holds it open or the item that code names, or when
+    `accept` exits 0 while a report is open."""
+    reports = [
+        {"report_id": "r1", "state": "resolved", "resolution_revision": "1765000000000000009"},
+        {"report_id": "r2", "state": "dismissed"},
+        {"report_id": "r3", "state": "open", "reason": "item_refused", "item": "refunds"},
+        {"report_id": "r4", "state": "open", "reason": "awaits_promotion"},
+    ]
+    partly = {"plan_state": "partly_applied", "applied_items": 1, "outcomes": OUTCOMES}
+    partly |= {"reports": reports}
+    server = _wired(monkeypatch, tmp_path, _Server(correction=_planned(), accepted=partly))
+    code, out, _ = _run(capsys, "accept", CID, "--sha256", HASH, "--apply")
+    assert code == 1
+    assert out.split("\n")[1:] == [
+        "refunds  refused  BLACKLISTED",
+        "report r1: resolved on revision 1765000000000000009",
+        "report r2: dismissed",
+        "report r3: open (item_refused, item refunds)",
+        "report r4: open (awaits_promotion)",
+        "plan state: partly_applied 1/2",
+        "",
+    ]
+    server.correction = _planned(**partly)
+    code, out, err = _run(capsys, "show", CID)
+    assert (code, err) == (0, "")
+    lines = out.split("\n")
+    at = lines.index("  plan state      partly_applied 1/2")
+    assert lines[at - 4 : at] == [
+        "    report r1: resolved on revision 1765000000000000009",
+        "    report r2: dismissed",
+        "    report r3: open (item_refused, item refunds)",
+        "    report r4: open (awaits_promotion)",
+    ]
+    # A plan whose items are applied stays open while a report is: the exit code says so.
+    held = {"plan_state": "partly_applied", "applied_items": 2, "reports": reports[3:]}
+    held |= {"outcomes": [OUTCOMES[0], {"item": "refunds", "version": 9, **APPLIED}]}
+    server.correction, server.accepted = _planned(), held
+    code, out, _ = _run(capsys, "accept", CID, "--sha256", HASH, "--apply")
+    assert code == 1 and out.split("\n")[2:4] == [
+        "report r4: open (awaits_promotion)",
+        "plan state: partly_applied 2/2",
+    ]
+    # `--json` prints the op's answer, lines included.
+    code, out, _ = _run(capsys, "accept", CID, "--sha256", HASH, "--apply", "--json")
+    assert json.loads(out)["reports"] == [
+        {**reports[3], "resolution_revision": "", "item": ""},
+    ]
+    # A correction no accept reached prints no report line.
+    server.correction = _planned()
+    _, out, _ = _run(capsys, "show", CID)
+    assert not [line for line in out.split("\n") if line.startswith("    report r")]
+
+
+def test_show_prints_what_the_accept_did_with_each_item(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `show` hides which item of an accepted plan was published, promoted,
+    put under test, refused or found stale, prints the outcomes out of the order served
+    or away from the plan, or when `accept --apply` prints other lines than `show`."""
+
+    def item(name: str, key: str, **target: Any) -> dict[str, Any]:
+        row = {"item": name, "action": "add", "proposed": "Text.", "readers": "namespace"}
+        return {**row, "target": {"memory_key": key, "agent": "cli", **target}}
+
+    plan = [
+        item("seats", "pricing/seats"),
+        item("price", "definition/price", memory_type="definition"),
+        {**item("onboarding", "procedures/onboard"), "action": "procedure"},
+        item("refunds", "pricing/refunds"),
+        item("faq", "pricing/faq"),
+    ]
+    published = {"version": 1765000000000000009, **APPLIED}
+    onboarded = {"item": "onboarding", "state": "applied", "memory_key": "procedures/onboard"}
+    outcomes = [
+        {"item": "seats", **published},
+        {"item": "price", **published, "promoted": True},
+        {**onboarded, "revision": 3, "digest": "1" * 16, "under_test": True},
+        {"item": "refunds", "state": "refused", "code": "BLACKLISTED"},
+        {"item": "faq", "state": "stale", "reason": "target_changed"},
+    ]
+    resolved = {"report_id": "r1", "state": "resolved"}
+    reports = [{**resolved, "resolution_revision": "1765000000000000009"}]
+    partly = {"plan_state": "partly_applied", "applied_items": 3, "plan_items": 5}
+    accepted = {**partly, "outcomes": outcomes, "reports": reports}
+    said = [
+        "seats  applied  pricing/seats at version 1765000000000000009",
+        "price  applied  definition/price v1765000000000000009 (promoted)",
+        "onboarding  applied  procedures/onboard revision 3 (under test)",
+        "refunds  refused  BLACKLISTED",
+        "faq  stale  - (target_changed)",
+    ]
+    held = _planned(plan=plan, plan_items=5)
+    server = _wired(monkeypatch, tmp_path, _Server(correction=held, accepted=accepted))
+    # A plan no accept reached has no outcome to print.
+    code, out, _ = _run(capsys, "show", CID)
+    assert code == 0 and "outcomes" not in out
+    code, out, _ = _run(capsys, "accept", CID, "--sha256", HASH, "--apply")
+    report = "report r1: resolved on revision 1765000000000000009"
+    assert code == 1
+    assert out.split("\n") == [*said, report, "plan state: partly_applied 3/5", ""]
+    # A later reader of the same correction sees the same lines under the plan's items.
+    server.correction = _planned(plan=plan, **accepted)
+    code, out, err = _run(capsys, "show", CID)
+    assert (code, err) == (0, "")
+    lines = out.split("\n")
+    at = lines.index("  outcomes")
+    assert lines[at - 1] == "      resolves      -"
+    assert lines[at + 1 : at + 8] == [
+        *(f"    {line}" for line in said),
+        f"    {report}",
+        "  plan state      partly_applied 3/5",
+    ]
+    # An answer of a server that serves neither field prints no block and no cost.
+    older = {k: v for k, v in server.correction.items() if k not in ("outcomes", "cost_usd")}
+    shown = cli_corrections.render_show(older).split("\n")
+    assert "  outcomes" not in shown and shown[6] == "  cost            $0.00"
+    assert cli_corrections.render_show({**older, "cost_usd": "n/a"}).split("\n")[6] == (
+        "  cost            $?"
+    )
+
+
+def _two_kinds() -> dict[str, Any]:
+    """A plan of a procedure item and a definition item, as `get` serves them."""
+    procedure = {
+        "item": "steps",
+        "action": "procedure",
+        "target": {"memory_key": "procedure_refund", "agent": "cli", "graph_digest": "0" * 16},
+        "proposed": {"nodes": [], "edges": []},
+        "proposed_steps": ["Check the order", "Ask a manager", "Refund the card"],
+        "existing": {
+            "graph": {"nodes": [], "edges": []},
+            "revision": 2,
+            "digest": "0" * 16,
+            "steps": ["Check the order", "Refund the card"],
+        },
+        "target_changed": False,
+        "supports": [{"ref": "report:r1", "kind": "report", "readable": True}],
+        "readers": "namespace",
+    }
+    target = {"memory_key": "definition/arr", "memory_type": "definition", "agent": "-"}
+    definition = {
+        "item": "term",
+        "action": "add",
+        "target": target,
+        "proposed": "Yearly revenue.",
+        "supports": [{"ref": "report:r1", "kind": "report", "readable": True}],
+        "readers": "namespace",
+    }
+    return _planned(plan=[procedure, definition])
+
+
+def test_show_prints_a_procedure_items_step_diff(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a procedure item prints without its key, the digest it was written
+    against or the diff of the serving and the proposed steps, when a definition item
+    does not say who it is served to, or when `accept` hides the revision under test
+    or the promotion."""
+    server = _wired(monkeypatch, tmp_path, _Server(correction=_two_kinds()))
+    code, out, err = _run(capsys, "show", CID)
+    assert (code, err) == (0, "")
+    lines = out.split("\n")
+    assert lines[lines.index("  plan") : lines.index("  plan state      awaiting_review 0/2")] == [
+        "  plan",
+        "    steps  procedure  procedure_refund  digest 0000000000000000  readers: namespace",
+        "      --- serving steps",
+        "      +++ proposed steps",
+        "      @@ -1,2 +1,3 @@",
+        "       Check the order",
+        "      +Ask a manager",
+        "       Refund the card",
+        "      supports      report:r1",
+        "      conflicting   -",
+        "      resolves      -",
+        "    term  add  definition/arr  a new key  readers: namespace",
+        "      served to every reader of the namespace after promotion",
+        "      --- existing",
+        "      +++ proposed",
+        "      @@ -0,0 +1 @@",
+        "      +Yearly revenue.",
+        "      supports      report:r1",
+        "      conflicting   -",
+        "      resolves      -",
+    ]
+    hidden = _two_kinds()
+    hidden["plan"][0] |= {"existing": None, "target_changed": None}
+    server.correction = hidden
+    code, out, _ = _run(capsys, "show", CID)
+    assert code == 0 and "      the procedure is not readable by you\n" in out
+    moved = _two_kinds()
+    moved["plan"][0]["target_changed"] = True
+    server.correction = moved
+    code, out, _ = _run(capsys, "show", CID)
+    assert code == 0 and "      the procedure has changed since the plan was written\n" in out
+    revised = {"item": "steps", "state": "applied", "memory_key": "procedure_refund"}
+    revised |= {"revision": 3, "digest": "1" * 16, "under_test": True}
+    promoted = {"item": "term", "version": 1765000000000000009, **APPLIED, "promoted": True}
+    done = {"plan_state": "applied", "applied_items": 2, "outcomes": [revised, promoted]}
+    server.correction, server.accepted = _two_kinds(), done
+    code, out, _ = _run(capsys, "accept", CID, "--sha256", HASH, "--apply")
+    assert code == 0 and out.split("\n") == [
+        "steps  applied  procedure_refund revision 3 (under test)",
+        "term  applied  definition/arr v1765000000000000009 (promoted)",
+        "plan state: applied 2/2",
+        "",
+    ]
+    # The accepted graph proposed again leaves no revision under test.
+    done["outcomes"] = [{**revised, "under_test": False}, promoted]
+    code, out, _ = _run(capsys, "accept", CID, "--sha256", HASH, "--apply")
+    assert out.split("\n")[0] == "steps  applied  procedure_refund revision 3"

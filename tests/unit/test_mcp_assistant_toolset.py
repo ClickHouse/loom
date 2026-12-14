@@ -22,8 +22,10 @@ from server.operations.toolsets import (
     ASSISTANT_NAMED_AGENT_OPS,
     MCP_ASSISTANT_OPS,
     MCP_TOOLSETS,
+    assistant_ops,
     is_assistant,
     is_toolset,
+    op_toolsets,
 )
 from server.settings import settings
 from server.transport import mcp_call, mcp_op, mcp_primer
@@ -206,6 +208,38 @@ def test_the_hidden_plane_searches_open_on_the_assistant_toolset_only(
     with pytest.raises(_Stop):
         _call(search, {"query": "q"})
     assert len(bound) == 1
+
+
+def test_tune_apply_is_on_no_assistant_roster() -> None:
+    """Fails when the op that applies drafts joins the assistant's roster or a curated
+    one: the assistant drafts and a person approves, so the write is reached only by
+    name, and never on the read-only listing."""
+    op = OPERATIONS_BY_NAME["namespace.tune_apply"]
+    assert op.name not in MCP_ASSISTANT_OPS
+    assert op.name not in {o.name for o in assistant_ops()}
+    assert op_toolsets(op.name) == []
+    assert mcp_op.reachable(op, "core") and not mcp_op.reachable(op, "readonly")
+
+
+def test_findings_history_is_on_no_assistant_roster() -> None:
+    """Fails when the stored counts join the assistant's roster or a curated one, or
+    stop being callable by name: the assistant reads the live reports, and a table of 90
+    days is not a tool result it can cite."""
+    op = OPERATIONS_BY_NAME["namespace.findings_history"]
+    assert op.name not in MCP_ASSISTANT_OPS
+    assert op.name not in {o.name for o in assistant_ops()}
+    assert op_toolsets(op.name) == []
+    for toolset in ("core", "all", "readonly"):
+        assert mcp_op.reachable(op, toolset), toolset
+    req = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {"name": "loom_op", "arguments": {"op": op.name, "arguments": {"days": 7}}},
+    }
+    routed, answered = mcp_op.route(req, toolset="core", auth=None)
+    assert answered is None
+    assert routed["params"] == {"name": op.mcp_tool_name, "arguments": {"days": 7}}
 
 
 def test_loom_op_is_not_routed_on_the_assistant_toolset() -> None:
@@ -583,6 +617,7 @@ def test_an_assistant_read_naming_no_agent_keeps_the_ops_default(
         return {"org": "o", "namespace": "ns", "agent": "claude-code", "user_id": "-"}
 
     monkeypatch.setattr(mcp_call, "_caller_defaults", _defaults)
+    monkeypatch.setattr("server.transport.mcp_identity.caller_org", lambda auth: "o")
     arguments: dict[str, Any] = {"query": "when is the deploy window?"}
     set_assistant_call(on_assistant)
     try:
@@ -614,6 +649,7 @@ def test_an_assistant_read_of_one_writers_rows_needs_the_writer_named(
         return {"org": "o", "namespace": "ns", "agent": "claude-code", "user_id": "-"}
 
     monkeypatch.setattr(mcp_call, "_caller_defaults", _defaults)
+    monkeypatch.setattr("server.transport.mcp_identity.caller_org", lambda auth: "o")
     op = OPERATIONS_BY_NAME[op_name]
     arguments: dict[str, Any] = {"memory_key": "k", "agg_func": "count"}
     set_assistant_call(True)
@@ -673,6 +709,23 @@ def test_every_roster_read_of_one_writer_is_named() -> None:
         assert (exact and not exempt) == (name in ASSISTANT_NAMED_AGENT_OPS), name
 
 
+def _home_pick(monkeypatch: pytest.MonkeyPatch, admits: Any) -> None:
+    """The default an unaddressed call lands in is `personal-alice`, a namespace the token
+    may write; the gate admits a claim where `admits(namespace)` says."""
+    from server.auth import authz
+    from server.identity.app import caller_home
+
+    async def _pick(*_: Any) -> str:
+        return "personal-alice"
+
+    async def _admits(self: Any, namespace: str, role: Any) -> bool:
+        return bool(admits(namespace))
+
+    monkeypatch.setattr(settings, "identity_provider", "trust-network")
+    monkeypatch.setattr(caller_home, "_pick_default", _pick)
+    monkeypatch.setattr(authz.CachedGate, "admits", _admits)
+
+
 @pytest.mark.parametrize(
     ("assistant", "claimed", "namespace"),
     [
@@ -688,15 +741,8 @@ def test_an_assistant_call_reads_the_namespace_its_token_names(
     # never where a viewer token minted for one namespace reads.
     from server.transport import mcp_identity
 
-    async def _home(*_: Any) -> tuple[str, list[str]]:
-        return "personal-alice", []
-
-    async def _claims(*_: Any) -> list[str]:
-        return claimed
-
     monkeypatch.setattr(mcp_identity, "caller_org", lambda _: "acme")
-    monkeypatch.setattr(mcp_identity, "default_and_readable", _home)
-    monkeypatch.setattr(mcp_identity, "readable_named_claims", _claims)
+    _home_pick(monkeypatch, lambda ns: True)
     from server.operations.base import Role
     from tests.unit.principals import principal
 
@@ -710,20 +756,12 @@ def test_an_assistant_call_reads_its_first_claim_the_gate_admits(
 ) -> None:
     # Through the call's own connection (no `assistant=`), with the real claim filter: a
     # claim the gate refuses is skipped, and a token never reads past what it names.
-    from server.auth import authz
     from server.auth.jwt import AuthInfo
     from server.operations.base import Role
     from server.transport import mcp_identity
     from server.transport.assistant_call import set_assistant_call
 
-    async def _home(*_: Any) -> tuple[str, list[str]]:
-        return "personal-alice", []
-
-    async def _admits(self: Any, namespace: str, role: Role) -> bool:
-        return namespace != "revoked-ns"
-
-    monkeypatch.setattr(mcp_identity, "default_and_readable", _home)
-    monkeypatch.setattr(authz.CachedGate, "admits", _admits)
+    _home_pick(monkeypatch, lambda ns: ns != "revoked-ns")
     auth = AuthInfo(
         subject="alice",
         org="acme",
@@ -744,20 +782,11 @@ def test_an_assistant_tool_call_naming_no_namespace_is_filled_with_the_tokens(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # The whole fill of a tools/call's arguments, as the assistant's agent sends them.
-    from server.auth import authz
     from server.auth.jwt import AuthInfo
     from server.operations.base import Role
-    from server.transport import mcp_identity
     from server.transport.assistant_call import set_assistant_call
 
-    async def _home(*_: Any) -> tuple[str, list[str]]:
-        return "personal-alice", []
-
-    async def _admits(self: Any, namespace: str, role: Role) -> bool:
-        return True
-
-    monkeypatch.setattr(mcp_identity, "default_and_readable", _home)
-    monkeypatch.setattr(authz.CachedGate, "admits", _admits)
+    _home_pick(monkeypatch, lambda ns: True)
     auth = AuthInfo(
         subject="alice",
         org="acme",
@@ -806,8 +835,8 @@ def _admin_of_unheld_org(monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr(settings, "auth_required", True)
     monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
     monkeypatch.setattr(tenancy, "_held", {"acme"})
-    monkeypatch.setattr(tenancy, "_not_held", {})
-    monkeypatch.setattr(tenancy, "_elsewhere", {})
+    tenancy._not_held.clear()
+    tenancy._elsewhere.clear()
     RecordingCH(strict=False).install(monkeypatch)
     return principal(Role.PLATFORM_ADMIN, org="o", namespaces=("alice",), service_account=False)
 
@@ -818,7 +847,7 @@ def admin_of_org_elsewhere(monkeypatch: pytest.MonkeyPatch) -> Any:
     from server.auth import tenancy
 
     admin = _admin_of_unheld_org(monkeypatch)
-    monkeypatch.setattr(tenancy, "_elsewhere", {"o": "us-1"})
+    tenancy._elsewhere.put("o", "us-1")
     return admin
 
 

@@ -143,7 +143,7 @@ impl Client {
         options: CallOptions,
     ) -> Result<CallResult<RouteResponse>, CallFailure> {
         let CallResult {
-            data: response,
+            data: (response, _permit),
             metadata,
         } = self
             .open_route(request, options, HeaderMap::new(), None, None)
@@ -175,7 +175,8 @@ impl Client {
         headers: HeaderMap,
         stream_limit: Option<usize>,
         deadline: Option<tokio::time::Instant>,
-    ) -> Result<CallResult<reqwest::Response>, CallFailure> {
+    ) -> Result<CallResult<(reqwest::Response, Option<crate::run::RunPermit>)>, CallFailure> {
+        let permit = self.run_permit()?;
         options.validate(false)?;
         let RouteRequest {
             method,
@@ -274,10 +275,13 @@ impl Client {
             };
             let (status, headers, mut response) =
                 sent.map_err(|error| transport(error, metadata.clone()))?;
+            if status.as_u16() == 401 {
+                self.auth.reject(&token);
+            }
             if status.as_u16() < 400 {
                 log::info!(target: "clickhouse_loom", "{route} status={} elapsed_ms={} attempts={attempts} rid={request_id}", status.as_u16(), started.elapsed().as_millis());
                 return Ok(CallResult {
-                    data: response,
+                    data: (response, permit),
                     metadata,
                 });
             }
@@ -389,13 +393,14 @@ impl Client {
         request: RouteRequest,
         options: CallOptions,
     ) -> Result<CallResult<T>, CallFailure> {
+        let client = self.admitted_client()?;
         let route = request
             .path
             .split(['?', '#'])
             .next()
             .unwrap_or_default()
             .to_owned();
-        let CallResult { data, metadata } = self.request_with_options(request, options).await?;
+        let CallResult { data, metadata } = client.request_with_options(request, options).await?;
         let source = if data.bytes.is_empty() {
             &b"{}"[..]
         } else {

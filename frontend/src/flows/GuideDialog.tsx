@@ -1,15 +1,19 @@
 import { useEffect, useRef, useState } from "react";
+import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import {
   GUIDE_HISTORY_LIMIT,
+  getNamespace,
   getNamespaceGuide,
   guideHistory,
   saveNamespaceGuide,
   type GuideRevision,
   type NamespaceGuide,
 } from "../api";
+import { PastTimeControl, usePastTime } from "../components/PastTimeControl";
+import { NOT_ANSWERED, SINCE } from "../lib/pastTimeWords";
 import { toast, toastError } from "../components/Toast";
 import { Alert, Loading, Unavailable } from "../components/ui";
 import { BusyButton } from "../components/ui/BusyButton";
@@ -18,6 +22,8 @@ import { RestoreVersionDialog } from "./RestoreVersionDialog";
 import { relativeTime } from "../lib/format";
 import { humanizeError } from "../lib/errorWords";
 import { useAbortableEffect } from "../lib/hooks";
+import { GUIDE_NEEDS_A_PERSON, notAPerson, reviewOn } from "../lib/reviewPolicy";
+import { useStore } from "../lib/state";
 
 interface Props {
   open: boolean;
@@ -42,6 +48,9 @@ interface Props {
   initialNote?: string;
   onSaved: () => void;
 }
+
+/** Why a guide read at a record time takes no edit. */
+const PAST_READ_ONLY = "This is the guide as recorded at a past time. Choose Today to edit it.";
 
 /** A first guide starts from the questions a newcomer to the namespace asks. */
 const STARTER = `## What this namespace holds
@@ -92,12 +101,43 @@ export function GuideDialog({
   // Counts those reads and what drops one: only the newest's answer opens a confirmation.
   const restoreRead = useRef(0);
 
+  // The record time the guide is read at (`?known_as_of=`); null reads today's.
+  const [time, setTime] = usePastTime();
+  const at = time.knownAsOf;
+
+  // Under the namespace's review rule the server refuses a guide save by a writer who is
+  // not a person. Such a caller's dialog reads the namespace's row with today's guide, so
+  // the edit is not offered; a person's dialog makes no added read.
+  const whoami = useStore((s) => s.whoami);
+  const asksRule = canEdit && notAPerson(whoami);
+  const [underReview, setUnderReview] = useState(false);
+  // The edit as the dialog offers it: the caller's own, or none under the rule, with why.
+  const mayEdit = canEdit && !underReview;
+  const reason = canEdit && underReview ? GUIDE_NEEDS_A_PERSON : editReason;
+
   useAbortableEffect(
     async (signal, live) => {
+      setGuide(null);
+      setError(null);
       try {
-        const g = await getNamespaceGuide(org, namespace, { signal });
+        // A row that cannot be read leaves the edit offered: the server refuses the save.
+        const [g, row] = await Promise.all([
+          getNamespaceGuide(org, namespace, { knownAsOf: at ?? undefined, signal }),
+          asksRule && !at ? getNamespace({ org, namespace }, { signal }).catch(() => null) : null,
+        ]);
         if (!live()) return;
+        if (at) {
+          // The guide of then is read, not written. An answer with no coverage is today's
+          // guide from a server that did not read the time: it is not shown.
+          setEditing(false);
+          if (g.coverage) setGuide(g);
+          else setError(NOT_ANSWERED);
+          return;
+        }
+        const refused = reviewOn(row?.review_policy);
+        setUnderReview(refused);
         setGuide(g);
+        if (refused) return;
         // A draft opens on the editor, on top of the guide read now; one written against an
         // older revision shows that guide beside it to merge first.
         if (initialContent !== undefined && canEdit) {
@@ -111,7 +151,7 @@ export function GuideDialog({
         if (live()) setError(humanizeError(e, { read: true }));
       }
     },
-    [org, namespace],
+    [org, namespace, at, asksRule],
   );
 
   // A revision still being read for a restore is dropped: its confirmation would open over
@@ -137,12 +177,12 @@ export function GuideDialog({
   // A reason that appears while the editor or a restore is open closes it, and its save
   // sends nothing.
   useEffect(() => {
-    if (!canEdit || editReason) {
+    if (!mayEdit || reason) {
       setEditing(false);
       setRestoring(null);
       dropRestoreRead();
     }
-  }, [canEdit, editReason]);
+  }, [mayEdit, reason]);
 
   // The history lists a revision without its text: read it, then confirm it.
   const startRestore = async (revision: number) => {
@@ -166,7 +206,7 @@ export function GuideDialog({
   // dialog read; the summary is not sent, so the current one stays. Throws to keep the
   // confirmation open with the reason.
   const restore = async (earlier: NamespaceGuide) => {
-    if (!guide || !canEdit || editReason) return;
+    if (!guide || !mayEdit || reason) return;
     const r = await saveNamespaceGuide(org, namespace, {
       content: earlier.content,
       note: `Restored revision ${earlier.revision}`,
@@ -197,7 +237,7 @@ export function GuideDialog({
   };
 
   const save = async () => {
-    if (!base || untouched || !canEdit || editReason) return;
+    if (!base || untouched || !mayEdit || reason) return;
     setBusy(true);
     try {
       // A summary left as the saved one is not sent, so the server keeps whatever
@@ -235,31 +275,43 @@ export function GuideDialog({
       description="What this namespace holds and how to use it. Agents read it when a session starts."
       className="w-full max-w-[760px]"
     >
+      {!editing && (
+        <div className="mb-3">
+          <PastTimeControl recordOnly time={time} onChange={setTime} coverage={at ? guide?.coverage : null} />
+        </div>
+      )}
       {error !== null && <Alert role="alert" state="danger" text={error} />}
       {guide === null && error === null && <Loading label="Loading the guide" />}
       {guide !== null && !editing && (
         <div className="space-y-3">
           {guide.found ? (
             <>
-              <p className="text-xs text-text-muted">
-                {byline(guide)}
-                {guide.note && <span className="text-text"> — {guide.note}</span>}
-              </p>
+              <div className="flex flex-wrap items-center gap-2 text-xs text-text-muted">
+                {at && guide.since && SINCE[guide.since] && (
+                  <Badge size="sm" state={SINCE[guide.since].state} text={SINCE[guide.since].text} />
+                )}
+                <p className="m-0">
+                  {byline(guide)}
+                  {guide.note && <span className="text-text"> — {guide.note}</span>}
+                </p>
+              </div>
               {guide.summary && <p className="text-sm text-text">{guide.summary}</p>}
               <pre className="max-h-[50vh] overflow-auto whitespace-pre-wrap break-words rounded border border-border p-3 font-mono text-xs text-text">
                 {guide.content}
               </pre>
-              {guide.revision > 1 && (
+              {!at && guide.revision > 1 && (
                 <GuideHistory
                   org={org}
                   namespace={namespace}
                   current={guide.revision}
-                  restore={canEdit || editReason ? startRestore : undefined}
-                  restoreReason={canEdit ? null : editReason}
+                  restore={mayEdit || reason ? startRestore : undefined}
+                  restoreReason={mayEdit ? null : reason}
                   restoreBusy={reading}
                 />
               )}
             </>
+          ) : at ? (
+            <p className="text-sm text-text-muted">This namespace had no guide at that time.</p>
           ) : (
             <p className="text-sm text-text-muted">
               No guide yet. Agents that write here follow it once one exists: the key layout, what each tag means and
@@ -270,8 +322,8 @@ export function GuideDialog({
             <Button type="secondary" htmlType="button" onClick={() => close(false)}>
               Close
             </Button>
-            {(canEdit || editReason) && (
-              <Unavailable reason={canEdit ? null : editReason}>
+            {(mayEdit || reason) && (
+              <Unavailable reason={at ? PAST_READ_ONLY : mayEdit ? null : reason}>
                 <Button type="primary" htmlType="button" onClick={() => startEdit(guide)}>
                   {guide.found ? "Edit" : "Write the guide"}
                 </Button>

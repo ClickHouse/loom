@@ -7,7 +7,8 @@ import asyncio
 import contextvars
 import functools
 import sys
-from collections.abc import Callable, Coroutine
+from collections.abc import Callable, Coroutine, Iterator
+from contextlib import contextmanager
 from typing import Any
 
 import anyio
@@ -22,6 +23,13 @@ async def shielded[T](write: Coroutine[Any, Any, T], *, name: str) -> T:
     again and again (anyio repeats a cancellation), and return what it returns:
     the task is held here and the wait for it is shielded."""
     return await asyncio.shield(_running.spawn(write, name=name))
+
+
+def held[T](write: Coroutine[Any, Any, T], *, name: str) -> asyncio.Task[T]:
+    """Start `write` as a task held here until it is done, which the drain waits for, and
+    return it: the caller bounds its own wait for it and may cancel it without waiting
+    for it to unwind."""
+    return _running.spawn(write, name=name)
 
 
 async def to_its_end[T](write: Coroutine[Any, Any, T], *, name: str) -> T:
@@ -73,11 +81,27 @@ async def finish_cleanup[T](write: Coroutine[Any, Any, T], *, name: str) -> T:
         raise
 
 
+@contextmanager
+def drain_waits_for(name: str) -> Iterator[None]:
+    """The drain waits for the block as for a shielded write: a request whose write starts
+    only once something it awaits first has ended (its claims' release) would otherwise be
+    found with no write running yet."""
+    ended = asyncio.Event()
+    _running.spawn(ended.wait(), name=name)
+    try:
+        yield
+    finally:
+        ended.set()
+
+
 async def drain(timeout_s: float = 5.0) -> list[str]:
-    """Wait for the shielded writes still running (at most `timeout_s`);
-    returns the names of those left running."""
-    live = [t for t in _running if not t.done()]
-    if not live:
-        return []
-    _done, pending = await asyncio.wait(live, timeout=timeout_s)
-    return sorted(t.get_name() for t in pending)
+    """Wait for the shielded writes still running, and for those they start meanwhile, at
+    most `timeout_s` in all; returns the names of those left running."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + timeout_s
+    while live := [t for t in _running if not t.done()]:
+        left = deadline - loop.time()
+        if left <= 0:
+            return sorted(t.get_name() for t in live)
+        await asyncio.wait(live, timeout=left)
+    return []

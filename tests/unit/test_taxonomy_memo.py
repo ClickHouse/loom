@@ -6,12 +6,14 @@ communities (their own table) are not frozen."""
 
 from __future__ import annotations
 
+import time
 from typing import Any
 
 import pytest
 
 from server.identity.api.models_namespace_catalog import NamespaceTaxonomyInput
 from server.identity.app import namespace_catalog as ns_handlers
+from server.settings import settings
 
 
 class _CH:
@@ -80,8 +82,8 @@ async def test_the_memo_is_a_copy_and_expires(monkeypatch: pytest.MonkeyPatch) -
     first.tags.clear()  # a caller mutating its answer must not poison the memo
     second = await ns_handlers.handle_namespace_taxonomy(inp)
     assert [t.value for t in second.tags] == ["ops"]
-    for key, (expires, out) in list(ns_handlers._taxonomy_cache.items()):
-        ns_handlers._taxonomy_cache[key] = (expires - 10_000.0, out)
+    later = time.monotonic() + settings.namespace_taxonomy_ttl_s + 1
+    monkeypatch.setattr(time, "monotonic", lambda: later)
     await ns_handlers.handle_namespace_taxonomy(inp)
     assert ch.taxonomy_reads == 2  # expired → recomputed
 
@@ -102,4 +104,4 @@ async def test_a_client_without_a_version_is_never_remembered(
     inp = NamespaceTaxonomyInput(org="o", namespace="n", top_n_communities=0)
     await ns_handlers.handle_namespace_taxonomy(inp)
     await ns_handlers.handle_namespace_taxonomy(inp)
-    assert ch.reads == 2 and ns_handlers._taxonomy_cache == {}
+    assert ch.reads == 2 and len(ns_handlers._taxonomy_cache) == 0

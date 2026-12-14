@@ -27,9 +27,11 @@ class AuditClient:
         self,
         *,
         event_type: str | None = None,
+        actor: list[str] | None = None,
         since: datetime | None = None,
         limit: int = 50,
         cursor: str | None = None,
+        fields: list[str] | None = None,
     ) -> dict[str, Any]:
         payload: dict[str, Any] = {
             "org": self._agent.org,
@@ -38,8 +40,14 @@ class AuditClient:
         }
         if event_type is not None:
             payload["event_type"] = event_type
+        if actor is not None:
+            # Exact actors, at most 20; pass them again with every cursor.
+            payload["actor"] = actor
         if since is not None:
             payload["since"] = since.isoformat()
         if cursor is not None:
             payload["cursor"] = cursor
+        if fields:
+            # The row fields to return; unset, every field.
+            payload["fields"] = list(fields)
         return await self._agent.transport.post("/v1/audit.list", payload)

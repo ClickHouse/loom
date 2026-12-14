@@ -8,20 +8,30 @@
 //   - the view's chunk is preloaded for the URL before any answer,
 //   - the page's first data read leaves while list_mine is still pending,
 //   - the late list_mine answer does not replay the page's reads.
+import { joinMembership, withdrawRequest } from "./lib/membership";
+import { pendingKey } from "./lib/waitingRequests";
 import { act, cleanup, fireEvent, render, screen } from "./test/rtl";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const { preloadView } = vi.hoisted(() => ({ preloadView: vi.fn() }));
-vi.mock("./views/registry", () => ({ preloadView, VIEW_LOADERS: {} }));
+// The views load through the registry's loaders (App.tsx), so the mock keeps them.
+vi.mock("./views/registry", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./views/registry")>()),
+  preloadView,
+}));
 vi.mock("./lib/navigation", () => ({ goToSso: vi.fn(), reloadPage: vi.fn() }));
 
 import App from "./App";
 import type { MyNamespaceEntry } from "./api";
 import { goToSso, reloadPage } from "./lib/navigation";
+import { confirmAction } from "./components/ConfirmDialog";
 import { useStore } from "./lib/state";
 import { resetNamespaceRoleCache } from "./lib/namespaceRole";
 import { invalidateShared } from "./lib/sharedReads";
 import { claimsFromToken } from "./lib/boot";
+
+// Each case boots the whole App, some twice: slower than a unit test on a loaded runner.
+vi.setConfig({ testTimeout: 30_000 });
 
 const ORG = "acme";
 const NS = "team";
@@ -185,6 +195,42 @@ describe("boot order", () => {
     expect(order.filter((p) => p === "namespace.list_mine")).toHaveLength(1);
   });
 
+  // The shell loads the confirm dialog as a chunk of its own. Fails when the shell stops
+  // mounting its viewport: a confirm would then be the browser's own.
+  it("mounts the confirm dialog's viewport, so a confirm asked on a page is Loom's and not the browser's", async () => {
+    const order: string[] = [];
+    const native = vi.spyOn(window, "confirm").mockReturnValue(false);
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        const path = url
+          .replace(/^https?:\/\/[^/]+/, "")
+          .split("?")[0]
+          .replace("/v1/", "");
+        order.push(path);
+        if (path === "whoami")
+          return json({ authenticated: true, subject: "alice", org: ORG, namespaces: [NS], roles: ["ADMIN"] });
+        if (path === "namespace.list_mine") return json({ ...GENERIC, rows: MINE });
+        return json(GENERIC);
+      }),
+    );
+
+    render(<App />);
+    await until(() => order.includes("memory.list"));
+
+    let answer: Promise<boolean> = Promise.resolve(false);
+    await act(async () => {
+      answer = confirmAction({ title: "Delete this document?", confirmLabel: "Delete", danger: true });
+    });
+    expect(await screen.findByText("Delete this document?")).toBeTruthy();
+    expect(native).not.toHaveBeenCalled();
+    await act(async () => {
+      fireEvent.click(screen.getByRole("button", { name: "Delete" }));
+    });
+    await expect(answer).resolves.toBe(true);
+  });
+
   it("waits for membership on a first visit, when no kind is remembered", async () => {
     localStorage.removeItem("loom_kinds_v1");
     const mineGate = deferred();
@@ -220,9 +266,9 @@ describe("boot order", () => {
     expect(JSON.parse(localStorage.getItem("loom_kinds_v1") || "{}")).toEqual({ [NS]: "memory" });
   });
 
-  it("records pending requests under the whoami subject's cache key", async () => {
-    // The key is persisted in users' browsers; the literal is the format as shipped
-    // (Browse writes the same key when a join goes pending).
+  it("records pending requests under the org and the whoami subject's key", async () => {
+    // A join that waits writes the same key (`joinMembership`); `waitingRequests.test.ts` pins
+    // the format, which lives in users' browsers.
     vi.stubGlobal(
       "fetch",
       vi.fn(async (input: RequestInfo | URL) => {
@@ -239,8 +285,296 @@ describe("boot order", () => {
       }),
     );
     render(<App />);
-    await until(() => localStorage.getItem("loom_pending_v1_alice") !== null);
-    expect(localStorage.getItem("loom_pending_v1_alice")).toBe(JSON.stringify([`${NS}::writer`]));
+    await until(() => localStorage.getItem(pendingKey("alice", ORG)) !== null);
+    expect(localStorage.getItem(pendingKey("alice", ORG))).toBe(JSON.stringify([`${NS}::writer`]));
+  });
+
+  /** Boot with these membership rows (or list_mine failing with that status), `grants`
+   *  answering alice's row (or a refusal's status) per namespace, stored under `as` and, when
+   *  `later`, on a second page behind someone else's newer grant, and the waiting list saved
+   *  at the last visit (none written when empty: under a key shared by every org, an empty
+   *  write would clear the list a test saved for another org), signed in as `subject`. */
+  function bootWith(
+    rows: object[] | number,
+    grants: Record<string, { role: string; by: string; as?: string; later?: boolean } | number>,
+    saved: string[],
+    subject = "alice",
+  ) {
+    if (saved.length) localStorage.setItem(pendingKey(subject, ORG), JSON.stringify(saved));
+    const read = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const path = url
+        .replace(/^https?:\/\/[^/]+/, "")
+        .split("?")[0]
+        .replace("/v1/", "");
+      if (path === "whoami") {
+        // list_mine lists a token's claim (a `jwt` row) only where the claim names the namespace.
+        const claims = typeof rows === "number" ? [] : rows.filter((r) => "role" in r && r.role === "jwt");
+        const named = claims.map((r) => (r as { namespace: string }).namespace);
+        return json({ authenticated: true, subject, org: ORG, namespaces: [NS, ...named], roles: ["ADMIN"] });
+      }
+      if (path === "namespace.list_mine")
+        return typeof rows === "number"
+          ? new Response("{}", { status: rows })
+          : json({ ...GENERIC, rows: [...MINE, ...rows] });
+      if (path === "grants.list") {
+        const body = JSON.parse(String(init?.body));
+        const g = grants[body.namespace as string];
+        if (typeof g !== "object") return new Response(JSON.stringify({ error: "refused" }), { status: g ?? 403 });
+        const row = { subject: g.as ?? subject, role: g.role, status: "active", granted_by: g.by, granted_at: "" };
+        if (g.later && !body.cursor)
+          return json({ ...GENERIC, rows: [{ ...row, subject: "zed", granted_by: "ann" }], next_cursor: "p2" });
+        return json({ ...GENERIC, rows: [row] });
+      }
+      return json(GENERIC);
+    });
+    vi.stubGlobal("fetch", read);
+    render(<App />);
+    return read;
+  }
+  const member = (namespace: string, role: string) => ({ ...MINE[0], namespace, role });
+  const grantsRead = (read: ReturnType<typeof vi.fn>, ns: string) =>
+    read.mock.calls.some(([u, init]) => String(u).includes("grants.list") && String(init?.body).includes(`"${ns}"`));
+
+  it("says how each request gone from the waiting list was decided", async () => {
+    const read = bootWith(
+      [
+        member("lab", "writer"),
+        member("ops", "viewer"),
+        member("docs", "viewer"),
+        member("lab2", "writer"),
+        member("docs2", "viewer"),
+        member("tok", "jwt"),
+        { ...member("inh", "writer"), inherited: true },
+      ],
+      {
+        lab: { role: "writer", by: "ann" },
+        ops: { role: "viewer", by: "alice" },
+        docs: { role: "viewer", by: "bob" },
+        lab2: 503,
+        docs2: 503,
+      },
+      // Approved; an elevation rejected (alice's own row stays); a grant below the role asked
+      // for (an approval at a lower role, or a role an admin set before a rejection); approved
+      // with its granter unread; a request rejected with no grant left; a grant below the
+      // role asked for with its granter unread; a request gone beside the token's claim alone;
+      // one gone beside the creator's grant a client token inherits, which it may have lost.
+      [
+        "lab::writer",
+        "ops::writer",
+        "docs::admin",
+        "lab2::writer",
+        "gone::viewer",
+        "docs2::admin",
+        "tok::viewer",
+        "inh::writer",
+      ],
+    );
+    expect(await screen.findByText("ann approved your writer request on lab")).toBeInTheDocument();
+    // An approval at a lower role and a role an admin set before a rejection read alike.
+    const below = await screen.findByText("Your admin request on docs is no longer waiting: you're a viewer there");
+    // Not drawn as an approval: it may follow a rejection.
+    expect(below.closest("[data-toast-kind]")).toHaveAttribute("data-toast-kind", "info");
+    expect(screen.queryByText(/approved your admin request on docs/)).toBeNull();
+    expect(await screen.findByText("Your writer request on lab2 was approved")).toBeInTheDocument();
+    expect(localStorage.getItem(pendingKey("alice", ORG))).toBe("[]");
+    // docs2's granter is the last one read.
+    await until(() => grantsRead(read, "docs2"));
+    // A grant below the request whose granter is unread may be the requester's own row.
+    expect(screen.queryByText(/ on (ops|gone|docs2|tok|inh)\b/)).toBeNull();
+    // A namespace with no row is not asked about, as grants.list would refuse the caller
+    // there, nor is one with only the token's claim or its creator's grant: neither is a grant
+    // row of its own, so neither has a granter.
+    expect(grantsRead(read, "gone")).toBe(false);
+    expect(grantsRead(read, "tok")).toBe(false);
+    expect(grantsRead(read, "inh")).toBe(false);
+  });
+
+  it("keeps a request withdrawn or filed while it reads a granter", async () => {
+    // lab was approved since the last visit; ops still waits.
+    localStorage.setItem(pendingKey("alice", ORG), JSON.stringify(["lab::writer", "ops::writer"]));
+    const granter = deferred();
+    const read = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const path = url
+        .replace(/^https?:\/\/[^/]+/, "")
+        .split("?")[0]
+        .replace("/v1/", "");
+      if (path === "whoami")
+        return json({ authenticated: true, subject: "alice", org: ORG, namespaces: [NS], roles: ["ADMIN"] });
+      if (path === "namespace.list_mine")
+        return json({
+          ...GENERIC,
+          rows: [...MINE, member("lab", "writer"), { ...member("ops", "viewer"), pending_role: "writer" }],
+        });
+      if (path === "grants.list") return granter.promise;
+      if (path === "namespace.cancel_request")
+        return json({ cancelled: true, namespace: "ops", cleared_role: null, cancelled_at: "" });
+      if (path === "namespace.join")
+        return json({ joined: false, namespace: "beta", role: "writer", status: "pending", requested_role: "writer" });
+      return json(GENERIC);
+    });
+    vi.stubGlobal("fetch", read);
+    render(<App />);
+    await until(() => read.mock.calls.some(([u]) => String(u).includes("grants.list")));
+    // While lab's granter is read, the person withdraws ops and files a request on beta.
+    await act(async () => {
+      await withdrawRequest(ORG, "ops");
+      await joinMembership(ORG, "beta", { role: "writer" });
+    });
+    granter.resolve(
+      json({
+        ...GENERIC,
+        rows: [{ subject: "alice", role: "writer", status: "active", granted_by: "ann", granted_at: "" }],
+      }),
+    );
+    expect(await screen.findByText("ann approved your writer request on lab")).toBeInTheDocument();
+    expect(JSON.parse(localStorage.getItem(pendingKey("alice", ORG)) || "null")).toEqual(["beta::writer"]);
+  });
+
+  it("keeps a request withdrawn or filed while it reads the membership list", async () => {
+    // lab was approved since the last visit; ops still waits.
+    localStorage.setItem(pendingKey("alice", ORG), JSON.stringify(["lab::writer", "ops::writer"]));
+    const mineGate = deferred();
+    const read = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const path = url
+        .replace(/^https?:\/\/[^/]+/, "")
+        .split("?")[0]
+        .replace("/v1/", "");
+      if (path === "whoami")
+        return json({ authenticated: true, subject: "alice", org: ORG, namespaces: [NS], roles: ["ADMIN"] });
+      if (path === "namespace.list_mine") return mineGate.promise;
+      if (path === "grants.list")
+        return json({
+          ...GENERIC,
+          rows: [{ subject: "alice", role: "writer", status: "active", granted_by: "ann", granted_at: "" }],
+        });
+      if (path === "namespace.cancel_request")
+        return json({ cancelled: true, namespace: "ops", cleared_role: null, cancelled_at: "" });
+      if (path === "namespace.join")
+        return json({ joined: false, namespace: "beta", role: "writer", status: "pending", requested_role: "writer" });
+      return json(GENERIC);
+    });
+    vi.stubGlobal("fetch", read);
+    render(<App />);
+    // The deep link paints before the membership list answers.
+    await until(() => useStore.getState().identity !== null);
+    await act(async () => {
+      await withdrawRequest(ORG, "ops");
+      await joinMembership(ORG, "beta", { role: "writer" });
+    });
+    // The answer was read before both: ops waits there, and beta has no row.
+    mineGate.resolve(
+      json({
+        ...GENERIC,
+        rows: [...MINE, member("lab", "writer"), { ...member("ops", "viewer"), pending_role: "writer" }],
+      }),
+    );
+    expect(await screen.findByText("ann approved your writer request on lab")).toBeInTheDocument();
+    expect(JSON.parse(localStorage.getItem(pendingKey("alice", ORG)) || "null")).toEqual(["beta::writer"]);
+  });
+
+  it("keeps an edit another tab makes while whoami answers, after the membership read left", async () => {
+    // lab was approved since the last visit; ops still waits.
+    localStorage.setItem(pendingKey("alice", ORG), JSON.stringify(["lab::writer", "ops::writer"]));
+    const whoamiGate = deferred();
+    const read = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+      const path = url
+        .replace(/^https?:\/\/[^/]+/, "")
+        .split("?")[0]
+        .replace("/v1/", "");
+      if (path === "whoami") return whoamiGate.promise;
+      if (path === "namespace.list_mine")
+        return json({
+          ...GENERIC,
+          rows: [...MINE, member("lab", "writer"), { ...member("ops", "viewer"), pending_role: "writer" }],
+        });
+      if (path === "grants.list")
+        return json({
+          ...GENERIC,
+          rows: [{ subject: "alice", role: "writer", status: "active", granted_by: "ann", granted_at: "" }],
+        });
+      return json(GENERIC);
+    });
+    vi.stubGlobal("fetch", read);
+    render(<App />);
+    await until(() => read.mock.calls.some(([u]) => String(u).includes("namespace.list_mine")));
+    // Another tab withdraws ops and files a request on beta; the membership answer predates both.
+    localStorage.setItem(pendingKey("alice", ORG), JSON.stringify(["lab::writer", "beta::writer"]));
+    whoamiGate.resolve(json({ authenticated: true, subject: "alice", org: ORG, namespaces: [NS], roles: ["ADMIN"] }));
+    expect(await screen.findByText("ann approved your writer request on lab")).toBeInTheDocument();
+    expect(JSON.parse(localStorage.getItem(pendingKey("alice", ORG)) || "null")).toEqual(["beta::writer"]);
+  });
+
+  it("announces an approval on a session with no subject, whose granter it cannot read", async () => {
+    bootWith([member("lab", "writer")], { lab: 503 }, ["lab::writer"], "");
+    expect(await screen.findByText("Your writer request on lab was approved")).toBeInTheDocument();
+  });
+
+  it("finds the caller's grant on a later page of grants.list", async () => {
+    bootWith([member("lab", "writer")], { lab: { role: "writer", by: "ann", later: true } }, ["lab::writer"]);
+    expect(await screen.findByText("ann approved your writer request on lab")).toBeInTheDocument();
+  });
+
+  it("knows the caller's own join stored under another spelling", async () => {
+    bootWith(
+      [member("ops", "writer"), member("lab", "writer")],
+      // alice's own join, stored in another case: hers, so no approval. lab is decided after
+      // it, so its toast means ops was decided too.
+      { ops: { role: "writer", by: "Alice", as: "ALICE" }, lab: { role: "writer", by: "ann" } },
+      ["ops::writer", "lab::writer"],
+    );
+    expect(await screen.findByText("ann approved your writer request on lab")).toBeInTheDocument();
+    expect(screen.queryByText(/ on ops\b/)).toBeNull();
+  });
+
+  it("names a repository's roles in its own words", async () => {
+    bootWith(
+      [
+        { ...member("code-x", "admin"), kind: "code" },
+        { ...member("code-app", "viewer"), kind: "code" },
+      ],
+      { "code-x": { role: "admin", by: "ann" }, "code-app": { role: "viewer", by: "bob" } },
+      // Approved, and one below the role asked for ("Reader instead", or a rejection after a change).
+      ["code-x::admin", "code-app::admin"],
+    );
+    expect(await screen.findByText("ann approved your maintainer request on code-x")).toBeInTheDocument();
+    expect(
+      await screen.findByText("Your maintainer request on code-app is no longer waiting: you're a reader there"),
+    ).toBeInTheDocument();
+  });
+
+  it("decides a request only from its own org's membership list", async () => {
+    // alice's writer request on lab waits in another org; here ann granted her writer on a lab.
+    localStorage.setItem(pendingKey("alice", "beta"), JSON.stringify(["lab::writer"]));
+    const read = bootWith([member("lab", "writer")], { lab: { role: "writer", by: "ann" } }, []);
+    // The check writes this org's list before it reads any granter; deciding a request reads its grants.
+    await until(() => localStorage.getItem(pendingKey("alice", ORG)) === "[]");
+    await settle();
+    expect(grantsRead(read, "lab")).toBe(false);
+    expect(localStorage.getItem(pendingKey("alice", "beta"))).toBe(JSON.stringify(["lab::writer"]));
+  });
+
+  it("keeps the waiting list when the membership read fails", async () => {
+    // At `/` the identity lands only once the membership read is done, in the tick a check of
+    // the waiting list would start in.
+    window.history.replaceState(null, "", "/");
+    const read = bootWith(500, {}, ["lab::writer"]);
+    await until(() => useStore.getState().identity !== null);
+    await settle();
+    expect(localStorage.getItem(pendingKey("alice", ORG))).toBe(JSON.stringify(["lab::writer"]));
+    expect(grantsRead(read, "lab")).toBe(false);
+  });
+
+  it("keeps a waiting list it cannot read", async () => {
+    window.history.replaceState(null, "", "/");
+    localStorage.setItem(pendingKey("alice", ORG), "{");
+    bootWith([member("lab", "writer")], {}, []);
+    await until(() => useStore.getState().identity !== null);
+    await settle();
+    expect(localStorage.getItem(pendingKey("alice", ORG))).toBe("{");
   });
 
   it("corrects the namespace when membership disagrees with the claims, once", async () => {
@@ -289,6 +623,28 @@ describe("boot order", () => {
     expect(useStore.getState().identity?.namespace).toBe("joined");
   });
 
+  it("lands on no claim list_mine leaves out: a soft-deleted namespace a sign-in names for its take-back", async () => {
+    localStorage.setItem("loom_namespace_v1", "vault");
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        const path = url
+          .replace(/^https?:\/\/[^/]+/, "")
+          .split("?")[0]
+          .replace("/v1/", "");
+        if (path === "whoami")
+          return json({ authenticated: true, subject: "alice", org: ORG, namespaces: [NS, "vault"], roles: ["ADMIN"] });
+        if (path === "namespace.list_mine") return json({ ...GENERIC, rows: MINE });
+        return json(GENERIC);
+      }),
+    );
+    render(<App />);
+    await until(() => useStore.getState().myNamespaces !== null);
+    await settle();
+    expect(useStore.getState().identity?.namespace).toBe(NS);
+  });
+
   it("opens the Library on a code namespace, reading only the collections it lists", async () => {
     const CODE = "code-repo";
     localStorage.setItem("loom_token_v1", jwt({ sub: "alice", org: ORG, namespaces: [CODE], roles: ["ADMIN"] }));
@@ -331,7 +687,7 @@ describe("a link's namespace", () => {
   let calls: { path: string; body: Record<string, unknown> | null }[];
   // `got`: what namespace.get answers per namespace (a body, a status, or a function
   // returning either), for a platform admin's link or saved pick.
-  function serve(rows: unknown[] | "failing", roles = ["ADMIN"], got: Record<string, unknown> = {}) {
+  function serve(rows: unknown[] | "failing", roles = ["ADMIN"], got: Record<string, unknown> = {}, claims = [NS]) {
     calls = [];
     vi.stubGlobal(
       "fetch",
@@ -343,7 +699,7 @@ describe("a link's namespace", () => {
           .replace("/v1/", "");
         calls.push({ path, body: typeof init?.body === "string" ? JSON.parse(init.body) : null });
         if (path === "whoami")
-          return json({ authenticated: true, subject: "alice", org: ORG, namespaces: [NS], roles });
+          return json({ authenticated: true, subject: "alice", org: ORG, namespaces: claims, roles });
         if (path === "namespace.list_mine")
           return rows === "failing" ? new Response("{}", { status: 500 }) : json({ ...GENERIC, rows });
         const asked = calls[calls.length - 1].body?.namespace;
@@ -752,6 +1108,21 @@ describe("a link's namespace", () => {
       vi.doUnmock("./lib/platformReach");
     }
   });
+
+  it.each([
+    ["lands there when namespace.get finds it live", { found: true, active: true, kind: "memory" }, "vault"],
+    ["passes it over when namespace.get finds it soft-deleted", { found: true, active: false, kind: "memory" }, NS],
+  ])(
+    "asks namespace.get for a platform admin's saved pick a claim names but list_mine leaves out, and %s",
+    async (_, answer, lands) => {
+      localStorage.setItem("loom_namespace_v1", "vault");
+      serve(MINE, ["PLATFORM_ADMIN"], { vault: answer }, [NS, "vault"]);
+      render(<App />);
+      await until(() => calls.some((c) => c.path === "memory.list" && c.body?.namespace === lands));
+      expect(useStore.getState().identity?.namespace).toBe(lands);
+      expect(calls.some((c) => c.path === "namespace.get" && c.body?.namespace === "vault")).toBe(true);
+    },
+  );
 
   it("passes over an ordinary account's saved pick no claim or grant reaches, loading no reach module", async () => {
     const reachAtBoot = vi.fn(async () => false);
@@ -1203,7 +1574,12 @@ describe("login link", () => {
     window.history.replaceState(null, "", `/settings#token=${mallory}`);
     render(<App />);
     fireEvent.click(await screen.findByRole("button", { name: "Cancel" }));
-    await settle();
+    // Boot goes on behind a lazy import: wait for its request with the held token.
+    await until(() =>
+      vi
+        .mocked(fetch)
+        .mock.calls.some(([, init]) => new Headers(init?.headers).get("Authorization") === `Bearer ${alice}`),
+    );
     expect(stored).toEqual([]);
     expect(screen.queryByRole("button", { name: "Sign in as mallory" })).toBeNull();
     // The link's token was only asked about; boot went on with the token the browser held.
@@ -1351,7 +1727,7 @@ describe("login link", () => {
     try {
       window.history.replaceState(null, "", "/me?sign_in=sso");
       render(<App />);
-      await screen.findByRole("link", { name: "Sign in with SSO" }, { timeout: 10_000 });
+      await screen.findByRole("link", { name: "Sign in with SSO" });
       await settle();
       expect(goToSso).not.toHaveBeenCalled();
       expect(sessionStorage.getItem("loom_sign_in_pending_v1")).toBeNull();
@@ -1462,7 +1838,7 @@ describe("login link", () => {
     window.history.replaceState(null, "", `/me#token=${link}`);
     render(<App />);
     // Nothing is held now, so the account the server named is asked about, not refused.
-    await screen.findByRole("button", { name: "Sign in as alice" }, { timeout: 10_000 });
+    await screen.findByRole("button", { name: "Sign in as alice" });
     expect(asked).toBe(2);
     expect(useStore.getState().gateReason).toBeNull();
     expect(stored).toEqual([]);
@@ -1486,8 +1862,7 @@ describe("login link", () => {
   });
 });
 
-// Each case boots the whole App, some twice: slower than a unit test on a loaded runner.
-describe("a refused token", { timeout: 30_000 }, () => {
+describe("a refused token", () => {
   let refuse = false;
   let refuseListMine = false;
   // whoami alone refuses (any token but `fresh`); counted.

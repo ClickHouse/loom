@@ -35,6 +35,12 @@ export interface StewardshipItem {
   /** When a confirmed review of the current content runs out; null without one. */
   next_review_at?: string | null;
   last_review?: StewardshipReview | null;
+  /** A document's text was stored again after its last review and its content hash is the
+   *  reviewed one. Absent from a server that does not send it, which reads as false. */
+  rewritten_since_review?: boolean;
+  /** Open marks on a document target's sections; absent or null for a memory and when the
+   *  count was not read. */
+  open_marks?: number | null;
 }
 
 /** What a review says of the content it read. */
@@ -85,14 +91,19 @@ function address(id: Scope, target: StewardTarget) {
   return { ...scope, target_kind: "memory", target_key: target.key, agent: target.agent };
 }
 
-/** The item fields the register draws; the target is always returned. */
-const LISTED_FIELDS = ["steward", "responsible", "state", "problem", "next_review_at", "last_review"];
-
 /** POST /v1/stewardship.list (viewer): the namespace's items under stewardship, those with a
- *  problem first. The filters run on the server; the counts cover every item. */
+ *  problem first. The filters run on the server; the counts cover every item. `fields`
+ *  narrows each item to the fields named, which every server must know: a server refuses a
+ *  field name it does not know. Without it each item is whole. */
 export async function listStewardship(
   id: Scope,
-  opts: { mine: boolean; problemsOnly: boolean; states?: string[]; limit: number } & RequestOpts,
+  opts: {
+    mine: boolean;
+    problemsOnly: boolean;
+    states?: string[];
+    limit: number;
+    fields?: readonly (keyof StewardshipItem)[];
+  } & RequestOpts,
 ): Promise<StewardshipList> {
   const body = {
     org: id.org,
@@ -102,7 +113,7 @@ export async function listStewardship(
     problems_only: opts.problemsOnly,
     // Empty lists every state.
     state: opts.states ?? [],
-    fields: LISTED_FIELDS,
+    ...(opts.fields ? { fields: opts.fields } : {}),
   };
   return post<StewardshipList>("/v1/stewardship.list", body, opts.signal);
 }

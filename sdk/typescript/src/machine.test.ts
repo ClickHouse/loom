@@ -56,7 +56,7 @@ function accessToken(n: number): string {
 type Answer = { status: number; body?: unknown };
 
 /** Fakes the server's login endpoints and its `/v1` ops; every request is recorded. */
-function server(opts: { token?: Answer[]; v1?: Answer[]; expiresIn?: number } = {}) {
+function server(opts: { metadata?: Answer; token?: Answer[]; v1?: Answer[]; expiresIn?: number } = {}) {
   const calls: Array<{ url: string; init: RequestInit; form?: URLSearchParams }> = [];
   let issued = 0;
   const fetch = async (url: string, init: RequestInit): Promise<Response> => {
@@ -66,7 +66,7 @@ function server(opts: { token?: Answer[]; v1?: Answer[]; expiresIn?: number } = 
     calls.push(call);
     const json = (a: Answer) => new Response(JSON.stringify(a.body ?? {}), { status: a.status });
     if (url === `${BASE}/.well-known/oauth-authorization-server`)
-      return json({ status: 200, body: { token_endpoint: PUBLIC_ENDPOINT } });
+      return json(opts.metadata ?? { status: 200, body: { token_endpoint: PUBLIC_ENDPOINT } });
     if (url === `${BASE}/oauth/token`) {
       call.form = new URLSearchParams(String(init.body));
       const scripted = opts.token?.shift();
@@ -213,6 +213,43 @@ describe("MachineLogin with a key", () => {
     await expect(bot.token()).rejects.toBeInstanceOf(BackendUnavailable);
     await expect(bot.token()).rejects.toBeInstanceOf(AuthError);
   });
+
+  /** An org host hands sign-in to the deployment's own host, as the server's 404 does. */
+  const handOff: Answer = {
+    status: 404,
+    body: { error: "sign_in_elsewhere", authorization_server: "https://loom.example.com/" },
+  };
+
+  it("signs for the token endpoint of the issuer an org host's 404 names, and takes the grant from the org host", async () => {
+    const { privatePem, publicKey } = pem("ec");
+    const srv = server({ metadata: handOff });
+    const bot = new MachineLogin({
+      baseUrl: BASE,
+      clientId: "triage",
+      key: { source: "LOOM_CLIENT_KEY", value: privatePem },
+      fetch: srv.fetch,
+    });
+    expect(await bot.token()).toBe(accessToken(1));
+    expect(srv.tokenCalls()).toHaveLength(1);
+    const { claims } = verifyAssertion(srv.tokenCalls()[0].form?.get("client_assertion") ?? "", publicKey);
+    expect(claims.aud).toBe("https://loom.example.com/oauth/token");
+  });
+
+  it("reads an org host's hand-off once, not again for a renewed token", async () => {
+    const srv = server({ metadata: handOff });
+    const c = clock();
+    const bot = new MachineLogin({
+      baseUrl: BASE,
+      clientId: "triage",
+      key: { source: "LOOM_CLIENT_KEY", value: pem("ec").privatePem },
+      fetch: srv.fetch,
+      now: c.now,
+    });
+    await bot.token();
+    c.t += 3300_001;
+    expect(await bot.token()).toBe(accessToken(2));
+    expect(srv.calls.filter((x) => x.url.includes("well-known"))).toHaveLength(1);
+  });
 });
 
 describe("answers other than the token's", () => {
@@ -220,23 +257,21 @@ describe("answers other than the token's", () => {
     [404, AuthError],
     [503, BackendUnavailable],
   ] as const;
+  /** An answer whose body fails mid-read, as a dropped connection does. */
+  const cutOff = (status: number) =>
+    new Response(
+      new ReadableStream({
+        start(c) {
+          c.error(new TypeError("terminated"));
+        },
+      }),
+      { status },
+    );
   /** A 200 whose body is a proxy's page, JSON null, or cut off mid-read. */
   const bodies = [
     ["an HTML page", () => new Response("<html>sign in</html>", { status: 200 }), AuthError],
     ["JSON null", () => new Response("null", { status: 200 }), AuthError],
-    [
-      "a body cut off in transit",
-      () =>
-        new Response(
-          new ReadableStream({
-            start(c) {
-              c.error(new TypeError("terminated"));
-            },
-          }),
-          { status: 200 },
-        ),
-      BackendUnavailable,
-    ],
+    ["a body cut off in transit", () => cutOff(200), BackendUnavailable],
   ] as const;
 
   it.each(bodies)("reads server metadata answering %s as a Loom error", async (_, body, error) => {
@@ -290,6 +325,30 @@ describe("answers other than the token's", () => {
     const key = { source: "LOOM_CLIENT_KEY" as const, value: pem("ec").privatePem };
     const bot = new MachineLogin({ baseUrl: BASE, clientId: "b", key, fetch: answer });
     await expect(bot.token()).rejects.toBeInstanceOf(error);
+  });
+
+  it.each([
+    ["names no issuer", { error: "not_found" }],
+    ["names an issuer that is not a string", { authorization_server: 42 }],
+    ["names an empty issuer", { authorization_server: "" }],
+  ])("refuses server metadata answering a 404 that %s, as the Python SDK does", async (_, body) => {
+    const answer = async (url: string) =>
+      url.endsWith("/.well-known/oauth-authorization-server")
+        ? new Response(JSON.stringify(body), { status: 404 })
+        : new Response(JSON.stringify({ access_token: accessToken(1) }), { status: 200 });
+    const key = { source: "LOOM_CLIENT_KEY" as const, value: pem("ec").privatePem };
+    const bot = new MachineLogin({ baseUrl: BASE, clientId: "b", key, fetch: answer });
+    await expect(bot.token()).rejects.toThrow("bot b: server metadata: 404");
+  });
+
+  it("reads server metadata answering a 404 cut off in transit as retryable, since it may name an issuer", async () => {
+    const answer = async (url: string) =>
+      url.endsWith("/.well-known/oauth-authorization-server")
+        ? cutOff(404)
+        : new Response(JSON.stringify({ access_token: accessToken(1) }), { status: 200 });
+    const key = { source: "LOOM_CLIENT_KEY" as const, value: pem("ec").privatePem };
+    const bot = new MachineLogin({ baseUrl: BASE, clientId: "b", key, fetch: answer });
+    await expect(bot.token()).rejects.toBeInstanceOf(BackendUnavailable);
   });
 
   it.each(busyOrRefused)("reads GitHub Actions answering %s as the Python SDK does", async (status, error) => {

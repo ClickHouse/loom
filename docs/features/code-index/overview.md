@@ -20,16 +20,18 @@ default `core` MCP toolset lists no code tools unless `LOOM_MCP_CODE_TOOLS=true`
 
 ## What it answers
 
-| You want to know                                               | Ask                                                     |
-| -------------------------------------------------------------- | ------------------------------------------------------- |
-| Where is the code that does X?                                 | `code.search`, or `code.ask` for a cited answer         |
-| Where is this exact string, message or identifier?             | `code.grep` (`mode: "message"` for a printed log line)  |
-| What is `Foo::bar`, and what does its body say?                | `code.symbol`                                           |
-| Who calls it, and what does it call?                           | `code.callers`, `code.callees`                          |
-| What does my change reach, and which tests must run?           | `code.impact`, `code.test_gate`                         |
-| Which merged PR touched this line, and what did reviewers say? | `code.blame_range`, `code.history`, `code.review_brief` |
-| Does a PR like the one I am about to open already exist?       | `code.pr_check`                                         |
-| Is the index current enough to answer?                         | `code.index_status`, `as_of` when returned              |
+| You want to know                                                               | Ask                                                     |
+| ------------------------------------------------------------------------------ | ------------------------------------------------------- |
+| Where is the code that does X?                                                 | `code.search`, or `code.ask` for a cited answer         |
+| Where is this exact string, message or identifier?                             | `code.grep` (`mode: "message"` for a printed log line)  |
+| What is `Foo::bar`, and what does its body say?                                | `code.symbol`                                           |
+| What does this directory hold, read as one bundle within a token budget?       | [`code.read` with `prefix`](operations.md#find)         |
+| Who calls it, and what does it call?                                           | `code.callers`, `code.callees`                          |
+| What does my change reach, and which tests must run?                           | `code.impact`, `code.test_gate`                         |
+| Can you draw this change, a symbol's calls, a directory or a group's services? | [`code.diagram`](operations.md#draw-a-mermaid-diagram)  |
+| Which merged PR touched this line, and what did reviewers say?                 | `code.blame_range`, `code.history`, `code.review_brief` |
+| Does a PR like the one I am about to open already exist?                       | `code.pr_check`                                         |
+| Is the index current enough to answer?                                         | `code.index_status`, `as_of` when returned              |
 
 Every op, grouped by task, is on [operations.md](operations.md).
 
@@ -49,7 +51,8 @@ stores what it extracts in `loom.code_*` tables keyed by `(org, namespace)`.
   in the index. A feature branch is indexed only when configured as its own entry.
 - Each branch is its own namespace; branches of one repository share one mirror. "Is
   this fix on the release branch?" is a question to that branch's namespace, or to
-  several at once (`code.grep mode=presence namespaces=[…]`).
+  several at once (`code.grep mode=presence namespaces=[…]`, or `repo_group=…` for every
+  repository of a [repository group](repository-groups.md)).
 - Names are `[a-z0-9-]`: `code-<repo>` for the default branch,
   `code-<repo>-<branch-slug>` for others (`code-myrepo-2-4`).
 - A code namespace has `kind=code`. It holds the repository's team file rules, written by
@@ -149,11 +152,17 @@ still gets file-level impact.
 | Terraform / HCL (`.tf`, `.tfvars`, `.hcl`), Kubernetes manifests                       | yes                   | references (`reads`)                                                          | —                 |
 | Jsonnet (`.jsonnet`, `.libsonnet`)                                                     | yes                   | calls, imports                                                                | —                 |
 | Lua (`.lua`)                                                                           | yes                   | calls, `require` includes                                                     | —                 |
+| Ruby (`.rb`, `.rake`, `.gemspec`, `Gemfile`, `Rakefile`)                               | yes                   | calls, `require` includes, inherits (superclasses, mixins); SQL islands       | —                 |
+| C# (`.cs`)                                                                             | yes                   | calls (including `new`), inherits (base lists); no import edges               | —                 |
+| Kotlin (`.kt`, `.kts`)                                                                 | yes                   | calls, `import` includes (Kotlin and Java files), inherits                    | —                 |
+| Swift (`.swift`)                                                                       | yes                   | calls, inherits (superclasses, protocols, extensions); no import edges        | —                 |
+| PHP (`.php`)                                                                           | yes                   | calls (including `new`), `use`/`require` includes, inherits (bases, traits)   | —                 |
 | GraphQL schemas (`.graphql`, `.gql`)                                                   | yes                   | type uses, inherits (`implements`)                                            | —                 |
 | TLA+ (`.tla`, TLC configs), CMake (`CMakeLists.txt`, `.cmake`)                         | yes                   | includes; TLA+ operators; the CMake link graph                                | —                 |
 | Markdown and docs (`.md`, `.mdc`, `.mdx`, `.rst`, `.html`, `.htm`)                     | sections (`.md` only) | relative links, backticked names as `reads` to the code                       | —                 |
 | SQL (`.sql`)                                                                           | with a switch         | table references, with statement records on                                   | —                 |
 | Host files (Dockerfile, Makefile, Jenkinsfile, CI YAML)                                | with a switch         | invoked scripts                                                               | —                 |
+| Other source languages (Scala, Dart, Elixir, Zig, Clojure, …)                          | no                    | text search only: chunked for search and grep                                 | —                 |
 | Config, CSS and other text files                                                       | no                    | none; chunked for search and grep only                                        | —                 |
 
 Switches (all need a `loom code backfill --paths-file` of the affected tree when turned
@@ -167,8 +176,84 @@ on for an existing namespace):
 | `LOOM_CODE_HOST_ISLANDS`          | off     | Dockerfile, Makefile, Jenkinsfile and CI YAML jobs become symbols |
 
 `code.coverage` reports what one namespace holds per language and tier. Read it before
-trusting callers or impact for a language. Adding a language:
+trusting callers or impact for a language. Each language row carries `tier`: `compiler`,
+`fast` or `text_search_only`. `text_languages` names the source languages present only as
+text (`lang_text.TEXT_SOURCE_LANGUAGES` lists them): search and grep find them, and no
+symbol or caller does. A language read as text before this build parsed it is listed as
+"(not re-read yet)", and its `next_step` is the command that re-reads it. A repository's
+**Health** tab in the dashboard shows the same: a Tier column in its coverage table, the
+languages searched only as text below it, and the re-read command beside a language not
+re-read yet. Adding a language:
 [adding language support](../../development/adding-language-support.md).
+
+A C# `using` names a namespace and a Swift `import` names a module, not a file, so
+neither lane records import edges. A C# partial class is one symbol per file that
+declares it, and each holds only the members its own file declares. A Swift extension is
+a symbol of its own, of kind `type_extension`, under the name of the type it extends: its
+members read as the type's, and its protocol conformances inherit from it. An extension in
+another file holds only the members that file declares. A construction or a conformance
+never binds to an extension, so `Date()` in a repository that extends `Date` names no
+repository symbol.
+
+A Kotlin `import` names a file under the importing file's source root (`src/main/kotlin`)
+or under the Java or Kotlin root beside it (`src/main/java`), so Kotlin code that imports
+a Java class has an include edge to its `.java` file. In a project that leaves its common
+root package out of its directories, as Kotlin recommends for pure Kotlin code
+(`src/main/kotlin/model/Item.kt` in `com.acme.inventory.model`), an import under that
+package names the file whose path leaves it out the same way. A test's import of a main
+class names no file, and an import of a top-level function names a file only when the file
+is named after the function. An extension function is a member of its receiver type
+(`String::slug`), a companion object's members are members of its class, and code outside
+every definition, such as a Gradle script's top level, calls from no unit.
+
+A PHP `use` resolves to the file PSR-4 would load, guessed without the autoload map:
+`App\Models\Order` is `App/Models/Order.php`, `app/Models/Order.php`, `Models/Order.php`,
+`models/Order.php`, then `Order.php`, each under the importing file's directory, its
+ancestors and the root, nearest first. A class from a package the repository does not hold
+resolves to nothing, unless a file at the end of its path (`Eloquent/Model.php` or
+`Model.php` for `Illuminate\Database\Eloquent\Model`) is under the importing file's
+directory, an ancestor or the root; then the edge names that file. A `require` or
+`include` of a literal path resolves beside the file when it starts with `./` or `../` or
+is joined to `__DIR__` or `dirname(__FILE__)`, and under the same directories otherwise;
+`require 'helpers'` names a file called `helpers`, not `helpers.php`. A bare call (`b()`)
+binds a free function and a call on an object or a class (`$a->b()`, `A::b()`) a method of
+any class: the class `A::b()` names is not read, as a receiver's type is not, so a facade
+call such as `Auth::user()` binds the repository's only `user()` method. A name a
+`use … as` declares binds the class or function it imports: after
+`use Illuminate\Routing\Controller as BaseController`, `extends BaseController` names
+`Controller`, not the repository's own `BaseController`. PHP names bind as written, though
+PHP itself reads function and class names whatever their case.
+
+C# and PHP files carry the HTTP routes they serve as `http_route` facets named
+`<METHOD> <path>`, as TypeScript, JavaScript and Python files do, which `code.tests_for`
+reads:
+
+- C#: ASP.NET Core attribute routes under their controller's `[Route]`, with `[controller]`
+  and `[action]` filled in lower case, and minimal-API `MapGet` … `MapMethods` calls under
+  their `MapGroup` prefixes.
+- PHP: Laravel registrations under their group prefixes (`routes/api.php` under `/api`),
+  a resource route as each of its actions, its parameter written `{id}`
+  (`GET /photos/{id}`), and Symfony route attributes and annotations under their class
+  prefix.
+
+A parameter keeps its name without its constraint or optional mark (`{id:int}`, `{id?}` and
+`{id<\d+>}` are `{id}`), and a route whose path is not a string literal is left out. A C#
+controller with no `[Route]` of its own that derives from a class other than `Controller` or
+`ControllerBase` keeps only its absolute templates, since the `[Route]` it may inherit is not
+read; an abstract or generic C# class's routes that name `[controller]`, and an abstract
+Symfony class's routes, are left out, since each class derived from it serves them under its
+own name or prefix, which is not read; a `Map*` call on a `RouteGroupBuilder` parameter is
+left out, since the prefix its caller gives the group is not read; and a Laravel resource
+route expands to every action whatever `only` or `except` keep. A file keeps its first 400
+routes.
+
+**After upgrading** to a build with a new language lane, files indexed before the lane
+existed stay text until re-read. Run
+`loom code backfill --org <org> --namespace <ns> --languages <lane> --embed` once per
+namespace (an operator command,
+[code index operations](../../operations/code-index-operations.md)), for C#
+`--languages csharp`, for Kotlin `--languages kotlin`, for Swift `--languages swift` and for
+PHP `--languages php`; `code.coverage` names each language not re-read yet.
 
 ## How an agent uses it
 
@@ -203,9 +288,17 @@ Clients:
 
 - The Claude Code and Codex plugins ([claude-code.md](../integrations/claude-code.md),
   [codex.md](../integrations/codex.md)) resolve the checkout's remote to its code
-  namespace, send `X-Loom-Code-Scope: <org>/<namespace>`, list `?toolset=coding`, and
-  redirect whole-file reads and tree-wide greps in an indexed checkout to these ops.
-  Files the session modified are read locally.
+  namespace, send `X-Loom-Code-Scope: <org>/<namespace>` and list `?toolset=coding`.
+  In an indexed checkout their code hook, by default, refuses two kinds of call with
+  the index's answer: a whole-file read of a file over 800 lines, with the file's
+  declarations, and a one-file grep for a symbol, with its definition, once per symbol
+  per session. It answers only for files unchanged since the indexed commit: a file
+  changed by a commit since then, by an edit or that git does not track runs locally,
+  and so do targeted reads, tree-wide greps and any call the index does not answer in
+  full. With
+  `LOOM_SHUNT_READ_CAP` set, a ranged read longer than the cap is refused with the
+  declarations in its span, at most twice per file per session. The index holds merged
+  commits, never uncommitted or unpushed work.
 - The `loom-code` skill (`skills/loom-code/SKILL.md`) is the routing guide for other
   Agent-Skills clients.
 - The [grep shim](../integrations/grep-shim.md) annotates `grep` / `rg` output with each
@@ -215,6 +308,10 @@ Clients:
   ([clip](../../assets/screenshots/clip-code-callers.webm)):
 
   ![A repository's Explore tab: payments.fx.convert with its definition and callers](../../assets/screenshots/code-callers.webp)
+
+  The repository's **Agent use** tab shows how coding agents used the index: what the code
+  hook answered, what ran locally and why, and what the agent did after an answer
+  ([the Agent use tab](agent-use.md#the-agent-use-tab)).
 
 If you expose `code.grep` to your own model, pass `as_of`, `abstain_code`, `note` and
 `coverage_floor` with the hits. A model that sees only matches cannot tell an empty
@@ -298,12 +395,21 @@ generated from the same schemas.
   The first three are answers; no fallback grep is needed.
 
 - **`epistemic`.** `code.callers` and `code.impact` answer `exact` when the compiler
-  tier covers every seed file, no call site named like a seed was declined, and no
-  override seed lacks its base. Otherwise `lower_bound`, with `causes`:
+  tier covers every seed file, no call site named like a seed was declined, no
+  override seed lacks its base, and no file in the namespace is marked stale because the
+  compiler tier skipped its document (it may hold a caller no edge shows). Otherwise
+  `lower_bound`, with `causes`:
   `unresolved_calls`, `ambiguous_calls`, `dispatch_seeds_missing`,
   `treesitter_only_files`, `external_calls`, `ctor_edges_absent`, `scip_stale_files`,
-  `truncated`. History answers are always `lower_bound`. No static index sees dispatch
-  through function pointers.
+  `truncated`, `contract_match`, `cross_repo_not_searched:<group>`. The last two come
+  from a target with a contract key (an HTTP route it serves, an IDL type or method it
+  defines, a published package it is in), which makes the answer `lower_bound` even when
+  the conditions above hold: given `repo_group`, the causes end with `contract_match`;
+  without it, in a namespace a group holds beside another repository, they end with
+  `cross_repo_not_searched:<group>`
+  ([callers in other repositories](repository-groups.md#callers-in-other-repositories)).
+  History answers are always `lower_bound`. No static index sees dispatch through
+  function pointers.
 - **Enclosing unit.** Grep hits carry `scope`, `scope_start_line`, `scope_end_line`;
   search hits carry `symbol`, `start_line`, `end_line`.
 - **Literal cost.** Literals are answered from a 3-gram index. A rare identifier is
@@ -313,7 +419,10 @@ generated from the same schemas.
 
 ## Limits
 
-- Only merged code on configured branches. Your working tree is yours to grep.
+- Only merged code on configured branches. Your working tree is yours to grep: the
+  code hook answers only for files unchanged since the indexed commit, and never lays
+  your changes over the index.
+- The index does not check code as you edit: your editor's diagnostics do.
 - The fast-tier graph binds by name and declines ambiguous sites. Languages without a
   compiler tier never answer `exact`.
 - Open pull requests are not indexed. `pr_number` on `code.callers` / `code.impact`
@@ -347,6 +456,8 @@ Operator signals (tier lag, stale files, failed passes) are in
 - [operations.md](operations.md): every `code.*` op by task
 - [freshness.md](freshness.md): `as_of`, commit coverage, CI refresh
 - [repositories.md](repositories.md): adding a repository, branches, who can read
+- [repository-groups.md](repository-groups.md): named sets of an org's repositories and who edits them
+- [agent-use.md](agent-use.md): what code hooks record, which clients have one, the adoption report (`code.agent_use`), its sessions and one session's timeline
 - [history-and-prs.md](history-and-prs.md): PR history, backports, bisect
 - [tracker/overview.md](../tracker/overview.md): issue, test and incident records linked to a repository
 - [operations reference](../../reference/operations.md#code): generated arguments

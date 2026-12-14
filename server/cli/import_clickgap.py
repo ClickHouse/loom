@@ -302,6 +302,58 @@ async def _clickgap_dry_run_report(
     print("(dry-run; no writes)")
 
 
+async def _clickgap_held(
+    ch: Any, sdb: sqlite3.Connection, org: str, ns: str, agent: str, lesson_rows: list[Any]
+) -> bool:
+    """Whether a required regression suite of the destination holds a lesson of the run,
+    each judged as the row its window would write (`_clickgap_map_lesson_window`): asked
+    once, before the first write, so a run with a held lesson writes nothing.
+
+    True means the source is closed, the count is on stderr, and the command exits 1.
+    """
+    from server.memory.app import suite_holds
+
+    rows = [
+        {
+            "org": org,
+            "namespace": ns,
+            "agent": agent,
+            "user_id": "-",
+            "session_id": _clickgap_session_id(str(r["source"] or "")),
+            "memory_key": f"lesson_{int(r['id'])}",
+            "status": "active",
+            "value": json.dumps(str(r["text"] or "")),
+            "value_json": _clickgap_value_json(str(r["text"] or ""), r["reasoning"]),
+        }
+        for r in lesson_rows
+    ]
+    held = len(await suite_holds.held_now(rows, ch=ch))
+    if held:
+        print(
+            f"✗ a required regression suite of {org}/{ns} holds {held} of "
+            f"{len(lesson_rows)} lessons; nothing was written. Record passing results "
+            "for them (knowledge.suites.submit_results), then run the import again.",
+            file=sys.stderr,
+        )
+        sdb.close()
+    return bool(held)
+
+
+def _clickgap_print_lessons(w: _ClickgapWrite, total_items: int, total_emb: int) -> None:
+    """The lessons summary: the rows and embeddings written and the per-row tallies."""
+    print(
+        f"  ✓ {total_items} lessons → memory ({total_emb} embeddings, "
+        f"{w.polarity_neg} suppression/polarity:negative, "
+        f"{w.non_searchable} non-searchable [summary→episodic, get/list only])"
+    )
+    if w.unparsable_created:
+        print(
+            f"  ! {w.unparsable_created} rows had an unparseable created_at "
+            f"→ stamped import time (re-run --dry-run to inspect)",
+            file=sys.stderr,
+        )
+
+
 @dataclass(slots=True)
 class _ClickgapWrite:
     """Request-scoped state the import-clickgap write phases share: the
@@ -526,7 +578,9 @@ async def _clickgap_map_lesson_window(
 # first-version defaults: a pin, a review verdict and a char limit are
 # loom-side decisions the export knows nothing of. Every column the import does
 # not set at all (attestation, locks, conflict links, sensitivity, ...) is
-# carried forward too.
+# carried forward too. A rejection's reason is carried only over the text it
+# was given for: it can quote that text, and a redaction of the rejected
+# version reaches only the later versions that copy it.
 _CLICKGAP_LOOM_OWNED = frozenset({"pinned", "status", "char_limit"})
 
 
@@ -535,8 +589,10 @@ async def _clickgap_carry_forward(
 ) -> list[dict[str, Any]]:
     """A lesson already imported gets its new version through
     build_memory_version_row, so a re-run refreshes the lesson's own columns
-    and keeps every other one; a new lesson gets its first-version row
-    completed to every persisted column (build_first_version_row)."""
+    and keeps every other one but a rejection reason given for other text; a
+    new lesson gets its first-version row completed to every persisted column
+    (build_first_version_row)."""
+    from server.core.hashing import hash_text
     from server.memory.store import (
         build_first_version_row,
         build_memory_version_row,
@@ -552,6 +608,8 @@ async def _clickgap_carry_forward(
             out.append(build_first_version_row(r, now=w.now))
             continue
         overrides = {k: v for k, v in r.items() if k not in _CLICKGAP_LOOM_OWNED}
+        if hash_text(prior.content_sha256) != r["content_sha256"]:
+            overrides["rejection_reason"] = ""
         out.append(build_memory_version_row(prior, **overrides))
     return out
 
@@ -831,7 +889,10 @@ def _cmd_import_clickgap(args: argparse.Namespace) -> int:
             return 0
 
         ch = get_client()
+        # Enroll first: it is the one place the command connects and verifies its stores.
         embedder = await _clickgap_enroll(command_stack, args.org)
+        if await _clickgap_held(ch, sdb, org, ns, agent, lesson_rows):
+            return 1
         live_model = embedder.model_name
         now = datetime.now(UTC).replace(tzinfo=None)
         run_version = time.time_ns()
@@ -866,17 +927,7 @@ def _cmd_import_clickgap(args: argparse.Namespace) -> int:
             if emb_batch:
                 admitted = await insert_embedding_rows(emb_batch, ch=ch)
                 total_emb += len(admitted)
-        print(
-            f"  ✓ {total_items} lessons → memory ({total_emb} embeddings, "
-            f"{w.polarity_neg} suppression/polarity:negative, "
-            f"{w.non_searchable} non-searchable [summary→episodic, get/list only])"
-        )
-        if w.unparsable_created:
-            print(
-                f"  ! {w.unparsable_created} rows had an unparseable created_at "
-                f"→ stamped import time (re-run --dry-run to inspect)",
-                file=sys.stderr,
-            )
+        _clickgap_print_lessons(w, total_items, total_emb)
 
         await _clickgap_write_entity_vectors(w)
 

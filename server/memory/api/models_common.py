@@ -10,7 +10,7 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Annotated, Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, BeforeValidator, Field
 
 from server.core.naming import SENTINEL, named
 from server.memory.domain.files import MAX_FILE_CHARS, MAX_FILES
@@ -40,6 +40,16 @@ FileRefs = Annotated[
 ]
 
 
+def _absent_when_empty(value: Any) -> Any:
+    return SENTINEL if value == "" else value
+
+
+# The user or the session of an op that addresses a row by its identity. An empty one is
+# the absent one: a write stores `-` and a read asks for `-`, so every such op addresses
+# the row a write with no user made. A model that declares the field again uses the type.
+IdentityName = Annotated[str, BeforeValidator(_absent_when_empty)]
+
+
 class _Identity(BaseModel):
     """The identity tuple every memory op carries.
 
@@ -50,9 +60,29 @@ class _Identity(BaseModel):
     org: str
     namespace: str
     agent: str
-    user_id: str = Field(default=SENTINEL)
-    session_id: str = Field(default=SENTINEL)
+    user_id: IdentityName = Field(default=SENTINEL)
+    session_id: IdentityName = Field(default=SENTINEL)
     run_id: str = Field(default=SENTINEL)
+
+
+class ChecksHeld(BaseModel):
+    """An entry a batch write left out because a required regression suite holds its
+    text: what the 409 `CHECKS_REQUIRED` of a point write lists for the key."""
+
+    memory_key: str
+    # The required suite that covers the key, and its current revision.
+    suite: str
+    revision: int
+    # The state of the entry's text under that revision; '' for a token narrowed below
+    # the namespace, which also reads no counts (null).
+    state: str = ""
+    # The deciding result set's cases by outcome.
+    passed: int | None = None
+    failed: int | None = None
+    unavailable: int | None = None
+    # The hash to record results under with knowledge.suites.submit_results; the same
+    # entry is then written.
+    content_sha256: str = ""
 
 
 def run_next_hint(run_id: str | None) -> str:
@@ -174,10 +204,13 @@ class PastTimeItem(BaseModel):
     verdict: Verdict | None = None
     # When the version served was committed.
     recorded_at: datetime | None = None
-    # When the version's content starts to hold.
+    # When the version's content starts to hold; null when it held from an unknown time
+    # until its `valid_to` (no stated start, and its anchor and first write not before
+    # that end).
     valid_from: datetime | None = None
     # Where `valid_from` came from: `stated` by the writer, the time the text is
-    # `anchor`ed to, or the key's `first_write`.
+    # `anchor`ed to, or the key's `first_write`; with a null `valid_from`, where it would
+    # have come from.
     valid_basis: StartBasis | None = None
     # What happened to the key after the version served: `current` (its content and
     # status are still the key's), `changed`, or `deleted`.
@@ -195,6 +228,24 @@ class PastTimeItem(BaseModel):
 
 
 PAST_TIME_ITEM_FIELDS: tuple[str, ...] = tuple(PastTimeItem.model_fields)
+
+
+# A memory's scope fields (`fact_scope`) and the value each is left off the wire at: an
+# unscoped row's payload is unchanged.
+_SCOPE_WIRE_DEFAULTS: dict[str, object] = {
+    "fact_scope": "everywhere",
+    "fact_branch": "",
+    "fact_scope_label": "",
+    "fact_scope_ended": False,
+}
+
+
+def without_unscoped_fields(data: dict[str, Any]) -> dict[str, Any]:
+    """`data` without the scope fields that hold their defaults."""
+    for name, default in _SCOPE_WIRE_DEFAULTS.items():
+        if data.get(name, default) == default:
+            data.pop(name, None)
+    return data
 
 
 def without_past_time_fields(data: dict[str, Any], *extra: str) -> dict[str, Any]:

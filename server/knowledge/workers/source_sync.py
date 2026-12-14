@@ -23,8 +23,9 @@ async def run_pass() -> PassResult:
     return result
 
 
-def outcome(result: PassResult) -> dict[str, int | bool]:
-    """The pass's counts as `loom.worker_status` reads them."""
+def outcome(result: PassResult) -> dict[str, int | bool | str]:
+    """The pass's counts as `loom.worker_status` reads them, and beside `cut` which of
+    the pass's bounds stopped it first."""
     return {
         "items_planned": result.sources,
         "items_done": result.synced,
@@ -39,4 +40,5 @@ def outcome(result: PassResult) -> dict[str, int | bool]:
         "unextracted": result.unextracted,
         "extract_deferred": result.extract_deferred,
         "cut": result.cut,
+        "cut_reason": result.cut_reason,
     }

@@ -56,7 +56,7 @@ def _postgres_hosting(dsn: str) -> str | None:
 
 
 async def _postgres_metadata() -> dict[str, str]:
-    if settings.storage_authority != "postgres":
+    if not pg.enabled():
         return {}
     configured = settings.adoption_telemetry_postgres_hosting
     hosting = _postgres_hosting(settings.pg_dsn) if configured == "auto" else configured
@@ -149,6 +149,9 @@ async def run_pass() -> None:
         return
 
     metadata = {"auth_required": settings.auth_actually_required(), **await _postgres_metadata()}
+    if settings.storage == "chdb":
+        # Loom Lite: `clickhouse_version` is then the engine chDB embeds.
+        metadata["clickhouse_hosting"] = "chdb"
     restricted = configured_restricted_pairs()
     if window_due:
         report = await window_report(

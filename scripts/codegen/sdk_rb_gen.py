@@ -33,7 +33,13 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:  # run as a file
     sys.path.insert(0, str(ROOT))
 
-from scripts.codegen.common import GeneratedFile, OpFacts, pascal, past_time_ops  # noqa: E402
+from scripts.codegen.common import (  # noqa: E402
+    GeneratedFile,
+    OpFacts,
+    pascal,
+    past_time_ops,
+    session_content_ops,
+)
 
 COMMAND = "python scripts/codegen/sdk_rb_gen.py"
 OUT_DIR = ROOT / "sdk" / "ruby" / "lib" / "clickhouse" / "loom" / "generated"
@@ -69,6 +75,7 @@ CLIENT_METHODS = frozenset(
 #: names would hide it inside the module, so it takes an `Error` suffix instead.
 RESERVED_CONSTANTS = frozenset(
     {
+        "AutomaticCaptureSuppressed",
         "CATEGORIES",
         "Client",
         "Configuration",
@@ -82,6 +89,8 @@ RESERVED_CONSTANTS = frozenset(
         "RetryPolicy",
         "SearchHit",
         "SearchResult",
+        "SessionProtection",
+        "SessionProtectionUnavailable",
         "SetResult",
         # top-level constants the hand-written code uses unqualified
         "DidYouMean",
@@ -89,6 +98,7 @@ RESERVED_CONSTANTS = frozenset(
         "Float",
         "IOError",
         "JSON",
+        "Mutex",
         "Net",
         "OpenSSL",
         "SecureRandom",
@@ -101,7 +111,8 @@ RESERVED_CONSTANTS = frozenset(
 )
 
 #: The keyword a generated method takes its transport options under
-#: (`idempotency_key:`, `retry_policy:`); no op may have a field of this name.
+#: (`idempotency_key:`, `retry_policy:`, `automatic_capture:`); no op may have a field
+#: of this name.
 OPTIONS_KEYWORD = "request_options"
 
 
@@ -163,8 +174,6 @@ def build_ops() -> str:
         "    # Every served operation: its spec in OPS, and one method per op on the class",
         "    # of its group (`client.memory.set(...)` is `memory.set`).",
         "    module Generated",
-        f"      OP_COUNT = {len(rows)}",
-        "",
         "      # The declared spec of every served op, by name; the HTTP path is /v1/<name>.",
         "      OPS = {",
     ]
@@ -178,6 +187,9 @@ def build_ops() -> str:
         )
     out += [
         "      }.freeze",
+        # The table's size, not a written number: every new op would rewrite that line,
+        # so two changes that each add one would merge cleanly into a count one short.
+        "      OP_COUNT = OPS.size",
         "",
         "      # Each op whose answer carries the coverage block: the request fields that ask it",
         "      # for another time, and the answer field that holds the block.",
@@ -187,6 +199,14 @@ def build_ops() -> str:
             for name, (fields, block) in past_time_ops().items()
         ],
         "      }.freeze",
+        "",
+        # One row per op, never one %w[...] line: two changes that each add such an op
+        # then merge into the table the generator writes for both.
+        "      # The session-content ops: a client with a session protection store refuses to send",
+        "      # one on its own once the store reads anything but clean.",
+        "      SESSION_CONTENT_OPS = [",
+        *[f"        {json.dumps(name)}," for name in session_content_ops()],
+        "      ].freeze",
         "",
     ]
     for group in sorted(groups):
@@ -274,8 +294,7 @@ def build_errors() -> str:
             "",
         ]
     out += [
-        f"    # The Error subclass for each server code ({len(rows)} codes); a code not",
-        "    # listed raises Error itself.",
+        "    # The Error subclass for each server code; a code not listed raises Error itself.",
         "    ERROR_CLASSES = {",
         *[f"      {json.dumps(code)} => {name}," for code, name, _s, _d in rows],
         "    }.freeze",

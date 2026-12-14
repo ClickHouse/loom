@@ -46,7 +46,10 @@ async def handle_worker_enroll(input: WorkerEnrollInput) -> WorkerEnrollOutput:
             owner = await require_worker_member(auth, input.org, input.namespace)
         except WorkerSetupRefused:
             return WorkerEnrollOutput(status="denied")
-        authority = await _authority(input, auth, owner)
+        key = approvals.ApprovalKey(
+            input.org, input.namespace, input.worker_id, input.profile_digest
+        )
+        authority = await enrollment_authority(key, auth, owner)
         if authority is None:
             return WorkerEnrollOutput(status="unavailable")
         # A challenge expires `CHALLENGE_SECONDS` after its whole-second issue time, which
@@ -70,8 +73,8 @@ async def handle_worker_enroll(input: WorkerEnrollInput) -> WorkerEnrollOutput:
     )
 
 
-async def _authority(
-    input: WorkerEnrollInput, auth: AuthInfo, owner: str
+async def enrollment_authority(
+    key: approvals.ApprovalKey, auth: AuthInfo, owner: str
 ) -> EnrollmentAuthority | None:
     """The enrollment under the collection's current approval, or None when the routes
     file, the approval or the worker's enrollment key is missing."""
@@ -79,12 +82,11 @@ async def _authority(
     routes = current_routes()
     if routes is None:
         return None
-    key = approvals.ApprovalKey(input.org, input.namespace, input.worker_id, input.profile_digest)
     approved = _enrollable(await approvals.current(key), key, routes)
     if approved is None:
         return None
     route = routes.enrollment_route(
-        input.worker_id, input.org, input.namespace, input.profile_digest, approved
+        key.worker_id, key.org, key.namespace, key.profile_digest, approved
     )
     if route is None:
         return None
@@ -96,14 +98,14 @@ async def _authority(
         ledger and locks the approval row on its own connection."""
         if conn is None:
             try:
-                if await require_worker_member(auth, input.org, input.namespace) != owner:
+                if await require_worker_member(auth, key.org, key.namespace) != owner:
                     return None
             except WorkerSetupRefused:
                 return None
             if current_routes() is not routes:
                 return None
             return _enrollable(await approvals.current(key), key, routes)
-        if await namespace_erasing(conn, input.org, input.namespace):
+        if await namespace_erasing(conn, key.org, key.namespace):
             return None
         try:
             approval = await approvals.current_on(conn, key, lock=True)
@@ -111,7 +113,7 @@ async def _authority(
             return None  # an administrator is changing it
         return _enrollable(approval, key, routes)
 
-    return EnrollmentAuthority(input.org, owner, write_origin(auth), route, current_generation)
+    return EnrollmentAuthority(key.org, owner, write_origin(auth), route, current_generation)
 
 
 def _enrollable(

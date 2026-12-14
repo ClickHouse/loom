@@ -25,6 +25,8 @@ Identity is optional: a client discovers the surface with whatever token it hold
 | `schema_version` | `str` | The wire schema version, as the `X-Schema-Version` header names it. |
 | `ops` | `list[OpCapability]` | Every registered operation, sorted by name, hidden ones included. |
 | `consumer_field` | `str` | Every field of every request model that names the consumer — the tag stored on every ledger row. |
+| `extractors` | `list[ExtractorRoute]` | Additive: the extractor services the checked formats go to, from this process's last read of their capabilities; empty before the first read or with none set. |
+| `hidden_text_unchecked` | `list[str]` | Additive: the checked formats whose extractor does not detect hidden text: their documents are not checked, and text hidden in them reaches agents. |
 
 ## `ops.health`
 
@@ -60,6 +62,7 @@ Whether Loom is degraded now, from its checks, providers, workers and calls.
 | `window_minutes` | `int` | Minutes of history a `provider` or `requests` incident reads. |
 | `requests` | `Literal['read', 'not_permitted', 'unread']` | Whether the org's call counts were read, so `ok` covers its calls only with `read`: `not_permitted` when the call names no single org or the caller does not read the org whole (a member, a narrowed, pinned or delegated token, a restricted… |
 | `sources` | `OpsIncidentSources` | The org's document sources whose last sync failed, for its admin to fix; by default none, unread (`{failing: 0, sample: [], read: "unread"}`). |
+| `objectives` | `list[OpsObjective] \| None` | The org's request objectives when `requests` is `read` on a ClickHouse-only deployment: `server_faults` once the org has calls in the last 6 hours, then `latency` for each SLO class with ok calls in them; null otherwise (under the Postgres… |
 
 ## `ops.projection_failures.list`
 

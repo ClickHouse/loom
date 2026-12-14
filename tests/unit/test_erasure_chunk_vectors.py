@@ -4,8 +4,11 @@ A defect these fail on: a drop ClickHouse refuses above its size limit, a caller
 value rendered into the statement, a user erasure that leaves a namespace holding the
 user's vectors, a row deleted one by one (which stops the graph of its part), an
 `ALTER` issued against an empty table, a drop with no reset request before or after
-it, a drop inside a fill statement's time limit, and a namespace erasure that leaves
-its index state. CH-free; the statements run on a real ClickHouse in
+it, a drop inside a fill statement's time limit, a user erasure that reads which
+namespaces hold the user while a fill statement of the org can still commit, a user
+erasure that sleeps a second time limit before its drop, a user erasure that drops a
+partition a search may still read, and a namespace erasure that leaves its index
+state. CH-free; the statements run on a real ClickHouse in
 tests/integration/test_erasure_chunk_vectors.py.
 """
 
@@ -16,12 +19,18 @@ from typing import Any
 
 import pytest
 
+from server.core.vectors.index import domain as vi
+from server.core.vectors.index import state as index_state
 from server.erasure.app import saga_steps
 from server.erasure.store import census as erasure_census
 from server.erasure.store import mutations as erasure_mutations
-from server.erasure.store import steps_chunk_vectors as steps
+from server.erasure.store import steps_index_vectors as steps
 from server.erasure.store.predicates import UID
-from server.knowledge.store import vector_index as vector_index_repo
+from server.erasure.workers.recovery import RecoveryConfig
+from server.knowledge.domain.vector_index import DOCUMENT_INDEX
+from server.workers import registry
+
+S = index_state.sql(DOCUMENT_INDEX)
 
 
 class _StubCH:
@@ -138,7 +147,10 @@ def test_no_row_of_the_table_is_deleted_one_by_one() -> None:
 def test_the_step_follows_the_chunk_step_in_both_scopes_and_owns_its_census_row() -> None:
     for saga in (saga_steps.USER_STEPS, saga_steps.NAMESPACE_STEPS):
         names = [name for name, _ in saga]
-        assert names.index("chunk_vectors.drop") == names.index("chunks.supersede") + 1
+        at = names.index("chunks.supersede")
+        # The postings step is between the two: it reads neither loom.chunks nor the
+        # index table, so the drop still follows the chunks its rows are copies of.
+        assert names[at : at + 3] == ["chunks.supersede", "chunk_terms.erase", "chunk_vectors.drop"]
     assert (
         dict(saga_steps.USER_STEPS)["chunk_vectors.drop"]
         is saga_steps._step_drop_chunk_vectors_by_user
@@ -148,8 +160,8 @@ def test_the_step_follows_the_chunk_step_in_both_scopes_and_owns_its_census_row(
         is saga_steps._step_drop_chunk_vectors_by_ns
     )
     (row,) = [s for s in erasure_census._CENSUS if s.table == "loom.chunk_vectors"]
-    # every row counts, in both scopes, and a plain MergeTree is never read FINAL
-    assert (row.live, row.user_pred, row.final) == ("1", UID, False)
+    # every row counts, in both scopes
+    assert row.user_pred == UID
     assert (row.ns_step, row.user_step) == ("chunk_vectors.drop", "chunk_vectors.drop")
     for scope in ("namespace", "user_id"):
         assert erasure_census.step_owners(scope)["chunk_vectors.drop"] == ("loom.chunk_vectors",)
@@ -169,15 +181,24 @@ class _SagaCH:
     pending drops, the wait and one partition per namespace; every call in order."""
 
     def __init__(
-        self, *, user: list[str] = (), pending: list[str] = (), wait_ms: int = 0, state: int = 0
+        self,
+        *,
+        user: list[str] = (),
+        pending: list[str] = (),
+        wait_ms: int = 0,
+        org_wait_ms: int = 0,
+        state: int = 0,
     ) -> None:
         self.user, self.pending, self.wait_ms, self.state = user, pending, wait_ms, state
+        self.org_wait_ms = org_wait_ms
         self.events: list[tuple[str, dict[str, Any]]] = []
+        # The reads of the wait over every namespace of the org, kept apart.
+        self.org_waits: list[dict[str, Any]] = []
 
     async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
         if sql == steps.USER_NAMESPACES:
             return [{"namespace": ns} for ns in self.user]
-        if sql == vector_index_repo.PENDING_DROPS:
+        if sql == S.pending_drops:
             return [{"namespace": ns} for ns in self.pending]
         assert sql.startswith("SELECT _partition_id AS partition_id"), sql
         self.events.append(("partitions", dict(params or {})))
@@ -185,14 +206,17 @@ class _SagaCH:
         return [{"partition_id": f"{i:032x}", "n": 2} for i, _ in enumerate(scope)]
 
     async def query_one(self, sql: str, params: Any = None, **_: Any) -> dict[str, Any] | None:
-        if sql == vector_index_repo.FILL_WAIT:
+        if sql == S.fill_wait:
             self.events.append(("wait_read", dict(params or {})))
             return {"wait_ms": self.wait_ms}
+        if sql == S.fill_wait_org:
+            self.org_waits.append(dict(params or {}))
+            return {"wait_ms": self.org_wait_ms}
         assert sql.startswith("SELECT count() AS n FROM loom.chunk_vector_state WHERE "), sql
         return {"n": self.state}
 
     async def execute(self, sql: str, params: Any = None, **_: Any) -> None:
-        kind = {vector_index_repo.WRITE_RESET: "reset", steps.DROP_PARTITION: "drop"}[sql]
+        kind = {S.write_reset: "reset", steps.DROP_PARTITION: "drop"}[sql]
         self.events.append((kind, dict(params or {})))
 
     def order(self) -> list[str]:
@@ -216,13 +240,20 @@ def saga(monkeypatch: pytest.MonkeyPatch):
 async def test_the_user_scope_writes_a_reset_before_and_after_the_drop(saga: Any) -> None:
     """Each namespace that holds the user gets a reset that marks its drop as to come,
     then the drop of its partitions, then a reset that marks it done: a build that
-    overlapped the drop names an older request than the newest."""
-    ch, slept, sleep = saga(_SagaCH(user=["alices", "shared"]))
+    overlapped the drop names an older request than the newest. A search that read
+    the state before the first reset reads the index for a cache period and a
+    candidate read more, so the drop waits that long after it: the other users'
+    chunks of the namespace are not missing from such a search."""
+    ch, slept, _ = saga(_SagaCH(user=["alices", "shared"]))
+
+    async def sleep(seconds: float) -> None:
+        ch.events.append(("sleep", {"seconds": seconds}))
 
     dropped = await saga_steps._step_drop_chunk_vectors_by_user("o", "alice", sleep=sleep)
 
     assert dropped == 4
-    assert ch.order() == ["reset", "wait_read", "partitions", "drop", "drop", "reset"]
+    assert ch.order() == ["reset", "sleep", "partitions", "drop", "drop", "reset"]
+    assert ch.events.pop(1)[1] == {"seconds": vi.SEARCH_HOLD_SECONDS}
     first, last = ch.events[0][1], ch.events[-1][1]
     assert first == {
         "org": "o",
@@ -231,8 +262,8 @@ async def test_the_user_scope_writes_a_reset_before_and_after_the_drop(saga: Any
         "actor": "process:erasure",
     }
     assert last == {**first, "detail": '{"drop": "done", "reason": "erasure"}'}
-    assert ch.events[2][1] == {"org": "o", "ns": ["alices", "shared"]}
-    assert slept == []  # no build row: nothing to wait for
+    assert ch.events[1][1] == {"org": "o", "ns": ["alices", "shared"]}
+    assert slept == []  # no build row: no fill to wait for
 
 
 async def test_a_user_with_no_vector_and_no_pending_drop_writes_nothing(saga: Any) -> None:
@@ -241,26 +272,50 @@ async def test_a_user_with_no_vector_and_no_pending_drop_writes_nothing(saga: An
     assert ch.events == [] and slept == []
 
 
+async def test_the_user_scope_waits_out_every_fill_of_the_org_before_it_reads_the_namespaces(
+    saga: Any,
+) -> None:
+    """A fill statement that started 30 s ago in a namespace whose index holds no row
+    of the user yet may have read the user's chunks before the erasure stamped them.
+    The step waits out the statement's time limit before it reads which namespaces
+    hold the user, so the namespace the statement filled meanwhile is dropped too."""
+    ch, slept, _ = saga(_SagaCH(org_wait_ms=90_000))
+
+    async def sleep(seconds: float) -> None:
+        slept.append(seconds)
+        ch.user = ["filling"]  # the statement commits the user's vectors meanwhile
+
+    assert await saga_steps._step_drop_chunk_vectors_by_user("o", "alice", sleep=sleep) == 2
+
+    assert slept == [90.0, vi.SEARCH_HOLD_SECONDS] and ch.org_waits == [{"org": "o"}]
+    assert ch.order() == ["reset", "partitions", "drop", "reset"]
+    assert ch.events[0][1]["ns"] == ["filling"]
+    assert S.fill_wait_org == S.fill_wait.replace(" AND namespace IN {ns:Array(String)}", "")
+
+
 async def test_a_resumed_user_step_writes_the_second_reset(saga: Any) -> None:
     """A saga that stopped after its drop finds no row of the user; the namespaces
-    whose first reset still says the drop is to come get the wait, the drop and the
-    second reset all the same."""
+    whose first reset still says the drop is to come get the drop and the second
+    reset all the same."""
     ch, slept, sleep = saga(_SagaCH(pending=["shared"]))
     await saga_steps._step_drop_chunk_vectors_by_user("o", "alice", sleep=sleep)
-    assert ch.order() == ["reset", "wait_read", "partitions", "drop", "reset"]
+    assert ch.order() == ["reset", "partitions", "drop", "reset"]
     assert ch.events[-1][1]["ns"] == ["shared"]
     assert ch.events[-1][1]["detail"] == '{"drop": "done", "reason": "erasure"}'
 
 
 async def test_the_step_waits_out_a_recent_fill(saga: Any) -> None:
     """A fill statement that read a chunk before the erasure reached it may still
-    commit: the drop waits what is left of the statement's time limit, in both scopes,
-    after the first reset and before the drop."""
-    ch, slept, sleep = saga(_SagaCH(user=["shared"], wait_ms=37_250))
+    commit: the drop waits what is left of the statement's time limit. The user scope
+    waits for a fill once, on the fill starts of the org, before its first reset: a
+    fill statement of one of its namespaces that is still running then began after
+    the erasure reached `chunks`, so the step does not wait for it, and its other
+    sleep is the searches'. The namespace scope waits on its namespaces' fill
+    starts."""
+    ch, slept, sleep = saga(_SagaCH(user=["shared"], org_wait_ms=37_250, wait_ms=120_000))
     await saga_steps._step_drop_chunk_vectors_by_user("o", "alice", sleep=sleep)
-    assert slept == [37.25]
-    assert ch.order() == ["reset", "wait_read", "partitions", "drop", "reset"]
-    assert ch.events[1][1] == {"org": "o", "ns": ["shared"]}
+    assert slept == [37.25, vi.SEARCH_HOLD_SECONDS]
+    assert ch.order() == ["reset", "partitions", "drop", "reset"]
 
     ch, slept, sleep = saga(_SagaCH(wait_ms=120_000))
     del slept[:]
@@ -274,6 +329,22 @@ async def test_the_step_waits_out_a_recent_fill(saga: Any) -> None:
     del slept[:]
     await saga_steps._step_drop_chunk_vectors_by_ns("o", "team", sleep=sleep)
     assert slept == []
+
+
+async def test_the_steps_longest_sleep_is_inside_the_recovery_pass(saga: Any) -> None:
+    """The recovery worker runs a resumed saga inside its pass, and starts a second
+    copy of a saga whose step is older than its stale threshold. The step sleeps one
+    fill time limit at most, and in the user scope the time a search may still read
+    the index, which together are inside both."""
+    limit_ms = vi.FILL_TIME_LIMIT_SECONDS * 1000
+    ch, slept, sleep = saga(_SagaCH(user=["shared"], org_wait_ms=limit_ms, wait_ms=limit_ms))
+    await saga_steps._step_drop_chunk_vectors_by_user("o", "alice", sleep=sleep)
+    of_user = [vi.FILL_TIME_LIMIT_SECONDS, vi.SEARCH_HOLD_SECONDS]
+    assert slept == of_user
+    await saga_steps._step_drop_chunk_vectors_by_ns("o", "team", sleep=sleep)
+    assert slept[2:] == [vi.FILL_TIME_LIMIT_SECONDS]  # one sleep
+    assert sum(of_user) < registry.pass_deadline_seconds("erasure_recovery")
+    assert sum(of_user) < RecoveryConfig().stale_threshold_seconds
 
 
 async def test_the_namespace_scope_deletes_the_state_rows(

@@ -33,7 +33,7 @@ from typing import Any
 from server.clients import linear
 from server.clients._checked_access import Credential
 from server.core.ch import sequential_reads
-from server.core.errors import ValidationError
+from server.core.errors import ChecksRequiredError, ValidationError
 from server.knowledge.app import source_sync as sync
 from server.knowledge.app import sources as source_ops
 from server.knowledge.domain import access_list
@@ -167,6 +167,8 @@ async def _fetch_and_write(
             ingested_format="markdown",
             permissions=f.get("access", access_list.UNREAD),
         )
+    except ChecksRequiredError as e:
+        return sync.hold_for_checks(f, result, e)
     except ValidationError as e:
         # The write refuses this document whatever the pass: it will not go through.
         code = e.to_detail().get("code") or "invalid"
@@ -200,8 +202,8 @@ async def _refresh_permissions(
             current = access_list.common(previous, current)
         if current != previous:
             changed[uri] = current
-    if not await source_sync_mirror._write_lists(src, changed):
-        raise ValidationError("a source copy changed during its permission refresh")
+    if unwritten := await source_sync_mirror._write_lists(src, changed):
+        raise ValidationError(source_sync_mirror.unwritten_note(unwritten))
 
 
 async def _document_gone(

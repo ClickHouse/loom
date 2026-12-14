@@ -3,12 +3,27 @@
  *
  * Not memory: a code namespace is one repo@branch, read-only, machine-built,
  * pinned to a commit, with a health pipeline behind it. So it gets a section
- * of its own instead of a slot in the namespace picker. Repos list → one repo
- * with four tabs: Health (watermarks, lag, workers, CI breadcrumb), Explore
- * (search/symbol/callers — the same ops agents call), PR packs (precomputed
- * per-PR context), Access (who can read it, how tokens get the claim).
+ * of its own instead of a slot in the namespace picker. Repos list, with the
+ * org's repository groups and trackers below it → one repo with five tabs,
+ * the open one in the address (`?tab=`): Health (watermarks, lag, workers, CI
+ * breadcrumb), Explore (search/symbol/callers — the same ops agents call), PR
+ * packs (precomputed per-PR context), Access (who can read it, how tokens get
+ * the claim), Agent use (how coding agents used the index, a lazy chunk). A
+ * coding-agent session's timeline opens at `?session=`, from the Agent use tab
+ * or a run, in the same chunk.
  */
-import { lazy, Suspense, useCallback, useDeferredValue, useEffect, useId, useMemo, useRef, useState } from "react";
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useDeferredValue,
+  useEffect,
+  useId,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+} from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
@@ -27,8 +42,11 @@ import { repoRoleWord } from "../lib/namespace";
 import { restrictedReason } from "../lib/namespaceUpdate";
 import { useGrantRows } from "../lib/useGrantRows";
 import { setViewParam, urlParam, useStore, useIdentity } from "../lib/state";
+import { useUrlParam } from "../lib/useUrlParam";
+import { isSessionId } from "../lib/sessionId";
 import { hasPlatformAdminClaim, holdsAdminGrant } from "../lib/role";
-import { fmtInt, relativeTime, listTime, parseChTime } from "../lib/format";
+import { fmtInt, relativeTime, listTime } from "../lib/format";
+import { parseChTime } from "../lib/chTime";
 import { refreshDetail } from "../lib/refreshDetail";
 import { humanizeError, errorLine } from "../lib/errorWords";
 import { useAbortableEffect, useVisiblePoll } from "../lib/hooks";
@@ -48,6 +66,7 @@ import { ListToolbar } from "../components/ui/ListToolbar";
 import { BusyButton } from "../components/ui/BusyButton";
 import { stageFlips, stageLabel } from "../lib/codeStage";
 import { confirmAction } from "../components/ConfirmDialog";
+import { CopyButton } from "../components/CopyButton";
 import {
   listCodeRepos,
   codeRefresh,
@@ -66,9 +85,6 @@ import {
   codeIndexErrors,
   codeRecentCommits,
   listCostRollup,
-  joinNamespace,
-  cancelNamespaceRequest,
-  leaveNamespace,
   approveGrant,
   reregisterNamespace,
   addCodeRepo,
@@ -87,6 +103,7 @@ import {
   type CodeId,
   type NamespaceInfo,
   type CodeCoverage,
+  type CodeTextLanguage,
   type CodeIndexErrorRow,
   type CodeRecentCommitRow,
   type CostRow,
@@ -96,10 +113,11 @@ import {
   type CodeWorkerStatus,
   isAuthDisabled,
 } from "../api";
+import { joinMembership, leaveMembership, withdrawRequest } from "../lib/membership";
 import { invalidateShared, sharedHealth, sharedIndexStatus } from "../lib/sharedReads";
 import { NamespaceSettingsDialog } from "../flows/NamespaceSettingsDialog";
 import { CodeReindexDialog } from "../flows/CodeReindexDialog";
-import { joinTarget, withdrawTarget, leaveTarget, type JoinTarget } from "../lib/joinActions";
+import { joinTarget, withdrawTarget, leaveTarget, LEAVE_HELD, type JoinTarget } from "../lib/joinActions";
 import { freshness, type Fresh, lagLabel } from "../lib/codeFreshness";
 import { tierCards, type TierIcon } from "../lib/compilerTiers";
 import {
@@ -107,6 +125,7 @@ import {
   branchOrder,
   buildCards,
   CONFIGURED_NOTE,
+  leavable,
   retireAllMessage,
   retireAllSummary,
   retireAllTargets,
@@ -116,6 +135,11 @@ import {
 import { RepositoryCard, BranchChip, FRESH_STATE, type CodeActions, type RecordActionProps } from "./RepositoryCard";
 import { useTrackerSources, useRecordActions, TRACKER_SOURCES_ABSENT } from "./TrackerSources";
 import { TrackersPanel } from "./TrackersPanel";
+import { RepoGroupsPanel } from "./code/RepoGroupsPanel";
+import { CallsDiagram, ChangeDiagram } from "./code/MermaidSource";
+import { DocsCovering } from "../components/docs/DocsCovering";
+import { SectionHeading } from "../components/ui/SectionHeading";
+import { docsText } from "../lib/docsText";
 import {
   Alert,
   Chip,
@@ -144,6 +168,9 @@ import { useRowNav } from "../lib/useRowNav";
 const RegisterTrackerSourceDialog = lazy(() =>
   import("../flows/TrackerSourceDialogs").then((m) => ({ default: m.RegisterTrackerSourceDialog })),
 );
+// The Agent use tab and a session's timeline load with one chunk when either opens.
+const AgentUseTab = lazy(() => import("./code/AgentUse").then((m) => ({ default: m.AgentUseTab })));
+const SessionTimelinePage = lazy(() => import("./code/AgentUse").then((m) => ({ default: m.SessionTimelinePage })));
 
 // ---------------------------------------------------------------------------
 // helpers
@@ -186,7 +213,10 @@ export function CodeView() {
   const identity = useIdentity();
   const [repos, setRepos] = useState<CodeRepoSummary[] | null>(null);
   const [error, setError] = useState<string | null>(null);
-  const [selected, setSelected] = useState(() => urlParam("repo"));
+  // The open repository is the address's (`?repo=`), read on every render: Back from a
+  // session's timeline lands on the repository and its tab, also after a reload of it.
+  const selected = useUrlParam("repo");
+  const [, redraw] = useReducer((n: number) => n + 1, 0);
 
   // The page announces a first index that became searchable or failed between two polls
   // (the approvals bell has no generic feed yet).
@@ -221,9 +251,11 @@ export function CodeView() {
   // A repository's stage changes over minutes, not seconds.
   useVisiblePoll(load, 120_000);
 
-  const select = (ns: string | null) => {
-    setSelected(ns);
+  // The open tab belongs to the repository: another branch keeps it, the list drops it.
+  const select = (ns: string | null, keepTab = false) => {
     setViewParam("repo", ns);
+    if (!keepTab) setViewParam("tab", null);
+    redraw();
   };
 
   const current = useMemo(
@@ -236,13 +268,30 @@ export function CodeView() {
     [repos, current],
   );
 
+  // A session's timeline is the page's object at its address (`?session=`), drawn in place of
+  // the list and the repository. An id the timeline would refuse is dropped unread, with the
+  // compare and the window that go with it.
+  const session = useUrlParam("session");
+  const timeline = isSessionId(session);
+  useEffect(() => {
+    if (session === null || timeline) return;
+    for (const key of ["session", "compare", "hours"]) setViewParam(key, null);
+  }, [session, timeline]);
+  if (timeline) {
+    return (
+      <Suspense fallback={<Loading label="Loading the session" />}>
+        <SessionTimelinePage key={session} org={identity.org} session={session} repos={repos} />
+      </Suspense>
+    );
+  }
+
   if (selected && current) {
     return (
       <RepoDetail
         repo={current}
         siblings={siblings}
         onBack={() => select(null)}
-        onSwitch={(ns) => select(ns)}
+        onSwitch={(ns) => select(ns, true)}
         onJoined={load}
       />
     );
@@ -298,7 +347,7 @@ function useJoinActions(onChanged: () => void) {
   const leave = async (r: CodeRepoSummary) => {
     setBusy(r.namespace);
     try {
-      if (await leaveTarget(branchTarget(r))) onChanged();
+      if (await leaveTarget(branchTarget(r), branchState(r) === "held")) onChanged();
     } finally {
       setBusy(null);
     }
@@ -320,7 +369,7 @@ function useJoinActions(onChanged: () => void) {
       failed = 0;
     for (const b of plan.join) {
       try {
-        const res = await joinNamespace(b.org, b.namespace, { role: "viewer" });
+        const res = await joinMembership(b.org, b.namespace, { role: "viewer" });
         if (res.status === "pending") requested++;
         else joined++;
       } catch {
@@ -329,7 +378,7 @@ function useJoinActions(onChanged: () => void) {
     }
     for (const b of plan.leave) {
       try {
-        await leaveNamespace(b.org, b.namespace);
+        await leaveMembership(b.org, b.namespace);
         left++;
       } catch {
         failed++;
@@ -337,7 +386,7 @@ function useJoinActions(onChanged: () => void) {
     }
     for (const b of plan.withdraw) {
       try {
-        await cancelNamespaceRequest(b.org, b.namespace);
+        await withdrawRequest(b.org, b.namespace);
         withdrawn++;
       } catch {
         failed++;
@@ -355,8 +404,8 @@ function useJoinActions(onChanged: () => void) {
     setBusy(null);
     onChanged();
   };
-  const joinAll = async (branches: CodeRepoSummary[]) => {
-    const targets = branches.filter((b) => branchState(b) === "open" || branchState(b) === "approval");
+  // `targets`: the card's joinable branches (`CodeFacet.joinable`).
+  const joinAll = async (targets: CodeRepoSummary[]) => {
     if (targets.length === 0) return;
     const asks = targets.filter((b) => branchState(b) === "approval").length;
     if (
@@ -374,12 +423,16 @@ function useJoinActions(onChanged: () => void) {
     await applyPlan({ join: targets, leave: [], withdraw: [] });
   };
   const leaveAll = async (branches: CodeRepoSummary[]) => {
-    const targets = branches.filter((b) => branchState(b) === "member");
+    const targets = branches.filter(leavable);
     if (targets.length === 0) return;
     if (
       !(await confirmAction({
         title: `Leave all ${targets.length} branches of ${targets[0].repo}?`,
-        message: `${targets.map((b) => b.branch).join(", ")}. You stop seeing these indexes and new tokens no longer include them. You can join again any time.`,
+        message: `${targets.map((b) => b.branch).join(", ")}. ${
+          targets.every((b) => branchState(b) === "held")
+            ? LEAVE_HELD
+            : "You stop seeing the indexes you read and new tokens no longer include them. You can join again any time."
+        }`,
         confirmLabel: "Leave all",
         danger: true,
       }))
@@ -405,12 +458,16 @@ export function linkedToast(
 /** How `/v1/health` reports a deployment without the repository-job sandbox, where adding
  *  a repository or branch from the page is refused (`SANDBOX_UNAVAILABLE`): "warn" while
  *  LOOM_CODE_REPOS_JSON entries still index, "error" when LOOM_CODE_SANDBOX_REQUIRED
- *  refuses them too, null when the sandbox runs or health has not said. */
+ *  refuses them too, null when the sandbox runs or health has not said. Health lists it
+ *  as `info` where git goes through the operator's proxy and no background job runs
+ *  anything else; the page offers no add there either, so that reads as "warn". */
 export function sandboxProblem(health: Record<string, unknown> | null): "warn" | "error" | null {
   const problems = health?.problems;
   if (!Array.isArray(problems)) return null;
   const found = problems.find((p) => isRecord(p) && p.code === "repo_jobs_unsandboxed");
-  return isRecord(found) && (found.severity === "warn" || found.severity === "error") ? found.severity : null;
+  if (!isRecord(found)) return null;
+  if (found.severity === "error") return "error";
+  return found.severity === "warn" || found.severity === "info" ? "warn" : null;
 }
 
 const sandboxRefused = (err: unknown): boolean => err instanceof ApiError && err.code === "SANDBOX_UNAVAILABLE";
@@ -451,6 +508,11 @@ function RepositoriesHome({
   const actions = useJoinActions(onChanged);
   const phone = useMedia(PHONE_QUERY);
   const [requesting, setRequesting] = useState<{ repo: CodeRepoSummary; role: RepoRole } | null>(null);
+  // The one join dialog, opened from a card's branch or a repository group's member.
+  const requestJoin = useCallback(
+    (repo: CodeRepoSummary, role: RepoRole = "viewer") => setRequesting({ repo, role }),
+    [],
+  );
   const [reindexing, setReindexing] = useState<CodeRepoSummary | null>(null);
   const [adding, setAdding] = useState(false);
   const { problem: sandbox, recheck: recheckSandbox } = useSandboxProblem();
@@ -471,7 +533,12 @@ function RepositoriesHome({
   // once here and joined onto the cards by repository.
   const tracker = useTrackerSources(org);
   const record = useRecordActions(org, tracker.refresh);
-  const cards = useMemo(() => buildCards(repos ?? [], tracker.sources), [repos, tracker.sources]);
+  const delegated = useStore((s) => !!s.whoami?.delegated);
+  const claim = useStore((s) => s.whoami?.namespaces);
+  const cards = useMemo(
+    () => buildCards(repos ?? [], tracker.sources, delegated, claim),
+    [repos, tracker.sources, delegated, claim],
+  );
   // The cards filter by the text a render behind the box, so a keystroke paints the box
   // first; the memoised cards render again only when what they show changes.
   const listQuery = useDeferredValue(query).trim();
@@ -641,7 +708,7 @@ function RepositoriesHome({
     () => ({
       onOpen: (b) => handlers.current.onOpen(b.namespace),
       onJoin: (b) => void handlers.current.actions.join(b),
-      onRequest: (b, role) => setRequesting({ repo: b, role: role ?? "viewer" }),
+      onRequest: requestJoin,
       onCancel: (b) => void handlers.current.actions.cancel(b),
       onLeave: (b) => void handlers.current.actions.leave(b),
       onJoinAll: (bs) => void handlers.current.actions.joinAll(bs),
@@ -655,10 +722,11 @@ function RepositoriesHome({
       onSetAccess: (g, classification, join_policy, opening) =>
         void handlers.current.setAccess(g, classification, join_policy, opening),
       onSetSource: (g, namespaces) => void handlers.current.bindSource(g, namespaces),
+      onDocumentsChanged: () => handlers.current.onChanged(),
       trackerSources: tracker.sources,
       onRegisterSource: tracker.selfService ? (g) => setRegistering({ group: g }) : undefined,
     }),
-    [canAdd, tracker.sources, tracker.selfService],
+    [canAdd, tracker.sources, tracker.selfService, requestJoin],
   );
   const cardRecord = useMemo<RecordActionProps>(
     () => ({
@@ -826,6 +894,10 @@ function RepositoriesHome({
       {loaded && cards.length > 0 && visible.length === 0 && (
         <ListState kind="filtered" things="repositories or branches" filter={listQuery} onClear={() => setQuery("")} />
       )}
+
+      {/* A group's members are code namespaces the caller reads or may request, all of them
+          listed here: with none listed, no group can be shown either. */}
+      {loaded && repos.length > 0 && <RepoGroupsPanel org={org} repos={repos} onRequest={requestJoin} />}
 
       {(tracker.status.kind === "ready" || tracker.status.kind === "loading") && loaded && (
         <TrackersPanel
@@ -1019,7 +1091,9 @@ function JoinDialog({
 // Choose branches: one checklist for a whole repository. Each row is a branch with where
 // you stand; the checkbox means "I read this". Ticking a branch you do not read joins it
 // (or requests it, said inline); unticking one you read leaves it; unticking a request
-// withdraws it. The footer counts what Apply will do, so nothing happens by surprise.
+// withdraws it. A grant of your own that admits no read (a delegated token's own, which its
+// gate does not count there) starts ticked too, and unticking it leaves it. The footer counts what
+// Apply will do, so nothing happens by surprise.
 // ---------------------------------------------------------------------------
 
 function BranchesDialog({
@@ -1037,27 +1111,31 @@ function BranchesDialog({
     if (group)
       setWant(
         new Set(
-          group.branches
-            .filter((b) => branchState(b) === "member" || branchState(b) === "pending")
-            .map((b) => b.namespace),
+          group.branches.filter((b) => ["member", "pending", "held"].includes(branchState(b))).map((b) => b.namespace),
         ),
       );
   }, [group]);
   if (!group) return null;
   const rows = group.branches;
+  // A delegated token's states: no join off a restricted branch (`joinsThroughCreator`).
+  const stateOf = (b: CodeRepoSummary) => branchState(b, group.delegated);
+  // Read through a role held with no grant of one's own (an inheriting service account's
+  // or a delegated token's creator's): ticked, and not one a leave could end.
+  const inherited = rows.filter((b) => stateOf(b) === "member" && !leavable(b));
   const plan = {
-    join: rows.filter((b) => want.has(b.namespace) && (branchState(b) === "open" || branchState(b) === "approval")),
-    leave: rows.filter((b) => !want.has(b.namespace) && branchState(b) === "member"),
-    withdraw: rows.filter((b) => !want.has(b.namespace) && branchState(b) === "pending"),
+    join: rows.filter((b) => want.has(b.namespace) && (stateOf(b) === "open" || stateOf(b) === "approval")),
+    leave: rows.filter((b) => !want.has(b.namespace) && leavable(b)),
+    withdraw: rows.filter((b) => !want.has(b.namespace) && stateOf(b) === "pending"),
   };
-  const requests = plan.join.filter((b) => branchState(b) === "approval").length;
+  const requests = plan.join.filter((b) => stateOf(b) === "approval").length;
   const changes = plan.join.length + plan.leave.length + plan.withdraw.length;
-  const selectable = rows.filter((b) => branchState(b) !== "closed");
-  const setAll = (on: boolean) => setWant(on ? new Set(selectable.map((b) => b.namespace)) : new Set());
+  const selectable = rows.filter((b) => stateOf(b) !== "closed" && !inherited.includes(b));
+  const setAll = (on: boolean) => setWant(new Set([...inherited, ...(on ? selectable : [])].map((b) => b.namespace)));
   const rowWord = (b: CodeRepoSummary) => {
-    const st = branchState(b);
+    const st = stateOf(b);
     const on = want.has(b.namespace);
     if (st === "member") return on ? "reading" : "will leave";
+    if (st === "held") return on ? "joined, not readable" : "will leave";
     if (st === "pending") return on ? "requested" : "will withdraw";
     if (st === "open") return on ? "will join" : "not joined";
     if (st === "approval") return on ? "will request" : "not joined · needs approval";
@@ -1085,23 +1163,24 @@ function BranchesDialog({
         </Button>
         <span className="text-text-muted">·</span>
         <span className="text-text-muted tabular">
-          {want.size} of {selectable.length} selected
+          {selectable.filter((b) => want.has(b.namespace)).length} of {selectable.length} selected
         </span>
       </div>
       {/* biome-ignore lint/a11y/useSemanticElements: the list of branch rows, named for assistive technology; its checkboxes carry their own labels */}
       <div role="group" aria-label="Branches">
         <div className="rounded-xl border border-border divide-y divide-border">
           {rows.map((b) => {
-            const st = branchState(b);
+            const st = stateOf(b);
             const on = want.has(b.namespace);
             const changed =
-              (st === "member" && !on) || (st === "pending" && !on) || ((st === "open" || st === "approval") && on);
+              ((st === "member" || st === "pending" || st === "held") && !on) ||
+              ((st === "open" || st === "approval") && on);
             return (
               <div key={b.namespace} className="flex items-center gap-3 px-3 py-2 text-sm">
                 <div className="min-w-0 flex-1">
                   <Checkbox
                     checked={on}
-                    disabled={st === "closed"}
+                    disabled={st === "closed" || inherited.includes(b)}
                     onCheckedChange={(x) =>
                       setWant((prev) => {
                         const n = new Set(prev);
@@ -1329,8 +1408,15 @@ export function AddRepositoryDialog({
       const skipped = out.skipped?.length
         ? `; ${out.skipped.length} branch${out.skipped.length === 1 ? "" : "es"} refused: ${out.skipped.map((x) => x.branch).join(", ")}`
         : "";
+      // A name taken back keeps the restriction and a closed rule it had, whatever was asked.
+      const kept =
+        out.join_policy === "closed"
+          ? "; restricted and closed to joins, as its namespace was"
+          : out.classification === "restricted" && rule !== "restricted"
+            ? "; restricted, as its namespace was"
+            : "";
       toast(
-        `Added ${out.repo} — ${n} branch${n === 1 ? "" : "es"} indexing within two minutes; you maintain them${skipped}`,
+        `Added ${out.repo} — ${n} branch${n === 1 ? "" : "es"} indexing within two minutes; you maintain them${kept}${skipped}`,
         "ok",
       );
       onOpenChange(false);
@@ -1742,6 +1828,9 @@ function AddBranchDialog({
 // Repo detail
 // ---------------------------------------------------------------------------
 
+const CODE_TABS = ["health", "explore", "packs", "access", "agent-use"] as const;
+type CodeTab = (typeof CODE_TABS)[number];
+
 function RepoDetail({
   repo,
   siblings,
@@ -1760,6 +1849,13 @@ function RepoDetail({
   const actions = useJoinActions(onJoined);
   const [joinTarget, setJoinTarget] = useState<{ repo: CodeRepoSummary; role: RepoRole } | null>(null);
   const others = siblings.filter((s) => s.namespace !== repo.namespace).sort(branchOrder);
+  // The open tab rides the address, so Back and a reload return to it; a choice rewrites the
+  // entry rather than adding one.
+  const [tab, setTab] = useState<CodeTab>(() => oneOf(CODE_TABS, urlParam("tab")) ?? "health");
+  const selectTab = (t: CodeTab) => {
+    setTab(t);
+    setViewParam("tab", t === "health" ? null : t);
+  };
   return (
     <PageContainer>
       <Button type="empty" htmlType="button" iconLeft="chevron-left" onClick={onBack} className="mb-3">
@@ -1803,7 +1899,7 @@ function RepoDetail({
         }}
       />
 
-      <Tabs defaultValue="health">
+      <Tabs value={tab} onValueChange={(v) => selectTab(oneOf(CODE_TABS, v) ?? "health")}>
         <Tabs.TriggersList className="mb-5" aria-label={`${repo.repo} @ ${repo.branch}`}>
           <TabTrigger value="health" icon="activity">
             Health
@@ -1817,9 +1913,14 @@ function RepoDetail({
           <TabTrigger value="access" icon="secure">
             Access
           </TabTrigger>
+          <TabTrigger value="agent-use" icon="pie-chart">
+            Agent use
+          </TabTrigger>
         </Tabs.TriggersList>
         {/* Each tab is keyed by branch: another branch starts each one fresh (its status,
-            results, open pack and filter), and the tab the reader is on stays selected. */}
+            results, open pack and filter), and the tab the reader is on stays selected.
+            Agent use reports the whole repository, so it is keyed by the repository and
+            another branch keeps its read. */}
         <Tabs.Content value="health">
           <HealthTab key={repo.namespace} id={id} repo={repo} />
         </Tabs.Content>
@@ -1841,6 +1942,11 @@ function RepoDetail({
               onBack();
             }}
           />
+        </Tabs.Content>
+        <Tabs.Content value="agent-use">
+          <Suspense fallback={<Loading label="Loading agent use" />}>
+            <AgentUseTab key={repo.repo} repo={repo} siblings={siblings} />
+          </Suspense>
         </Tabs.Content>
       </Tabs>
     </PageContainer>
@@ -1949,6 +2055,41 @@ function StageCard({
           ))}
         </div>
       )}
+    </div>
+  );
+}
+
+/** The source languages the repository holds only as text, and for a language the server now
+ *  parses whose files are still text from before its parser, the command that re-reads them. */
+function TextOnlyLanguages({ langs }: { langs: CodeTextLanguage[] }) {
+  const line = (t: CodeTextLanguage) =>
+    `${t.name} · ${t.extensions.join(" ")} · ${fmtInt(t.files)} ${t.files === 1 ? "file" : "files"}`;
+  const textOnly = langs.filter((t) => !t.next_step);
+  return (
+    <div className="space-y-1 text-xs">
+      {textOnly.length > 0 && (
+        <div>
+          <span className="text-text-muted">Searched only as text, with no symbols or callers: </span>
+          {textOnly.map(line).join(", ")}
+        </div>
+      )}
+      {langs
+        .filter((t) => t.next_step)
+        .map((t) => (
+          <div key={t.name} className="flex flex-wrap items-center gap-x-2 gap-y-1">
+            <span>
+              {line(t)}
+              <span className="text-text-muted">: searched only as text until an operator re-reads them with</span>
+            </span>
+            <Mono>{t.next_step}</Mono>
+            <CopyButton
+              text={t.next_step}
+              label="Copy command"
+              ariaLabel={`Copy command for ${t.name}`}
+              className="shrink-0"
+            />
+          </div>
+        ))}
     </div>
   );
 }
@@ -2209,6 +2350,7 @@ export function HealthTab({ id, repo }: { id: CodeId; repo: CodeRepoSummary }) {
               size="sm"
               headers={[
                 { label: "Language" },
+                { label: "Tier" },
                 { label: "Files" },
                 { label: "Last file indexed" },
                 { label: "Chunks · embedded · described" },
@@ -2228,6 +2370,9 @@ export function HealthTab({ id, repo }: { id: CodeId; repo: CodeRepoSummary }) {
                         ) : (
                           <span className="text-text-muted">(outside indexed paths)</span>
                         ),
+                      },
+                      {
+                        label: l.tier ? l.tier.replaceAll("_", " ") : <span className="text-text-muted">—</span>,
                       },
                       {
                         label: (
@@ -2295,9 +2440,12 @@ export function HealthTab({ id, repo }: { id: CodeId; repo: CodeRepoSummary }) {
                   };
                 })}
             />
+            {!!cov.text_languages?.length && <TextOnlyLanguages langs={cov.text_languages} />}
             <div className="text-xs text-text-muted">
-              Symbols agents can trust for exact callers/callees are the compiler (scip) column; languages with only
-              tree-sitter symbols answer search and definitions but their call graph is heuristic.
+              Compiler: callers and callees come from compiler (scip) symbols, which agents can trust as exact. Fast:
+              syntax (tree-sitter) symbols answer search and definitions, and the call graph is heuristic. Text search
+              only: search and grep find the files, and no parser reads the language; any syntax symbols on a config row
+              come from its Dockerfiles, Makefiles and CI files.
               {cov.tiers.map((t) => (
                 <span key={t.tier} className="ml-3">
                   {t.tier} edges {fmtInt(t.edges)} · {ago(t.edges_last_at)}
@@ -2510,8 +2658,15 @@ function StateValue({ value }: { value: string }) {
 // Explore
 // ---------------------------------------------------------------------------
 
-function UnitCard({ u, onOpen }: { u: CodeUnit; onOpen: (symbol: string) => void }) {
+/** Who asks Docs covering and of which repository: the person's own namespace, so the
+ *  answer says whether their coding sessions' hook offers each section, and any code
+ *  namespace of the repository. */
+type CoveringAsk = { identity: { org: string; namespace: string }; repo: string };
+
+function UnitCard({ u, onOpen, covering }: { u: CodeUnit; onOpen: (symbol: string) => void; covering: CoveringAsk }) {
   const [open, setOpen] = useState(false);
+  const [docsOpen, setDocsOpen] = useState(false);
+  const docsId = useId();
   return (
     <div className="p-3.5 rounded-xl border border-border bg-surface">
       <div className="flex items-start justify-between gap-3">
@@ -2572,6 +2727,24 @@ function UnitCard({ u, onOpen }: { u: CodeUnit; onOpen: (symbol: string) => void
           )}
         </>
       )}
+      {u.path && (
+        <>
+          <Button
+            type="empty"
+            htmlType="button"
+            iconLeft={docsOpen ? "chevron-down" : "chevron-right"}
+            aria-expanded={docsOpen}
+            aria-controls={docsId}
+            onClick={() => setDocsOpen((v) => !v)}
+            className="mt-2"
+          >
+            {docsText("ui.covering.title_file")}
+          </Button>
+          <div id={docsId} className="mt-1" hidden={!docsOpen}>
+            {docsOpen && <DocsCovering identity={covering.identity} repo={covering.repo} query={{ path: u.path }} />}
+          </div>
+        </>
+      )}
     </div>
   );
 }
@@ -2614,7 +2787,11 @@ function EdgeList({
   );
 }
 
-function ExploreTab({ id }: { id: CodeId }) {
+export function ExploreTab({ id }: { id: CodeId }) {
+  // Docs covering asks as the person's namespace; with none picked, as the repository's own.
+  const own = useStore((s) => s.identity)?.namespace;
+  const covering: CoveringAsk = { identity: { org: id.org, namespace: own || id.namespace }, repo: id.namespace };
+  const symHeading = useId();
   const [q, setQ] = useState("");
   const [prefix, setPrefix] = useState("");
   const [busy, setBusy] = useState(false);
@@ -2722,9 +2899,25 @@ function ExploreTab({ id }: { id: CodeId }) {
           {sym.defs.length === 0 && <div className="text-xs text-text-muted">No definition resolved.</div>}
           <div className="space-y-2">
             {sym.defs.map((u) => (
-              <UnitCard key={u.unit_id || u.path + u.start_line} u={u} onOpen={openSymbol} />
+              <div key={u.unit_id || u.path + u.start_line}>
+                <UnitCard u={u} onOpen={openSymbol} covering={covering} />
+                <CallsDiagram id={id} unit={u} />
+              </div>
             ))}
           </div>
+          <section aria-labelledby={symHeading}>
+            <SectionHeading
+              id={symHeading}
+              level={3}
+              label={docsText("ui.covering.title_symbol", { name: sym.name })}
+            />
+            <DocsCovering
+              key={sym.name}
+              identity={covering.identity}
+              repo={covering.repo}
+              query={{ symbol: sym.name }}
+            />
+          </section>
           <div className="grid md:grid-cols-2 gap-4">
             <EdgeList title="Callers" edges={sym.callers} side="from" onOpen={openSymbol} />
             <EdgeList title="Callees" edges={sym.callees} side="to" onOpen={openSymbol} />
@@ -2803,7 +2996,7 @@ function ExploreTab({ id }: { id: CodeId }) {
             />
           )}
           {res.results.map((u) => (
-            <UnitCard key={u.unit_id || u.path + u.start_line} u={u} onOpen={openSymbol} />
+            <UnitCard key={u.unit_id || u.path + u.start_line} u={u} onOpen={openSymbol} covering={covering} />
           ))}
         </div>
       )}
@@ -2960,7 +3153,14 @@ export function PacksTab({ id, repo }: { id: CodeId; repo: string }) {
                   ? `No precomputed pack for PR #${prSettled}. Unmerged PRs get an orientation pack on demand.`
                   : "Packs appear as merges are ingested."
               }
-            />
+            >
+              {/* An open PR has no pack, and may still have a change diagram. */}
+              {Number(prSettled) > 0 && (
+                <div className="mt-4 flex w-full flex-col items-center">
+                  <ChangeDiagram key={`${id.namespace}:${prSettled}`} id={id} pr={Number(prSettled)} auto={false} />
+                </div>
+              )}
+            </EmptyState>
           )}
           {rows.length > 0 && (
             <div ref={packNav} className="space-y-2">
@@ -3011,6 +3211,8 @@ export function PacksTab({ id, repo }: { id: CodeId; repo: string }) {
                           </pre>
                         </>
                       )}
+                      {/* Outside the pack's loading state, so both reads start together. */}
+                      <ChangeDiagram key={`${id.namespace}:${r.pr_number}`} id={id} pr={r.pr_number} auto />
                     </div>
                   )}
                 </ListRow>

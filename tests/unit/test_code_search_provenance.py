@@ -588,6 +588,7 @@ def test_legs_shapes_the_memo_key() -> None:
             rerank="",
             token_budget=3000,
             recent_dirs=[],
+            thresholds=(0.3, 0.2, 0.6),
         )
 
     assert key() != key(legs="lexical") != key(legs="vector")

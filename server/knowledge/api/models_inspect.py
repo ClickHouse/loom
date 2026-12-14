@@ -4,12 +4,19 @@ stored."""
 
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import date, datetime
 from typing import Literal
 
 from pydantic import BaseModel, Field
 
 from server.identity.api.models_findings import FindingContract, ReportCoverage
+from server.knowledge.api.models_anchors import (
+    AnchorOut,
+    CheckStateOut,
+    DerivedFromOut,
+    DerivedIntoOut,
+    MarkOut,
+)
 
 InspectSeverity = Literal["info", "warning"]
 # Why an ingestion job's last attempt failed, from its error_code (and, for an outage, the
@@ -48,9 +55,11 @@ class KnowledgeInspectInput(BaseModel):
     chunks, the decisions recorded from them, what the extractor kept and their
     knowledge.ingest jobs; the namespace's jobs, among them sources with a job and no live
     document (a first ingest, or one after a delete, queued or failed); findings on the
-    chunks, the jobs and the extractions; and the namespace audit's findings on memories
-    shaped like documents. It reads what is stored and never parses a document. A section
-    that cannot be read is named in `skipped` and its fields are null or empty.
+    chunks, the jobs and the extractions; the document check's findings on anchors, links
+    and built-from sources, each naming its documents and sections; and the namespace
+    audit's findings on memories shaped like documents. It reads what is stored and never
+    parses a document. A section that cannot be read is named in `skipped` and its fields
+    are null or empty.
     """
 
     org: str
@@ -58,6 +67,20 @@ class KnowledgeInspectInput(BaseModel):
     # Newest live documents listed with their chunks and decisions, and the most sample URIs
     # per finding, 0 to 100 (default 20).
     sample_limit: int = Field(default=20, ge=0, le=100)
+    # Report this one document, live or deleted, with its `revisions` and the document
+    # check's findings over it; every other section, the chunk checks among them, is left
+    # unread and named in `skipped`. Empty = the namespace's report.
+    source_uri: str = Field(default="", max_length=2048)
+
+    # Document check
+
+    # Report this one document-check code alone (anchor_broken, anchor_invalid,
+    # document_link_broken, derived_from_gone, anchor_precision_low), its places paged from
+    # `sample_cursor`; with `source_uri`, over that one document.
+    finding: str = Field(default="", max_length=64)
+    # Where the places of `finding` resume: a finding's `next_sample_cursor`. The finding's
+    # count then covers the places from there on.
+    sample_cursor: str | None = Field(default=None, max_length=4096)
 
 
 class DocumentCount(BaseModel):
@@ -128,6 +151,46 @@ class ChunkTotals(BaseModel):
     by_model: list[ChunkModelCount] = Field(default_factory=list)
 
 
+# complete: a check found the postings of every chunk stored, and a search ranks the
+# namespace from them; filling: the postings fill is writing them, or its last check wrote
+# some; none: no check of the namespace has ended. A search ranks a namespace that is
+# filling or none from chunk text.
+PostingsStateName = Literal["none", "filling", "complete"]
+
+
+class PostingsState(BaseModel):
+    """The state of a namespace's postings, each chunk's stored term counts.
+
+    The worker that completes and checks them records it. Lexical search ranks a
+    namespace from its postings when the state is `complete` and `chunk_rows` is not
+    below `rankable_chunks`, and from chunk text otherwise: the scores are the same
+    either way and the cost is not. A search at a past time ranks from chunk text. The
+    block is read at each call, where a search keeps the state for 30 s and the two
+    counts for as long as its corpus statistics, so it can follow this block by that
+    long."""
+
+    state: PostingsStateName = "none"
+    # Chunk rows of the postings, one a chunk whose postings are stored, of versions
+    # that are not retired: the count a search compares with `rankable_chunks`. It can
+    # exceed it by the postings of chunks that are gone or no longer ranked.
+    chunk_rows: int = 0
+    # Live chunks under the server's embedding model that have text and carry a vector:
+    # the chunks lexical search ranks.
+    rankable_chunks: int = 0
+    # When the last check of the namespace's chunks against its postings ended; null
+    # before the first, and while a sweep under way or a reset has replaced the row
+    # that held its counts.
+    checked_at: datetime | None = None
+    # Chunks whose postings that check had to write.
+    filled_by_last_check: int = 0
+    # Document versions that check found with postings and no chunk, at most 500; a later
+    # read that still finds them removes their postings.
+    orphans_found_by_last_check: int = 0
+    # When a reset was asked for whose delete of the postings is still to come; null with
+    # none. The worker deletes the namespace's postings and writes them again.
+    reset_requested_at: datetime | None = None
+
+
 class DocumentChunks(BaseModel):
     """One document's live chunks."""
 
@@ -180,8 +243,24 @@ class DocumentDecisions(BaseModel):
     proposed: DecisionStage
 
 
+class DocumentRevision(BaseModel):
+    """One ingestion of a document: the chunks one write published."""
+
+    # The ingestion's stamp; `knowledge.get` reads the document as of its time.
+    doc_version: int
+    # The document revision its chunks record; 0 for chunks written before they
+    # recorded one.
+    revision: int
+    # The stamp as a time.
+    recorded_at: datetime
+    # When a later write or a delete retired it; null while it is live.
+    retired_at: datetime | None = None
+    # Its chunks under the embedding model it was written with.
+    passages: int
+
+
 class InspectDocument(BaseModel):
-    """One live document."""
+    """One live document, or with `source_uri` the one asked for, live or deleted."""
 
     source_uri: str
     title: str
@@ -214,6 +293,34 @@ class InspectDocument(BaseModel):
     # that failed while this revision stayed live; null when there is none or the read
     # failed (`skipped` says which).
     jobs: SourceJobs | None = None
+    # Its ingestions, newest first, at most 50; an ingestion an erasure reached is left
+    # out. Null when the read failed (`skipped` says why) and for a mirrored copy.
+    revisions: list[DocumentRevision] | None = None
+    # On a report of one document (`source_uri`): when it was deleted; null while it is
+    # live.
+    deleted_at: datetime | None = None
+    # On a report of one document (`source_uri`): every episode of its stale marks, open
+    # and closed, newest first, each closed one with `closed` (when, how, by whom, through
+    # which client); null on a report of a namespace or when the read failed (`skipped`
+    # says why).
+    stale_history: list[MarkOut] | None = None
+    # True when the document has more episodes than `stale_history` lists.
+    stale_history_more: bool = False
+    # The documents it was built from, each with its state now, as you may know of them;
+    # null when the read failed (`skipped` says why).
+    derived_from: list[DerivedFromOut] | None = None
+    # The live documents built from it that you can read, by address, at most 100; null
+    # when the read failed. Those you cannot read are not counted.
+    derived_into: list[DerivedIntoOut] | None = None
+    # True when more documents you can read were built from it than `derived_into` lists.
+    derived_into_more: bool = False
+
+    # Living documents
+
+    # Its anchors, with the code details of a repository you cannot read left out, and its
+    # open marks. Null when the read failed (`skipped` says why) and for a deleted document.
+    anchors: list[AnchorOut] | None = None
+    marks: list[MarkOut] | None = None
 
 
 class IngestJob(BaseModel):
@@ -299,16 +406,48 @@ class DecisionTotals(BaseModel):
     all_documents: DocumentDecisions | None = None
 
 
+class FindingSection(BaseModel):
+    """One place a finding names: a document and a section of it."""
+
+    source_uri: str
+    # The section's address: its heading text when no other heading has it, else its
+    # heading path joined with " > ", with " [n]" for the n-th of duplicate siblings;
+    # "(preamble)" for the text above the first heading; "" for the whole document.
+    section: str
+    # What is wrong there, in one line: the anchor as declared and its state, the warning,
+    # the link as written, or the source's state.
+    detail: str = ""
+    # The link's 1-based line in the stored text; 0 when the finding has none.
+    line: int = 0
+
+
+class LowPrecision(BaseModel):
+    """One repository and kind whose marks were mostly confirmed rather than fixed."""
+
+    # The repository id the documents declare.
+    repo: str
+    dimension: Literal["channel", "change_kind"]
+    # frontmatter, inline or automatic; signature or body.
+    value: str
+    # Closes by a text or anchor change over closes by those and by a confirm, 0 to 1.
+    precision: float
+    # The closes counted (by a text or anchor change, and by a confirm) in the window.
+    closed: int
+    remedy: str
+
+
 class DocumentFinding(FindingContract):
     """A finding on the namespace's documents and chunks.
 
     `kind` is `system_state` for the server's own state (chunks missing, unembedded, or
-    under another model) and `usage_heuristic` for a pattern in how the documents were
-    written."""
+    under another model, postings a search does not rank from), `contract_violation` for a
+    declared anchor, link or source that resolves to nothing, and `usage_heuristic` for a
+    pattern in how the documents were written or marked."""
 
     code: str
     severity: InspectSeverity
-    # Live documents that match.
+    # Live documents that match; for `lexical_ranks_from_text`, the namespace's rankable
+    # chunks, which is its population too.
     count: int
     # count / population (live documents).
     share: float = Field(ge=0.0, le=1.0)
@@ -322,6 +461,15 @@ class DocumentFinding(FindingContract):
     remedy: str
     # Each exact name the text above says in words (an op, setting, command, code or field).
     refs: list[str] = Field(default_factory=list)
+    # A document-check finding: each place it names, at most `sample_limit`, in the rule's
+    # order (`samples` holds their documents).
+    sections: list[FindingSection] = Field(default_factory=list)
+    # Pass it as `sample_cursor` with `finding: <code>` for the next places; null when the
+    # places listed are all of them, when `sample_limit` is 0, or when the last one's
+    # document address is too long for a cursor (`skipped` says so).
+    next_sample_cursor: str | None = None
+    # anchor_precision_low: each repository and kind below one half, with its remedy.
+    repositories: list[LowPrecision] = Field(default_factory=list)
 
 
 class IngestFinding(FindingContract):
@@ -396,6 +544,46 @@ class ExtractionTotals(BaseModel):
     lost: list[DocumentCount] = Field(default_factory=list)
 
 
+class HiddenReasonCount(BaseModel):
+    """The live documents holding a passage their original hid for one reason."""
+
+    reason: str
+    # What a read prints beside such a passage.
+    label: str
+    # Whether default reads leave such a passage out: false for a hidden slide or sheet,
+    # which is served, labelled.
+    excluded: bool
+    documents: int
+    # The source_uri of documents holding one, at most `sample_limit`.
+    samples: list[str] = Field(default_factory=list)
+
+
+class HiddenTextTotals(BaseModel):
+    """Hidden text in the namespace's live documents. Only DOCX, HTML and PDF files Loom
+    extracted are checked; text written to Loom and mirrored Markdown are not. Each count
+    is null when its read failed."""
+
+    # Live documents of a checked format.
+    checkable: int | None = None
+    # Live documents holding a passage their original hid (a detected reason).
+    holding: int | None = None
+    # Of a checked format, and their latest extraction did not check:
+    # `loom docs recheck-hidden` checks them.
+    not_checked: int | None = None
+    # Of those, the ones without a stored original, which a recheck cannot help.
+    not_checked_no_original: int | None = None
+    # Holding a hidden passage that arrived since a person chose which ones agents read.
+    new_since_review: int | None = None
+    by_reason: list[HiddenReasonCount] = Field(default_factory=list)
+    # The source_uri of not-checked documents, and of those without an original, at most
+    # `sample_limit` each.
+    not_checked_listed: list[str] = Field(default_factory=list)
+    no_original_listed: list[str] = Field(default_factory=list)
+    # The configured extractor routes that do not detect hidden text, as
+    # "<setting> (<formats>)"; empty when every route does or none was read yet.
+    extractors_without: list[str] = Field(default_factory=list)
+
+
 class MemoryFindingRef(BaseModel):
     """A namespace.audit finding on memory rows shaped like documents.
 
@@ -414,6 +602,92 @@ class MemoryFindingRef(BaseModel):
     remedy: str
 
 
+class AnchorStateCount(BaseModel):
+    """The live anchors of one state and channel."""
+
+    state: str
+    channel: str
+    anchors: int
+    # Of them, the ones that track code.
+    tracking: int
+
+
+class AnchorTotals(BaseModel):
+    # Live documents with a live anchor; anchors by state and channel; open marks, and by
+    # cause and state ("code.changed": 3). Null when the read failed (`skipped` says why).
+    anchored_documents: int | None = None
+    anchors: list[AnchorStateCount] = Field(default_factory=list)
+    open_marks: int | None = None
+    open_marks_by_state: dict[str, int] = Field(default_factory=dict)
+
+
+class MarkTrendDay(BaseModel):
+    """One UTC day of a repository's open code marks."""
+
+    day: date
+    # Open at the day's end, opened during it, and closed during it.
+    open: int
+    raised: int
+    cleared: int
+
+
+class PrecisionBucket(BaseModel):
+    """The code marks of one kind closed in the window."""
+
+    # channel (frontmatter, inline, automatic), state (changed, missing, unresolved, moved),
+    # change_kind (signature, body), def_kind (leaf, container) or closer (mirror, person,
+    # agent, worker).
+    dimension: Literal["channel", "state", "change_kind", "def_kind", "closer"]
+    value: str
+    # Parts closed by a text or anchor change (or by removing the section of code that is
+    # gone), and by a confirm (or by turning automatic anchors off).
+    by_text: int
+    by_confirm: int
+    # Beside the ratio: text changes that changed no visible word, parts whose code had
+    # returned to the text when they closed, and the rest (replaced, deleted, moved, a
+    # removed section whose code had changed).
+    format_only: int = 0
+    returned: int = 0
+    other: int = 0
+    # by_text / (by_text + by_confirm); null under 10 such closes.
+    precision: float | None = None
+
+
+class ConfirmShares(BaseModel):
+    # Confirms in the window, by a person and by an agent (a person through the CLI
+    # without a terminal is counted with agents).
+    confirms: int
+    by_person: int
+    by_agent: int
+    # by_agent / confirms; null without a confirm.
+    agent_share: float | None = None
+
+
+class RepoPrecision(BaseModel):
+    """Flag precision of a repository's code marks in the namespaces you can read."""
+
+    window_days: int = 30
+    buckets: list[PrecisionBucket] = Field(default_factory=list)
+    confirms: ConfirmShares
+    # Open code marks of the repository whose oldest open alarm predates the window:
+    # never closed, so never judged.
+    open_over_window: int
+
+
+class RepoAnchorTotals(BaseModel):
+    """One repository you can read that the namespace's documents describe, across every
+    namespace you can read. A repository you cannot read is not listed."""
+
+    repo: str
+    checked: CheckStateOut
+    # Open code marks and the last 30 days (UTC, oldest first), in the namespaces you can
+    # read.
+    open_marks: int = 0
+    trend: list[MarkTrendDay] = Field(default_factory=list)
+    # Flag precision over the last 30 days; null when the document check did not read it.
+    precision: RepoPrecision | None = None
+
+
 class KnowledgeInspectOutput(BaseModel):
     org: str
     namespace: str
@@ -425,6 +699,9 @@ class KnowledgeInspectOutput(BaseModel):
     # Postgres authority it serves the current version's alone, a document written before
     # heads excepted).
     chunks: ChunkTotals
+    # The state of the namespace's postings and the counts behind it; null when the read
+    # failed or was not made (`skipped` says which).
+    postings: PostingsState | None = None
     # Decision rows citing a document of the namespace, by stage.
     decisions: DecisionTotals
     # The newest live documents, at most `sample_limit`, newest first.
@@ -433,8 +710,10 @@ class KnowledgeInspectOutput(BaseModel):
     # Postgres authority, every document commit of the namespace was published and the
     # listed rows were checked against it.
     listed_complete: bool = False
-    # One per check that ran over the documents and chunks; a clean check is an `info`
-    # finding with count 0.
+    # One per check that ran over the documents and chunks, then one per document-check
+    # code; a clean check is an `info` finding with count 0. `lexical_ranks_from_text` is
+    # listed only when it holds: an `info` finding whose count is the namespace's rankable
+    # chunks.
     findings: list[DocumentFinding] = Field(default_factory=list)
     # Which document checks ran and which were skipped.
     coverage: ReportCoverage
@@ -451,6 +730,15 @@ class KnowledgeInspectOutput(BaseModel):
     # may belong in documents; mentor.brief reports the same shape per agent as
     # `documents_as_memories`.
     memory_findings: list[MemoryFindingRef] = Field(default_factory=list)
+    # Text the originals hid (white text, hidden runs, invisible PDF text).
+    hidden_text: HiddenTextTotals = Field(default_factory=HiddenTextTotals)
+
+    # Living documents
+
+    # The namespace's anchors and open marks.
+    anchors: AnchorTotals = Field(default_factory=AnchorTotals)
+    # Each repository you can read that the namespace's documents describe, by name.
+    repositories: list[RepoAnchorTotals] = Field(default_factory=list)
     # Sections not read or read in part (under the Postgres authority, also what a read
     # section may miss), as "section: reason"; an unread section's fields are null or
     # empty, not zero.

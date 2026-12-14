@@ -606,7 +606,7 @@ for (const phone of [false, true]) {
 
     // Two lists whose last control is not an arrow-key item, at the list's clipped bottom edge.
     const owned = { ...ns(NAMESPACE, "memory"), role: "admin" };
-    const pending = { ...ns("team-notes", "memory"), role: "viewer", status: "pending", pending_role: "writer" };
+    const pending = { ...ns("team-notes", "memory"), role: "viewer", status: "active", pending_role: "writer" };
     for (const [list, mine, last] of [
       ["ends on a pending request", [owned, pending], "pending writer"],
       ["has nothing joined", [owned], "Find public namespaces"],

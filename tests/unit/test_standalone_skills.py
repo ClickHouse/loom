@@ -95,6 +95,7 @@ def test_an_anchor_the_source_no_longer_holds_stops_the_generator() -> None:
         "The plugin's config holds the token.",
         "Run `/loom-optimize` on the namespace.",
         "Run `/loom:loom-setup` (Codex: `$loom-setup`).",
+        "Run `/clickhouse-loom:loom-setup` (Codex: `$loom-setup`).",
         "Run `bin/loom-client-status.mjs`.",
         "Run `scripts/ensure-node.sh --check`.",
         "A Loom defect is `improve-loom-for-my-repo`.",

@@ -4,13 +4,14 @@ fields, and that a store that fails fails the request with no partial answer."""
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from server.core.past_time import Instants
+from server.core.past_time import Instants, bound_time, record_bound_ns
 from server.memory.app import past_time
 from server.memory.store.history import HistoryVersion
 from server.memory.store.past_time import Head, KeyBounds, Registration
@@ -48,9 +49,22 @@ def _bounds(newest: int, **kw: Any) -> KeyBounds:
 
 
 INSTANTS = Instants(clock="record", record_ns=_ns(NOW - timedelta(hours=2)))
+_BEFORE = "before_retained_history"
 # The store's own functions, for a test that counts the statements they send.
 _LEDGER_AND_SIZES = past_time.store.ledger_and_sizes
 _REFUSED_SIZED = past_time.refusal_store.refused_sized
+_HEADS_BEHIND = past_time.store.heads_behind
+
+
+@pytest.fixture(autouse=True)
+def _every_head_has_history(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The scopes these tests stub hold a history row of every head. A test of a head
+    the history holds no row of sets its own heads."""
+
+    async def _none(*_a: Any, **_k: Any) -> dict[Any, Any]:
+        return {}
+
+    monkeypatch.setattr(past_time.store, "heads_behind", _none)
 
 
 # ------------------------------------------------------------------ the head check
@@ -330,6 +344,53 @@ def _as_read(listed: HistoryVersion) -> MemoryRow:
     return _row(listed.version, created_at=listed.created_at, expires_at=listed.expires_at)
 
 
+def test_a_delete_records_no_retirement_whatever_its_stamp() -> None:
+    """A tombstone records a delete, dated by `tombstoned_at`. A writer that sets the
+    tombstone's `invalid_at` to the delete's time draws the stamp after a read, in that
+    second or in the next one: `retired_at` decided from the two times answers either
+    way for the same kind of row."""
+    from server.core.past_time import record_bound_ns
+    from server.memory.app.curation import _history_row
+
+    deleted = (NOW - timedelta(hours=1)).replace(tzinfo=None)
+    guard = past_time.HistoryGuard(KEY[3], frozenset(), {}, frozenset())
+    in_the_second = record_bound_ns(deleted) + 400_000_000
+    in_the_next = record_bound_ns(deleted + timedelta(seconds=1)) + 5
+    stored: dict[str, Any] = {"confidence": 1.0, "source_trace": "", "invalid_at": deleted}
+    for stamp in (in_the_second, in_the_next):
+        delete = _listed(stamp, tombstoned_at=deleted, **stored)
+        assert _history_row(delete, guard).retired_at is None
+    retired = _history_row(_listed(in_the_second, **stored), guard)
+    assert retired.retired_at == deleted.replace(tzinfo=UTC)
+
+
+def test_a_rejected_version_carries_its_reason_where_its_text_is_served() -> None:
+    """`memory.history` says why a version was rejected. The reason is a reviewer's own
+    text and can quote the value, and a redaction rewrites the value and leaves the
+    stored reason: a version that is redacted, anonymized by an expiry or withheld as a
+    deletion's match carries none. Fails when a rejected version lacks its stored reason,
+    when a version of another status or one rejected with none carries one, or when a
+    version whose text is not served does."""
+    from server.memory.app.curation import _history_row
+
+    reason = "the board withdrew the budget"
+    stored: dict[str, Any] = {"confidence": 1.0, "source_trace": "", "rejection_reason": reason}
+    served = past_time.HistoryGuard(KEY[3], frozenset(), {}, frozenset())
+    rejected = _listed(7, status="rejected", **stored)
+    assert _history_row(rejected, served).rejection_reason == reason
+    no_reason = _listed(7, status="rejected", confidence=1.0, source_trace="")
+    assert _history_row(no_reason, served).rejection_reason is None
+    # A version that is not rejected carries none, whatever its row holds.
+    assert _history_row(_listed(7, status="active", **stored), served).rejection_reason is None
+    redacted = _listed(7, status="rejected", redacted_at=NOW.replace(tzinfo=None), **stored)
+    assert _history_row(redacted, served).rejection_reason is None
+    refused = replace(served, refused_rows=frozenset({(rejected.memory_id, rejected.version)}))
+    anonymized = replace(served, anonymized={KEY: (rejected.version, None, "expired")})
+    for guard in (refused, anonymized):
+        row = _history_row(rejected, guard)
+        assert (row.value, row.rejection_reason) == (None, None)
+
+
 def _exact(version: int) -> Instants:
     return Instants(clock="record", record_ns=version, version=version)
 
@@ -561,7 +622,7 @@ async def test_a_read_by_id_resolves_its_key_behind_the_delivery_barrier(
     delivered: list[tuple[str, list[str], int]] = []
     heads: list[Any] = []
 
-    async def _admit(org: str, namespaces: list[str], *, owed: int) -> bool:
+    async def _admit(org: str, namespaces: list[str], *, owed: int, stamps: bool) -> bool:
         delivered.append((org, namespaces, owed))
         return True
 
@@ -579,6 +640,7 @@ async def test_a_read_by_id_resolves_its_key_behind_the_delivery_barrier(
     async def _read(*_a: Any, **_k: Any) -> past_time.PastRead:
         return past_time.PastRead({"k": answer}, coverage)
 
+    monkeypatch.setattr(past_time.pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_validation, "admit", _admit)
     monkeypatch.setattr(memory_repo, "get_by_id", _head_in_scope)
     monkeypatch.setattr(past_time.store, "key_of_id", _key_of_id)
@@ -634,6 +696,7 @@ async def test_a_read_by_id_outside_the_callers_scope_waits_at_no_barrier(
     async def _history_namespace(*_a: Any, **_k: Any) -> str:
         return "ns"
 
+    monkeypatch.setattr(past_time.pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_validation, "admit", _behind)
     monkeypatch.setattr(memory_repo, "get_by_id", _no_head)
     monkeypatch.setattr(past_time.store, "key_of_id", _no_key)
@@ -645,6 +708,86 @@ async def test_a_read_by_id_outside_the_callers_scope_waits_at_no_barrier(
     never_written = past_time.unresolved(INSTANTS).coverage
     assert (out.found, out.verdict, out.coverage) == (False, "no_recorded_assertion", never_written)
     assert scopes == [("head" if live else "history", own_user)]
+
+
+@pytest.mark.parametrize("live", [True, False])
+@pytest.mark.parametrize("inside", [True, False])
+@pytest.mark.parametrize("narrowed", [True, False])
+async def test_a_read_by_id_on_clickhouse_alone_reads_its_key_once(
+    monkeypatch: pytest.MonkeyPatch, live: bool, inside: bool, narrowed: bool
+) -> None:
+    """On ClickHouse alone there is no delivery barrier, so a token narrowed to one user
+    resolves the id's key with the one scoped history read a whole-namespace token sends:
+    an id outside the scope answers as one never written, and one inside it resolves.
+    Fails when the scope pre-check runs here too: a live id sends the head reads of
+    loom.memory first, and an id with no live head reads the history first without
+    sequential consistency, and again when it is in scope."""
+    from server.core.ch import sequential_reads_active
+    from server.identity.domain.read_scope import (
+        WHOLE_NAMESPACE,
+        ReadFilters,
+        read_filters_bound,
+    )
+    from server.memory.api.models_crud import MemoryGetByIdInput
+    from server.memory.app import handlers, id_namespace, read_receipts
+    from server.memory.store import pg_memory
+    from tests.unit.ch_fake import RecordingCH
+
+    version = INSTANTS.record_ns - 1
+    answer = _judge(_bounds(version), _head(version), rows=[_row(version)])
+    coverage = past_time._coverage(
+        INSTANTS, "ns", [answer], history=past_time.HistoryStart(), window=None
+    )
+    scope = (
+        ReadFilters(scope="own_user", user_id="u-1", session_id=None)
+        if narrowed
+        else WHOLE_NAMESPACE
+    )
+    sequential: list[bool] = []
+
+    def _history(_sql: str, _params: dict[str, Any]) -> list[dict[str, Any]]:
+        sequential.append(sequential_reads_active())
+        key = {"agent": "a", "user_id": "u-1", "session_id": "-", "memory_key": "k"}
+        return [key] if inside else []
+
+    async def _no_barrier(*_a: Any, **_k: Any) -> Any:
+        raise AssertionError("ClickHouse alone has no delivery barrier")
+
+    async def _namespace(*_a: Any, **_k: Any) -> str | None:
+        return "ns" if live else None
+
+    async def _history_namespace(*_a: Any, **_k: Any) -> str:
+        return "ns"
+
+    async def _read(*_a: Any, **_k: Any) -> past_time.PastRead:
+        return past_time.PastRead({"k": answer}, coverage)
+
+    monkeypatch.setattr(past_time.pg, "enabled", lambda: False)
+    ch = RecordingCH().on("FROM loom.memory_versions", _history).install(monkeypatch)
+    monkeypatch.setattr(pg_memory, "barrier", _no_barrier)
+    monkeypatch.setattr(id_namespace, "namespace_for_id", _namespace)
+    monkeypatch.setattr(handlers, "_history_namespace_of_id", _history_namespace)
+    monkeypatch.setattr(past_time, "read_keys", _read)
+    asked = MemoryGetByIdInput(org="o", memory_id=_MEMORY_ID, as_of=_ASKED)
+    token = read_receipts._notes.set({})
+    try:
+        with read_filters_bound(None, scope):
+            out = await handlers._memory_get_by_id_at(asked, INSTANTS)
+    finally:
+        read_receipts._notes.reset(token)
+    [read] = ch.calls
+    assert "FROM loom.memory_versions" in read.sql
+    assert ("u-1" in read.params.values()) == narrowed
+    assert sequential == [True]
+    if inside:
+        assert (out.found, out.memory_key) == (True, "k")
+    else:
+        never_written = past_time.unresolved(INSTANTS).coverage
+        assert (out.found, out.verdict, out.coverage) == (
+            False,
+            "no_recorded_assertion",
+            never_written,
+        )
 
 
 # ------------------------------------------------------------------ a field whitelist
@@ -880,7 +1023,8 @@ async def test_bounds_and_heads_are_one_statement() -> None:
     created = NOW - timedelta(days=1)
     lagging = ("a", "-", "-", "lagging")
     key_cols = dict(zip(("agent", "user_id", "session_id", "memory_key"), KEY, strict=True))
-    blank = {"last_delete": 0, "next_above": 0, "high": 0, "anonymized_through": 0}
+    blank = {"last_delete": 0, "next_above": 0, "high": 0, "anonymized_through": 0,
+             "anonymized_at": None}  # fmt: skip
     rows = [
         {**key_cols, "head": 0, "newest": 7, **blank, "next_above": 9, "first_write": created,
          "newest_state": ("abc", "active"), "head_tombstoned_at": None,
@@ -957,7 +1101,7 @@ async def test_a_served_read_sends_three_statements_and_the_match_for_a_scope_th
     version = INSTANTS.record_ns - 1
     created = NOW - timedelta(days=1)
     key_cols = dict(zip(("agent", "user_id", "session_id", "memory_key"), KEY, strict=True))
-    blank = {"last_delete": 0, "next_above": 0, "high": 0, "anonymized_through": 0,
+    blank = {"last_delete": 0, "next_above": 0, "high": 0, "anonymized_through": 0, "anonymized_at": None,
              "first_write": created, "head_tombstoned_at": None, "head_expires_at": None}  # fmt: skip
     legs = [
         {**key_cols, "head": 0, "newest": version, **blank, "newest_state": ("abc", "active")},
@@ -996,7 +1140,7 @@ async def test_a_served_read_sends_three_statements_and_the_match_for_a_scope_th
     # The ledger leg is the erasure fence's own predicate, and one leg reads the refusal
     # scopes of the read's users, bounded by the longest text served.
     assert "FROM loom.erasure_requests FINAL WHERE org = {org:String} AND (status !=" in ledger
-    assert "scope_type NOT IN ('namespace', 'user_id')" in ledger
+    assert "scope_type NOT IN ('namespace', 'user_id', 'session')" in ledger
     assert "FROM loom.memory_refusals WHERE org={org:String} AND ((scope_kind IN" in ledger
     assert "user_id IN {uids:Array(String)}" in ledger and "units <= {max:UInt32}" in ledger
     assert "{uid:String}" not in ledger.split("FROM loom.memory_refusals", 1)[1]
@@ -1064,6 +1208,115 @@ async def test_a_group_that_lost_a_key_to_the_fence_is_probed_whole(
     assert read.answers["merged"].dropped is True
     assert read.answers["k"].serves_value is True
     assert probed == [["v"]]
+
+
+# Six served keys under three users: (key, user, whether a delete followed the version
+# served, which probes it with the erasure-only scope).
+_SERVED = [
+    ("a", "u1", False),
+    ("b", "u1", True),
+    ("c", "u2", False),
+    ("d", "u2", False),
+    ("e", "u2", True),
+    ("f", "u3", False),
+]
+
+
+def _served_by_three_users() -> dict[str, past_time.KeyAnswer]:
+    version = INSTANTS.record_ns - 1
+    deleted = _bounds(version + 4, last_delete=version + 2)
+    answers = {}
+    for key, user, gone in _SERVED:
+        bounds, head = (deleted, _head(version + 4)) if gone else (_bounds(version), _head(version))
+        row = _row(version, memory_key=key, user_id=user, value=f"text of {key}")
+        answers[key] = _judge(bounds, head, rows=[row])
+        assert answers[key].since == ("deleted" if gone else "current")
+    return answers
+
+
+async def test_under_the_postgres_authority_the_probe_of_many_users_is_one_batch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under the Postgres authority every served key is probed in one call, each with
+    its own text in its own user's scope and erasure-only as its group is, so a page
+    takes one pooled connection however many users its keys lie under, and no group
+    or key is probed apart."""
+    from server.memory.domain.refusals import inspect
+
+    answers = _served_by_three_users()
+    calls: list[list[Any]] = []
+
+    async def _no_group_probe(*_a: Any, **_k: Any) -> bool:
+        raise AssertionError("no per-group probe under the Postgres authority")
+
+    def _no_clickhouse() -> Any:
+        raise AssertionError("no ClickHouse client under the Postgres authority")
+
+    async def _many(probes: list[Any]) -> list[bool]:
+        calls.append(list(probes))
+        return [probe.inspected == (inspect("text of d"),) for probe in probes]
+
+    monkeypatch.setattr(past_time.pg, "enabled", lambda: True)
+    monkeypatch.setattr(past_time.refusal_store, "refused_values", _no_group_probe)
+    monkeypatch.setattr(past_time, "get_client", _no_clickhouse)
+    monkeypatch.setattr(past_time.refusal_store, "refused_values_many", _many)
+    assert await past_time._refused("o", "ns", answers, {}) == {"d"}
+    # One call, one probe for each served key, with that key's own text.
+    assert len(calls) == 1
+    assert [(probe.key, probe.erasure_only, probe.inspected) for probe in calls[0]] == [
+        (("o", "ns", user), gone, (inspect(f"text of {key}"),)) for key, user, gone in _SERVED
+    ]
+
+
+async def test_on_clickhouse_alone_the_probe_never_reaches_postgres(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With ClickHouse alone (and on chDB) the groups whose sizes were read are matched
+    in one statement, a group the fence took a key from is probed whole, and each key of
+    a group that matched is probed alone, as before the Postgres batch: no probe goes to
+    Postgres."""
+    from server.memory.store.refusals import read_probe
+
+    answers = _served_by_three_users()
+
+    async def _no_batch(*_a: Any, **_k: Any) -> list[bool]:
+        raise AssertionError("no Postgres batch with ClickHouse alone")
+
+    sized_calls: list[list[Any]] = []
+
+    async def _sized(_ch: Any, reads: list[Any]) -> list[bool]:
+        sized_calls.append([probe.key[2] for probe, _ in reads])
+        return [probe.key[2] == "u2" and not probe.erasure_only for probe, _ in reads]
+
+    whole: list[tuple[str, bool, list[Any]]] = []
+
+    async def _values(_ch: Any, key: Any, values: list[Any], *, erasure_only: bool) -> bool:
+        whole.append((key[2], erasure_only, list(values)))
+        return values == ["text of d"] or values == ["text of f"]
+
+    def _probe(user: str, keys: list[str], erasure_only: bool) -> Any:
+        values = [f"text of {key}" for key in keys]
+        probe = read_probe(("o", "ns", user), values, erasure_only=erasure_only)
+        return past_time._Sized(tuple(keys), probe, (1,))
+
+    monkeypatch.setattr(past_time.refusal_store, "refused_values_many", _no_batch)
+    monkeypatch.setattr(past_time.refusal_store, "refused_sized", _sized)
+    monkeypatch.setattr(past_time.refusal_store, "refused_values", _values)
+    sized = {
+        ("u1", False): _probe("u1", ["a"], False),
+        ("u1", True): _probe("u1", ["b"], True),
+        ("u2", False): _probe("u2", ["c", "d"], False),
+        ("u2", True): _probe("u2", ["e"], True),
+        # The fence took a key from u3's group: its sizes were read for another text.
+        ("u3", False): _probe("u3", ["f", "gone"], False),
+    }
+    assert await past_time._refused("o", "ns", answers, sized) == {"d", "f"}
+    assert sized_calls == [["u1", "u1", "u2", "u2"]]
+    assert whole == [
+        ("u2", False, ["text of c"]),
+        ("u2", False, ["text of d"]),
+        ("u3", False, ["text of f"]),
+    ]
 
 
 async def test_the_folded_statement_splits_the_ledger_from_each_probes_sizes() -> None:
@@ -1495,7 +1748,7 @@ async def test_a_page_names_its_keys_behind_the_delivery_barrier(
     version = INSTANTS.record_ns - 1
     delivered: list[tuple[str, list[str], int]] = []
 
-    async def _admit(org: str, namespaces: list[str], *, owed: int) -> bool:
+    async def _admit(org: str, namespaces: list[str], *, owed: int, stamps: bool) -> bool:
         delivered.append((org, namespaces, owed))
         return True
 
@@ -1560,6 +1813,112 @@ async def test_a_page_counts_its_gaps_and_only_the_entries_it_lists(
     coverage = page.coverage(INSTANTS, "ns")
     assert [(g.reason, g.count) for g in coverage.gaps] == [("pending", 1)]
     assert not coverage.complete
+
+
+_CUT = ("a", "-", "-", "cut")
+
+
+def _a_head_with_no_history(
+    monkeypatch: pytest.MonkeyPatch, fence: past_time.Fence
+) -> list[tuple[Any, ...]]:
+    """A scope whose key `cut` holds a head and no history row, under `fence`; what
+    each read of those heads asked for is appended to the list returned."""
+    asked: list[tuple[Any, ...]] = []
+
+    async def _heads(_query: Any, record_ns: int, **kw: Any) -> Any:
+        asked.append((record_ns, kw["after"], kw["up_to"]))
+        return {_CUT: _head(INSTANTS.record_ns - 1)}
+
+    async def _fence(*_a: Any, **_k: Any) -> past_time.Fence:
+        return fence
+
+    monkeypatch.setattr(past_time.store, "heads_behind", _heads)
+    monkeypatch.setattr(past_time, "_fence", _fence)
+    return asked
+
+
+async def test_a_page_counts_a_head_the_history_holds_no_row_of(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A key whose first write was cut off before its history row is named by no
+    reduction of the history. The page reads the heads with no history over the keys
+    it covers and counts the key under `pending`; a page that says it is complete
+    while it leaves the key out fails."""
+    _stub_page(monkeypatch, "none")
+    asked = _a_head_with_no_history(monkeypatch, past_time.Fence())
+    page = await _page()
+    assert page.listed == (KEY,) and _CUT not in page.answers
+    coverage = page.coverage(INSTANTS, "ns")
+    assert [(g.reason, g.count) for g in coverage.gaps] == [("pending", 1)]
+    assert not coverage.complete
+    # The page ended the scope: it covers every key after its position.
+    assert asked == [(INSTANTS.record_ns, None, None)]
+
+
+async def test_a_head_with_no_history_under_an_erasure_is_not_counted(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The erasure fence is read after the heads: a key it drops answers as one that
+    never existed, so the page counts no gap for it."""
+    _stub_page(monkeypatch, "none")
+    _a_head_with_no_history(monkeypatch, past_time.Fence(whole=True))
+    page = await _page()
+    assert page.behind == ()
+    assert page.coverage(INSTANTS, "ns").gaps == []
+
+
+@pytest.mark.parametrize("postgres", [False, True])
+async def test_the_heads_with_no_history_are_read_in_one_statement(
+    monkeypatch: pytest.MonkeyPatch, postgres: bool
+) -> None:
+    """The statement reads the live heads of the scope between the page's two
+    positions and leaves out each key the history holds a row of. It reads
+    ClickHouse's head table under either authority."""
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.store.past_time import ScopeQuery
+    from tests.unit.ch_fake import RecordingCH
+
+    monkeypatch.setattr(past_time.store, "heads_behind", _HEADS_BEHIND)
+    row = {
+        "agent": "a",
+        "user_id": "-",
+        "session_id": "-",
+        "memory_key": "cut",
+        "newest": 7,
+        "first_write": NOW,
+        "head_tombstoned_at": None,
+        "head_expires_at": None,
+    }
+    ch = RecordingCH().on("FROM loom.memory FINAL", [row])
+    query = ScopeQuery("o", "ns", "a", "*", "*", prefix="c")
+
+    async def read() -> Any:
+        return await past_time.store.heads_behind(
+            query,
+            INSTANTS.record_ns,
+            scope=WHOLE_NAMESPACE,
+            after=("a", "-", "-", "b"),
+            up_to=("a", "-", "-", "d"),
+            since_s=0,
+            margin_s=0,
+            ch=ch,  # type: ignore[arg-type]
+        )
+
+    monkeypatch.setattr(past_time.store.pg, "enabled", lambda: postgres)
+    assert await read() == {_CUT: Head(7, None, None, NOW)}
+    (sent,) = ch.calls
+    sql = " ".join(sent.sql.split())
+    assert "tombstoned_at IS NULL" in sql and "LIMIT {page:UInt32}" in sql
+    assert "NOT IN ( SELECT agent, user_id, session_id, memory_key FROM loom.memory_versions" in sql
+    # The scope and the two positions bound the heads and the history alike.
+    assert sql.count("startsWith(memory_key, {prefix:String})") == 2
+    assert sql.count("memory_key > {c_key:String}") == 2
+    assert sql.count("memory_key <= {e_key:String}") == 2
+    assert (sent.params["c_key"], sent.params["e_key"]) == ("b", "d")
+    assert sent.params["page"] == past_time.store.HEADS_BEHIND_MAX
+    # The set of the history's keys is no key condition: built as one, it costs thirty
+    # times the statement's time on a scope of 150,000 keys.
+    assert sql.endswith("SETTINGS use_index_for_in_with_subqueries = 0")
 
 
 def _list_input(**fields: Any) -> Any:
@@ -1738,6 +2097,7 @@ def test_the_reduction_binds_every_value_and_tests_filters_on_the_head_then() ->
     from server.core.tag_sql import TagFilter
     from server.erasure.domain.ledger_sql import UNFINISHED_SINCE
     from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.domain.delete_marks import TRACE_BODY_SQL
     from server.memory.store.past_time import (
         _UNFENCED,
         HeadFilters,
@@ -1777,7 +2137,10 @@ def test_the_reduction_binds_every_value_and_tests_filters_on_the_head_then() ->
     )
     assert (params["since"], params["margin"]) == (1_700_000_000, 60)
     outer = sql.replace(_UNFENCED, "")
-    assert "'" not in outer.replace("'UTC'", "")
+    # The trace filter tests the trace as its writer stored it, cut at the move marker:
+    # the statement's one text beside the time zone.
+    assert f"argMaxIf({TRACE_BODY_SQL}, " in outer
+    assert "'" not in outer.replace("'UTC'", "").replace(TRACE_BODY_SQL, "")
     assert "agent = {agent:String}" not in sql and "user_id = {uid:String}" in sql
     where, having = outer.split("GROUP BY")[0].split("WHERE")[1], sql.split("HAVING")[1]
     for name in ("mt", "st", "tags", "served"):
@@ -2288,3 +2651,676 @@ async def test_an_entry_that_serves_no_value_carries_no_confidence(
     monkeypatch.setattr(past_time.refusal_store, "refused_sized", _refused)
     out = await past_time_list.list_at(_list_input(known_as_of=known), INSTANTS, None)
     assert [(e.withheld, e.value, e.confidence) for e in out.entries] == [("refused", None, 0.0)]
+
+
+# ------------------------------------------------------------------ what can be answered
+
+
+def _no_erasure(monkeypatch: pytest.MonkeyPatch, erasures: list[list[dict[str, str]]]) -> None:
+    """The erasure ledger answers each read with the next of `erasures`, the last one
+    for every read after."""
+    from server.erasure.app import ledger_reads
+
+    reads = list(erasures)
+
+    async def _ledger(*_a: Any, **_k: Any) -> list[dict[str, str]]:
+        return reads.pop(0) if len(reads) > 1 else reads[0]
+
+    monkeypatch.setattr(ledger_reads, "unfinished_reaching", _ledger)
+
+
+def _shares_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The namespace has no shared copy and no history of one."""
+
+    async def _none(
+        _org: str, _ns: str, bounds: list[int], _prefix: str = ""
+    ) -> list[past_time.SharedSet]:
+        return [past_time.SharedSet() for _ in bounds]
+
+    monkeypatch.setattr(past_time, "shared_at_each", _none)
+
+
+async def test_coverage_fence_read_failure_refuses(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The erasure ledger is read after the bounds and the counts: when that read fails
+    the request fails, and no bound or count read before it is returned."""
+    from server.erasure.app import ledger_reads
+
+    _stub(monkeypatch, "none")
+
+    async def _down(*_a: Any, **_k: Any) -> Any:
+        raise _Down("ledger")
+
+    monkeypatch.setattr(ledger_reads, "unfinished_reaching", _down)
+    with pytest.raises(_Down, match="ledger"):
+        await past_time.scope_coverage("o", "ns", INSTANTS)
+
+
+@pytest.mark.parametrize("failing", ["admit", "bounds_and_heads", "earliest", "change_counts"])
+async def test_coverage_store_failure_is_503(monkeypatch: pytest.MonkeyPatch, failing: str) -> None:
+    """The barrier and each statement failing in turn fail the request: a block built
+    from the statements that succeeded would state a history start, a window or counts
+    that were not read."""
+    _stub(monkeypatch, failing)
+    _no_erasure(monkeypatch, [[]])
+
+    async def _counts(*_a: Any, **_k: Any) -> dict[str, int]:
+        if failing == "change_counts":
+            raise _Down(failing)
+        return {}
+
+    monkeypatch.setattr(past_time.store, "change_counts", _counts)
+    since = Instants("record", INSTANTS.record_ns - 10)
+    with pytest.raises(_Down, match=failing):
+        await past_time.scope_coverage("o", "ns", INSTANTS, since=since)
+
+
+async def test_coverage_projection_behind_503(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Under the Postgres authority a write answers at its commit, before ClickHouse's
+    history holds its version. The read waits at the delivery barrier of its own
+    namespace, then reads with sequential consistency; past the wait it answers 503
+    PROJECTION_BEHIND and sends no statement. Fails when the history is read before the
+    barrier, which states a start and counts without the write of a moment ago."""
+    from server.core.ch import sequential_reads_active
+    from server.memory.app.pg_admission import ProjectionBehindError
+    from server.memory.app.search import pg_validation
+    from server.memory.store import pg_memory
+
+    _stub(monkeypatch, "none")
+    _no_erasure(monkeypatch, [[]])
+    delivered: list[tuple[str, list[str], int]] = []
+    sent: list[bool] = []
+
+    async def _admit(org: str, namespaces: list[str], *, owed: int, stamps: bool) -> bool:
+        delivered.append((org, namespaces, owed))
+        return True
+
+    async def _oldest(*_a: Any, **_k: Any) -> int:
+        sent.append(bool(delivered) and sequential_reads_active())
+        return INSTANTS.record_ns - 5
+
+    monkeypatch.setattr(pg_validation, "admit", _admit)
+    monkeypatch.setattr(past_time.history_store, "earliest_version_in_namespace", _oldest)
+    read = await past_time.scope_coverage("o", "ns", INSTANTS)
+    assert read.at.kinds[0].retained_from == bound_time(INSTANTS.record_ns - 5)
+    assert delivered == [("o", ["ns"], pg_memory.MEMORY_ROW)] and sent == [True]
+
+    async def _behind(org: str, namespaces: list[str], *, owed: int, stamps: bool) -> bool:
+        raise ProjectionBehindError("the history is behind")
+
+    monkeypatch.setattr(pg_validation, "admit", _behind)
+    with pytest.raises(ProjectionBehindError) as refused:
+        await past_time.scope_coverage("o", "ns", INSTANTS)
+    assert (refused.value.status_code, refused.value.code) == (503, "PROJECTION_BEHIND")
+    assert sent == [True]
+
+
+async def test_coverage_reads_the_oldest_version_whatever_the_setting(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Where the history starts is this read's answer, so it runs the aggregate with
+    `past_time_retained_from` off, where a read of content does not; it names every
+    kind, and counts no basis on a world question. Fails when the block has no
+    `retained_from` by default, or lists a kind at `none` as a gap."""
+    from server.core.past_time import KIND_LEVELS, bound_time
+
+    _stub(monkeypatch, "none")
+    _no_erasure(monkeypatch, [[]])
+    oldest = INSTANTS.record_ns + 5
+
+    async def _oldest(*_a: Any, **_k: Any) -> int:
+        return oldest
+
+    monkeypatch.setattr(past_time.history_store, "earliest_version_in_namespace", _oldest)
+    assert past_time.settings.past_time_retained_from is False
+    world = Instants("both", INSTANTS.record_ns, NOW - timedelta(days=3))
+    read = await past_time.scope_coverage("o", "ns", world)
+    block = read.at
+    assert (read.start, read.changes, block.valid_basis) == (None, None, None)
+    assert [(k.kind, k.level, k.reason) for k in block.kinds] == [
+        (kind, level, reason) for kind, (level, reason) in KIND_LEVELS.items()
+    ]
+    assert block.kinds[0].retained_from == bound_time(oldest)
+    assert [(g.kind, g.reason) for g in block.gaps] == [("memory", "before_retained_history")]
+    assert f"which starts {bound_time(oldest):%Y-%m-%d}" in block.summary
+    assert block.todays == ["access"] and not block.complete
+
+
+@pytest.mark.parametrize(
+    ("oldest_offset", "window_days", "settled"),
+    [(-5, 0, True), (5, 30, False)],
+)
+async def test_coverage_is_the_block_of_a_content_read_at_the_same_scope_and_time(
+    monkeypatch: pytest.MonkeyPatch, oldest_offset: int, window_days: int, settled: bool
+) -> None:
+    """A read by key, a list page, a change list and the statement of what can be
+    answered, at one scope and time, carry one coverage block: the same clock, instants,
+    namespace, memory entry, gaps, precision and window. Fails when the statement
+    gathers a bound, a window or a gap another way than the reads of content do. The
+    change list judges the start of its history against `since`, as the statement's
+    block for the start of the period does."""
+    from server.memory.api.models_temporal import MemoryChangesInput
+    from server.memory.app import changes
+    from server.memory.store.past_time import ChangedPage
+
+    _stub(monkeypatch, "none")
+    _no_erasure(monkeypatch, [[]])
+    at = replace(INSTANTS, settled=settled)
+    oldest = at.record_ns + oldest_offset
+
+    async def _oldest(*_a: Any, **_k: Any) -> int:
+        return oldest
+
+    async def _none(*_a: Any, **_k: Any) -> list[Any]:
+        return []
+
+    async def _no_page(*_a: Any, **_k: Any) -> ChangedPage:
+        return ChangedPage([], False)
+
+    async def _no_counts(*_a: Any, **_k: Any) -> dict[str, int]:
+        return {}
+
+    monkeypatch.setattr(past_time.history_store, "earliest_version_in_namespace", _oldest)
+    monkeypatch.setattr(past_time.store, "keys_at", _none)
+    monkeypatch.setattr(past_time.store, "changed_keys", _no_page)
+    monkeypatch.setattr(past_time.store, "change_counts", _no_counts)
+    monkeypatch.setattr(past_time.settings, "past_time_retained_from", True)
+    monkeypatch.setattr(past_time.settings, "retention_memory_days", window_days)
+
+    def tied(block: Any) -> dict[str, Any]:
+        whole = block.model_dump()
+        return {
+            name: whole[name]
+            for name in (
+                "clock",
+                "known_as_of",
+                "record_defaulted",
+                "as_of",
+                "namespace",
+                "complete",
+                "gaps",
+                "todays",
+                "precision",
+                "retention_days",
+            )
+        } | {"memory": whole["kinds"][0]}
+
+    stated = await past_time.scope_coverage("o", "ns", at)
+    by_key = await past_time.read_keys("o", "ns", ("a", "-", "-"), ["k"], at)
+    page = await _page()
+    assert page.listed == ()
+    expected = ["before_retained_history", "retention_window", "pending"] if window_days else []
+    assert [g.reason for g in stated.at.gaps] == expected
+    assert tied(by_key.coverage) == tied(stated.at)
+    # The page read the record time of `at`; its block states whether that is settled.
+    assert tied(page.coverage(at, "ns")) == tied(stated.at)
+
+    since = bound_time(at.record_ns) - timedelta(hours=1)
+    until = bound_time(at.record_ns)
+    monkeypatch.setattr(changes, "utc_now", lambda: NOW if settled else until)
+    monkeypatch.setattr(past_time, "utc_now", lambda: NOW if settled else until)
+    listed = await changes.handle_memory_changes(
+        MemoryChangesInput(org="o", namespace="ns", since=since, until=until)
+    )
+    _, end = changes.period_bounds(since, until, NOW if settled else until)
+    start = Instants("record", record_bound_ns(since))
+    period = await past_time.scope_coverage("o", "ns", end, since=start)
+    assert period.start is not None and period.changes == dict.fromkeys(
+        ("added", "revised", "retired", "deleted", "restored"), 0
+    )
+    assert period.changes == listed.counts
+    # The change list's one block: the end's, with the start's judgement of the history.
+    ends = tied(period.at)
+    ends["gaps"] = [g for g in tied(period.start)["gaps"] if g["reason"] == _BEFORE] + [
+        g for g in ends["gaps"] if g["reason"] != _BEFORE
+    ]
+    ends["complete"] = not ends["gaps"]
+    assert tied(listed.coverage) == ends
+
+
+async def test_coverage_under_an_erasure_is_that_of_the_namespace_without_its_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The ledger names a user after the first statements: they run again without that
+    user's rows, and the block and the counts are those of the second run. A fence over
+    the namespace answers as a namespace that holds no history. No field of either
+    answer names an erasure. Fails when the first run's bound or counts are returned."""
+    from server.memory.store.past_time import ChangeQuery
+
+    _stub(monkeypatch, "none")
+    user = [{"scope_type": "user_id", "scope_value": "Carol"}]
+    _no_erasure(monkeypatch, [user])
+    asked: list[tuple[str, ...]] = []
+
+    async def _oldest(*_a: Any, fenced_users: Any = (), **_k: Any) -> int:
+        asked.append(tuple(fenced_users))
+        return INSTANTS.record_ns - (50 if fenced_users else 900)
+
+    async def _counts(query: ChangeQuery, **_k: Any) -> dict[str, int]:
+        return {"added": 1} if query.fenced_users else {"added": 4, "deleted": 2}
+
+    monkeypatch.setattr(past_time.history_store, "earliest_version_in_namespace", _oldest)
+    monkeypatch.setattr(past_time.store, "change_counts", _counts)
+    since = Instants("record", INSTANTS.record_ns - 500)
+    read = await past_time.scope_coverage("o", "ns", INSTANTS, since=since)
+    assert asked == [(), ("carol",)]
+    assert read.at.kinds[0].retained_from == bound_time(INSTANTS.record_ns - 50)
+    assert read.start is not None
+    assert [g.reason for g in read.start.gaps] == [_BEFORE]
+    assert read.changes == {"added": 1, "revised": 0, "retired": 0, "deleted": 0, "restored": 0}
+
+    _no_erasure(monkeypatch, [[{"scope_type": "namespace", "scope_value": "ns"}]])
+    erased = await past_time.scope_coverage("o", "ns", INSTANTS, since=since)
+    empty = dict.fromkeys(read.changes, 0)
+    assert (erased.at.kinds[0].retained_from, erased.at.gaps, erased.changes) == (None, [], empty)
+    assert erased.start is not None and erased.start.gaps == []
+    for answer in (read, erased):
+        blocks = [answer.at.model_dump_json(), answer.start.model_dump_json()]  # type: ignore[union-attr]
+        assert not any("eras" in block.lower() or "carol" in block.lower() for block in blocks)
+
+
+async def test_coverage_whose_every_reading_meets_a_new_erasure_is_refused(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each reading of the ledger names a user the reading before lacked: the request
+    ends with a 503 after a bounded number of readings, and no bound is returned."""
+    from server.core.errors import BackendUnavailableError
+
+    _stub(monkeypatch, "none")
+    _no_erasure(
+        monkeypatch,
+        [[{"scope_type": "user_id", "scope_value": f"u{n}"}] for n in range(8)],
+    )
+    with pytest.raises(BackendUnavailableError):
+        await past_time.scope_coverage("o", "ns", INSTANTS)
+
+
+def _coverage_input(**fields: Any) -> Any:
+    from server.identity.api.models import NamespaceHistoryCoverageInput
+
+    return NamespaceHistoryCoverageInput(**{"org": "o", "namespace": "ns", **fields})
+
+
+@pytest.mark.parametrize(
+    "fields",
+    [
+        {"until": NOW - timedelta(days=1)},
+        {"since": NOW - timedelta(days=2), "known_as_of": NOW - timedelta(days=1)},
+        {"since": NOW - timedelta(days=2), "as_of": NOW - timedelta(days=1)},
+        {"since": NOW - timedelta(days=1), "until": NOW - timedelta(days=2)},
+        {"since": NOW - timedelta(days=1), "until": NOW - timedelta(days=1)},
+    ],
+)
+async def test_coverage_takes_one_instant_or_one_period(
+    monkeypatch: pytest.MonkeyPatch, fields: dict[str, Any]
+) -> None:
+    """`until` alone, a period beside an instant, and a period that ends at or before
+    its start are refused before any statement: fails when one of them is answered."""
+    from server.core.errors import ValidationError
+    from server.identity.app import namespace_history_coverage as op
+
+    _stub(monkeypatch, "admit")
+    monkeypatch.setattr(op, "utc_now", lambda: NOW)
+    with pytest.raises(ValidationError):
+        await op.handle_namespace_history_coverage(_coverage_input(**fields))
+
+
+async def test_coverage_with_no_time_field_is_the_instant_now(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """No time field reads now, settled, with `record_defaulted`; a period with no
+    `until` ends now; a record time in the future is refused."""
+    from server.core.errors import KnownAsOfInFutureError
+    from server.identity.app import namespace_history_coverage as op
+
+    _stub(monkeypatch, "none")
+    _no_erasure(monkeypatch, [[]])
+    _shares_nothing(monkeypatch)
+
+    async def _no_counts(*_a: Any, **_k: Any) -> dict[str, int]:
+        return {}
+
+    monkeypatch.setattr(past_time.store, "change_counts", _no_counts)
+    monkeypatch.setattr(op, "utc_now", lambda: NOW)
+    now = await op.handle_namespace_history_coverage(_coverage_input())
+    block = now.coverage
+    assert (block.clock, block.known_as_of, block.record_defaulted) == ("record", NOW, True)
+    assert block.precision.settled and block.complete
+    assert (now.coverage_start, now.changes) == (None, None)
+
+    since = NOW - timedelta(days=2)
+    period = await op.handle_namespace_history_coverage(_coverage_input(since=since))
+    assert period.coverage.known_as_of == NOW and period.coverage.record_defaulted
+    assert period.coverage_start is not None and period.coverage_start.known_as_of == since
+    assert period.changes is not None and set(period.changes) == {
+        "added",
+        "revised",
+        "retired",
+        "deleted",
+        "restored",
+    }
+    for fields in ({"known_as_of": NOW + timedelta(hours=1)}, {"since": NOW + timedelta(hours=1)}):
+        with pytest.raises(KnownAsOfInFutureError):
+            await op.handle_namespace_history_coverage(_coverage_input(**fields))
+
+
+async def test_coverage_reads_the_history_starts_and_the_shared_copies_together(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The read of where the skill and guide history starts and the read of the shared
+    copies each wait, inside the read, until the other has started. Fails by the
+    timeout when the op runs one after the other: the first then waits for a read the
+    op has not sent."""
+    import asyncio
+
+    from server.identity.app import namespace_history_coverage as op
+
+    _stub(monkeypatch, "none")
+    _no_erasure(monkeypatch, [[]])
+    started = {"starts": asyncio.Event(), "shared": asyncio.Event()}
+
+    async def _starts(*_a: Any) -> dict[str, datetime]:
+        started["starts"].set()
+        await started["shared"].wait()
+        return {}
+
+    async def _shared(_org: str, _ns: str, asked: list[Any]) -> list[past_time.SharedSet]:
+        started["shared"].set()
+        await started["starts"].wait()
+        return [past_time.SharedSet() for _ in asked]
+
+    monkeypatch.setattr(op, "_history_starts", _starts)
+    monkeypatch.setattr(op, "_shared", _shared)
+    monkeypatch.setattr(op, "utc_now", lambda: NOW)
+    async with asyncio.timeout(1):
+        out = await op.handle_namespace_history_coverage(_coverage_input())
+    assert out.coverage.complete
+
+
+async def test_coverage_of_a_period_is_priced_as_its_own_shape(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A period notes the `period` shape, held to the budget of `memory.changes`, whose
+    counts pass it runs over the whole window; an instant notes no shape and keeps the
+    op's own budget. Priced at the instant's budget, a period inside the change list's
+    would report a violation."""
+    from server.identity.app import namespace_history_coverage as op
+    from server.observability.budget_shape import current_budget_shape, note_budget_shape
+    from server.settings.catalog import OP_BUDGETS_P99_MS, OP_SHAPE_BUDGETS_P99_MS
+
+    _stub(monkeypatch, "none")
+    _no_erasure(monkeypatch, [[]])
+    _shares_nothing(monkeypatch)
+
+    async def _no_counts(*_a: Any, **_k: Any) -> dict[str, int]:
+        return {}
+
+    monkeypatch.setattr(past_time.store, "change_counts", _no_counts)
+    monkeypatch.setattr(op, "utc_now", lambda: NOW)
+    note_budget_shape("")
+    await op.handle_namespace_history_coverage(_coverage_input(known_as_of=NOW - timedelta(days=1)))
+    assert current_budget_shape() == ""
+    await op.handle_namespace_history_coverage(_coverage_input(since=NOW - timedelta(days=2)))
+    assert current_budget_shape() == "period"
+    shapes = OP_SHAPE_BUDGETS_P99_MS["namespace.history_coverage"]
+    assert shapes == {"period": OP_BUDGETS_P99_MS["memory.changes"]}
+    assert shapes["period"] > OP_BUDGETS_P99_MS["namespace.history_coverage"]
+
+
+async def test_coverage_over_a_ceiling_says_what_a_caller_can_narrow(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The read that dates the history covers the namespace's whole version range
+    whatever the request's times. Over a ceiling of one request it is refused, and the
+    refusal says that a shorter window narrows a period only: fails when it tells a
+    caller of an instant to send a shorter window."""
+    from server.core import ch as ch_core
+    from server.core.errors import ValidationError
+
+    _stub(monkeypatch, "none")
+    _no_erasure(monkeypatch, [[]])
+    over = RuntimeError(
+        "Code: 158. DB::Exception: Limit for rows (controlled by 'max_rows_to_read' setting)"
+        " exceeded, max rows: 1.00 thousand, current rows: 8.19 thousand. (TOO_MANY_ROWS)"
+    )
+
+    async def _capped(*_a: Any, **_k: Any) -> int:
+        ch_core._raise_if_caller_cap(over)
+        raise over
+
+    monkeypatch.setattr(past_time.history_store, "earliest_version_in_namespace", _capped)
+    with pytest.raises(ValidationError) as refused:
+        await past_time.scope_coverage("o", "ns", INSTANTS)
+    hint = str(refused.value)
+    assert "narrow it (a shorter window for a period;" in hint
+    assert hint.endswith("whole version range and cannot be narrowed)")
+
+
+def test_coverage_mcp_text_starts_with_the_sentence_of_the_instant() -> None:
+    """The answer holds two blocks; the text of a tool result starts with the sentence
+    of `coverage`, the instant asked or the period's end, never the start's."""
+    from server.identity.api.models import NamespaceHistoryCoverageOutput
+    from server.transport.lean_results import coverage_field
+
+    assert coverage_field(NamespaceHistoryCoverageOutput) == "coverage"
+
+
+# ------------------------------------------------------------------ a search's candidates
+
+
+async def _ranked() -> past_time.RankedRead:
+    """The guards of a search at another time over one candidate, matched on the hash
+    of the version the history holds."""
+    served = ("active", "conflicted")
+    return await past_time.read_ranked(
+        "o",
+        "ns",
+        INSTANTS,
+        [(KEY, "abc")],
+        limit=5,
+        stated_dates_only=False,
+        rule=past_time.ReadRule(served, served, expiry_applies=True, ends_apply=True),
+        matches=lambda _row: True,
+    )
+
+
+async def test_search_guards_serve_the_candidate_when_every_statement_answers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _stub(monkeypatch, "none", served=True)
+    read = await _ranked()
+    assert list(read.served) == [KEY] and read.left_out == ()
+    answer = read.served[KEY]
+    assert answer.refused is False and answer.row is not None and answer.row.value == "v"
+
+
+async def test_search_fence_read_failure_refuses(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A search whose erasure ledger cannot be read serves no candidate: the request
+    fails, where an answer without the fence could return erased content."""
+    _stub(monkeypatch, "ledger", served=True)
+    with pytest.raises(_Down, match="ledger"):
+        await _ranked()
+
+
+@pytest.mark.parametrize("failing", ["bounds_and_heads", "versions_at", "version_rows", "refusals"])
+async def test_search_store_failure_is_503_no_partial(
+    monkeypatch: pytest.MonkeyPatch, failing: str
+) -> None:
+    """Each statement of the guards fails the request when it fails: no hit is built
+    from the ones that succeeded."""
+    _stub(monkeypatch, failing, served=True)
+    with pytest.raises(_Down, match=failing):
+        await _ranked()
+
+
+async def test_a_candidate_matched_on_another_text_is_not_served(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A leg matched a text the key did not hold at the time asked (a vector of a later
+    text): the candidate is left out, never served with the text of then."""
+    _stub(monkeypatch, "none", served=True)
+    served = ("active", "conflicted")
+    read = await past_time.read_ranked(
+        "o",
+        "ns",
+        INSTANTS,
+        [(KEY, "a-later-text")],
+        limit=5,
+        stated_dates_only=False,
+        rule=past_time.ReadRule(served, served, expiry_applies=True, ends_apply=True),
+        matches=lambda _row: True,
+    )
+    assert read.served == {}
+
+
+async def test_named_versions_are_read_whole_in_the_one_read_of_their_keys() -> None:
+    """A read of named versions sends one statement for the versions at or below the
+    bound: the named ones keep their text and the others have none. Fails when the text
+    is read by a second statement, when a version that is not named keeps its text, or
+    when a slice of a long list parts a key from the versions named of it: the key's
+    list would then come back twice, or a named version without its text."""
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.store import past_time as store
+    from server.memory.store.sql import SERVED_VALUE
+    from tests.unit.ch_fake import RecordingCH
+
+    other = ("a", "-", "-", "k2")
+    ch = RecordingCH(strict=False)
+    await store.versions_naming(
+        "o", "ns", [(KEY, 7), (other, 3), (KEY, 5)], 9, scope=WHOLE_NAMESPACE, ch=ch
+    )
+    [call] = ch.calls
+    sql = " ".join(call.sql.split())
+    named = "IN {named:Array(Tuple(String, String, String, String, UInt64))}"
+    only = f"if((agent, user_id, session_id, memory_key, version) {named}, "
+    assert f"{only}{SERVED_VALUE}, '') AS value," in sql
+    assert f"{only}memory_versions.value, '') AS value_text" in sql
+    assert f"{only}toString(value_json), '') AS value_json" in sql
+    assert sql.count(named) == 3
+    assert "version <= {k:UInt64}" in sql
+    assert "LIMIT {per_key:UInt32} BY agent, user_id, session_id, memory_key" in sql
+    assert call.params["ids"] == [KEY, other]
+    assert call.params["named"] == [(*KEY, 7), (*KEY, 5), (*other, 3)]
+    assert (call.params["k"], call.params["per_key"]) == (9, store.VERSIONS_PER_KEY)
+
+    # More keys than one bound list carries: every slice names its own keys' versions.
+    long = [(("a", "-", "-", f"key-{i}-" + "x" * 500), v) for i in range(300) for v in (1, 2)]
+    ch = RecordingCH(strict=False)
+    await store.versions_naming("o", "ns", long, 9, scope=WHOLE_NAMESPACE, ch=ch)
+    assert len(ch.calls) > 1
+    for call in ch.calls:
+        assert [n[:4] for n in call.params["named"][::2]] == call.params["ids"]
+    assert [key for call in ch.calls for key in call.params["ids"]] == [k for k, _ in long[::2]]
+
+
+async def test_a_cut_ladder_names_the_lowest_version_it_lists(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A ladder lists the newest `LADDER_VERSIONS` versions of a key under each identity,
+    and of its shared copy. Fails when a list that holds more is not reported with the
+    lowest version it names, below which a version may be held and not listed, or when
+    a list that is whole is reported as cut."""
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.store import past_time as store
+
+    class _Rows:
+        def __init__(self, rows: list[dict[str, Any]]) -> None:
+            self.rows = rows
+
+        async def query_all(self, sql: str, params: Any = None, **_: Any) -> list[dict[str, Any]]:
+            return self.rows
+
+    def version(agent: str, key: str, stamp: int) -> dict[str, Any]:
+        return {
+            "agent": agent,
+            "user_id": "-",
+            "session_id": "-",
+            "memory_key": key,
+            "version": stamp,
+            "sha256": "",
+        }
+
+    monkeypatch.setattr(store, "LADDER_VERSIONS", 2)
+    # Newest first by key, as the statement returns them: three versions under one
+    # writer, two under another, and a second key with one.
+    rows = [
+        version("a", "k", 9),
+        version("a", "k", 8),
+        version("b", "k", 7),
+        version("a", "k", 6),
+        version("b", "k", 5),
+        version("a", "other", 4),
+    ]
+    held, cut = await store.ladder("o", "ns", ["k", "other"], scope=WHOLE_NAMESPACE, ch=_Rows(rows))
+    assert [(key[0], stamp) for key, stamp, _ in held["k"]] == [
+        ("a", 9),
+        ("a", 8),
+        ("b", 7),
+        ("b", 5),
+    ]
+    assert [stamp for _, stamp, _ in held["other"]] == [4]
+    assert cut == {"k": 8}
+
+    copies = [
+        {"memory_key": "k", "version": 9, "retired": 0},
+        {"memory_key": "k", "version": 8, "retired": 0},
+        {"memory_key": "k", "version": 7, "retired": 0},
+        {"memory_key": "other", "version": 3, "retired": 1},
+    ]
+    shared, cut = await store.shared_ladder("o", "ns", ["k", "other"], ch=_Rows(copies))
+    assert shared == {"k": [(9, False), (8, False)], "other": [(3, True)]}
+    assert cut == {"k": 8}
+
+
+async def test_todays_rows_under_the_postgres_authority_keep_the_callers_scope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under the Postgres authority today's rows are the authority's heads. Fails when
+    a head of another user is returned to a caller whose scope is their own rows, when
+    a row is filed under another key than its `(agent, user_id, session_id,
+    memory_key)`, or when a ClickHouse statement is sent."""
+    from server.identity.domain.read_scope import ReadFilters
+    from server.memory.store import past_time as store
+    from tests.unit.ch_fake import RecordingCH
+
+    mine, theirs = ("a", "u-1", "-", "k"), ("a", "u-2", "-", "k")
+
+    def head(key: tuple[str, str, str, str], text: str) -> dict[str, Any]:
+        agent, user_id, session_id, memory_key = key
+        return {
+            "memory_id": f"00000000-0000-4000-8000-00000000000{user_id[-1]}",
+            "org": "o",
+            "namespace": "ns",
+            "agent": agent,
+            "user_id": user_id,
+            "session_id": session_id,
+            "memory_key": memory_key,
+            "memory_type": "semantic",
+            "value": text,
+            "confidence": 1.0,
+            "version": 7,
+            "pinned": False,
+            "created_at": datetime(2030, 1, 1, tzinfo=UTC),
+        }
+
+    asked: list[list[Any]] = []
+
+    async def heads_by_keys(keys: Any, **_: Any) -> dict[Any, dict[str, Any]]:
+        asked.append(list(keys))
+        return {
+            ("o", "ns", *mine): head(mine, "my text"),
+            ("o", "ns", *theirs): head(theirs, "their text"),
+        }
+
+    monkeypatch.setattr(store.pg, "enabled", lambda: True)
+    monkeypatch.setattr(store.pg_memory, "heads_by_keys", heads_by_keys)
+    # Strict: a statement sent to ClickHouse fails the test.
+    ch = RecordingCH()
+    own_user = ReadFilters(scope="own_user", user_id="u-1", session_id=None)
+    rows = await store.rows_today("o", "ns", [mine, theirs], scope=own_user, ch=ch)
+
+    assert list(rows) == [mine]
+    row = rows[mine]
+    assert (row.agent, row.user_id, row.session_id, row.memory_key) == mine
+    assert row.value == "my text"
+    assert asked == [[("o", "ns", *mine), ("o", "ns", *theirs)]]
+    assert ch.calls == []

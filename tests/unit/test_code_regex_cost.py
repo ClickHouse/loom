@@ -3,18 +3,19 @@ costs time linear in the text.
 
 Each compiled pattern in `server/code/domain/extract` and `server/code/app/index` is
 searched (`finditer`, `search`, `match`) over adversarial texts a repository can commit:
-blank lines, whitespace runs, every opener the pattern names with no closer, unclosed
-comments and templates, and each keyword the pattern spells repeated. At N and 4N
-characters the 4N search must take under 8 times the N one (a quadratic one takes 16)
-and under an absolute bound. Composite texts, a prefix the pattern spells, a run of spaces
-or of one keyword with an opener, and a closing character, catch the patterns whose
-optional parts split one run every way or that search on from each keyword. A pattern
-only ever used with `fullmatch` is anchored with `\\A`, so the searches here cost what
-its use does. The lanes' own walks over a file (`lane_walks.py`) are judged by their growth
-from N to 4N alone, with the cyclic collector off, each in a child process with a deadline.
-A class guard runs every registered lane parser over generated shapes with the collector
-off, in a child process with a deadline and a memory limit; `KNOWN_SLOW` lists the shapes
-still to fix."""
+blank lines, whitespace runs, every opener the pattern names with no closer, alone and
+repeated one per line, unclosed comments and templates, and each keyword the pattern
+spells repeated. At N and 4N characters the 4N search must take under 8 times the N one
+(a quadratic one takes 16) and under an absolute bound. Composite texts, a prefix the
+pattern spells, a run of spaces or of one keyword with an opener, and a closing
+character, catch the patterns whose optional parts split one run every way or that
+search on from each keyword. A pattern only ever used with `fullmatch` is anchored with
+`\\A`, so the searches here cost what its use does. The lanes' own walks over a file
+(`lane_walks.py`) are judged by their growth from N to 4N alone (those `BOUNDED_WALKS`
+names by their time at 4N too), with the cyclic collector off, each in a child process
+with a deadline. A class guard runs every registered lane parser over generated shapes
+with the collector off, in a child process with a deadline and a memory limit;
+`KNOWN_SLOW` lists the shapes still to fix."""
 
 from __future__ import annotations
 
@@ -34,7 +35,7 @@ from collections.abc import Callable
 import pytest
 
 from tests.unit.code_fixtures import middle
-from tests.unit.lane_walks import BOUND_S, LANE_FLOOR_S, RATIO, WALKS, lane_over
+from tests.unit.lane_walks import BOUND_S, BOUNDED_WALKS, LANE_FLOOR_S, RATIO, WALKS, lane_over
 
 _PACKAGES = ("server.code.domain.extract", "server.code.app.index")
 _N = 50_000
@@ -143,7 +144,7 @@ def _units(p: re.Pattern) -> list[str]:
     for w in words:
         out += [w + " ", w + "\n", w + "(", w + " {", w + "=[", w]
     for o in _openers(p):
-        out += [o, o + "a", o + "a(", o + "a ", o + " ", "a" + o]
+        out += [o, o + "a", o + "a(", o + "a ", o + " ", "a" + o, o + " (\n"]
     return list(dict.fromkeys(out))
 
 
@@ -175,6 +176,11 @@ def test_the_scan_finds_the_patterns() -> None:
     assert len(_ALL) > 300
     assert "server.code.domain.extract.ts_reexports._IMPORT_RE" in names
     assert "server.code.app.index.sql_names._STATED_CLASS_RE" in names
+    # the client bindings are compiled once, a file's names kept after the match
+    assert {
+        f"server.code.domain.extract.idl_keys.{n}"
+        for n in ("_TS_CLIENT_RE", "_PY_STUB_RE", "_PY_THRIFT_CLIENT_RE", "_GO_CLIENT_RE")
+    } <= names
 
 
 @pytest.mark.parametrize("name,pattern", _ALL, ids=[n for n, _ in _ALL])
@@ -315,6 +321,7 @@ def test_a_run_after_a_prefix_costs_linear_time(name: str, pattern: re.Pattern) 
 # growth from N to 4N is judged, since a linear walk at 4N takes seconds on a slow
 # runner: a walk whose quadratic part at N is over half its linear part grows more
 # than 8 times, and a purely quadratic one grows 16 times or runs into the deadline.
+# The exception is a walk `BOUNDED_WALKS` names, held under BOUND_S at 4N too.
 _WALK_DEADLINE_S = 60
 
 
@@ -340,9 +347,14 @@ def test_a_lane_walk_costs_linear_time(name: str) -> None:
     assert done.returncode == 0, done.stderr[-4000:]
     packet = json.loads(done.stdout)
     small, big = packet["costs"]
-    assert big < _FLOOR_S or big < RATIO * small, json.dumps(
-        {"name": name, **packet}, sort_keys=True
-    )
+    report = json.dumps({"name": name, **packet}, sort_keys=True)
+    assert big < _FLOOR_S or big < RATIO * small, report
+    assert name not in BOUNDED_WALKS or big < BOUND_S, report
+
+
+def test_every_bounded_walk_is_a_walk() -> None:
+    # a renamed walk would otherwise drop its absolute bound without a failure
+    assert BOUNDED_WALKS <= {w[0] for w in WALKS}
 
 
 # The class guard: every lane parser in the ingest's registry, over generated shapes (runs

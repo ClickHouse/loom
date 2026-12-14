@@ -36,7 +36,9 @@ async def test_an_older_worker_reclaims_a_hold_when_its_lease_ends(
         scope=WHOLE_NAMESPACE,
         ch=ch,
     )
-    claimed = await queue.claim_batch(limit=1, lease_seconds=60, org_filter=org, ch=ch)
+    claimed = await queue.claim_batch(
+        limit=1, lease_seconds=60, org_filter=org, ch=ch, exclude_orgs=()
+    )
     await queue.mark_held(claimed[0], reason="refused", seconds=60, ch=ch)
     old_selection = """
         SELECT queue_id FROM loom.memory_extraction_queue FINAL
@@ -107,6 +109,6 @@ async def test_held_stubs_are_excluded_before_the_candidate_limit() -> None:
     )
     await ch.insert("loom.memory_embeddings", rows)
     found = await memory_repo.find_embedding_stubs(
-        batch_size=2, max_attempts=5, org_filter=org, ch=ch
+        batch_size=2, max_attempts=5, org_filter=org, ch=ch, exclude_orgs=frozenset()
     )
     assert [r["memory_key"] for r in found] == ["healthy"]

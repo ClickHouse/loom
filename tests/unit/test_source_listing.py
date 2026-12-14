@@ -14,6 +14,8 @@ from server.knowledge.api.models_knowledge import KnowledgeListInput
 from server.knowledge.app import source_documents
 from server.knowledge.app.source_access import Admitted
 from server.knowledge.domain.serving import Serving
+from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
+from server.knowledge.domain.text_owner import TextOwner
 from server.observability import degradations
 
 NOW = datetime(2025, 1, 1, tzinfo=UTC)
@@ -53,6 +55,7 @@ def world(monkeypatch):
             "namespace": namespace,
             "source_uri": stored,
             "version": 10,
+            "content_sha256": "",
             "revision": 0,
             "title": title or stored,
             "description": "Description",
@@ -381,6 +384,20 @@ async def test_native_fragment_uri_and_public_tags_are_projected_only_from_admit
     )
     assert row["namespace"] == "team" and row["source_uri"] == "gdrive:a#native"
     assert row["tags"] == ["wanted", "second"]
+
+
+async def test_a_copy_lists_its_text_as_changed_at_its_source(world):
+    """Fails when a mirrored list row drops what tells a source's copy: the address it is
+    served at names no source, so its stored actor and source name reach `text_owner`,
+    and its marks are read at the address it is stored at."""
+    from server.knowledge.app import list_living
+
+    state, _plan, add = world
+    key = add("gdrive:a", 100)
+    state.docs[key] |= {"actor": SYNC_WORKER_ACTOR, "format": "pdf", "source_name": "Drive"}
+    [row] = await collect(world)
+    assert row["source_uri"] == "gdrive:a" and list_living.stored_at(row) == key
+    assert list_living._owner(row, {}) == TextOwner(kind="source", source_name="Drive")
 
 
 async def test_empty_uri_prefix_does_not_override_a_nonempty_filter(world):

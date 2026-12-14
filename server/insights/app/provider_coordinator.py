@@ -111,9 +111,10 @@ def _is_leader() -> bool:
     return leader.leads_deployment()
 
 
-async def coordinate_once() -> None:
-    """One restart-safe step. A participant counts as stopped once it drained,
-    retired, or was proven gone on its host (`retire_dead_here`)."""
+async def coordinate_once(rows: list[dict[str, Any]]) -> None:
+    """One restart-safe step on the configurations the refresh pass read (`rows`;
+    its effects read them again under the lock). A participant counts as stopped
+    once it drained, retired, or was proven gone on its host (`retire_dead_here`)."""
     retirement_end = monotonic() + SHUTDOWN_RETIRE_S
     try:
         await retire_dead_here(end=retirement_end)
@@ -124,7 +125,7 @@ async def coordinate_once() -> None:
             await sweep_stopped(end=retirement_end)
         except Exception as e:  # noqa: BLE001 — a failed sweep never blocks this process's acknowledgement
             log.warning("provider participant sweep failed: %s", str(e)[:200])
-    candidate = pending_configuration(await configurations())
+    candidate = pending_configuration(rows)
     if candidate is None:
         return
     transition = UUID(str(candidate["config_id"]))

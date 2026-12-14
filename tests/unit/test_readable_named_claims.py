@@ -1,8 +1,8 @@
-"""The namespaces the MCP transport tells a token to name are exactly the
-named claims the gate lets it read: `readable_named_claims` and
-`authz.check_authorized(VIEWER, ns)` agree for every kind of token. And the
-default an unaddressed call lands in is one the gate lets it write, whenever
-it may write any of its claims."""
+"""`readable_named_claims` lists exactly the named claims the whole gate lets a
+token read: it and `authz.check_authorized(VIEWER, ns)` agree for every kind of
+token here. And the default an unaddressed call lands in is one the gate lets it
+write, whenever it may write any of its claims. A platform admin's default and the
+names it is told leave platform reach out (`test_mcp_default_namespace.py`)."""
 
 from __future__ import annotations
 
@@ -150,7 +150,8 @@ def test_the_named_claims_are_the_ones_the_gate_lets_the_token_read(kind: str) -
 
 @pytest.mark.parametrize("kind", list(TOKENS))
 def test_the_default_is_one_the_gate_lets_the_token_write(_default_inputs, kind: str) -> None:
-    from server.identity.app.caller_home import caller_org, default_and_readable
+    from server.auth.context import caller_org
+    from server.identity.app.caller_home import default_and_readable
 
     token = TOKENS[kind]
     org = caller_org(token) or ORG
@@ -290,19 +291,63 @@ def test_a_platform_admins_claims_name_no_namespace_of_another_org(monkeypatch) 
     ],
     ids=["third-party session", "scoped"],
 )
-def test_a_role_only_platform_admin_rollup_in_another_org_hides_no_namesake(
+def test_a_role_only_platform_admin_reads_nothing_in_another_org(
     extra: dict[str, Any],
 ) -> None:
-    """A token holding `platform_admin` that step 8 gives no platform authority reads
-    another org whole by the role (`reads_every_namespace`), and the gate refuses it
-    there by name. Its claim names namespaces of its own org, so that org's rollup hides
-    none of the namespaces that only share a claimed name."""
+    """A token holding `platform_admin` it does not wield counts it as writer: the org-wide
+    rollup reads none of another org, as the gate admits none of its namespaces by the
+    names its claim shares with them."""
     from server.auth import context
 
     admin = _token("alice", ("board", "home"), org="other", roles=(Role.PLATFORM_ADMIN,), **extra)
-    assert context.reads_every_namespace(admin, ORG)
+    assert not context.reads_every_namespace(admin, ORG)
     assert not asyncio.run(_gate_reads(admin, "board"))
     with acting_as(admin):
-        scope = asyncio.run(context.every_namespace_scope(ORG))
-    assert scope.accessible
-    assert not {"board", "home"} & set(scope.params.get("ns_hidden", []))
+        assert not asyncio.run(context.resolve_org_scope(ORG)).accessible
+
+
+def test_a_token_with_a_role_map_never_reads_an_org_whole() -> None:
+    """A token scoped to namespaces reads as a member does, whatever its flat roles and
+    claim: the org-wide rollup reads the namespaces its map lets it read, as the gate
+    reads its role on a namespace from its map, and its subject's grants add none."""
+    from server.auth import context
+
+    claims: dict[str, Any] = {"namespaces": ("*", "team"), "roles": (Role.ORG_ADMIN,)}
+    mapped = _token("alice", **claims, ns_roles=(("team", "viewer"),))
+    assert not context.reads_every_namespace(mapped, ORG)
+    assert not asyncio.run(_gate_reads(mapped, "docs"))
+    with acting_as(mapped):
+        scope = asyncio.run(context.resolve_org_scope(ORG))
+    assert scope.accessible and scope.params == {"ns_list": ["team"]}
+    # No subject changes nothing: a token with a map is never the auth-off caller.
+    with acting_as(_token("", **claims, ns_roles=(("team", "viewer"),))):
+        nameless = asyncio.run(context.resolve_org_scope(ORG))
+    assert nameless.accessible and nameless.params == {"ns_list": ["team"]}
+    # The same claims without the map read the org whole.
+    assert context.reads_every_namespace(_token("alice", **claims), ORG)
+
+
+def test_no_claim_names_the_placeholder() -> None:
+    """A row that belongs to no namespace is filed under `-`, so `-` is no namespace a
+    claim names, with a role map or without: a listing built from the named claims never
+    binds it."""
+    from server.auth import context
+
+    assert context.named_claims(_token("alice", ("-", "team", "", "*")), ORG) == ["team"]
+    mapped = _token("alice", ("-", "team"), ns_roles=(("-", "viewer"), ("team", "viewer")))
+    assert context.named_claims(mapped, ORG) == ["team"]
+    assert asyncio.run(readable_named_claims(mapped, ORG)) == ["team"]
+    with acting_as(mapped):
+        scope = asyncio.run(context.resolve_org_scope(ORG))
+    assert scope.accessible and scope.params == {"ns_list": ["team"]}
+
+
+def test_a_role_map_that_names_only_the_placeholder_reads_no_namespace() -> None:
+    """An empty list of names is no scope at all: the org-wide rollup answers that the
+    caller reads nothing, never the unscoped filter."""
+    from server.auth import context
+
+    with acting_as(_token("alice", ("-",), ns_roles=(("-", "viewer"),))):
+        assert asyncio.run(context.resolve_my_namespaces(ORG)) == []
+        scope = asyncio.run(context.resolve_org_scope(ORG))
+    assert not scope.accessible and (scope.where, scope.params) == ("", {})

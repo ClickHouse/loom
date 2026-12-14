@@ -11,8 +11,18 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from loom.errors import LoomError
+
 if TYPE_CHECKING:
     from loom.agent import Agent
+
+
+class NamespaceRows(list[dict[str, Any]]):
+    """One page of `NamespaceClient.list`: the registry rows in namespace-name order
+    (it IS a ``list`` of rows), plus ``next_cursor``, which reads the next page and
+    is None when this page is the last."""
+
+    next_cursor: str | None = None
 
 
 class NamespaceClient:
@@ -38,6 +48,12 @@ class NamespaceClient:
         default_conflict_policy: str | None = None,
         tag_registry: list[dict[str, Any]] | None = None,
         retrieval_defaults: dict[str, Any] | None = None,
+        review_policy: str | None = None,
+        curator_mode: str | None = None,
+        reminder_inbox: str | None = None,
+        proposal_policy: dict[str, Any] | None = None,
+        user_corrections: bool | None = None,
+        coverage_sweep: bool | None = None,
     ) -> dict[str, Any]:
         """Register this Agent's namespace, or rewrite its row.
 
@@ -59,6 +75,14 @@ class NamespaceClient:
         bodies, reinforcement_weight}); {} clears them. `tag_registry` —
         {memory_type, retention_days, dedup_threshold, hot_quota,
         conflict_policy} dicts.
+
+        Review settings: `review_policy` is `off` or `independent`;
+        `curator_mode` is `off`, `findings` or `assist`; `reminder_inbox` names
+        a task inbox of the namespace, and "" turns the reminder off;
+        `proposal_policy` is {mode, min_passes, max_fails, reject_after_fails},
+        and {"mode": "manual"} clears it; `user_corrections=False` records no
+        user correction from session captures; `coverage_sweep` turns the
+        extraction coverage sweep on or off.
         """
         payload: dict[str, Any] = {
             "org": self._agent.org,
@@ -80,6 +104,12 @@ class NamespaceClient:
             "classify_prompt_template": classify_prompt_template,
             "default_conflict_policy": default_conflict_policy,
             "retrieval_defaults": retrieval_defaults,
+            "review_policy": review_policy,
+            "curator_mode": curator_mode,
+            "reminder_inbox": reminder_inbox,
+            "proposal_policy": proposal_policy,
+            "user_corrections": user_corrections,
+            "coverage_sweep": coverage_sweep,
         }
         payload.update({k: v for k, v in optional.items() if v is not None})
         return await self._agent.transport.post("/v1/namespace.register", payload)
@@ -126,17 +156,25 @@ class NamespaceClient:
         active_only: bool = True,
         tags: list[str] | None = None,
         limit: int = 200,
-    ) -> list[dict[str, Any]]:
-        result = await self._agent.transport.post(
-            "/v1/namespace.list",
-            {
-                "org": self._agent.org,
-                "active_only": active_only,
-                "tags": tags or [],
-                "limit": limit,
-            },
-        )
-        rows: list[dict[str, Any]] = result["rows"]
+        cursor: str | None = None,
+    ) -> NamespaceRows:
+        """One page of the org's registry rows, `limit` at most. While the answer's
+        `next_cursor` is set, call again with the same filters and
+        `cursor=rows.next_cursor`. Raises `LoomError` when the server names `cursor`
+        in `ignored_args`: it answered the first page."""
+        payload: dict[str, Any] = {
+            "org": self._agent.org,
+            "active_only": active_only,
+            "tags": tags or [],
+            "limit": limit,
+        }
+        if cursor is not None:
+            payload["cursor"] = cursor
+        result = await self._agent.transport.post("/v1/namespace.list", payload)
+        if "cursor" in (result.get("ignored_args") or ()):
+            raise LoomError("namespace.list: this server does not page; it answered the first page")
+        rows = NamespaceRows(result["rows"])
+        rows.next_cursor = result.get("next_cursor")
         return rows
 
     async def delete(self, *, namespace: str | None = None) -> dict[str, Any]:

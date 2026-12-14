@@ -1,18 +1,28 @@
 import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import type { MyNamespaceEntry, WhoAmI } from "../../api";
-import { getReport, listReports, type ReportDetail } from "../../api/reports";
+import { getRevisionRuns, type MyNamespaceEntry, type RevisionRunsResponse, type WhoAmI } from "../../api";
+import { listCorrections } from "../../api/corrections";
+import { getReport, listReports, updateReport, type ReportDetail } from "../../api/reports";
 import { ApiError } from "../../lib/errors";
 import { resetNamespaceRoleCache } from "../../lib/namespaceRole";
 import { useStore } from "../../lib/state";
 import { ReportDrawer } from "./ReportDrawer";
 import { ReportsPanel } from "./Reports";
 
-vi.mock("../../api/reports", () => ({ listReports: vi.fn(), getReport: vi.fn(), submitReport: vi.fn() }));
+vi.mock("../../api/reports", () => ({
+  listReports: vi.fn(),
+  getReport: vi.fn(),
+  submitReport: vi.fn(),
+  updateReport: vi.fn(),
+}));
+// The opened report lists its corrections: none, unless a case says otherwise.
+vi.mock("../../api/corrections", () => ({ listCorrections: vi.fn() }));
 vi.mock("../../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api")>()),
   listMine: vi.fn(async () => []),
+  // The read of the panel "Runs of this revision" loads when its fold first opens.
+  getRevisionRuns: vi.fn(),
 }));
 
 const TAB = "/admin/review_queue?tab=reports";
@@ -99,6 +109,10 @@ beforeEach(() => {
   resetNamespaceRoleCache();
   vi.mocked(listReports).mockReset();
   vi.mocked(getReport).mockReset();
+  vi.mocked(listCorrections).mockReset();
+  vi.mocked(listCorrections).mockResolvedValue({ items: [] });
+  vi.mocked(getRevisionRuns).mockReset();
+  vi.mocked(updateReport).mockReset();
   onClose.mockReset();
   onOpen.mockReset();
   vi.mocked(listReports).mockResolvedValue({ reports: [report("rep-1"), report("rep-2")] });
@@ -406,6 +420,27 @@ describe("one problem report", () => {
     expect(under(await open(DOCUMENT), "Reported revision")).toHaveTextContent("Revision 3");
   });
 
+  // Fails when the search a report names is not drawn under the reporter's words, or when a
+  // report that names none shows the block.
+  it("shows the search a report names under its words", async () => {
+    const heading = "What the search answered, as the caller reported it";
+    const named = { kind: "missing", target_kind: "", target_key: "", target_agent: "" } as const;
+    const dialog = await open({
+      ...named,
+      search: { request_id: "req-7", op: "memory.search", abstain_code: "no_match", hits: [] },
+    });
+    const block = within(dialog).getByRole("heading", { name: heading });
+    const problem = within(dialog).getByRole("heading", { name: "Problem" });
+    expect(problem.compareDocumentPosition(block) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(dialog).getByText("req-7")).toBeVisible();
+    expect(under(dialog, "Abstain code")).toHaveTextContent("no_match");
+    cleanup();
+    for (const search of [null, undefined]) {
+      expect(within(await open({ ...named, search })).queryByRole("heading", { name: heading })).toBeNull();
+      cleanup();
+    }
+  });
+
   // Fails when a related report does not open in place, or opening it adds a history entry.
   it("opens a related report in the same dialog", async () => {
     vi.mocked(getReport).mockImplementation(async (_id, reportId) => ({
@@ -424,6 +459,162 @@ describe("one problem report", () => {
     expect(query("report")).toBe("rep-2");
     expect(window.history.length).toBe(entries);
     expect(vi.mocked(getReport).mock.calls.map(([, reportId]) => reportId)).toEqual(["rep-1", "rep-2"]);
+  });
+
+  // Fails when the section is missing, sits elsewhere in the report, is not read for the
+  // report on screen, or asks for more than its 20 rows.
+  it("shows the corrections section between the related reports and the decision", async () => {
+    const dialog = await open({ state: "dismissed", reason: "The window is right.", related: ["rep-2"] });
+    const headings = within(dialog)
+      .getAllByRole("heading", { level: 3 })
+      .map((heading) => heading.textContent);
+    const at = headings.indexOf("Corrections");
+    expect(headings.slice(at - 1, at + 2)).toEqual(["Related reports", "Corrections", "What was decided"]);
+    expect(await within(dialog).findByText("No correction was opened on this report.")).toBeVisible();
+    expect(vi.mocked(listCorrections).mock.calls.map(([scope, opts]) => [scope, opts.ask, opts.limit])).toEqual([
+      [SCOPE, { report_id: "rep-1" }, 20],
+    ]);
+  });
+
+  // Fails when the run or a run reference is text, links elsewhere than the run in this
+  // namespace, or a reference no page opens becomes a link.
+  it("links the run and a run reference to the Runs page", async () => {
+    const dialog = await open({ run_id: "r-7", evidence: ["run:r-9", "gap:g-1", "reflection:r-9"] });
+    const runs = within(dialog)
+      .getAllByRole("link")
+      .map((link) => [link.textContent, new URL(link.getAttribute("href") ?? "", window.location.origin)] as const)
+      .filter(([, to]) => to.searchParams.has("run"));
+    expect(
+      runs.map(([text, to]) => [text, to.pathname, to.searchParams.get("run"), to.searchParams.get("namespace")]),
+    ).toEqual([
+      ["run:r-9", "/runs", "r-9", "team"],
+      ["r-7", "/runs", "r-7", "team"],
+    ]);
+    for (const reference of ["gap:g-1", "reflection:r-9"])
+      expect(within(dialog).getByText(reference).closest("a")).toBeNull();
+  });
+
+  describe("the runs of the reported revision", () => {
+    const FOLD = "Runs of this revision";
+    const served: RevisionRunsResponse = {
+      found: true,
+      kind: "document",
+      key: "handbook/refunds.md",
+      since: "2026-10-10T00:00:00Z",
+      until: "2026-11-10T00:00:00Z",
+      revisions: [
+        {
+          versions: ["3"],
+          written_at: null,
+          comparable: true,
+          revision_recorded: true,
+          first_served_at: "2026-11-01T09:00:00Z",
+          last_served_at: "2026-11-02T09:00:00Z",
+          receipts: 2,
+          unlabelled_receipts: 0,
+          runs: 1,
+          runs_readable: 1,
+          grades: { pass: 1, fail: 0, ungraded: 0 },
+          runs_elsewhere: 0,
+          runs_ambiguous: 0,
+          reports: { open: 1, closed: 0, ids: ["rep-1"] },
+          resolved_reports: [],
+          flags: [],
+          runs_listed: [],
+          session_runs: 0,
+          readers: 1,
+          statement: "The record holds 2 reads of it by 1 reader. 1 run read it.",
+        },
+      ],
+      revisions_total: 1,
+      truncated: false,
+      statement: "This report names revision 3 of the document.",
+      report: { report_id: "rep-1", state: "open", target_version: "3", resolution_revision: "" },
+    };
+
+    // Fails when the section is missing or out of place, reads before it is opened, names
+    // the item instead of the report, or stays open under the next report.
+    it("a report with a reported revision folds Runs of this revision; opening it reads by the report's id", async () => {
+      vi.mocked(getRevisionRuns).mockResolvedValue(served);
+      vi.mocked(getReport).mockImplementation(async (_id, reportId) => ({
+        found: true,
+        report: report(reportId, { ...DOCUMENT, run_id: "r-7", related: [reportId === "rep-1" ? "rep-2" : "rep-1"] }),
+      }));
+      tab(`${TAB}&report=rep-1`);
+      const dialog = await screen.findByRole("dialog", { name: "Problem report" });
+      const fold = await within(dialog).findByRole("button", { name: FOLD });
+      const headings = within(dialog)
+        .getAllByRole("heading", { level: 3 })
+        .map((heading) => heading.textContent);
+      const at = headings.indexOf(FOLD);
+      expect(headings.slice(at - 1, at + 2)).toEqual(["Evidence", FOLD, "Related reports"]);
+      expect(fold).toHaveAttribute("aria-expanded", "false");
+      expect(getRevisionRuns).not.toHaveBeenCalled();
+      await userEvent.click(fold);
+      const table = await within(dialog).findByRole("table", { name: "Served revisions" });
+      expect(within(within(table).getByRole("rowheader")).getByText("Reported")).toBeVisible();
+      expect(vi.mocked(getRevisionRuns).mock.calls).toEqual([
+        [SCOPE, { reportId: "rep-1", since: expect.any(String), limit: 10, runNamespaces: [] }],
+      ]);
+      // Another report opened in this one's place starts folded and reads nothing.
+      await userEvent.click(within(dialog).getByRole("button", { name: "rep-2" }));
+      await waitFor(() => expect(query("report")).toBe("rep-2"));
+      await waitFor(() =>
+        expect(within(dialog).getByRole("button", { name: FOLD })).toHaveAttribute("aria-expanded", "false"),
+      );
+      expect(getRevisionRuns).toHaveBeenCalledTimes(1);
+    });
+
+    // Fails when an open section keeps the answer it read before an act changed the report:
+    // its marks, its report counts and the server's sentence are the report's as it was.
+    it("an act on the report folds the section, and opening it reads again", async () => {
+      vi.mocked(getRevisionRuns).mockResolvedValue(served);
+      let held = report("rep-1", DOCUMENT);
+      vi.mocked(getReport).mockImplementation(async () => ({ found: true, report: held }));
+      vi.mocked(updateReport).mockImplementation(async () => {
+        held = { ...held, state: "taken", version: 2, assignee: "o@example.com", updated_at: "2026-11-04T10:00:00Z" };
+        return { report_id: "rep-1", state: "taken", version: 2 };
+      });
+      render(<ReportDrawer {...SCOPE} reportId="rep-1" onClose={onClose} onOpen={onOpen} />);
+      const dialog = await screen.findByRole("dialog", { name: "Problem report" });
+      await userEvent.click(await within(dialog).findByRole("button", { name: FOLD }));
+      await within(dialog).findByRole("table", { name: "Served revisions" });
+      await userEvent.click(within(dialog).getByRole("button", { name: "Take" }));
+      await waitFor(() =>
+        expect(within(dialog).getByRole("button", { name: FOLD })).toHaveAttribute("aria-expanded", "false"),
+      );
+      expect(within(dialog).queryByRole("table", { name: "Served revisions" })).toBeNull();
+      expect(getRevisionRuns).toHaveBeenCalledTimes(1);
+      await userEvent.click(within(dialog).getByRole("button", { name: FOLD }));
+      await within(dialog).findByRole("table", { name: "Served revisions" });
+      expect(getRevisionRuns).toHaveBeenCalledTimes(2);
+    });
+
+    // Fails when a report with no revision to list offers the section: the read would
+    // answer that the report names none.
+    it("a report that names no revision has no such section", async () => {
+      const noItem = await open({ kind: "missing", target_kind: "", target_key: "", target_agent: "" });
+      expect(within(noItem).queryByRole("button", { name: FOLD })).toBeNull();
+      cleanup();
+      const noRevision = await open({ target_version_text: "" });
+      expect(within(noRevision).queryByRole("button", { name: FOLD })).toBeNull();
+      expect(getRevisionRuns).not.toHaveBeenCalled();
+    });
+
+    // Fails when a server that lacks the read leaves an open heading over nothing, or the
+    // heading the person pressed goes away.
+    it("a server that does not know the read says so under the heading", async () => {
+      vi.mocked(getRevisionRuns).mockRejectedValue(new ApiError({ status: 404, message: "Not Found" }));
+      const dialog = await open(DOCUMENT);
+      await userEvent.click(within(dialog).getByRole("button", { name: FOLD }));
+      expect(
+        await within(dialog).findByText(
+          "This server is a release behind and cannot list the runs of a revision yet. Try again after the upgrade.",
+        ),
+      ).toBeVisible();
+      expect(within(dialog).getByRole("button", { name: FOLD })).toHaveAttribute("aria-expanded", "true");
+      expect(within(dialog).queryByRole("alert")).toBeNull();
+    });
   });
 
   // Fails when a report that is not there, or not the caller's, opens a dialog or says which

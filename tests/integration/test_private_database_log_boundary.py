@@ -10,6 +10,10 @@ import pytest
 
 from tests.integration._resources import ch_client_from_env, unique_org
 
+pytestmark = pytest.mark.lite_differs(
+    "SQL access and the analyst user are separate ClickHouse users, which chDB does not have"
+)
+
 
 async def test_native_private_query_log_is_inaccessible_to_sql_and_analyst(
     control_plane_url, mint_test_token, monkeypatch, tmp_path

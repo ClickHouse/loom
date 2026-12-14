@@ -115,6 +115,27 @@ def test_match_never_returns_a_high_procedure(monkeypatch: pytest.MonkeyPatch) -
     assert [m.memory_key for m in out.matches] == ["p:auth"]
 
 
+def test_match_sent_an_empty_user_reads_the_row_add_stored_under_the_default(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`procedure.add` stores its row under `-` for a request that sends an empty user
+    or session, so a match sent the same reads the candidates' rows under `-`: a lookup
+    under the empty string finds no row and the match answers nothing."""
+    from server.memory.api.models_procedure import ProcedureMatchInput
+    from server.memory.app.procedure import handle_procedure_match
+
+    _stub_search_and_bulk(monkeypatch, {}, ["p:auth"])
+
+    async def _rows(ident: Any, keys: list[str], **_: Any) -> list[Any]:
+        stored = (ident.user_id, ident.session_id) == ("-", "-")
+        return [NS(memory_key=k, value=_value("auth"), expires_at=None) for k in keys if stored]
+
+    monkeypatch.setattr("server.memory.store.get_many_by_keys", _rows)
+    sent = ProcedureMatchInput(org="o", namespace="ns", situation="x", user_id="", session_id="")
+    out = asyncio.run(handle_procedure_match(sent))
+    assert [m.memory_key for m in out.matches] == ["p:auth"]
+
+
 def test_match_surfaces_fail_prone_steps_as_pitfalls(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.memory.api.models_procedure import ProcedureMatchInput
     from server.memory.app.procedure import handle_procedure_match
@@ -151,7 +172,13 @@ def test_locate_reads_graph_and_renders_neighbourhood(monkeypatch: pytest.Monkey
 
     async def _get(inp: Any) -> Any:
         assert inp.memory_key == "p:ship"
-        return NS(value=_value("ship", total=2, ok=2, graph=graph), content_sha256="h")
+        return NS(
+            value=_value("ship", total=2, ok=2, graph=graph),
+            content_sha256="h",
+            agent=inp.agent,
+            user_id=inp.user_id,
+            session_id=inp.session_id,
+        )
 
     monkeypatch.setattr("server.memory.app.handlers.handle_memory_get", _get)
 
@@ -186,7 +213,13 @@ def _ledger_fixture(monkeypatch: pytest.MonkeyPatch, row_value: dict[str, Any]) 
     rec: dict[str, Any] = {"inserted": [], "sets": [], "unfolded": []}
 
     async def _get(inp: Any) -> Any:
-        return NS(value=row_value, content_sha256="h")
+        return NS(
+            value=row_value,
+            content_sha256="h",
+            agent=inp.agent,
+            user_id=inp.user_id,
+            session_id=inp.session_id,
+        )
 
     async def _set(inp: Any) -> Any:
         rec["sets"].append(inp.value)
@@ -668,6 +701,61 @@ def test_revise_refuses_identical_and_rejected_topologies(monkeypatch: pytest.Mo
     assert out.revision == 2
 
 
+def test_revise_at_a_digest_refuses_a_procedure_that_serves_another_graph(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a revision written against one graph is applied to a procedure that
+    serves another, or when the digest it was written against refuses it."""
+    from server.core.errors import PreconditionFailedError
+    from server.memory.api.models_procedure import ProcedureReviseInput
+    from server.memory.app.procedure_evolve import handle_procedure_revise
+    from server.memory.domain.procedure_graph import ProcedureGraph, graph_digest
+
+    row = _value("ship", graph=_graph_ab())
+    rec = _ledger_fixture(monkeypatch, row)
+    serving = graph_digest(ProcedureGraph.model_validate(row["graph"]))
+    proposed = _graph_ab(extra=True)
+
+    def revision(at: str) -> ProcedureReviseInput:
+        revise = ProcedureReviseInput(org="o", namespace="ns", memory_key="p:ship", graph=proposed)
+        revise._if_digest = at
+        return revise
+
+    moved = graph_digest(ProcedureGraph.model_validate(proposed))
+    with pytest.raises(PreconditionFailedError) as refused:
+        asyncio.run(handle_procedure_revise(revision(moved)))
+    assert refused.value.extra["reason"] == "target_changed"
+    assert rec["sets"] == [] and row["revision"] == 1
+    out = asyncio.run(handle_procedure_revise(revision(serving)))
+    assert (out.revision, out.outcome, len(rec["sets"])) == (2, "opened", 1)
+
+
+def test_a_revise_body_cannot_set_the_trace_or_the_digest_condition() -> None:
+    """Fails when a wire `procedure.revise` body sets either private attribute, over the
+    HTTP transport's validation or the MCP tool's schema."""
+    import json
+
+    from server.memory.api.models_procedure import ProcedureReviseInput
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport.arg_check import unknown_args
+    from server.transport.mcp_schemas import model_schema
+
+    model = OPERATIONS_BY_NAME["procedure.revise"].input_model
+    assert model is ProcedureReviseInput
+    forged = {"_trace": "correction:c1:steps", "_if_digest": "0" * 16}
+    forged.update(trace="correction:c1:steps", if_digest="0" * 16)
+    body = {"org": "o", "namespace": "ns", "memory_key": "p:ship", "graph": _graph_ab()}
+    # Both transports build the input with `model_validate` of the request's arguments.
+    for parsed in (
+        model.model_validate({**body, **forged}),
+        model.model_validate_json(json.dumps({**body, **forged})),
+    ):
+        assert (parsed._trace, parsed._if_digest) == ("", "")
+    assert set(unknown_args(model, {**body, **forged})) == set(forged)
+    for schema in (model.model_json_schema(), model_schema(model)):
+        assert not set(forged) & set(schema["properties"])
+
+
 def _pending_row() -> dict[str, Any]:
     row = _value("ship", total=10, ok=9, graph=_graph_ab(extra=True))
     row["revision"] = 2
@@ -951,7 +1039,13 @@ def test_locate_reports_loop_and_attaches_failure_notes(monkeypatch: pytest.Monk
     row["run_stats_by_agent"] = {"coder": {"total": 2, "ok": 1}}
 
     async def _get(inp: Any) -> Any:
-        return NS(value=row, content_sha256="h")
+        return NS(
+            value=row,
+            content_sha256="h",
+            agent=inp.agent,
+            user_id=inp.user_id,
+            session_id=inp.session_id,
+        )
 
     async def _notes(**kw: Any) -> list[dict[str, Any]]:
         return [

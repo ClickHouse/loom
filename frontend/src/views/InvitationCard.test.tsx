@@ -214,14 +214,22 @@ describe("InvitationCard", () => {
       404,
       "RESOURCE_NOT_FOUND",
       "this invitation link admits nobody now: it is used, cancelled or expired, its namespace is deleted, or its maker no longer stands behind it; ask for a new one",
+      "This invitation link admits nobody now: it is used, cancelled or expired, its namespace is deleted, or its maker no longer stands behind it; ask for a new one.",
     ],
-    [422, "VALIDATION_FAILED", "an invitation is accepted by a person, signed in as themselves"],
-  ])("says why a refused link is refused and offers only Close (%i %s)", async (status, code, message) => {
+    [
+      422,
+      "VALIDATION_FAILED",
+      "an invitation is accepted by a person, signed in as themselves",
+      "An invitation is accepted by a person, signed in as themselves.",
+    ],
+  ])("says why a refused link is refused and offers only Close (%i %s)", async (status, code, message, shown) => {
     vi.mocked(acceptInvite).mockRejectedValue(new ApiError({ status, code, message }));
     const user = userEvent.setup();
     opened();
     await user.click(screen.getByRole("button", { name: "Accept invitation" }));
-    expect(await screen.findByText(message, { exact: false })).toBeInTheDocument();
+    // The server's reason alone, as a sentence, with no generic lead-in before it.
+    expect(await screen.findByText(shown)).toBeInTheDocument();
+    expect(screen.queryByText(/Not found/)).toBeNull();
     expect(screen.queryByRole("button", { name: "Accept invitation" })).toBeNull();
     expect(sessionStorage.getItem(INVITE_LINK)).toBeNull();
     expect(useStore.getState().identity?.namespace).toBe("home");

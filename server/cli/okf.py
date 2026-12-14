@@ -38,6 +38,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import json
 import math
 import sys
 from collections import Counter
@@ -46,13 +47,15 @@ from pathlib import Path
 from typing import Any
 
 from server.cli._client import (
-    DEFAULT_BASE_URL,
-    default_base_url,
+    NOT_SIGNED_IN,
+    add_client_options,
+    connect,
     error_line,
     jwt_claims,
     refused_for_agent,
-    resolve_token,
+    renewed,
 )
+from server.cli._proposed import stored_as_proposal, waiting_lines
 from server.core.datetimes import naive_utc_now as _now
 from server.core.datetimes import to_naive_utc
 from server.core.hashing import sha256_value
@@ -93,14 +96,13 @@ _BULK_FIELDS = ["valid_to", "source_class", "content_sha256", "entities"]
 
 
 def _resolve_token(args: argparse.Namespace) -> str:
-    token, source = resolve_token(args.token)
+    """The token `connect` resolved, with `args.server_url` set to its server; exit 2
+    without one."""
+    token, source = connect(args)
     if refused_for_agent(source):
         sys.exit(2)
     if not token:
-        print(
-            "No token: pass --token, set $LOOM_API_KEY, or write one to ~/.loom/token",
-            file=sys.stderr,
-        )
+        print(f"{NOT_SIGNED_IN}, or pass --token or set LOOM_API_KEY", file=sys.stderr)
         sys.exit(2)
     return token
 
@@ -113,12 +115,45 @@ def _resolve_org(args: argparse.Namespace, token: str) -> str:
     return org
 
 
+class _OpRefused(RuntimeError):
+    """A non-200 answer: its printed line, with the error envelope's `code` and `detail`
+    for a caller that counts one refusal apart or reads a field the line cuts."""
+
+    def __init__(self, line: str, raw: bytes) -> None:
+        super().__init__(line)
+        try:
+            detail = json.loads(raw or b"{}").get("detail")
+        except (ValueError, AttributeError):
+            detail = None
+        self.detail: dict[str, Any] = detail if isinstance(detail, dict) else {}
+        self.code = str(self.detail.get("code") or "")
+
+
+def _suite_refusal(e: RuntimeError) -> str:
+    """The line of a write a required regression suite refused: the suite and the hash
+    to record results under, read from `detail.held` because the capped error line can
+    cut the hash. '' for any other failure."""
+    if not isinstance(e, _OpRefused) or e.code != "CHECKS_REQUIRED":
+        return ""
+    held = e.detail.get("held") or [{}]
+    first = held[0] if isinstance(held[0], dict) else {}
+    return (
+        f"held by required regression suite {first.get('suite', '')!r} "
+        f"(revision {first.get('revision', '')}): record passing results for content hash "
+        f"{first.get('content_sha256', '')} with knowledge.suites.submit_results, "
+        "then import again"
+    )
+
+
 class _Client:
     def __init__(self, base_url: str, token: str) -> None:
         import httpx
 
+        # Kept beside the client: `renewed` is asked with the token a call was sent with
+        # and the URL as it was given, which httpx rewrites (host case, a default port).
+        self._base, self._token = base_url.rstrip("/"), token
         self._c = httpx.AsyncClient(
-            base_url=base_url.rstrip("/"),
+            base_url=self._base,
             timeout=60.0,
             headers={"Authorization": f"Bearer {token}", "Content-Type": "application/json"},
         )
@@ -127,15 +162,24 @@ class _Client:
         """The op's JSON object. Every failure is a RuntimeError — no answer, a
         non-200 (named by its error envelope, never the raw body, which can
         quote the concept's content back), a body that is not JSON — so an
-        import counts it against the one concept, link or batch and goes on."""
+        import counts it against the one concept, link or batch and goes on. A 401 to
+        a `loom login` session's token is answered by one refresh and one resend."""
         import httpx
 
         try:
+            sent = self._token
             r = await self._c.post(f"/v1/{op}", json=body)
+            if r.status_code == 401 and (
+                token := await asyncio.to_thread(renewed, sent, f"{self._base}/v1/{op}")
+            ):
+                self._token = token
+                self._c.headers["Authorization"] = f"Bearer {token}"
+                r = await self._c.post(f"/v1/{op}", json=body)
         except httpx.HTTPError as e:
             raise RuntimeError(f"{op} → no answer ({type(e).__name__}: {e})") from e
         if r.status_code != 200:
-            raise RuntimeError(f"{op} → {error_line(r.status_code, r.reason_phrase, r.content)}")
+            line = f"{op} → {error_line(r.status_code, r.reason_phrase, r.content)}"
+            raise _OpRefused(line, r.content)
         try:
             data = r.json()
         except ValueError as e:
@@ -955,9 +999,12 @@ async def _import_concepts(
     args: argparse.Namespace,
     planned: list[tuple[okf.Concept, dict[str, Any]]],
     live: dict[tuple[str, str], dict[str, Any]],
+    waiting: list[str],
 ) -> Counter[str]:
     """memory.set per changed or new concept (conflict detection, blacklist and audit
-    apply); `--verify` re-attests human-verified concepts as the caller."""
+    apply); `--verify` re-attests human-verified concepts as the caller. A write the
+    server stored as a proposal is counted apart from the written ones and its key joins
+    `waiting`."""
     n: Counter[str] = Counter()
     for c, payload in planned:
         bundle_actor = okf.human_verified_actor(c)
@@ -986,7 +1033,15 @@ async def _import_concepts(
             res = await client.post("memory.set", payload)
         except RuntimeError as e:
             n["failed"] += 1
-            print(f"  ✗ {c.path}: {e}", file=sys.stderr)
+            refusal = _suite_refusal(e)
+            if refusal:
+                n["checks_required"] += 1
+                print(f"  ✗ {c.path}: {refusal}", file=sys.stderr)
+            else:
+                if isinstance(e, _OpRefused) and e.code == "KEY_HOLDS_FACT":
+                    # A failure counted apart; the server's line names the remedy.
+                    n["over_fact"] += 1
+                print(f"  ✗ {c.path}: {e}", file=sys.stderr)
             continue
         verdict = res.get("conflict_verdict")
         if verdict == "merge":
@@ -994,7 +1049,12 @@ async def _import_concepts(
             # sends it again.
             n["merged"] += 1
             continue
-        n["written"] += 1
+        if stored_as_proposal(res):
+            # Stored, and served to nobody until a review accepts it.
+            n["proposed"] += 1
+            waiting.append(payload["memory_key"])
+        else:
+            n["written"] += 1
         # The judge runs after the write unless asked to wait: its conflicts arrive as pending.
         if verdict in ("conflict", "pending"):
             n[verdict] += 1
@@ -1189,7 +1249,9 @@ def _print_import_summary(
     digests: int,
     *,
     prune_skipped: bool,
+    waiting: list[str],
 ) -> None:
+    """The keys of the writes stored as proposals, then the summary as the last line."""
     would = " would be" if args.dry_run else ""
     if args.dry_run:
         head = (
@@ -1198,10 +1260,18 @@ def _print_import_summary(
             f"written to {org}/{args.namespace}"
         )
     else:
+        stored = n["proposed"]
+        proposals = f"{stored} stored as {'a proposal' if stored == 1 else 'proposals'}, "
         head = (
-            f"{rows} rows from the bundle into {org}/{args.namespace}: "
-            f"{n['written']} written, {n['unchanged']} unchanged, {n['failed']} failed"
+            f"{rows} rows from the bundle into {org}/{args.namespace}: {n['written']} written, "
+            f"{proposals if stored else ''}{n['unchanged']} unchanged, {n['failed']} failed"
         )
+        refusals = (
+            ("checks_required", "refused by a required suite"),
+            ("over_fact", "over an accepted fact"),
+        )
+        if refused := [f"{n[count]} {why}" for count, why in refusals if n[count]]:
+            head += f" ({', '.join(refused)})"
         if n["merged"]:
             head += f", {n['merged']} merged into another key"
         head += (
@@ -1233,6 +1303,8 @@ def _print_import_summary(
         if n["prune_failed"]:
             notes.append(f"{n['prune_failed']} failed")
         parts.append(f"{n['pruned']}{would} pruned" + (f" ({', '.join(notes)})" if notes else ""))
+    for line in waiting_lines(waiting, args.namespace):
+        print(line)
     print(", ".join(parts))
 
 
@@ -1274,6 +1346,7 @@ def _cmd_import_okf(args: argparse.Namespace) -> int:
         planned = _one_per_row(concepts, org, args)
         links, unresolved = okf.resolve_relates_to(concepts)
         n: Counter[str] = Counter()
+        waiting: list[str] = []
         async with _Client(args.server_url, token) as client:
             live_edges: set[tuple[str, str, str]] = set()
             try:
@@ -1294,7 +1367,7 @@ def _cmd_import_okf(args: argparse.Namespace) -> int:
                     str(claims.get("sub") or ""), is_service_account=claims.get("sa") is True
                 )
                 n.update(await _prune(client, org, args, live, keep, actor))
-            n.update(await _import_concepts(client, org, args, planned, live))
+            n.update(await _import_concepts(client, org, args, planned, live, waiting))
             if not args.no_links:
                 n.update(await _import_links(client, org, args, links, unresolved, live_edges))
             if (ev_chunks or ev_digests) and not args.dry_run:
@@ -1316,6 +1389,7 @@ def _cmd_import_okf(args: argparse.Namespace) -> int:
             len(ev_chunks),
             len(ev_digests),
             prune_skipped=prune_skipped,
+            waiting=waiting,
         )
         failures = ("failed", "links_failed", "prune_failed", "evidence_failed", "verify_failed")
         return 1 if any(n[k] for k in failures) else 0
@@ -1342,12 +1416,7 @@ def _cmd_okf_lint(args: argparse.Namespace) -> int:
 
 
 def _common(p: argparse.ArgumentParser) -> None:
-    p.add_argument(
-        "--server-url",
-        default=default_base_url(),
-        help=f"Server URL (default: $LOOM_BASE_URL, ~/.loom/config.json url, {DEFAULT_BASE_URL})",
-    )
-    p.add_argument("--token", default=None, help="JWT (default: $LOOM_API_KEY, ~/.loom/token)")
+    add_client_options(p)
     p.add_argument("--org", default=None, help="Org (default: the token's `org` claim)")
     p.add_argument("--namespace", required=True, help="Namespace to export, or to import into")
 

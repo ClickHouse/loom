@@ -33,6 +33,7 @@ from server.core.datetimes import UNIX_EPOCH
 from server.core.datetimes import utc_now as _now
 from server.identity.app.request_scope import request_narrowed
 from server.identity.domain.read_scope import ReadFilters
+from server.operations.base import Role
 from server.tasks.api.models_task import (
     InboxPayload,
     PolicyPayload,
@@ -59,6 +60,14 @@ def _err(status: int, code: str, message: str, **extra: Any) -> HTTPException:
     detail: dict[str, Any] = {"code": code, "message": message}
     detail.update(extra)
     return HTTPException(status_code=status, detail=detail)
+
+
+async def _role_refused(message: str, role: Role, org: str, namespace: str) -> HTTPException:
+    """`authz.scope_refusal` as the tasks plane answers: an HTTPException."""
+    from server.auth.authz import scope_refusal
+
+    refused = await scope_refusal(message, role, org, namespace)
+    return _err(403, "AUTH_INSUFFICIENT", refused.message)
 
 
 def _not_found() -> HTTPException:
@@ -206,7 +215,6 @@ def _owner_refusal(unverified: bool) -> None:
 async def _in_scope(org: str, namespace: str, *, write: bool, hides_answer: bool = True) -> bool:
     """`row_in_scope` at the role a side needs (`hides_answer`: see there)."""
     from server.auth.authz import row_in_scope
-    from server.operations.base import Role
 
     return await row_in_scope(
         org, namespace, Role.WRITER if write else Role.VIEWER, hides_answer=hides_answer
@@ -215,15 +223,16 @@ async def _in_scope(org: str, namespace: str, *, write: bool, hides_answer: bool
 
 async def _require_owner_side(org: str, namespace: str) -> None:
     if not await _in_scope(org, namespace, write=True):
-        raise _err(403, "AUTH_INSUFFICIENT", "not a writer on the inbox's owner namespace")
+        message = "not a writer on the inbox's owner namespace"
+        raise await _role_refused(message, Role.WRITER, org, namespace)
 
 
 async def _require_admin_side(org: str, namespace: str) -> None:
     from server.auth.authz import row_in_scope
-    from server.operations.base import Role
 
     if not await row_in_scope(org, namespace, Role.ADMIN):
-        raise _err(403, "AUTH_INSUFFICIENT", "not an admin of the inbox's owner namespace")
+        message = "not an admin of the inbox's owner namespace"
+        raise await _role_refused(message, Role.ADMIN, org, namespace)
 
 
 def _is_poster(task: TaskRow, subject: str) -> bool:

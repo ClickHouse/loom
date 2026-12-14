@@ -7,7 +7,6 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-import time
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
 from typing import Any
@@ -15,6 +14,7 @@ from typing import Any
 from server.core import leases
 from server.core.ch import get_client, own_write_reads
 from server.core.errors import OverloadedError, PreconditionFailedError
+from server.core.ttl_cache import TtlCache
 from server.core.versions import next_version
 from server.identity.api.models_namespace_catalog import (
     NamespaceListCategoriesInput,
@@ -32,7 +32,9 @@ from server.identity.api.models_namespace_catalog import (
 )
 from server.settings import settings
 
-_taxonomy_cache: dict[tuple[Any, ...], tuple[float, NamespaceTaxonomyOutput]] = {}
+_taxonomy_cache: TtlCache[tuple[Any, ...], NamespaceTaxonomyOutput] = TtlCache(
+    lambda: settings.namespace_taxonomy_ttl_s, name="identity.taxonomy", maxsize=512
+)
 
 
 def reset_taxonomy_cache() -> None:
@@ -76,8 +78,8 @@ async def handle_namespace_taxonomy(
     )
     if nsv is not None:
         hit = _taxonomy_cache.get(memo_key)
-        if hit is not None and hit[0] > time.monotonic():
-            return hit[1].model_copy(deep=True)
+        if hit is not None:
+            return hit.model_copy(deep=True)
     # The memo is per process, and the dashboard's Graph opens land on several. A state row
     # keyed by the namespace version holds the answer the first process computed
     # (7 statements, 9.4 MB, 111 ms) so the others read 20 kB instead. Only a caller that
@@ -85,12 +87,7 @@ async def handle_namespace_taxonomy(
     published = await _published_taxonomy(input, nsv) if nsv is not None else None
     out = published if published is not None else await _compute_taxonomy(ch, input)
     if nsv is not None:
-        if len(_taxonomy_cache) > 512:
-            _taxonomy_cache.clear()
-        _taxonomy_cache[memo_key] = (
-            time.monotonic() + settings.namespace_taxonomy_ttl_s,
-            out.model_copy(deep=True),
-        )
+        _taxonomy_cache.put(memo_key, out.model_copy(deep=True))
         if published is None:
             await _publish_taxonomy(input, nsv, out)
     return out

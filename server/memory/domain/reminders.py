@@ -21,18 +21,51 @@ MAX_ACCOUNTS = 20
 # For each `waiting` key that alone causes a post, the count at or above which it does.
 # A key without an entry is shown in the brief and causes nothing: `proposals_pending`
 # has none, since a queue in daily use always holds some. The oldest pending proposal
-# causes a post once it has waited the days a review is due in.
+# causes a post once it has waited the days a review is due in, and the oldest open mark
+# of a document section once it has alarmed that long. One critical audit
+# finding, one validation error, or finding counts that stopped being stored cause one,
+# and so does one schema check that failed or went out of date. One source with withheld
+# copies causes one: its copies are deleted days later, inside the reminder's week. The
+# time of that deletion has no entry and alone causes nothing.
 # not a setting: a posted brief keeps the counts it was posted with, whatever the values
-TRIGGERS: dict[str, int] = {"proposals_oldest_days": 14, "reports_open": 1, "drafts_pending": 1}
+TRIGGERS: dict[str, int] = {
+    "proposals_oldest_days": 14,
+    "stale_sections_oldest_days": 14,
+    "reports_open": 1,
+    "drafts_pending": 1,
+    "audit_critical": 1,
+    "validate_errors": 1,
+    "findings_not_stored": 1,
+    "schema_checks_failing": 1,
+    "sources_withheld": 1,
+}
 # The `waiting` keys the objective has words for, one and many, in the order it lists
 # them. A key without an entry is written as its count and its name.
 WAITING_WORDS: dict[str, tuple[str, str]] = {
     "proposals_pending": ("pending proposal", "pending proposals"),
     "reports_open": ("open report", "open reports"),
     "drafts_pending": ("draft to review", "drafts to review"),
+    # every open mark, moved code and labelled body changes too: not all are stale
+    "stale_sections": ("document section to recheck", "document sections to recheck"),
+    "audit_critical": ("critical audit finding", "critical audit findings"),
+    "validate_errors": ("validation error", "validation errors"),
+    "schema_checks_failing": (
+        "schema check failed or went out of date",
+        "schema checks failed or went out of date",
+    ),
 }
-# The key the proposals clause states in brackets; it has no clause of its own.
+# The keys that are flags, each with the clause it adds when set, after the counted ones.
+WAITING_FLAGS: dict[str, str] = {"findings_not_stored": "daily findings are no longer stored"}
+# The keys a clause states in brackets, the days its oldest has waited, by the key of
+# the clause; neither has a clause of its own.
 OLDEST_PROPOSAL = "proposals_oldest_days"
+OLDEST_STALE = "stale_sections_oldest_days"
+OLDEST: dict[str, str] = {"proposals_pending": OLDEST_PROPOSAL, "stale_sections": OLDEST_STALE}
+# The sources clause: the number of assigned sources whose copies are withheld, and the
+# earliest time one of them is deleted, in epoch seconds, which the clause states in
+# brackets as a UTC date and which has no clause of its own.
+SOURCES_WITHHELD = "sources_withheld"
+SOURCES_DELETE_AT = "sources_delete_at"
 # The states that wait for a person, in the order the brief counts them.
 WAITING_STATES: tuple[str, ...] = tuple(s for s in STATES if s != "current")
 # Each state as the objective words it: the dashboard's label, in lower case
@@ -76,7 +109,8 @@ def objective(
 ) -> str:
     """One sentence: a clause for each count above zero, the states first, then the
     items nobody can act on, then the `waiting` keys: those of `WAITING_WORDS` in its
-    order, then every other key by name, as its count and its name."""
+    order, the flags of `WAITING_FLAGS`, the sources with withheld copies, then every
+    other key by name, as its count and its name."""
     clauses = [
         f"{by_state[state]} {STATE_WORDS[state]}"
         for state in WAITING_STATES
@@ -88,20 +122,36 @@ def objective(
         n = waiting.get(key, 0)
         if n > 0:
             clauses.append(f"{n} {one if n == 1 else many}" + _oldest(key, waiting))
+    clauses += [words for key, words in WAITING_FLAGS.items() if waiting.get(key, 0) > 0]
+    clauses += _sources(waiting)
+    worded = {*WAITING_WORDS, *WAITING_FLAGS, *OLDEST.values(), SOURCES_WITHHELD, SOURCES_DELETE_AT}
     clauses += [
         f"{n} {key.replace('_', ' ')}"
         for key, n in sorted(waiting.items())
-        if n > 0 and key not in WAITING_WORDS and key != OLDEST_PROPOSAL
+        if n > 0 and key not in worded
     ]
     return f"Waiting in {namespace}: {', '.join(clauses)}."
 
 
 def _oldest(key: str, waiting: Mapping[str, int]) -> str:
-    """What the proposals clause adds: the days the oldest has waited, when any."""
-    days = waiting.get(OLDEST_PROPOSAL, 0)
-    if key != "proposals_pending" or days <= 0:
+    """What a clause of `OLDEST` adds: the days its oldest has waited, when any."""
+    days = waiting.get(OLDEST[key], 0) if key in OLDEST else 0
+    if days <= 0:
         return ""
     return f" (oldest {days} {'day' if days == 1 else 'days'})"
+
+
+def _sources(waiting: Mapping[str, int]) -> list[str]:
+    """The clause of the sources with withheld copies, when any, with the UTC date the
+    first deletion is due on when the map holds its time."""
+    n = waiting.get(SOURCES_WITHHELD, 0)
+    if n <= 0:
+        return []
+    clause = f"{n} {'source' if n == 1 else 'sources'} with withheld copies"
+    at = waiting.get(SOURCES_DELETE_AT, 0)
+    if at <= 0:
+        return [clause]
+    return [f"{clause} (first deletion due {datetime.fromtimestamp(at, UTC).date().isoformat()})"]
 
 
 def brief(

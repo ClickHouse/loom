@@ -297,52 +297,8 @@ def test_sample_context_is_collected_outside_the_cost_call(
 
 
 @pytest.mark.parametrize("raises", [False, True])
-def test_document_cpu_samples_surround_the_original_timed_call(
+def test_document_cpu_times_the_original_call_untraced(
     monkeypatch: pytest.MonkeyPatch, raises: bool
-) -> None:
-    from types import SimpleNamespace
-
-    from tests.unit import test_document_extraction as document
-
-    clocks = iter([3.0, 5.0])
-    monkeypatch.setattr(document, "time", SimpleNamespace(process_time=lambda: next(clocks)))
-    snapshots: list[str] = []
-    inside = False
-    real = code_fixtures.linear_sample_context
-
-    def snapshot() -> dict[str, object]:
-        assert not inside
-        snapshots.append("boundary")
-        return real()
-
-    monkeypatch.setattr(document, "linear_sample_context", snapshot, raising=False)
-    failure = RuntimeError("private cost failure")
-
-    def cost() -> None:
-        nonlocal inside
-        inside = True
-        try:
-            assert sys.gettrace() is None
-            if raises:
-                raise failure
-        finally:
-            inside = False
-
-    samples: list[dict[str, object]] = []
-    if raises:
-        with pytest.raises(RuntimeError) as error:
-            document._cpu(cost, samples=samples)
-        assert error.value is failure
-    else:
-        assert document._cpu(cost, samples=samples) == 2.0
-    assert snapshots == ["boundary", "boundary"]
-    assert len(samples) == 1
-    assert samples[0]["after"]["thread_cpu_ns"] >= samples[0]["before"]["thread_cpu_ns"]
-    assert "private cost failure" not in json.dumps(samples)
-
-
-def test_document_cpu_without_samples_does_not_collect_context(
-    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from types import SimpleNamespace
 
@@ -352,38 +308,70 @@ def test_document_cpu_without_samples_does_not_collect_context(
     monkeypatch.setattr(document, "time", SimpleNamespace(process_time=lambda: next(clocks)))
 
     def forbidden() -> dict[str, object]:
-        pytest.fail("A caller without diagnostics must not collect context")
+        pytest.fail("_cpu collects no sample context")
 
-    monkeypatch.setattr(document, "linear_sample_context", forbidden, raising=False)
-    assert document._cpu(lambda: None) == 2.0
+    monkeypatch.setattr(code_fixtures, "linear_sample_context", forbidden)
+    failure = RuntimeError("private cost failure")
+
+    def cost() -> None:
+        assert sys.gettrace() is None
+        if raises:
+            raise failure
+
+    if raises:
+        with pytest.raises(RuntimeError) as error:
+            document._cpu(cost)
+        assert error.value is failure
+    else:
+        assert document._cpu(cost) == 2.0
 
 
-def test_sql_failure_keeps_the_complete_sample_context(
+def test_sql_failure_keeps_the_sample_context_around_each_split(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from types import SimpleNamespace
+
+    from loom_extractor import sql
     from tests.unit import test_document_extraction as document
 
-    values = iter([1.0, 25.0])
-    recorded: list[dict[str, object]] = []
+    # Each timed split reads the clock twice: 1 s for 10,000 statements, 40 s for 160,000.
+    clocks = iter([0.0, 1.0, 0.0, 40.0] * 3)
+    monkeypatch.setattr(document, "time", SimpleNamespace(process_time=lambda: next(clocks)))
+    inside = False
+    splits: list[int] = []
 
-    def cpu(fn: object, *, samples: list[dict[str, object]]) -> float:
-        context = {
-            "before": {"thread_cpu_ns": len(recorded)},
-            "after": {"thread_cpu_ns": len(recorded) + 1},
-        }
-        samples.append(context)
-        recorded.append(context)
-        return next(values)
+    def spans(text: str, dialect: str) -> list[object]:
+        nonlocal inside
+        inside = True
+        try:
+            splits.append(text.count(";"))
+            return []
+        finally:
+            inside = False
 
-    monkeypatch.setattr(document, "_cpu", cpu)
+    real = code_fixtures.linear_sample_context
+    boundaries = 0
+
+    def snapshot() -> dict[str, object]:
+        nonlocal boundaries
+        assert not inside
+        boundaries += 1
+        return real()
+
+    monkeypatch.setattr(sql, "_spans", spans)
+    monkeypatch.setattr(code_fixtures, "linear_sample_context", snapshot)
     with pytest.raises(AssertionError) as error:
         document.test_one_line_sql_with_a_comment_after_every_semicolon_splits_in_linear_time()
-    assert json.loads(str(error.value.args[0]).splitlines()[0]) == {
-        "small_s": 1.0,
-        "large_s": 25.0,
-        "samples": recorded,
-    }
-    assert len(recorded) == 2
+    assert error.value.args[0] == (1.0, 40.0)
+    (note,) = [n for n in error.value.__notes__ if n.startswith("linear_cost_context=")]
+    context = json.loads(note.removeprefix("linear_cost_context="))
+    samples = context["samples"]
+    assert [s["cost_s"] for s in samples] == [1.0, 40.0] * 3  # over on every pair
+    assert all(s["after"]["thread_cpu_ns"] >= s["before"]["thread_cpu_ns"] for s in samples)
+    assert context["trace_active_at_failure"] is (sys.gettrace() is not None)
+    # The warm-up split is untimed; each timed one has a context on either side.
+    assert splits == [1] + [10_000, 160_000] * 3
+    assert boundaries == 2 * 6
 
 
 @pytest.mark.parametrize(

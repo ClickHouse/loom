@@ -2,7 +2,7 @@
 // in that view's chunk and the shell evaluates only the functions it calls. Importers
 // still import from `api.ts`.
 import { LONG_CALL_MS, getResponse, post, postFile } from "../api";
-import type { Identity, RequestOpts } from "../api";
+import type { Coverage, Identity, RequestOpts } from "../api";
 import { ApiError } from "../lib/errors";
 import type { Locator } from "../lib/locator";
 
@@ -34,6 +34,30 @@ export interface KnowledgeEntry {
    *  absent or null for a document without one, and from a server that serves neither. */
   source_link?: string | null;
   source_modified_at?: string | null;
+  // Living documents: each rides when set, named in `fields` or not; a server that predates
+  // them sends none.
+  /** Where the document's text is changed. */
+  text_owner?: TextOwner | null;
+  /** The open marks, the document level first, then by section order. */
+  marks?: MarkOut[];
+  /** The repositories (ids) whose code the document's sections track. */
+  tracks_code_in?: string[];
+  /** With `stale` or `mine`: the steward and the account that should act; "" for nobody. */
+  steward?: string | null;
+  responsible?: string | null;
+  /** How many anchor warnings the document's latest parse record holds. */
+  anchor_warnings?: number;
+  /** Hidden text: whether the extraction checked the file (null for text no extraction
+   *  checks), whether it holds a passage its original hid, who chose which passages agents
+   *  read, and whether a passage arrived since. Absent from a server that serves none. */
+  hidden_checked?: boolean | null;
+  holds_hidden_text?: boolean;
+  hidden_reviewed_by?: string;
+  hidden_new_since_review?: boolean;
+  /** The live document that replaces this one, as the caller may know of it. */
+  replaced_by?: ReplacedByOut | null;
+  /** The frontmatter properties; null while this revision is not parsed yet. */
+  properties?: Record<string, string> | null;
 }
 
 export interface KnowledgeListResponse {
@@ -41,6 +65,270 @@ export interface KnowledgeListResponse {
   next_cursor: string | null;
   /** The request fields the server did not know (a build a release behind names `namespaces`). */
   ignored_args?: string[];
+  /** The check state of each repository the rows name and, with `stale`, of each one the
+   *  places' documents describe: answered with no rows too. */
+  checked?: CheckStateOut[];
+  /** With `mine`, when nothing listed is the caller's to act on: why. */
+  mine_note?: string;
+}
+
+// ===== Living documents (server/knowledge/api/models_anchors.py) =====
+
+/** How a list counts a mark (`MarkOut.trust`): `back` is counted nowhere. */
+export type TrustClass = "possibly_stale" | "code_changed_body" | "code_moved" | "back";
+
+/** Where the document's text is changed. */
+export interface TextOwner {
+  kind: "loom" | "repository" | "source" | "file";
+  repo?: string;
+  /** The repository's display name (its trunk code namespace), the file's path and link. */
+  repo_name?: string;
+  repo_path?: string;
+  link?: string;
+  source_name?: string;
+  source_link?: string;
+}
+
+/** One document a page was built from. An unreadable one names nothing: no namespace,
+ *  address, title or revision. */
+export interface DerivedFromOut {
+  readable: boolean;
+  state: "live" | "revised" | "deleted" | "gone" | "returned";
+  namespace?: string;
+  source_uri?: string;
+  title?: string;
+  /** The revision the page was built from. */
+  revision?: number;
+  /** The source's revision now (revised, returned), or its last one (deleted). */
+  revision_now?: number;
+}
+
+/** One live document built from this one, which the caller reads. */
+export interface DerivedIntoOut {
+  namespace: string;
+  source_uri: string;
+  title: string;
+  /** The revision of this document it was built from. */
+  revision: number;
+  state: "live" | "revised" | "deleted";
+}
+
+/** The live document that replaces this one; an unreadable one names nothing. */
+export interface ReplacedByOut {
+  readable: boolean;
+  namespace?: string;
+  source_uri?: string;
+  title?: string;
+}
+
+/** One document this one replaces, declared by a write's `replaces` field or the
+ *  frontmatter; an unreadable one names nothing. */
+export interface ReplacesOut {
+  readable: boolean;
+  declared_by: "field" | "frontmatter";
+  namespace?: string;
+  source_uri?: string;
+  title?: string;
+  /** False once the replaced document was deleted (a rename). */
+  live?: boolean;
+}
+
+/** Opens a linked document (a source, a page built from this one, a replacement) in the
+ *  Library, by its address and namespace. */
+export type OpenDocument = (sourceUri: string, namespace: string) => void;
+
+/** A frontmatter `replaces` or `supersedes` entry stored but not linked. */
+export interface LinkWarningOut {
+  code: "replaces_unknown" | "bad_syntax" | "limit_exceeded";
+  key: "replaces" | "supersedes";
+  declared: string;
+  detail?: string;
+  /** The sentence to show, worded by the server. */
+  message: string;
+}
+
+/** Where the code is, or was. */
+export interface PlaceOut {
+  path: string;
+  name?: string;
+  start_line?: number;
+  end_line?: number;
+}
+
+/** How a mark or one of its parts closed. */
+export interface CloseOut {
+  at: string;
+  how: string;
+  by: string;
+  by_kind: "person" | "agent" | "worker" | "";
+  by_channel?: string;
+  note?: string;
+  revision?: number;
+  commit?: string;
+  commit_author?: string;
+}
+
+/** One anchor of a mark. */
+export interface PartOut {
+  key: string;
+  kind: "symbol" | "file" | "glob" | "derived_from";
+  channel?: "frontmatter" | "inline" | "automatic" | "";
+  declared?: string;
+  /** The frontmatter key that declared it; "" otherwise. */
+  declared_in?: string;
+  state: string;
+  repo?: string;
+  change_readable?: boolean;
+  change_kind?: "" | "signature" | "body";
+  latest_commit?: string;
+  latest_author?: string;
+  place?: PlaceOut | null;
+  /** Where the code was when the part opened. */
+  was?: PlaceOut | null;
+  opened_at: string;
+  returned_at?: string | null;
+  closed?: CloseOut | null;
+  /** A built-from part's source; null for a code part. */
+  source?: DerivedFromOut | null;
+}
+
+/** One stale episode of one section for one cause. */
+export interface MarkOut {
+  mark_id: string;
+  cause: "code" | "source";
+  /** The section's address; "" for the document level. */
+  section: string;
+  section_path?: string[];
+  state: string;
+  demotes: boolean;
+  sorts_last: boolean;
+  repos?: string[];
+  change_readable: boolean;
+  first_commit?: string;
+  latest_commit?: string;
+  latest_commit_author?: string;
+  since: string;
+  changed_at: string;
+  parts?: PartOut[];
+  /** What changed and where to fix the text, worded by the server. */
+  note?: string;
+  trust?: TrustClass;
+  /** Who can check a change the caller cannot read, worded by the server. */
+  cannot_check_note?: string;
+  /** knowledge.get only: the first line of the section's heading; 0 for the document level. */
+  line?: number;
+  /** In a history: how the mark closed; null while open. */
+  closed?: CloseOut | null;
+}
+
+/** One repository's check: whether the marks follow its code, and why not. */
+export interface CheckStateOut {
+  repo: string;
+  state: "checked" | "behind" | "failing" | "backfilling" | "not_checked";
+  reason?: string;
+  reason_text?: string;
+  name?: string;
+  code_namespace?: string;
+  checked_commit?: string;
+  documents_off?: boolean;
+  /** The state in one line, worded by the server. */
+  note?: string;
+}
+
+/** What one confirm entry did. */
+export interface ConfirmResultOut {
+  index: number;
+  section: string;
+  mark_id?: string;
+  /** `skipped`: another entry conflicted, so nothing of the call was written. */
+  result: "cleared" | "conflict" | "not_open" | "skipped";
+  latest_commit?: string;
+}
+
+/** One confirm entry: a section at the commit read, or a built-from page's changed source at
+ *  the revision read, or the mark whose sources are no longer available (after its
+ *  `seen_source` entries). */
+export interface ConfirmIn {
+  section: string;
+  seen_commit?: string;
+  seen_source?: { namespace: string; source_uri: string; revision: number; deleted: boolean };
+  mark_id?: string;
+}
+
+/** What `knowledge.update_metadata` answers the living-documents views. */
+export interface MetadataAnswer extends DocumentWriteAnswer {
+  ignored_args?: string[];
+}
+
+export interface ConfirmAnswer extends MetadataAnswer {
+  /** An entry's `conflict`: its section's code changed again since the commit it named,
+   *  which `note` words; nothing of the call was written. */
+  confirm_results?: ConfirmResultOut[];
+}
+
+/** One anchor of a document (`knowledge.outline`). The code details are blank for a caller
+ *  who cannot read the repository (`code_details` false). */
+export interface AnchorOut {
+  anchor_key: string;
+  section: string;
+  channel: "frontmatter" | "inline" | "automatic";
+  kind: "symbol" | "file" | "glob";
+  declared: string;
+  state: string;
+  tracks: boolean;
+  coverage_only?: "" | "glob" | "file_no_names" | "auto_off";
+  code_details?: boolean;
+  path?: string;
+  name?: string;
+  start_line?: number;
+  end_line?: number;
+  anchored_commit?: string;
+}
+
+export interface AnchorWarningOut {
+  code: string;
+  declared?: string;
+  section?: string;
+  /** What is wrong, in one sentence. */
+  text?: string;
+}
+
+/** The anchors of one document, as `knowledge.outline` serves them. */
+export interface DocumentAnchors {
+  found: boolean;
+  sections?: { anchors?: AnchorOut[] }[];
+  document_anchors?: AnchorOut[];
+  anchor_warnings?: AnchorWarningOut[];
+  anchors_current?: boolean;
+  automatic?: { allowed: boolean; off_by?: string; excluded_by?: string } | null;
+}
+
+/** A namespace's rules for its documents' anchors (`namespace.get`'s `document_rules`). */
+export interface DocumentRulesOut {
+  namespace: string;
+  /** The repository id its documents describe when they name none; "" for none. */
+  document_repo: string;
+  /** That repository's owner/name, for a caller who reads it. */
+  document_repo_name?: string;
+  /** The repository as the administrator wrote it (a URL as host/owner/name). */
+  document_repo_ref?: string;
+  document_auto_anchors: boolean;
+}
+
+/** One UTC day of a repository's open code marks. */
+export interface MarkTrendDay {
+  day: string;
+  open: number;
+  raised: number;
+  cleared: number;
+}
+
+/** One repository the namespace's documents describe that the caller reads. */
+export interface RepoAnchorTotals {
+  repo: string;
+  checked: CheckStateOut;
+  open_marks?: number | null;
+  trend?: MarkTrendDay[];
 }
 
 export async function listKnowledge(
@@ -57,7 +345,24 @@ export async function listKnowledge(
     namespaces?: string[];
     /** Newest first by upload (`ingested`, the default) or by the document's date at its
      *  source (`recent`); a cursor continues only in the order it was made in. */
-    order?: "ingested" | "recent";
+    order?: "ingested" | "recent" | "stale_since";
+    /** Only documents dated at or after `since` and at or before `until` (ISO 8601 with an
+     *  offset), by the date at the source, else the upload time. */
+    since?: string;
+    until?: string;
+    /** Leave out the documents carrying any one of these tags, as written. */
+    tagsNone?: string[];
+    /** Only documents with an open mark; with `repo`, the stale sections of that repository. */
+    stale?: boolean;
+    repo?: string;
+    /** Only documents the caller is responsible for. */
+    mine?: boolean;
+    /** Only the documents holding a passage their original hid. */
+    holdsHiddenText?: boolean;
+    /** Only documents whose frontmatter property equals the value, for every pair. */
+    propertyEquals?: Record<string, string>;
+    /** Leave out the documents a live document replaces. */
+    excludeReplaced?: boolean;
   } & RequestOpts = {},
 ): Promise<KnowledgeListResponse> {
   const body: Record<string, unknown> = {
@@ -67,16 +372,92 @@ export async function listKnowledge(
     tags: opts.tags || [],
     // Two or more must all match (a build that predates `tags_every` matches any one).
     ...((opts.tags?.length ?? 0) > 1 ? { tags_every: true } : {}),
+    // A build that predates `tags_none` lists those documents too and names the field in
+    // `ignored_args`.
+    ...(opts.tagsNone?.length ? { tags_none: opts.tagsNone } : {}),
     include_superseded: opts.include_superseded || false,
     limit: opts.limit || 100,
     ...(opts.uriPrefix?.length ? { uri_prefix: opts.uriPrefix } : {}),
     // The default order is sent as no key: the request a build without `order` reads.
-    ...(opts.order === "recent" ? { order: opts.order } : {}),
+    ...(opts.order && opts.order !== "ingested" ? { order: opts.order } : {}),
+    ...(opts.since ? { since: opts.since } : {}),
+    ...(opts.until ? { until: opts.until } : {}),
     // The fields the caller reads; unset, every field.
     ...(opts.fields ? { fields: opts.fields } : {}),
+    // Each is sent only when set: a build that predates it names it in `ignored_args`.
+    ...(opts.stale ? { stale: true } : {}),
+    ...(opts.repo ? { repo: opts.repo } : {}),
+    ...(opts.mine ? { mine: true } : {}),
+    // A build that predates it lists every document and names it in `ignored_args`.
+    ...(opts.holdsHiddenText ? { holds_hidden_text: true } : {}),
+    ...(opts.propertyEquals && Object.keys(opts.propertyEquals).length ? { property_equals: opts.propertyEquals } : {}),
+    ...(opts.excludeReplaced ? { exclude_replaced: true } : {}),
   };
   if (opts.cursor) body["cursor"] = opts.cursor;
   return post<KnowledgeListResponse>("/v1/knowledge.list", body, opts.signal);
+}
+
+/** The live document a guarded write found in place of the revision it named. */
+export interface DocumentCurrent {
+  /** 0 when no document is live at the address. */
+  revision: number;
+  content_sha256: string;
+  /** Who wrote that revision: `human:…` a person, `process:…` an agent, `worker:…` Loom
+   *  itself; "" when the row records no writer. */
+  actor: string;
+  /** When that revision's text was written; null when no document is live. */
+  written_at: string | null;
+}
+
+/** What a document write says it did. A server a release behind sends none of it. */
+export interface DocumentWriteAnswer {
+  outcome?: "published" | "unchanged" | "conflict" | "deleted" | "updated" | null;
+  /** The live revision after the call. */
+  revision?: number | null;
+  /** With `conflict`: the live document, which the write left as it was. */
+  current?: DocumentCurrent | null;
+  /** A text write's sentence on why it stored nothing; "" otherwise. */
+  note?: string;
+}
+
+/** Store only over this live revision: 0 only when no document is live, unset over any. */
+export interface RevisionGuard {
+  expected_revision?: number;
+}
+
+/** The guard as the request carries it: no key when unset, the request an unguarded
+ *  write sends. */
+export function guardOf(guard: RevisionGuard): RevisionGuard {
+  return guard.expected_revision === undefined ? {} : { expected_revision: guard.expected_revision };
+}
+
+/** A live document's revision, when its text was written, and its title and tags: a write
+ *  of its text renews `ingested_at`, an edit of its details keeps it. */
+export interface LiveRevision {
+  revision: number;
+  ingested_at: string;
+  title: string;
+  tags: string[];
+}
+
+/** What a read of the live document, `d`, says of its revision. */
+export function liveOf(d: KnowledgeDocument): LiveRevision {
+  return { revision: d.revision ?? 0, ingested_at: d.ingested_at ?? "", title: d.title ?? "", tags: d.tags ?? [] };
+}
+
+/** The live revision of the document at `sourceUri`, or null when none is live: a
+ *  `knowledge.get` of its first line, so only that line of its text is sent. */
+export async function liveRevision(
+  id: Pick<Identity, "org" | "namespace">,
+  sourceUri: string,
+  signal?: AbortSignal,
+): Promise<LiveRevision | null> {
+  const d = await post<KnowledgeDocument>(
+    "/v1/knowledge.get",
+    { org: id.org, namespace: id.namespace, source_uri: sourceUri, lines: { start: 1, end: 1 } },
+    signal,
+  );
+  return d.found ? liveOf(d) : null;
 }
 
 /** Edit doc-level metadata (title / description / tags) without
@@ -94,8 +475,26 @@ export async function updateKnowledgeMetadata(
      *  its context (re-embedded and re-scored by the lexical leg), as a full
      *  content re-upload would, without re-uploading the file. */
     reindex?: boolean;
-  },
-): Promise<{ updated: boolean; title: string; description: string; tags: string[]; chunks_reindexed: number }> {
+    /** The hidden passages agents read, by hash; `"all_current"` for every one the
+     *  document holds now, `[]` for none. A person's call only. */
+    hidden_visible?: string[] | "all_current";
+    /** The documents this one replaces (its field-declared list), each an address in its
+     *  namespace or `knowledge:<namespace>/<address>`. */
+    replaces?: string[];
+  } & RevisionGuard,
+): Promise<
+  {
+    updated: boolean;
+    title: string;
+    description: string;
+    tags: string[];
+    chunks_reindexed: number;
+    /** The hidden passages agents read after the call, when it sent `hidden_visible`. */
+    hidden_visible?: string[] | null;
+    /** The request fields the server did not know (a build a release behind). */
+    ignored_args?: string[];
+  } & DocumentWriteAnswer
+> {
   return post("/v1/knowledge.update_metadata", {
     org: id.org,
     namespace: id.namespace,
@@ -104,14 +503,22 @@ export async function updateKnowledgeMetadata(
     ...(patch.description !== undefined ? { description: patch.description } : {}),
     ...(patch.tags !== undefined ? { tags: patch.tags } : {}),
     ...(patch.reindex ? { reindex: true } : {}),
+    ...(patch.replaces !== undefined ? { replaces: patch.replaces } : {}),
+    ...guardOf(patch),
+    ...(patch.hidden_visible !== undefined ? { hidden_visible: patch.hidden_visible } : {}),
   });
 }
 
-export async function deleteKnowledge(id: Pick<Identity, "org" | "namespace">, sourceUri: string): Promise<void> {
-  await post<void>("/v1/knowledge.delete", {
+export async function deleteKnowledge(
+  id: Pick<Identity, "org" | "namespace">,
+  sourceUri: string,
+  guard: RevisionGuard = {},
+): Promise<DocumentWriteAnswer> {
+  return post<DocumentWriteAnswer>("/v1/knowledge.delete", {
     org: id.org,
     namespace: id.namespace,
     source_uri: sourceUri,
+    ...guardOf(guard),
   });
 }
 
@@ -226,6 +633,63 @@ export interface KnowledgeDocument {
   /** The hash the server stores for the title and the text; a review sends it back. Absent
    *  from a server that serves none, and null for a document stored without one. */
   content_sha256?: string | null;
+  // Only on a read at a record time or of one revision.
+  /** `exact`: the document as it is now, unchanged since. `identified`: the passages of
+   *  then under `passages`, with today's title and tags. */
+  as_recorded?: "" | "exact" | "identified";
+  passages?: DocumentPassage[] | null;
+  /** When the ingestion answered was recorded, and when it was retired. */
+  recorded_at?: string | null;
+  superseded_at?: string | null;
+  since?: "current" | "changed" | "deleted" | null;
+  /** Restored after the time asked with no recorded delete time: it may have been
+   *  deleted then. */
+  restored_since?: boolean;
+  history_coverage?: Coverage | null;
+  // Living documents: null on a read at a record time or of one revision.
+  text_owner?: TextOwner | null;
+  /** How to change this document, worded by the server. */
+  write_note?: string | null;
+  /** Every open mark, the document level first, then by section order. */
+  stale_sections?: MarkOut[] | null;
+  /** The documents it was built from, each with its state now; null when not read. */
+  derived_from?: DerivedFromOut[] | null;
+  /** The live document that replaces it; also on `found: false` for a renamed address. */
+  replaced_by?: ReplacedByOut | null;
+  /** The documents it replaces; null when not read. */
+  replaces?: ReplacesOut[] | null;
+  /** The frontmatter properties of the revision read; null for a copy of a source and on
+   *  a read of the past that returns no text. */
+  properties?: Record<string, string> | null;
+  /** With `include_hidden`: each passage the original hid, with its offsets in `content`. */
+  hidden_passages?: HiddenPassage[];
+}
+
+/** A passage of a document's text that its original file hid. */
+export interface HiddenPassage {
+  passage_sha256: string;
+  /** `low_contrast`, `vanish`, `hidden_slide`, ... */
+  reason: string;
+  /** What a read prints beside it: "[hidden in the original: white text]". */
+  label: string;
+  /** Where a person finds it in the original: "paragraph 12". */
+  place: string;
+  start: number;
+  end: number;
+  /** True when agents do not read it: a hidden slide or sheet is served, and a person can
+   *  show a passage to agents. */
+  excluded: boolean;
+}
+
+/** One passage of a document as an earlier ingestion wrote it. */
+export interface DocumentPassage {
+  chunk_idx: number;
+  /** The stamp of the ingestion that wrote the passage. */
+  doc_version: number;
+  /** The document revision the passage was written as; 0 or absent when it records none. */
+  revision?: number;
+  content: string;
+  section_path?: string[];
 }
 
 /** What an extraction read of a file: `extracted` of `total` units, the units that failed
@@ -238,16 +702,56 @@ export interface KnowledgeCoverage {
   lost?: string[];
 }
 
+/** The document at `sourceUri`: as it is now, as recorded at `knownAsOf`, or one
+ *  `revision` of it (`knowledge.get`). */
 export async function getKnowledge(
   id: Pick<Identity, "org" | "namespace">,
   sourceUri: string,
-  opts: RequestOpts = {},
+  opts: RequestOpts & {
+    knownAsOf?: string;
+    revision?: number;
+    /** Also the passages the original hid, listed in `hidden_passages`: a person's read. */
+    includeHidden?: boolean;
+  } = {},
 ): Promise<KnowledgeDocument> {
   return post<KnowledgeDocument>(
     "/v1/knowledge.get",
+    {
+      org: id.org,
+      namespace: id.namespace,
+      source_uri: sourceUri,
+      ...(opts.knownAsOf ? { known_as_of: opts.knownAsOf } : {}),
+      ...(opts.revision ? { revision: opts.revision } : {}),
+      ...(opts.includeHidden ? { include_hidden: true } : {}),
+    },
+    opts.signal,
+  );
+}
+
+/** One ingestion of a document (`revisions` of `knowledge.inspect`). */
+export interface DocumentRevision {
+  doc_version: number;
+  /** 0 for chunks written before they recorded a revision. */
+  revision: number;
+  recorded_at: string;
+  /** Null while the ingestion is live. */
+  retired_at: string | null;
+  passages: number;
+}
+
+/** The ingestions of the document at `sourceUri`, newest first (`knowledge.inspect` of
+ *  the one document); null when the namespace holds none there or the read failed. */
+export async function documentRevisions(
+  id: Pick<Identity, "org" | "namespace">,
+  sourceUri: string,
+  opts: RequestOpts = {},
+): Promise<DocumentRevision[] | null> {
+  const r = await post<{ listed: { revisions?: DocumentRevision[] | null }[] }>(
+    "/v1/knowledge.inspect",
     { org: id.org, namespace: id.namespace, source_uri: sourceUri },
     opts.signal,
   );
+  return r.listed[0]?.revisions ?? null;
 }
 
 // The characters of a quote one knowledge.citations.check citation takes (its `quote`
@@ -306,7 +810,7 @@ export async function knowledgeReads(
   );
 }
 
-export interface KnowledgeAddResponse {
+export interface KnowledgeAddResponse extends DocumentWriteAnswer {
   doc_id: string;
   chunks_created: number;
   embedding_model: string;
@@ -317,6 +821,14 @@ export interface KnowledgeAddResponse {
   duplicate_of_uri?: string;
   duplicate_chunk_count?: number;
   chunks_superseded?: number;
+  /** What is wrong with the anchors of the text stored; the document is stored either way. */
+  anchor_warnings?: AnchorWarningOut[];
+  /** The fields of the request a server a release behind did not read. */
+  ignored_args?: string[];
+  /** Frontmatter `replaces` entries stored but not linked. */
+  link_warnings?: LinkWarningOut[];
+  /** Frontmatter values not served as properties, each `key: why`. */
+  properties_skipped?: string[];
 }
 
 export async function addKnowledge(
@@ -332,7 +844,7 @@ export async function addKnowledge(
      *  the document without it, so a replace sends back what it read. */
     source_link?: string;
     source_modified_at?: string;
-  },
+  } & RevisionGuard,
 ): Promise<KnowledgeAddResponse> {
   const body: Record<string, unknown> = {
     org: id.org,
@@ -344,6 +856,7 @@ export async function addKnowledge(
     tags: opts.tags || [],
     ...(opts.source_link ? { source_link: opts.source_link } : {}),
     ...(opts.source_modified_at ? { source_modified_at: opts.source_modified_at } : {}),
+    ...guardOf(opts),
   };
   // knowledge.upsert replaces existing chunks for the same source_uri;
   // knowledge.add is add-only and 409s on duplicates. Default to upsert.
@@ -382,6 +895,10 @@ export interface KnowledgeHit {
   namespace?: string;
   /** Set for a passage of an imported copy; a server older than the field sends none. */
   synced_from?: SyncedFrom | null;
+  /** How the passage may be used. `freshness.source` is `not_syncing` for a copy whose
+   *  source needs a person, failed its last turn or was verified by nobody for over a
+   *  day; a server older than the field sends none. */
+  use_guidance?: { next_step: string; reasons: string[]; freshness?: { source?: string } } | null;
   // The passage's document; a server older than these fields sends none.
   /** Its title; "" when it has none. */
   title?: string;
@@ -389,29 +906,249 @@ export interface KnowledgeHit {
   source_link?: string | null;
   /** When its source last changed, ISO 8601 in UTC. */
   source_modified_at?: string | null;
+  // Only on a search at a record time.
+  /** When the passage's ingestion was recorded. */
+  recorded_at?: string | null;
+  since?: "current" | "changed" | null;
+  /** Its document was restored after the time asked with no recorded delete time. */
+  restored_since?: boolean;
 }
 
-/** The namespace's best `topK` passages that answer `query`, best first (`knowledge.search`). */
+/** A searched namespace whose method is `hnsw` that a search ranked by brute force. */
+export interface VectorIndexSkip {
+  namespace: string;
+  /** Why, in the server's word: `building`, `merging`, `filtered`, `page_size`,
+   *  `requested`, `unverified` or `failed`. */
+  reason: string;
+}
+
+/** What `knowledge.search` answers: the passages, best first, and how their vector and
+ *  lexical legs were ranked. */
+export interface KnowledgeSearchResult {
+  results: KnowledgeHit[];
+  // A server older than the two fields sends neither.
+  /** The methods that ranked the vector leg: `brute_force`, `hnsw` or both; empty when no
+   *  vector leg ran. */
+  vector_methods?: string[];
+  vector_index_skipped?: VectorIndexSkip[];
+  // A server older than the two fields sends neither.
+  /** What ranked the lexical leg: `postings` (a namespace's stored term counts), `text`
+   *  (its chunks' text) or both; empty when no lexical leg ranked. */
+  lexical_methods?: string[];
+  /** The legs (`lexical`, `keys`) whose chunks of one score at the end of the page were
+   *  chosen through the vector read's short list; empty when none was. */
+  tie_shortlisted_legs?: string[];
+  /** What the answer covers, on a search at a record time; an answer to one without it
+   *  is from a server that did not read the time. */
+  coverage?: Coverage | null;
+  /** On a search ordered by date: the cursor of the next page, null when none follows. */
+  next_cursor?: string | null;
+  /** The request fields the server did not know (a build a release behind). */
+  ignored_args?: string[];
+  /** What the answer left out or fell back on, one note each; absent when nothing was
+   *  noted. */
+  degraded?: string[];
+}
+
+/** What narrows or orders a passage search; each is sent only when set. */
+export interface PassageFilters {
+  /** Only passages of documents dated at or after `since` and at or before `until` (ISO
+   *  8601 with an offset), by the date at the source, else the upload time. */
+  since?: string;
+  until?: string;
+  /** Only passages of documents that carry every one of these tags. */
+  tagsEvery?: string[];
+  /** Match words only (`search_mode: "lexical"`), not meaning. */
+  words?: boolean;
+  /** Newest first by the document's date, one hit per document; it needs `words`. */
+  recent?: boolean;
+  /** Every word of the query must be in the passage. */
+  allWords?: boolean;
+  /** The passage holds this exact text, in any case. */
+  contains?: string;
+  /** Only passages of documents whose address starts with it. */
+  folder?: string;
+  /** The `next_cursor` of the page before, with the same query and filters. */
+  cursor?: string;
+}
+
+/** The request fields `filters` sends, by name: what an answer's `ignored_args` is read for. */
+export function passageFilterFields(filters: PassageFilters): Record<string, unknown> {
+  return {
+    ...(filters.since ? { since: filters.since } : {}),
+    ...(filters.until ? { until: filters.until } : {}),
+    ...(filters.tagsEvery?.length ? { tags: filters.tagsEvery, tags_every: true } : {}),
+    ...(filters.words ? { search_mode: "lexical" } : {}),
+    ...(filters.recent ? { order: "recent" } : {}),
+    ...(filters.allWords ? { match: "all" } : {}),
+    ...(filters.contains ? { contains: filters.contains } : {}),
+    // One prefix of the eight the op takes.
+    ...(filters.folder ? { uri_prefix: [filters.folder] } : {}),
+    ...(filters.cursor ? { cursor: filters.cursor } : {}),
+  };
+}
+
+type SearchOpts = RequestOpts & {
+  namespaces?: string[];
+  knownAsOf?: string;
+  filters?: PassageFilters;
+  /** Hears the `X-Request-Id` of the search's response, "" without the header: a report of
+   *  the search names it. */
+  onRequestId?: (id: string) => void;
+};
+
+/** What a search posts: the namespace shown alone, or with exactly `namespaces`. */
+function searchBody(id: Pick<Identity, "org" | "namespace">, query: string, topK: number, opts: SearchOpts) {
+  return {
+    org: id.org,
+    namespace: id.namespace,
+    query,
+    top_k: topK,
+    namespace_scope: "this",
+    // Exactly these besides `namespace`, in place of the scope.
+    ...(opts.namespaces?.length ? { namespaces: opts.namespaces } : {}),
+    ...(opts.knownAsOf ? { known_as_of: opts.knownAsOf } : {}),
+    ...passageFilterFields(opts.filters ?? {}),
+  };
+}
+
+/** The namespace's best `topK` passages that answer `query` (`knowledge.search`), as they
+ *  are now or, with `knownAsOf`, among the passages recorded by that time. */
 export async function searchKnowledge(
   id: Pick<Identity, "org" | "namespace">,
   query: string,
   topK: number,
-  opts: RequestOpts & { namespaces?: string[] } = {},
-): Promise<KnowledgeHit[]> {
-  const r = await post<{ results: KnowledgeHit[] }>(
+  opts: SearchOpts = {},
+): Promise<KnowledgeSearchResult> {
+  return post<KnowledgeSearchResult>("/v1/knowledge.search", searchBody(id, query, topK, opts), opts.signal, {
+    onRequestId: opts.onRequestId,
+  });
+}
+
+/** A connected source a search names: the namespace that holds it and its name there. */
+export interface LiveSourceRef {
+  namespace: string;
+  name: string;
+}
+
+/** What happened to one named source, in the server's words: `status` is `searched`,
+ *  `skipped`, `unavailable`, `cut_off` or `not_found`, and `reason` says why it was
+ *  skipped or cut off. A later server may send another word. */
+export interface LiveSourceOutcome extends LiveSourceRef {
+  status: string;
+  /** How many of the section's `results` came from this source. */
+  hits: number;
+  reason: string;
+}
+
+/** One result a named source returned for this search; nothing of it is stored. */
+export interface KnowledgeLiveHit {
+  id: string;
+  title: string;
+  /** The link to it at its source; shown only through `displayLink`. */
+  url: string;
+  provider: string;
+  /** An excerpt; "" when the source gave none. */
+  content: string;
+  source: LiveSourceRef;
+}
+
+/** The answer to a search's `live_sources`: the hits, one outcome per source in the
+ *  order named, and why no source was searched (`not_declared`, `not_served`, else ""). */
+export interface KnowledgeLive {
+  results: KnowledgeLiveHit[];
+  sources: LiveSourceOutcome[];
+  reason: string;
+}
+
+/** `searchKnowledge`, and in the same call a search of the connected sources
+ *  `liveSources` names, in that order. `live` is null when the answer holds no live
+ *  section: a server that does not know the selection ignores it. */
+export async function searchKnowledgeLive(
+  id: Pick<Identity, "org" | "namespace">,
+  query: string,
+  topK: number,
+  opts: RequestOpts & {
+    namespaces?: string[];
+    liveSources: LiveSourceRef[];
+    filters?: PassageFilters;
+    onRequestId?: (id: string) => void;
+  },
+): Promise<KnowledgeSearchResult & { live: KnowledgeLive | null }> {
+  const found = await post<KnowledgeSearchResult & { live?: KnowledgeLive | null }>(
     "/v1/knowledge.search",
-    {
-      org: id.org,
-      namespace: id.namespace,
-      query,
-      top_k: topK,
-      namespace_scope: "this",
-      // Exactly these besides `namespace`, in place of the scope.
-      ...(opts.namespaces?.length ? { namespaces: opts.namespaces } : {}),
-    },
+    { ...searchBody(id, query, topK, opts), live_sources: opts.liveSources },
+    opts.signal,
+    { onRequestId: opts.onRequestId },
+  );
+  return { ...found, live: found.live ?? null };
+}
+
+/** A namespace's document vector search method. */
+export type VectorSearchMethod = "brute_force" | "hnsw";
+
+/** What `knowledge.vector_search_status` answers: the method chosen, the state of the
+ *  index, and what an index of the namespace costs. */
+export interface VectorSearchStatus {
+  /** What was chosen; `brute_force` for a namespace that never set it. */
+  method: VectorSearchMethod;
+  /** `off` (no index), `building`, `ready` or `failed`. */
+  state: string;
+  /** Whether a search that sets only its query uses the index now. */
+  serving: boolean;
+  /** One sentence on why such a search does not use the index; "" when it does. */
+  detail?: string;
+  /** The namespace's live chunks, and the rows the index holds. */
+  chunks_live: number;
+  chunks_indexed?: number;
+  /** recall@10 of the index against the exact scan on 30 of the namespace's own chunks;
+   *  null before a build checked it. */
+  checked_recall?: number | null;
+  /** The index's bytes on disk, and the bytes of its graphs in ClickHouse's memory. */
+  index_bytes?: number;
+  memory_bytes?: number;
+  /** What an index of the namespace's live chunks would take. */
+  estimate: { storage_bytes: number; memory_bytes: number; build_seconds: number };
+  /** The benchmark row nearest the namespace's size at the deployment's vector width, for
+   *  the default search on synthetic vectors; null when the benchmark has none. */
+  reference?: {
+    chunks: number;
+    recall_hnsw: number;
+    recall_brute_force: number;
+    p95_hnsw_ms: number;
+    p95_brute_force_ms: number;
+  } | null;
+  /** Whether `hnsw` may be set now, and the sentence a set to it is refused with. */
+  eligible: boolean;
+  refusal?: string;
+}
+
+/** A namespace's document vector search method and the status of its index
+ *  (`knowledge.vector_search_status`). */
+export async function vectorSearchStatus(
+  id: Pick<Identity, "org" | "namespace">,
+  opts: RequestOpts = {},
+): Promise<VectorSearchStatus> {
+  return post<VectorSearchStatus>(
+    "/v1/knowledge.vector_search_status",
+    { org: id.org, namespace: id.namespace },
     opts.signal,
   );
-  return r.results;
+}
+
+/** Set a namespace's document vector search method (`knowledge.vector_search_set`); the
+ *  answer is the status after the call. A dry run changes nothing. */
+export async function vectorSearchSet(
+  id: Pick<Identity, "org" | "namespace">,
+  method: VectorSearchMethod,
+  dryRun = false,
+): Promise<VectorSearchStatus> {
+  return post<VectorSearchStatus>("/v1/knowledge.vector_search_set", {
+    org: id.org,
+    namespace: id.namespace,
+    method,
+    dry_run: dryRun,
+  });
 }
 
 /** One format `knowledge.formats` lists: the names that select it, and whether a
@@ -473,10 +1210,13 @@ export interface KnowledgeIngestJob {
   ingestion_id: string;
   state: string;
   source_uri: string;
+  /** The fields of the request a server a release behind did not read. */
+  ignored_args?: string[];
 }
 
-/** What `knowledge.ingest` publishes an upload as. */
-export interface KnowledgeIngestFields {
+/** What `knowledge.ingest` publishes an upload as. A job whose guard does not hold when it
+ *  publishes fails `revision_conflict`. */
+export interface KnowledgeIngestFields extends RevisionGuard {
   source_uri: string;
   title?: string;
   description?: string;
@@ -485,9 +1225,6 @@ export interface KnowledgeIngestFields {
   /** The document's source link and source date, as `addKnowledge` takes them. */
   source_link?: string;
   source_modified_at?: string;
-  /** Publish only over this revision (0: only when none is live, else `revision_conflict`);
-   *  unset publishes over any. */
-  expected_revision?: number;
 }
 
 /** Have the server's extractor parse an upload and publish it as `source_uri`'s next revision. */
@@ -506,7 +1243,7 @@ export async function ingestKnowledge(
     allow_partial: !!opts.allow_partial,
     ...(opts.source_link ? { source_link: opts.source_link } : {}),
     ...(opts.source_modified_at ? { source_modified_at: opts.source_modified_at } : {}),
-    ...(opts.expected_revision === undefined ? {} : { expected_revision: opts.expected_revision }),
+    ...guardOf(opts),
   });
 }
 
@@ -725,7 +1462,8 @@ export interface ImportCuratedRow {
   memory_key: string;
   section_heading: string;
   bytes_written: number;
-  verdict: "written" | "merged" | "duplicate" | "rejected_pinned" | "skipped";
+  /** `rejected_checks_required`: a required regression suite holds the section's text. */
+  verdict: "written" | "merged" | "duplicate" | "rejected_pinned" | "rejected_checks_required" | "skipped";
   rejection_reason: string;
   pinned_blocker_id: string | null;
 }

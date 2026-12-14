@@ -1,6 +1,7 @@
 import asyncio
 import hashlib
 import json
+import ssl
 import time
 import unittest
 from dataclasses import replace
@@ -235,6 +236,7 @@ class TestCurrentRead(unittest.IsolatedAsyncioTestCase):
             signing_key=signing_key,
             grant_seconds=5,
             max_response_bytes=4096,
+            tls=ssl.create_default_context(),
             _transport=httpx.MockTransport(answer),
         )
         self.addAsyncCleanup(channel.close)
@@ -311,6 +313,7 @@ class TestCurrentRead(unittest.IsolatedAsyncioTestCase):
             signing_key=signing_key,
             grant_seconds=5,
             max_response_bytes=4096,
+            tls=ssl.create_default_context(),
             _transport=httpx.MockTransport(answer),
         )
         self.addAsyncCleanup(channel.close)
@@ -441,60 +444,20 @@ class TestCurrentRead(unittest.IsolatedAsyncioTestCase):
     ) -> tuple[list, list]:
         from unittest.mock import AsyncMock, patch
 
-        import jwt
-
         from server.auth.context import set_current_auth
         from server.auth.jwt import AuthInfo
         from server.auth.session_protection import request_declaration
         from server.core import request_tail, request_work
         from server.knowledge.app import mcp_worker_protected as protected
         from server.operations.base import Role
+        from tests.unit.live_worker_fake import scripted_live_worker
 
-        reader = self.connections["bob"].binding
-        signing_key = Ed25519PrivateKey.generate()
-        attempts = []
-        published = []
         text = "synthetic live canary"
-
-        async def answer(request: httpx.Request) -> httpx.Response:
-            claims = jwt.decode(
-                request.headers["Authorization"].removeprefix("Bearer "),
-                signing_key.public_key(),
-                algorithms=["EdDSA"],
-                audience=f"urn:loom:source-worker:{reader.worker_id}",
-                issuer="loom",
-            )
-            grant = claims["grant"]
-            attempts.append(grant)
-            assert request.url.path == "/v1/live"
-            payload = {
-                "status": "ok",
-                "request_id": grant["request_id"],
-                "fetched_at": int(time.time()),
-                "content_sha256": hashlib.sha256(text.encode()).hexdigest(),
-                "document": {
-                    "resource_id": self.request.resource_id,
-                    "title": "Document",
-                    "text": text,
-                    "revision": "fixture-1",
-                    "source_link": "https://source.example/document",
-                    "mime_type": "text/plain",
-                },
-            }
-            return httpx.Response(
-                200,
-                stream=httpx.ByteStream(json.dumps(payload).encode()),
-                headers={"Content-Type": "application/json"},
-            )
-
-        channel = WorkerReadChannel(
-            worker_id=reader.worker_id,
-            origin="https://worker.example.test",
-            issuer="loom",
-            signing_key=signing_key,
-            grant_seconds=5,
-            max_response_bytes=4096,
-            _transport=httpx.MockTransport(answer),
+        published = []
+        channel, attempts = scripted_live_worker(
+            worker_id=self.connections["bob"].binding.worker_id,
+            resource_id=self.request.resource_id,
+            text=text,
         )
         self.addAsyncCleanup(channel.close)
 

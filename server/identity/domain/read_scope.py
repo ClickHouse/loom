@@ -158,15 +158,25 @@ def scope_where(scope: ReadFilters, params: dict[str, Any], alias: str = "") -> 
     params added to `params`. Nothing under `namespace`: the reader's own body
     filters apply as before. Under `own_user` only the user's rows match (a
     row stamped '-' belongs to no user and is not served, as in search)."""
+    return user_where(scope, params, alias) + session_where(scope, params, alias)
+
+
+def user_where(scope: ReadFilters, params: dict[str, Any], alias: str = "") -> list[str]:
+    """`scope_where`'s user predicate alone."""
     if not scope.narrowed:
         return []
     col = f"{alias}." if alias else ""
-    parts = [f"{col}user_id = {{scope_uid:String}}"]
     params["scope_uid"] = scope.user_id
-    if scope.scope == "own_session":
-        parts.append(f"{col}session_id = {{scope_sid:String}}")
-        params["scope_sid"] = scope.session_id
-    return parts
+    return [f"{col}user_id = {{scope_uid:String}}"]
+
+
+def session_where(scope: ReadFilters, params: dict[str, Any], alias: str = "") -> list[str]:
+    """`scope_where`'s session predicate alone: one under `own_session`."""
+    if scope.scope != "own_session":
+        return []
+    col = f"{alias}." if alias else ""
+    params["scope_sid"] = scope.session_id
+    return [f"{col}session_id = {{scope_sid:String}}"]
 
 
 def scope_and(scope: ReadFilters, params: dict[str, Any], alias: str = "") -> str:
@@ -284,6 +294,8 @@ SCOPED_OPS = frozenset(
         # Each retired entry is kept only when its user and session lie inside the scope.
         "memory.auto_retirements",
         "memory.bulk_get",
+        # Every statement carries the scope, the counts too.
+        "memory.changes",
         "memory.digests",
         "memory.evidence",
         "memory.extraction_retry_mine",
@@ -292,6 +304,9 @@ SCOPED_OPS = frozenset(
         "memory.get",
         "memory.get_by_id",
         "memory.history",
+        # The locate carries the scope, and the refs it uses are kept only when their user
+        # and session lie inside it.
+        "memory.instructions_plan",
         "memory.list",
         "memory.owner_report",
         "memory.proposals",
@@ -303,6 +318,9 @@ SCOPED_OPS = frozenset(
         "memory.stack",
         "memory.statuses",
         "memory.timeline",
+        # The oldest version and the change counts carry the scope: a caller scoped to
+        # its own user reads where its own rows start.
+        "namespace.history_coverage",
         # Memory and run counts carry the scope; documents and members are counted as
         # `knowledge.*` and `grants.list` read them. Records (one per key, whoever wrote it)
         # and webhooks (`webhook.list` is refused) are not read under a narrowed scope.
@@ -329,8 +347,8 @@ _CODE_LESSONS = "the code index; its memory lessons are left out for a narrowed 
 # Ops a narrowed token may call as they are, with the reason: they return no
 # other user's memory, either none at all or only what they read under the
 # caller's own scope (code.ask, code.search, code.symbol). A key ending in "."
-# names an op group. Code ops are listed one by one, so a new one stays refused
-# until someone classifies it.
+# names an op group. Code ops are listed one by one, here or in NARROW_REFUSED_OPS, so a
+# new one stays refused until someone classifies it.
 NARROW_SAFE_OPS: dict[str, str] = {
     # Memory enrichment searches under the caller's scope. The shared answer cache
     # has no user or session in its key, so a narrowed caller skips it (answers.ask).
@@ -342,6 +360,7 @@ NARROW_SAFE_OPS: dict[str, str] = {
     "code.calibrate": _CODE_INDEX,
     "code.callees": _CODE_LESSONS,
     "code.callers": _CODE_LESSONS,
+    "code.changed_paths": _CODE_INDEX,
     "code.context_pack": _CODE_LESSONS,
     "code.context_packs": _CODE_INDEX,
     "code.conventions": _CODE_INDEX,
@@ -349,6 +368,7 @@ NARROW_SAFE_OPS: dict[str, str] = {
     "code.coverage.unwatch": _CODE_INDEX,
     "code.coverage.watch": _CODE_INDEX,
     "code.coverage_claim": _CODE_INDEX,
+    "code.diagram": _CODE_INDEX,
     "code.edit_context": _CODE_LESSONS,
     "code.enclosing": _CODE_LESSONS,
     "code.examples": _CODE_INDEX,
@@ -368,13 +388,18 @@ NARROW_SAFE_OPS: dict[str, str] = {
     "code.recent_commits": _CODE_INDEX,
     "code.refresh": _CODE_INDEX,
     "code.reindex": _CODE_INDEX,
+    "code.rename_plan": _CODE_INDEX,
     "code.repo.add": _CODE_INDEX,
     "code.repo.add_branch": _CODE_INDEX,
     "code.repo.remote_branches": _CODE_INDEX,
     "code.repo.remove": _CODE_INDEX,
     "code.repo.remove_all": _CODE_INDEX,
     "code.repo.set_access": _CODE_INDEX,
+    "code.repo.set_documents": _CODE_INDEX,
     "code.repo.set_source": _CODE_INDEX,
+    "code.repo_group.delete": _CODE_INDEX,
+    "code.repo_group.list": _CODE_INDEX,
+    "code.repo_group.set": _CODE_INDEX,
     "code.repos": _CODE_INDEX,
     "code.review_brief": _CODE_INDEX,
     "code.scip_ingest": _CODE_INDEX,
@@ -406,6 +431,9 @@ NARROW_SAFE_OPS: dict[str, str] = {
     "cost.summary": "the caller's own cost counters (pinned through its user_id)",
     "cost.budget_status": "namespace counters, or the token-pinned user's counters",
     "cost.record_turns": "the caller's own model turns (usage rows, no memory)",
+    "memory.user_corrections.list": (
+        "the namespace's user-correction counts; a narrowed token reads no event"
+    ),
     # Not ops.projection_failures.*: a failure row has no user axis, and carries
     # other users' memory keys and payloads.
     "ops.capabilities": "the deployment's capabilities",
@@ -512,19 +540,32 @@ def with_read_identity[M: BaseModel](input: M, scope: ReadFilters) -> M:
 
 # Ops under a NARROW_SAFE_OPS prefix that still refuse a narrowed token: a knowledge
 # gap lists other people's questions, a knowledge report holds other people's words, a
-# correction names reports and other users' rows, and a regression suite is the
-# namespace's record, read by its administrators only.
+# correction names reports and other users' rows, and a regression suite and a schema
+# check are the namespace's record, kept by its administrators only.
 NARROW_REFUSED_PREFIXES: tuple[str, ...] = (
     "knowledge.corrections.",
     "knowledge.gaps.",
     "knowledge.query_history.",
     "knowledge.reports.",
+    "knowledge.schema_checks.",
     "knowledge.suites.",
 )
 # Single ops refused the same way: a live source read and worker setup answer only a
-# namespace-scoped caller.
+# namespace-scoped caller, and so do the agent-use ops.
 NARROW_REFUSED_OPS = frozenset(
     {
+        # An agent-use row belongs to the principal that wrote it, never to a user: the
+        # report, the session list and a session's timeline show it to that principal and
+        # to its namespace's maintainers, with no statement filtered by user, so a token of
+        # one user would read the sessions of every user its principal serves. The hook's
+        # post writes the events they show and is refused with them.
+        "code.agent_sessions",
+        "code.agent_use",
+        "code.hook_events",
+        "code.session_timeline",
+        # A sync writes refs for every user's memories in the namespace and moves the
+        # namespace's watermark.
+        "memory.instructions_sync",
         "knowledge.source.live",
         "knowledge.source.worker.claim",
         "knowledge.source.worker.commit",
@@ -533,11 +574,15 @@ NARROW_REFUSED_OPS = frozenset(
         "knowledge.source.worker_accounts",
         "knowledge.source.worker_approve",
         "knowledge.source.worker_assign",
+        "knowledge.source.worker_assign_preview",
+        "knowledge.source.worker_capabilities",
+        "knowledge.source.worker_disconnect",
         "knowledge.source.worker_enroll",
         "knowledge.source.worker_link",
         "knowledge.source.worker_preview",
         "knowledge.source.worker_profiles",
         "knowledge.source.worker_register",
+        "knowledge.source.worker_resources",
         "knowledge.source.worker_unlink",
     }
 )

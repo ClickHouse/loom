@@ -106,4 +106,19 @@ def test_the_vector_index_state_table_is_checked_and_its_guarantee_named(
     _, grade, detail = doctor._doctor_replica_consistency_check(SimpleNamespace())
     assert "chunk_vector_state" in asked[0]["tables"]
     assert grade == doctor.WARN and "loom.chunk_vector_state (2 replicas)" in detail
-    assert "a vector index reset or the state read of a write an erasure overtook" in detail
+    assert "a vector index reset, the state read of a write an erasure overtook" in detail
+
+
+def test_the_audit_log_is_checked_and_the_verifier_named(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The audit verifier closes a window once Postgres published its rows, which holds
+    only when its reads see every acknowledged insert."""
+    asked: list[dict[str, list[str]]] = []
+
+    def query(_s: object, _sql: str, params: dict[str, list[str]]) -> list[dict[str, object]]:
+        asked.append(params)
+        return [{"table": "audit_log", "total_replicas": 2}]
+
+    monkeypatch.setattr(doctor, "_doctor_ch_query", query)
+    _, grade, detail = doctor._doctor_replica_consistency_check(SimpleNamespace())
+    assert "audit_log" in asked[0]["tables"]
+    assert grade == doctor.WARN and "an audit verifier pass" in detail

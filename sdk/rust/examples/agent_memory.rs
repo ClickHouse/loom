@@ -33,6 +33,10 @@ async fn run() -> Result<()> {
         );
     }
     let prefix = format!("example/travel/{}", uuid::Uuid::new_v4());
+    let mut task = bot
+        .start_run("Choose a seat and meal from the user's travel preferences")
+        .await?;
+    let bound = task.client().clone();
     let facts = [
         (
             "seat_pref",
@@ -52,12 +56,12 @@ async fn run() -> Result<()> {
         for (name, value) in facts {
             let key = format!("{prefix}/{name}");
             common::write_owned(
-                &bot,
+                &bound,
                 MemorySetInput::new(&key, value).tags(["travel"]),
                 &mut owned,
             ).await?;
         }
-        let recall = bot.search(
+        let recall = bound.search(
             SearchRequest::new("what seat should I book for a long flight?")
                 .user_id("u-42")
                 .agent_id("travel-assistant")
@@ -67,11 +71,24 @@ async fn run() -> Result<()> {
         for hit in &recall.results {
             println!("recall: {} {}", hit.similarity, hit.content_excerpt);
         }
-        let answer = bot.memory_ask(
+        let answer = bound.memory_ask(
             MemoryAskInput::new("Which seat and meal should I request for the user's flight to Tokyo?")
                 .user_id("u-42"),
         ).await?;
         println!("ask: abstain={} answer={}", answer.abstain, answer.answer);
+        let mut final_response = answer.answer.clone();
+        if !answer.abstain {
+            for name in ["seat_pref", "meal_pref"] {
+                let key = format!("{prefix}/{name}");
+                let preference = bound.get(&key).await?;
+                require(preference.found, "The travel preference was not found")?;
+                let text = preference.value.as_str().ok_or("The travel preference is not text")?;
+                final_response.push_str(&format!("\nPreference checked: {text}"));
+                task.used([key])?;
+            }
+        }
+        let completed = task.complete(&final_response).await?;
+        println!("run: {}", completed.result.data.run_id);
         let miss = bot.get(&format!("{prefix}/never_written")).await?;
         require(!miss.found, "The missing key was found")?;
         let unknown = bot.call::<Value>("memory.no_such_op", &json!({}), CallOptions::default()).await;
@@ -79,6 +96,11 @@ async fn run() -> Result<()> {
         println!("unknown operation: HTTP 404");
         Ok(())
     }.await;
+    if result.is_err() && task.state() == clickhouse_loom::RunState::Active {
+        if let Err(error) = task.fail().await {
+            eprintln!("run completion: {error}");
+        }
+    }
     let cleanup = common::cleanup_memories(&bot, &owned).await;
     result?;
     cleanup

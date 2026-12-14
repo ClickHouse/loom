@@ -376,6 +376,8 @@ test("a refused program is never a run", () => {
     "xargs mytool --pretty",
     "bash run.sh --pretty",
     "pdm run mypy --no-incremental",
+    "uvx --from ruff ruff check",
+    "pnpx --yes mytool --pretty",
     "stdbuf -oL mypy --no-incremental x.py",
     "strace docker run --privileged img",
     "parallel mytool --pretty ::: a b",
@@ -1338,9 +1340,22 @@ test("a session revises the row it read, under the agent that wrote it", { skip:
   await arrived(server, box, "memory.set");
   const [{ body }] = server.sent("memory.set");
   assert.deepEqual(
-    [body.memory_key, body.agent, body.if_match_sha256, body.value],
-    [KEY, "other-agent", "s2", claim(REPO, [pair(3, 0, 5)])],
+    [body.memory_key, body.agent, body.if_match_sha256, body.value, body.entities],
+    [KEY, "other-agent", "s2", claim(REPO, [pair(3, 0, 5)]), ["mypy"]],
   );
+});
+
+test("a revised row's entities are its programs, each once, and never a flag", { skip: WINDOWS }, async (t) => {
+  const row = [pair(2, 0, 4), pair(1, 0, 4, "mypy", "--pretty"), pair(7, 0, 9, "pytest", "--no-header")];
+  const server = await loom(t, { get: { ...stored(row), content_sha256: "s3" } });
+  const box = sandbox(t, server);
+  await begin(box);
+  await ask(box);
+  for (const command of ADDS) await afterCommand(box, command);
+  await endSession(box);
+  await arrived(server, box, "memory.set");
+  const [{ body }] = server.sent("memory.set");
+  assert.deepEqual(body.entities, ["mypy", "pytest"]);
 });
 
 test("a row that is not the claim's text prints nothing and is left as it is", { skip: WINDOWS }, async (t) => {

@@ -124,7 +124,7 @@ export class LoomClient {
     return this.caps.promise;
   }
 
-  /** The declared spec of an op (role, idempotency, maturity, budget), or undefined. */
+  /** The declared spec of an op (its `OPS` entry), or undefined. */
   spec(name: string): OpSpec | undefined {
     return OP_BY_NAME[name as OpName];
   }

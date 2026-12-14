@@ -193,7 +193,7 @@ def _context_probe(run: Any) -> dict[str, Any]:
 def _prepare(log: str, opts: dict[str, Any]) -> None:
     """The stores and providers of a spawned command or worker: a client that only
     opens, a registry holding acme/code-x, an active configuration whose model is
-    `stored-model`, a checkout of 1000 paths, and a run whose batches note the context
+    a fake model, a checkout of 1000 paths, and a run whose batches note the context
     they run in. The workers this process starts are prepared the same way."""
     import asyncio
 
@@ -202,7 +202,9 @@ def _prepare(log: str, opts: dict[str, Any]) -> None:
     from server.code.store.index import CodeRepo
     from server.core import ch as ch_mod
     from server.core import pg_profile, settings_overrides
+    from server.core.ch import sequential_reads_active
     from server.embedding import embedder
+    from server.embedding.fake import FakeNGramEmbedder
     from server.insights.app import provider_command
     from server.settings import settings
 
@@ -244,7 +246,7 @@ def _prepare(log: str, opts: dict[str, Any]) -> None:
         retirement.get_gate().enrolled = True
 
     async def _load() -> None:
-        embedder._cached = SimpleNamespace(model_name="stored-model")
+        embedder._cached = FakeNGramEmbedder(dim=384)
 
     async def _retire(*_a: object) -> bool:
         _note(log, role=role, event="retired")
@@ -295,7 +297,8 @@ def _prepare(log: str, opts: dict[str, Any]) -> None:
 
         async def edge_batch(self, paths: list[str]) -> str:
             live = await _resolve(self, paths[0]) if opts.get("live") else None
-            _note(log, role=role, event="edges", first=paths[0], live=live)
+            seq = sequential_reads_active()
+            _note(log, role=role, event="edges", first=paths[0], live=live, seq=seq)
             if paths[0] == opts.get("slow"):
                 await asyncio.sleep(1.0)
             self.edges["files"] += len(paths)
@@ -312,6 +315,26 @@ def _prepare(log: str, opts: dict[str, Any]) -> None:
 
     async def _file_identities(self: object, org: str, ns: str) -> list[tuple[str, str, str]]:
         return []  # the namespace holds no file the commit lacks
+
+    rewritten = ["Base"] if opts.get("rebind") else []
+
+    async def _rewritten(
+        self: object, org: str, ns: str, since: int, **_k: Any
+    ) -> list[tuple[str, str]]:
+        # the classes whose bases the edge pass wrote; the round after it writes none
+        assert sequential_reads_active()  # read after the workers' inserts
+        found, rewritten[:] = [(cls, "f1.py") for cls in rewritten], []
+        return found
+
+    async def _python(self: object, org: str, ns: str, lang: str) -> list[str]:
+        return [f"f{i}.py" for i in range(opts.get("files", 1000))]
+
+    async def _subclasses(
+        self: object, org: str, ns: str, ids: list[str], **_k: Any
+    ) -> list[dict[str, Any]]:
+        assert sequential_reads_active()
+        row = {"path": "f7.py", "from_symbol_id": "Sub", "to_symbol_id": "Base"}
+        return [row] if "Base" in ids else []
 
     async def _resolve(run: Any, path: str) -> int:
         # the import resolver's own oracle, as a file's ingest reads it
@@ -348,6 +371,9 @@ def _prepare(log: str, opts: dict[str, Any]) -> None:
     CodeRepo.set_state = _set_state
     CodeRepo.live_path_set = _live_path_set
     CodeRepo.file_identities = _file_identities
+    CodeRepo.inherits_written_since = _rewritten
+    CodeRepo.edges_for_symbols = _subclasses
+    CodeRepo.live_paths_for_lang = _python
     provider_command.register_process = _enroll
     provider_command.load_active_configuration = _load
     provider_command.drain_task_sets = _true
@@ -386,7 +412,7 @@ def _command(argv: list[str], log: str, opts: dict[str, Any]) -> None:
 def _spawn(tmp_path: Path, workers: int, **opts: Any) -> tuple[Any, Path]:
     log = tmp_path / f"events-{workers}.jsonl"
     argv = ["code", "backfill", "--org", "acme", "--namespace", "code-x", "--embed"]
-    argv += ["--no-fetch", "--workers", str(workers)]
+    argv += ["--allow-fake-embedder", "--no-fetch", "--workers", str(workers)]
     proc = multiprocessing.get_context("spawn").Process(
         target=_command, args=(argv, str(log), {"root": str(tmp_path / "repos"), **opts})
     )
@@ -462,7 +488,7 @@ def test_a_worker_runs_its_batches_under_the_bindings_the_command_s_own_batch_ru
     assert command["context"]["loom_traffic_class"] == ["background", "cli:code"]
     assert (command["namespace"], command["model"], command["wired"]) == (
         "code-x",
-        "stored-model",
+        "fake-ngram-384",
         True,
     )
     # each worker read the registry once enrolled, and retired when the run closed
@@ -694,6 +720,34 @@ def test_the_edge_pass_in_a_worker_resolves_imports_to_files_another_worker_wrot
     edges = [e for e in _events(log) if e["event"] == "edges"]
     assert {e["role"] for e in edges} == {"worker"} and len({e["pid"] for e in edges}) == 2
     assert {e["live"] for e in edges} == {1000}
+
+
+def test_the_files_below_a_rewritten_class_are_resolved_again_across_the_workers(
+    tmp_path: Path,
+) -> None:
+    """Once the pass ends, a file below a class whose bases it wrote goes to a worker
+    once more, and the round after it finds nothing to redo."""
+    proc, log = _spawn(tmp_path, 2, rebind=True)
+    proc.join(120)
+    assert proc.exitcode == 0
+    edges = [e for e in _events(log) if e["event"] == "edges"]
+    again = [e for e in edges if e["first"] == "f7.py"]
+    assert len(again) == 1 and again[0]["role"] == "worker"
+    assert edges[-1] == again[0]  # after every batch of the pass
+    assert again[0]["seq"] and not any(e["seq"] for e in edges[:-1])
+
+
+def test_a_write_that_fails_when_a_file_is_resolved_again_fails_the_run_and_keeps_the_pass_owed(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    """The rows a worker's failed write left out in the second resolution count as the
+    pass's: the run exits 1 naming them, and the pass stays owed for a resume."""
+    proc, log = _spawn(tmp_path, 2, rebind=True, edge_fails="f7.py")
+    proc.join(120)
+    assert proc.exitcode == 1
+    assert "(second edge pass: code_edges 3)" in capfd.readouterr().err
+    owed = [e["value"] for e in _events(log) if e.get("key") == "backfill_edges_owed:index"]
+    assert owed == ["workers"]  # recorded before the pass, never cleared
 
 
 def test_a_worker_that_cannot_open_its_run_fails_the_command_with_its_reason(

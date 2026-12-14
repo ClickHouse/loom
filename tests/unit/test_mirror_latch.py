@@ -342,7 +342,7 @@ async def test_a_proof_that_distrusts_what_it_read_is_timed_as_unavailable(obser
     assert observed == [] and world.sessions == 1
 
 
-async def test_the_proof_histograms_have_units_and_buckets_that_tell_proofs_apart(monkeypatch):
+async def test_the_proof_instruments_have_units_and_buckets_that_tell_proofs_apart(monkeypatch):
     """Fails when an instrument is created under another name or unit, when its
     creation fails and is swallowed, or on the default boundaries, which put every
     proof inside its deadline into one bucket, and a proof for one request with a proof
@@ -356,8 +356,13 @@ async def test_the_proof_histograms_have_units_and_buckets_that_tell_proofs_apar
     monkeypatch.setattr(metrics, "get_meter", provider.get_meter)
     monkeypatch.setattr(store, "_PROOF_SECONDS", None)
     monkeypatch.setattr(store, "_PROOF_MEMBERS", None)
+    monkeypatch.setattr(store, "_PROOF_KEPT", None)
+    monkeypatch.setattr(store, "monotonic", ManualClock(t=1000).monotonic)
     try:
-        assert not await store.enabled(ch=KeeperWorld())
+        world = KeeperWorld()
+        assert not await store.enabled(ch=world)
+        # The kept answer serves this one.
+        assert not await store.enabled(ch=world)
         exported = [
             metric
             for resource in reader.get_metrics_data().resource_metrics
@@ -370,9 +375,13 @@ async def test_the_proof_histograms_have_units_and_buckets_that_tell_proofs_apar
     exported.sort(key=lambda metric: metric.name)
     assert [(metric.name, metric.unit) for metric in exported] == [
         ("loom.knowledge.session_proof.duration", "s"),
+        ("loom.knowledge.session_proof.kept", "{request}"),
         ("loom.knowledge.session_proof.members", "{request}"),
     ]
-    (answered,) = exported[1].data.data_points
+    (kept,) = exported[1].data.data_points
+    assert dict(kept.attributes) == {"outcome": "absent", "proof": "enabled"}
+    assert kept.value == 1
+    (answered,) = exported[2].data.data_points
     assert dict(answered.attributes) == {"outcome": "absent", "proof": "enabled"}
     assert (answered.count, answered.sum) == (1, 1)
     assert tuple(answered.explicit_bounds) == store._PROOF_MEMBERS_BOUNDS
@@ -419,7 +428,7 @@ async def test_a_recorder_that_raises_changes_no_answer(caplog, monkeypatch):
     dropped = [
         record
         for record in caplog.records
-        if record.name == store.__name__ and "timing" in record.msg
+        if record.name == store.__name__ and "metrics" in record.msg
     ]
     assert len(dropped) == 1 and dropped[0].args == ("RuntimeError",)
     assert "private recorder failure" not in caplog.text
@@ -521,14 +530,35 @@ async def test_a_statement_clickhouse_was_too_busy_to_run_is_unreadable(operatio
         assert not world.enabled and not world.leases
 
 
-async def test_an_absent_latch_is_never_a_cached_negative_decision():
+async def test_an_absence_is_reused_only_inside_its_window(monkeypatch):
+    """Fails when an absence answers a call that arrives `KEPT_SECONDS` after the call
+    its proof was started for: a latch set by another process would stay unseen."""
+    clock = ManualClock(t=1000)
+    monkeypatch.setattr(store, "monotonic", clock.monotonic)
     world = KeeperWorld()
     assert not await store.enabled(ch=world)
     assert not world.leases and world.counts["barrier"] == 1
     # Another process enables after the first decision; this follower has not seen it.
     world.enabled = True
+    assert not await store.enabled(ch=world)
+    assert world.counts["barrier"] == 1
+    clock.advance(store.KEPT_SECONDS)
     assert await store.enabled(ch=world)
     assert not world.leases and world.counts["barrier"] == 2
+
+
+async def test_ensure_never_takes_an_enabled_proofs_absence(monkeypatch):
+    """Fails when `ensure` takes the absence an `enabled` proof kept: a process that must
+    write the latch would admit with the latch unwritten."""
+    # A stopped clock: every call is inside the window.
+    monkeypatch.setattr(store, "monotonic", ManualClock(t=1000).monotonic)
+    world = KeeperWorld()
+    assert not await store.enabled(ch=world)
+    await store.ensure(ch=world, reuse_kept=True)
+    assert world.counts["set"] == 1 and world.enabled
+    # The `set` that write confirmed answers the next `ensure` that asks for it.
+    await store.ensure(ch=world, reuse_kept=True)
+    assert world.counts["set"] == 1 and not world.leases
 
 
 async def test_known_positive_latch_needs_no_barrier_or_cleanup():
@@ -715,6 +745,7 @@ async def test_positive_enablement_is_confirmed_without_a_negative_barrier(racin
     await store.ensure(ch=world)
     assert world.enabled and world.visible[A]
     assert world.counts["set"] == 1 and not world.counts["barrier"]
+    # A plain `ensure`, the heartbeat's, writes again inside the window.
     await store.ensure(ch=world)
     assert world.counts["set"] == 2
 

@@ -17,6 +17,7 @@ from server.identity.api.models_collections import (
 )
 from server.identity.store import collections as collections_repo
 from server.identity.store import namespaces as namespaces_repo
+from server.observability import budget
 from server.tasks.app.budget_notifications import inbox_owned_by
 
 _FIELDS = ("daily_cost_cap_usd", "daily_user_cost_cap_usd", "budget_alert_inbox")
@@ -55,8 +56,9 @@ async def handle_collection_budget_set(
         changed = any(row.get(key) != value for key, value in patch.items())
         if changed:
             row = {**row, **patch, "updated_at": max(naive_utc_now_seconds(), row["updated_at"])}
-            with identity_write():
+            with identity_write(org):
                 await ch.insert("loom.namespaces", [row])
+            budget.forget(org, namespace)
     return CollectionBudgetSetOutput(
         namespace=namespace, changed=changed, **{key: row[key] for key in _FIELDS}
     )

@@ -16,11 +16,20 @@ from __future__ import annotations
 from collections.abc import Iterable
 
 from server.core.principals import USER
+from server.erasure.domain.scopes import ERASED
+from server.memory.domain.curator import REPORT_SOURCE_PREFIX
+from server.memory.domain.definitions import CURATOR_DRAFT_KIND
 from server.memory.domain.trust import HUMAN_PREFIX, PROCESS_PREFIX, fold_principal
 from server.tasks.domain.reminders import REMINDER_KIND
 
 NS_EQ = "namespace = {ns:String}"
 NS_IN = "namespace IN {ns:Array(String)}"
+
+
+def session_pred(column: str) -> str:
+    """One session's rows of a table that keys the session by `column`
+    (`scopes.SESSION_TABLES`)."""
+    return f"{NS_EQ} AND {column} = {{sid:String}}"
 
 
 ORG_NS = "org = {org:String} AND namespace = {ns:String}"
@@ -186,10 +195,42 @@ COMMUNITY_ROWS_IN = (
 )
 
 
-# The live predicate of a soft-delete table, and the user-scope predicate of a
-# table with a user_id column.
-LIVE = "tombstoned_at IS NULL"
+# The user-scope predicate of a table with a user_id column.
 UID = "user_id = {uid:String}"
+# The namespaces where a search row of the user is still live at its latest version: their
+# spelling roll-up (`loom.memory_spelling_freq`, no user axis) may still count it.
+# `memory.retire` rebuilds them after the user's search rows are deleted, and owns both such
+# a row and these counts, so a census that finds one reruns that step alone.
+USER_LIVE_SEARCH_NAMESPACES = (
+    "namespace IN (SELECT namespace FROM loom.memory_embeddings FINAL "
+    f"WHERE org = {{org:String}} AND {UID} AND tombstoned_at IS NULL)"
+)
+# A shared row promoted from one of the user's memories: an entry of
+# `promoted_from` (`org/namespace/agent/user_id/session_id/memory_key`) whose
+# fourth segment is the user.
+PROMOTED_FROM_USER = "arrayExists(x -> splitByChar('/', x)[4] = {uid:String}, promoted_from)"
+# A shared row promoted from a summary built from the user's memories: an entry of
+# `promoted_from` that is the summary's whole source, which names the summary's identity
+# and not the user. The read form of the sources a step binds
+# (`scope_reads.user_summary_rows`).
+PROMOTED_FROM_USER_SUMMARY = (
+    "hasAny(promoted_from, (SELECT groupUniqArray(concat({org:String}, '/', "
+    "toString(namespace), '/', agent, '/', user_id, '/', session_id, '/', memory_key)) "
+    f"{SUMMARY_ROWS_FROM}))"
+)
+# A shared copy of the user: promoted from one of their memories or from a summary of them.
+USER_PROMOTED = f"({PROMOTED_FROM_USER} OR {PROMOTED_FROM_USER_SUMMARY})"
+# The search rows of those copies, by the copy's (namespace, key): the read form of what
+# `delete_shared_embeddings_by_user` binds.
+USER_SHARED_COPY_ROWS = (
+    "(scope = 'shared' AND (namespace, memory_key) IN (SELECT namespace, memory_key "
+    f"FROM loom.shared FINAL WHERE org = {{org:String}} AND {USER_PROMOTED}))"
+)
+# A version of a shared copy that a re-verify of a completed erasure counts and deletes
+# from the history of shared copies: one stamped before the second the census finished in
+# (`verified_at`). The census found no live row in the scope, so a copy stamped from that
+# second on was promoted from a row written after the erasure.
+SHARED_VERSION_BEFORE = "version < toUInt64(toUnixTimestamp({verified_at:DateTime})) * 1000000000"
 # A miss the user asked, as its asker or as the end user it was filed under, under any
 # of the user's spellings (`spellings`, the user id among them, lower-cased). `asker` is
 # stored lower-cased; `user_id` keeps the case the token gave it, so it is lower-cased
@@ -252,6 +293,25 @@ RECEIPT_NS_BEFORE = f"({NS_EQ} AND ts < {{verified_at:DateTime}})"
 # A usage label the user posted: its principal (`actor`, stamped case-folded) is one of
 # `label_actors(spellings)`. An exact match, so `actor_bloom_idx` serves it.
 LABEL_ACTOR = "actor IN {label_actors:Array(String)}"
+# An identity decision the user revoked: its revoker, stamped case-folded as `actor` is.
+DECISION_REVOKER = "revoked_by IN {label_actors:Array(String)}"
+# What a census counts of the identity decisions in a user scope: those the user made or
+# revoked, and any whose erased principal kept its words. A user erasure rewrites both
+# principals and empties both reasons, so all of them count 0 after it.
+DECISION_PERSON = (
+    f"({LABEL_ACTOR} OR {DECISION_REVOKER} OR (actor = '{ERASED}' AND reason != '')"
+    f" OR (revoked_by = '{ERASED}' AND revoke_reason != ''))"
+)
+# A code call the user made: its row is filed under the user id the request named, or
+# stamped with the principal of the token that made it (`actor`, as a usage label's is).
+CODE_CALLER = f"({UID} OR {LABEL_ACTOR})"
+# What a census counts of them: the calls stamped up to the second the erasure was
+# recorded in, as for `RECEIPT_READER_UP_TO`. The step deletes every one it finds; a user
+# who keeps making code calls writes more behind it, and those must not fail the census.
+CODE_CALLER_UP_TO = f"({CODE_CALLER} AND ts <= {{recorded_at:DateTime}})"
+# The same for a code hook's events, by when the server stored each one: an event's `ts` is
+# the hook's clock, and a hook posts events it judged before the erasure after it.
+HOOK_CALLER_UP_TO = f"({CODE_CALLER} AND ingested_at <= {{recorded_at:DateTime}})"
 # A stewardship row that names the user: as the steward (an account's subject, stored
 # lower-cased, as `spellings` are bound) or as the principal that assigned or reviewed
 # (`actor`, stamped as a usage label's is). No `user:` arm: an end user is never a steward.
@@ -291,8 +351,16 @@ PAYLOAD_UID = (
 SUPPORTED_LEARNINGS = (
     "(SELECT candidate_id FROM loom.learnings_supporters WHERE org = {org:String})"
 )
-# Bot-rule candidates nobody supports that still hold their rule, counted org-wide.
+# Candidates that still hold their text and lost what they rest on, counted org-wide: a
+# bot rule nobody supports, and a curator's draft that answers a missing-knowledge report
+# the org no longer holds. The reports are read without FINAL: any held version means
+# the report exists.
 ORPHAN_LEARNINGS = (
-    "source_kind = 'assistant_turn' AND proposed_value != '' AND candidate_id NOT IN "
-    + SUPPORTED_LEARNINGS
+    "proposed_value != '' AND ("
+    f"(source_kind = 'assistant_turn' AND candidate_id NOT IN {SUPPORTED_LEARNINGS})"
+    f" OR (source_kind = '{CURATOR_DRAFT_KIND}'"
+    f" AND startsWith(source_resource_id, '{REPORT_SOURCE_PREFIX}')"
+    " AND (namespace, source_resource_id) NOT IN ("
+    f"SELECT namespace, concat('{REPORT_SOURCE_PREFIX}', report_id)"
+    " FROM loom.knowledge_reports WHERE org = {org:String})))"
 )

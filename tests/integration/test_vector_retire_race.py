@@ -570,10 +570,13 @@ async def test_an_older_writes_late_vector_stays_under_a_newer_high_write(
                 )
 
 
-async def test_a_rollback_off_a_high_version_is_embedded_again(ch: Any) -> None:
-    """set plain, set high (its fence), roll back to the plain version: the reinstated
-    stub sits above the fence and the embed worker drains it, so the key is searchable
-    again (the stub queue tests IS NULL inside argMax, which skips NULLs)."""
+@pytest.mark.parametrize("later", ["high", "plain"])
+async def test_a_rollback_off_a_later_version_is_embedded_again(ch: Any, later: str) -> None:
+    """set plain, set a later version ('high', with its fence, or another plain text),
+    roll back to the first: the reinstated stub carries that version's hash and sits
+    above the later version (and the 'high' write's fence), and the embed worker drains
+    it, so the key is searchable by the text it was rolled back to alone (the stub queue
+    tests IS NULL inside argMax, which skips NULLs)."""
     from server.identity.api.models import NamespaceRollbackInput
     from server.identity.app.namespace_rollback import handle_namespace_rollback
     from server.memory.api.models_crud import MemorySetInput
@@ -585,14 +588,14 @@ async def test_a_rollback_off_a_high_version_is_embedded_again(ch: Any) -> None:
     ident = {"org": ORG, "namespace": ns, "agent": AGENT}
     secret = "sk-proj-" + uuid.uuid4().hex + uuid.uuid4().hex[:8]
 
-    async def live_vectors() -> int:
-        row = await ch.query_one(
-            "SELECT count() AS n FROM loom.memory_embeddings FINAL WHERE org = {o:String}"
+    async def live_excerpts() -> list[str]:
+        rows = await ch.query_all(
+            "SELECT content_excerpt FROM loom.memory_embeddings FINAL WHERE org = {o:String}"
             " AND namespace = {n:String} AND memory_key = {k:String}"
             " AND tombstoned_at IS NULL AND embedding_dim > 0",
             params={"o": ORG, "n": ns, "k": key},
         )
-        return int(row["n"])
+        return [str(r["content_excerpt"]) for r in rows]
 
     try:
         plain = f"the {key} vault is audited each quarter by the security office"
@@ -600,10 +603,15 @@ async def test_a_rollback_off_a_high_version_is_embedded_again(ch: Any) -> None:
         await asyncio.sleep(1.1)
         as_of = datetime.now(UTC)
         await asyncio.sleep(1.1)
-        await write.handle_memory_set(
-            MemorySetInput(**ident, memory_key=key, value=f"root token {secret}")
-        )
-        assert await live_vectors() == 0
+        if later == "high":
+            await write.handle_memory_set(
+                MemorySetInput(**ident, memory_key=key, value=f"root token {secret}")
+            )
+            assert await live_excerpts() == []
+        else:
+            moved = f"the {key} vault moved to the basement archive"
+            await write.handle_memory_set(MemorySetInput(**ident, memory_key=key, value=moved))
+            assert [moved in e for e in await live_excerpts()] == [True]
         from server.auth.context import set_current_auth
         from server.auth.jwt import AuthInfo
         from server.operations.base import Role
@@ -626,7 +634,7 @@ async def test_a_rollback_off_a_high_version_is_embedded_again(ch: Any) -> None:
         finally:
             set_current_auth(None)
         await run_pass(EmbeddingWorkerConfig(org_filter=ORG, namespace_filter=ns))
-        assert await live_vectors() == 1
+        assert [plain in e for e in await live_excerpts()] == [True]
         row = await ch.query_one(
             "SELECT sensitivity FROM loom.memory FINAL WHERE org = {o:String}"
             " AND namespace = {n:String} AND memory_key = {k:String}",
@@ -1394,6 +1402,7 @@ async def test_two_copies_of_a_reindexed_row_under_a_high_head_are_never_made(
     from server.memory.api.models_admin import MemoryReindexInput
     from server.memory.api.models_crud import MemorySetInput, MemoryTouchInput, MemoryVerifyInput
     from server.memory.app import handlers, ops, verify, write
+    from tests.integration._resources import as_person
 
     ns = f"itest-{uuid.uuid4().hex[:12]}"
     key = f"reindex_touch3_{uuid.uuid4().hex[:6]}"
@@ -1409,11 +1418,10 @@ async def test_two_copies_of_a_reindexed_row_under_a_high_head_are_never_made(
         await handlers.handle_memory_touch(MemoryTouchInput(**ident, ttl_seconds=3600))
         if second == "touch":
             await handlers.handle_memory_touch(MemoryTouchInput(**ident, ttl_seconds=7200))
-        else:
+            return
+        with as_person("probe", ORG, ns):  # a person's attestation, as `human:probe`
             await verify.handle_memory_verify(
-                MemoryVerifyInput(
-                    org=ORG, namespace=ns, agent=AGENT, memory_key=key, actor="human:probe"
-                )
+                MemoryVerifyInput(org=ORG, namespace=ns, agent=AGENT, memory_key=key)
             )
 
     try:

@@ -37,7 +37,7 @@ _model_client: httpx.AsyncClient | None = None
 _ca_clients: dict[str, httpx.AsyncClient] = {}
 
 # Provider credentials that ride a header other than Authorization.
-_KEY_HEADERS = ("x-api-key", "x-goog-api-key", "api-key")
+KEY_HEADERS = ("x-api-key", "x-goog-api-key", "api-key")
 
 
 class _ProviderClient(httpx.AsyncClient):
@@ -71,7 +71,7 @@ class _ProviderClient(httpx.AsyncClient):
         headers = super()._redirect_headers(request, url, method)
         src = request.url
         if (url.scheme, url.host, url.port) != (src.scheme, src.host, src.port):
-            for name in _KEY_HEADERS:
+            for name in KEY_HEADERS:
                 headers.pop(name, None)
         return headers
 

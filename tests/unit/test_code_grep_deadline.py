@@ -22,10 +22,10 @@ from unittest.mock import patch
 
 import pytest
 
-from server.code.app.ttl_cache import clear_all
 from server.code.domain import deadline as code_deadline
 from server.code.domain.index import grep_sql
 from server.code.domain.search_scope import SearchScope
+from server.core.ttl_cache import clear_all
 from server.settings import settings
 from tests.unit.clock_fake import ManualClock
 

@@ -16,15 +16,17 @@ published snapshot (`deployment_config.check`) and runs the `on_beat` read (the
 workers lease, `leader.read_holder`).
 
 The table is KeeperMap, one key per process that the leader sweeps an hour after
-it stops beating.
+it stops beating, except the newest key of each schema version, kept for good so
+`read_below` can tell when an older build last ran.
 
-Each beat also writes the process's `loom.cell_heartbeats` row (its `LOOM_CELL`,
-tenancy mode, fingerprint and the keys beside it, `cell_row`), the values the `loom cell`
-commands (prepare, attach, update) compare across a cell's live processes
-(docs/architecture/cells.md); the leader sweeps its old keys as it sweeps the instances'.
-A workers child, which writes no instance row, runs only that cell heartbeat in its own
-loop (`start_cell_heartbeat`); the commands pick heartbeats by instance row, so none reads
-the child's yet.
+Under the Postgres authority each beat also writes the process's `loom.cell_heartbeats`
+row (its `LOOM_CELL`, tenancy mode, fingerprint and the keys beside it, `cell_row`), the
+values the `loom cell` commands (prepare, attach, update) compare across a cell's live
+processes (docs/architecture/cells.md). Under the ClickHouse authority no cell can run and
+no process writes one. The leader sweeps the table's old keys in both, as it sweeps the
+instances'. A workers child, which writes no instance row, runs only that cell heartbeat in
+its own loop (`start_cell_heartbeat`, with `LOOM_CELL` set); the commands pick heartbeats by
+instance row, so none reads the child's yet.
 """
 
 from __future__ import annotations
@@ -43,7 +45,7 @@ from decimal import Decimal
 from functools import cache
 from typing import Any
 
-from server.core import cell, cell_router, deployment_config, readiness
+from server.core import cell, cell_router, deployment_config, org_registry, pg, readiness
 from server.core.ch import heartbeat_slot, query_tag, set_query_tag
 from server.settings import settings
 
@@ -55,7 +57,8 @@ QUERY_TAG = "instances.heartbeat"
 
 # A row is live while its last beat is younger than this many intervals.
 _LIVE_INTERVALS = 3
-# How often the leader drops the KeeperMap keys of processes gone an hour.
+# How often the leader drops the KeeperMap keys of processes gone an hour, all but the
+# newest of each schema version.
 _PRUNE_EVERY_S = 600.0
 # How old a row's last beat is before the leader drops its key. A contract across builds,
 # not a tunable: attach reads stopped rows back that far (`read_recent`) while the leader
@@ -280,16 +283,19 @@ async def read_recent(
     """Every process of every deployment sharing this ClickHouse whose last beat plus
     `window_s` reaches past `since` (a ClickHouse `DateTime64(3)` as text), or past now
     without one: stopped rows included, which `read_live` drops. `stopped` is its
-    newest row's flag and `live` whether that row is inside the live window and not
-    stopped, both judged in ClickHouse."""
+    newest row's flag, `started` its start time, `live` whether that row is inside the
+    live window and not stopped, and `booted` whether the process started more than
+    `boot_allowance_s()` ago, all judged in ClickHouse."""
     rows = await ch.query_all(
         f"""
         SELECT instance_id,
                argMax(keys_fp, heartbeat_at) AS keys_fp,
                argMax(stopped, heartbeat_at) AS stopped,
                toString(max(heartbeat_at)) AS last_beat,
+               toString(min(started_at)) AS started,
                max(heartbeat_at) > now64(3) - toIntervalMillisecond({{live:UInt32}})
-                   AND stopped = 0 AS live
+                   AND stopped = 0 AS live,
+               min(started_at) < now64(3) - toIntervalMillisecond({{boot:UInt32}}) AS booted
         FROM {TABLE}
         GROUP BY instance_id
         HAVING max(heartbeat_at) + toIntervalMillisecond({{wide:UInt32}})
@@ -297,11 +303,32 @@ async def read_recent(
         """,
         params={
             "live": int(live_window_s() * 1000),
+            "boot": int(boot_allowance_s() * 1000),
             "wide": int(window_s * 1000),
             "since": since or "",
         },
     )
     return [dict(r) for r in rows]
+
+
+async def read_below(ch: Any, migration: int) -> tuple[int, bool]:
+    """The processes of every deployment sharing this ClickHouse that run a schema
+    below `migration`, stopped ones included: the milliseconds since the newest of their
+    beats, kept for good (`_prune`), and whether one of them is live, both judged in
+    ClickHouse. With no such process the age is the time since the epoch."""
+    row = await ch.query_one(
+        f"""
+        SELECT dateDiff('millisecond', max(heartbeat_at), now64(3)) AS newest_age_ms,
+               countIf(heartbeat_at > now64(3) - toIntervalMillisecond({{live:UInt32}})
+                       AND stopped = 0) AS live
+        FROM {TABLE}
+        WHERE schema_version < {{migration:UInt32}}
+        """,
+        {"live": int(live_window_s() * 1000), "migration": migration},
+    )
+    if row is None:
+        raise ValueError(f"{TABLE} returned no row")
+    return int(row["newest_age_ms"]), bool(row["live"])
 
 
 def live_rows() -> list[dict[str, Any]]:
@@ -332,7 +359,9 @@ def live_hosts() -> int | None:
 
 
 async def _prune(ch: Any) -> None:
-    """Drop the KeeperMap keys of processes gone an hour. Leader only."""
+    """Drop the KeeperMap keys of processes gone an hour, but the newest of each schema
+    version: `read_below` tells from it when an older build last ran, however long ago
+    that was. Leader only."""
     global _pruned_at
     if time.monotonic() - _pruned_at < _PRUNE_EVERY_S:
         return
@@ -341,10 +370,14 @@ async def _prune(ch: Any) -> None:
     try:
         await ch.execute(
             "ALTER TABLE loom.instances DELETE "
-            f"WHERE heartbeat_at < now64(3) - toIntervalSecond({PRUNE_AFTER_S})"
+            f"WHERE heartbeat_at < now64(3) - toIntervalSecond({PRUNE_AFTER_S}) "
+            "AND (schema_version, heartbeat_at) NOT IN "
+            "(SELECT schema_version, max(heartbeat_at) FROM loom.instances "
+            "GROUP BY schema_version)"
         )
     except Exception as e:  # noqa: BLE001 — a later sweep retries
         log.warning("instance row sweep failed: %s", e)
+    # Under the ClickHouse authority too: an older build still writes cell beats during a roll.
     try:
         await ch.execute(
             "ALTER TABLE loom.cell_heartbeats DELETE "
@@ -355,10 +388,10 @@ async def _prune(ch: Any) -> None:
 
 
 async def tick(ch: Any, *, leader: bool) -> None:
-    """One beat: write the row and the cell row, read the live ones, read what `on_beat`
-    reads (the workers lease), compare this process with the published configuration
-    and, on the leader, publish this one when the deployment has moved to it and sweep
-    old keys. Never raises."""
+    """One beat: write the row, and under the Postgres authority the cell row, read the
+    live ones, read what `on_beat` reads (the workers lease), compare this process with
+    the published configuration and, on the leader, publish this one when the deployment
+    has moved to it and sweep old keys. Never raises."""
     live: list[dict[str, Any]] | None = None
     try:
         with heartbeat_slot():
@@ -371,15 +404,20 @@ async def tick(ch: Any, *, leader: bool) -> None:
             await _on_beat(ch)
         except Exception as e:  # noqa: BLE001 — a missed read must not stop the loop
             log.warning("instance beat read failed: %s: %s", type(e).__name__, e)
-    try:
-        with heartbeat_slot():
-            await cell_beat(ch)
-    except Exception as e:  # noqa: BLE001 — a missed cell beat must not stop the loop
-        log.warning("cell heartbeat failed: %s: %s", type(e).__name__, e)
+    # Only the `loom cell` commands read the cell row, and a cell needs the Postgres
+    # authority: a ClickHouse-only process writes none.
+    if pg.enabled():
+        try:
+            with heartbeat_slot():
+                await cell_beat(ch)
+        except Exception as e:  # noqa: BLE001 — a missed cell beat must not stop the loop
+            log.warning("cell heartbeat failed: %s: %s", type(e).__name__, e)
     await deployment_config.check(ch)
     if leader and live is not None:
         await deployment_config.publish(ch, live=live, published_by=_label)
         await _prune(ch)  # each table's sweep catches its own failure
+    if leader:
+        org_registry.sweep_readers()  # Postgres, in a task of its own
 
 
 async def publish_config(ch: Any) -> None:
@@ -426,6 +464,12 @@ async def start(
 
 # A shutdown's stop write gets this long: past it the row ages out instead.
 STOP_S = 5.0
+# The lifespan's shutdown drains (supervisor, write drains, judge, scores,
+# emitter, HTTP pool) together get at most this, counted from before the stop
+# write; participant retirement and the client close run after it whatever
+# happened. With the ready delay and uvicorn's graceful timeout it sizes
+# `stop_grace_period` (docs/operations/deployment.md).
+SHUTDOWN_DRAIN_BUDGET_S = 40.0
 
 
 async def stop(ch: Any) -> None:

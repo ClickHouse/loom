@@ -18,7 +18,8 @@ import pytest
 
 from server.knowledge.domain import citation_pointer
 from server.knowledge.domain.citations import compared_text, text_sha256
-from tests.integration._resources import past_rate_limit, unique_org
+from tests.integration._eventually import eventually
+from tests.integration._resources import letters_id, past_rate_limit, unique_org
 
 NO_COUNTS = {"found": 0, "not_in_cited_revision": 0, "unchecked": 0}
 
@@ -41,16 +42,26 @@ def _cite(key: str, quote: str, *, version: int = 1, namespace: str = "") -> dic
 
 
 def _value() -> str:
-    """A fact unlike every other: no conflict check reads two of them as one."""
-    return f"Fact {uuid.uuid4().hex} holds for {uuid.uuid4().hex} and {uuid.uuid4().hex}"
+    """A fact unlike every other: no conflict check reads two of them as one.
+
+    The server grades it no sensitivity: it holds no digit, none of `-_:=@` and no
+    capital but its first letter, and every shape `detect_sensitivity` reads holds one
+    of those. Written from hexadecimal ids, about one value in 6,000 holds a run of 15
+    or 16 digits that reads as a card number and is graded `high`, and a listing
+    answers a null `citation_check` for a `high` proposal."""
+    return f"Fact {letters_id()} holds for {letters_id()} and {letters_id()}"
 
 
 class Space:
     """One namespace of a fresh org: a service token that writes every namespace of it,
     and a person who administers this namespace alone."""
 
-    def __init__(self, http: httpx.AsyncClient, mint: Callable[..., str], ch: Any) -> None:
+    def __init__(
+        self, http: httpx.AsyncClient, mint: Callable[..., str], ch: Any, authority: str
+    ) -> None:
         self.http, self.mint, self.ch = http, mint, ch
+        # The storage authority of the server under test.
+        self.postgres = authority == "postgres"
         self.org = unique_org("prop-cite")
         self.ns = f"kb-{uuid.uuid4().hex[:8]}"
         self.writer = mint(org=self.org, namespaces=["*"], roles=["writer"], subject="cite-bot")
@@ -118,6 +129,17 @@ class Space:
         assert result["decided"], result
         return result
 
+    def oldest_first(self) -> list[str]:
+        """The keys of the pending proposals in the order `order="oldest"` lists them: by
+        first write, to the second, then by id, which is random."""
+        rows = self.ch.query(
+            "SELECT memory_key FROM loom.memory FINAL"
+            " WHERE org = {org:String} AND namespace = {ns:String} AND status = 'proposed'"
+            " AND tombstoned_at IS NULL ORDER BY created_at, memory_id",
+            parameters={"org": self.org, "ns": self.ns},
+        ).result_rows
+        return [str(r[0]) for r in rows]
+
     def stored(self, key: str) -> list[tuple[str, str, str, str, str]]:
         """`(status, grounding, evidence, actor, source_class)` of the live row of `key`."""
         rows = self.ch.query(
@@ -127,6 +149,26 @@ class Space:
             parameters={"org": self.org, "ns": self.ns, "key": key},
         ).result_rows
         return [tuple(str(c) for c in r) for r in rows]
+
+    async def published(self, *keys: str) -> None:
+        """ClickHouse holds a live row under each of `keys`, which a listing, `stored`,
+        `restamp` and the erasure's count read. Under the Postgres authority a first
+        write of a key answers at its commit and is published afterwards, so this
+        waits for the rows. Under the ClickHouse authority the write stored the row:
+        nothing waits, and a row that lands late fails the case."""
+        if not self.postgres:
+            return
+
+        async def held() -> bool:
+            counted = self.ch.query(
+                "SELECT uniqExact(memory_key) FROM loom.memory FINAL"
+                " WHERE org = {org:String} AND namespace = {ns:String}"
+                " AND memory_key IN {keys:Array(String)} AND tombstoned_at IS NULL",
+                parameters={"org": self.org, "ns": self.ns, "keys": list(keys)},
+            ).result_rows
+            return int(counted[0][0]) == len(set(keys))
+
+        await eventually(held, description=f"ClickHouse to hold a row under {len(keys)} keys")
 
     def restamp(self, key: str, grounding: str, evidence: str) -> None:
         """The row's next version with other `grounding` and `evidence`, as a write that
@@ -159,7 +201,8 @@ async def space(
     control_plane_url: str, mint_test_token: Callable[..., str], ch_client: Any
 ) -> AsyncIterator[Space]:
     async with httpx.AsyncClient(base_url=control_plane_url, timeout=120) as http:
-        yield Space(http, mint_test_token, ch_client)
+        authority = str((await http.get("/v1/health")).json()["storage_authority"])
+        yield Space(http, mint_test_token, ch_client, authority)
 
 
 async def test_a_proposal_citing_absent_text_shows_it_in_its_counts(space: Space) -> None:
@@ -172,6 +215,7 @@ async def test_a_proposal_citing_absent_text_shows_it_in_its_counts(space: Space
     true_quote = f"accepted within thirty days of delivery by {nonce}"
     altered = true_quote.replace("thirty", "sixty")
     await space.propose("returns_window", [_cite(uri, true_quote), _cite(uri, altered)])
+    await space.published("returns_window")
 
     check = (await space.listed())["returns_window"]["citation_check"]
     assert check["checked"] is True and check["reason"] == ""
@@ -226,6 +270,7 @@ async def test_the_counts_are_checked_under_the_reviewers_token(space: Space) ->
     # A proposal in one user's scope may cite what its writer reads in another namespace.
     for key, uri in (("cites_kept", kept), ("cites_gone", gone)):
         await space.propose(key, [_cite(uri, quote, namespace=vault)], user_id="alice")
+    await space.published("cites_kept", "cites_gone")
     await space.ok("knowledge.delete", {"source_uri": gone}, namespace=vault)
 
     # The writer reads the vault: one document is found, the deleted one is missing.
@@ -256,6 +301,7 @@ async def test_the_check_runs_again_at_the_decision(space: Space) -> None:
     uri = await space.add(_handbook(nonce))
     quote = f"accepted within thirty days of delivery by {nonce}"
     wrote = await space.propose("returns_window", [_cite(uri, quote)])
+    await space.published("returns_window")
     before = (await space.listed())["returns_window"]["citation_check"]
     assert before["verdict_counts"] == {**NO_COUNTS, "found": 1}
 
@@ -296,6 +342,7 @@ async def test_citations_on_a_direct_write_are_refused(space: Space) -> None:
 
     # A write that lands after the refusals, then the keys they named: none holds a row.
     await space.ok("memory.set", {"agent": "cite-bot", "memory_key": "sentinel", "value": "s"})
+    await space.published("sentinel")
     assert [r[0] for r in space.stored("sentinel")] == ["active"]
     assert space.stored("direct") == [] and space.stored("bulk") == []
 
@@ -327,6 +374,7 @@ async def test_a_namespace_wide_proposal_citing_a_personal_document_is_refused(
 
     # An address with no document is not refused: it is counted as missed.
     await space.propose("cites_absent", [_cite(shared, quote), _cite("no/such/doc.md", quote)])
+    await space.published("cites_absent")
     check = (await space.listed())["cites_absent"]["citation_check"]
     assert check["verdict_counts"] == {**NO_COUNTS, "found": 1, "not_in_cited_revision": 1}
     assert [d["key"] for d in check["documents"]] == [shared]
@@ -341,6 +389,7 @@ async def test_an_accepted_proposal_keeps_its_grade_and_references(space: Space)
     uri = await space.add(_handbook(nonce))
     quote = f"accepted within thirty days of delivery by {nonce}"
     wrote = await space.propose("returns_window", [_cite(uri, quote)])
+    await space.published("returns_window")
     [(_, grounding, evidence, _, _)] = space.stored("returns_window")
     assert grounding == "cited" and citation_pointer.parse(grounding, evidence, space.ns)
 
@@ -360,6 +409,7 @@ async def test_extracted_rows_with_a_transcript_quote_are_not_citing(space: Spac
     uri = await space.add(_handbook(nonce))
     quote = f"accepted within thirty days of delivery by {nonce}"
     await space.propose("citing", [_cite(uri, quote)])
+    await space.published("citing")
     [(_, _, references, _, _)] = space.stored("citing")
     plain = {"agent": "cite-bot", "value": _value(), "proposed": True}
     for key, grounding, evidence in (
@@ -369,6 +419,7 @@ async def test_extracted_rows_with_a_transcript_quote_are_not_citing(space: Spac
         ("ungraded", "", references),
     ):
         await space.ok("memory.set", {**plain, "memory_key": key})
+        await space.published(key)
         space.restamp(key, grounding, evidence)
         assert [(r[1], r[2]) for r in space.stored(key)] == [(grounding, evidence)]
 
@@ -389,6 +440,7 @@ async def test_a_page_under_count_only_or_without_citations_makes_no_check_call(
     page whose proposals cite nothing."""
     plain = {"agent": "cite-bot", "memory_key": "plain", "value": _value(), "proposed": True}
     await space.ok("memory.set", plain)
+    await space.published("plain")
     assert (await space.listed())["plain"]["citation_check"] is None
     assert space.document_reads("memory.proposals") == 0
 
@@ -397,6 +449,7 @@ async def test_a_page_under_count_only_or_without_citations_makes_no_check_call(
     await space.propose(
         "citing", [_cite(uri, f"accepted within thirty days of delivery by {nonce}")]
     )
+    await space.published("citing")
     counted = await space.ok("memory.proposals", {"count_only": True}, token=space.reviewer)
     assert counted["total"] == 2 and counted["proposals"] == []
     assert space.document_reads("memory.proposals") == 0
@@ -419,10 +472,15 @@ async def test_a_proposal_named_by_key_is_checked_on_a_page_past_the_budget(spac
     cited = [_cite(uri, quote) for quote in quotes]
     for n in range(6):
         await space.propose(f"rule_{n}", cited)
+    await space.published(*(f"rule_{n}" for n in range(6)))
     page = await space.listed(order="oldest")
-    assert list(page) == [f"rule_{n}" for n in range(6)]
+    order = space.oldest_first()
+    assert sorted(order) == [f"rule_{n}" for n in range(6)]
+    assert list(page) == order
     assert [p["citation_check"]["checked"] for p in page.values()] == [True] * 5 + [False]
-    assert page["rule_5"]["citation_check"] == {
+    # The check takes the page's rows in order: the one it does not reach is the last.
+    last = order[-1]
+    assert page[last]["citation_check"] == {
         "checked": False,
         "reason": "over_budget",
         "verdict_counts": {},
@@ -430,7 +488,7 @@ async def test_a_proposal_named_by_key_is_checked_on_a_page_past_the_budget(spac
         "note": "",
         "documents": [],
     }
-    alone = (await space.listed(memory_keys=["rule_5"]))["rule_5"]["citation_check"]
+    alone = (await space.listed(memory_keys=[last]))[last]["citation_check"]
     assert alone["checked"] is True
     assert alone["verdict_counts"] == {**NO_COUNTS, "found": 10}
 
@@ -444,10 +502,13 @@ async def test_a_page_holding_more_citations_than_one_check_takes_makes_one_call
     cited = [_cite(uri, quote) for quote in quotes]
     for n in range(60):
         await space.propose(f"rule_{n:02d}", cited)
+    await space.published(*(f"rule_{n:02d}" for n in range(60)))
     assert space.document_reads("memory.proposals") == 0
 
     page = await space.listed(order="oldest", limit=100)
-    assert list(page) == [f"rule_{n:02d}" for n in range(60)]
+    order = space.oldest_first()
+    assert sorted(order) == [f"rule_{n:02d}" for n in range(60)]
+    assert list(page) == order
     checks = [p["citation_check"] for p in page.values()]
     assert [c["checked"] for c in checks] == [True] * 5 + [False] * 55
     assert all(c["verdict_counts"] == {**NO_COUNTS, "found": 10} for c in checks[:5])
@@ -475,6 +536,7 @@ async def test_a_dry_run_checks_and_stores_nothing(space: Space) -> None:
     assert (tried["dry_run"], tried["noop"], tried["version"]) == (True, True, 0)
 
     await space.ok("memory.set", {"agent": "cite-bot", "memory_key": "sentinel", "value": "s"})
+    await space.published("sentinel")
     assert [r[0] for r in space.stored("sentinel")] == ["active"]
     assert space.stored("dry") == []
     assert await space.listed() == {}
@@ -488,6 +550,7 @@ async def test_a_later_write_carries_only_its_own_citations(space: Space) -> Non
     await space.propose(
         "window", [_cite(uri, f"accepted within thirty days of delivery by {nonce}")]
     )
+    await space.published("window")
     assert [r[1] for r in space.stored("window")] == ["cited"]
     again = {"agent": "cite-bot", "memory_key": "window", "value": _value(), "proposed": True}
     await space.ok("memory.set", again)
@@ -505,6 +568,7 @@ async def test_erasing_the_namespace_leaves_no_reference(space: Space) -> None:
     await space.propose(
         "window", [_cite(uri, f"accepted within thirty days of delivery by {nonce}")]
     )
+    await space.published("window")
 
     def holding() -> dict[str, int]:
         """Rows of the org that name the cited document: the live rows of
@@ -551,6 +615,7 @@ async def test_a_failed_check_degrades_the_listing_and_fails_no_decision(
     uri = await space.add(_handbook(nonce))
     quote = f"accepted within thirty days of delivery by {nonce}"
     wrote = await space.propose("returns_window", [_cite(uri, quote)])
+    await space.published("returns_window")
 
     async def broken(*_: Any, **__: Any) -> Any:
         raise RuntimeError("the store did not answer")
@@ -594,3 +659,81 @@ async def test_a_failed_check_degrades_the_listing_and_fails_no_decision(
         set_current_auth(None)
         await client.disconnect()
     assert [r[0] for r in space.stored("returns_window")] == ["active"]
+
+
+async def test_a_located_version_merged_away_before_its_text_is_read_is_unavailable(
+    space: Space, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a citing proposal whose located version is written again and merged
+    away between the listing's two reads is served as one that cites nothing: no text,
+    a null `citation_check` and no degradation. The proposal is written through the
+    server; the listing runs here, on the same store, with the row's next version
+    written and merged right after the locate. The next listing reads the row whole."""
+    from server.auth.context import set_current_auth
+    from server.auth.jwt import AuthInfo
+    from server.core.ch import get_client
+    from server.memory.api.models_proposals import MemoryProposalsInput
+    from server.memory.app import proposals_ops
+    from server.memory.store import proposals as proposals_repo
+    from server.observability import degradations
+    from server.operations.base import Role
+
+    nonce = _nonce()
+    uri = await space.add(_handbook(nonce))
+    quote = f"accepted within thirty days of delivery by {nonce}"
+    await space.propose("returns_window", [_cite(uri, quote)])
+    await space.published("returns_window")
+    [(_, grounding, evidence, _, _)] = space.stored("returns_window")
+    locate = proposals_repo.locate_pending
+    rewritten: list[int] = []
+
+    async def then_rewritten(*args: Any, **kwargs: Any) -> list[dict[str, Any]]:
+        """The locate, then once the row's next version with the same references, as a
+        copy writer stores it, and the merge that keeps only that version."""
+        rows = await locate(*args, **kwargs)
+        if not rewritten:
+            rewritten.extend(int(r["version"]) for r in rows)
+            space.restamp("returns_window", grounding, evidence)
+            space.ch.command("OPTIMIZE TABLE loom.memory FINAL")
+        return rows
+
+    monkeypatch.setattr(proposals_repo, "locate_pending", then_rewritten)
+    client = get_client()
+    await client.connect()
+    set_current_auth(
+        AuthInfo(
+            subject="reviewer",
+            org=space.org,
+            namespaces=(space.ns,),
+            roles=(Role.ADMIN,),
+            is_service_account=False,
+        )
+    )
+    asked = MemoryProposalsInput(org=space.org, namespace=space.ns)
+    try:
+        degradations.begin()
+        [listed] = (await proposals_ops.handle_memory_proposals(asked)).proposals
+        [located] = rewritten
+        assert listed.memory_key == "returns_window" and listed.value_preview == ""
+        assert listed.citation_check is not None, "served as a proposal that cites nothing"
+        assert listed.citation_check.model_dump(exclude_defaults=True) == {
+            "checked": False,
+            "reason": "unavailable",
+        }
+        assert any("citations_unread" in note for note in degradations.current())
+
+        # The row is whole at its next version: the following listing reads and checks it.
+        degradations.begin()
+        [listed] = (await proposals_ops.handle_memory_proposals(asked)).proposals
+        assert listed.value_preview and listed.citation_check is not None
+        assert listed.citation_check.checked
+        assert listed.citation_check.verdict_counts["found"] == 1
+        assert not any("citations_unread" in note for note in degradations.current())
+    finally:
+        set_current_auth(None)
+        await client.disconnect()
+    versions = space.ch.query(
+        "SELECT version FROM loom.memory WHERE org = {org:String} AND namespace = {ns:String}",
+        parameters={"org": space.org, "ns": space.ns},
+    ).result_rows
+    assert [int(v) for (v,) in versions] == [located + 1], "the located version stayed readable"

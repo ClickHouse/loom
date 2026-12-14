@@ -1147,6 +1147,12 @@ def _edge(frm: str, to: str, fq: str, path: str, kind: str = "calls") -> dict[st
 
 
 class _Repo:
+    async def scip_stale_sample(self, org, ns, tier=None, *, limit=3):
+        return set(getattr(self, "marks", set()))
+
+    async def scip_stale_paths(self, org, ns, paths):
+        return {p for p in paths if p in getattr(self, "stale_paths", set())}
+
     def __init__(self) -> None:
         self.symbols = [
             _sym("sA", "DB::A::f", "src/A.cpp", 10, 20),
@@ -1610,11 +1616,25 @@ async def test_a_cut_coverage_read_is_a_cause_and_a_test_only_change_has_none(in
     out = await _gate(intel, repo, diff=_one_line("pkg/w.py", 46))
     assert out.causes == ["truncated"]
     assert [t["why"] for t in out.tests].count("coverage") == 2
+    # a file the compiler tier skipped may hold a caller the static links miss
+    repo.marks = {"pkg/skipped.py"}
+    out = await _gate(intel, repo, diff=_one_line("pkg/w.py", 46))
+    assert out.causes == ["scip_stale_files", "truncated"]
+    repo.marks = set()
 
     # a change of test files only touches no source definition: never `measured`, no cause
     out = await _gate(intel, repo, files=["tests/test_w.py"])
     assert [t["why"] for t in out.tests] == ["changed_test"]
     assert (out.epistemic, out.causes) == ("lower_bound", [])
+
+
+async def test_a_stale_changed_source_file_is_a_gate_cause(intel) -> None:
+    repo = _py_repo()
+    repo.coverage_files = {"pkg/w.py": {"commit_sha": "c" * 40, "lines": "[[1, 99]]", "tests": 1}}
+    repo.stale_paths = {"pkg/w.py"}
+    out = await _gate(intel, repo, diff=_one_line("pkg/w.py", 46))
+    assert out.epistemic == "measured"
+    assert out.causes == ["scip_stale_files"]
 
 
 async def test_measured_needs_every_changed_source_file_to_touch_a_definition(intel) -> None:

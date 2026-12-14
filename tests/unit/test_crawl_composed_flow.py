@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import dataclasses
+import json
 import time
 from typing import Any
 
@@ -143,6 +144,13 @@ class _World(_CrawlWorld, _PublicationWorld):
             ]
         if "FROM loom.documents FINAL" in query:
             assert params["org"] == "team"
+            if "uris" in params:
+                # A turn's read of the copies whose lists it compares, by address.
+                return [
+                    row
+                    for row in self.document_writes
+                    if row["namespace"] == params["ns"] and row["source_uri"] in params["uris"]
+                ]
             return [
                 row
                 for row in self.document_writes
@@ -435,3 +443,42 @@ async def test_registration_re_reads_grants_only_at_its_permit_and_commit(
     # Every Directory step keeps the org's grant caches; only the permit, the captured
     # approval and the commit under the lease re-read the grants.
     assert reads.count(True) == 3 and reads.count(False) > 3
+
+
+async def test_a_quiet_turn_sends_the_stated_number_of_requests(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a quiet turn of a crawl source (one person who reaches one document)
+    sends more or fewer requests than tests/unit/source_quiet_turns.py and the page
+    state: the store's calls and the directory and delegation calls together."""
+    from tests.unit.source_quiet_turns import by_name
+
+    async def stored(org: str, mirror: str, tag: str) -> list[dict[str, str]]:
+        """The copies the first turn wrote, as the store reads them back."""
+        return [
+            {
+                "source_uri": row["source_uri"],
+                "file_id": json.loads(row["metadata"])["ingested_from"],
+                "source_revision": json.loads(row["metadata"])["source_revision"],
+                "read_at": "",
+                "text_sha256": "",
+                "searchable": "1",
+                "access_json": row["access_json"],
+                "inline_pictures": "",
+                "stored_content_sha256": "",
+            }
+            for row in world.document_writes
+            if tag in row["tags"]
+        ]
+
+    await _register(world)
+    first = await _turn(world)
+    assert (first.status, first.complete, first.changed) == ("ok", True, 1)
+    monkeypatch.setattr(source_store, "every_copy", stored)
+    written = len(world.document_writes)
+    before = len(world.provider_calls), len(world.native_requests)
+    quiet = await _turn(world)
+    assert (quiet.status, quiet.complete, quiet.changed, quiet.removed) == ("ok", True, 0, 0)
+    assert len(world.document_writes) == written
+    sent = len(world.provider_calls) - before[0] + len(world.native_requests) - before[1]
+    assert sent == by_name("crawl").requests

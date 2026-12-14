@@ -66,13 +66,15 @@ class Served:
 SERVED: dict[str, dict[str, Served]] = {
     "loom-memory": {
         "SKILL.md": Served(
-            # The line that names the namespace comes from the plugin's hooks.
-            drop_sections=("## A file rule meant for the team",),
             replace=(
+                (  # the section it points to is not served: the plugin's hooks name the namespace
+                    '- A rule the user states for everyone about a file: "Team file rules" in\n'
+                    "  `reference.md`.\n",
+                    "",
+                ),
                 (
-                    "The plugin's hooks already capture tool calls, errors, the session summary\n"
-                    "and every conversation turn (the Stop hook). Never write the conversation\n"
-                    "yourself. This skill is",
+                    "The plugin's hooks already capture every turn of the session: never write\n"
+                    "the conversation yourself. This skill is",
                     "This skill is",
                 ),
                 (
@@ -80,13 +82,34 @@ SERVED: dict[str, dict[str, Served]] = {
                     "with nothing to read first.",
                 ),
                 (
-                    "The primer's `<namespace_guide>` is",
-                    "`context.pack`'s `<namespace_guide>` is",
+                    "the primer's `<namespace_guide>`",
+                    "`context.pack`'s `<namespace_guide>`",
+                ),
+                (  # no capture runs for an MCP client: only a pin decides
+                    "The user decides it\n  by saying so, which the session's capture adopts, or"
+                    " by pinning it.",
+                    "The user decides it\n  by pinning it.",
+                ),
+                (  # capture review holds what the plugin's session capture writes
+                    '- Memories waiting for review (capture review): "Review" in reference.md.\n',
+                    "",
+                ),
+                (
+                    "when a task ends, and to review or hold Loom memories.",
+                    "and when a task ends.",
+                ),
+                (  # the `loom:` switches are read by the plugin's prompt hook
+                    "If the user asks you not to remember something or not to use memory, give\n"
+                    "them the switches to type: `loom: off-record` keeps the rest of the session\n"
+                    "out of Loom (`loom: on-record` resumes); `loom: no-recall` skips memory for\n"
+                    "one prompt. You cannot switch it yourself; it is off only when a line\n"
+                    'starting "Loom: off the record" says so.\n\n',
+                    "",
                 ),
             ),
         ),
         "reference.md": Served(
-            drop_sections=("## Team file rules",),
+            drop_sections=("## Team file rules", "## Review: memories waiting for review"),
             replace=(
                 (
                     "run `namespace.audit` and the\n"
@@ -163,16 +186,30 @@ SERVED: dict[str, dict[str, Served]] = {
             replace=(
                 (
                     "\n> When this plugin is installed, the `loom-code-shunt` PreToolUse hook "
-                    "enforces\n"
-                    "> the substitutions below mechanically: a whole-file `Read` (> 350 lines), a\n"
-                    "> tree-wide `Grep`, or a bulk `cat`/`rg` inside an indexed repo is denied "
-                    "with a\n"
-                    "> reason naming the op to call. Targeted reads (`offset`/`limit`, a single "
-                    "file)\n"
-                    "> and your own modified files always pass. `LOOM_CODE_SHUNT=off` disables "
-                    "it.\n\n",
+                    "answers\n"
+                    "> two kinds of call from the index inside an indexed repo by default: a "
+                    "whole-file read\n"
+                    "> of a file over 800 lines (`Read`, or `cat`, `bat`, `less`, `more`, `nl` "
+                    "or `tac` in\n"
+                    "> the shell) is refused with the file's declarations, and a one-file grep "
+                    "for a symbol\n"
+                    "> (`Grep`, or `grep` in the shell) with its definition, once per symbol "
+                    "per session.\n"
+                    "> It answers only for files unchanged since the indexed commit: files "
+                    "your checkout\n"
+                    "> changed, targeted reads (`head`, `tail`, `sed -n` slices), tree-wide "
+                    "greps, shell\n"
+                    "> commands of several parts and anything the index does not answer in "
+                    "full run. The\n"
+                    "> refusal is the result, not an error; the identical call again runs. "
+                    "With\n"
+                    "> `LOOM_SHUNT_READ_CAP` set, a ranged read longer than the cap is refused "
+                    "with the\n"
+                    "> declarations in its span, at most twice per file per session.\n"
+                    "> `LOOM_CODE_SHUNT=off` or `git config loom.codeShunt off` turns it off.\n\n",
                     "",
                 ),
+                (" The code hook answers\n  only for files unchanged since `as_of`.", ""),
             ),
         ),
     },
@@ -184,7 +221,7 @@ _PLUGIN_ONLY: tuple[tuple[re.Pattern[str], str], ...] = (
     (re.compile(r"hook", re.IGNORECASE), "a hook"),
     (re.compile(r"plugin", re.IGNORECASE), "the plugin"),
     (re.compile(r"LOCAL-FIRST"), "the plugin's local-first mode"),
-    (re.compile(r"/loom[-:]"), "a slash command"),
+    (re.compile(r"/clickhouse-loom:|/loom[-:]"), "a slash command"),
     (re.compile(r"\b(?:LOOM|CLAUDE)_[A-Z]"), "a client environment variable"),
     (re.compile(r"!`"), "a `!` command"),
     (re.compile(r"(?<![\w`<])@[\w./~]"), "an `@` file reference"),

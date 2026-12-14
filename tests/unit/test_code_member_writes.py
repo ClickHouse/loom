@@ -536,7 +536,7 @@ async def test_memory_update_by_key_checks_the_author(monkeypatch: pytest.Monkey
     monkeypatch.setattr(_restore_mod, "get_client", lambda: _CH())
     monkeypatch.setattr("server.memory.app.write.get_client", mem_handlers.get_client)
     monkeypatch.setattr("server.memory.app.update.get_client", mem_handlers.get_client)
-    monkeypatch.setattr(update_mod, "_live_rows_for_key", _candidates)
+    monkeypatch.setattr(update_mod, "live_rows_for_key", _candidates)
     monkeypatch.setattr("server.memory.store.get_by_id", _by_id)
     monkeypatch.setattr(update_mod, "_update_live_row", _update)
     inp = MemoryUpdateInput(

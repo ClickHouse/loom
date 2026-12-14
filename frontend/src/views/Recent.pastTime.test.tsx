@@ -14,12 +14,13 @@ vi.mock("../api", async (importOriginal) => {
   return {
     ...actual,
     listMemories: vi.fn(),
+    memoryChanges: vi.fn(),
     conflictKeys: vi.fn(async (): Promise<string[]> => []),
     listMine: vi.fn(async () => []),
     isAuthDisabled: () => false,
   };
 });
-import { listMemories } from "../api";
+import { listMemories, memoryChanges } from "../api";
 
 const COVERAGE: Coverage = {
   clock: "record",
@@ -338,6 +339,31 @@ describe("Memories at another time", () => {
     });
     fireEvent.click(live);
     expect(screen.getByLabelText("As recorded at")).toBeInTheDocument();
+  });
+
+  it("Changed since lists what changed after the record time, and Back returns to the list", async () => {
+    vi.mocked(listMemories).mockResolvedValue(page([entry("a/one")]));
+    vi.mocked(memoryChanges).mockResolvedValue({
+      since: "2030-01-01T09:00:00Z",
+      until: "2030-02-01T09:00:00Z",
+      changes: [],
+      counts: { added: 0, revised: 0, retired: 0, deleted: 2, restored: 0 },
+      truncated: false,
+      next_cursor: null,
+      coverage: COVERAGE,
+    });
+    at("?known_as_of=2030-01-01T09:00:00Z");
+    render(<Recent />);
+    await screen.findByText("a/one");
+    fireEvent.click(screen.getByRole("button", { name: "Changed since" }));
+    expect(await screen.findByTestId("change-list")).toHaveTextContent("deleted 2");
+    expect(new URLSearchParams(window.location.search).get("changed_since")).toBe("2030-01-01T09:00:00Z");
+    expect(vi.mocked(memoryChanges).mock.calls[0]?.[1]).toBe("2030-01-01T09:00:00Z");
+    // The list is not drawn under the changes; Back shows it again at the same time.
+    expect(screen.queryByText("a/one")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Back to the list" }));
+    await screen.findByText("a/one");
+    expect(window.location.search).toBe("?known_as_of=2030-01-01T09%3A00%3A00Z");
   });
 
   it("keeps Another time out of a phone's toolbar and offers it in the row under it", async () => {

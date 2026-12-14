@@ -61,12 +61,14 @@ test("every plugin skill's SKILL.md stays under the size a host reads whole; lon
   const caps = {
     "loom-code": 4200,
     "loom-mentor": 4800,
-    "loom-memory": 5200,
-    "loom-status": 4200,
+    "loom-memory": 5900,
+    "loom-status": 4400,
     "improve-loom-for-my-repo": 4200,
     "loom-optimize": 9000,
     "loom-session": 4200,
     "loom-setup": 2000,
+    "loom-promote": 2400,
+    "loom-switch": 1200,
   };
   for (const [name, cap] of Object.entries(caps)) {
     const dir = path.join(here, "..", "skills", name);
@@ -91,7 +93,34 @@ test("every plugin skill's SKILL.md stays under the size a host reads whole; lon
   assert.match(mentor, /toolset=tracker/);
 });
 
-test("the skill listing stays within its bytes: three listed skills, one short line each", () => {
+test("loom-switch is user only, and its body carries the marker the capture filters drop", () => {
+  const dir = path.join(here, "..", "skills", "loom-switch");
+  const text = fs.readFileSync(path.join(dir, "SKILL.md"), "utf8");
+  const frontmatter = text.split("\n---\n")[0];
+  assert.match(frontmatter, /^disable-model-invocation: true$/m);
+  assert.match(frontmatter, /^argument-hint: off-record \| on-record \| no-recall <prompt> \| help$/m);
+  assert.ok(text.split("\n---\n")[1].startsWith("<!-- loom-switch skill body -->\n"));
+  assert.equal(
+    fs.readFileSync(path.join(dir, "agents", "openai.yaml"), "utf8"),
+    "policy:\n  allow_implicit_invocation: false\n",
+  );
+  // The skill tells the agent how to name the switches the person types.
+  const memory = fs.readFileSync(path.join(here, "..", "skills", "loom-memory", "SKILL.md"), "utf8");
+  assert.match(memory, /`loom: off-record` keeps the rest of the session\nout of Loom/);
+});
+
+test("loom-memory names the report op and the fields of the memory a report is about", () => {
+  // Agents act on SKILL.md and seldom open reference.md: a bullet that names no
+  // op or field leaves the agent to guess the call, or to reach for another op.
+  const memory = fs.readFileSync(path.join(here, "..", "skills", "loom-memory", "SKILL.md"), "utf8");
+  const bullet = memory.match(/^- A fact or passage that is wrong[^]*?(?=^- )/m);
+  assert.ok(bullet, "loom-memory has a bullet for a fact that is not yours to change");
+  for (const name of ["knowledge.reports.submit", "target_kind", "target_key", "target_version", "version_text"]) {
+    assert.ok(bullet[0].includes(`\`${name}`), `the bullet names ${name}`);
+  }
+});
+
+test("the skill listing stays within its bytes: four listed skills, one short line each", () => {
   // The client puts every listed skill's description in the first request of
   // every session, in every mode, whether or not the skill is used. So a
   // description holds when to load the skill and nothing else. Detail
@@ -105,7 +134,7 @@ test("the skill listing stays within its bytes: three listed skills, one short l
     assert.ok(folded, `${name}: a folded description`);
     listed[name] = folded[1].trim().replace(/\s*\n\s*/g, " ");
   }
-  assert.deepEqual(Object.keys(listed).sort(), ["loom-code", "loom-memory", "loom-mentor"]);
+  assert.deepEqual(Object.keys(listed).sort(), ["loom-code", "loom-memory", "loom-mentor", "loom-promote"]);
   let total = 0;
   for (const [name, text] of Object.entries(listed)) {
     const bytes = Buffer.byteLength(text);
@@ -113,5 +142,24 @@ test("the skill listing stays within its bytes: three listed skills, one short l
     assert.match(text, /\bUse (when|before)\b/, `${name}: the description says when to load the skill`);
     total += bytes;
   }
-  assert.ok(total <= 480, `listed descriptions are ${total} bytes (cap 480)`);
+  assert.ok(total <= 640, `listed descriptions are ${total} bytes (cap 640)`);
+});
+
+test("loom-status names every row the client check emits, in its order, and reference.md explains each", () => {
+  // A row the skill does not name is a line the agent reads with no next action.
+  const script = fs.readFileSync(path.join(here, "..", "bin", "loom-client-status.mjs"), "utf8");
+  const rows = [...new Set([...script.matchAll(/\badd\(\s*"([^"]+)"/g)].map((m) => m[1]))];
+  const dir = path.join(here, "..", "skills", "loom-status");
+  const skillText = fs.readFileSync(path.join(dir, "SKILL.md"), "utf8");
+  // The heading also says "in this order"; the list follows the `checks` sentence.
+  const order = skillText.match(/`checks`[^`:]*in this order[^`:]*:([^]*?)\(`ok` is false/);
+  assert.ok(order, "SKILL.md lists the check rows in order");
+  assert.deepEqual(
+    [...order[1].matchAll(/`([^`]+)`/g)].map((m) => m[1]),
+    rows,
+  );
+  const reference = fs.readFileSync(path.join(dir, "reference.md"), "utf8");
+  for (const row of rows) {
+    assert.ok(reference.includes(`\n| \`${row}\``), `reference.md has a row for ${row}`);
+  }
 });

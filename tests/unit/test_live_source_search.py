@@ -102,7 +102,7 @@ def native(monkeypatch, request):
         assert (org, subject) == ("org", "canonical@example.test")
         return state.sources
 
-    async def ensure():
+    async def ensure(*, ch=None, reuse_kept=False):
         private("latch")
 
     class Authority:
@@ -323,7 +323,10 @@ async def test_live_mcp_output_protects_the_sdk_before_automatic_capture(
 
     request = SearchInput(org="org", namespace="allowed", query="question", top_k=2, live=True)
     call = SimpleNamespace(
-        arguments={"query": "question", "top_k": 2}, rl_ns="allowed", mcp_session_id=""
+        arguments={"query": "question", "top_k": 2},
+        rl_ns="allowed",
+        mcp_session_id="",
+        request_id="req-live",
     )
     family = SessionProtection.create(base=tmp_path / "protection")
     assert not family.protected

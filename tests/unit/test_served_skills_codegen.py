@@ -78,6 +78,7 @@ def test_a_dropped_section_ends_at_the_next_heading_of_its_level() -> None:
         ("When this Plugin is installed, reads are refused.", "the plugin"),
         ("Run /loom-optimize afterwards.", "a slash command"),
         ("Run /loom:loom-setup first.", "a slash command"),
+        ("Run /clickhouse-loom:loom-setup first.", "a slash command"),
         ("Set LOOM_CODE_SHUNT=off to disable it.", "a client environment variable"),
         ("Scripts live under $CLAUDE_PROJECT_DIR.", "a client environment variable"),
         ("Not in LOCAL-FIRST sessions.", "local-first mode"),

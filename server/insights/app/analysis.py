@@ -735,6 +735,11 @@ async def handle_insights_query(input: InsightsQueryInput) -> InsightsQueryOutpu
         raise ValidationError("the empty org and namespace are reserved for the analysis probe")
     if "," in input.namespace:
         raise ValidationError("a namespace name cannot hold a comma")
+    if not settings.ch_users_per_statement():
+        raise AnalysisUnavailableError(
+            "insights.query runs each statement as the analyst ClickHouse user, which chDB "
+            "(Loom Lite) cannot do: it needs the full server"
+        )
     if _ready is None:
         raise OverloadedError(
             "insights.query has no probe answer on this replica yet, or its last probe got "

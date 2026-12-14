@@ -13,13 +13,14 @@ import contextlib
 import contextvars
 import re
 from collections.abc import Iterator, Mapping
-from typing import Any, NamedTuple
+from typing import Any, Literal, NamedTuple, cast
 
 from server.core.diagnostics import codes_only
 from server.core.errors import TIMEOUT_CODES, LoomServerError, error_class
 from server.core.naming import org_or_sentinel
 
 _ID = re.compile(r"[a-zA-Z0-9_.:-]{1,128}")
+Transport = Literal["", "http", "mcp"]
 _declared: contextvars.ContextVar[dict[str, str] | None] = contextvars.ContextVar(
     "loom_invocation", default=None
 )
@@ -43,6 +44,7 @@ _ATTRIBUTES = {
     "conversation_id": "loom.prompt.conversation_id",
     "prompt_id": "loom.prompt.prompt_id",
     "tool_call_id": "loom.prompt.tool_call_id",
+    "client": "loom.call.client",
     "benchmark_run_id": "loom.benchmark.run_id",
     "benchmark_case_id": "loom.benchmark.case_id",
     "benchmark_variant": "loom.benchmark.variant",
@@ -87,17 +89,36 @@ def from_headers(headers: Mapping[str, str]) -> dict[str, str]:
 
 @contextlib.contextmanager
 def bind(values: Mapping[str, str]) -> Iterator[None]:
-    token = _declared.set(dict(values))
+    """Declare `values` for the block. A nested bind that names no `transport` keeps the
+    enclosing call's: a worker pass run inside a request still runs under its transport."""
+    outer = (_declared.get() or {}).get("transport")
+    token = _declared.set({"transport": outer, **values} if outer else dict(values))
     try:
         yield
     finally:
         _declared.reset(token)
 
 
+def declared(key: str) -> str:
+    """The value this request declared for `key` (any `_ATTRIBUTES` key, `origin` and
+    `transport` included); '' when absent."""
+    return (_declared.get() or {}).get(key, "")
+
+
+def call_transport() -> Transport:
+    """The transport `mcp_call` or `http_call` bound for the call in flight: '' outside
+    one (a worker, an internal call, a test)."""
+    value = declared("transport")
+    return cast(Transport, value) if value in ("http", "mcp") else ""
+
+
 def stamp(span: Any) -> None:
-    for key, value in (_declared.get() or {}).items():
+    values = _declared.get() or {}
+    for key, value in values.items():
         span.set_attribute(_ATTRIBUTES[key], value)
         span.set_attribute("langfuse.trace.metadata.loom_" + key, value)
+    if conversation := values.get("conversation_id"):
+        span.set_attribute("gen_ai.conversation.id", conversation)
 
 
 def enclosing_span() -> Any:

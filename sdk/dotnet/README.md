@@ -4,6 +4,10 @@ A minimal client for Loom's memory ops: `memory.set`, `memory.get`, `memory.sear
 `memory.delete`. It is the first step towards a full .NET SDK; the Python and TypeScript SDKs
 cover every op.
 
+The client holds no knowledge operation and sends no session protection declaration. A
+deployment with mirrored sources on refuses its session-content calls (`memory.set` and
+`memory.search`) with 409 `SESSION_PROTECTION_REQUIRED`.
+
 Requires .NET 8. Dependencies: `HttpClient` and `System.Text.Json`, both part of .NET.
 
 ## Example

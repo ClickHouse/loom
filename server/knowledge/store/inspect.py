@@ -18,9 +18,11 @@ knowledge.ingest_status serves any of them.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from typing import Any
 
 from server.core.repo_base import _CHClient, _default_client
+from server.knowledge.domain import hidden_text
 from server.knowledge.domain.ingest_states import OPEN_STATES
 from server.knowledge.domain.live_chunks import live_chunk_sql
 from server.knowledge.store.ingestions import CANCELS, INGESTIONS, UNEXPIRED
@@ -205,21 +207,114 @@ async def extraction_health(
     )
 
 
+# The live documents of a checked format: an ingested DOCX, HTML or PDF file, or a synced
+# file extracted from one.
+_CHECKABLE = (
+    "(toString(format) IN {checked:Array(String)} OR (format = ''"
+    " AND JSONExtractString(metadata, 'ingested_format') IN {checked:Array(String)}))"
+)
+
+
+async def hidden_text_health(
+    org: str, namespace: str, *, ch: _CHClient | None = None
+) -> dict[str, Any] | None:
+    """Over the live documents: those of a checked format, those holding a detected hidden
+    passage, those of a checked format whose latest extraction did not check (and of them
+    those without a stored original, which a recheck cannot help), and those holding a
+    passage no person reviewed since one did; up to MAX_SAMPLES URIs of the two lists."""
+    return await (ch or _default_client()).query_one(
+        f"""
+        SELECT countIf(of_checked) AS checkable, countIf(holds) AS holding,
+               countIf(of_checked AND hidden_checked = 0) AS not_checked,
+               countIf(of_checked AND hidden_checked = 0 AND NOT has_original)
+                   AS not_checked_no_original,
+               countIf(holds AND hidden_visible_by != '' AND fresh) AS new_since_review,
+               groupArrayIf({MAX_SAMPLES})(source_uri, of_checked AND hidden_checked = 0)
+                   AS not_checked_uris,
+               groupArrayIf({MAX_SAMPLES})(
+                   source_uri, of_checked AND hidden_checked = 0 AND NOT has_original
+               ) AS no_original_uris
+        FROM (
+            SELECT source_uri, hidden_checked, hidden_visible_by,
+                   arrayMap(x -> (JSONExtractString(x, 'reason'),
+                                  JSONExtractString(x, 'passage_sha256')),
+                            JSONExtractArrayRaw(hidden_json)) AS spans,
+                   arrayExists(s -> s.1 IN {{detected:Array(String)}}, spans) AS holds,
+                   arrayExists(s -> s.1 IN {{detected:Array(String)}}
+                                    AND NOT has(hidden_reviewed, s.2), spans) AS fresh,
+                   {_CHECKABLE} AS of_checked,
+                   (blob_path != '' AND blob_erased_at IS NULL) AS has_original
+            {_DOCS} AND superseded_at IS NULL)
+        """,
+        params={
+            "org": org,
+            "ns": namespace,
+            "detected": sorted(hidden_text.DETECTED),
+            "checked": list(hidden_text.CHECKED_FORMATS),
+        },
+    )
+
+
+async def hidden_text_by_reason(
+    org: str, namespace: str, *, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """Per hidden-text reason, the live documents holding a passage of it, most first, at
+    most 32 reasons, each with up to MAX_SAMPLES URIs."""
+    return await (ch or _default_client()).query_all(
+        f"""
+        SELECT reason, count() AS documents, groupArray({MAX_SAMPLES})(source_uri) AS samples
+        FROM (SELECT source_uri,
+                     arrayJoin(arrayDistinct(arrayMap(x -> JSONExtractString(x, 'reason'),
+                                                      JSONExtractArrayRaw(hidden_json)))) AS reason
+              {_DOCS} AND superseded_at IS NULL AND hidden_json != '')
+        GROUP BY reason ORDER BY documents DESC, reason LIMIT 32
+        """,
+        params={"org": org, "ns": namespace},
+    )
+
+
 async def newest_documents(
-    org: str, namespace: str, *, limit: int, ch: _CHClient | None = None
+    org: str,
+    namespace: str,
+    *,
+    limit: int,
+    exclude: Callable[[dict[str, Any]], str] | None = None,
+    ch: _CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """The newest live documents, at most `limit`, ties broken by source_uri, with their
-    revision and the ingestion that published them ('' for a text write)."""
+    revision and the ingestion that published them ('' for a text write). `exclude` sets
+    its values in the statement's parameters and returns a term over `namespace` and
+    `source_uri` for the rows the listing leaves out, which take no place of the
+    `limit`; '' leaves out none."""
+    params: dict[str, Any] = {"org": org, "ns": namespace, "lim": limit}
+    left_out = exclude(params) if exclude is not None else ""
     return await (ch or _default_client()).query_all(
         f"""
         SELECT source_uri, title, version, revision, ingestion_id, ingested_at,
                {FORMAT_SQL} AS doc_format, {SCHEME_SQL} AS source_scheme,
                {_COVERAGE_COLUMNS}
-        {_DOCS} AND superseded_at IS NULL
+        {_DOCS} AND superseded_at IS NULL{f" AND {left_out}" if left_out else ""}
         ORDER BY ingested_at DESC, source_uri DESC
         LIMIT {{lim:UInt32}}
         """,
-        params={"org": org, "ns": namespace, "lim": limit},
+        params=params,
+    )
+
+
+async def one_document(
+    org: str, namespace: str, source_uri: str, *, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """The document at `source_uri`, live or deleted, as `newest_documents` reads a row,
+    with `superseded_at`; empty when the namespace has none there."""
+    return await (ch or _default_client()).query_all(
+        f"""
+        SELECT source_uri, title, version, revision, ingestion_id, ingested_at,
+               superseded_at, {FORMAT_SQL} AS doc_format, {SCHEME_SQL} AS source_scheme,
+               {_COVERAGE_COLUMNS}
+        {_DOCS} AND source_uri = {{uri:String}}
+        LIMIT 1
+        """,
+        params={"org": org, "ns": namespace, "uri": source_uri},
     )
 
 

@@ -7,17 +7,19 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 from itertools import product
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.api.models_proposals import MemoryProposalsInput, MemoryProposalsOutput
-from server.memory.app import proposals, proposals_ops
+from server.memory.app import capture_review, proposals, proposals_ops
 from server.memory.domain import proposal_advice
 from server.memory.domain.proposal_advice import REASON_TITLES, STALE_AFTER_DAYS, advise
 from server.memory.domain.proposal_policy import ProposalPolicy
 from tests.unit.ch_fake import RecordingCH
+from tests.unit.proposal_history import no_text_history
 
 _NOW = datetime(2026, 3, 1, 12, 0, 0)
 _NEW = _NOW - timedelta(days=1)
@@ -35,13 +37,16 @@ _ORDER = [
     "policy_unmet",
     "untested",
     "stale",
+    "proposal_changed",
+    "source_unavailable",
+    "same_text_pending",
 ]
 # A row at the pass threshold that nothing blocks.
 _READY: dict[str, Any] = {
     "ready": "accept",
     "graded_passes": 2,
     "graded_fails": 0,
-    "conflict_with": [],
+    "conflicted": False,
     "harm_count": 0,
     "used_count": 2,
     "sensitivity": "",
@@ -50,7 +55,7 @@ _READY: dict[str, Any] = {
     "now": _NOW,
 }
 _BLOCKERS = {
-    "contradicts_fact": {"conflict_with": ["m-fact"]},
+    "contradicts_fact": {"conflicted": True},
     "harm_reported": {"harm_count": 1},
     "usage_unread": {"usage_read": False, "used_count": 0},
     "sensitive": {"sensitivity": "high"},
@@ -71,18 +76,18 @@ def _every_row() -> list[dict[str, Any]]:
             "ready": ready,
             "graded_passes": passes,
             "graded_fails": fails,
-            "conflict_with": conflict,
+            "conflicted": conflicted,
             "harm_count": harm,
             "used_count": used,
             "sensitivity": sensitivity,
             "usage_read": usage_read,
             "created_at": created,
         }
-        for ready, passes, fails, conflict, harm, used, sensitivity, usage_read, created in product(
+        for ready, passes, fails, conflicted, harm, used, sensitivity, usage_read, created in product(
             ("", "accept", "reject"),
             (0, 2),
             (0, 2),
-            ([], ["m-fact"]),
+            (False, True),
             (0, 1),
             (0, 1),
             ("", "low", "high"),
@@ -125,10 +130,10 @@ def test_reasons_keep_their_order() -> None:
     for row in _every_row():
         _, codes = _codes(**row)
         assert codes == [c for c in _ORDER if c in codes], row
-    # Two conflicts in either order, and the keywords in either order: one answer.
-    row = {**_READY, "conflict_with": ["m-a", "m-b"], "harm_count": 1, "sensitivity": "high"}
+    # The keywords in either order: one answer.
+    row = {**_READY, "conflicted": True, "harm_count": 1, "sensitivity": "high"}
     row |= {"used_count": 0, "created_at": _OLD}
-    turned = dict(reversed(list((row | {"conflict_with": ["m-b", "m-a"]}).items())))
+    turned = dict(reversed(list(row.items())))
     assert advise(**row) == advise(**turned)
     assert [r.code for r in advise(**row)[1]] == [
         "policy_ready",
@@ -168,6 +173,33 @@ def test_stale_is_fourteen_unused_days_and_moves_no_advice() -> None:
     # The label moves no advice: each advice with and without it.
     for over in ({}, {"ready": "reject"}, {"ready": "", "graded_passes": 1}):
         assert _codes(**over, **unused, created_at=_OLD)[0] == _codes(**over)[0]
+
+
+def test_source_unavailable_blocks_no_advice() -> None:
+    """Fails when a source that cannot be read empties `accept`, moves any other advice,
+    drops a reason, or is listed anywhere but last."""
+    for row in _every_row():
+        advice, codes = _codes(**row)
+        assert _codes(**row, source_unavailable=True) == (advice, [*codes, "source_unavailable"])
+    assert _codes(source_unavailable=True) == ("accept", ["policy_ready", "source_unavailable"])
+    assert "source_unavailable" not in proposal_advice._BLOCKERS
+
+
+def test_proposal_changed_informs_and_blocks_no_advice() -> None:
+    """Fails when runs set aside empty `accept`, move any other advice, drop a reason,
+    are listed anywhere but after `stale`, or are named on a row with none."""
+    for row in _every_row():
+        advice, codes = _codes(**row)
+        with_it = [c for c in _ORDER if c in codes or c == "proposal_changed"]
+        assert _codes(**row, set_aside=3) == (advice, with_it)
+        assert _codes(**row, set_aside=0) == (advice, codes)
+    assert "proposal_changed" not in proposal_advice._BLOCKERS
+    # A row whose every run was set aside: no graded run relied on this text.
+    assert _codes(ready="", graded_passes=0, set_aside=2) == ("", ["untested", "proposal_changed"])
+    assert _codes(set_aside=1, source_unavailable=True, same_text=True) == (
+        "accept",
+        ["policy_ready", "proposal_changed", "source_unavailable", "same_text_pending"],
+    )
 
 
 def test_every_code_has_a_title_that_fits() -> None:
@@ -212,18 +244,29 @@ _PASSED = proposals.GradedCounts(passes=2)
 @pytest.fixture
 def listing(monkeypatch: pytest.MonkeyPatch) -> Any:
     """Runs the handler over located `rows` at `_NOW`: every key passed twice, the usage
-    counters as `usage` answers them (an exception fails that read), and the ids in
-    `visible` in the caller's scope."""
+    counters as `usage` answers them (an exception fails that read), the ids in
+    `visible` in the caller's scope, and every peer a row names live, so an accept flags
+    it."""
 
     async def _policy(*_a: Any, **_k: Any) -> ProposalPolicy:
         return ProposalPolicy(min_passes=2)
 
-    async def _graded(_ch: Any, _org: str, _ns: str, keys: list[str], _scope: Any) -> Any:
+    async def _graded(
+        _ch: Any, _org: str, _ns: str, keys: list[str], _scope: Any, **_k: Any
+    ) -> Any:
         return dict.fromkeys(keys, _PASSED)
 
     monkeypatch.setattr(proposals, "policy_for", _policy)
     monkeypatch.setattr(proposals, "graded_counts", _graded)
+    no_text_history(monkeypatch)
     monkeypatch.setattr(proposals_ops, "_now", lambda: _NOW)
+
+    async def _peer_heads(_org: str, _ns: str, rows: list[Any], **_k: Any) -> dict[str, Any]:
+        named = {str(i) for r in rows for i in r.get("conflict_with") or []}
+        live = {"status": "active", "tags": [], "user_id": "u", "session_id": ""}
+        return {i: SimpleNamespace(memory_id=i, **live) for i in named}
+
+    monkeypatch.setattr(capture_review, "peer_heads", _peer_heads)
 
     async def read(
         rows: list[dict[str, Any]],
@@ -240,9 +283,20 @@ def listing(monkeypatch: pytest.MonkeyPatch) -> Any:
 
         ch = (
             RecordingCH()
+            # No two keys hold one text.
+            .on("groupArraySorted", [])
             .on("count()", [{"n": len(rows)}])
             .on("FROM loom.memory_usage_totals", _usage)
-            .on("{pairs:Array(Tuple(UUID, UInt64))}", [])
+            # Every located pair is read, with no text: a pair the fetch does not
+            # answer is a row the listing reports as not read.
+            .on(
+                "{pairs:Array(Tuple(UUID, UInt64))}",
+                lambda _sql, params: [
+                    {"mid": mid, "version": version, "preview": ""}
+                    for mid, version in params["pairs"]
+                ],
+            )
+            # The conflicts' scope check (`ids_in_scope`).
             .on("{ids:Array(UUID)}", [{"mid": i} for i in visible])
             # No regression suite covers a key.
             .on("FROM loom.knowledge_suites ", [])

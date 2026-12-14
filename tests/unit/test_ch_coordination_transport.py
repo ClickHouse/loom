@@ -11,6 +11,7 @@ import pytest
 from clickhouse_connect.driver.exceptions import DatabaseError
 
 from server.core import ch
+from server.core.tenant_pool import TenantPool
 
 
 class _RoutedDriver:
@@ -277,12 +278,21 @@ async def test_ordinary_connect_keeps_its_pool_settings_and_startup_probes(
         "insert_deduplicate": 0,
         "enable_filesystem_cache": 1,
         "session_timezone": "UTC",
+        "input_format_try_infer_dates": 0,
+        "input_format_try_infer_datetimes": 0,
     }
     assert client.client.server_tz is ch.UTC
     cache_probe.assert_awaited_once_with(client.client)
     vector_probe.assert_awaited_once_with(client)
     await client.disconnect()
     assert driver.closed
+
+
+def _full_pool() -> TenantPool:
+    """A request pool whose one slot never frees."""
+    pool = TenantPool(lambda: 1)
+    assert pool.take()
+    return pool
 
 
 class _ObservedSlots(asyncio.Semaphore):
@@ -365,7 +375,7 @@ async def test_waiting_for_the_gate_retains_the_proof_deadline(
     client, factory = _client_with_channel(monkeypatch, _RoutedDriver(pooled=False))
     slots = _ObservedSlots(0)
     client._proof_slots = slots
-    client._slots = asyncio.Semaphore(0)
+    client._slots = _full_pool()
     in_use = ch._POOL_IN_USE
     loop = asyncio.get_running_loop()
     clock = ManualClock(t=loop.time())

@@ -206,40 +206,6 @@ async def test_unavailable_current_evidence_cannot_reuse_a_parked_approval(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("head_redacted", [False, True])
-async def test_replay_keeps_edited_history_and_withholds_a_redacted_version(
-    monkeypatch, head_redacted
-):
-    from server.memory.store.history import HistoryTarget
-
-    async def heads(keys):
-        return {_KEY: _head(memory_id="m", redacted_at="now" if head_redacted else None)}
-
-    async def history(org, memory_id, version):
-        assert memory_id == "m"
-        return HistoryTarget(
-            org=org,
-            namespace="n",
-            agent="a",
-            user_id="u",
-            session_id="s",
-            memory_key=_KEY[-1],
-            version=version,
-            memory_id=memory_id,
-            content_sha256="a" * 64,
-            redacted_at="now" if version == 40 else None,
-        )
-
-    monkeypatch.setattr(guidance, "guidance_heads", heads)
-    monkeypatch.setattr(guidance, "find_history_target", history)
-    current, historical, redacted = _hit(), _hit(version=41), _hit(version=40)
-    assert await guidance.attach_search_guidance(
-        _INPUT, [current, historical, redacted], parked=True, replay=True
-    ) == ([historical] if head_redacted else [current, historical])
-    assert historical.use_guidance is not None and historical.use_guidance.review == "unknown"
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("procedure_fields", [None, '{"quarantined": {}}'])
 async def test_postgres_guidance_projection_decodes_sparse_defaults(
     monkeypatch: pytest.MonkeyPatch,
@@ -252,7 +218,11 @@ async def test_postgres_guidance_projection_decodes_sparse_defaults(
         return [
             {
                 **dict(zip(IDENTITY_COLUMNS, _KEY, strict=True)),
-                "evidence": {"version": 42, "source_class": "asserted", "requires_review": 0},
+                "memory_id": "m",
+                "version": 42,
+                "content_sha256": "c" * 64,
+                # the head's own fields the read asked for, beside its typed columns
+                "row": {"source_class": "asserted", "requires_review": 0},
                 "procedure_fields": procedure_fields,
             }
         ]
@@ -260,6 +230,7 @@ async def test_postgres_guidance_projection_decodes_sparse_defaults(
     monkeypatch.setattr(pg_memory.pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_memory.pg, "fetch", fetch)
     heads = await reads.guidance_heads([_KEY])
+    assert (heads[_KEY]["memory_id"], heads[_KEY]["version"]) == ("m", 42)
     assert heads[_KEY]["status"] == "active"
     assert heads[_KEY]["verified_by"] == ""
     assert heads[_KEY]["source_trace"] == ""
@@ -521,46 +492,6 @@ async def test_fresh_vector_uses_current_review_only_for_matching_content(
     assert hit._guidance_head_version == (43 if matches else 0)
 
 
-@pytest.mark.parametrize("history_fails", [False, True])
-async def test_replay_rechecks_ttl_and_keeps_confirmed_hits(monkeypatch, history_fails):
-    from server.memory.store.history import HistoryTarget
-
-    expired_key = (*_KEY[:-1], "expired")
-
-    async def heads(keys):
-        return {
-            _KEY: _head(memory_id="m", valid_to="2000-01-01T00:00:00"),
-            expired_key: _head(memory_id="expired"),
-        }
-
-    async def history(org, memory_id, version):
-        assert version == 41
-        if history_fails:
-            raise TimeoutError
-        return HistoryTarget(
-            org=org,
-            namespace="n",
-            agent="a",
-            user_id="u",
-            session_id="s",
-            memory_key=expired_key[-1] if memory_id == "expired" else _KEY[-1],
-            version=version,
-            memory_id=memory_id,
-            content_sha256="a" * 64,
-            expires_at="2000-01-01T00:00:00" if memory_id == "expired" else None,
-        )
-
-    monkeypatch.setattr(guidance, "guidance_heads", heads)
-    monkeypatch.setattr(guidance, "find_history_target", history)
-    current, edited, expired = _hit(), _hit(version=41), _hit(version=41)
-    expired.memory_key = "expired"
-    expired.governed = True
-    kept = await guidance.attach_search_guidance(
-        _INPUT, [current, edited, expired], parked=True, replay=True
-    )
-    assert kept == ([current] if history_fails else [current, edited])
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("served", "review"), [("a" * 64, "human"), ("", "unknown"), ("b" * 64, None)]
@@ -678,3 +609,112 @@ async def test_an_evidence_state_read_that_fails_is_named_in_degraded(monkeypatc
     assert hit.use_guidance is not None
     assert getattr(hit.use_guidance.freshness, kind) == "unknown"
     assert degradations.current() == [f"use_guidance: {kind}_state_unknown (TimeoutError)"]
+
+
+_ASSISTANT = ["source:claude-code", "source_role:assistant"]
+
+
+@pytest.mark.asyncio
+async def test_stage_from_the_head(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def heads(keys: list[tuple[str, ...]]) -> dict[tuple[str, ...], dict[str, Any]]:
+        return {_KEY: _head(tags=_ASSISTANT, verified_by="", pinned=0)}
+
+    monkeypatch.setattr(guidance, "guidance_heads", heads)
+    hit = _hit()
+    hit.memory_type = "preference"
+    await guidance.attach_search_guidance(_INPUT, [hit])
+    assert (hit.said_by, hit.stage) == ("assistant", "undecided")
+    assert hit.use_guidance is not None and "stage_undecided" in hit.use_guidance.reasons
+
+    async def pinned(keys: list[tuple[str, ...]]) -> dict[tuple[str, ...], dict[str, Any]]:
+        return {_KEY: _head(tags=_ASSISTANT, verified_by="", pinned=1)}
+
+    monkeypatch.setattr(guidance, "guidance_heads", pinned)
+    hit = _hit()
+    hit.memory_type = "preference"
+    await guidance.attach_search_guidance(_INPUT, [hit])
+    assert (hit.said_by, hit.stage) == ("assistant", "decided")
+
+
+@pytest.mark.asyncio
+async def test_stage_from_row_tags_without_head(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def no_heads(keys: list[tuple[str, ...]]) -> dict[tuple[str, ...], dict[str, Any]]:
+        raise TimeoutError  # the head read timed out
+
+    monkeypatch.setattr(guidance, "guidance_heads", no_heads)
+    hit = _hit()
+    hit.memory_type = "preference"
+    hit._row_tags = _ASSISTANT
+    await guidance.attach_search_guidance(_INPUT, [hit])
+    assert (hit.said_by, hit.stage) == ("assistant", "undecided")
+    # a hit whose tags nobody read stays unstaged
+    hit = _hit()
+    await guidance.attach_search_guidance(_INPUT, [hit])
+    assert (hit.said_by, hit.stage) == ("", "")
+
+
+_FLAG = {"ref": "#12", "kind": "pr", "state": "merged", "at": "2026-12-09T10:00:00Z", "cue": "w"}
+
+
+@pytest.mark.asyncio
+async def test_an_out_of_date_hit_carries_its_event_and_asks_for_a_recheck(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.memory.domain.event_refs import EventFlag
+
+    flag = EventFlag.model_validate(_FLAG)
+
+    async def heads(keys: list[tuple[str, ...]]) -> dict[tuple[str, ...], dict[str, Any]]:
+        return {_KEY: _head()}
+
+    async def flagged(org: str, rows: list[Any], **_: Any) -> list[Any]:
+        return [flag] * len(rows)
+
+    async def changed(org: str, rows: list[Any]) -> list[str]:
+        return ["changed"] * len(rows)
+
+    monkeypatch.setattr(guidance, "guidance_heads", heads)
+    monkeypatch.setattr(guidance, "guidance_event_flags", flagged)
+    hit = _hit()
+    await guidance.attach_search_guidance(_INPUT, [hit])
+    assert hit.event == flag
+    assert hit.use_guidance is not None and hit.use_guidance.next_step == "recheck_source"
+    assert hit.use_guidance.reasons[0] == "event_recheck_needed"
+    wire = hit.model_dump(mode="json")
+    assert wire["event"]["ref"] == "#12" and wire["use_guidance"]["freshness"]["event"] == "closed"
+
+    # a code recheck is named first, the event's after it
+    monkeypatch.setattr(guidance, "guidance_code_states", changed)
+    hit = _hit()
+    await guidance.attach_search_guidance(_INPUT, [hit])
+    assert hit.use_guidance is not None
+    assert hit.use_guidance.reasons[:2] == ["code_recheck_needed", "event_recheck_needed"]
+
+
+@pytest.mark.asyncio
+async def test_a_hit_no_event_marks_keeps_todays_bytes(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def heads(keys: list[tuple[str, ...]]) -> dict[tuple[str, ...], dict[str, Any]]:
+        return {_KEY: _head()}
+
+    monkeypatch.setattr(guidance, "guidance_heads", heads)
+    hit = _hit()
+    await guidance.attach_search_guidance(_INPUT, [hit])
+    wire = hit.model_dump(mode="json")
+    assert "event" not in wire
+    assert "event" not in wire["use_guidance"]["freshness"]
+    assert "event_recheck_needed" not in wire["use_guidance"]["reasons"]
+
+
+def test_rebuilt_guidance_keeps_the_event() -> None:
+    from server.memory.domain.use_guidance import at_code_state, guidance_for_row, with_dispute
+
+    base = guidance_for_row(_head(), code_state="fresh", event_state="closed")
+    assert base.freshness.event == "closed" and base.next_step == "recheck_source"
+    moved = at_code_state(base, "changed")
+    assert moved.freshness.event == "closed"
+    assert moved.reasons[:2] == ["code_recheck_needed", "event_recheck_needed"]
+    disputed = with_dispute(base, "none", None)
+    assert disputed.freshness.event == "closed" and disputed.next_step == "recheck_source"
+    # an event never makes the guidance uncertain: it is no evidence the read lacks
+    unread = guidance_for_row(_head(), code_state="fresh", event_state="unknown")
+    assert unread.freshness.event == "not_applicable"

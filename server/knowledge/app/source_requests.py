@@ -34,9 +34,9 @@ from dataclasses import dataclass, field
 
 from server.code.app.index import repo_registry
 from server.code.domain.index.repos import require_registry_read
-from server.core import leases
+from server.core import leases, org_registry
 from server.knowledge.app import source_sync
-from server.knowledge.domain.sources import KnowledgeSource, turn_lease_name
+from server.knowledge.domain.sources import CUT_TIME, KnowledgeSource, turn_lease_name
 from server.knowledge.store import source_requests as markers
 from server.settings import settings
 from server.workers import pass_context
@@ -88,7 +88,9 @@ async def run_once() -> source_sync.PassResult:
     run = source_sync.Pass(budget=source_sync._budget(), left=allowed)
     result = source_sync.PassResult()
     process.not_before = {k: at for k, at in process.not_before.items() if at > now}
-    page = await markers.page(_after())
+    # A marker of an org that is not active on this cell stays, for a pass once it is.
+    refused = await org_registry.work_refused()
+    page = [] if refused is None else await markers.page(_after())
     result.sources = len(page)
     if page:
         # A turn tags its documents from the repository registry, as the sync pass's
@@ -98,11 +100,12 @@ async def run_once() -> source_sync.PassResult:
     try:
         for marker in page:
             if run.budget.exhausted():
-                result.cut = True
+                result.cut_on(CUT_TIME)
                 break
             # The next pass scans past the last marker walked, served or not.
             pass_context.set_cursor(json.dumps(list(marker)))
-            await _serve(marker, run, result, process)
+            if org_registry.takes_work(marker[0], refused):
+                await _serve(marker, run, result, process)
         else:
             if len(page) < markers.PAGE_SIZE:
                 # The walk reached the end: the next pass scans from the start.

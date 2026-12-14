@@ -4,22 +4,47 @@ from __future__ import annotations
 
 import random
 
-from server.code.domain.lines_since import Hunk, HunkIndex, placed
+from server.code.domain.lines_since import Hunk, HunkIndex, Placed
 
 
-def test_the_index_moves_each_line_no_hunk_changed_as_placed_does() -> None:
-    """`HunkIndex.line` moves each line no hunk changed by the same lines as `placed`,
-    around insertions, removals and rewrites."""
+def _walked(hunks: list[Hunk], line: int) -> Placed:
+    """`HunkIndex.placed` the slow way: walk every hunk above the line."""
+    shift = 0
+    for h in hunks:
+        if h.old_len == 0:
+            if line > h.old_start:
+                shift += h.new_len
+            continue
+        if line < h.old_start:
+            break
+        if line < h.old_start + h.old_len:
+            if h.new_len == 0:
+                return Placed(max(h.new_start, 1), True)
+            return Placed(h.new_start + min(line - h.old_start, h.new_len - 1), True)
+        shift += h.new_len - h.old_len
+    return Placed(line + shift, False)
+
+
+def _random_hunks(rng: random.Random, count: int) -> tuple[list[Hunk], int]:
+    """`count` hunks in git's order, none overlapping, and a line past the last."""
+    hunks, line = [], rng.randint(0, 3)
+    for _ in range(count):
+        old_len = rng.choice([0, 0, 1, 2, 3])
+        hunks.append(Hunk(line, old_len, line + rng.randint(-5, 5), rng.randint(0, 4)))
+        line += old_len + rng.randint(1, 4)
+    return hunks, line
+
+
+def test_the_index_places_each_line_as_a_walk_of_the_hunks_does() -> None:
+    """`HunkIndex.placed` lands every line where walking the hunks above it does, around
+    insertions, removals and rewrites, and `line` agrees for each line no hunk changed."""
     rng = random.Random(7)
     for _ in range(200):
-        hunks, line = [], rng.randint(0, 3)
-        for _ in range(rng.randint(0, 8)):
-            old_len = rng.choice([0, 0, 1, 2, 3])
-            hunks.append(Hunk(line, old_len, line + rng.randint(-5, 5), rng.randint(0, 4)))
-            line += old_len + rng.randint(1, 4)
+        hunks, end = _random_hunks(rng, rng.randint(0, 8))
         index = HunkIndex(hunks)
-        for old in range(1, line + 3):
-            p = placed(hunks, old)
+        for old in range(1, end + 3):
+            p = _walked(hunks, old)
+            assert index.placed(old) == p, (hunks, old)
             if not p.changed:
                 assert index.line(old) == p.line, (hunks, old)
 

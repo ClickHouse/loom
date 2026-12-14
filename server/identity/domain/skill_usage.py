@@ -33,10 +33,21 @@ from server.identity.domain.skill_state import (
 DRAFT_WAITING_DAYS = 14
 # not a setting: the most groups one report folds; a read cut here says so in its statement
 FETCH_GROUPS_MAX = 10_000
+# The most original namespaces one report reads to compare its forks with.
+# not a setting: the report's statement names the number and counts the forks past it
+FORK_NAMESPACES_MAX = 20
+# The most evidence entries one report checks.
+# not a setting: a report cut here says so in its statement
+EVIDENCE_CHECKS_MAX = 1_000
 
 # The stale codes, a closed set: each is proven by rows the skill holds.
 DRAFT_WAITING = "draft_waiting"  # the open draft has waited past DRAFT_WAITING_DAYS
+DRAFT_EVIDENCE_GONE = "draft_evidence_gone"  # the open draft names a row that is gone
 UNKNOWN_OPERATION = "unknown_operation"  # the published text names an op this build lacks
+# The skill a fork was copied from serves a hash that is neither the one forked nor the
+# fork's own, or serves nothing. Answered only where the caller may read the original.
+FORK_ORIGINAL_CHANGED = "fork_original_changed"
+FORK_ORIGINAL_GONE = "fork_original_gone"
 
 # The sessions a ledger row carries when its request named none: `-` for a request
 # with no `session_id`, the empty string for one that sent it blank.
@@ -46,7 +57,13 @@ _WAS_PUBLISHED = (PUBLISHED, SUPERSEDED, WITHDRAWN)
 
 _STALE_SENTENCE = {
     DRAFT_WAITING: f"A draft has waited for review for more than {DRAFT_WAITING_DAYS} days.",
+    DRAFT_EVIDENCE_GONE: (
+        "A draft names evidence that no longer exists, so it cannot be published. Save it "
+        "again without that evidence."
+    ),
     UNKNOWN_OPERATION: "The published revision names an operation this server does not serve.",
+    FORK_ORIGINAL_CHANGED: "The skill this one was forked from now serves another revision.",
+    FORK_ORIGINAL_GONE: "The skill this one was forked from is no longer published.",
 }
 
 # One group of the ledger's rows: `content_sha256`, `session_id`, `subject`, `consumer`,
@@ -183,19 +200,60 @@ def subjects(
     return [SubjectFetches(*key, *span) for key, span in ordered]
 
 
+def fork_code(forked_sha: str, compared_sha: str, original_sha: str) -> str:
+    """The stale code of a fork, empty when it has none. `forked_sha` is the hash the
+    fork copied, `compared_sha` the hash of the fork's revision that is compared, and
+    `original_sha` the hash the original serves, empty when it serves nothing. A fork
+    whose text was brought level with its original has no code, and neither has one
+    whose original serves the forked text again."""
+    if not original_sha:
+        return FORK_ORIGINAL_GONE
+    if original_sha not in (forked_sha, compared_sha):
+        return FORK_ORIGINAL_CHANGED
+    return ""
+
+
+def drafts_checked(cited: Mapping[str, Sequence[Any]]) -> tuple[list[str], int]:
+    """The drafts whose evidence one report checks, and how many it does not. `cited`
+    holds the evidence entries of each skill's open draft, by the skill's name. The
+    drafts that cite any are taken whole, in the order of the names, until the next
+    one's entries would pass `EVIDENCE_CHECKS_MAX`: that draft and every later one
+    with evidence are counted and not checked."""
+    names = sorted(name for name, entries in cited.items() if entries)
+    taken: list[str] = []
+    entries = 0
+    for at, name in enumerate(names):
+        if entries + len(cited[name]) > EVIDENCE_CHECKS_MAX:
+            return taken, len(names) - at
+        entries += len(cited[name])
+        taken.append(name)
+    return taken, 0
+
+
 def stale_codes(
-    state: SkillState, *, writer: bool, unknown_operation: bool, now: datetime
+    state: SkillState,
+    *,
+    writer: bool,
+    unknown_operation: bool,
+    now: datetime,
+    fork: str = "",
+    evidence_gone: bool = False,
 ) -> list[str]:
-    """The stale codes of one skill. `draft_waiting` is a writer's to read, as the
-    draft is. A skill nobody fetched has no code for that: a copy pulled to disk is
-    read without a fetch."""
+    """The stale codes of one skill. `draft_waiting` and `draft_evidence_gone` are a
+    writer's to read, as the draft is. `evidence_gone` says the open draft names a row
+    that no longer exists. `fork` is the skill's `fork_code`. A skill nobody fetched
+    has no code for that: a copy pulled to disk is read without a fetch."""
     codes = []
     if writer and state.open_draft:
         saved = state.revisions[state.open_draft].row["at"]
         if now - saved > timedelta(days=DRAFT_WAITING_DAYS):
             codes.append(DRAFT_WAITING)
+        if evidence_gone:
+            codes.append(DRAFT_EVIDENCE_GONE)
     if unknown_operation:
         codes.append(UNKNOWN_OPERATION)
+    if fork:
+        codes.append(fork)
     return codes
 
 
@@ -235,10 +293,23 @@ def skill_statement(
     return " ".join(said)
 
 
-def report_statement(*, days: int, kept_days: int, listed: int, cut: bool) -> str:
+def report_statement(
+    *,
+    days: int,
+    kept_days: int,
+    listed: int,
+    cut: bool,
+    forks_unreadable: int = 0,
+    forks_over_cap: int = 0,
+    evidence_unchecked: int = 0,
+) -> str:
     """What every count of a report means, and what the report cannot see. `listed` is
     how many of the namespace's skills a session's listing may carry; `cut` says the
-    ledger read stopped at `FETCH_GROUPS_MAX`."""
+    ledger read stopped at `FETCH_GROUPS_MAX`. `forks_unreadable` and `forks_over_cap`
+    count the reported forks that were not compared with their original: the caller
+    may not read its namespace, or it is past `FORK_NAMESPACES_MAX`.
+    `evidence_unchecked` counts the open drafts whose evidence was not checked, past
+    `EVIDENCE_CHECKS_MAX` entries. No sentence names a namespace or a skill."""
     window = window_days(days, kept_days)
     said = [
         f"Counts cover the last {_count(window, 'day')} and are lower bounds: the request "
@@ -256,5 +327,22 @@ def report_statement(*, days: int, kept_days: int, listed: int, cut: bool) -> st
         said.append(
             f"The ledger read stopped at {FETCH_GROUPS_MAX:,} rows, the most recent, so "
             "older fetches in the window are not counted."
+        )
+    if forks_unreadable:
+        said.append(
+            "Forks whose original is in a namespace this token cannot read are not "
+            f"compared with it: {forks_unreadable:,}."
+        )
+    if forks_over_cap:
+        said.append(
+            f"A report compares the forks of at most {FORK_NAMESPACES_MAX} original "
+            "namespaces, in the order of the forks' names; forks not compared for that: "
+            f"{forks_over_cap:,}."
+        )
+    if evidence_unchecked:
+        were = "draft was" if evidence_unchecked == 1 else "drafts were"
+        said.append(
+            f"{evidence_unchecked:,} {were} not checked for evidence that is gone: a report "
+            f"checks at most {EVIDENCE_CHECKS_MAX:,} entries."
         )
     return " ".join(said)

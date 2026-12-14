@@ -71,7 +71,8 @@ def _listed(link: str, date: str, fields: list[str] | None = None) -> dict[str, 
     request = document_reads.ListRequest(
         KnowledgeListInput(org="acme", namespace="docs", fields=fields), ("docs",), None
     )
-    [row] = document_reads._list_output([_list_row(link, date)], request).rows
+    facts = document_reads.ListFacts()
+    [row] = document_reads._list_output([_list_row(link, date)], request, facts).rows
     return dict(row.model_dump(mode="json"))
 
 
@@ -135,10 +136,10 @@ def test_a_metadata_that_holds_no_text_there_serves_neither(metadata: Any) -> No
     got = document_reads._get_output(_document(metadata), "plan")
     assert got.found and (got.source_link, got.source_modified_at) == (None, None)
     stored = metadata if isinstance(metadata, str) else json.dumps(metadata)
-    neither = {"source_link": "", "source_modified_at": ""}
-    assert source_documents._source_fields(stored) == neither
-    assert source_documents._source_fields("[1, 2]") == neither
-    assert source_documents._source_fields(None) == neither
+    neither = {"source_link": "", "source_modified_at": "", "source_name": "", "repo_path": ""}
+    assert source_documents._metadata_fields(stored) == neither
+    assert source_documents._metadata_fields("[1, 2]") == neither
+    assert source_documents._metadata_fields(None) == neither
 
 
 def test_list_fields_accepts_the_two_names() -> None:
@@ -196,13 +197,19 @@ async def test_a_mirrored_copy_lists_its_link_and_date_under_both_authorities(
     fetch = AsyncMock(return_value={**saved, "preview": ""})
     monkeypatch.setattr(source_documents.pg, "fetchrow", fetch)
     from_pg = await source_documents.list_projection("acme", "acl-1", "gdrive:file#1", 3, 1)
-    assert from_pg == {"title": "Plan", "content_preview": "", **held}
+    assert from_pg == {
+        "title": "Plan",
+        "content_preview": "",
+        **held,
+        "source_name": "",
+        "repo_path": "",
+    }
     assert "'metadata', h.row -> 'metadata'" in fetch.await_args.args[0]
 
     class _Item:
         namespace = "docs"
         candidate = {"namespace": "acl-1", "source_uri": "gdrive:file#1"}
-        document = {"dated_at": AT}
+        document = {"dated_at": AT, "version": 3, "content_sha256": "c" * 64}
 
     monkeypatch.setattr(source_listing, "_family", lambda item: ("docs", "gdrive:file"))
     public = source_listing._public(

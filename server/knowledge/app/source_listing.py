@@ -19,6 +19,7 @@ from server.knowledge.domain.access_list import candidate_keys
 from server.knowledge.domain.date_range import date_range
 from server.knowledge.domain.document_access import public_tags
 from server.knowledge.domain.list_order import Position
+from server.knowledge.store import document_parses
 from server.knowledge.store import source_documents as store
 from server.observability import degradations
 
@@ -36,6 +37,11 @@ class Listing:
 
 def _family(item: Admitted) -> Family:
     return item.namespace, item.candidate["source_uri"].rsplit("#", 1)[0]
+
+
+def _stored(item: Admitted) -> tuple[str, str]:
+    """The copy's own address, where its parse record is."""
+    return item.candidate["namespace"], item.candidate["source_uri"]
 
 
 def _position(item: Admitted, order: str = "ingested") -> Position:
@@ -65,8 +71,11 @@ def _matches(item: Admitted, input: KnowledgeListInput, cursor: Position | None)
     dated = date_range(input.since, input.until)
     if dated is not None and not dated.holds(item.document["dated_at"]):
         return False
+    served = public_tags(item.document["tags"])
+    if not set(served).isdisjoint(tag for tag in input.tags_none if tag):
+        return False
     asked = {tag.lower() for tag in input.tags if tag}
-    tags = {tag.lower() for tag in public_tags(item.document["tags"])}
+    tags = {tag.lower() for tag in served}
     return not asked or (asked <= tags if input.tags_every else bool(asked & tags))
 
 
@@ -97,6 +106,7 @@ class _Selection:
         if not batch or self.plan.failed or self.plan.unread:
             return
         try:
+            batch = await self._matching_property_filter(batch)
             shadows = (
                 await store.ordinary_families(
                     self.plan.org,
@@ -111,8 +121,20 @@ class _Selection:
                     heapq.heappush(self.heap, (_position(item, self.input.order), item))
                     if len(self.heap) > self.input.limit + 1:
                         heapq.heappop(self.heap)
-        except Exception:  # noqa: BLE001 — conditional shadow failure invalidates the mirror leg
+        except Exception:  # noqa: BLE001 — a failed property or shadow read invalidates the mirror leg
             self.plan.failed = True
+
+    async def _matching_property_filter(self, batch: list[Admitted]) -> list[Admitted]:
+        """The copies of `batch` whose current parse holds every `property_equals` pair."""
+        wanted = self.input.property_equals
+        if not wanted:
+            return batch
+        heads = {
+            _stored(item): (item.document["content_sha256"], int(item.document["version"]))
+            for item in batch
+        }
+        held = (await document_parses.page_parses(self.plan.org, heads, warnings=False)).properties
+        return [item for item in batch if wanted.items() <= held.get(_stored(item), {}).items()]
 
     async def take(self, batch: list[dict[str, Any]]) -> None:
         admitted = {}
@@ -253,6 +275,7 @@ async def finish(
 
 
 async def _materialize(plan: ReadPlan, items: list[Admitted], input: KnowledgeListInput) -> Listing:
+    # served: hidden_text.served
     out = []
     for item in items:
         fresh = await renew(plan, [item])
@@ -298,8 +321,24 @@ def _public(row: dict[str, Any], item: Admitted) -> DocumentListRow:
         "blob_content_type": row.get("blob_content_type") or "",
         "original_filename": row.get("original_filename") or "",
         "content_preview": row.get("content_preview") or "",
+        "hidden_json": row.get("hidden_json") or "",  # `list_entries` cuts the preview
+        "hidden_checked": int(row.get("hidden_checked") or 0),
+        "hidden_visible": list(row.get("hidden_visible") or []),
+        "hidden_visible_by": row.get("hidden_visible_by") or "",
+        "hidden_reviewed": list(row.get("hidden_reviewed") or []),
+        "ingested_format": "",  # a copy reads as text no extraction checks
         "source_link": row.get("source_link") or "",
         "source_modified_at": row.get("source_modified_at") or "",
+        "version": int(item.document["version"]),
+        "content_sha256": item.document["content_sha256"] or "",
+        # What decides where the copy's text is changed (`text_owner`): the served address
+        # names no source, so a source's copy is told by the sync's actor and its name.
+        "actor": row.get("actor") or "",
+        "format": row.get("format") or "",
+        "ingestion_id": row.get("ingestion_id") or "",
+        "source_name": row.get("source_name") or "",
+        "repo_path": row.get("repo_path") or "",
+        "stored_at": (item.candidate["namespace"], item.candidate["source_uri"]),
     }
 
 

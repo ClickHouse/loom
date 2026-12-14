@@ -29,7 +29,7 @@ flowchart LR
   that option, `document_count` is null. Only namespaces authorized for the returned
   page are counted, in one grouped query.
   `collection.delete` takes one out of the directory and the tree (its children become
-  top-level) once a purging erasure of it has taken what it holds off disk
+  top-level) once an erasure of it has taken what it holds off disk
   (`namespace.delete` refuses a collection). A
   deleted collection's name is never used again, and no grant reaches it any more. A
   document lives in one collection and follows its grants from the moment it is written;
@@ -121,11 +121,11 @@ saved ones included.
 ## Collection spend policy
 
 [`collection.budget_set`](../reference/operations/collection.md#collectionbudget_set)
-lets a collection's admin change its rolling 24-hour USD cap, its separate named-user
-cap and its budget warning inbox. An omitted field keeps its stored value; a zero cap
-inherits the server default, and an empty inbox disables warnings. A warning inbox must
-belong to the same collection. Personal, missing and retired collections cannot be
-configured through this operation.
+lets a collection's admin change its USD cap over the current hour and the 24 before
+it, its separate named-user cap and its budget warning inbox. An omitted field keeps its
+stored value; a zero cap inherits the server default, and an empty inbox disables
+warnings. A warning inbox must belong to the same collection. Personal, missing and
+retired collections cannot be configured through this operation.
 
 The audited operation holds the directory-row claim from read through write and carries
 every unrelated directory column forward. It changes no collection membership, tree,
@@ -161,13 +161,15 @@ signed claim because an agent's grants widen what the request reaches; the servi
 decides who may use which agent before it signs one in, so Loom keeps no copy of that.
 
 An issuer's `orgs` are exact names or `prefix*` patterns, never `*`: one issuer serves the
-orgs of its own deployment, and a stolen key reaches no other. A `jwks_url` is fetched by
-every process at boot and every `LOOM_JWT_END_USER_JWKS_REFRESH_SECONDS` (5 min); a failed
-fetch keeps the last keys, and until the first fetch lands the issuer's tokens are
-answered 503, never admitted, and its fetch is retried every 2 s. A key is never both an
-end user's and a federated one (`LOOM_JWT_PUBLIC_KEYS_JSON`), compared by key, not kid: a
-federated key verifies Loom-shaped tokens. An issuer rotates by publishing the new key one
-refresh before it signs with it.
+orgs of its own deployment, and a stolen key reaches no other. A process fetches a
+`jwks_url` at the first token it sees from the issuer, and again at a use past
+`LOOM_JWT_END_USER_JWKS_REFRESH_SECONDS` (5 min) while the old keys serve; a token whose
+`kid` the keys lack fetches again at most every 30 s, so a key the issuer rotates in
+verifies within that. When a fetch fails the last keys serve until
+`LOOM_IDENTITY_PROVIDER_KEYS_STALE_S` after the last fetch that worked; with none, the
+issuer's tokens are answered 503, never admitted (`server/auth/issuer_keys.py`). A key is
+never both an end user's and a federated one (`LOOM_JWT_PUBLIC_KEYS_JSON`), compared by key,
+not kid: a federated key verifies Loom-shaped tokens.
 
 Ids are lowercase (`server/core/principals.py`), so two spellings never name one user; a
 SCIM member is the service's own lowercase user id, not an identity provider's. Of the
@@ -262,6 +264,31 @@ one per mail thread, so no send queues behind another of the request and one req
 spends a bounded share of the org's hourly mail; any other admin sees the request in the
 dashboard. A request that reads the mail limits answers once its emails are sent or past
 `smtp_timeout_seconds`, held to a `mail` budget of 3,000 ms.
+
+A namespace with no live admin grant (registered by a first write, which writes no grant,
+or left by an erased account's revoked grants) has no admin to decide a request. Its
+requests wait on the org's admins, the principals who can already adopt it
+(`/v1/admin/namespace.adopt`). `grants.pending_for_me` reads them in the same statement as
+the requests in the namespaces the caller administers, one pass over the org's grants that
+counts each namespace's live admins, when the caller holds `org_admin` (a platform admin
+too) on a token with no per-namespace roles. The statement leaves out the namespaces the
+directory restricts, those whose directory row is inactive or missing and, for a claim
+that names namespaces, those it does not name, except where a platform admin's own
+authority reaches past the claim (a `write_namespaces` claim still holds it); the
+handler then keeps a request only where the gate admits the caller at admin, the same
+check `grants.approve` makes, once per namespace. So every row listed is one its reader
+can decide, and these rows say `has_admin: false`. Rows the gate refuses are skipped by
+reading further windows of at least 500 rows, at most four a poll; behind a longer run of
+refused rows, older requests on namespaces with no admin are not listed until that run
+shrinks, while one more read past the cap lists the older requests in the caller's own
+namespaces. The gate keeps out another org's admins and every restricted namespace, which
+no org authority reaches, so the list never names one to an org admin who may not know of
+it. With no one able to decide it, `namespace.join` refuses a request on a restricted
+namespace with no admin (409, `reason: "no_admin"`) instead of filing it. The caller
+already knows the name there: they hold a grant or request on it, or it is a listed
+repository, whose listing already says it has no maintainer. No one is emailed about a
+request on a namespace with no admin: `org_admin` is a token role with no account behind
+it, and a platform admin runs the deployment for every org.
 
 A password account's address is whatever its sign-up typed, unchecked: where sign-up is
 open, anyone can make an outside address count by signing up under it, and the limits
@@ -415,12 +442,11 @@ and `knowledge.search` returns all of them on each hit and filters on the sessio
 class. A rewrite of the same text keeps them; new text, or a new original, takes the
 writer's.
 
-A user erasure (`scope_type = user_id`) supersedes the documents and chunks that user
-wrote in any namespace of the org (an end-user token, or a token minted with
-`--read-user-id`, stamps its `user_id`), or, with `purge`, deletes every
-version of them from disk, after superseding another writer's versions that one of theirs
-replaced, so none reads as live again. It deletes their uploaded originals that no other
-writer's live document shares (each upload by an end user is recorded in
+A user erasure (`scope_type = user_id`) deletes every version of the documents and chunks
+that user wrote in any namespace of the org (an end-user token, or a token minted with
+`--read-user-id`, stamps its `user_id`), after superseding another writer's versions that
+one of theirs replaced, so none reads as live again. It deletes their uploaded originals
+that no other writer's live document shares (each upload by an end user is recorded in
 `loom.blob_uploads`, because the document version that named it may have been replaced and
 merged away since), revokes and then deletes every grant naming `user:<id>`, blanks their
 id as the issuer of the grants they gave others (those grants stay) and as the maker of
@@ -531,6 +557,14 @@ One text serves agents and people, so there is no second copy to drift.
 - **Inheritance resolved at write time.** Moving a collection would rewrite the grants of
   every descendant; resolving at check time from a cached tree costs a walk of at most
   eight parents.
+- **Letting the directory row's owner decide a request on a namespace with no admin.** The
+  owner of a row registered by a first write is whoever wrote first, often a harness or a
+  bot, and holds no admin grant, so it could not approve the request it was shown.
+- **Platform admins alone deciding it.** An org run by `org_admin` tokens would have
+  nobody, and the deployment's operators would become the inbox of every org's requests.
+- **Filing a request on a restricted namespace with no admin.** Nobody could see or decide
+  it while the namespace has no admin, and the requester would read it as waiting; the
+  refusal says so at once, and they ask again once it has one.
 
 ## Related
 

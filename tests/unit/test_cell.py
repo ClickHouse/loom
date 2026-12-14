@@ -104,7 +104,12 @@ def test_nothing_is_gated_without_loom_cell(monkeypatch: pytest.MonkeyPatch) -> 
         ({"first": (True, "other")}, "names cell 'other'"),
         ({"mode": ""}, "tenancy mode row is absent"),
         ({"current": None}, "own row is absent"),
-        ({"current": {"v": 1, "fields": {"oidc_client_id": "x"}}}, "matches neither value"),
+        (
+            {"current": {"v": 1, "fields": {"oidc_client_id": "x"}}},
+            "matches neither value of its cell's own row",
+        ),
+        # A new build of an unchanged configuration is staged as a changed one is.
+        ({"current": {"v": 1, "fields": {"oidc_client_id": "x"}}}, "`loom cell update --config`"),
     ],
 )
 def test_a_cell_is_gated_until_its_rows_accept_it(
@@ -130,6 +135,81 @@ def test_current_or_next_lets_the_process_serve(monkeypatch: pytest.MonkeyPatch)
         next=cell.as_value(cell.mine()),
     )
     assert cell.gate_reason() == ""
+
+
+def test_the_build_without_end_user_issuers_is_staged_then_finished(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The roll into this build (rolling-upgrades rule 254) for a later cell whose
+    configuration, unchanged, lists the platform end-user issuer `chat-app`: the build
+    before listed it in `bearer_issuers` and its orgs in `end_user_orgs`, this one lists
+    neither. Its process is gated until `loom cell update --config` stages its value;
+    then both builds serve and the router still sends `chat-app` by issuer; after
+    `--finish` this build alone matches and the token goes by its org."""
+    from types import SimpleNamespace
+
+    import jwt as pyjwt
+
+    from server.router import directory, fingerprints, routing
+
+    _cell_settings(monkeypatch, "eu-2")
+    monkeypatch.setattr(settings, "jwt_issuer", "https://eu-2.example")
+    monkeypatch.setattr(settings, "jwt_trusted_issuers", "")
+    mine = cell.mine()
+    assert mine["bearer_issuers"] == ["https://eu-2.example"] and "end_user_orgs" not in mine
+    earlier = dict(mine, bearer_issuers=["chat-app", "https://eu-2.example"])
+    earlier["end_user_orgs"] = ["acme*"]
+    row = cell.as_value(earlier)
+
+    def routed(current: dict, pending: dict | None, org: str) -> str | int:
+        """Where the router sends a `chat-app` token naming `org`, acme-2 placed on eu-2."""
+        issuers = directory.issuers(SimpleNamespace(current_fp=current, next_fp=pending))
+        cells = [
+            {
+                "cell": name,
+                "host": f"{name}.example",
+                "state": "serving",
+                "is_first": name == "eu-1",
+                "issuers": listed,
+                "upstream_url": f"http://{name}.internal:7777",
+            }
+            for name, listed in (("eu-1", ["https://eu-1.example"]), ("eu-2", issuers))
+        ]
+        table = routing.build(cells, [], shared_host="eu-1.example", passthrough="")
+        claims = {"iss": "chat-app", "sub": "user:u", "org": org}
+        token = pyjwt.encode(claims, "k" * 32, algorithm="HS256")
+        d = routing.decide(
+            table,
+            host="eu-1.example",
+            path="/v1/memory.search",
+            authorization=f"Bearer {token}",
+            org_cells={"acme-2": "eu-2"},
+        )
+        return d.upstream or d.status
+
+    # Before staging: this build is gated, naming the command; the router sends by issuer.
+    _serving_view(monkeypatch, name="eu-2", current=row)
+    assert "`loom cell update --config`" in cell.gate_reason()
+    assert routed(row, None, "acme-3") == "http://eu-2.internal:7777"
+
+    # `--config` with the unchanged configuration stages this build's value as next.
+    current, pending = fingerprints.configuration_pair(row, None, cell.as_value(mine), "config")
+    assert (current, pending) == (row, cell.as_value(mine))
+    _serving_view(monkeypatch, name="eu-2", current=current, next=pending)
+    assert cell.gate_reason() == ""
+    assert cell.matches(earlier, current)  # the build before still serves
+    assert routed(current, pending, "acme-3") == "http://eu-2.internal:7777"
+
+    # `--finish` makes it current: the token goes by its org, an unplaced one to eu-1.
+    current, pending = fingerprints.configuration_pair(
+        current, pending, cell.as_value(mine), "finish"
+    )
+    assert (current, pending) == (cell.as_value(mine), None)
+    _serving_view(monkeypatch, name="eu-2", current=current, next=pending)
+    assert cell.gate_reason() == ""
+    assert not cell.matches(earlier, current)
+    assert routed(current, pending, "acme-2") == "http://eu-2.internal:7777"
+    assert routed(current, pending, "acme-3") == "http://eu-1.internal:7777"
 
 
 def test_a_failed_read_keeps_the_last_rows(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -203,7 +283,7 @@ def test_refresh_reads_the_three_rows(monkeypatch: pytest.MonkeyPatch) -> None:
     "over,fragment",
     [
         ({"cell": "EU_1"}, "is not 1 to 32"),
-        ({"storage_authority": "clickhouse"}, "LOOM_STORAGE_AUTHORITY=postgres"),
+        ({"storage_authority": "clickhouse"}, cell.NEEDS_POSTGRES),
         ({"mcp_auth_mode": "open"}, "authentication on every transport"),
         ({"public_base_url": ""}, "LOOM_PUBLIC_BASE_URL"),
     ],
@@ -520,7 +600,7 @@ def test_a_failed_read_keeps_the_last_rows_only_up_to_the_stale_bound(
     _cell_settings(monkeypatch)
     monkeypatch.setattr(settings, "jwt_revocation_max_stale_seconds", 60.0)
     clock = ManualClock()
-    monkeypatch.setattr(cell.time, "monotonic", clock.monotonic)
+    monkeypatch.setattr(cell, "_now", clock.monotonic)
     _serving_view(monkeypatch, read_at=clock.monotonic(), error="ConnectionError")
     assert cell.gate_reason() == ""  # judged fresh, and the verdict kept for this read
     clock.advance(59)
@@ -606,6 +686,31 @@ def test_the_stale_bound_leaves_room_for_three_cell_reads() -> None:
     assert Settings(tenancy_mode_cache_s=900, jwt_revocation_max_stale_seconds=600)
 
 
+def test_a_clickhouse_only_tick_builds_no_cell_row(monkeypatch: pytest.MonkeyPatch) -> None:
+    written: list[str] = []
+    called: list[bool] = []
+
+    class _CH:
+        async def insert(self, table: str, rows: list) -> None:
+            written.append(table)
+
+        async def query_all(self, *_a, **_k) -> list:
+            return []
+
+    async def _nothing(*_a, **_k) -> None:
+        return None
+
+    def _cell_row() -> dict:
+        called.append(True)
+        return {}
+
+    monkeypatch.setattr(settings, "storage_authority", "clickhouse")
+    monkeypatch.setattr(instances.deployment_config, "check", _nothing)
+    monkeypatch.setattr(instances, "cell_row", _cell_row)
+    asyncio.run(instances.tick(_CH(), leader=False))
+    assert (written, called) == ([instances.TABLE], [])
+
+
 def test_a_failed_instance_beat_still_writes_the_cell_beat(monkeypatch: pytest.MonkeyPatch) -> None:
     written: list[str] = []
 
@@ -621,6 +726,7 @@ def test_a_failed_instance_beat_still_writes_the_cell_beat(monkeypatch: pytest.M
     async def _nothing(*_a, **_k) -> None:
         return None
 
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
     monkeypatch.setattr(instances.deployment_config, "check", _nothing)
     asyncio.run(instances.tick(_CH(), leader=False))
     assert written == [instances.CELL_TABLE]

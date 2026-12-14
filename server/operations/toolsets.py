@@ -37,6 +37,8 @@ _MCP_HIDDEN_OPS: frozenset[str] = frozenset(
         # A person accepts a correction plan over HTTP or an SDK: a session that read a
         # plan must not publish it.
         "knowledge.corrections.apply",
+        # A person undoes their own import from the CLI; an agent never removes imported history.
+        "conversation.undo_import",
         # ---- Operator / admin surface ----
         # Memory housekeeping.
         "memory.dedup_list",
@@ -44,6 +46,8 @@ _MCP_HIDDEN_OPS: frozenset[str] = frozenset(
         "memory.dedup_collapse",
         "memory.outcome",
         "memory.touch",
+        # Bulk conflict decisions are an administrator UI workflow and stay HTTP-only.
+        "conflicts.bulk_accept",
         # Admin-only lifecycle ops: loosening a lock and forcing an expiry
         # pass are operator actions, not agent ones.
         "memory.unlock",
@@ -87,6 +91,12 @@ _MCP_HIDDEN_OPS: frozenset[str] = frozenset(
         "instance.transfer.delete",
         "instance.bundle.put_part",
         "instance.bundle.get_part",
+        # A platform admin's org administration, from the API or an SDK, never an agent's.
+        "org.create",
+        "org.delete",
+        "org.get",
+        "org.list",
+        "org.update",
         # History policy: rules are an operator surface; the dry run
         # `policy.check` stays callable so an agent can ask first.
         "policy.set",
@@ -105,15 +115,27 @@ _MCP_HIDDEN_OPS: frozenset[str] = frozenset(
         "audit.list",
         "cost.summary",
         "ops.health",
-        # Individual search collapsed behind loom_search — one parallel
-        # round-trip across all stores. Both surfaces visible caused agent
-        # indecision. SDK + HTTP keep the per-store endpoints reachable.
+        # The memory search is collapsed behind loom_search, one parallel
+        # round-trip across all stores: both surfaces visible caused agent
+        # indecision. SDK + HTTP keep the per-store endpoint reachable. The
+        # document search is not here: no curated listing carries it beside
+        # loom_search, and knowledge.search is callable by name because it
+        # takes filters loom_search does not pass.
         "memory.search",
-        "knowledge.search",
-        "conversation.search",
+        # Raw turns: loom_search's conversation section and conversation.search read them.
+        "memory.recall",
         # ---- Code plane ----
         # Feedback telemetry (plugin hooks/bots call it; chat never should).
         "code.outcome",
+        # The code hook's post of what it checked.
+        "code.hook_events",
+        # The code hook's check of which files changed since the indexed commit.
+        "code.changed_paths",
+        # A person's adoption report, its session list and a session's timeline, not an
+        # agent's tools.
+        "code.agent_use",
+        "code.agent_sessions",
+        "code.session_timeline",
         # Ingest + admin surface: CI/operator only.
         "code.refresh",
         # Coverage watches: a consumer's bot subscribes its inbox.
@@ -133,6 +155,10 @@ _MCP_HIDDEN_OPS: frozenset[str] = frozenset(
         "code.repo.set_access",
         # Nor retire a whole repository in one call: a person does that in the dashboard.
         "code.repo.remove_all",
+        # Group edits are a maintainer's action with loom repo-group; code.repo_group.list
+        # stays callable by name.
+        "code.repo_group.set",
+        "code.repo_group.delete",
         # A copy rule feeds a namespace from another one under a person's name: a
         # person saves and deletes it. memory.copy_rule.list stays callable.
         "memory.copy_rule.set",
@@ -246,13 +272,14 @@ _MCP_CODING_OPS: frozenset[str] = frozenset(
         "code.impact",
         "code.read",
         "code.edit_context",
+        "code.rename_plan",
     }
 )
 
 
 # What a coding-agent plugin's connection leaves out of the `coding` roster: the ops
 # its hooks run for the session. The session-start and prompt hooks load the context
-# pack, and the Stop and PreCompact hooks write the working-memory note. A client that
+# pack, and the Stop, PreCompact and SessionEnd hooks write the working-memory note. A client that
 # defers schemas still sends every listed tool's name with a session's first request,
 # so the listing carries no call a hook has made. Each stays callable through
 # `loom_op`, and a roster joined to `coding` that names one still lists it.
@@ -370,8 +397,9 @@ SYNTHETIC_TOOL_OPS: frozenset[str] = frozenset({"search.query"})
 # behalf: a small fixed set of reads, and nothing else is callable on it (`loom_op` and
 # `loom_search` included), whatever the token would allow. It is not a curated roster:
 # it never joins a `+` union, since a union would add another roster's writes. It carries
-# `memory.search` and `knowledge.search`, which the other listings hide in favour of
-# `loom_search`: an investigation needs one plane's results at a time. On it every call
+# the plane searches: `memory.search`, which the other listings hide in favour of
+# `loom_search`, and `knowledge.search`, which the curated listings leave to `loom_op`.
+# An investigation needs one plane's results at a time. On it every call
 # names consumer `loom-assistant` (a token whose `consumer` claim names another keeps its
 # claim), so usage reports leave the assistant's own reads out, and the reads that record
 # usage as a side effect are told not to (`ASSISTANT_FORCED_ARGS`).
@@ -413,6 +441,7 @@ MCP_ASSISTANT_OPS: frozenset[str] = frozenset(
         "knowledge.search",
         "knowledge.get",
         "knowledge.list",
+        "knowledge.grep",
         "code.search",
         "code.symbol",
         # Read-only SQL over the analysis allowlist, held to the namespace by ClickHouse.
@@ -432,6 +461,10 @@ ASSISTANT_FORCED_ARGS: dict[str, dict[str, object]] = {
     # the built-in chat's default bound on one tool result
     # (`assistant_max_tool_result_chars`, 20,000) and still say how many wait.
     "namespace.worklist": {"limit": 5},
+    # No ontology drafts: five of them citing five rows each nearly fill that bound, and a
+    # person accepts or rejects them on the tune card, which calls namespace.tune itself.
+    # No chat turn waits on the entity-type model call either.
+    "namespace.tune": {"max_ontology_proposals": 0, "draft_entity_types": False},
 }
 
 # Per op, the list arguments an assistant call bounds, with the most values each takes:
@@ -504,6 +537,7 @@ ASSISTANT_CITABLE_OPS: frozenset[str] = frozenset(
         "knowledge.search",
         "knowledge.get",
         "knowledge.list",
+        "knowledge.grep",
         "code.search",
         "code.symbol",
         "insights.query",
@@ -530,7 +564,9 @@ ASSISTANT_FOUND_FIELD: dict[str, tuple[str, ...]] = {
     "memory.aggregate": ("rows",),
     "facts.traverse": ("nodes",),
     "knowledge.search": ("results",),
-    "knowledge.list": ("rows",),
+    # A folder's subfolders are finds too.
+    "knowledge.list": ("rows", "prefixes"),
+    "knowledge.grep": ("lines",),
     "knowledge.inspect": ("listed",),
     "code.search": ("results",),
     # A fuzzy candidate is no find; a presence answer is.

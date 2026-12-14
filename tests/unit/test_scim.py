@@ -11,6 +11,7 @@ from collections import Counter
 from collections.abc import AsyncIterator, Iterator
 from contextlib import asynccontextmanager, contextmanager
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
@@ -41,6 +42,7 @@ from server.core.errors import GrantBusyError
 from server.identity.app import me_service_accounts, scim_groups
 from server.observability import audit
 from server.settings import settings
+from tests.unit import clickhouse_local
 from tests.unit.revocation_fakes import revocation_read
 from tests.unit.schema_ddl import column_names
 
@@ -1225,7 +1227,7 @@ async def test_deleting_an_inactive_user_is_audited_too(world) -> None:
 
 
 async def test_a_deactivated_email_is_refused_where_every_sso_sign_in_ends(monkeypatch) -> None:
-    async def no_account(email: str) -> None:
+    async def no_account(email: str, *, org: str = "") -> None:
         return None
 
     async def deactivated(email: str) -> bool:
@@ -2656,8 +2658,8 @@ async def test_a_quick_reactivation_keeps_a_token_an_ahead_clock_issued_before_i
     # A replica whose clock runs ahead issued a token just before the deactivation.
     world.person("lee@example.com", "lee")
     uid = await _create("lee@example.com")
-    await scim.update(uid, active=False)
     ahead = int(time.time()) + revocation.CLOCK_SKEW_S
+    await scim.update(uid, active=False)
     await scim.update(uid, active=True)  # at once
     assert await world.keeps_out("lee", issued_at=ahead)
 
@@ -3278,6 +3280,29 @@ async def test_a_large_batch_reads_in_bounded_statements(monkeypatch: pytest.Mon
 async def test_no_addresses_read_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(scim, "get_client", lambda: pytest.fail("no read for no addresses"))
     assert await scim.any_deactivated([]) is False
+
+
+@pytest.mark.skipif(clickhouse_local.CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_the_deleted_subjects_read_names_only_a_deleted_users_subjects(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A deactivated user's subject, a subject no row names and a deleted user's subject
+    that was not asked for are not answered: a restore deletes again only for these."""
+    kept = clickhouse_local.KeptCH(tmp_path, clickhouse_local.ddl("scim_users"))
+    for uid, deleted, subjects in (
+        ("gone", 1, ["erased", "erased@example.test"]),
+        ("off", 0, ["deactivated"]),
+    ):
+        row = {"id": uid, "active": 0, "deleted": deleted, "subjects": subjects, "version": 1}
+        await kept.insert("loom.scim_users", [row])
+    monkeypatch.setattr(scim, "get_client", lambda: kept)
+    asked = ["erased@example.test", "deactivated", "unknown"]
+    assert await scim.deleted_subjects(asked) == {"erased@example.test"}
+
+
+async def test_no_subjects_read_no_deleted_user(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(scim, "get_client", lambda: pytest.fail("no read for no subjects"))
+    assert await scim.deleted_subjects([]) == set()
 
 
 async def test_a_failed_worker_row_erasure_still_revokes_service_accounts(

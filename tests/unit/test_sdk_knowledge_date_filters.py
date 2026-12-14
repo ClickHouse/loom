@@ -1,7 +1,8 @@
 """The Python SDK's `knowledge.search` and `knowledge.list` send `since`, `until` and
-`tags_every`, and `knowledge.search` its `order` and `cursor`, when they are given and no
-key for one that is not, so a server that predates a field is not sent it by a call that
-does not use it. `search_page` returns a page with the cursor of the next."""
+`tags_every`, and `knowledge.search` its `order`, `cursor`, `match` and `contains`, when
+they are given and no key for one that is not, so a server that predates a field is not
+sent it by a call that does not use it. `search_page` returns a page with the cursor of
+the next."""
 
 from __future__ import annotations
 
@@ -105,6 +106,39 @@ def test_search_page_returns_hits_and_the_next_cursor() -> None:
     assert sent["cursor"] == "abc" and sent["search_mode"] == "lexical"
 
 
+def test_search_page_keeps_the_live_section_coverage_methods_and_degraded_notes() -> None:
+    """Fails when the page drops a part of the answer a request asked for with
+    `live_sources` or `known_as_of`, or hands back a copy of the answer whose hits are
+    not the page's own."""
+    answer = {
+        "results": [{**_HIT, "similarity": 0.5, "revision": 4}],
+        "live": {"results": [], "sources": [{"name": "wiki", "outcome": "ok"}], "reason": ""},
+        "coverage": {"known_as_of": "2024-03-01T00:00:00Z", "complete": True, "gaps": []},
+        "vector_methods": ["brute_force"],
+        "lexical_methods": ["postings", "text"],
+        "degraded": ["rerank: input_order_kept (ReadTimeout)"],
+        "reranked_by": "cross-encoder",
+    }
+    page, _sent_body = _answered(answer, "deploy", order="relevance")
+    assert page.live == answer["live"] and page.coverage == answer["coverage"]
+    assert page.vector_methods == ("brute_force",)
+    assert page.lexical_methods == ("postings", "text")
+    assert page.degraded == ("rerank: input_order_kept (ReadTimeout)",)
+    assert page.raw is answer and page.raw["reranked_by"] == "cross-encoder"
+    assert page.raw["results"][0]["revision"] == 4
+    assert page.hits[0].source_uri == page.raw["results"][0]["source_uri"]
+
+
+def test_search_page_leaves_the_defaults_for_an_answer_without_them() -> None:
+    """An answer of a server that predates the fields builds the page: fails when a
+    missing field raises, or reads as something other than nothing."""
+    page, _sent_body = _answered({"results": []}, "deploy")
+    assert (page.live, page.coverage) == (None, None)
+    assert (page.vector_methods, page.lexical_methods, page.degraded) == ((), (), ())
+    assert page.raw == {"results": []}
+    assert SearchPage([]).raw == {} and "raw" not in repr(page)
+
+
 def test_search_sends_the_cursor_only_when_it_is_given() -> None:
     """Fails when `search` drops the cursor, or sends a null one to a server that
     predates the field."""
@@ -121,4 +155,28 @@ def test_a_server_that_ignores_the_cursor_is_not_read_as_the_next_page() -> None
         _answered(stale, "deploy", cursor="abc")
     # Without a cursor nothing was ignored that the page depends on.
     page, _sent_body = _answered({**stale, "ignored_args": ["order"]}, "deploy")
+    assert len(page.hits) == 1
+
+
+def test_search_sends_match_and_contains_only_when_they_are_given() -> None:
+    """Fails when `search` or `search_page` drops either field, or sends its default
+    to a server that predates it."""
+    payload = _sent("search", "deploy window", match="all", contains="max-insert-threads")
+    assert payload["match"] == "all" and payload["contains"] == "max-insert-threads"
+    assert not {"match", "contains"} & set(_sent("search", "deploy"))
+    assert not {"match", "contains"} & set(_sent("search", "deploy", match="any"))
+    _page, sent = _answered({"results": []}, "", contains="error-42")
+    assert sent["contains"] == "error-42" and sent["order"] == "recent" and "match" not in sent
+
+
+@pytest.mark.parametrize("field", ["match", "contains"])
+def test_a_server_that_ignores_a_match_is_not_read_as_filtered(field: str) -> None:
+    """A server that predates the field names it in `ignored_args` and answers without
+    the filter: fails when the client hands back chunks the request left out."""
+    asked = {"match": "all", "contains": "error-42"}[field]
+    stale = {"results": [{**_HIT, "similarity": 0.0}], "ignored_args": [field]}
+    with pytest.raises(LoomError, match=f"does not filter knowledge.search by {field}"):
+        _answered(stale, "deploy", **{field: asked})
+    # A call that did not send the field depends on nothing the server ignored.
+    page, _sent_body = _answered(stale, "deploy")
     assert len(page.hits) == 1

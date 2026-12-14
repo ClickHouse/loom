@@ -20,6 +20,7 @@ import pytest
 
 from server.memory import store as memory_repo
 from server.memory.store import lifecycle
+from tests.unit.memory_store import heads_from
 
 
 def _row(mid: str, key: str, ns: str = "ns") -> memory_repo.MemoryRow:
@@ -89,7 +90,7 @@ def cascade_spy(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
             spy["mirror_versions"].append(r["version"])
         return 2 * len(built)
 
-    monkeypatch.setattr(lifecycle, "get_by_id", fake_get_by_id)
+    monkeypatch.setattr(lifecycle, "heads_by_ids", heads_from(fake_get_by_id))
     monkeypatch.setattr(lifecycle, "insert_memory_versions", fake_insert)
     monkeypatch.setattr(lifecycle, "mirror_status_to_embeddings", fake_mirror)
     return spy
@@ -147,7 +148,7 @@ async def test_a_cascade_draws_one_tombstone_version_and_goes_above_a_newer_head
         return len(keys)
 
     monkeypatch.setattr(lifecycle, "next_version", draw)
-    monkeypatch.setattr(lifecycle, "get_by_id", read)
+    monkeypatch.setattr(lifecycle, "heads_by_ids", heads_from(read))
     monkeypatch.setattr(lifecycle, "tombstone_decision_records", retire_records)
     tombstoned = await memory_repo.tombstone_cascade_by_ids(
         "o", ["m1", "newer", "m2"], when=datetime(2026, 9, 12), ch=object(), namespace="ns"
@@ -369,6 +370,26 @@ class _FakeCH:
 
     async def insert(self, table: str, rows: list[dict[str, Any]], *, settings: Any = None) -> None:
         self.inserted.append((table, rows))
+
+
+@pytest.mark.asyncio
+async def test_the_entity_vectors_of_long_keys_are_read_a_form_field_at_a_time() -> None:
+    """500 long keys of one namespace exceed one form field (ClickHouse refuses it:
+    "Field value too long"): the entity_vectors read sends them in statements whose key
+    list fits one field, and every key's row is re-emitted."""
+    from server.core.ch_params import FIELD_BYTES, format_bind_value
+
+    fake = _FakeCH([])
+    keys = [("o", "n", "a", "-", "-", "project/" + "x" * 400 + f"/{i}") for i in range(500)]
+    n = await memory_repo.tombstone_entity_vectors_for_keys(
+        keys,
+        ts=datetime(2026, 9, 1),
+        ch=fake,  # type: ignore[arg-type]
+    )
+    sent = [p["keys"] for p in fake.entity_reads]
+    assert len(sent) > 1 and [k for part in sent for k in part] == sorted(k[5] for k in keys)
+    assert all(len(format_bind_value(part).encode()) <= FIELD_BYTES for part in sent)
+    assert n == 500
 
 
 @pytest.mark.asyncio
@@ -615,7 +636,7 @@ async def test_a_reject_goes_above_a_head_written_since_its_draw(
 
     monkeypatch.setattr("server.core.pg.enabled", lambda: False)
     monkeypatch.setattr(lifecycle, "next_version", lambda: 100)
-    monkeypatch.setattr(lifecycle, "get_by_id", _get_by_id)
+    monkeypatch.setattr(lifecycle, "heads_by_ids", heads_from(_get_by_id))
     monkeypatch.setattr(lifecycle, "insert_memory_versions", _insert)
     monkeypatch.setattr(lifecycle, "mirror_status_to_embeddings", _mirror)
     assert len(await lifecycle.reject_by_identity("o", "ns", "a", "-", "k", "wrong", ch=_CH())) == 2

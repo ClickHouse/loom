@@ -24,9 +24,9 @@ The released-stack try-out is configured separately by the parent configuration.
 
 The **contributor lab** workflow uses standard public runners without provider secrets
 and requires no provider account. Fork the repository, push a task branch and choose that branch
-under **Actions → contributor lab → Run workflow**. Select one track. A relevant change
-to the lab itself runs all tracks in its pull request. Each selected test command has a
-two-minute limit; the whole disposable-container job has a fifteen-minute limit.
+under **Actions → contributor lab → Run workflow**. Select one track. A pull request that
+changes the lab, one of its five seed tests or a test support file they load runs all tracks.
+Each selected test command has a two-minute limit; the whole disposable-container job has a fifteen-minute limit.
 The workflow limits the check container to two CPUs, 4 GiB of memory and 256 PIDs,
 with a read-only source mount. Its summary records the selected track, check count
 and result.

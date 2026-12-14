@@ -1,0 +1,65 @@
+"""`decisions_for_runs`: the decisions recorded under each of several runs, read with one
+key statement and one record statement for a namespace, whatever the number of runs."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from datetime import datetime
+from typing import Any
+
+import pytest
+
+from server.memory.app.decision import decisions_for_runs
+from tests.unit.ch_fake import RecordingCH
+
+KEYS_BY_RUN = "JSONExtractString(record_json, 'run_id') IN"
+
+
+def _record(key: str, run_id: str, minute: int) -> dict[str, Any]:
+    payload = {"category": "deploy", "scenario": key, "outcome": f"o-{key}", "run_id": run_id}
+    return {
+        "memory_key": key,
+        "record_json": json.dumps(payload),
+        "created_at": datetime(2026, 9, 11, 12, minute),
+        "proposed": False,
+    }
+
+
+@pytest.fixture
+def ch(monkeypatch: pytest.MonkeyPatch) -> RecordingCH:
+    store = RecordingCH()
+    store.on(
+        KEYS_BY_RUN,
+        [
+            {"rid": "r1", "memory_key": "d3", "made": datetime(2026, 9, 11, 12, 3)},
+            {"rid": "r2", "memory_key": "d2", "made": datetime(2026, 9, 11, 12, 2)},
+            {"rid": "r1", "memory_key": "d1", "made": datetime(2026, 9, 11, 12, 1)},
+            # A key whose record is no longer active by the time it is read.
+            {"rid": "r2", "memory_key": "gone", "made": datetime(2026, 9, 11, 12, 0)},
+        ],
+    )
+    store.on(
+        "AS proposed", [_record("d1", "r1", 1), _record("d2", "r2", 2), _record("d3", "r1", 3)]
+    )
+    return store.install(monkeypatch, "server.memory.app.decision")
+
+
+def test_each_run_gets_its_decisions_newest_first(ch: RecordingCH) -> None:
+    found = asyncio.run(decisions_for_runs("o", "n", ["r1", "r2", "r3"], per_run=10))
+    assert {rid: [d.memory_key for d in rows] for rid, rows in found.items()} == {
+        "r1": ["d3", "d1"],
+        "r2": ["d2"],
+    }
+    assert found["r1"][0].outcome == "o-d3" and found["r1"][0].run_id == "r1"
+    # One statement each for the keys and the records, for every run of the namespace.
+    (keys,) = ch.statements(KEYS_BY_RUN)
+    assert keys.params["rids"] == ["r1", "r2", "r3"] and keys.params["per"] == 10
+    assert (keys.params["org"], keys.params["ns"], keys.params["schema"]) == ("o", "n", "decision")
+    (records,) = ch.statements("AS proposed")
+    assert records.params["keys"] == ["d3", "d2", "d1", "gone"]
+
+
+def test_no_runs_read_nothing(ch: RecordingCH) -> None:
+    assert asyncio.run(decisions_for_runs("o", "n", [])) == {}
+    assert ch.calls == []

@@ -33,6 +33,28 @@ def test_a_cursor_naming_an_erased_memory_loses_the_identity() -> None:
     assert steps._scrubbed("queue", "[]", "o", set(), "alice") is None  # an empty queue
 
 
+_EVENT_SWEEP = {"after": ["o", "ns", "1f3d0b0e-0000-0000-0000-000000000001", "code", "12"]}
+
+
+def test_the_event_cursors_lose_the_identity_as_the_link_cursors_do() -> None:
+    event = {"after": _BACKFILL["after"], "done": False, "cue_version": 1}
+    scrubbed = steps._scrubbed("event_backfill", json.dumps(event), "o", set(), "alice")
+    assert json.loads(scrubbed or "") == event | {"after": ["o", "ns", "", "", "", ""]}
+    sweep = steps._scrubbed("event_sweep", json.dumps(_EVENT_SWEEP), "o", {"ns"}, "")
+    assert json.loads(sweep or "")["after"] == ["o", "ns", steps._NO_MEMORY, "code", "12"]
+    assert steps._scrubbed("event_backfill", json.dumps(event), "o", set(), "bob") is None
+    assert steps._scrubbed("event_sweep", json.dumps(_EVENT_SWEEP), "p", {"ns"}, "") is None
+
+
+def test_event_backfill_catch_up_is_scrubbed() -> None:
+    """Once the scan is done its cursor has no `after`, and the queue position of its
+    catch-up is scrubbed as the queue's."""
+    event = {"done": True, "cue_version": 1, "catch_up": _QUEUE}
+    scrubbed = steps._scrubbed("event_backfill", json.dumps(event), "o", set(), "alice")
+    assert json.loads(scrubbed or "") == event | {"catch_up": [17, 3, *[""] * 6]}
+    assert steps._scrubbed("event_backfill", json.dumps(event), "o", {"other"}, "") is None
+
+
 class _CH:
     def __init__(self, queue: list[Any] = _QUEUE) -> None:
         self.queue = queue
@@ -76,7 +98,7 @@ async def test_the_scrub_deletes_older_versions_when_the_current_one_names_someo
     assert delete.startswith("DELETE FROM loom.code_index_state")
     assert (params["key"], params["v"]) == ("queue", 9)
     read, params = ch.sql[0]
-    assert params["keys"] == ["queue", "backfill", "sweep"]
+    assert params["keys"] == ["queue", "backfill", "sweep", "event_backfill", "event_sweep"]
     # the erasing org's checkpoints only: another org's cannot name the erased memory,
     # and each cursor read costs a synchronous delete
     assert "startsWith(state_key, {seen:String})" in read

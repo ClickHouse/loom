@@ -1,0 +1,618 @@
+"""`loom docs`: Loom's documents from a terminal, with the stored session (`loom login`).
+`loom knowledge` runs on the server host; `loom docs` reaches any server you signed in to.
+
+  loom docs ls docs/adr/
+  loom docs cat docs/adr/0001.md --lines 10:40 -n
+  loom docs grep -i 'token validation' docs/
+  loom docs stale --repo widgets
+  loom docs covering src/auth/token.ts
+  loom docs covering --changed
+  loom docs confirm docs/specs/auth.md --repo widgets --section 'Token validation' \\
+      --seen a1b2c3d4e5f6 --note "the change kept the token check"
+  loom docs enable --repo widgets
+  loom docs recheck-hidden --namespace team --apply
+
+Every command acts in `--namespace` (default: the first namespace of your token, as
+`loom call` reads it). `--repo` names a repository by its code namespace, owner/name,
+host/owner/name, remote URL or id. A document is its source_uri, its
+`knowledge:<namespace>/<source_uri>` address, or with `--repo` its path in the
+repository; with neither `--namespace` nor `--repo`, a file of the current checkout is
+that repository's document when the checkout's origin is a repository this server
+indexes.
+
+Exit 0 when the command did what was asked, 1 for a negative answer (nothing to print, a
+declined prompt, a section not confirmed), 2 when it could not run: a usage error, no
+terminal for what a person must do, a refusal of the server, a server out of reach, an
+unknown target, or a field or an operation the server does not support.
+"""
+
+from __future__ import annotations
+
+import argparse
+import asyncio
+import contextlib
+import hashlib
+import json
+import posixpath
+import re
+import shlex
+import sys
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping, Sequence
+from typing import TYPE_CHECKING, Any, Literal, TextIO
+
+from loom import _checkout
+from loom.cli_declaration import agent_options
+from loom.errors import LoomError, NotAppliedError
+
+if TYPE_CHECKING:
+    from loom.agent import Agent
+
+EXIT_OK, EXIT_NEGATIVE, EXIT_FAILED = 0, 1, 2
+# Every string a `loom docs` command prints of its own, by key.
+CLI_TEXT: Mapping[str, str] = {
+    "cli.refused": "loom docs {cmd}: {message} ({reason})",
+    "cli.not_supported": "this server does not support {field}; nothing was {what}",
+    "cli.no_terminal": (
+        "loom docs {cmd}: a person must run this in their own terminal; agents: tell the user"
+    ),
+    "cli.declined": "nothing was changed",
+    "cli.no_such_document": "loom docs {cmd}: {address}: no such document",
+    "cli.repo_unknown": "loom docs {cmd}: {ref}: unknown to this server, or you cannot read it",
+    "cli.repo_ambiguous": (
+        "loom docs {cmd}: {ref} names more than one repository ({names}); name one by its "
+        "code namespace"
+    ),
+    "cli.repo_no_address": (
+        "loom docs {cmd}: {repo}: its remote names no host, owner and name, so its files have "
+        "no document address"
+    ),
+    "cli.repo_needed": (
+        "loom docs {cmd}: name the repository with --repo; this directory is not a checkout of one"
+    ),
+    "cli.enable_already_on": "{repo}: repository documents are already on ({paths})",
+    "cli.enable_not_admin": (
+        "loom docs enable: only an admin of {repo} can turn on repository documents; ask one "
+        "to run {cmd}"
+    ),
+    "cli.enable_paths": "Paths: {paths}",
+    "cli.enable_prompt": "Turn on repository documents for {repo}? [y/N] ",
+    "cli.enable_done": (
+        "repository documents are on for {repo}; the next ingest pass brings the files over"
+    ),
+    "cli.location_repository": "{repo_path} › {section}",
+    "cli.location": "[{uri}] {section}",
+    "cli.location_document": "(whole document)",
+    "cli.stale_scope_usage": "loom docs stale: name --repo or --namespace, not both",
+    "cli.stale_ahead": ", your {trunk} is {n} commits ahead",
+    "cli.stale_refresh_hint": " (--refresh checks now)",
+    "cli.stale_refresh_refused": (
+        "loom docs stale: could not refresh {repo} ({message}); listing what Loom last checked"
+    ),
+    # Printed class by class, a class of no mark left out.
+    "cli.stale_counts": (
+        "{a} possibly stale sections · {b} code changed (body) · {m} code moved · {r} back "
+        "to anchored text"
+    ),
+    "cli.label.code_changed_body": "[code changed (body)]",
+    "cli.label.code_moved": "[code moved]",
+    "cli.label.back": "[code back to anchored text]",
+    "cli.label.back_source": "[source back to the revision it was built from]",
+    "cli.stale_by": "by {author}",
+    "cli.stale_confirm": '{cmd} --note "<why it still holds>"',
+    "cli.stale_confirm_source": '{cmd} --note "<why it still holds>"',
+    "cli.stale_needs_writer": (
+        "confirming this needs writer on {namespace}; ask a writer of it, or an admin of it "
+        "to grant you writer"
+    ),
+    "cli.stale_by_commit": "{c} ({author}): {n} sections",
+    "cli.stale_by_source": "built from: {n} documents",
+    # What this checkout's copy of a marked section of its own repository means.
+    "cli.stale_fixed": "fixed in your checkout",
+    "cli.stale_fixed_confirm": "clears when your change reaches trunk; don't confirm",
+    "cli.stale_predates": "your checkout predates {c}",
+    "cli.covering_usage": "loom docs covering: name a path, --symbol or --changed",
+    "cli.covering_header.one": "{path} in {repo}: 1 covering section",
+    "cli.covering_header.many": "{path} in {repo}: {n} covering sections",
+    "cli.covering_anchor.symbol": "describes {name}",
+    "cli.covering_anchor.file": "covers {path}",
+    "cli.covering_anchor.glob": "covers {declared}",
+    # Covering rows may be unmarked, so the class a stale listing leaves bare has a label.
+    "cli.label.possibly_stale": "[possibly stale]",
+    "cli.covering_not_in_hook": "not in your hook: {reason}",
+    "cli.covering_reason.not_taken_up": "not taken up",
+    "cli.covering_reason.host_loaded": "loaded by the agent already",
+    "cli.covering_reason.glob_without_prefix": "glob without a folder",
+    "cli.covering_more": "{n} more: {cmd}",
+    # Past --limit's bound no command lists more.
+    "cli.covering_nearest": "the nearest {n} of {total} covering sections are listed",
+    "cli.covering_changed_cut": "{n} more changed files were left out; name them one at a time",
+    "cli.covering_changed_failed": (
+        "loom docs covering: git could not list this checkout's changes against {base}"
+    ),
+    "cli.covering_changed_no_checkout": (
+        "loom docs covering: --changed reads a git checkout; this directory is not one"
+    ),
+    "cli.covering_changed_none": "the branch changes no file against {base}",
+    "cli.covering_none.one": "1 changed file has no covering section",
+    "cli.covering_none.many": "{m} changed files have no covering section",
+    "cli.row_missing": (
+        "loom docs confirm: no row {n} in a listing from this server and org; run loom docs "
+        "stale first"
+    ),
+    "cli.row_changed": (
+        "row {n}: the mark changed since the listing; run loom docs stale and read the change first"
+    ),
+    "cli.row_changed_note": "  now: {note}",
+    "cli.confirm_usage": (
+        "loom docs confirm: name one of: a document with --section <heading> or --document, "
+        "--row <n>, or --commit <commit> with --moved, --body or --returned"
+    ),
+    "cli.confirm_seen_usage": (
+        "loom docs confirm: name what you read: --seen <commit> for a code mark, or "
+        "--document with --seen-revision <source>@<n> (and --mark <mark_id> for a source no "
+        "longer available) for a built-from mark"
+    ),
+    "cli.confirm_bad_seen_revision": (
+        "loom docs confirm: --seen-revision takes <source>@<revision>, or "
+        "<source>@<revision>:deleted for a deleted source's last revision"
+    ),
+    "cli.confirm_done": "confirmed {location}",
+    "cli.confirm_not_open": (
+        "{location}: not confirmed; it has no open mark now (cleared, or its text changed "
+        "since the listing); run loom docs stale"
+    ),
+    "cli.confirm_revision_moved": (
+        "{location}: not confirmed; the document changed since it was read; run loom docs stale"
+    ),
+    "cli.confirm_prompt": "{location} is {why}; confirm it as you? [y/N] ",
+    "cli.confirm_why.protected": "protected",
+    "cli.confirm_commit_list": (
+        "{n} sections where {c} {what}; each is confirmed with its own seen commit:"
+    ),
+    "cli.confirm_commit_what.moved": "moved the code",
+    "cli.confirm_commit_what.body": "changed only bodies",
+    "cli.confirm_commit_what.returned": "changed code that is now back as the text describes it",
+    "cli.files.ls_stopped": "loom docs ls: stopped after {n} entries; list a deeper prefix",
+    "cli.files.replaced": "loom docs cat: {address}: replaced by {replacer}: read that one instead",
+    "cli.files.replaced_unreadable": (
+        "loom docs cat: {address}: replaced by a document you cannot read"
+    ),
+    "cli.files.grep_stopped": (
+        "loom docs grep: stopped after {n} lines; narrow the pattern or the prefix, or raise "
+        "--limit"
+    ),
+    "cli.hidden.counts": "{namespace}: {n} not checked ({m} with a stored original, {k} without)",
+    "cli.hidden.effect": (
+        "With --apply each document with a stored original is re-extracted from it. One "
+        "whose extracted text differs from its live revision is reported as text_changed and "
+        "left as it is: nothing is published, no mark is raised, no draft is outdated. "
+        "Documents without a stored original stay not checked."
+    ),
+    "cli.hidden.skipped": "{namespace}: skipped ({message})",
+    "cli.hidden.unread": (
+        "{namespace}: the server could not count the documents not checked; run it again"
+    ),
+    "cli.hidden.replaced": (
+        "the last run's progress file is replaced; --resume continues it instead"
+    ),
+    "cli.hidden.progress": (
+        "{namespace}: {done} documents: {checked} checked, {text_changed} text_changed, "
+        "{no_original} no_original, {gone} gone, {conflict} conflict, {failed} failed"
+    ),
+    "cli.hidden.left": (
+        "{namespace}: still not checked: {n} ({k} without a stored original, {t} whose text "
+        "changed: ingest them again to publish the new text)"
+    ),
+}
+# The address form that names a document's namespace: namespace names never hold '/'.
+KNOWLEDGE_ADDRESS = "knowledge:"
+# What `--repo` names, for every command that takes it.
+REPO_HELP = "the repository: its code namespace, owner/name, host/owner/name, remote URL or id"
+ENABLE_DESCRIPTION = """Turn a repository's own Markdown files into documents: what turning
+it on does is printed first, and a person at a terminal answers before anything changes.
+Only an admin of the repository can turn it on. The paths are --paths, else the stored
+ones, else the server's default; the link template is kept.
+
+Exit 0 when the documents are on (now or already), 1 when you answered no, 2 when it could
+not run: no terminal, not an admin, an unknown repository, one whose remote names no host,
+owner and name, or a server that does not support it."""
+
+Runner = Callable[[argparse.Namespace, "Agent"], Awaitable[int]]
+Done = Literal["listed", "printed", "searched", "changed"]
+
+
+class Stop(Exception):
+    """Ends a command with exit `code`; what it had to say is printed."""
+
+    def __init__(self, code: int) -> None:
+        super().__init__(code)
+        self.code = code
+
+
+def add_parser(sub: Any) -> None:
+    from loom import cli_docs_covering, cli_docs_files, cli_docs_hidden, cli_docs_marks
+
+    p = sub.add_parser(
+        "docs",
+        help="Loom's documents from a terminal with the stored session "
+        "(`loom knowledge` runs on the server host)",
+        description=__doc__,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
+    common = argparse.ArgumentParser(add_help=False)
+    common.add_argument(
+        "--namespace", help="the namespace to act in (default: your token's first namespace)"
+    )
+    common.add_argument("--org", help="its org (default: the token's)")
+    common.add_argument(
+        "--server",
+        help="server URL (default: LOOM_BASE_URL, else the one `loom login` signed in to)",
+    )
+    common.add_argument(
+        "--profile", help="credentials profile (default: LOOM_PROFILE or 'default')"
+    )
+    common.add_argument("--json", action="store_true", help="print the operation's answer")
+    actions = p.add_subparsers(dest="action", required=True)
+    cli_docs_files.add_ls_parser(actions, common)
+    cli_docs_files.add_cat_parser(actions, common)
+    cli_docs_files.add_grep_parser(actions, common)
+    cli_docs_marks.add_stale_parser(actions, common)
+    cli_docs_marks.add_confirm_parser(actions, common)
+    cli_docs_covering.add_covering_parser(actions, common)
+    _add_enable_parser(actions, common)
+    cli_docs_hidden.add_parser(actions, common)
+
+
+def add_command(
+    actions: Any,
+    common: argparse.ArgumentParser,
+    name: str,
+    help_text: str,
+    *,
+    description: str | None,
+    **options: Any,
+) -> Any:
+    """The parser of one `loom docs` command, with the group's common options."""
+    return actions.add_parser(
+        name,
+        parents=[common],
+        help=help_text,
+        description=description,
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        **options,
+    )
+
+
+def _add_enable_parser(actions: Any, common: argparse.ArgumentParser) -> None:
+    p = add_command(
+        actions,
+        common,
+        "enable",
+        "turn a repository's Markdown files into documents (a person, at a terminal)",
+        description=ENABLE_DESCRIPTION,
+    )
+    p.add_argument("--repo", required=True, help=REPO_HELP)
+    p.add_argument(
+        "--paths",
+        nargs="+",
+        metavar="GLOB",
+        help="the files to take, as globs from the repository root (default: the stored "
+        "ones, else the server's)",
+    )
+
+
+def positive(text: str) -> int:
+    """An argument that counts something: 1 or more."""
+    value = int(text)
+    if value < 1:
+        raise argparse.ArgumentTypeError("expected a number of 1 or more")
+    return value
+
+
+def run(args: argparse.Namespace, base_url: str | None) -> int:
+    """Run one `loom docs` command; its exit code."""
+    from loom import cli_docs_covering, cli_docs_files, cli_docs_hidden, cli_docs_marks
+
+    commands: dict[str, tuple[Runner, Done]] = {
+        "ls": (cli_docs_files.run_ls, "listed"),
+        "cat": (cli_docs_files.run_cat, "printed"),
+        "grep": (cli_docs_files.run_grep, "searched"),
+        "stale": (cli_docs_marks.run_stale, "listed"),
+        "confirm": (cli_docs_marks.run_confirm, "changed"),
+        "covering": (cli_docs_covering.run_covering, "listed"),
+        "enable": (run_enable, "changed"),
+        "recheck-hidden": (cli_docs_hidden.run_recheck, "changed"),
+    }
+    runner, done = commands[args.action]
+
+    async def go() -> int:
+        try:
+            async with docs_session(args, base_url) as agent:
+                return await runner(args, agent)
+        except Stop as e:
+            return e.code
+        except NotAppliedError as e:
+            return refuse_not_applied(e.fields, what=done)
+        except LoomError as e:
+            return fail(args.action, e)
+
+    return asyncio.run(go())
+
+
+@contextlib.asynccontextmanager
+async def docs_session(args: argparse.Namespace, base_url: str | None) -> AsyncIterator[Agent]:
+    """An agent with the stored session on `--namespace` and `--org`, each from the token
+    unless given (as `loom call` reads them), closed on the way out."""
+    from loom.agent import Agent
+
+    agent = Agent(
+        args.org or "",
+        args.namespace or "",
+        "loom-cli",
+        base_url=base_url,
+        profile=args.profile,
+        **agent_options(),
+    )
+    try:
+        claims = agent.transport.token_claims()
+        agent.org = args.org or (claims.org if claims else None) or "dev"
+        agent.namespace = args.namespace or (
+            claims.namespaces[0] if claims and claims.namespaces else "local"
+        )
+        yield agent
+    finally:
+        await agent.close()
+
+
+def say(key: str, /, **fields: object) -> None:
+    """`CLI_TEXT[key]` filled with `fields`, on standard output."""
+    print(line(CLI_TEXT[key].format_map(fields)))
+
+
+def warn(key: str, /, **fields: object) -> None:
+    """`CLI_TEXT[key]` filled with `fields`, on standard error."""
+    print(_escaped(CLI_TEXT[key].format_map(fields)), file=sys.stderr)
+
+
+def text_out(args: argparse.Namespace) -> TextIO:
+    """Where a line that is not the answer goes: standard error under --json, which
+    prints only the answers on standard output."""
+    return sys.stderr if args.json else sys.stdout
+
+
+def say_text(args: argparse.Namespace, key: str, /, **fields: object) -> None:
+    """`CLI_TEXT[key]` filled with `fields`, on `text_out(args)`."""
+    print(line(CLI_TEXT[key].format_map(fields)), file=text_out(args))
+
+
+def fail(cmd: str, err: LoomError) -> int:
+    """Print a refusal of the server, or why it could not be reached, with its reason (the
+    error code when it names none); exit 2."""
+    message = err.detail.get("message") or str(err)
+    reason = err.detail.get("reason") or err.code
+    warn("cli.refused", cmd=cmd, message=message, reason=reason)
+    return EXIT_FAILED
+
+
+def refuse_not_applied(fields: Sequence[str], *, what: Done) -> int:
+    """Print that the server does not support `fields` (or an operation), so nothing was
+    done; exit 2."""
+    warn("cli.not_supported", field=", ".join(fields), what=what)
+    return EXIT_FAILED
+
+
+def on_terminal() -> bool:
+    """Whether a person can answer here: standard input and output are a terminal."""
+    return sys.stdin.isatty() and sys.stdout.isatty()
+
+
+def client_channel() -> Literal["cli", "cli_unattended"]:
+    """How a write reached Loom, as the server records it: `cli` from a person's terminal,
+    `cli_unattended` from a script or an agent's shell."""
+    return "cli" if on_terminal() else "cli_unattended"
+
+
+def confirm_on_terminal(prompt: str) -> bool:
+    """Whether the person at the terminal answered yes to `prompt`; False without one."""
+    if not on_terminal():
+        return False
+    try:
+        return input(line(prompt)).strip().lower() in {"y", "yes"}
+    except EOFError:
+        return False
+
+
+def need_terminal(cmd: str) -> int:
+    """Refuse what only a person at a terminal may do; exit 2."""
+    warn("cli.no_terminal", cmd=cmd)
+    return EXIT_FAILED
+
+
+def command_line(argv: Sequence[str]) -> str:
+    """`argv` as one line a POSIX shell splits back into the same words: a heading or an
+    address holding a backtick, `$`, a quote or a space reaches the command as written."""
+    return shlex.join(argv)
+
+
+async def repositories(agent: Agent, ref: str) -> list[dict[str, Any]]:
+    """The trunk rows of `code.repos` the caller reads that `ref` names. The server matches
+    an owner/name, host/owner/name or remote URL by its owner/name, which may name one
+    repository on each of several hosts, so the host a reference states is matched here,
+    as are a code namespace and an id."""
+    named = "/" in ref
+    answer = await agent.call("code.repos", {"repo": ref} if named else {})
+    rows = [
+        r
+        for r in answer.get("repos") or []
+        if r.get("readable") and r.get("namespace") == r.get("primary_namespace")
+    ]
+    if not named:
+        wanted = ref.removeprefix("repo:")
+        return [r for r in rows if wanted in (r["namespace"], _repo_id(r))]
+    if hosted := _host_owner_name(ref):
+        rid = hashlib.sha256(hosted.encode()).hexdigest()[:10]
+        return [r for r in rows if rid == _repo_id(r) or hosted == r.get("repo_key")]
+    return rows
+
+
+def _repo_id(row: Mapping[str, Any]) -> str:
+    return str((row.get("documents") or {}).get("repo_id") or "")
+
+
+def _host_owner_name(ref: str) -> str:
+    """`host/owner/name` of a remote URL or a host/owner/name reference, lowercased, with
+    the scheme, user, port and `.git` dropped, as the server derives a repository's id from
+    its remote; '' for a reference that states no host."""
+    u = re.sub(r"^[a-z+]+://", "", ref.strip(), flags=re.I)
+    u = re.sub(r"^[^@/]+@", "", u)
+    u = re.sub(r":(\d+)?/", "/", u, count=1).replace(":", "/", 1)
+    u = re.sub(r"\.git$", "", u.rstrip("/"), flags=re.I).rstrip("/").lower()
+    parts = [p for p in u.split("/") if p]
+    return "/".join(parts[:3]) if len(parts) >= 3 else ""
+
+
+async def one_repository(agent: Agent, ref: str) -> dict[str, Any] | None:
+    """The trunk row of the one repository `ref` names; None when it names none or
+    several, or the server refuses the read (code intelligence off, no code namespace)."""
+    try:
+        rows = await repositories(agent, ref)
+    except LoomError:
+        return None
+    return rows[0] if len(rows) == 1 else None
+
+
+async def repository(agent: Agent, ref: str, *, cmd: str) -> dict[str, Any]:
+    """The trunk row of the one repository `ref` names; an unknown or unreadable one, or a
+    reference that names several, ends the command."""
+    rows = await repositories(agent, ref)
+    if len(rows) == 1:
+        return rows[0]
+    if rows:
+        warn("cli.repo_ambiguous", cmd=cmd, ref=ref, names=", ".join(r["namespace"] for r in rows))
+    else:
+        warn("cli.repo_unknown", cmd=cmd, ref=ref)
+    raise Stop(EXIT_FAILED)
+
+
+async def resolve_document(
+    agent: Agent, target: str, *, cmd: str, repo: str = "", namespace: str = ""
+) -> tuple[str, str]:
+    """(namespace, source_uri) of a document target, by one rule in this order:
+    `knowledge:<namespace>/<source_uri>` is that address; with `repo`, the target is a
+    path in that repository; with neither `repo` nor `namespace` (what the person typed),
+    a file of the current checkout is a document of the checkout's repository when its
+    origin names one this server indexes; anything else is a source_uri in the agent's
+    namespace."""
+    if addressed := knowledge_address(target):
+        return addressed
+    if repo:
+        return repository_document(await repository(agent, repo, cmd=cmd), target, cmd=cmd)
+    if not namespace and (found := await _checkout_document(agent, target)):
+        return found
+    return agent.namespace, target
+
+
+def knowledge_address(target: str) -> tuple[str, str] | None:
+    """(namespace, source_uri) of `knowledge:<namespace>/<source_uri>`, None for any other
+    text: a namespace name holds no `/`, so the first one ends it."""
+    named, slash, source_uri = target.removeprefix(KNOWLEDGE_ADDRESS).partition("/")
+    if target.startswith(KNOWLEDGE_ADDRESS) and named and slash and source_uri:
+        return named, source_uri
+    return None
+
+
+async def _checkout_document(agent: Agent, target: str) -> tuple[str, str] | None:
+    """The repository document of `target` when it is a file of the current checkout and
+    the checkout's origin names one repository this server indexes and gives its
+    documents an address; None otherwise."""
+    found = _checkout.file_in_checkout(target)
+    if found is None:
+        return None
+    path, origin = found
+    row = await one_repository(agent, origin)
+    if row is None or not _repo_id(row):
+        return None
+    return row["namespace"], _repo_document_uri(_repo_id(row), path)
+
+
+def repository_document(row: Mapping[str, Any], path: str, *, cmd: str) -> tuple[str, str]:
+    """(namespace, source_uri) of the document of the file at `path` in the repository of
+    the trunk row `row`: its trunk code namespace and `repo-doc:<id>:<path>`."""
+    return row["namespace"], _repo_document_uri(_address_id(row, cmd=cmd), path)
+
+
+def _address_id(row: Mapping[str, Any], *, cmd: str) -> str:
+    """The id the addresses of the documents of the trunk row `row`'s repository carry. A
+    server that serves no id, or a repository whose remote names no host, owner and name,
+    ends the command."""
+    docs = row.get("documents") or {}
+    if "repo_id" not in docs:
+        raise NotAppliedError("", ("repository-document addresses",))
+    if not docs["repo_id"]:
+        warn("cli.repo_no_address", cmd=cmd, repo=row["namespace"])
+        raise Stop(EXIT_FAILED)
+    return str(docs["repo_id"])
+
+
+def _repo_document_uri(rid: str, path: str) -> str:
+    return f"repo-doc:{rid}:{posixpath.normpath(path)}"
+
+
+async def run_enable(args: argparse.Namespace, agent: Agent) -> int:
+    """Turn on a repository's Markdown files as documents, after a person at a terminal
+    read what that does and answered yes."""
+    row = await repository(agent, args.repo, cmd="enable")
+    repo, docs = row["namespace"], row.get("documents") or {}
+    if "enable_effects" not in docs:
+        return refuse_not_applied(["repository-document notices"], what="changed")
+    stored = list(docs.get("paths") or [])
+    if docs.get("enabled") and args.paths in (None, stored):
+        say_text(args, "cli.enable_already_on", repo=repo, paths=", ".join(stored))
+        return EXIT_OK
+    _address_id(row, cmd="enable")  # ends it before the prompt: the server would refuse
+    if not docs.get("can_enable"):
+        ask = command_line(["loom", "docs", "enable", "--repo", repo])
+        warn("cli.enable_not_admin", repo=repo, cmd=ask)
+        return EXIT_FAILED
+    paths = args.paths or stored
+    print(line(docs["enable_effects"]), file=text_out(args))
+    say_text(args, "cli.enable_paths", paths=", ".join(paths))
+    if not on_terminal():
+        return need_terminal("enable")
+    if not confirm_on_terminal(CLI_TEXT["cli.enable_prompt"].format(repo=repo)):
+        say_text(args, "cli.declined")
+        return EXIT_NEGATIVE
+    answer = await agent.call(
+        "code.repo.set_documents",
+        {
+            "org": row["org"],  # the repository's: a listing may hold another org's
+            "namespace": repo,
+            "enabled": True,
+            "paths": paths,
+            "link_template": docs.get("link_template", ""),
+        },
+    )
+    if args.json:
+        print(json.dumps(answer, indent=2, default=str))
+    else:
+        say("cli.enable_done", repo=repo)
+    return EXIT_OK
+
+
+def address(namespace: str, source_uri: str, *, qualified: bool) -> str:
+    """A document's address as the commands print it: its source_uri, or its knowledge
+    address when the command reads more than one namespace, so `cat` reads it back."""
+    return f"{KNOWLEDGE_ADDRESS}{namespace}/{source_uri}" if qualified else source_uri
+
+
+def line(text: object, *, keep: str = "\t") -> str:
+    """`text` for standard output: as stored when the output is piped, so tools read it
+    exactly; on a terminal every character that is not printable, but those in `keep`, is
+    shown escaped, so stored control sequences never reach the terminal."""
+    return _escaped(text, keep) if sys.stdout.isatty() else str(text)
+
+
+def _escaped(text: object, keep: str = "") -> str:
+    """`text` with every character that is not printable, but those in `keep`, in its
+    `repr` form."""
+    return "".join(c if c.isprintable() or c in keep else repr(c)[1:-1] for c in str(text))

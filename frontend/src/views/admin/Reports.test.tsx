@@ -9,7 +9,14 @@ import { useStore } from "../../lib/state";
 import { axeViolations } from "../../test/axe";
 import { ReportsPanel } from "./Reports";
 
-vi.mock("../../api/reports", () => ({ listReports: vi.fn(), getReport: vi.fn(), submitReport: vi.fn() }));
+vi.mock("../../api/reports", () => ({
+  listReports: vi.fn(),
+  foldReports: vi.fn(),
+  getReport: vi.fn(),
+  submitReport: vi.fn(),
+}));
+// The opened report lists its corrections: none.
+vi.mock("../../api/corrections", () => ({ listCorrections: vi.fn(async () => ({ items: [] })) }));
 vi.mock("../../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api")>()),
   listMine: vi.fn(async () => []),
@@ -116,7 +123,7 @@ describe("the Reports tab", () => {
       .slice(1);
     expect(listReports).toHaveBeenCalledTimes(1);
     expect(vi.mocked(listReports).mock.calls[0][0]).toEqual(SCOPE);
-    expect(lastAsk()).toMatchObject({ states: OPEN, kinds: [], limit: 200, assignedToMe: false });
+    expect(lastAsk()).toMatchObject({ states: OPEN, kinds: [], limit: 200, assignedToMe: false, filedByMe: false });
     expect(lastAsk()?.targetKey).toBeUndefined();
     expect(rows.map(item)).toEqual(["key-of-rep-1", "key-of-rep-2"]);
     const second = within(rows[1]).getAllByRole("cell");
@@ -244,53 +251,95 @@ describe("the Reports tab", () => {
     expect(screen.queryByText("key-of-rep-1")).toBeNull();
   });
 
+  // Fails when the filter is a comparison of names in the page, when it is not sent beside
+  // the assignment filter, or when Clear filters leaves it on.
+  it("sends filed_by_me and never compares names", async () => {
+    seed("admin");
+    render(<ReportsPanel />);
+    await table();
+    // Rows whose reporter is nobody the page could match to the caller.
+    vi.mocked(listReports).mockResolvedValue({ reports: [row("rep-9", { reporter: "someone-else" })] });
+    await userEvent.click(chip("Filed by me"));
+    expect(await screen.findByText("key-of-rep-9")).toBeVisible();
+    expect(listReports).toHaveBeenCalledTimes(2);
+    expect(lastAsk()).toMatchObject({ filedByMe: true, assignedToMe: false, states: OPEN });
+    expect(lastAsk()).not.toHaveProperty("assignee");
+    expect(lastAsk()).not.toHaveProperty("reporter");
+    expect(chip("Filed by me")).toHaveAttribute("aria-pressed", "true");
+    expect(screen.queryByText("key-of-rep-1")).toBeNull();
+    // Both person filters may be on.
+    await userEvent.click(chip("Assigned to me"));
+    await waitFor(() => expect(lastAsk()).toMatchObject({ filedByMe: true, assignedToMe: true }));
+    // No report under the filter is "none match", and clearing turns the filter off.
+    vi.mocked(listReports).mockResolvedValue({ reports: [] });
+    await userEvent.click(chip("Assigned to me"));
+    await userEvent.click(await screen.findByRole("button", { name: "Clear filters" }));
+    await waitFor(() => expect(lastAsk()).toMatchObject({ filedByMe: false, assignedToMe: false }));
+    expect(chip("Filed by me")).toHaveAttribute("aria-pressed", "false");
+  });
+
   // Fails when a server that ignored the filter leaves the chip on, shows no notice, or has
   // its unfiltered rows drawn under the chip.
-  it("says a filter waits for the upgrade", async () => {
+  it.each<[string, "assignedToMe" | "filedByMe", string]>([
+    ["Assigned to me", "assignedToMe", "assigned_to_me"],
+    ["Filed by me", "filedByMe", "filed_by_me"],
+  ])("says a filter waits for the upgrade: %s", async (name, key, wire) => {
     seed("admin");
     render(<ReportsPanel />);
     await table();
     vi.mocked(listReports).mockImplementation(async (_id, opts) =>
-      opts.assignedToMe
-        ? { reports: [row("unfiltered")], ignored_args: ["assigned_to_me"] }
-        : { reports: [row("rep-3")] },
+      opts[key] ? { reports: [row("unfiltered")], ignored_args: [wire] } : { reports: [row("rep-3")] },
     );
-    await userEvent.click(chip("Assigned to me"));
+    await userEvent.click(chip(name));
     expect(await screen.findByText(UPGRADE)).toBeVisible();
     expect(screen.getByText(UPGRADE)).toHaveAttribute("role", "status");
     expect(await screen.findByText("key-of-rep-3")).toBeVisible();
     expect(screen.queryByText("key-of-unfiltered")).toBeNull();
-    expect(chip("Assigned to me")).toHaveAttribute("aria-pressed", "false");
-    expect(lastAsk()).toMatchObject({ assignedToMe: false });
+    expect(chip(name)).toHaveAttribute("aria-pressed", "false");
+    expect(lastAsk()).toMatchObject({ [key]: false });
     // The chip going off by itself keeps the notice; the person's next filter clears it.
     await userEvent.click(chip("Missing"));
     await waitFor(() => expect(screen.queryByText(UPGRADE)).toBeNull());
   });
 
-  // Fails when a refusal that "Assigned to me" caused replaces the panel, leaves the chip
-  // on, or hides the server's words: the queue read without the filter is still the caller's.
-  it("turns the filter off when the server refuses it", async () => {
+  // Fails when a refusal that a person filter caused replaces the panel, leaves either
+  // person filter on, or hides the server's words: the queue read without them is still
+  // the caller's.
+  it.each<[string, string[]]>([
+    ["Assigned to me", []],
+    ["Filed by me", []],
+    ["Filed by me", ["Assigned to me"]],
+  ])("turns the filter off when the server refuses it: %s", async (pressed, on) => {
     seed("admin");
     render(<ReportsPanel />);
     await table();
+    let refusing = false;
     vi.mocked(listReports).mockImplementation(async (_id, opts) => {
-      if (opts.assignedToMe) throw refused(403, "AUTH_INSUFFICIENT", TIED);
-      return { reports: [row("rep-3")] };
+      const person = opts.assignedToMe || opts.filedByMe;
+      if (person && refusing) throw refused(403, "AUTH_INSUFFICIENT", TIED);
+      return { reports: [row(person ? "rep-4" : "rep-3")] };
     });
-    await userEvent.click(chip("Assigned to me"));
+    for (const name of on) {
+      await userEvent.click(chip(name));
+      expect(await screen.findByText("key-of-rep-4")).toBeVisible();
+    }
+    refusing = true;
+    await userEvent.click(chip(pressed));
     expect(await screen.findByText(new RegExp(TIED))).toHaveAttribute("role", "status");
     expect(await screen.findByText("key-of-rep-3")).toBeVisible();
     expect(screen.getByRole("group", { name: "Report filters" })).toBeVisible();
-    expect(chip("Assigned to me")).toHaveAttribute("aria-pressed", "false");
-    expect(lastAsk()).toMatchObject({ assignedToMe: false });
+    // The refusal is of the person, which both filters need: both go off.
+    for (const name of ["Assigned to me", "Filed by me"]) expect(chip(name)).toHaveAttribute("aria-pressed", "false");
+    expect(lastAsk()).toMatchObject({ assignedToMe: false, filedByMe: false });
     // As the upgrade notice: the person's next filter clears the line.
     await userEvent.click(chip("Missing"));
     await waitFor(() => expect(screen.queryByText(new RegExp(TIED))).toBeNull());
   });
 
   // Fails when a writer sees the role line in place of the list, misses the heading or is
-  // offered "Assigned to me"; when an administrator sees the heading; or when a caller whose
-  // role the server decides is told the reports are theirs.
+  // offered "Assigned to me" or "Filed by me"; when an administrator sees the heading or
+  // misses either filter; or when a caller whose role the server decides is told the reports
+  // are theirs.
   it.each<[Caller, boolean, boolean]>([
     ["admin", false, true],
     ["writer", true, false],
@@ -303,6 +352,7 @@ describe("the Reports tab", () => {
     expect(listReports).toHaveBeenCalledTimes(1);
     expect(screen.queryAllByRole("heading", { name: "Reports you filed" })).toHaveLength(heading ? 1 : 0);
     expect(screen.queryAllByRole("button", { name: "Assigned to me" })).toHaveLength(assigned ? 1 : 0);
+    expect(screen.queryAllByRole("button", { name: "Filed by me" })).toHaveLength(assigned ? 1 : 0);
   });
 
   // Fails when the item in the address is not sent to the server, or removing the chip
@@ -360,6 +410,8 @@ describe("the Reports tab", () => {
     await userEvent.click(screen.getByRole("button", { name: "key-of-rep-1" }));
     const dialog = await screen.findByRole("dialog", { name: "Problem report" });
     await within(dialog).findByText("The window is 14 days.");
+    // The audit is of the report with its corrections read.
+    await within(dialog).findByText("No correction was opened on this report.");
     expect(await axeViolations(dialog)).toEqual([]);
   });
 

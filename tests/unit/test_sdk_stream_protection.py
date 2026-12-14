@@ -81,7 +81,14 @@ async def test_stream_retains_all_opening_producers_after_rebind_and_context_exi
 
 
 @pytest.mark.parametrize(
-    "frame", [b'data: {"mirrored":true\n\n', b'data: {"mirrored":"true"}\n\n', b"data: []\n\n"]
+    "frame",
+    [
+        b'data: {"mirrored":true\n\n',
+        b'data: {"mirrored":"true"}\n\n',
+        b"data: []\n\n",
+        b'data: {"score":NaN}\n\n',
+        b'data: {"score":-Infinity}\n\n',
+    ],
 )
 async def test_unverifiable_frame_protects_before_withholding(tmp_path, frame):
     root = SessionProtection.create(base=tmp_path / "root")
@@ -94,6 +101,21 @@ async def test_unverifiable_frame_protects_before_withholding(tmp_path, frame):
             ):
                 await anext(response.aiter_bytes())
     assert root.protected and body.closed
+
+
+async def test_a_frame_marked_only_under_error_data_protects_before_its_bytes(tmp_path):
+    """A frame whose only mark sits under ``error.data`` protects the capsule before the
+    caller reads the frame's bytes, while the stream is still open."""
+    root = SessionProtection.create(base=tmp_path / "root")
+    frame = b'data: {"error":{"code":-32000,"data":{"mirrored":true}}}\n\n'
+    transport, body = client(root, [frame, b"data: [DONE]\n\n"])
+    async with closing(transport):
+        async with transport.stream("/v1/assistant/chat/completions", json={}) as response:
+            chunks = response.aiter_bytes()
+            assert await anext(chunks) == frame
+            assert root.protected
+            assert await anext(chunks) == b"data: [DONE]\n\n"
+    assert body.closed
 
 
 async def test_partial_frame_at_eof_is_not_released(tmp_path):

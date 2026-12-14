@@ -66,7 +66,9 @@ def test_running_work_checks_match_the_qualified_statements() -> None:
     ]
     ch = _Capture()
     assert not asyncio.run(provider_staging.snapshot_query_running(names, ch=ch))  # type: ignore[arg-type]
-    assert ch.calls[0][1]["prefix"] == f"CREATE TABLE `acme-loom`.{names.snapshot} "
+    assert ch.calls[0][1]["prefixes"] == [
+        f"{op} `acme-loom`.{names.snapshot} " for op in ("CREATE TABLE", "INSERT INTO")
+    ]
 
 
 def test_reclaim_reads_the_configured_database() -> None:

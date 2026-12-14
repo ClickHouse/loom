@@ -8,7 +8,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from server import boot
-from server.core import cell, cell_router, pg
+from server.core import cell, cell_router, org_registry, pg
 from server.settings import settings
 from tests.unit.clock_fake import ManualClock
 
@@ -20,7 +20,7 @@ INVALID = [LEGACY, "lsc_foreign_" + "b" * 64, "lsc_first_bad", ",".join([OWN] * 
 @pytest.fixture
 def lifecycle(monkeypatch):
     clock = ManualClock()
-    monkeypatch.setattr(cell.time, "monotonic", clock.monotonic)
+    monkeypatch.setattr(cell, "_now", clock.monotonic)
     monkeypatch.setattr(settings, "cell", "first")
     monkeypatch.setattr(settings, "scim_token", OWN)
     monkeypatch.setattr(settings, "storage_authority", "postgres")
@@ -34,6 +34,8 @@ def lifecycle(monkeypatch):
     monkeypatch.setattr(cell, "_code_orgs", None)
     monkeypatch.setattr(cell, "start_refresh_loop", lambda: "refresh-loop")
     monkeypatch.setattr(cell_router, "start_reader", lambda: "router-loop")
+    # These tests fake the plain cell-state read; the org registry's read has its own tests.
+    monkeypatch.setattr(org_registry, "hold", lambda: None)
     monkeypatch.setattr(boot, "SKIPPED_PG_MIGRATIONS", ())
     return clock
 

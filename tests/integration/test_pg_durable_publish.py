@@ -217,7 +217,7 @@ async def test_a_commit_on_the_primary_alone_reaches_clickhouse_once_the_standby
         assert owed == 1, "the commit is on the primary"
         await due_now()
         with pytest.raises(pg.PostgresUnavailableError):
-            await pg_memory.claim_due(10, scope=(org, ns))
+            await pg_memory.claim_due(10, scope=(org, ns), refused=[])
         assert in_clickhouse() == 0
     await due_now()  # the cut-off claim leased it
     # A search in the namespace publishes its backlog at the barrier, as the worker would.
@@ -281,7 +281,7 @@ async def test_a_head_copy_on_the_primary_alone_is_read_again_durably(
         seq,
     )
     # Claimed while the standby is there (a claim's own commit waits for it).
-    claims = await pg_memory.claim_due(10, scope=(org, ns))
+    claims = await pg_memory.claim_due(10, scope=(org, ns), refused=[])
     assert [c.seq for c in claims] == [seq]
     async with _standbys(admin_conn, _ABSENT):
         async with httpx.AsyncClient(base_url=control_plane_url, timeout=120) as c:

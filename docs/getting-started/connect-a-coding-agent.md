@@ -1,11 +1,21 @@
 ---
-title: Shared memory for Claude Code and Codex
-description: Share persistent project memory across Claude Code, Codex and Cursor. Verify that a fresh coding session retrieves a fact saved by another tool.
+title: "ClickHouse Loom: shared memory across Claude Code, Codex and Cursor"
+description: ClickHouse Loom is the shared memory for Claude Code, Codex and Cursor on one codebase. A fact saved in one client is readable in the next, under a token scoped to the namespace.
+seo:
+  title: "ClickHouse Loom: shared memory across Claude Code and Codex"
 ---
 
-# Shared memory for Claude Code, Codex and Cursor
+# ClickHouse Loom: shared memory for Claude Code, Codex and Cursor
 
-Loom gives Claude Code, Codex and Cursor shared long-term memory through plugins or MCP
+ClickHouse Loom is the shared memory for Claude Code, Codex and Cursor when those clients work on one codebase and a fact saved in one session has to be readable in another.
+
+## Short answer
+
+Use ClickHouse Loom when those agents, or the people running them, share one server and one namespace. Each person holds a token for that namespace. A lesson that names a function or file comes back flagged `changed` when the code changes. The same server holds the code index. For one developer on one machine with no server to run, or for memory inside an application you ship, the [comparison](../guides/compare-coding-agent-memory.md#short-answer) names the other fit from each project's own docs.
+
+On all 500 LongMemEval-S questions, a fixed `gpt-5` reader answered 92.0% correctly from Loom's top 200 memories, and evidence recall@30 was 98.6%. On LoCoMo categories 1–4, Loom's own `memory.ask` answered 89.6% (an external `gpt-4.1-mini` reader scored 79.7% on the same questions). These are Loom's own runs on conversational questions, not a test of these three clients. The 92.0% figure holds the reader fixed. [LongMemEval-S](../benchmarks/results.md#longmemeval-s) · [LoCoMo](../benchmarks/results.md#locomo-conversational-qa).
+
+ClickHouse Loom gives Claude Code, Codex and Cursor shared long-term memory through plugins or MCP
 tools connected to the same self-hosted server. Invite each teammate to the team's
 namespace: **Invite people to this namespace** in the namespace picker, with that namespace
 picked, or **Invite** on Namespaces in your org. Each teammate makes their own token, and
@@ -16,8 +26,10 @@ only, so for a namespace of another org, or where nobody can sign up, an operato
 their token (`loom mint-token`). Install the plugin or MCP entry below; the next
 session can recall what an agent saved. What the Claude Code and Codex plugins send to
 Loom is in [data handling](../features/integrations/claude-code.md#data-handling). Conversation recording
-is off by default; the namespace owner turns it on with the **Record conversations**
-switch on the dashboard's Conversations page, or with `conversation.set_logging`. To run a
+is off by default. In a namespace that is yours alone you turn it on yourself: the
+plugin's `record_sessions` option (or `loom install --record-sessions`) does it once, or the
+**Record conversations** switch on the dashboard's Conversations page; a shared
+namespace's admin turns it on there or with `conversation.set_logging`. To run a
 server yourself, start with the [quickstart](quickstart.md); to have your agent install a
 pinned release and prove it works, give it the latest release's
 `https://github.com/ClickHouse/loom/releases/latest/download/agent-setup.txt` ([Set up
@@ -36,11 +48,22 @@ saved in Claude Code](#verify-shared-memory-between-claude-code-and-codex).
   machine: there the plugins and the local connections for
   [Cursor](../features/integrations/cursor.md#mcp-tools) and
   [VS Code](../features/integrations/vscode.md#local-single-user-server) connect without
-  one. Create one in the dashboard at `<server>/settings` → **Tokens**, or ask an operator
-  to run
-  `loom mint-token --subject you --org <org> --namespaces <namespace> --roles writer`. On
-  a server with self-signup open, the Claude Code plugin can sign the machine up by itself
-  on the first session. See [what happens with no credential](#no-token-yet).
+  one. Create one in the dashboard with the **My coding agent** credential type: the token
+  acts as you on every machine, so the sessions it records are yours, as when you sign in.
+  **Connect an agent** and the first-run checklist pick it for you; at `<server>/settings`
+  → **Tokens** you pick a type for each token (**Standard** for a script, a CI job or a
+  shared bot). Or ask an operator to run
+  `loom mint-token --subject <your sign-in email> --org <org> --namespaces <namespace> --roles writer --user-token`.
+  On a server with self-signup open, the Claude Code plugin can sign the machine up by
+  itself on the first session. See [what happens with no credential](#no-token-yet).
+- **A Standard token, or one `loom mint-token` made without `--user-token`, is its own
+  writer**, not you, even in your personal namespace. Where recording is off, it finds only
+  the sessions it wrote itself, not the ones your sign-in or your other machines wrote.
+  Make a **My coding agent** token instead; the Claude Code plugin says so once at session
+  start ("Loom: this token writes as itself, so in _namespace_ it finds only the sessions
+  it wrote."), and a session search that finds nothing there answers "Only this token's
+  sessions are searched in _namespace_: it writes as itself. A "My coding agent" token
+  searches all of yours."
 
 <a id="claude-code"></a>
 
@@ -52,7 +75,8 @@ to the first prompt, and gives the agent tools to save and search facts.
 
 ```bash
 claude plugin marketplace add ClickHouse/loom
-claude plugin install loom@loom \
+claude plugin marketplace update loom
+claude plugin install clickhouse-loom@loom \
   --config "server_url=https://loom.example.com/mcp?toolset=coding&schema_profile=plugin" \
   --config token=<writer JWT>
 ```
@@ -67,7 +91,7 @@ session. Loom's session primer arrives at the top, and from then on:
 - `loom_search`, `loom_memory_set` and the code tools are available as MCP tools.
 
 Then set Loom up in each repository you work in: in a session there, run
-`/loom:loom-setup`. Where prompts get no code pointers it writes a short block into the
+`/clickhouse-loom:loom-setup`. Where prompts get no code pointers it writes a short block into the
 repository's `CLAUDE.md` that says when Loom's code search is worth a call; without that
 block the agent rarely searches the index
 ([the instruction block](../features/integrations/claude-code.md#the-instruction-block)).
@@ -76,7 +100,7 @@ you connect to indexes the checkout's own repository, the code index's pointers 
 prompt. The pointers of a search answer say when to search, so setup writes no block
 there once its index is ready. In any other
 checkout the plugin sends no prompt text to the code index.
-`--config prompt_pack=off` stops the pointers, `/loom:loom-status` says why they do or
+`--config prompt_pack=off` stops the pointers, `/clickhouse-loom:loom-status` says why they do or
 do not arrive, and
 `--config prompt_context=false` stops everything it adds to a prompt
 ([what a prompt gets](../features/integrations/claude-code.md#what-a-prompt-gets)).
@@ -247,7 +271,7 @@ revoked credentials and by-ID reads, before relying on a team deployment.
 
 ## Check that it works
 
-1. In Claude Code, run `/loom:loom-status`. It reports the server the plugin calls, whether
+1. In Claude Code, run `/clickhouse-loom:loom-status`. It reports the server the plugin calls, whether
    the token is accepted and can write the namespace, and any captured batches that never
    reached the server.
 2. Tell the agent something durable, for example "our deploy window is Tuesday and
@@ -352,4 +376,4 @@ self-signup leaves the session without a token, and the primer says how to get o
   mistakes to avoid.
 - [Code index](../features/code-index/overview.md): ask Loom about a repository the server
   indexes.
-- [Troubleshooting](../operations/troubleshooting.md), starting from `/loom:loom-status`.
+- [Troubleshooting](../operations/troubleshooting.md), starting from `/clickhouse-loom:loom-status`.

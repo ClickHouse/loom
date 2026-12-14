@@ -16,6 +16,8 @@ Loom gives agents memory, source material, and records of prior work in a namesp
   Search across memory, profile data, documents, and past conversations.
 - [Search and cite documents](knowledge.md)
   Ingest files and document sources, then retrieve cited passages.
+- [Living documents](living-documents.md)
+  See which document sections may be stale after the code they describe changed, and where to fix them.
 - [Index repositories](code-index/overview.md)
   Find definitions, callers, and code revisions. Link memory to the source it describes.
 - [List and read skills](skills.md)
@@ -26,6 +28,7 @@ Loom gives agents memory, source material, and records of prior work in a namesp
 - [Conversations and sessions](conversations-and-sessions.md) cover transcript capture and session briefs.
 - [Runs](runs.md) record task execution and the memories it used.
 - [Tasks and decisions](tasks-and-decisions.md) give agents a shared inbox and a decision record.
+- [Plans and handoffs](plans-and-handoffs.md) show where a plan, a progress note and a handoff go.
 - [Tracker](tracker/overview.md) connects issues, pull requests, and CI history.
 - [Entity graph](entity-graph.md) relates entities from namespace data.
 

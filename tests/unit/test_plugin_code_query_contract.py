@@ -17,6 +17,7 @@ from server.code.api.models_symbol import (
     CodeSymbolInput,
     CodeSymbolOutput,
 )
+from server.code.app.index.ingest_chunks import chunks_and_facets
 from server.code.app.index.ingest_parse import _PARSERS, parse_file
 from server.code.app.search import priors, rerank, shape
 from server.code.app.search.definitions import _traces
@@ -75,13 +76,83 @@ workflow = Workflow.Config(
     enable_report=True,
 )
 """
-_RB = b"""\
-class S3Uploader
-  def upload(bucket, key)
-    with_retries(3) { client.put_object(bucket: bucket, key: key) }
+_EX = b"""\
+defmodule S3Uploader do
+  def upload(bucket, key) do
+    with_retries(3, fn -> Client.put_object(bucket, key) end)
   end
 end
 """
+# A file of each language whose preamble alone the hook leaves out, by language: the
+# lane's grammar module and the source, a class constant above the class's one method.
+_LANE_SOURCES = {
+    "csharp": (
+        "tree_sitter_c_sharp",
+        b"""\
+using System;
+
+namespace Upload;
+
+public class S3Uploader
+{
+    public const int Attempts = 3;
+
+    public void Put(string key)
+    {
+        Console.WriteLine(key);
+    }
+}
+""",
+    ),
+    "php": (
+        "tree_sitter_php",
+        b"""\
+<?php
+
+namespace Upload;
+
+class S3Uploader
+{
+    private const ATTEMPTS = 3;
+
+    public function put(string $key): void
+    {
+        echo $key;
+    }
+}
+""",
+    ),
+    "kotlin": (
+        "tree_sitter_kotlin",
+        b"""\
+package upload
+
+import java.io.File
+
+class S3Uploader {
+    private val attempts = 3
+
+    fun put(key: String) {
+        println(key)
+    }
+}
+""",
+    ),
+    "swift": (
+        "tree_sitter_swift",
+        b"""\
+import Foundation
+
+class S3Uploader {
+    let attempts = 3
+
+    func put(key: String) {
+        print(key)
+    }
+}
+""",
+    ),
+}
 
 
 def _intent() -> dict:
@@ -182,15 +253,15 @@ def test_prompt_pack_sends_a_traceback_as_the_frame_lookup_reads_it():
     assert case["max_chars"] == QUERY_MAX_CHARS
 
 
-def test_prompt_pack_holds_to_definitions_only_source_the_index_parses_to_symbols():
+def test_prompt_pack_reads_by_kind_only_source_the_index_parses_to_symbols():
     wire = _intent()
-    held = wire["definition_source_paths"]
-    for path in held:
+    by_kind = [*wire["definition_source_paths"], *wire["lane_source_paths"]]
+    for path in by_kind:
         assert _language(path) in _PARSERS, path
-    # An extension the server reads as one of those languages is held too, or the
-    # fixture names it as a file whose every unit counts.
-    languages = {_language(path) for path in held}
-    named = [path.lower() for path in (*held, *wire["other_paths"])]
+    # An extension the server reads as one of those languages is in one of the two lists
+    # too, or the fixture names it as a file whose every unit counts.
+    languages = {_language(path) for path in by_kind}
+    named = [path.lower() for path in (*by_kind, *wire["other_paths"])]
     for ext in sorted({*treesitter._CPP_EXTS, *lang_detect.LANG_BY_EXTENSION}):
         if _language(f"a{ext}") in languages:
             assert any(path.endswith(ext) for path in named), ext
@@ -205,9 +276,28 @@ def test_prompt_pack_knows_every_chunk_kind_of_a_parsed_file():
     assert {"function", "class_skeleton", "file_header", "other"} <= kinds
     assert kinds <= {*wire["definition_kinds"], "file_header", "other"}
     # A language with no parser has no definition to return: every chunk is `other`.
-    text = parse_file("app/services/s3_uploader.rb", _RB)
+    text = parse_file("lib/s3_uploader.ex", _EX)
     assert text is not None
     assert {chunk.kind for chunk in chunk_file(text)} == {"other"}
+
+
+def test_prompt_pack_leaves_out_only_the_preamble_of_a_lane_file():
+    """In a C#, PHP, Kotlin or Swift file the hook leaves out the `file_header` and counts
+    every other unit. The language's lane writes the leading imports as that header, a
+    `function` per method and no `class_skeleton`: a class's head and its constant are an
+    `other` unit, where the chunker of Python or Java source writes them into a
+    `class_skeleton`. A file no lane read is line windows, all `other`, with no header
+    (`test_prompt_pack_knows_every_chunk_kind_of_a_parsed_file`)."""
+    wire = _intent()
+    for path in wire["lane_source_paths"]:
+        grammar, source = _LANE_SOURCES[_language(path)]
+        pytest.importorskip(grammar)
+        parsed = parse_file(path, source)
+        assert parsed is not None, path
+        chunks = chunks_and_facets(parsed, path, source, 6000)[0]
+        assert {chunk.kind for chunk in chunks} == {"file_header", "function", "other"}, path
+        constant = [chunk.kind for chunk in chunks if "attempts = 3" in chunk.content.lower()]
+        assert constant == ["other"], path
 
 
 def test_prompt_pack_counts_the_kind_that_holds_fixtures_and_ci_definitions():

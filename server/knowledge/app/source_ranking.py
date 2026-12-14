@@ -50,7 +50,7 @@ def _mirror_hit(item: Hydrated, leg: Leg) -> ChunkHit:
         keys_matched=tuple(candidate["matched"]),
         ingested_at=row.get("ingested_at"),
         dated_at=parse_iso_dt(candidate.get("dated_at")),
-        **_structure(row.get("chunk_metadata")),
+        **_structure(row),
         **_provenance(row),
     )
 
@@ -119,7 +119,6 @@ def rank(
             keyed=pools.get("keys", []),
             top_k=sum(map(len, pools.values())),
             w_lex=lexical_weight,
-            by_version=True,
         )
     out, seen = [], set()
     for hit in ranked:

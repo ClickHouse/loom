@@ -6,8 +6,10 @@ from __future__ import annotations
 
 import asyncio
 import json
+import random
 import uuid
-from datetime import UTC, datetime, timedelta
+from dataclasses import replace
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 
 import pytest
@@ -21,7 +23,10 @@ from server.memory.api.models_lifecycle import MemoryDefinitionsDisputesInput
 from server.memory.app import definition_disputes as disputes
 from server.memory.app.sensitivity_level import ON_LOOP_CHARS
 from server.memory.domain import definition_disputes as domain
+from server.memory.domain.definition_check import SharedDefinition, Source, source_lapse
 from server.memory.domain.definition_disputes import Claim, dispute_candidates, name_groups
+from server.memory.domain.promotion_source import promotion_source
+from server.memory.domain.trust import verification_state
 from server.memory.store import MemoryRow, definition_claims
 from server.observability.event_args import IDENTIFIER_KEYS, TEXT_KEYS, project_args
 from server.settings import settings
@@ -68,9 +73,19 @@ def _claims(*pairs: tuple[str, Any]) -> list[Claim]:
     return [c for c in made if c is not None]
 
 
+# What `definition_heads` returns of a located row.
+HEAD_COLUMNS = ("memory_key", "memory_id", "version", "redacted")
+
+
+def named(row: dict[str, Any]) -> dict[str, Any]:
+    """A located row as `definition_claims` returns it."""
+    return {k: v for k, v in row.items() if k != "redacted"}
+
+
 def _located(head: MemoryRow) -> dict[str, Any]:
-    """`head` as the locate reads it: its names alone, withheld for a `high` row and for
-    names past the per-definition bound."""
+    """`head` as the locate reads it: its key, id and version, whether it is redacted,
+    and its names alone, withheld for a `high` row and for names past the
+    per-definition bound."""
     value = head.value if isinstance(head.value, dict) else {}
     term = value["term"] if isinstance(value.get("term"), str) else ""
     aliases_raw = json.dumps(value["aliases"]) if "aliases" in value else ""
@@ -78,6 +93,9 @@ def _located(head: MemoryRow) -> dict[str, Any]:
         term = aliases_raw = ""
     return {
         "memory_key": head.memory_key,
+        "memory_id": head.memory_id,
+        "version": head.version,
+        "redacted": head.redacted_at is not None,
         "value_len": len(json.dumps(head.value)),
         "expires_at": head.expires_at,
         "valid_to": head.valid_to,
@@ -89,24 +107,37 @@ def _located(head: MemoryRow) -> dict[str, Any]:
 
 @pytest.fixture
 def namespace(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """A namespace's heads by key. The locate answers from them unless `located` holds
-    the rows it read (a head rewritten between the two statements); `asked` is each head
-    read's keys and `order` the calls in the order they ran. `allowlist` holds the
-    namespace's live allowed pairs and `excepted` the keys each exception read named."""
+    """A namespace's heads by key. The locate's two statements (`located`, the heads on
+    key columns, and `names`, their names) answer from them unless `located` holds the
+    rows it read (a head rewritten before the claims are read), and `names` has no row
+    for a key in `unnamed`; `asked` is each head read's keys and `order` the calls in the
+    order they ran. `allowlist` holds the namespace's live allowed pairs and `excepted`
+    the keys each exception read named. `requests` is what the report plane serves the
+    caller by claim key and `requested` the claims each read of it named."""
     state: dict[str, Any] = {"heads": {}, "located": None, "asked": [], "order": [], "limit": 0}
-    state.update(allowlist=[], excepted=[])
+    state.update(allowlist=[], excepted=[], unnamed=set(), requests={}, requested=[])
 
-    async def locate(
-        org: str, ns: str, *, scope: Any, limit: int, names_max: int
+    def rows() -> list[dict[str, Any]]:
+        found = state["located"]
+        if found is None:
+            found = [_located(h) for h in state["heads"].values() if h.status == "active"]
+        return sorted(found, key=lambda r: r["memory_key"])
+
+    async def located(org: str, ns: str, *, scope: Any, limit: int) -> list[dict[str, Any]]:
+        assert (org, ns, scope) == ("o", "n", WHOLE_NAMESPACE)
+        assert core_ch.sequential_reads_var.get(), "the located heads read sequentially"
+        state["order"].append("located")
+        state["limit"] = limit
+        return [{k: r[k] for k in HEAD_COLUMNS} for r in rows()[:limit]]
+
+    async def names(
+        org: str, ns: str, *, scope: Any, heads: list[tuple[str, int]], names_max: int
     ) -> list[dict[str, Any]]:
         assert (org, ns, scope, names_max) == ("o", "n", WHOLE_NAMESPACE, ON_LOOP_CHARS)
-        assert core_ch.sequential_reads_var.get(), "the locate reads sequentially"
-        state["order"].append("locate")
-        state["limit"] = limit
-        rows = state["located"]
-        if rows is None:
-            rows = [_located(h) for h in state["heads"].values() if h.status == "active"]
-        return sorted(rows, key=lambda r: r["memory_key"])[:limit]
+        assert core_ch.sequential_reads_var.get(), "the names read sequentially"
+        state["order"].append("names")
+        found = [r for r in rows() if (str(r["memory_id"]), int(r["version"])) in heads]
+        return [named(r) for r in found if r["memory_key"] not in state["unnamed"]]
 
     async def heads(
         identity: Any, keys: list[str], *, scope: Any, strong: bool, exclude_high_sensitivity: bool
@@ -121,10 +152,10 @@ def namespace(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         found = [state["heads"][k] for k in keys if k in state["heads"]]
         return [h for h in found if h.sensitivity != "high"]
 
-    async def admit(org: str, namespaces: list[str], *, owed: int) -> bool:
+    async def admit(org: str, namespaces: list[str], *, owed: int, stamps: bool) -> bool:
         from server.memory.store import pg_memory
 
-        assert (org, namespaces, owed) == ("o", ["n"], pg_memory.MEMORY_ROW)
+        assert (org, namespaces, owed, stamps) == ("o", ["n"], pg_memory.MEMORY_ROW, False)
         state["order"].append("barrier")
         return False
 
@@ -136,11 +167,24 @@ def namespace(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         state["order"].append("exceptions")
         state["excepted"].append(list(keys))
         held = set(keys)
+        # As the table: a row that names no confirmed hash holds '' for it.
+        blank = {"confirmed_sha256_a": "", "confirmed_sha256_b": ""}
         return [
-            r for r in state["allowlist"] if r["memory_key_a"] in held and r["memory_key_b"] in held
+            {**blank, **r}
+            for r in state["allowlist"]
+            if r["memory_key_a"] in held and r["memory_key_b"] in held
         ]
 
-    monkeypatch.setattr(disputes, "definition_claims", locate)
+    async def requests(org: str, ns: str, claims: list[tuple[str, str]]) -> dict[str, Any]:
+        assert (org, ns) == ("o", "n")
+        assert core_ch.sequential_reads_var.get(), "the requests read sequentially"
+        state["requested"].append(list(claims))
+        return state["requests"]
+
+    monkeypatch.setattr(disputes, "open_requests_on_claims", requests)
+    monkeypatch.setattr(disputes, "definition_heads", located)
+    monkeypatch.setattr(disputes, "definition_claims", names)
+    disputes._kept.clear()
     monkeypatch.setattr(disputes, "definition_exceptions", exceptions)
     monkeypatch.setattr(memory_repo, "get_many_by_keys", heads)
     monkeypatch.setattr(disputes.pg_validation, "admit", admit)
@@ -349,25 +393,46 @@ async def test_the_locate_withholds_the_names_of_a_high_row_and_of_one_past_the_
         row("definition/a", {"term": "ARR", "aliases": ["run rate"], "body": "x" * 9000}),
         row("definition/high", {"term": "Secret"}, sensitivity="high"),
         row("definition/long", {"term": "Long", "aliases": ["y" * 40]}),
+        row("definition/scrubbed", "[REDACTED]", redacted_at="2026-09-12 00:00:00"),
         row("definition/old", {"term": "Old"}),
         row("definition/old", {"term": "Old"}, version=2, status="superseded"),
         row("definition/agent", {"term": "ARR"}, agent="bot"),
         row("definition/fact", {"term": "ARR"}, memory_type="fact"),
         row("note/arr", {"term": "ARR"}),
     )
+    heads = await definition_claims.definition_heads(
+        "o", "n", scope=WHOLE_NAMESPACE, limit=10, ch=ch
+    )
+    pairs = [(str(h["memory_id"]), int(h["version"])) for h in heads]
+    # The live namespace-wide definitions alone, each at its head, and no part of a value.
+    assert [set(h) for h in heads] == [set(HEAD_COLUMNS)] * 4
+    assert pairs == [(_id(f"definition/{k}"), 1) for k in ("a", "high", "long", "scrubbed")]
+    # A head rewritten in place by a redaction says so.
+    assert [bool(h["redacted"]) for h in heads] == [False, False, False, True]
     rows = await definition_claims.definition_claims(
-        "o", "n", scope=WHOLE_NAMESPACE, limit=10, names_max=40, ch=ch
+        "o", "n", scope=WHOLE_NAMESPACE, heads=pairs, names_max=40, ch=ch
     )
     assert [(r["memory_key"], r["term"], r["aliases_raw"]) for r in rows] == [
         ("definition/a", "ARR", '["run rate"]'),
         ("definition/high", "", ""),
         ("definition/long", "", ""),
+        ("definition/scrubbed", "", ""),
     ]
     assert int(rows[0]["value_len"]) > 9000
-    capped = await definition_claims.definition_claims(
-        "o", "n", scope=WHOLE_NAMESPACE, limit=2, names_max=40, ch=ch
+    capped = await definition_claims.definition_heads(
+        "o", "n", scope=WHOLE_NAMESPACE, limit=2, ch=ch
     )
-    assert [r["memory_key"] for r in capped] == ["definition/a", "definition/high"]
+    assert [h["memory_key"] for h in capped] == ["definition/a", "definition/high"]
+    # The names are read for the pairs asked, and never from a row that is not a
+    # namespace-wide definition, whatever pair names it.
+    one = await definition_claims.definition_claims(
+        "o", "n", scope=WHOLE_NAMESPACE, heads=pairs[:1], names_max=40, ch=ch
+    )
+    assert [r["memory_key"] for r in one] == ["definition/a"]
+    others = [(_id("definition/agent"), 1), (_id("note/arr"), 1)]
+    assert not await definition_claims.definition_claims(
+        "o", "n", scope=WHOLE_NAMESPACE, heads=others, names_max=40, ch=ch
+    )
 
 
 # ---- the bounds
@@ -402,6 +467,15 @@ async def test_rows_past_the_ceiling_report_capped(
     _put(namespace, ("definition/c", NINETY))
     out = await _read()
     assert (out.disputes, out.compared, out.capped) == ([], 2, True)
+
+
+async def test_a_located_head_with_no_names_row_reports_capped(namespace: dict[str, Any]) -> None:
+    """A merge can drop a located row once a later version of its key is written, before
+    the names are read. Fails when the read reports every definition compared."""
+    _put(namespace, ("definition/a", THIRTY), ("definition/b", NINETY))
+    namespace["unnamed"] = {"definition/b"}
+    out = await _read()
+    assert (out.disputes, out.compared, out.skipped, out.capped) == ([], 1, 0, True)
 
 
 async def test_text_past_the_bound_lists_the_unread_names(
@@ -516,17 +590,17 @@ async def test_a_scope_on_one_side_only_is_suspected(namespace: dict[str, Any]) 
 
 
 @pytest.mark.parametrize(
-    ("one", "other"),
+    ("one", "other", "invalid"),
     [
-        ({"team": "Finance"}, {"product": "Cloud"}),
-        ({"region": "EU"}, {"region": "US"}),
-        # A scope with a key that is neither `team` nor `product` declares nothing.
-        ({"team": "Finance", "region": "EU"}, {"team": "Growth"}),
-        ({"team": 7}, {"team": "Growth"}),
-        ({"team": "F" * 65}, {"team": "Growth"}),
-        ({"team": " ​ "}, {"team": "Growth"}),
-        ("Finance", {"team": "Growth"}),
-        (["Finance"], {"team": "Growth"}),
+        ({"team": "Finance"}, {"product": "Cloud"}, False),
+        ({"region": "EU"}, {"region": "US"}, True),
+        # A scope with a key the read does not know declares nothing.
+        ({"team": "Finance", "region": "EU"}, {"team": "Growth"}, True),
+        ({"team": 7}, {"team": "Growth"}, True),
+        ({"team": "F" * 65}, {"team": "Growth"}, True),
+        ({"team": " ​ "}, {"team": "Growth"}, False),
+        ("Finance", {"team": "Growth"}, True),
+        (["Finance"], {"team": "Growth"}, True),
     ],
     ids=[
         "disjoint",
@@ -539,10 +613,14 @@ async def test_a_scope_on_one_side_only_is_suspected(namespace: dict[str, Any]) 
         "list",
     ],
 )
-def test_disjoint_or_unknown_scope_keys_are_suspected(one: Any, other: Any) -> None:
+def test_disjoint_or_unknown_scope_keys_are_suspected(one: Any, other: Any, invalid: bool) -> None:
     a, b = {**THIRTY, "applies_to": one}, {**NINETY, "applies_to": other}
     assert _state(a, b) == ("suspected", 1)
     assert _state(b, a) == ("suspected", 1)
+    # A scope the read does not accept says so and serves nothing; a blank one is valid.
+    (claim,) = _claims(("definition/x", a))
+    assert claim.applies_to_invalid is invalid
+    assert not (invalid and claim.applies_to)
     # The longest value that is read does separate.
     edge = {**THIRTY, "applies_to": {"team": "F" * 64}}
     assert _state(edge, GROWTH) == ("alternatives", 1)
@@ -707,7 +785,7 @@ async def test_an_allowed_pair_reads_allowed_until_either_text_changes(
         "reason": "finance counts a longer window",
         "current": True,
     }
-    assert namespace["order"] == ["barrier", "locate", "heads", "exceptions"]
+    assert namespace["order"] == ["barrier", "located", "names", "heads", "exceptions"]
     assert namespace["excepted"] == [["definition/a", "definition/b"]]
 
     for key, value in (("definition/a", THIRTY), ("definition/b", NINETY)):
@@ -765,6 +843,345 @@ async def test_an_exception_is_served_on_the_dispute_that_holds_both_keys(
     assert namespace["excepted"] == [
         ["definition/a", "definition/b", "definition/y", "definition/z"]
     ]
+
+
+# ---- the period a definition declares, its note, and a scope that is not valid
+
+
+def _scoped(value: Any, **applies_to: Any) -> dict[str, Any]:
+    return {**value, "applies_to": applies_to}
+
+
+def _one(value: Any) -> Claim:
+    (claim,) = _claims(("definition/x", value))
+    return claim
+
+
+UNTIL_2024 = _scoped(THIRTY, effective_to="2024-12-31")
+FROM_2025 = _scoped(NINETY, effective_from="2025-01-01")
+
+
+async def test_non_overlapping_periods_read_as_alternatives(namespace: dict[str, Any]) -> None:
+    """Fails when two definitions whose periods share no day stay suspected, or when a
+    claim does not serve the dates its definition wrote."""
+    old = _scoped(THIRTY, effective_from="2023-01-01", effective_to="2024-12-31")
+    new = _scoped(NINETY, effective_from=" 2025-01-01 ", effective_to="2025-12-31")
+    assert _state(old, new) == ("alternatives", 1)
+    assert _state(new, old) == ("alternatives", 1)
+    assert _one(new).period == (date(2025, 1, 1), date(2025, 12, 31))
+    # One team in two periods is separated by the periods.
+    before = _scoped(THIRTY, team="Finance", effective_to="2024-12-31")
+    after = _scoped(NINETY, team="finance", effective_from="2025-01-01")
+    assert _state(before, after) == ("alternatives", 1)
+    # Two teams in periods that overlap are separated by the teams.
+    finance = _scoped(THIRTY, team="Finance", effective_from="2024-01-01")
+    growth = _scoped(NINETY, team="Growth", effective_from="2024-06-01")
+    assert _state(finance, growth) == ("alternatives", 1)
+
+    _put(namespace, ("definition/a", old), ("definition/b", new))
+    (dispute,) = (await _read()).disputes
+    assert dispute.state == "alternatives"
+    assert [c.applies_to for c in dispute.claims] == [
+        {"effective_from": "2023-01-01", "effective_to": "2024-12-31"},
+        {"effective_from": "2025-01-01", "effective_to": "2025-12-31"},
+    ]
+    assert [c.applies_to_invalid for c in dispute.claims] == [False, False]
+
+
+def test_overlapping_periods_stay_suspected() -> None:
+    """Fails when two periods that share a day separate their definitions."""
+    year = _scoped(THIRTY, effective_from="2024-01-01", effective_to="2024-12-31")
+    later = _scoped(NINETY, effective_from="2024-06-01", effective_to="2025-06-30")
+    assert _state(year, later) == ("suspected", 1)
+    assert _state(later, year) == ("suspected", 1)
+    inside = _scoped(NINETY, effective_from="2024-03-01", effective_to="2024-03-31")
+    assert _state(year, inside) == ("suspected", 1)
+    # Both declare the same single day.
+    day = {"effective_from": "2024-05-05", "effective_to": "2024-05-05"}
+    assert _state(_scoped(THIRTY, **day), _scoped(NINETY, **day)) == ("suspected", 1)
+
+
+def test_a_period_on_one_side_only_stays_suspected() -> None:
+    """Fails when a period only one definition declares separates the two."""
+    assert _state(UNTIL_2024, NINETY) == ("suspected", 1)
+    assert _state(THIRTY, FROM_2025) == ("suspected", 1)
+    # A period on one side and a team on the other share no declared key.
+    assert _state(UNTIL_2024, GROWTH) == ("suspected", 1)
+    assert _state(GROWTH, UNTIL_2024) == ("suspected", 1)
+
+
+def test_a_shared_end_day_overlaps() -> None:
+    """Fails when a period's last day is read as outside it: one definition ends on the
+    day the other starts."""
+    ends = _scoped(THIRTY, effective_from="2024-01-01", effective_to="2024-12-31")
+    same_day = _scoped(NINETY, effective_from="2024-12-31", effective_to="2025-12-31")
+    assert _state(ends, same_day) == ("suspected", 1)
+    assert _state(same_day, ends) == ("suspected", 1)
+    next_day = _scoped(NINETY, effective_from="2025-01-01", effective_to="2025-12-31")
+    assert _state(ends, next_day) == ("alternatives", 1)
+
+
+def test_an_open_end_on_one_side_overlaps_everything_after_its_start() -> None:
+    """Fails when a period with no last day is read as ending."""
+    since = _scoped(THIRTY, effective_from="2024-01-01")
+    far = _scoped(NINETY, effective_from="2090-01-01", effective_to="2090-12-31")
+    assert _state(since, far) == ("suspected", 1)
+    assert _state(far, since) == ("suspected", 1)
+    reaches = _scoped(NINETY, effective_from="2020-01-01", effective_to="2024-01-01")
+    assert _state(since, reaches) == ("suspected", 1)
+    # Only what ends before it starts is apart from it.
+    earlier = _scoped(NINETY, effective_from="2020-01-01", effective_to="2023-12-31")
+    assert _state(since, earlier) == ("alternatives", 1)
+    assert _state(earlier, since) == ("alternatives", 1)
+
+
+def test_two_open_ended_periods_that_face_away_do_not_overlap() -> None:
+    """Fails when a last day on one side and a later first day on the other separate
+    nothing, or when two periods open on the same side do."""
+    assert _state(UNTIL_2024, FROM_2025) == ("alternatives", 1)
+    assert _state(FROM_2025, UNTIL_2024) == ("alternatives", 1)
+    assert (_one(UNTIL_2024).period, _one(FROM_2025).period) == (
+        (None, date(2024, 12, 31)),
+        (date(2025, 1, 1), None),
+    )
+    # The two face each other: every day from 2024-06-01 to 2024-12-31 is in both.
+    assert _state(UNTIL_2024, _scoped(NINETY, effective_from="2024-06-01")) == ("suspected", 1)
+    assert _state(FROM_2025, _scoped(THIRTY, effective_from="2030-01-01")) == ("suspected", 1)
+    assert _state(UNTIL_2024, _scoped(NINETY, effective_to="2010-01-01")) == ("suspected", 1)
+
+
+async def test_a_note_is_served_and_never_compared(namespace: dict[str, Any]) -> None:
+    """Fails when a note separates two definitions, stops a team from separating them,
+    or is missing from the scope a claim serves."""
+    noted = _scoped(THIRTY, note="  Finance counts a longer window.  ")
+    assert _state(noted, _scoped(NINETY, note="Growth reports weekly.")) == _state(THIRTY, NINETY)
+    claim = _one(noted)
+    assert claim.applies_to == (("note", "Finance counts a longer window."),)
+    assert (claim.scope, claim.period, claim.applies_to_invalid) == ((), None, False)
+    assert _state(_scoped(THIRTY, team="Finance", note="why"), GROWTH) == _state(FINANCE, GROWTH)
+    # The longest note that is read, and one character more.
+    assert _state(_scoped(THIRTY, team="Finance", note="n" * 500), GROWTH) == ("alternatives", 1)
+    assert _one(_scoped(THIRTY, team="Finance", note="n" * 501)).applies_to_invalid
+
+    every = {
+        "note": "The window grew in 2025.",
+        "effective_to": "2024-12-31",
+        "effective_from": "2024-01-01",
+        "product": " Cloud ",
+        "team": "Finance",
+    }
+    _put(namespace, ("definition/a", _scoped(THIRTY, **every)), ("definition/b", NINETY))
+    (dispute,) = (await _read()).disputes
+    assert dispute.state == "suspected"
+    # The five keys in their fixed order, each as written, trimmed.
+    assert list(dispute.claims[0].applies_to.items()) == [
+        ("team", "Finance"),
+        ("product", "Cloud"),
+        ("effective_from", "2024-01-01"),
+        ("effective_to", "2024-12-31"),
+        ("note", "The window grew in 2025."),
+    ]
+
+
+@pytest.mark.parametrize(
+    "day",
+    ["2025-02-30", "20250101", "2025-1-1", 20250101, "2025-01-01" + " " * 55],
+    ids=["no-such-day", "no-dashes", "short-month", "number", "65-characters"],
+)
+@pytest.mark.parametrize("end", ["effective_from", "effective_to"])
+def test_a_malformed_date_declares_nothing_and_marks_the_claim_invalid(day: Any, end: str) -> None:
+    """Fails when a scope with a date the read does not accept still separates by its
+    team, or when its claim does not say the scope is not valid."""
+    bad = _scoped(THIRTY, team="Finance", **{end: day})
+    claim = _one(bad)
+    assert (claim.applies_to, claim.scope, claim.period) == ((), (), None)
+    assert claim.applies_to_invalid
+    assert _state(bad, GROWTH) == ("suspected", 1)
+    assert _state(GROWTH, bad) == ("suspected", 1)
+    # The same team beside a day of the calendar does separate.
+    fine = _scoped(THIRTY, team="Finance", **{end: "2025-02-28"})
+    assert _state(fine, GROWTH) == ("alternatives", 1)
+
+
+async def test_an_end_before_its_start_marks_the_claim_invalid(namespace: dict[str, Any]) -> None:
+    """Fails when a period that ends before it starts is read as a period, or when its
+    team still separates."""
+    days = {"effective_from": "2025-01-02", "effective_to": "2025-01-01"}
+    backwards = _scoped(THIRTY, team="Finance", **days)
+    assert _state(backwards, GROWTH) == ("suspected", 1)
+    assert _state(backwards, _scoped(NINETY, effective_from="2030-01-01")) == ("suspected", 1)
+    # A period of one day is a period.
+    one_day = _scoped(THIRTY, effective_from="2025-01-02", effective_to="2025-01-02")
+    assert not _one(one_day).applies_to_invalid
+
+    _put(namespace, ("definition/a", backwards), ("definition/b", GROWTH))
+    (dispute,) = (await _read()).disputes
+    assert dispute.state == "suspected"
+    assert [(c.applies_to, c.applies_to_invalid) for c in dispute.claims] == [
+        ({}, True),
+        ({"team": "Growth"}, False),
+    ]
+
+
+def test_an_unknown_key_marks_the_claim_invalid_and_a_blank_value_does_not() -> None:
+    """Fails when a scope the read cannot accept is served as declaring something or
+    without its flag, or when a blank value flags a scope or hides the keys beside it."""
+    not_valid: list[Any] = [
+        {"team": "Finance", "region": "EU"},
+        {"team": "Finance", "efective_from": "2025-01-01"},
+        {"team": "Finance", "note": 5},
+        {"team": "Finance", "product": None},
+        "Finance",
+        ["Finance"],
+        7,
+        False,
+        "",
+    ]
+    for scope in not_valid:
+        claim = _one({**THIRTY, "applies_to": scope})
+        assert claim.applies_to_invalid, scope
+        assert (claim.applies_to, claim.scope, claim.period) == ((), (), None), scope
+    blank: list[Any] = [
+        {},
+        {"team": " "},
+        {"effective_from": "  ", "effective_to": ""},
+        {"note": " \n"},
+        {"team": "", "product": "", "effective_from": "", "effective_to": "", "note": ""},
+    ]
+    for scope in blank:
+        claim = _one({**THIRTY, "applies_to": scope})
+        assert not claim.applies_to_invalid, scope
+        assert (claim.applies_to, claim.scope, claim.period) == ((), (), None), scope
+    # No scope at all is valid too.
+    assert not _one(THIRTY).applies_to_invalid
+    assert not _one({**THIRTY, "applies_to": None}).applies_to_invalid
+    # A blank value declares nothing for its key only: the keys beside it count.
+    rest = {"effective_from": " ", "effective_to": "2024-12-31", "note": ""}
+    half = _one(_scoped(THIRTY, team="Finance", **rest))
+    assert half.applies_to == (("team", "Finance"), ("effective_to", "2024-12-31"))
+    assert (half.scope, half.period) == ((("team", "finance"),), (None, date(2024, 12, 31)))
+
+
+async def test_declaring_a_period_reopens_an_allowed_pair(namespace: dict[str, Any]) -> None:
+    """Fails when a decision recorded on the text before a period was declared, that both
+    apply or that the two disagree, still counts for the edited definition."""
+    allow = _allowed("definition/a", THIRTY, "definition/b", NINETY)
+    hashes = {"confirmed_sha256_a": allow["content_sha256_a"]}
+    hashes["confirmed_sha256_b"] = allow["content_sha256_b"]
+    confirm = {**allow, "content_sha256_a": "", "content_sha256_b": "", **hashes}
+    for row, state in ((allow, "allowed"), (confirm, "confirmed")):
+        _put(namespace, ("definition/a", THIRTY), ("definition/b", NINETY))
+        namespace["allowlist"] = [row]
+        (dispute,) = (await _read()).disputes
+        assert dispute.state == state
+        # One side declares a period: the pair is open again on the new text.
+        _put(namespace, ("definition/a", UNTIL_2024))
+        (dispute,) = (await _read()).disputes
+        assert dispute.state == "suspected", state
+        recorded = [*dispute.exceptions, *dispute.confirmations]
+        assert [r.current for r in recorded] == [False], state
+        # Both declare periods that share no day: the new scopes separate the claims.
+        _put(namespace, ("definition/b", FROM_2025))
+        (dispute,) = (await _read()).disputes
+        assert dispute.state == "alternatives", state
+
+
+def test_declaring_a_period_makes_a_persons_attestation_stale() -> None:
+    """Fails when an attestation made before a period or a note was declared still reads
+    as a person's on the edited definition."""
+    attested = _one(THIRTY).content_sha256
+    assert verification_state("human:ana", attested, attested) == "human"
+    for edited in (UNTIL_2024, _scoped(THIRTY, note="Replaced in 2025.")):
+        current = _one(edited).content_sha256
+        assert current != attested
+        assert verification_state("human:ana", attested, current) == "stale"
+
+
+def test_declaring_a_period_lapses_the_governed_copy() -> None:
+    """Fails when a shared definition stays governed after its source declared a period,
+    or does not return once the edited text is promoted."""
+    shared = SharedDefinition(
+        memory_key="definition/x",
+        value=THIRTY,
+        promoted_from=(promotion_source("o", "n", "-", "-", "-", "definition/x"),),
+        promoted_at=NOW,
+        promotion_event="e",
+    )
+
+    def source(value: Any) -> Source:
+        return Source(
+            status="active",
+            invalid_at=None,
+            expires_at=None,
+            valid_to=None,
+            served_sha256=_one(value).content_sha256,
+        )
+
+    assert source_lapse(shared, source(THIRTY), now=NOW) is None
+    assert source_lapse(shared, source(UNTIL_2024), now=NOW) == "changed"
+    assert source_lapse(replace(shared, value=UNTIL_2024), source(UNTIL_2024), now=NOW) is None
+
+
+def test_separation_is_symmetric_over_a_thousand_generated_period_pairs() -> None:
+    """Fails when `separated(a, b)` differs from `separated(b, a)`, when either raises, or
+    when either differs from the rule worked out from the written scopes."""
+    rng = random.Random(1232)
+    days: list[Any] = ["2024-01-01", "2024-06-30", "2024-12-31", "2025-01-01", "2025-02-28"]
+    days += [" 2025-06-30 ", "", "  ", "2025-02-30", "20250101", "2025-1-1", "2025-13-01"]
+    days += [7, None, "2025-01-01" + " " * 55]
+    teams = ["Finance", "finance ", "Growth", " "]
+
+    def scope() -> dict[str, Any]:
+        declared: dict[str, Any] = {}
+        for key in ("effective_from", "effective_to"):
+            if rng.random() < 0.7:
+                declared[key] = rng.choice(days)
+        if rng.random() < 0.3:
+            declared["team"] = rng.choice(teams)
+        if rng.random() < 0.05:
+            declared["region"] = "EU"
+        return declared
+
+    def read(written: dict[str, Any]) -> tuple[str, date, date, bool] | None:
+        """The team (folded), the first and the last day and whether a period is
+        declared, or None for a scope that is not valid."""
+        if "region" in written or not all(isinstance(v, str) for v in written.values()):
+            return None
+        if any(len(v) > 64 for v in written.values()):
+            return None
+        ends = []
+        for key, open_end in (("effective_from", date.min), ("effective_to", date.max)):
+            text = written.get(key, "").strip()
+            if text and len(text) != 10:
+                return None
+            try:
+                ends.append(date.fromisoformat(text) if text else open_end)
+            except ValueError:
+                return None
+        if ends[1] < ends[0]:
+            return None
+        declared = any(written.get(key, "").strip() for key in ("effective_from", "effective_to"))
+        return written.get("team", "").strip().casefold(), ends[0], ends[1], declared
+
+    seen: set[tuple[bool, bool]] = set()
+    for _ in range(1000):
+        one, other = scope(), scope()
+        a, b = _claims(
+            ("definition/a", {**THIRTY, "applies_to": one}),
+            ("definition/b", {**NINETY, "applies_to": other}),
+        )
+        mine, theirs = read(one), read(other)
+        assert (a.applies_to_invalid, b.applies_to_invalid) == (mine is None, theirs is None)
+        apart = False
+        if mine is not None and theirs is not None:
+            by_team = bool(mine[0] and theirs[0]) and mine[0] != theirs[0]
+            both = mine[3] and theirs[3]
+            apart = by_team or (both and max(mine[1], theirs[1]) > min(mine[2], theirs[2]))
+        assert domain.separated(a, b) is apart, (one, other)
+        assert domain.separated(b, a) is apart, (one, other)
+        seen.add((apart, mine is None or theirs is None))
+    # The generator reaches a separated pair, an overlapping one and a scope not valid.
+    assert seen == {(True, False), (False, False), (False, True)}
 
 
 # ---- the filter and the order
@@ -884,7 +1301,7 @@ async def test_a_claims_hash_is_the_one_promotion_checks(
 async def test_the_read_waits_at_the_authority_barrier(namespace: dict[str, Any]) -> None:
     _put(namespace, ("definition/a", THIRTY), ("definition/b", NINETY))
     await _read()
-    assert namespace["order"] == ["barrier", "locate", "heads", "exceptions"]
+    assert namespace["order"] == ["barrier", "located", "names", "heads", "exceptions"]
     assert not core_ch.sequential_reads_var.get()
 
 
@@ -916,25 +1333,89 @@ async def test_another_task_runs_before_each_head_is_claimed(
     assert len(seen) == 3 and seen == sorted(set(seen)), "a turn before each head"
 
 
+async def test_another_task_runs_once_per_loop_bound_of_located_names(
+    namespace: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The locate folds each row's names on the loop, and gives the loop a turn when the
+    names charged since the last one pass `ON_LOOP_CHARS`. A turn before every row is
+    five hundred waits at the ceiling, each behind every other ready task."""
+    wide = [f"alias {n:02d} " + "x" * 100 for n in range(60)]  # about 0.4 of the bound
+    assert ON_LOOP_CHARS // 3 < len(json.dumps(wide)) < ON_LOOP_CHARS // 2
+    _put(namespace, *((f"definition/{k}", {"term": f"Short {k}", "body": "B"}) for k in "abc"))
+    _put(
+        namespace,
+        *((f"definition/{k}", {"term": f"Wide {k}", "aliases": wide, "body": "B"}) for k in "def"),
+    )
+    turns = [0]
+    done = asyncio.Event()
+
+    async def other() -> None:
+        while not done.is_set():
+            turns[0] += 1
+            await asyncio.sleep(0)
+
+    seen: list[int] = []
+    names = disputes._located_names
+    monkeypatch.setattr(disputes, "_located_names", lambda row: seen.append(turns[0]) or names(row))
+    task = asyncio.create_task(other())
+    try:
+        out = await _read()
+    finally:
+        done.set()
+        await task
+    assert out.compared == 6
+    assert len(set(seen[:5])) == 1, "five rows inside the bound share one turn"
+    assert seen[5] > seen[4], "the row that passes the bound waits a turn"
+
+
+async def test_the_read_takes_no_names_a_search_kept_and_keeps_none(
+    namespace: dict[str, Any],
+) -> None:
+    """A search's mark keeps the names it located while the heads do not change. Fails
+    when `memory.definitions.disputes` answers from them or leaves its own behind: its
+    two locate statements run at every call, so a write followed at once by the read
+    is compared."""
+    _put(namespace, ("definition/a", THIRTY))
+    with core_ch.own_write_reads():
+        kept = await disputes._locate_once("o", "n", NOW, 1.0)  # as a search's mark locates
+    assert set(kept.held) == {"definition/a"} and len(disputes._kept) == 1
+    assert (await _read()).disputes == []
+    _put(namespace, ("definition/b", NINETY))
+    assert _shape(await _read()) == [(["active user"], ["definition/a", "definition/b"])]
+    assert namespace["order"].count("names") == 3, "one for the mark, one for each read"
+    entry = disputes._kept.get(("o", "n", WHOLE_NAMESPACE))
+    assert len(disputes._kept) == 1 and entry is not None
+    assert entry.located.groups == [], "the entry is as the mark left it"
+
+
 async def test_the_read_issues_no_insert_and_no_mutation(monkeypatch: pytest.MonkeyPatch) -> None:
-    """The store functions themselves, on a recording client: three reads and no write."""
+    """The store functions themselves, on a recording client: five reads and no write."""
     heads = [_head("definition/a", THIRTY), _head("definition/b", NINETY)]
     ch = RecordingCH()
+    ch.on(
+        "SELECT memory_key, memory_id, version, redacted_at IS NOT NULL AS redacted\n",
+        [{k: _located(h)[k] for k in HEAD_COLUMNS} for h in heads],
+    )
     ch.on("written_term", [_located(h) for h in heads])
     ch.on(
         "memory_key IN",
         [{**h.model_dump(), "value": json.dumps(h.value)} for h in heads],
     )
     ch.on("loom.conflict_allowlist", [])
+    ch.on("loom.knowledge_reports", [])
     ch.install(monkeypatch)
     monkeypatch.setattr(disputes, "naive_utc_now", lambda: NOW)
     out = await _read()
     assert len(out.disputes) == 1
-    # The locate, the heads and the allowed pairs of the dispute's keys.
-    assert [s.kind for s in ch.calls] == ["query_all", "query_all", "query_all"]
+    # The located heads, their names, the claims, the allowed pairs of the dispute's
+    # keys and the open requests on its claims.
+    assert [s.kind for s in ch.calls] == ["query_all"] * 5
+    assert ch.calls[1].params["heads"] == [(str(h.memory_id), 1) for h in heads]
     assert all(s.sql.lstrip().startswith(("SELECT", "WITH")) for s in ch.calls)
-    allowed = ch.calls[-1]
+    allowed = ch.calls[3]
     assert "FROM loom.conflict_allowlist FINAL" in allowed.sql
+    assert "FROM loom.knowledge_reports FINAL" in ch.calls[4].sql
+    assert not out.reports_unread
     assert allowed.params == {
         "org": "o",
         "ns": "n",

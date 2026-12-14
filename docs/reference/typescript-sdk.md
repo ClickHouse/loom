@@ -107,7 +107,11 @@ server; on the stock stack's fake providers it abstains or returns a stub.
   `sdk-ts:<script>` with a warning. A call given a `runId` (a verb's scope, a
   session's options or the tools' scope) carries it in the body and in the
   `X-Loom-Run-Id` header, so the server records the call under the run also when
-  the op's input has no `run_id`.
+  the op's input has no `run_id`. To report the version a run relied on, send
+  `run.complete`'s `used_versions` as the decimal text `memory.ask` answers in
+  `memory_key_versions`: a memory's version is above 2^53, so the numeric `version` of
+  a hit is rounded once it is parsed
+  ([the version a report names](../features/runs.md#the-version-a-report-names)).
 - **`Datapack(org, namespace, options | client).agent(name)`** spawns agents
   that share one client.
 
@@ -123,6 +127,18 @@ the token's subject is listed in `LOOM_TRUSTED_CALLERS`), `headers`, `logger`, `
 call with a run through `X-Loom-Run-Id` and leaves its body as it is (a body
 `run_id` on a read filters to the run's own rows). An id that is not a header
 value (a character outside printable ASCII) is not sent.
+
+`sessionProtection` binds an application-owned handle that observes every answer and
+stops automatic capture once an answer is marked
+([the package README](../../sdk/typescript/README.md#application-owned-session-protection));
+binding a handle alone sends no declaration. `declareSessionProtection: true` sends
+`X-Loom-Session-Protection: v1` with every request, the promise that text of a private
+source reaches nothing the client sends later on its own. It needs the handle that keeps
+the promise: without `sessionProtection` the constructor throws a `LoomError` of
+category `input`. A deployment with mirrored sources on answers a client that sends no
+declaration with 409 `SESSION_PROTECTION_REQUIRED` on a session-content operation and
+with `status: "denied"` on `knowledge.source.live` and the `knowledge.source.worker_*`
+operations.
 
 While `timeoutMs` is unset, an op the server declares a longer client timeout for
 (`Operation.client_timeout_s`, the `clientTimeoutMs` of its entry in `OPS`) gets that
@@ -144,7 +160,9 @@ attempt longer than 300 s needs a `fetch` whose dispatcher waits as long for hea
 from `server.operations.registry.ALL_OPERATIONS`: one interface per Pydantic input and
 output model, shared definitions hoisted once. `OpMap` binds every op name to
 its input and output; `OPS` is the table of specs (group, method, required
-role, idempotency, maturity, latency budget, client timeout); `GENERATED_OP_COUNT` is its size.
+role, idempotency, maturity, latency budget, audit, read-only, client timeout,
+and the time and coverage fields of an op that answers for another time);
+`GENERATED_OP_COUNT` is its size.
 Dates ride the wire as ISO-8601 strings; unconstrained fields are `unknown`. CI
 runs the generator with `--check`, so a server change that alters a request or
 response shape cannot merge without regenerating the types.
@@ -179,6 +197,16 @@ An answer to a request with a time field that carries no `coverage` throws
 `PAST_TIME_NOT_ANSWERED`): the server that answered did not read the time field and
 served today's state, as an older build does during a rolling upgrade. The error is
 retryable.
+
+A write that sends `expected_revision` (`knowledge.add`, `knowledge.upsert`,
+`knowledge.delete`, `knowledge.update_metadata`, or a `knowledge.bulk_add` entry) stores
+only over that live revision and answers `outcome`: `conflict` stored nothing
+([concurrent edits](../features/knowledge.md#concurrent-edits)). An answer that shows a
+field the call sent was not applied throws `NotAppliedError` (`fields`, `field` the first,
+`stored`, code `NOT_APPLIED`), and `OlderReplicaError`, its subclass with code
+`GUARD_NOT_APPLIED`, for `expected_revision`: a server a release behind stored the write
+without the check, so read the document back. `notApplied(answer, sent)` returns the sent
+fields an answer names in `ignored_args`.
 
 ### Files
 
@@ -390,6 +418,9 @@ the server sent):
   was cut off, or a `TimeoutError` for a call that got no answer in time) is `dependency`
   and retryable only on an idempotent op;
 - a 2xx whose body is not JSON (`INVALID_RESPONSE`) is `internal`;
+- a 2xx answer that did not apply a field the call sent (`NotAppliedError`) is
+  `dependency`, retryable only when the call stored nothing: another replica may know the
+  field, but a write was already made without it;
 - a `baseUrl` fetch cannot send to (not an http(s) URL, or with credentials in it) is
   refused when the transport is built, with an `input` `LoomError`, not retryable;
 - an error raised before sending is `dependency` and retryable when a service the SDK
@@ -425,6 +456,7 @@ The subclass follows the HTTP status (`errorFromResponse`):
 | `IdempotentConflict`   | 409 with code `IDEMPOTENT_CONFLICT`; a subclass of `PreconditionFailed`                                                                                                                                                 |
 | `WrongCell`            | 409 with code `WRONG_CELL`: the org lives in another cell and nothing was written; `org` and `cell` (or `""`) name them, and the router's `GET /cells/lookup` gives the cell's host; a subclass of `PreconditionFailed` |
 | `PreconditionFailed`   | any other 409 (including `PINNED_CONFLICT`: check `code`) but `OVERRIDE_NOT_STORED` (a `LoomError`), 412                                                                                                                |
+| `Locked`               | 423 (code `LOCKED`): nothing was stored; `reason`, `repo` and `repoPath` name a mirrored document's file to edit and commit, `refusedAction` a locked memory's act                                                      |
 | `RateLimited`          | 429 past the pacing budget; `retryAfterS` is the server's hint                                                                                                                                                          |
 | `IdempotentInProgress` | 503 with code `IDEMPOTENT_IN_PROGRESS` once the retries are spent: the first request with this `Idempotency-Key` still runs; a subclass of `BackendUnavailable` with `retryAfterS`                                      |
 | `BackendUnavailable`   | 5xx after the retries, or no complete response: the message reads `<op>: cannot reach <baseUrl>: …` (or `no response from <baseUrl>: …`, or `response from <baseUrl> cut off: …`) and `code` is `NETWORK_ERROR_CODE`    |

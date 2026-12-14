@@ -122,8 +122,8 @@ def _no_graph_marks(monkeypatch: pytest.MonkeyPatch) -> None:
 
     facts.reset_traverse_cache()
 
-    async def _never_written(org: str, ns: str, *, wait_s: float) -> tuple[None, datetime]:
-        return None, datetime.now(UTC)
+    async def _never_written(org: str, ns: str, *, wait_s: float) -> graph_write_marks.LastWrite:
+        return graph_write_marks.LastWrite(written=None, started=datetime.now(UTC))
 
     monkeypatch.setattr(graph_write_marks, "last_write", _never_written)
 
@@ -149,7 +149,8 @@ async def test_facts_traverse_projects_the_visited_chain_as_path(
             if "frontier" in (params or {}):
                 self.sql = sql
             frontier = (params or {}).get("frontier", [])
-            if frontier == ["alice"]:
+            # The first hop leaves from every spelling of the seed ("alice", "alices").
+            if frontier == ["alice", "alices"]:
                 return [
                     {
                         "src": "alice",

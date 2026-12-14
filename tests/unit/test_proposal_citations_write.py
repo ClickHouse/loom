@@ -233,7 +233,7 @@ class _Check:
         ]
 
 
-async def _checked(cited: list[list[dict[str, Any]]], shape: str = "") -> list[Any]:
+async def _checked(cited: list[list[dict[str, Any]] | None], shape: str = "") -> list[Any]:
     return await proposal_citations.checked("o", "kb", cited, op="memory.proposals", shape=shape)
 
 
@@ -293,6 +293,31 @@ async def test_a_failed_check_reads_unavailable_and_raises_nothing(
     assert out[1] is None
     assert out[2] == ProposalCitationCheck(checked=False, reason="over_budget")
     assert any("citations_unread" in note for note in degradations.current())
+
+
+async def test_a_row_whose_references_were_not_read_is_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a row whose references could not be read answers as one that cites
+    nothing, takes a share of the check, or leaves no degradation."""
+    check = _Check(monkeypatch)
+    degradations.begin()
+    out = await _checked([None, [_reference()], [], None])
+    assert [len(call) for call in check.calls] == [1]
+    assert [None if c is None else (c.checked, c.reason) for c in out] == [
+        (False, "unavailable"),
+        (True, ""),
+        None,
+        (False, "unavailable"),
+    ]
+    assert [note for note in degradations.current() if "citations_unread" in note] == [
+        "memory.proposals: citations_unread (2 listed proposals' text was not read)"
+    ]
+
+    # Unread rows alone: no check call, and the rows still say why they carry no count.
+    check = _Check(monkeypatch)
+    assert await _checked([None]) == [ProposalCitationCheck(checked=False, reason="unavailable")]
+    assert check.calls == []
 
 
 def test_a_check_serves_no_stored_hash_or_token() -> None:

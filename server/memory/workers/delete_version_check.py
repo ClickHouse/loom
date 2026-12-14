@@ -1,12 +1,16 @@
 """Finish the checks memory.delete_version owes after its tombstone.
 
 Runs the checks a memory.delete_version 503 left owed, under the key lock, as the delete
-would have (`handlers.rerun_delete_check`). Running a check twice is harmless.
+would have (`handlers.rerun_delete_check`). Running a check twice is harmless. Under
+Postgres the checks of one pass share one wait for ClickHouse (LOOM_PG_PROJECTION_WAIT_MS):
+while it lags, a check that finds its key unpublished fails at once instead of holding its
+key's lock for a wait of its own.
 """
 
 from __future__ import annotations
 
 import logging
+import time
 
 from server.settings import settings
 from server.workers import pass_context
@@ -27,6 +31,7 @@ async def run_pass() -> int:
             limit=settings.delete_version_check_batch_size,
         )
         finished = 0
+        deadline = time.monotonic() + settings.pg_projection_wait_ms / 1000
         for check in owed:
             try:
                 async with key_write_lock.key_write_locks.hold(
@@ -37,7 +42,7 @@ async def run_pass() -> int:
                     check["session_id"],
                     check["memory_key"],
                 ):
-                    await rerun_delete_check(check)
+                    await rerun_delete_check(check, deadline=deadline)
                 finished += 1
             except Exception as e:  # noqa: BLE001 — one key's check must not stop the others
                 pass_context.note_failure(e, "delete_version_check")

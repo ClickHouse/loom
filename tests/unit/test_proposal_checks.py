@@ -21,6 +21,7 @@ from server.memory.app import proposals, proposals_ops
 from server.memory.domain.proposal_policy import ProposalPolicy
 from tests.unit.ch_fake import RecordingCH
 from tests.unit.clickhouse_local import CLICKHOUSE, LocalCH, ddl
+from tests.unit.proposal_history import no_text_history
 
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
@@ -81,6 +82,12 @@ def _group(
     }
 
 
+def _previews(_sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+    """The fetch's answer for every pair it names, with no text: a pair it does not
+    answer is a row the listing reports as not read."""
+    return [{"mid": mid, "version": version, "preview": ""} for mid, version in params["pairs"]]
+
+
 def _ch(
     rows: list[dict[str, Any]],
     *,
@@ -99,9 +106,11 @@ def _ch(
         # First: the results statement counts its sets, and the count route follows.
         .on(_RESULTS, groups if callable(groups) else _of_keys)
         .on(_SUITES, suites if callable(suites) else list(suites))
+        # No two keys hold one text.
+        .on("groupArraySorted", [])
         .on("count()", [{"n": len(rows)}])
         .on("FROM loom.memory FINAL", rows)
-        .on(_PAIRS, [])
+        .on(_PAIRS, _previews)
     )
 
 
@@ -136,6 +145,8 @@ def listing(monkeypatch: pytest.MonkeyPatch) -> Any:
                 noted.append((op, effect))
 
         monkeypatch.setattr(proposals, "graded_counts", _graded)
+
+        no_text_history(monkeypatch)
         monkeypatch.setattr(proposals_ops.degradations, "partial", _note)
         monkeypatch.setattr(proposals_ops, "get_client", lambda: ch)
         monkeypatch.setattr(proposals_ops, "request_scope", lambda: scope)
@@ -354,12 +365,12 @@ async def test_a_read_past_the_group_bound_is_refused_not_cut(
     groups = [_group("k", (3, 0, 0), revision=revision) for revision in (1, 2, 3)]
     ch = RecordingCH().on(_RESULTS, lambda _sql, params: groups[: params["lim"]])
     with pytest.raises(RuntimeError, match="more than 2 groups"):
-        await store.newest_counts("o", "n", ["k"], ch=ch)
+        await store.newest_counts("o", "n", ["k"], target_kind="memory", ch=ch)
     [read] = ch.statements(_RESULTS)
     assert read.params["lim"] == 3
     # At the bound the groups are answered whole.
     ch = RecordingCH().on(_RESULTS, groups[:2])
-    assert await store.newest_counts("o", "n", ["k"], ch=ch) == groups[:2]
+    assert await store.newest_counts("o", "n", ["k"], target_kind="memory", ch=ch) == groups[:2]
 
 
 async def test_a_slice_past_the_group_bound_is_read_again_in_halves(
@@ -375,7 +386,7 @@ async def test_a_slice_past_the_group_bound_is_read_again_in_halves(
         return [_group(key, (3, 0, 0)) for key in params["keys"]][: params["lim"]]
 
     ch = RecordingCH().on(_RESULTS, _answer)
-    rows = await store.newest_counts("o", "n", keys, ch=ch)
+    rows = await store.newest_counts("o", "n", keys, target_kind="memory", ch=ch)
     assert [row["memory_key"] for row in rows] == keys
     assert [read.params["keys"] for read in ch.statements(_RESULTS)] == [
         keys,
@@ -395,7 +406,7 @@ async def test_a_slice_past_the_group_bound_is_read_again_in_halves(
 
     ch = RecordingCH().on(_RESULTS, _crowded)
     with pytest.raises(store.GroupBoundError, match="more than 2 groups"):
-        await store.newest_counts("o", "n", ["k1", "k2"], ch=ch)
+        await store.newest_counts("o", "n", ["k1", "k2"], target_kind="memory", ch=ch)
     assert ch.statements(_RESULTS)[-1].params["keys"] == ["k2"]
 
 
@@ -413,8 +424,11 @@ def _set(
     namespace: str = "n",
 ) -> str:
     ids = ["card-number", "old-window", "refund-window"]
+    # The columns a result set names; `target_kind` takes its default.
     return (
-        "INSERT INTO loom.knowledge_suite_results VALUES "
+        "INSERT INTO loom.knowledge_suite_results (org, namespace, suite, memory_key, "
+        "content_sha256, suite_revision, case_ids, candidate, baseline, config, runner, "
+        "recorded_at) VALUES "
         f"('o', '{namespace}', '{suite}', '{key}', '{sha}', {revision}, {ids}, {candidate}, "
         f"['pass', '', 'fail'], {{'model': 'm-1'}}, 'runner', '{at}')"
     )
@@ -443,7 +457,7 @@ def test_the_counts_are_those_of_the_set_the_results_read_takes() -> None:
     ]
     local = LocalCH(ddl("knowledge_suite_results"), *sets)
     keys = ["billing/refunds", "billing/plans/pro", "billing/none"]
-    rows = asyncio.run(store.newest_counts("o", "n", keys, ch=local))
+    rows = asyncio.run(store.newest_counts("o", "n", keys, target_kind="memory", ch=local))
     read = {
         (r["memory_key"], r["content_sha256"], int(r["suite_revision"])): tuple(
             int(r[column]) for column in ("sets", "passed", "failed", "unavailable")
@@ -458,7 +472,9 @@ def test_the_counts_are_those_of_the_set_the_results_read_takes() -> None:
         ("billing/plans/pro", _HASH, 5): (1, 3, 0, 0),
     }
     for (key, sha, revision), counts in read.items():
-        deciding, _ = asyncio.run(store.sets_for("o", "n", key, "billing", sha, revision, ch=local))
+        deciding, _ = asyncio.run(
+            store.sets_for("o", "n", key, "billing", sha, revision, target_kind="memory", ch=local)
+        )
         assert deciding is not None
         assert counts == tuple(
             int(deciding[column]) for column in ("sets", "passed", "failed", "unavailable")

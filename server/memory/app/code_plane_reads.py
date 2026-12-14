@@ -15,6 +15,7 @@ from server.code.domain.declaration import fingerprint_version
 from server.code.domain.extract import bounded_parse
 from server.core.hashing import hash_text
 from server.identity.domain.read_scope import ReadFilters
+from server.memory.domain import memory_stage
 from server.memory.domain.code_change import LOCATED, relocation, worst
 from server.memory.domain.decision_schema import CONSTRAINT_TAG
 from server.memory.store import code_links as links_store
@@ -135,7 +136,7 @@ async def lessons_for_symbol(
         limit=limit,
         changed=[mid for mid, state in states.items() if state == "changed"],
     )
-    served = await current_file_rows(org, served)
+    served, _dropped = await current_file_rows(org, served)
     rows = {str(r["mid"]): r for r in served}
     # a place in the trunk repository is named only to a caller who may read it
     names_trunk = any(relocation({**a, "state": state}) for a, state, _ in matched) and bool(
@@ -155,7 +156,8 @@ async def lessons_for_symbol(
         lesson: dict[str, Any] = {
             "memory_key": str(row["memory_key"]),
             "namespace": str(row["namespace"]),
-            "excerpt": str(row["excerpt"]),
+            # A pinned idea's lesson prints the option alone.
+            "excerpt": memory_stage.decided_value(str(row["excerpt"])),
             "code_state": state,  # as recorded; `unchecked` below holds back the guidance
             "rev": str(a.get("anchored_commit") or "")[:12],
             "first_written": str(row.get("created_at") or "")[:10],
@@ -248,8 +250,9 @@ async def decisions_for_paths(
     `memory_id`, `code_state` the worst over its links on every path,
     `code_changed_since` the commit of that state, `code_rev` the commit the link in that
     state was anchored at, `code_moved` its relocated links and `links` its links on every
-    path, `line` (the pre-edit block's line, the value cut) and `text` (the value as that
-    read holds it: cut at its ceiling when `value_truncated`). Each path's read keeps its
+    path, `found_on` the paths whose read returned it, in the order given, `line` (the
+    pre-edit block's line, the value cut) and `text` (the value as that read holds it:
+    cut at its ceiling when `value_truncated`). Each path's read keeps its
     top PER_PATH_ROWS rows. `refused`, and nothing read, when the caller may not read
     `trunk_ns`."""
     from server.memory.api.models_for_file import MemoryForFileInput
@@ -260,6 +263,7 @@ async def decisions_for_paths(
         return DecisionRows([], [])
     if trunk_ns not in await readable_namespaces(org, {trunk_ns}):
         return DecisionRows([], [], refused=True)
+    unique = list(dict.fromkeys(paths))
     # One pre-edit read per path. The read follows code links only into the trunk an
     # extra namespace names, so the trunk is named there too (it is not read twice).
     per_path = await asyncio.gather(
@@ -274,13 +278,14 @@ async def decisions_for_paths(
                 ),
                 whole_only=True,
             )
-            for p in dict.fromkeys(paths)
+            for p in unique
         )
     )
     rows: dict[str, dict[str, Any]] = {}  # by memory_id: one row found on several paths
-    for hits, _skipped in per_path:
+    for path, (hits, _skipped) in zip(unique, per_path, strict=True):
         for hit in hits:
             row = rows.setdefault(hit["memory_id"], hit)
+            row.setdefault("found_on", []).append(path)
             if worst([row["code_state"], hit["code_state"]]) != row["code_state"]:
                 row["code_state"] = hit["code_state"]
                 row["code_changed_since"] = hit.get("code_changed_since", "")

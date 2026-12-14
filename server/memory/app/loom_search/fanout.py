@@ -22,21 +22,28 @@ from contextlib import nullcontext
 from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import urlsplit
 
-from server.core import request_tail
+from server.core import request_tail, request_work, scan_slots
 from server.core.ch import set_query_tag
 from server.core.diagnostics import private_work
-from server.core.errors import LoomServerError, VectorInputTooLargeError, caller_text
+from server.core.errors import (
+    LoomServerError,
+    ValidationError,
+    VectorInputTooLargeError,
+    caller_text,
+)
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import ReadFilters
 from server.knowledge.app import repo_docs, source_publication
 from server.knowledge.app.source_access import ReadPlan, prepare
+from server.knowledge.domain import mark_notes
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app.agent_rules import request_rule_agent, served_hits
 from server.memory.app.ask.reader_render import READER_EXCERPT_CHARS, render_reader_block
-from server.memory.app.loom_search.answer_first import Lead, answer_first
+from server.memory.app.loom_search.answer_first import TURNS_BESIDE_A_LEAD, Lead, answer_first
 from server.memory.app.loom_search.repo_decisions import memory_with_repo_decisions
 from server.memory.app.loom_search.tracker_leg import TrackerSearchPlan, tracker_leg
 from server.memory.app.profile_search import search_profile
+from server.memory.app.serve_line import drop_off_line_search_hits
 from server.memory.domain import code_change
 from server.memory.domain.context_block import keeps_served_place
 from server.memory.domain.cut_mark import marked
@@ -222,15 +229,17 @@ def drop_documented_issues(tracker: dict[str, Any], knowledge: dict[str, Any]) -
     return {**tracker, "results": kept, "duplicate_dropped": len(rows) - len(kept)}
 
 
-async def _conversation_leg(conv_input: Any, scope: ReadFilters) -> Any:
+async def _conversation_leg(conv_input: Any | None, scope: ReadFilters) -> Any:
     """The conversation leg. Its rows carry no user bound the leg could apply,
-    so a read scoped below the namespace gets no conversations."""
+    so a read scoped below the namespace gets no conversations; a blank query with
+    no phrase (`conv_input` None) has no words to find turns by."""
     from server.knowledge.api.models_conversations import ConversationSearchOutput
     from server.knowledge.app.conversations import handle_conversation_search
 
-    if scope.narrowed:
+    if conv_input is None or scope.narrowed:
         return ConversationSearchOutput(hits=[])
-    return await handle_conversation_search(conv_input)
+    # loom_search offers no delete, so it reads no session's writers.
+    return await handle_conversation_search(conv_input, deletable=False)
 
 
 async def _prepare_knowledge(
@@ -377,6 +386,28 @@ async def _published_knowledge(
         return section
 
 
+async def _knowledge_or_error(know_result: Any, plan: ReadPlan, agent: str) -> dict[str, Any]:
+    """The knowledge section of the leg's result, or the error of a leg or a renewal
+    that failed."""
+    if isinstance(know_result, Exception):
+        return {"error": _leg_error("knowledge", know_result), "results": []}
+    try:
+        return await _published_knowledge(know_result, plan, agent)
+    except Exception as error:  # noqa: BLE001 — a failed knowledge renewal leaves other sections available
+        return {"error": _leg_error("knowledge", error), "results": []}
+
+
+# The section of a leg `reviewed_only` did not run. Its plane records no review by another
+# person, so the leg is not started: the answer names the section instead of serving it
+# unfiltered.
+NOT_SEARCHED: dict[str, Any] = {"results": [], "skipped": "reviewed_only"}
+
+
+async def _not_run() -> None:
+    """The result of a leg that is not started."""
+    return None
+
+
 def _conversations_section(conv_result: Any) -> dict[str, Any]:
     """The thread-history section, bundled so "have we discussed X" lands in the same
     call: the search's dump with its hits under `results` alone, or the leg's error."""
@@ -405,13 +436,30 @@ async def search_sections(
     explain: bool,
     repo_namespace: str,
     tracker_plan: TrackerSearchPlan | None,
+    reviewed_only: bool = False,
+    phrase: str | None = None,
+    include_scoped: bool = False,
 ) -> dict[str, Any]:
     """The assembled loom_search payload for `query` addressed to
     (`org`, `namespace`); every leg reads the namespaces `namespaces_to_search`
     gives for `namespace_scope`, and the knowledge leg leaves out the rules
     promoted for a bot other than the one `request_rule_agent(agent)` names. The
     caller has already authorized `namespace`; `repo_namespace` passed the
-    repository gate (`repo_namespace_in_scope`; "" for none)."""
+    repository gate (`repo_namespace_in_scope`; "" for none).
+
+    The conversation leg ranks past-session turns by words and meaning. Given a `phrase`
+    it lists the turns that hold it, newest first, whatever words the question holds;
+    under the `verbatim` recipe it ranks them by the question's words alone. Either way a
+    leading home fact withholds none of the turns it found.
+
+    Under `reviewed_only` the memory leg alone runs, with the field, so its check
+    filters the rows before the cut. The knowledge, profile, conversations and tracker
+    legs are not started: their planes record no review by another person. The first
+    three answer `NOT_SEARCHED`; a refusal of the memory leg is raised, since a
+    section error would read as an empty filtered answer.
+
+    The memory rows kept for a session, branch or person off the request's line are left
+    out unless `include_scoped` (`serve_line.drop_off_line_search_hits`)."""
     from server.auth.fanout import namespaces_to_search
     from server.knowledge.api.models_conversations import ConversationSearchInput
     from server.knowledge.api.models_knowledge import KnowledgeSearchInput
@@ -442,6 +490,7 @@ async def search_sections(
         # order, whole excerpts). It is rebuilt below from the rows kept; this
         # search's render supplies the reader_instructions.
         render="reader",
+        reviewed_only=reviewed_only,
     )
     know_input = KnowledgeSearchInput(
         org=org,
@@ -451,27 +500,45 @@ async def search_sections(
         tags=tags,
         namespace_scope=namespace_scope,
     )
-    conv_input = ConversationSearchInput(
-        org=org,
-        namespace=namespace,
-        agent="*",
-        query=query,
-        top_k=top_k,
-        namespace_scope=namespace_scope,
+    exact_text = phrase is not None or recipe == "verbatim"
+    conv_input = (
+        ConversationSearchInput(
+            org=org,
+            namespace=namespace,
+            agent="*",
+            # A phrase alone: with the question's words, session search would also want one
+            # of them in each turn, and a turn holding only the phrase would be lost.
+            query="" if phrase is not None else query,
+            phrase=phrase,
+            search_mode="lexical" if exact_text else "hybrid",
+            top_k=top_k,
+            namespace_scope=namespace_scope,
+        )
+        if query.strip() or phrase
+        else None
     )
-    prepared, plan = await _prepare_knowledge(know_input, repo_namespace)
+    # No knowledge scope is resolved and no source access prepared for a leg that does not
+    # run: `prepared` is None exactly under `reviewed_only`.
+    prepared, plan = (
+        (None, ReadPlan(org))
+        if reviewed_only
+        else await _prepare_knowledge(know_input, repo_namespace)
+    )
 
-    with private_work() if plan.marked else nullcontext():
+    # Under the Postgres authority all the legs' reads count on one scan slot claim.
+    with private_work() if plan.marked else nullcontext(), scan_slots.counting(org):
         mem_result, know_result, profile_rows, conv_result, t_section = await asyncio.gather(
             # A later page continues the home search alone; the knowledge leg re-runs on
             # every page and keeps the repository's documents.
             memory_with_repo_decisions(mem_input, repo_namespace="" if page else repo_namespace),
-            _run_knowledge(prepared, plan),
-            search_profile(  # By words, then by meaning
+            _not_run() if prepared is None else _run_knowledge(prepared, plan),
+            _not_run()
+            if reviewed_only
+            else search_profile(  # By words, then by meaning
                 org, namespaces, query, top_k=top_k, lexical=profile_hit_matches, scope=scope
             ),
-            _conversation_leg(conv_input, scope),
-            tracker_leg(query, plan=tracker_plan, top_k=top_k),
+            _not_run() if reviewed_only else _conversation_leg(conv_input, scope),
+            _not_run() if reviewed_only else tracker_leg(query, plan=tracker_plan, top_k=top_k),
             return_exceptions=True,
         )
 
@@ -480,6 +547,7 @@ async def search_sections(
                 result
                 for result in (mem_result, know_result, profile_rows, conv_result, t_section)
                 if isinstance(result, VectorInputTooLargeError)
+                or (reviewed_only and isinstance(result, ValidationError))
                 or (isinstance(result, BaseException) and not isinstance(result, Exception))
             ),
             None,
@@ -502,6 +570,7 @@ async def search_sections(
         if isinstance(mem_result, Exception):
             payload["memory"] = {"error": _leg_error("memory", mem_result), "results": []}
         else:
+            await drop_off_line_search_hits(org, namespace, mem_result.results, include_scoped)
             memory = mem_result.model_dump()
             models = {
                 id(d): (d, m) for d, m in zip(memory["results"], mem_result.results, strict=True)
@@ -511,22 +580,25 @@ async def search_sections(
                 i for i, (_, m) in models.items() if code_change.moved_for_stale_code(m)
             )
             payload["memory"] = drop_flagged_hits(memory)
-        if isinstance(know_result, Exception):
-            payload["knowledge"] = {"error": _leg_error("knowledge", know_result), "results": []}
+        if reviewed_only:
+            for leg in ("knowledge", "profile", "conversations"):
+                payload[leg] = dict(NOT_SEARCHED)
         else:
-            try:
-                payload["knowledge"] = await _published_knowledge(know_result, plan, agent)
-            except Exception as error:  # noqa: BLE001 — a failed knowledge renewal leaves other sections available
-                payload["knowledge"] = {"error": _leg_error("knowledge", error), "results": []}
-        payload["profile"] = (
-            {"error": _leg_error("profile", profile_rows), "results": []}
-            if isinstance(profile_rows, Exception)
-            else {"results": list(profile_rows)}
+            payload["knowledge"] = await _knowledge_or_error(know_result, plan, agent)
+            payload["profile"] = (
+                {"error": _leg_error("profile", profile_rows), "results": []}
+                if isinstance(profile_rows, Exception)
+                else {"results": list(profile_rows)}
+            )
+            payload["conversations"] = _conversations_section(conv_result)
+
+        lead = answer_first(
+            payload,
+            namespace,
+            explain=explain,
+            moved=moved,
+            keep_conversations=None if exact_text else TURNS_BESIDE_A_LEAD,
         )
-
-        payload["conversations"] = _conversations_section(conv_result)
-
-        lead = answer_first(payload, namespace, explain=explain, moved=moved)
         if "tracker" in payload:
             # After the trimming: only a knowledge hit the answer serves stands for its issue.
             payload["tracker"] = drop_documented_issues(payload["tracker"], payload["knowledge"])
@@ -534,6 +606,7 @@ async def search_sections(
         # `kinds_first` does not reorder a later page
         _serve_kinds_first(payload, models, [] if page else kinds_first, lead)
         _note_code_of_served(payload["memory"])
+        _note_marks_of_served(payload["knowledge"])
         if settled is not None:
             # The block is rendered from the rows left after trimming, through their models:
             # the dumps hide the score_components the restatement notes read. The
@@ -543,6 +616,7 @@ async def search_sections(
                 [marked(m, READER_EXCERPT_CHARS) for m in read_in],
                 settled.query,
                 label_namespace=label,
+                namespace=namespace,
             )
         payload[SERVED_MEMORY_HITS] = _served_models(payload, models)
         return payload
@@ -591,6 +665,18 @@ def _note_code_of_served(memory: dict[str, Any]) -> None:
     if "code_note" in memory:
         states = (str(h.get("code_state") or "") for h in memory["results"])
         memory["code_note"] = code_change.compared(states)
+
+
+def _note_marks_of_served(knowledge: dict[str, Any]) -> None:
+    """Set the knowledge section's `code_note` from the hits left after trimming, and
+    name on the request's row those an open mark ranked lower: the search's own note is
+    of every hit it served. A failed or skipped leg's section has neither."""
+    if "code_note" in knowledge:
+        hits = knowledge["results"]
+        knowledge["code_note"] = mark_notes.once_per_reply(hits)
+        request_work.note_served_hits(
+            (h["namespace"], h["source_uri"], h["chunk_idx"]) for h in hits
+        )
 
 
 def _leg_error(leg: str, e: Exception) -> str:

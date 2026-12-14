@@ -1,9 +1,10 @@
 """The deduplication settings `CHClient.insert` adds to every write
 (`dedup_settings`, `insert_dedup_token`), and the settings a call site passes
 for a batched insert (`batched_insert_settings`), a waited async insert
-(`async_insert_settings`) or a committed one (`committed_insert_settings`), and the
-blocks an insert spanning many partitions is split into (`partition_blocks`), and the row
-a ledger writer sends (`encodable_row`).
+(`async_insert_settings`), one nobody waits for (`unawaited_insert_settings`), a committed
+one (`committed_insert_settings`) or a committed one into a table whose views fill other
+tables (`mirrored_insert_settings`), and the blocks an insert spanning many partitions is
+split into (`partition_blocks`), and the row a ledger writer sends (`encodable_row`).
 Each returns a new dict the caller may change. A committed insert uses
 `committed_insert_settings` in a module that also batches, or where
 `tests/unit/test_read_your_write_inserts.py` pins its table committed; elsewhere the
@@ -50,6 +51,17 @@ def committed_insert_settings() -> dict[str, Any]:
     return {"async_insert": 0, "wait_for_async_insert": 1}
 
 
+def mirrored_insert_settings() -> dict[str, Any]:
+    """`committed_insert_settings` for a table whose materialized views fill other
+    tables. `deduplicate_blocks_in_dependent_materialized_views` is pinned at 1: a
+    retried block the table drops as a duplicate still reaches the views, and each
+    view's target deduplicates it within its own window. A retry then completes a
+    view write that failed and writes no row twice. At 0, the value of a profile
+    that sets it or of a `compatibility` level that predates the default of 1, the
+    targets do not deduplicate and every retry adds a row to each."""
+    return {**committed_insert_settings(), "deduplicate_blocks_in_dependent_materialized_views": 1}
+
+
 def batched_insert_settings() -> dict[str, Any]:
     """Settings of a batched insert: `async_insert_settings` with
     `ch_batched_inserts` on, the committed settings with it off. Why it is safe:
@@ -81,6 +93,13 @@ def async_insert_settings(*, background: bool = False) -> dict[str, Any]:
         "async_insert_busy_timeout_max_ms": wait_max,
         "async_insert_max_query_number": _ASYNC_INSERT_MAX_QUERY_NUMBER,
     }
+
+
+def unawaited_insert_settings() -> dict[str, Any]:
+    """`async_insert_settings` answered once ClickHouse has queued the rows, not once their
+    part is written: they land within the same window, and the caller does not wait for
+    the flush. For rows no read depends on right after the call (an op's audit row)."""
+    return {**async_insert_settings(), "wait_for_async_insert": 0}
 
 
 # Bytes of a str or bytes value the token reads.
@@ -131,7 +150,12 @@ def dedup_settings(token: str, base: dict[str, Any] | None) -> dict[str, Any]:
     buffer through `async_insert_deduplicate`. With a token the check is by
     token only, never by content, so the reason the async switch is otherwise
     off (byte-identical event rows in one flush window) does not apply. A token
-    the caller set is kept: a replay names its batch so a second attempt drops."""
+    the caller set is kept: a replay names its batch so a second attempt drops.
+    `base` holds the mode the statement is sent in, which for a guarded batch is
+    synchronous whatever its caller asked for (`CHClient._insert_rows`). The two
+    switches decide where `deduplicate_insert` is `backward_compatible_choice`, the
+    value of a profile that sets it or of a `compatibility` level that predates the
+    default of `enable`."""
     out = dict(base or {})
     out.setdefault("insert_deduplication_token", token)
     if out.get("async_insert") == 1:
@@ -168,4 +192,5 @@ __all__ = [
     "dedup_settings",
     "encodable_row",
     "insert_dedup_token",
+    "mirrored_insert_settings",
 ]

@@ -74,7 +74,7 @@ async def test_a_replica_probes_when_another_adds_the_first_repository(
         async def registry_rows(self) -> list[dict[str, Any]]:
             return self.rows
 
-        async def state_rows_with_prefix(self, prefix: str) -> list[dict[str, Any]]:
+        async def tier_records(self, prefix: str) -> list[dict[str, Any]]:
             return []  # no tier-health record
 
     monkeypatch.setattr(store, "CodeRepo", _Repo)

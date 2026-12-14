@@ -1,4 +1,5 @@
-"""Relink worker: row links for the facts rows hold by their key's link alone.
+"""Relink worker: row links for the facts rows hold by their key's link alone, and
+their row's sort key for the row links stored without one.
 
 One pass continues the sweep its cursor names (`memory.app.graph_relink`) for a share of
 its deadline and leaves the cursor on its `loom.worker_status` row, so another process
@@ -14,7 +15,7 @@ import logging
 from typing import Any
 
 from server.core.repo_base import _CHClient
-from server.memory.domain.graph_relink import WORKER, Cursor
+from server.memory.domain.graph_relink import WORKER, Cursor, furthest
 from server.workers import pass_context
 from server.workers.status import record_pass
 
@@ -32,16 +33,19 @@ async def run_pass(ch: _CHClient | None = None) -> dict[str, Any]:
     from server.workers.registry import pass_deadline_seconds
 
     ch = ch or _default_client()
-    cursor = Cursor.parse(pass_context.resume_cursor())
     with record_pass(WORKER) as rec:
+        cursor = Cursor.parse(await _cursor_to_resume())
         progress = await relink(ch, cursor, seconds=pass_deadline_seconds(WORKER) * _BUDGET_SHARE)
-        # The facts found with no link at their row's current value are the gauge
-        # `loom.integrity.graph_facts_unlinked`; the pass linked each of them.
+        # The facts found with no link at their row's current value and the links
+        # found without their row's key are the gauge
+        # `loom.integrity.graph_facts_unlinked`; the pass linked or keyed each of them.
+        done = progress.found + progress.keyed
         outcome = {
-            "items_planned": progress.found,
-            "items_done": progress.found,
-            "rows_written": progress.found,
+            "items_planned": done,
+            "items_done": done,
+            "rows_written": done,
             "sweeps": progress.cursor.sweeps,
+            "keyed": progress.cursor.keyed,
             "swept": progress.swept,
         }
         rec.outcome = outcome
@@ -52,12 +56,29 @@ async def run_pass(ch: _CHClient | None = None) -> dict[str, Any]:
         pass_context.mark_idle()
     if progress.found:
         log.info("graph_relink: %d facts found without a link, and linked", progress.found)
+    if progress.keyed:
+        log.info("graph_relink: %d links given their row's key", progress.keyed)
+    if progress.left:
+        # Their row is gone or stored under another user, or a 'high' row does not name
+        # the pair: no read follows such a link, and nothing is written for it.
+        log.info("graph_relink: %d links left without a key", progress.left)
     return outcome
 
 
-async def first_pass_due() -> bool:
-    """The first pass runs at start until a first sweep has finished: the read rule of
-    a namespace waits for it."""
+async def _cursor_to_resume() -> str:
+    """The cursor the pass continues from. The loop reads its cursor once, and reads none
+    when that read fails, so an empty one is read again here before a sweep starts at
+    zero: the furthest of the worker's newest rows, as the read gate takes it. This read
+    raises when it fails: the pass fails and leaves no cursor, so a cursor that could
+    not be read never starts the count of sweeps again."""
     from server.workers import status_store
 
-    return Cursor.parse(await status_store.resume_cursor(WORKER)).sweeps == 0
+    return pass_context.resume_cursor() or furthest(await status_store.read_resume_cursors(WORKER))
+
+
+async def first_pass_due() -> bool:
+    """The first pass runs at start until a first sweep that keys links has finished:
+    the read rule of a namespace waits for it."""
+    from server.workers import status_store
+
+    return Cursor.parse(await status_store.resume_cursor(WORKER)).keyed == 0

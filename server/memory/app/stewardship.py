@@ -15,6 +15,8 @@ through it, so a review that asks for a correction leaves behind no attestation 
 found. The review row is written after that write, and a failed one records no review.
 A document has no attestation: its review binds the hash its row stores, the one
 `knowledge.get` serves, and writes the review row alone.
+On a single-user server only this machine reaches, the one user reviews from the HTTP op
+transport (`server.auth.single_user.single_user_person`), as `human:you`.
 Two reviews that overlap are not ordered against each other: a confirm can attest after
 a correction request found nothing to remove, or write its row after a correction
 request removed its attestation, until the next review of the item.
@@ -25,16 +27,19 @@ lands on another replica than the last write still reads it.
 
 from __future__ import annotations
 
+import asyncio
 from collections import Counter
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from server.auth import aliases, context, revocation, sharing
+from server.auth import aliases, revocation, sharing
+from server.auth.single_user import acting_subject, single_user_person
 from server.core import pg
 from server.core.ch import get_client, own_write_reads
 from server.core.datetimes import as_aware_utc, naive_utc_now, to_naive_utc
+from server.core.error_summary import error_summary
 from server.core.errors import (
     AuthInsufficientError,
     LoomServerError,
@@ -48,7 +53,7 @@ from server.identity.app import scim_groups
 from server.identity.app.direct_roles import direct_roles
 from server.identity.app.reviewers import person
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
-from server.knowledge.app import document_reads
+from server.knowledge.app import document_reads, marks_read
 from server.memory.api.models_crud import MemoryVerifyInput
 from server.memory.api.models_stewardship import (
     StewardshipAssignInput,
@@ -72,6 +77,7 @@ from server.memory.domain import trust
 from server.memory.store import pg_memory
 from server.memory.store import stewardship as store
 from server.memory.store.reads import live_revisions
+from server.observability import degradations
 from server.operations.base import Role
 from server.operations.read_projection import project_rows
 
@@ -147,12 +153,12 @@ async def _heads(org: str, namespace: str, targets: Sequence[_Target]) -> dict[_
 
 
 async def _document_heads(org: str, namespace: str, uris: Sequence[str]) -> dict[str, rules.Head]:
-    """The live head of each document target: the version and the stored hash of the
-    row `knowledge.get` serves, read without its title or text. Only a document the
-    namespace owns is a target, so one user's reads as absent. The read is made where
-    the document's last write is, and under the Postgres authority the source's
-    committed head answers while ClickHouse does not hold it yet, so no head is
-    unsettled."""
+    """The live head of each document target: the version, the stored hash and the
+    revision of the row `knowledge.get` serves, read without its title or text. Only a
+    document the namespace owns is a target, so one user's reads as absent. The read is
+    made where the document's last write is, and under the Postgres authority the
+    source's committed head answers while ClickHouse does not hold it yet, so no head
+    is unsettled."""
     if not uris:
         return {}
     live = await document_reads.document_heads(org, namespace, list(uris))
@@ -238,6 +244,7 @@ def _newest_review(row: dict[str, Any]) -> rules.Review | None:
         target_version=int(row["target_version"]),
         actor=str(row["reviewed_by"]),
         at=to_naive_utc(row["reviewed_at"]),
+        target_revision=int(row["target_revision"]),
     )
 
 
@@ -257,6 +264,7 @@ def _event_review(row: dict[str, Any]) -> rules.Review:
         target_version=int(row["target_version"]),
         actor=str(row["actor"]),
         at=to_naive_utc(row["at"]),
+        target_revision=int(row["target_revision"]),
     )
 
 
@@ -280,6 +288,7 @@ def _wire_review(review: rules.Review) -> dict[str, Any]:
         "result": review.result,
         "target_version": review.target_version,
         "target_version_text": str(review.target_version),
+        "target_revision": review.target_revision if review.target_revision >= 0 else None,
     }
 
 
@@ -291,11 +300,13 @@ def _item(
     standing: _Standing,
     fallback: str,
     now: datetime,
+    open_marks: Mapping[str, int] | None,
 ) -> StewardshipItem:
     """The target as every op serves it. An item not under stewardship and the
     namespace row have no state. The namespace row's steward is the fallback itself; an
     item not under stewardship names nobody responsible, because its steward's standing
-    is not read."""
+    is not read. `open_marks` counts the open marks of document targets by address; None
+    when they could not be read."""
     kind, key, agent = target
     steward, days = assignment.steward, assignment.review_every_days
     under = head is not None and days > 0
@@ -321,7 +332,28 @@ def _item(
         problem=problem,
         next_review_at=as_aware_utc(due),
         last_review=StewardshipReview(**_wire_review(review)) if review is not None else None,
+        rewritten_since_review=(
+            head is not None and under and rules.rewritten_since(kind, head, review)
+        ),
+        open_marks=open_marks.get(key, 0)
+        if kind == "document" and open_marks is not None
+        else None,
     )
+
+
+async def _open_marks(
+    org: str, namespace: str, targets: Sequence[_Target]
+) -> dict[str, int] | None:
+    """The open marks of each document target by address; None, with a note, when they
+    could not be read."""
+    documents = [key for kind, key, _ in targets if kind == "document"]
+    if not documents:
+        return {}
+    try:
+        return await marks_read.open_counts(org, namespace, documents)
+    except Exception as e:  # noqa: BLE001 — a count must not sink the stewardship list or the reminder
+        degradations.partial("stewardship", "open_marks_unread", error_summary(e))
+        return None
 
 
 @dataclass(frozen=True)
@@ -356,10 +388,21 @@ async def attention(org: str, namespace: str, now: datetime) -> Attention:
     targets: list[_Target] = [
         (r["target_kind"], str(r["target_key"]), str(r["agent"])) for r in listed
     ]
-    heads = await _heads(org, namespace, targets)
+    heads, counts = await asyncio.gather(
+        _heads(org, namespace, targets), _open_marks(org, namespace, targets)
+    )
     standing = await _standing(org, namespace, [fallback, *(str(r["steward"]) for r in listed)])
     items = tuple(
-        _item(target, _assignment(r), _newest_review(r), heads[target], standing, fallback, now)
+        _item(
+            target,
+            _assignment(r),
+            _newest_review(r),
+            heads[target],
+            standing,
+            fallback,
+            now,
+            counts,
+        )
         for r, target in zip(listed, targets, strict=True)
     )
     return Attention(
@@ -375,26 +418,35 @@ async def attention(org: str, namespace: str, now: datetime) -> Attention:
     )
 
 
+async def listed_attention(org: str, namespace: str, now: datetime) -> Attention:
+    """`attention` for a read that lists items: a namespace that holds more rows than
+    one read derives fails the read instead of serving a cut list as whole."""
+    derived = await attention(org, namespace, now)
+    if derived.too_large:
+        raise LoomServerError(f"{namespace} holds more items under stewardship than one list reads")
+    return derived
+
+
+def listing_key(item: StewardshipItem) -> tuple[int, int, datetime, str, str, str]:
+    """An item's place in a list (`rules.listing_order`)."""
+    return rules.listing_order(
+        item.state or "current",
+        item.problem,
+        to_naive_utc(item.next_review_at),
+        item.target_key,
+        item.agent,
+        item.target_kind,
+    )
+
+
 async def handle_stewardship_list(input: StewardshipListInput) -> StewardshipListOutput:
     """Every item of the namespace is derived, whatever the filters: the counts are
     over all of them, and the filters, the order and the cut apply afterwards."""
     org, ns = input.org, input.namespace
-    derived = await attention(org, ns, naive_utc_now())
-    if derived.too_large:
-        raise LoomServerError(f"{ns} holds more items under stewardship than one list reads")
+    derived = await listed_attention(org, ns, naive_utc_now())
     items = derived.items
-    mine = await _caller_spellings(org) if input.mine else frozenset()
-    matched = sorted(
-        (i for i in items if _matches(i, input, mine)),
-        key=lambda i: rules.listing_order(
-            i.state or "current",
-            i.problem,
-            to_naive_utc(i.next_review_at),
-            i.target_key,
-            i.agent,
-            i.target_kind,
-        ),
-    )
+    mine = await caller_spellings(org) if input.mine else frozenset()
+    matched = sorted((i for i in items if _matches(i, input, mine)), key=listing_key)
     return StewardshipListOutput(
         items=project_rows(matched[: input.limit], StewardshipItem, input.fields, always=_ALWAYS),
         truncated=len(matched) > input.limit,
@@ -414,15 +466,23 @@ def _matches(item: StewardshipItem, input: StewardshipListInput, mine: frozenset
         return False
     if input.problems_only and item.problem is None:
         return False
-    return not input.mine or item.responsible in mine
+    return not input.mine or is_mine(item, mine)
 
 
-async def _caller_spellings(org: str) -> frozenset[str]:
-    """The caller's subject and its other spellings, lower-cased; empty with no token."""
-    auth = context.current_auth()
-    if auth is None or not auth.subject:
+def is_mine(item: StewardshipItem, spellings: frozenset[str]) -> bool:
+    """Whether the item is the caller's to act on: the account that should act is one of
+    the caller's `spellings` (`caller_spellings`). The one meaning of `mine`, for
+    stewardship.list and knowledge.list."""
+    return item.responsible in spellings
+
+
+async def caller_spellings(org: str) -> frozenset[str]:
+    """The caller's subject (`acting_subject`) and its other spellings, lower-cased;
+    empty for a caller with none."""
+    subject = acting_subject()
+    if not subject:
         return frozenset()
-    return frozenset(aliases.lowered(await aliases.subject_aliases(org, auth.subject)))
+    return frozenset(aliases.lowered(await aliases.subject_aliases(org, subject)))
 
 
 async def handle_stewardship_get(input: StewardshipGetInput) -> StewardshipGetOutput:
@@ -440,12 +500,21 @@ async def _read_target(org: str, namespace: str, target: _Target) -> Stewardship
         return StewardshipGetOutput(found=False)
     fallback = _fallback(rows)
     reviews = [_event_review(r) for r in own if r["event"] == "review"]
-    head = None
-    if target[0] != "namespace":
-        head = (await _heads(org, namespace, [target]))[target]
+    # A namespace target has no head and no marks: each read answers {} without a query.
+    heads, counts = await asyncio.gather(
+        _heads(org, namespace, [target]), _open_marks(org, namespace, [target])
+    )
+    head = heads.get(target)
     standing = await _standing(org, namespace, [assigned.steward, fallback])
     item = _item(
-        target, assigned, reviews[0] if reviews else None, head, standing, fallback, naive_utc_now()
+        target,
+        assigned,
+        reviews[0] if reviews else None,
+        head,
+        standing,
+        fallback,
+        naive_utc_now(),
+        counts,
     )
     live = head.content_sha256 if head is not None and head.unavailable is None else ""
     return StewardshipGetOutput(
@@ -639,8 +708,7 @@ async def handle_stewardship_review(input: StewardshipReviewInput) -> Stewardshi
         raise ValidationError(
             "target_kind: a review is of a memory or a document; the namespace takes none"
         )
-    if person() is None:
-        raise AuthInsufficientError("A review needs an authenticated person.")
+    actor = _reviewer_actor()
     await require_fleet()
     org, ns, key = input.org, input.namespace, target[1]
     with own_write_reads():
@@ -655,10 +723,15 @@ async def handle_stewardship_review(input: StewardshipReviewInput) -> Stewardshi
     if live.unavailable is not None:
         raise ValidationError(_UNAVAILABLE.format(key=key))
     fallback = _fallback(rows)
-    # Read before the writes: the answer needs it, and no read follows the insert.
-    standing = await _standing(org, ns, [assigned.steward, fallback])
+    # Read before the writes: the answer needs them, and no read follows the insert.
+    standing, counts = await asyncio.gather(
+        _standing(org, ns, [assigned.steward, fallback]), _open_marks(org, ns, [target])
+    )
+    # A document's review stores the revision it read; a memory has none.
+    revision = -1
     if target[0] == "document":
         version = _document_version(input, live)
+        revision = live.revision
     else:
         version = await _attest_or_revoke(input, target)
     newest = next((to_naive_utc(r["at"]) for r in own if r["event"] == "review"), None)
@@ -666,13 +739,15 @@ async def handle_stewardship_review(input: StewardshipReviewInput) -> Stewardshi
         result=input.result,
         sha256=input.if_match_sha256,
         target_version=version,
-        actor=label_actor(),
+        actor=actor,
         at=rules.next_at(_now_ms(), newest),
+        target_revision=revision,
     )
     # The head the review binds: the content read strongly (`_attest_or_revoke`, or the
-    # document's head), at the version that holds it.
-    head = rules.Head(content_sha256=review.sha256, version=version)
-    item = _item(target, assigned, review, head, standing, fallback, naive_utc_now())
+    # document's head), at the version that holds it and, for a document, the revision
+    # the row stores, so the item answered never reads as rewritten since this review.
+    head = rules.Head(content_sha256=review.sha256, version=version, revision=live.revision)
+    item = _item(target, assigned, review, head, standing, fallback, naive_utc_now(), counts)
     await store.insert_event(
         store.review_row(
             org,
@@ -682,10 +757,22 @@ async def handle_stewardship_review(input: StewardshipReviewInput) -> Stewardshi
             result=review.result,
             sha256=review.sha256,
             target_version=review.target_version,
+            target_revision=review.target_revision,
             actor=review.actor,
         )
     )
     return StewardshipReviewOutput(item=item)
+
+
+def _reviewer_actor() -> str:
+    """The name a review is recorded under, case-folded as a usage label is: a person's
+    token, else the single user deciding from the HTTP op transport. Anyone else is
+    refused: a review says a person read the text."""
+    if person() is not None:
+        return label_actor()
+    if you := single_user_person():
+        return trust.fold_principal(trust.actor_for(you, is_service_account=False))
+    raise AuthInsufficientError("A review needs an authenticated person.")
 
 
 def _document_version(input: StewardshipReviewInput, live: rules.Head) -> int:

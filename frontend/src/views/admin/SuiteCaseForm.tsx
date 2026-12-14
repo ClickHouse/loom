@@ -7,10 +7,12 @@ import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import type { SuiteCase, SuiteCaseKind } from "../../api/suites";
 import { confirmAction } from "../../components/ConfirmDialog";
+import { PageLink } from "../../components/PageLink";
 import { ChoiceGroup, fieldError } from "../../components/ui";
 import { Modal, ModalFooter } from "../../components/ui/Modal";
+import { useIdentity, type View } from "../../lib/state";
 import { caseErrors, sameCase, type CaseErrors } from "../../lib/suiteChanges";
-import { KINDS } from "./SuiteCase";
+import { KINDS } from "../../lib/suiteCaseWords";
 
 const KIND_HINTS: Record<SuiteCaseKind, string> = {
   expect: "The answer must show the expected behaviour.",
@@ -117,26 +119,69 @@ export function CaseFields({
           {...fieldError(`${id}withdrawn-error`, errors.withdrawn)}
         />
       )}
-      {value.origin.length > 0 && <OriginRuns origin={value.origin} />}
+      <Origins origin={value.origin} />
     </div>
   );
 }
 
-/** The origin runs the server served this caller, as text: a run of another namespace is
- *  not a link this page can promise opens. The server sets them; the page does not. */
-function OriginRuns({ origin }: { origin: SuiteCase["origin"] }) {
-  return (
-    <div>
-      <div className="text-xs text-text-muted">Origin runs</div>
-      <ul aria-label="Origin runs" className="m-0 list-none p-0">
-        {origin.map((o) => (
-          <li key={`${o.namespace}/${o.run_id}`} className="break-all font-mono text-xs">
-            {o.namespace} / {o.run_id}
-          </li>
-        ))}
-      </ul>
-    </div>
+/** The runs and the reports a case was written from, the runs first: each id is the link
+ *  to its run on the Runs page or to its report in the Review queue's Reports tab, in the
+ *  entry's namespace, which is named beside an entry of another one. A kind with no entry
+ *  has no list. The server serves an entry only to a caller who can read its run or its
+ *  report, and the page sets no origin. */
+export function Origins({ origin }: { origin: SuiteCase["origin"] }) {
+  const home = useIdentity().namespace;
+  const runs: OriginEntry[] = origin.flatMap((o) =>
+    o.run_id ? [{ id: o.run_id, namespace: o.namespace, view: "runs", query: { run: o.run_id } }] : [],
   );
+  const reports: OriginEntry[] = origin.flatMap((o) =>
+    o.report_id
+      ? [
+          {
+            id: o.report_id,
+            namespace: o.namespace,
+            view: "admin:review_queue",
+            query: { tab: "reports", report: o.report_id },
+          },
+        ]
+      : [],
+  );
+  const lists: Array<[string, OriginEntry[]]> = [
+    ["Origin runs", runs],
+    ["Origin reports", reports],
+  ];
+  return (
+    <>
+      {lists
+        .filter(([, entries]) => entries.length > 0)
+        .map(([label, entries]) => (
+          <div key={label}>
+            <div className="text-xs text-text-muted">{label}</div>
+            <ul aria-label={label} className="m-0 list-none p-0 text-xs">
+              {entries.map((entry) => (
+                <li
+                  key={`${entry.namespace}/${entry.id}`}
+                  className="flex flex-wrap items-baseline gap-x-2 wrap-anywhere"
+                >
+                  <PageLink view={entry.view} query={entry.query} namespace={entry.namespace}>
+                    {entry.id}
+                  </PageLink>
+                  {entry.namespace !== home && <span className="font-mono text-text-muted">{entry.namespace}</span>}
+                </li>
+              ))}
+            </ul>
+          </div>
+        ))}
+    </>
+  );
+}
+
+/** One origin entry as the page that opens it. */
+interface OriginEntry {
+  id: string;
+  namespace: string;
+  view: View;
+  query: Record<string, string>;
 }
 
 /** The case dialog: a case being added (`suiteCase` null) or edited. Saving records an

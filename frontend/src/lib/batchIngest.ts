@@ -18,7 +18,8 @@ import {
 import { titleKey } from "./collections";
 import { ApiError } from "./errors";
 import { errorLine, humanizeError } from "./errorWords";
-import { FollowLost, fileVerdict, ingestClock, ingestFile, titleFromName } from "./fileIngest";
+import { FollowLost, fileVerdict, heldBySuite, ingestClock, ingestFile, ingestStep, titleFromName } from "./fileIngest";
+import { CREATE_ONLY } from "./guardedWrite";
 
 /** A batch's jobs open at once (queued or running), across all its namespaces. */
 export const BATCH_OPEN = 3;
@@ -41,6 +42,7 @@ export type RowState =
   | "done"
   | "partial"
   | "failed"
+  | "suite_held" // a required regression suite holds its text: stored once results are recorded
   | "skipped"
   | "not_sent" // stopped: never sent, or its job cancelled
   | "next" // past one upload's limits: Upload the next files sends it
@@ -386,8 +388,9 @@ async function sendRow(start: BatchRow, opts: BatchOptions): Promise<void> {
         allow_partial: opts.fields.allow_partial,
         // A new source publishes only while none is live: a second job for it (a retry
         // after a lost answer) fails instead of publishing twice. A replacement publishes
-        // over whatever is live, as the one-file Replace does.
-        ...(row.replaces ? {} : { expected_revision: 0 }),
+        // over whatever is live: the list serves no revision to guard it with (the one-file
+        // Replace is guarded).
+        ...(row.replaces ? {} : CREATE_ONLY),
       },
       (line, phase) => {
         uploading = phase === "upload";
@@ -470,6 +473,9 @@ function ended(status: KnowledgeIngestStatus, row: BatchRow): Partial<BatchRow> 
     return { state: "partial", line: `Not read: ${lost}` };
   }
   if (status.state === "cancelled") return { state: "not_sent", line: "Stopped" };
+  // Nothing is wrong with the file, and sending it again changes nothing until results
+  // exist: its line keeps the address, the suite and the hash.
+  if (heldBySuite(status)) return { state: "suite_held", line: ingestStep(status) };
   if (status.error_code === "revision_conflict" && !row.replaces)
     return { state: "skipped", line: "A document with this source is already here" };
   return { state: "failed", line: status.error_message || "The file could not be read" };

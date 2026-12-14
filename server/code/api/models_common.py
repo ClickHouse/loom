@@ -5,11 +5,12 @@ and the serializer helpers that keep a disclosure off the wire until it fired.
 from __future__ import annotations
 
 import re
-from typing import Any
+from typing import Any, Literal, Self
 
 from pydantic import (
     BaseModel,
     Field,
+    PrivateAttr,
     SerializerFunctionWrapHandler,
     model_serializer,
     model_validator,
@@ -36,6 +37,30 @@ class _CodeIdentity(BaseModel):
     user_id: str = "-"
     # trace attribution: which integration is calling (clickgap|claude-code|…)
     consumer: str = ""
+
+
+class _KeepsNamedNamespace(BaseModel):
+    """Keeps the model's `namespace` as the request named it. The transport fills an
+    absent `namespace` with the code plane's default only after validation
+    (`gates.with_target`), so a read given `repo_group` leads with the member the caller
+    named (`groups.scope_of`), never with that default, and a report over every readable
+    repository is not narrowed to it (`code.agent_use`)."""
+
+    _named_namespace: str = PrivateAttr(default="")
+
+    @model_validator(mode="after")
+    def _keep_named_namespace(self) -> Self:
+        self._named_namespace = present(getattr(self, "namespace", "")) or ""
+        return self
+
+    @property
+    def named_namespace(self) -> str:
+        """The namespace the request named, '' when it named none."""
+        return self._named_namespace
+
+
+class _NamedNamespace(_CodeIdentity, _KeepsNamedNamespace):
+    """The identity block, with `namespace` kept as the request named it."""
 
 
 class _ResultLessons(BaseModel):
@@ -94,6 +119,22 @@ class _LessonsOut(BaseModel):
     # How many rows about those files the lessons' token cap or a cut left out, with
     # the rows another row read for the answer supersedes.
     lessons_left_out: int = 0
+
+
+class CodeDecisionRef(BaseModel):
+    """One decision or constraint a code answer cites: a row `memory.for_file` lists for a
+    path (`via: path`), or a decision a linked run recorded (`via: run`)."""
+
+    memory_key: str
+    # The namespace that holds the row: the repository's trunk code namespace for a
+    # path-linked row.
+    namespace: str
+    kind: Literal["decision", "constraint"] = "decision"
+    # The row as `memory.for_file` prints it (at most 300 characters).
+    line: str = Field(default="", max_length=300)
+    via: Literal["path", "run"] = "path"
+    # The run that recorded it; '' for a path-linked row.
+    run_id: str = ""
 
 
 class _PrPostImage(BaseModel):

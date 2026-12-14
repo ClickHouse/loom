@@ -499,7 +499,8 @@ capture at the end) and skills on top of the MCP tools:
 
 ```bash
 claude plugin marketplace add ClickHouse/loom
-claude plugin install loom@loom
+claude plugin marketplace update loom
+claude plugin install clickhouse-loom@loom
 ```
 
 On a single-user server on this machine, keep the default server URL and leave the token

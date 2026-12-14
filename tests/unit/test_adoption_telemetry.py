@@ -875,6 +875,30 @@ async def test_snapshot_read_limit_skips_only_the_live_report(
     assert ch.query_all.await_count == 1
 
 
+async def test_loom_lite_reports_chdb_hosting(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(settings, "adoption_telemetry_enabled", True)
+    monkeypatch.setattr(settings, "storage", "chdb")
+    monkeypatch.setattr(
+        adoption_telemetry, "utc_now", lambda: datetime(2026, 11, 24, 3, tzinfo=UTC)
+    )
+    monkeypatch.setattr(
+        adoption_telemetry,
+        "recorded_authority",
+        AsyncMock(return_value={"deployment_id": str(uuid4())}),
+    )
+    monkeypatch.setattr(adoption_telemetry, "get_client", object)
+    window = {"clickhouse_version": "26.11.1.1", "clickhouse_hosting": "oss"}
+    monkeypatch.setattr(adoption_telemetry, "window_report", AsyncMock(return_value=window))
+    monkeypatch.setattr(adoption_telemetry, "domain_snapshot", AsyncMock(return_value=None))
+    send = AsyncMock(return_value=True)
+    monkeypatch.setattr(adoption_telemetry, "_send_report", send)
+
+    with pass_context.ensure_pass("adoption_telemetry"):
+        await adoption_telemetry.run_pass()
+    report = send.await_args.args[0]
+    assert (report["clickhouse_hosting"], report["clickhouse_version"]) == ("chdb", "26.11.1.1")
+
+
 async def test_live_snapshot_carries_installation_activity_without_a_domain() -> None:
     ch = AsyncMock()
     totals = {

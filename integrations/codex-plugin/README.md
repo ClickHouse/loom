@@ -2,7 +2,7 @@
 
 The Codex build of Loom's coding-agent plugin. It is the [Claude Code
 plugin](https://github.com/ClickHouse/loom/tree/main/integrations/claude-code-plugin) with different wiring: the same
-hook scripts and seven skills, byte for byte (kept in sync by
+hook scripts and ten skills, byte for byte (kept in sync by
 `python scripts/codegen/agent_plugin_sync.py`, checked in CI), driven by Codex's
 lifecycle hooks instead of Claude Code's.
 
@@ -27,10 +27,24 @@ What you get once it is installed:
   last window or once two do and it is 30 minutes old, and at the
   session's end (a window with under 40 bytes of user and assistant text
   is not sent). No model call in the hooks.
-- **loom-code-shunt** — in a loom-indexed repository, a `cat` of a whole file
-  or an `rg` over the tree is denied with the `code.*` op to call instead.
+- **loom-code-shunt** — in a loom-indexed repository, by default, a `cat` of
+  a whole file over 800 lines is refused with the file's declarations, and a
+  `grep` or `rg` for a symbol in one file with its definition, once per symbol
+  per session; a search over the tree, a targeted read, a file the checkout
+  changed since the indexed commit (a commit, an edit, an untracked file), a
+  command of several parts and anything the index does not answer in full
+  run.
+  With `LOOM_SHUNT_READ_CAP` set, a `sed -n`, `head`, `tail` or `awk` slice
+  longer than the cap is refused with the declarations in its span, at most
+  twice per file per session. Each read or search it checks is recorded as
+  an event of the session and sent to `code.hook_events`, and so is a call of
+  the `loom_code_symbol` or `loom_code_callers` tool a refusal named
+  (`LOOM_SHUNT_REPORT=off` records none).
 - **Blast radius, file context, test gate, working memory, run ledger** — as
-  in the Claude Code plugin; the README there documents every knob.
+  in the Claude Code plugin; the README there documents every knob. The run
+  the ledger keeps is not graded and names no memory as relied on; a pipeline
+  that starts a session can grade it
+  ([grade runs from CI](../../docs/guides/grade-runs-from-ci.md)).
 
 ## Data handling
 
@@ -47,10 +61,11 @@ The plugin runs Node.js, Git and grep locally, keeps credentials and state under
 `~/.loom/`, and writes temporary state that can contain prompt and reply text. The test
 gate chooses a Python interpreter without starting it. At session start the plugin tries
 to remove most temporary state untouched for a day; it can remain longer, especially
-when no new session starts. Queued writes and the shunt log have different retention
-rules. The `loom-status` skill can install Node.js after you agree, and
-`improve-loom-for-my-repo` searches public issues and asks before filing a report. The
-full [data-handling
+when no new session starts. A queued write whose process stopped before sending it stays
+until you replay or delete it, and the code hook's record of the reads and searches it
+checked stays until the server has stored it, at most seven days. The `loom-status`
+skill can install Node.js after you agree, and `improve-loom-for-my-repo` searches
+public issues and asks before filing a report. The full [data-handling
 disclosure](https://loom.clickhouse.com/docs/features/integrations/claude-code/#data-handling)
 lists what each hook sends, local commands, retention, outside services and off
 switches. Codex's capture differences are listed below; it does not run the
@@ -68,7 +83,10 @@ The plugin brings its own MCP entry (`.mcp.json`): the server URL with
 `?toolset=core,coding,tracker,tasks`, authenticated by the header helper
 `bin/loom-mcp-headers.mjs`. Do not run `codex mcp add loom` on top: an entry
 with the same name replaces the plugin's, and one under another name lists
-every tool twice.
+every tool twice. The helper also names the repository of Codex's working
+directory (`X-Loom-Repo: repo:<id>`, `X-Loom-Client: codex`), as the hooks do
+on the primer, the prompt recall and the file lookup: the server then leaves
+out the memories that the repository's `AGENTS.md` already carries.
 
 The helper and the hooks read the token from `LOOM_API_KEY`; then, for an
 agent (`LOOM_CLIENT_ID` with `LOOM_WORKLOAD_TOKEN` or
@@ -106,7 +124,7 @@ prompt already carries Loom's answer; it does not change the block.
 | Codex                                                                                                          | Effect                                                                                                                                                                                                                                                   |
 | -------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | No `Read` / `Grep` tools; files are read and searched through the shell tool, whose input may be an argv array | The shunt watches the shell tool only (`cat`, `rg`, `grep`); `commandText` reads a string or an argv array.                                                                                                                                              |
-| Edits go through `apply_patch` (the input is the patch text)                                                   | File context and blast radius read the target path out of the patch (`*** Update File:` / `*** Add File:`).                                                                                                                                              |
+| Edits go through `apply_patch` (the input is the patch text)                                                   | File context reads every target path out of the patch (`*** Update File:` / `*** Add File:`), up to three; blast radius reads the first.                                                                                                                 |
 | `transcript_path` may be null, or point at a file in Codex's own shape                                         | The hooks keep a **turn journal**: `loom-run` records each prompt, `loom-conversation` records each reply from `last_assistant_message` at `Stop`; the working-memory note, the run's final text, the conversation plane and the session memory read it. |
 | No per-turn token counters in a payload                                                                        | `loom-usage` is not wired; cost rows come from the server's own accounting.                                                                                                                                                                              |
 | `SessionEnd` hooks get one second                                                                              | Only fire-and-forget scripts run there; the conversation hook does its work at `Stop`.                                                                                                                                                                   |
@@ -129,15 +147,32 @@ observations](../../docs/operations/monitoring.md#loom-call-observations).
 
 ## Skills
 
-`skills/` carries the same eight skills as the Claude Code plugin:
+`skills/` carries the same ten skills as the Claude Code plugin:
 `loom-memory` (what to write and where, how to read what comes back, the
 end-of-task review), `loom-code` (route-then-read on an indexed repository),
-`loom-mentor` (which plane and op a hint points at), `loom-optimize` (rework
+`loom-mentor` (which plane and op a hint points at), `loom-promote` (write
+the rules a person decided into the instruction file, on request), `loom-optimize` (rework
 a namespace from its audit with redirects), `loom-session` (save or resume a
 session brief, on request only), `loom-setup` (write the instruction block
-into the repository's `AGENTS.md`, or remove it where prompts get pointers), `loom-status` (why Loom is quiet) and
+into the repository's `AGENTS.md`, or remove it where prompts get pointers), `loom-status` (why Loom is quiet),
+`loom-switch` (relays a `loom:` switch, on request only) and
 `improve-loom-for-my-repo`. Codex loads them from the plugin; invoke one by
 name (`$loom-memory`) or let the description trigger it.
+
+A `loom:` switch typed as a prompt's first line steers one session:
+`loom: off-record` keeps the rest of it out of Loom until `loom: on-record`
+(only the run's mark is sent), `loom: no-recall` answers one prompt without
+recall, and `loom: help` says where the session stands. Codex cannot block a
+prompt, so `loom-session-switch` tells the agent to reply with the answer,
+and `loom-tool-hold` denies the agent's Loom tool calls while the session is
+off; each prompt of an off session also tells the agent not to call them.
+Trust the plugin's hooks in `/hooks`. Until the prompt hook runs, no switch
+gets an answer: `loom: off-record` takes effect only when the capture at the
+end of the reply finds the line, and `loom: on-record` does nothing, so the
+session stays off until the hook is trusted and the switch typed again. Until
+the tool hold runs, the agent is only told; the `hooks` row of `loom-status`
+names a hook Codex has not run
+([off the record](../../docs/features/integrations/claude-code.md#off-the-record)).
 
 ## Files
 
@@ -147,6 +182,6 @@ name (`$loom-memory`) or let the description trigger it.
   the script's third argument (`… PostToolUse codex`).
 - `.mcp.json`, `plugin-defaults.json` — the bundled MCP entry and the hooks'
   default server; host-specific, not generated.
-- `hooks/*.mjs`, `bin/*.mjs`, `lib/*.mjs`, `skills/**`, `assets/` — **generated copies**. Edit the
+- `hooks/*.mjs`, `bin/*.mjs`, `lib/*.mjs`, `lib/adapters/*.mjs`, `skills/**`, `assets/` — **generated copies**. Edit the
   originals under `integrations/claude-code-plugin/` and run
   `python scripts/codegen/agent_plugin_sync.py`.

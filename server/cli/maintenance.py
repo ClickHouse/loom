@@ -171,7 +171,8 @@ def _add_reextract_parser(sub: Any) -> None:
         "reextract",
         help="Replay a namespace's raw evidence (memory.set_from_messages turns) through a "
         "running server's write path into ANOTHER namespace — the current extractor over "
-        "the stored transcripts; the source is never written.",
+        "the stored transcripts; the source is never written. To check documents for "
+        "hidden text, see `loom docs recheck-hidden`.",
     )
     p_rx.add_argument("--org", required=True)
     p_rx.add_argument("--namespace", required=True, help="Source namespace (read only)")

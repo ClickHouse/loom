@@ -133,6 +133,12 @@ def _source_of(hit: Any) -> str:
     return getattr(hit, "source", "fact") or "fact"
 
 
+def is_tier0(hit: Any) -> bool:
+    """An exact computed or resolved answer (`_TIER0_SOURCES`): served on top of the
+    `top_k` rows a search ranks, never counted among them."""
+    return _source_of(hit) in _TIER0_SOURCES
+
+
 def _rank_of(hit: Any) -> float:
     return float(getattr(hit, "rank_score", 0.0) or 0.0)
 
@@ -309,11 +315,7 @@ def cap_chunk_share(
 def keeps_served_place(hit: Any) -> bool:
     """A row a step that reorders the served rows leaves where it is: computed evidence or
     an observation, a governed definition, and a row `code_change.holds_place` names."""
-    return (
-        _source_of(hit) in _TIER0_SOURCES
-        or bool(getattr(hit, "governed", False))
-        or code_change.holds_place(hit)
-    )
+    return is_tier0(hit) or bool(getattr(hit, "governed", False)) or code_change.holds_place(hit)
 
 
 def session_of_hit(hit: Any) -> str:
@@ -477,8 +479,8 @@ def assemble_context_block(
     if not pool:
         return []
 
-    tier0 = [h for h in pool if _source_of(h) in _TIER0_SOURCES]
-    rest = [h for h in pool if _source_of(h) not in _TIER0_SOURCES]
+    tier0 = [h for h in pool if is_tier0(h)]
+    rest = [h for h in pool if not is_tier0(h)]
 
     # Session summaries (source="summary") and pre-built entity summaries
     # (source="entity_summary") are additive dense candidates: calibrate their

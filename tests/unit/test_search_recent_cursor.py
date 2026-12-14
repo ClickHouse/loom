@@ -19,6 +19,7 @@ from typing import Any
 import pytest
 
 from server.core import errors
+from server.core.cursor_envelope import filters_digest
 from server.core.datetimes import parse_iso_dt
 from server.knowledge.api.models_knowledge import KnowledgeSearchOutput
 from server.knowledge.app import knowledge_search as ks
@@ -511,6 +512,26 @@ async def test_a_document_served_at_a_page_edge_is_left_out_at_its_other_version
     assert check.params["c_version"] == 2
 
 
+async def test_a_document_whose_newer_version_is_dated_earlier_answers_on_one_page(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`twice` holds two live versions and the one written last is dated earlier. One
+    read holds both, and the page ends between them: `twice` answers at its version
+    dated latest, on the first page. Fails when the read drops that version for the one
+    written last, whose place is past the page: the next page then reads the dropped
+    version as an answer already given, and `twice` is on no page."""
+    rows = [
+        _page_row("twice", 20, version=1),
+        _page_row("b", 15),
+        _page_row("c", 12),
+        _page_row("twice", 10, version=2),
+        _page_row("e", 5),
+    ]
+    _paged(monkeypatch, rows)
+    pages = await _pages(2)
+    assert pages == [[("n", "twice"), ("n", "b")], [("n", "c"), ("n", "e")]]
+
+
 async def test_more_refused_versions_of_one_date_than_a_page_reads_do_not_stop_the_paging(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -843,7 +864,7 @@ def test_the_digest_is_of_the_filters_in_a_canonical_form() -> None:
     assert ks._cursor_digest(base) == ks._cursor_digest(same)
     assert len(ks._cursor_digest(base)) == 64
     assert ks._cursor_digest(base) != ks._cursor_digest(_input(tags=["a", "b"], since_seconds=60))
-    assert search_cursor.filters_digest({"a": [1, 2]}) != search_cursor.filters_digest({"a": [12]})
+    assert filters_digest({"a": [1, 2]}) != filters_digest({"a": [12]})
     # A position round-trips through the text, whatever its address holds.
     position = (datetime(2024, 3, 9, 9), "n", "docs/é|  #1", 3)
     assert search_cursor.decode(search_cursor.encode(position, DIGEST), DIGEST) == position

@@ -12,7 +12,7 @@ from typing import Any
 from fastapi import HTTPException
 
 from server.code.app.member_writes import assert_own_row
-from server.core import pg
+from server.core import org_quota, pg
 from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from server.core.errors import ChecksRequiredError, ValidationError
@@ -26,7 +26,7 @@ from server.memory.api.models_crud import (
     MemorySetInput,
     MemorySetOutput,
 )
-from server.memory.app import blacklist_guard, pg_admission
+from server.memory.app import blacklist_guard, pg_admission, scan_ceiling
 from server.memory.app import provenance as app_provenance
 from server.memory.app.reused_vectors import ReusedVectors
 from server.memory.app.set_commit import (
@@ -47,14 +47,17 @@ from server.memory.app.set_commit import (
 )
 from server.memory.domain import lock as _lock
 from server.memory.domain import provenance as _prov
+from server.memory.domain import review_policy
+from server.memory.domain.entity_sentinels import PARSE_FAILED_SENTINEL
 from server.memory.domain.expire_reasons import carried_reason
 from server.memory.domain.files import files_for_set
 from server.memory.domain.graph_quality import canonical_entities
 from server.memory.domain.procedural_contract import retype_for as _procedural_retype
+from server.memory.domain.resolved_head import stale_hash_refusal
 from server.memory.domain.value_shape import value_shape_advisories
-from server.memory.store import key_write_lock, pg_memory
+from server.memory.store import key_write_lock, pg_memory, review_gate
 from server.memory.store.lifecycle import finish_followups
-from server.memory.store.pg_memory import AdmissionContendedError, HeadMoved
+from server.memory.store.pg_memory import ContendedBeforeCommitError, HeadMoved
 from server.memory.store.rows import next_version, version_over
 from server.observability import degradations
 from server.settings import settings
@@ -162,7 +165,8 @@ def _pinned_dry_run_output(
 async def handle_memory_set(
     input: MemorySetInput, *, op: str = "memory.set", retry_what: str = "the write"
 ) -> MemorySetOutput:
-    """Count the write outcome for every terminal shape, then delegate.
+    """Count the write outcome for every terminal shape, then delegate; a write that stored
+    a row flags its namespace's scan ceiling (`scan_ceiling.flag_write`).
 
     Successful shapes are counted inside `_handle_memory_set` where the conflict
     verdict is known. Failures are counted here so a branch added later cannot
@@ -182,12 +186,12 @@ async def handle_memory_set(
             # only 5xx is infrastructure, so a policy problem never points the operator at
             # infrastructure.
             outcome = "rejected" if 400 <= e.status_code < 500 else _WRITE_OUTCOME_UNMAPPED
-        count_write(input.namespace, outcome)
+        count_write(outcome)
         raise
     except ChecksRequiredError as e:
         # A required suite's refusal is the namespace's rule, not a failure of the store.
         # The request carried the held value, so the hash of a `high` row is its own.
-        count_write(input.namespace, "rejected")
+        count_write("rejected")
         e.mark_value_carried()
         raise
     except Exception:
@@ -195,13 +199,15 @@ async def handle_memory_set(
         # exceptions or a bare RuntimeError, and the repository and namespace_types modules
         # raise no HTTPException at all. Counted here so a ClickHouse outage shows as
         # `error`, then re-raised untouched — this is an accounting hook, not error handling.
-        count_write(input.namespace, _WRITE_OUTCOME_UNMAPPED)
+        count_write(_WRITE_OUTCOME_UNMAPPED)
         raise
     # A base64, double-encoded or over-cap value is stored as given (a value is a value) and
     # the response says so once per shape, so the agent can fix its side.
     advisories = value_shape_advisories(input.value, input.memory_type)
     if advisories:
         out.advisories = [*out.advisories, *advisories]
+    if not out.noop:  # a merge or a dry run stores nothing
+        scan_ceiling.flag_write(input.org, input.namespace)
     return out
 
 
@@ -460,7 +466,7 @@ async def _set_prepare_value(w: _SetWrite) -> None:
     _sens_tags = sensitivity_tags(effective_sensitivity, input.tags or [])
     if _sens_tags:
         input = input.model_copy(update={"tags": [*(input.tags or []), *_sens_tags]})
-        count_attribute_tags(input.namespace, _attr_tags)
+        count_attribute_tags(_attr_tags)
     w.input = input
     w.serialized_value = serialized_value
     w.new_sha = new_sha
@@ -475,16 +481,19 @@ async def _set_prepare_value(w: _SetWrite) -> None:
 async def _set_check_if_match(w: _SetWrite) -> None:
     """Phase 5 of memory.set: the if_match_sha256 precondition (409 PRECONDITION_FAILED).
 
-    A hash re-reads strongly. Absence uses the strong head already guarded under the
-    key lock, keeping an expired physical row for exact commit admission.
+    Under Postgres a hash is checked against the strong head the guards checked, which the
+    commit holds the write to (`commit_set_rows`); on ClickHouse it re-reads strongly under
+    the key lock. Absence uses the head the guards checked, keeping an expired physical row
+    for exact commit admission.
     """
     input, existing = w.input, w.existing
-
+    if not input.if_match_sha256:
+        return
     if input.if_match_sha256 == "absent":
         expires_at = getattr(existing, "expires_at", None)
         if existing is None or (expires_at is not None and expires_at <= naive_utc_now()):
             return
-    elif input.if_match_sha256:
+    elif not pg.enabled():
         import server.memory.store as memory_repo
 
         existing = await memory_repo.get_by_key(
@@ -503,21 +512,21 @@ async def _set_check_if_match(w: _SetWrite) -> None:
             strong=True,
             scope=request_scope(),
         )
-    else:
-        return
     current_sha = served_sha256(existing)
     if current_sha != input.if_match_sha256:
-        raise HTTPException(
-            status_code=409,
-            detail={
-                "code": "PRECONDITION_FAILED",
-                "message": (
-                    f"if_match_sha256 does not match current row (current_sha256={current_sha!r})"
-                ),
-                "current_sha256": current_sha,
-            },
-        )
+        raise stale_hash_refusal(existing, current_sha)
     w.existing = existing
+
+
+def _head_entities(w: _SetWrite) -> list[str]:
+    """The entities a write that sends none takes from the head it replaces when it keeps
+    the head's text, as a revision that keeps its value does, so the entity worker does not
+    tag the same text again. The parse-failure mark is not taken: it is about the model's
+    replies, not the text, and an empty list lets the worker try again."""
+    existing = w.existing
+    if existing is None or existing.content_sha256 != w.new_sha:
+        return []
+    return [e for e in existing.entities if e != PARSE_FAILED_SENTINEL]
 
 
 def _set_build_memory_row(w: _SetWrite) -> None:
@@ -615,8 +624,8 @@ def _set_build_memory_row(w: _SetWrite) -> None:
         # `empty(loom.memory.entities)`, so a row without the caller's entities looks
         # unentitied to the entity_extractor worker, which re-extracts, finds nothing for a
         # short value, and writes its `["_none_"]` sentinel to BOTH tables — destroying the
-        # caller's entities.
-        "entities": canonical_entities(input.entities or []),
+        # caller's entities. The caller's, else the head's when the text is unchanged.
+        "entities": canonical_entities(input.entities or []) or _head_entities(w),
         # The caller's files, else those the value names, else the row's.
         "files": files_for_set(input.files, input.value, serialized_value, existing),
         "concepts": [],
@@ -632,11 +641,19 @@ def _set_build_memory_row(w: _SetWrite) -> None:
         # from the live row; the builder resets the ones about the old value.
         import server.memory.store as memory_repo
 
-        memory_row = memory_repo.build_revision_row(existing, memory_row)
+        memory_row = memory_repo.build_revision_row(
+            existing,
+            memory_row,
+            capture_origin=app_provenance.revision_capture_origin(
+                str(existing.content_sha256 or ""), str(memory_row.get("content_sha256") or "")
+            ),
+        )
     else:
         import server.memory.store as memory_repo
 
-        memory_row = memory_repo.build_first_version_row(memory_row, now=now_naive)
+        memory_row = memory_repo.build_first_version_row(
+            memory_row, now=now_naive, capture_origin=app_provenance.capture_origin()
+        )
     w.memory_id = memory_id
     w.had_existing_row = had_existing_row
     w.writer_actor = writer_actor
@@ -699,7 +716,7 @@ async def _memory_set_phases(input: MemorySetInput) -> MemorySetOutput:
             return await _memory_set_once(input.model_copy(), embedder=embedder)
         except HeadMoved:
             continue
-    raise AdmissionContendedError(f"{input.memory_key!r} kept changing during this write")
+    raise ContendedBeforeCommitError(f"{input.memory_key!r} kept changing during this write")
 
 
 async def _verdict_generations(w: _SetWrite) -> dict[tuple[str, str], int]:
@@ -723,6 +740,9 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
 
     _cfg_task, head = await _set_fetch_existing(input)
     existing = head if head is not None and head.tombstoned_at is None else None
+    if existing is None and not input.dry_run:
+        # A new live head: refused at the org's limit before anything is embedded.
+        await org_quota.refuse(input.org, org_quota.MEMORIES, 1)
 
     # Same key, same bytes → a reinforcement. A lock or a pin refuses a changed value before
     # anything is embedded.
@@ -739,17 +759,65 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
         existing=existing,
         expires_at=expires_at,
         restated=_restated,
+        head=head,
     )
     if pg.enabled():
         # Before the guards: what they checked is what the commit holds the write to.
         w.policy = await pg_memory.policy_generations(input.org)
+    review, rules = await _review_outcome(w, ch)
+    # The commit check of this pass reads the rule no second time.
+    with review_policy.known(rules):
+        out = await _set_decided(w, ch, _cfg_task, embedder, review=review)
+    if review and _waits_for_review(out):
+        out.advisories = [review_policy.SET_ADVISORY, *out.advisories]
+    return out
+
+
+async def _review_outcome(w: _SetWrite, ch: Any) -> tuple[bool, review_policy.Rules]:
+    """What the namespace's review rule makes of the write, once a pass: whether it
+    continues as a proposal, and the rule read for it ({} for a write the rule does not
+    cover). Under the rule a covered write is stored as a proposal, as a write that sent
+    `proposed` is; a restatement of the served row is stored as it is. A failed read
+    refuses the write with 503. A write that sent `proposed` itself reads no rule: its
+    row is never one the commit check judges."""
+    input = w.input
+    writer = review_gate.writer()
+    if input.proposed or not review_policy.decides(
+        writer, input.user_id, input.session_id, dry_run=input.dry_run
+    ):
+        return False, {}
+    rules = await review_gate.rule_of(ch, input.org, input.namespace)
+    rule = rules[(input.org, input.namespace)]
+    if not review_policy.proposes(rule, w.existing, w.restated):
+        return False, rules
+    w.input = input.model_copy(update={"proposed": True})
+    return True, rules
+
+
+def _waits_for_review(out: MemorySetOutput) -> bool:
+    """Whether the answer is of a row stored as a proposal, or of a dry run of one: a
+    merge, a duplicate and a rejection add no served content."""
+    if out.dry_run:
+        return out.conflict_verdict not in ("merge", "duplicate", "rejected")
+    return out.status == "proposed"
+
+
+async def _set_decided(
+    w: _SetWrite, ch: Any, _cfg_task: Any, embedder: Any, *, review: bool
+) -> MemorySetOutput:
+    """The phases of a pass once the review rule's outcome is known. `review`: the rule
+    stores the write as a proposal, so a key that holds a fact refuses it after the
+    refusals a direct write meets."""
+    input, head = w.input, w.head
     await _set_prepare_value(w)
-    if input.proposed:
+    if input.proposed and not review:
         await _refuse_proposal_over_fact(input)
     await _set_check_if_match(w)
+    if review:
+        await _refuse_proposal_over_fact(input, review=True)
     if input.if_match_sha256:
-        # The precondition was read under the key lock just now: the version is drawn
-        # after it, so only a delete that lands after the check is above it (write_fence).
+        # The precondition's head was read under the key lock: the version is drawn after
+        # it, so only a delete that lands after the read is above it (write_fence).
         w.version = next_version()
     # Above the head it writes over, one from a replica whose clock is ahead included:
     # under Postgres the commit keeps the newer head, a delete's tombstone too.
@@ -769,6 +837,7 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
     await _set_embed(w, embedder)
 
     deadline = time.monotonic() + settings.pg_admission_deadline_ms / 1000
+    w.admission_deadline = deadline
     while True:
         if pg.enabled() and w.peer_rows is None:
             w.generations = await _verdict_generations(w)
@@ -800,7 +869,7 @@ async def _memory_set_once(input: MemorySetInput, *, embedder: Any = None) -> Me
             # Writes that are each other's peers commit one at a time; past the
             # deadline the namespace is busier than its admissions can follow.
             if time.monotonic() >= deadline:
-                raise AdmissionContendedError(
+                raise ContendedBeforeCommitError(
                     f"commits to {input.namespace!r} kept changing this write's verdict"
                 ) from None
             _set_build_memory_row(w)  # the next verdict stamps a fresh row
@@ -836,10 +905,11 @@ def _stamp_lifecycle(
     return ""
 
 
-async def _refuse_proposal_over_fact(input: MemorySetInput) -> None:
+async def _refuse_proposal_over_fact(input: MemorySetInput, *, review: bool = False) -> None:
     """A proposal may not land on a key that holds an established fact under any identity of
     the namespace — same-key supersession would retire that fact in favour of an untested
-    one."""
+    one. `review`: the namespace's review rule made the write a proposal, and the refusal
+    names the correction."""
     import server.memory.store as memory_repo
 
     held = await memory_repo.key_holds_established_fact(
@@ -850,7 +920,9 @@ async def _refuse_proposal_over_fact(input: MemorySetInput) -> None:
             status_code=409,
             detail={
                 "code": "KEY_HOLDS_FACT",
-                "message": (
+                "message": review_policy.SET_OVER_FACT
+                if review
+                else (
                     f"{input.memory_key!r} already holds an accepted fact in "
                     f"{input.namespace}; a proposal would retire it. Propose "
                     "under a new key, or revise the fact without `proposed`; under a "

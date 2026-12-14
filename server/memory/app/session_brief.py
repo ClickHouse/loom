@@ -195,10 +195,10 @@ async def _revise_from_events(
     model to call (no real model, `use_llm` false, or the org's model calls
     switched off before the first window was revised) the answer is None and
     nothing is written. An org switched off later keeps the windows already
-    revised and stops there, like a failed window. When every window's call
-    failed, was held by an unread switch or did not parse, it raises
-    BackendUnavailableError: a save of events alone is refused (503) so the
-    client sends them again, and one with the agent's sections saves those."""
+    revised and stops there, like a failed window. Under a policy, when every
+    window's call failed, was held by an unread switch or did not parse, it
+    raises BackendUnavailableError: a save of events alone is refused (503) so
+    the client sends them again, and one with the agent's sections saves those."""
     budget = int(settings.session_brief_window_chars)
     windows = sb.split_windows(
         list(inp.events), budget * 3, max(1, int(settings.session_brief_max_windows))
@@ -312,6 +312,37 @@ def _row_owner(inp: Any, key: str, live: dict[str, Any] | None) -> tuple[str, st
     return user, session
 
 
+def _source_sessions(live: dict[str, Any] | None, session_id: str) -> tuple[list[str], str]:
+    """The sessions the brief was written from, the saving one last, at most
+    `_MAX_SOURCE_SESSIONS`, and the saving session's id ('' when it names none)."""
+    sessions = list(live.get("source_sessions") or []) if live else []
+    sid = named(session_id) or ""
+    if sid and sid not in sessions:
+        sessions.append(sid)
+    return sessions[-_MAX_SOURCE_SESSIONS:], sid
+
+
+async def _fill_run_summary(
+    inp: SessionBriefSaveInput, prev: sb.BriefSections | None, saved: sb.BriefSections
+) -> None:
+    """Add what this save added to the brief (its new done items and dead ends) to the
+    change summary of the run the save names, if any (`fill_summary_from_brief`). The
+    brief of a branch holds the work of every session on it, so only the save's own
+    additions are the run's."""
+    if not named(inp.run_id):
+        return
+    from server.tasks.app.run import fill_summary_from_brief
+
+    old = prev or sb.BriefSections()
+    done = [d.what for d in sb.added_history(old.done, saved.done, "what")]
+    dropped = [d.tried for d in sb.added_history(old.dead_ends, saved.dead_ends, "tried")]
+    try:
+        await fill_summary_from_brief(inp.org, inp.namespace, inp.run_id, done, dropped)
+    except Exception as e:  # noqa: BLE001 — the brief is stored; the run's summary never fails it
+        log.warning("session.brief_save: the summary of run %s was not filled: %s", inp.run_id, e)
+        degradations.partial("session.brief_save", "run_summary_failed", e)
+
+
 async def handle_session_brief_save(inp: SessionBriefSaveInput) -> SessionBriefSaveOutput:
     from server.memory.app.provenance import writer_actor
 
@@ -386,11 +417,7 @@ async def handle_session_brief_save(inp: SessionBriefSaveInput) -> SessionBriefS
     events_in = len(inp.events)
     events_total = int(live.get("events_total") or 0) + events_in if live else events_in
     source_chars = (int(live.get("source_chars") or 0) if live else 0) + sb.event_chars(inp.events)
-    sessions = list(live.get("source_sessions") or []) if live else []
-    sid = named(inp.session_id) or ""
-    if sid and sid not in sessions:
-        sessions.append(sid)
-    sessions = sessions[-_MAX_SOURCE_SESSIONS:]
+    sessions, sid = _source_sessions(live, inp.session_id)
     revision = stored_rev + 1
     stamp = naive_utc_now()
     meta = sb_render.RenderMeta(
@@ -445,6 +472,7 @@ async def handle_session_brief_save(inp: SessionBriefSaveInput) -> SessionBriefS
         tombstoned_at=None,
     )
     await repo.insert(ch, new_row)
+    await _fill_run_summary(inp, prev, rev.sections)
     return SessionBriefSaveOutput(
         brief_key=key,
         revision=revision,

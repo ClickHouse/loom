@@ -403,9 +403,17 @@ async def test_full_restore_restarts_count_growth_without_losing_its_session(sto
 
 
 @pytest.fixture
-async def command_loop():
+async def command_loop(monkeypatch):
+    """The session's loop, with no graph-mark flush pending or armed while the test runs:
+    an earlier in-process test's unrecorded marks retry every second, and a flush that
+    fires while the CLI runs here writes `graph_projections` statements into the patched
+    `get_client` stand-in, whose writes these tests assert are none."""
     import asyncio
 
+    from server.memory.app import graph_write_marks
+
+    graph_write_marks._reset_for_tests()
+    monkeypatch.setattr(graph_write_marks, "_arm", lambda delay_s: None)
     return asyncio.get_running_loop()
 
 
@@ -551,10 +559,13 @@ async def test_retained_own_configuration_recovery_is_reported_without_changing_
             argparse.Namespace(cell="first", wait=15), ROUTER, cell_restore.Budget(15)
         ).run(OfflineClickHouse())
         # The migration ran under the rest of --wait, cancelled with its client; the
-        # session's own settings were back for the repair after it (both in ms).
+        # session's own settings were back for the repair after it (both in ms): RESET
+        # returns to the 10 s dead-client check every session starts with.
         assert during[0]["client_connection_check_interval"] == 1000
         assert 0 < during[0]["statement_timeout"] <= 15_000
-        assert restored == [{"client_connection_check_interval": 0, "statement_timeout": 60_000}]
+        assert restored == [
+            {"client_connection_check_interval": 10_000, "statement_timeout": 60_000}
+        ]
         assert result["prepare_required"] is (own_case == "absent")
         assert result["configuration_recovery_required"] is (own_case == "mismatching")
         assert result["resume_attach"] is True

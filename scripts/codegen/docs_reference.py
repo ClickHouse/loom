@@ -436,13 +436,6 @@ def _setting_default(name: str | None) -> str:
     return str(getattr(_loaded_defaults(), name))
 
 
-def _module_summary(module: str) -> str:
-    path = ROOT / (module.replace(".", "/") + ".py")
-    if not path.exists():
-        return ""
-    return first_sentence(ast.get_docstring(ast.parse(path.read_text(encoding="utf-8"))))
-
-
 def render_workers() -> str:
     from server.workers import registry
 
@@ -450,10 +443,14 @@ def render_workers() -> str:
         "| Worker | What it does | Switched on by | Default | Cadence setting | Default (s) |",
         "| --- | --- | --- | --- | --- | --- |",
     ]
+    # The sentence `/v1/admin/workers.status` answers as the worker's `description`.
+    described = registry.worker_descriptions()
     for w in sorted(registry._WORKERS, key=lambda w: w.name):
         enabled = f"`LOOM_{w.enabled.upper()}`" if w.enabled else "always on"
         if w.also_requires:
             enabled += f" + `LOOM_{w.also_requires.upper()}`"
+        if w.runs_under:
+            enabled += f" {registry.RUNS_UNDER_TEXT[w.runs_under]}"
         default = _setting_default(w.enabled) if w.enabled else ""
         if isinstance(w.interval, str):
             cadence = f"`LOOM_{w.interval.upper()}`"
@@ -462,7 +459,7 @@ def render_workers() -> str:
             cadence = "fixed"
             cadence_default = str(w.interval)
         out.append(
-            f"| `{w.name}` | {_cell(_module_summary(w.module))} | {enabled} | "
+            f"| `{w.name}` | {_cell(described[w.name])} | {enabled} | "
             f"{default} | {cadence} | {cadence_default} |"
         )
     return "\n".join(out) + "\n"
@@ -479,7 +476,9 @@ def _flags(node: dict) -> str:
         opts = a.get("option_strings") or []
         if a.get("action") in ("_HelpAction", "_SubParsersAction", "_VersionAction"):
             continue
-        names.append(f"`{opts[-1]}`" if opts else f"`<{a.get('metavar') or a['dest']}>`")
+        # The last spelling, the long one; a BooleanOptionalAction switch by its `--x`.
+        flag = (opts[0] if a.get("action") == "BooleanOptionalAction" else opts[-1]) if opts else ""
+        names.append(f"`{flag}`" if flag else f"`<{a.get('metavar') or a['dest']}>`")
     return ", ".join(names)
 
 
@@ -594,7 +593,10 @@ def _error_class_text(code: str, status: int) -> str:
     answer = "yes" if retryable else "no"
     # server.core.errors.handler_failure_detail: a handler's 5xx on an op that is not idempotent.
     if retryable and status >= 500:
-        answer = "yes for an idempotent op, no for another op once it ran"
+        answer = (
+            "yes for an idempotent op, no for another op once it ran unless the error says"
+            " the call stored nothing"
+        )
     if code in UNVERIFIED_CODES:
         # Where MCP answers the same either way is said once, in the envelope section.
         answer += (

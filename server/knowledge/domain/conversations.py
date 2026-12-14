@@ -39,3 +39,13 @@ def title_refused(raw_metadata: object) -> bool:
 def with_title_refused(meta: dict[str, Any]) -> str:
     """The thread metadata as JSON with the `TITLE_REFUSED` mark set."""
     return json.dumps({**meta, TITLE_REFUSED: True}, sort_keys=True)
+
+
+def without_title_refused(raw_metadata: str) -> str:
+    """The thread metadata as JSON without the `TITLE_REFUSED` mark; as stored when it
+    has none."""
+    meta = metadata_object(raw_metadata)
+    if TITLE_REFUSED not in meta:
+        return raw_metadata
+    del meta[TITLE_REFUSED]
+    return json.dumps(meta, sort_keys=True)

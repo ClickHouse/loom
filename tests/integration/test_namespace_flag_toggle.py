@@ -101,10 +101,12 @@ async def test_a_register_that_names_one_setting_keeps_the_rest(
             rerank_endpoint="builtin:cohere",
             default_conflict_policy="manual_review",
         )
-        await a.namespaces.register(owner_email="t@example.com", warm_days=3)
+        # `namespace.register` refuses `warm_days` where no table has the warm volume, as in
+        # this suite.
+        await a.namespaces.register(owner_email="t@example.com", retention_days=30)
         info = await a.namespaces.get()
         assert info is not None
-        assert info["warm_days"] == 3
+        assert info["retention_days"] == 30
         assert info["description"] == "team facts"
         assert info["visibility"] == "public"
         assert info["conflict_threshold"] == pytest.approx(0.7)

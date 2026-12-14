@@ -89,10 +89,36 @@ def test_reversed_verb_flips_the_edge_direction() -> None:
 
 def test_defaults_read_as_before() -> None:
     fake = _FakeCH()
-    out = _link(fake, relation="driven_by", label="GDPR")
+    out = _link(fake, relation="related", label="GDPR")
     row = fake.rows[0]
     assert row["explanation"] == "" and row["evidence"] == [] and row["confidence"] == 1.0
-    assert row["run_id"] == "-" and out.relation == "derived_from"
+    assert row["run_id"] == "-" and out.relation == "related_to"
+    assert out.watches_upstream is False and out.notes_settled == []
+
+
+def test_bare_from_is_its_own_verb_and_raises_no_note() -> None:
+    # Only verbs that say "rests on" fold onto the watched derived_from.
+    fake = _FakeCH()
+    out = _link(fake, relation="from")
+    assert out.relation == "from" and out.watches_upstream is False
+
+
+@pytest.mark.parametrize(
+    ("kw", "field", "reason"),
+    [
+        ({"reaffirm": True, "tombstone": True}, "tombstone", "field_not_allowed"),
+        ({"successor_key": "c"}, "successor_key", "field_not_allowed"),
+        ({"reaffirm": True, "successor_key": "b"}, "successor_key", "field_invalid"),
+    ],
+)
+def test_reaffirm_field_refusals_write_nothing(kw, field, reason) -> None:
+    from server.core.errors import ValidationError
+
+    fake = _FakeCH()
+    with pytest.raises(ValidationError) as e:
+        _link(fake, relation="depends_on", **kw)
+    assert e.value.extra["field"] == field and e.value.extra["reason"] == reason
+    assert fake.rows == []
 
 
 def _memory(mid: str):
@@ -160,15 +186,27 @@ def test_contradicts_against_a_superseded_memory_opens_nothing() -> None:
     async def get_by_key(ident, key, **kw):
         return _memory("id-" + key)
 
-    async def get_by_id(memory_id, **kw):
-        return SimpleNamespace(memory_id=memory_id, status="superseded")
+    read: list[list[str]] = []
+
+    async def heads_by_ids(org, namespace, ids, **kw):
+        read.append(list(ids))
+        return {mid: SimpleNamespace(memory_id=mid, status="superseded") for mid in ids}
+
+    written: list[list[str]] = []
+
+    async def write(org, ids, update, **kw):
+        written.append(list(ids))
+        return len(ids)
 
     with (
         patch.object(memory_repo, "get_by_key", get_by_key),
-        patch.object(memory_repo, "get_by_id", get_by_id),
+        patch.object(memory_repo, "heads_by_ids", heads_by_ids),
+        patch.object(memory_repo, "write_versions_by_ids", write),
     ):
         out = _link(fake, relation="contradicts")
     assert out.linked is True and out.conflict_opened is False and len(fake.rows) == 1
+    # The peer was read, found superseded and left as it is.
+    assert read == [["id-b"]] and written == []
 
 
 def test_conflict_marking_failure_keeps_the_edge() -> None:

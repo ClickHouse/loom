@@ -84,7 +84,13 @@ fn spawn_stream(
                 event,
                 None | Some(Err(_)) | Some(Ok(AssistantEvent::Answer(_)))
             );
-            if reply.send(event).is_err() || finished {
+            if finished {
+                // Destroy the async owner before publishing terminal delivery.
+                drop(stream);
+                let _ = reply.send(event);
+                break;
+            }
+            if reply.send(event).is_err() {
                 break;
             }
         }

@@ -24,6 +24,7 @@ import { SearchField } from "@clickhouse/click-ui/SearchField";
 import { Select } from "@clickhouse/click-ui/Select";
 import {
   ApiError,
+  type Coverage,
   listKnowledge,
   deleteKnowledge,
   restoreKnowledge,
@@ -31,16 +32,30 @@ import {
   bulkDeleteKnowledge,
   downloadKnowledge,
   getKnowledge,
+  liveOf,
+  liveRevision,
+  updateKnowledgeMetadata,
   fetchKnowledgePreview,
   PREVIEW_TEXT_BYTES,
+  RUN_LIST_MAX_SERVED_KEY,
   textDownloadName,
   type KnowledgeEntry,
   type KnowledgeDocument,
+  type LiveRevision,
   type InlinePreview,
   type CollectionEntry,
+  type CheckStateOut,
+  type OpenDocument,
 } from "../api";
-import { setViewParam, useStore, useIdentity } from "../lib/state";
+import { HiddenTextBanner } from "../components/docs/HiddenTextBanner";
+import { setViewParam, urlParam, useStore, useIdentity } from "../lib/state";
+import { RUNS_SERVED_THIS } from "../lib/runsWords";
+import { PageLink } from "../components/PageLink";
 import { invalidateSharedCollections } from "../lib/collectionPlaces";
+import { InYourSessions } from "../components/InYourSessions";
+import { docsText } from "../lib/docsText";
+import { takeUpNamespace } from "../lib/takeUpNamespace";
+import { useCollectionTakeUp } from "../lib/useCollectionTakeUp";
 import { isCollectionName, isMemoryNamespace, kindOf } from "../lib/namespace";
 import { canCallOwnConnections } from "../lib/ownConnections";
 import { canCall } from "../lib/canCall";
@@ -48,9 +63,13 @@ import { AskAboutThis, exact, quoted } from "../components/AskAboutThis";
 import { RowSkeleton } from "../components/Skeleton";
 import { SkillsLink } from "../components/SkillsLink";
 import { toast, toastError, toastWithId } from "../components/Toast";
-import { committedAnyway, errorLine, toastCommitted } from "../lib/errorWords";
+import { committedAnyway, errorLine, refusedSearchControl, toastCommitted } from "../lib/errorWords";
 import { isPublicationPending } from "../lib/errors";
+import { EXCLUDE_FROM_SOURCE, excludeConfirm, sourceOfTags } from "../lib/knowledgeSources";
+import { sendExclusion } from "../lib/sourceExclusion";
 import { confirmAction } from "../components/ConfirmDialog";
+import { WriteConflictDialog } from "../components/WriteConflictNotice";
+import { CREATE_ONLY, type WriteConflict, changedSinceListed, conflictOf, overRevision } from "../lib/guardedWrite";
 import { IconButton } from "../components/IconButton";
 import { ListRow, Loading, LoadingSkeleton, PageHeader, TagList, Tip, Unavailable } from "../components/ui";
 import { needsRole, useNamespaceRoleRead } from "../lib/namespaceRole";
@@ -85,14 +104,21 @@ import { PlaceTitleLink, TopLevelPlaces } from "./LibraryHierarchy";
 import { type DocumentDrop, expandedKey, LibraryTree } from "./LibraryTree";
 import type { ClaimCreateVersion } from "../flows/CreateCollectionDialog";
 import { useTreeHeight } from "../lib/useTreeHeight";
+import { DocumentAtTime, DocumentRevisions, PAST_READ_ONLY } from "./DocumentAtTime";
 import { LibraryPassages, PASSAGES_PANEL_ID } from "./LibraryPassages";
 import { CheckQuote } from "./CheckQuote";
+import { ReportProblemButton } from "../flows/ReportProblemButton";
+import { SchemaCheckSection } from "../flows/SchemaCheckSection";
 import { EditDocumentMetadataDialog } from "../flows/EditDocumentMetadataDialog";
 import { PageContainer } from "../layout/PageContainer";
 import { EmptyState } from "../components/EmptyState";
 import { KnowledgeGaps } from "./KnowledgeGaps";
 import { QueryHistorySources } from "./QueryHistorySources";
 import { useAcrossRead } from "./useAcrossRead";
+import { PastTimeControl, usePastTime } from "../components/PastTimeControl";
+import { DateRange, type DayRange, dayBound, dayOf } from "../components/DateRange";
+import { useUrlParam } from "../lib/useUrlParam";
+import { NOT_ANSWERED } from "../lib/pastTimeWords";
 import { ScopeBadge } from "../components/ScopeBadge";
 import { oneOf } from "../lib/oneOf";
 import { parseSearchQuery, toggleQueryToken } from "../lib/memoriesSearch";
@@ -103,6 +129,27 @@ import { useLastPageFocus } from "../lib/useLastPageFocus";
 import { useRowSelection } from "../lib/useRowSelection";
 import { useTreeFocusHandoff } from "../lib/useTreeFocusHandoff";
 import { focusViewHeading } from "../lib/place";
+import { calloutId, JumpList, jumpToCallout, MarkedText } from "../components/docs/DocumentText";
+import { useLinkTemplates } from "../components/docs/MarkCallout";
+import { ReplacedByBadge } from "../components/docs/ReplacedByBadge";
+import { TrustLine } from "../components/docs/TrustLine";
+import { useWriterReason } from "../lib/namespaceRole";
+import { notApplied, refusedField } from "../lib/notApplied";
+import { mergeChecks, type TrustPart, trustWord } from "../lib/trust";
+import {
+  type LivingFilter,
+  LivingEmpty,
+  LivingFilters,
+  livingOptions,
+  livingSent,
+  NO_FILTER,
+  StaleHeader,
+  useStewardshipStates,
+} from "./LibraryLiving";
+import { LibraryPropertyFilters, propertyFiltered, propertyValues } from "./LibraryPropertyFilters";
+
+// The Dates button's row: the record time and the list's date range.
+const DATES_PANEL_ID = "library-dates";
 
 // Loaded with the Library's place view; SourcesList decides whether its button shows.
 const SourcesList = lazy(() => import("./SourcesList").then((m) => ({ default: m.SourcesList })));
@@ -115,6 +162,19 @@ const AddSourceToDestination = lazy(() =>
 const StewardshipDialog = lazy(() =>
   import("../flows/StewardshipDialog").then((m) => ({ default: m.StewardshipDialog })),
 );
+// Loaded when a document's preview opens: the section reads only once it is unfolded.
+const ServedRevisionsSection = lazy(() =>
+  import("../flows/ServedRevisions").then((m) => ({ default: m.ServedRevisionsSection })),
+);
+// Loaded when a document's preview opens: its reports, the code it covers, what it was built
+// from and into, its stale history and its properties.
+const DocumentPanels = lazy(() =>
+  import("../components/docs/DocumentPanels").then((m) => ({ default: m.DocumentPanels })),
+);
+// Loaded when the preview's Replaces… is pressed.
+const ReplacesDialog = lazy(() => import("../flows/ReplacesDialog").then((m) => ({ default: m.ReplacesDialog })));
+// A row with no trust word: one array, so a memoised row sees no change.
+const NO_TRUST: readonly TrustPart[] = [];
 
 const FIRST_SCREEN_ROWS = 12;
 type SortBy = "recency" | "source" | "title" | "chunks" | "size";
@@ -126,10 +186,14 @@ const SORTS: ReadonlyArray<{ value: SortBy; label: string }> = [
   { value: "size", label: "Largest first" },
 ];
 const SOURCE_ORDER_IGNORED = "Newest at the source is not available on this deployment yet.";
+const RANGE_IGNORED = "The date range is not available on this deployment yet.";
+const HIDDEN_FILTER_IGNORED = "Holds hidden text is not available on this deployment yet.";
+const HIDDEN_CHOICE_IGNORED = "Choosing the hidden passages agents read is not available on this deployment yet.";
 // The eleven fields a Library row and its dialogs read. Unprojected, a page of a hundred
 // is 72 kB, a third of it the content_preview no row renders (the row shows the
-// description). A document's source link and source date come with its row and are
-// not named: a server that predates them refuses a name it does not know.
+// description). A document's source link, source date and hidden-text fields come with
+// its row when set and are not named: a server that predates them refuses a name it
+// does not know.
 const LIBRARY_LIST_FIELDS = [
   "source_uri",
   "title",
@@ -152,7 +216,7 @@ const LIBRARY_PAGE = 50;
 async function findDocument(
   id: { org: string; namespace: string },
   uri: string,
-  signal: AbortSignal,
+  signal?: AbortSignal,
 ): Promise<KnowledgeEntry | null> {
   let cursor: string | undefined;
   do {
@@ -160,8 +224,13 @@ async function findDocument(
     const found = (r.rows || []).find((d) => d.source_uri === uri);
     if (found) return found;
     cursor = r.next_cursor ?? undefined;
-  } while (cursor && !signal.aborted);
+  } while (cursor && !signal?.aborted);
   return null;
+}
+
+/** What an open of a document no longer in the namespace says. */
+function sayGone(uri: string): void {
+  toast(`${uri} is no longer in this library`, "info");
 }
 
 /** What the browser tab names: the collection shown, else the namespace shown (`shelf`), else
@@ -287,6 +356,7 @@ export function Documents() {
   // collection picked here.
   const mine = useStore((s) => s.myNamespaces);
   const ownShelf = isMemoryNamespace(picked.namespace, mine);
+  const { takenUp, takeUp: takeUpCollection } = useCollectionTakeUp(picked.org, collections.kept);
   const noPlace = !all && !shown && !resolving && !ownShelf;
   // With no namespace in the header, the Library opens the person's own files; a token that
   // is not a person's has none, so it stays on the top level, which lists the collections.
@@ -335,7 +405,7 @@ export function Documents() {
   const roleRead = useNamespaceRoleRead(picked.namespace);
   const whoami = useStore((s) => s.whoami);
   // Who the tree remembers folds for. App draws no page before whoami answers (with auth off
-  // it answers "local"), so it is "" only for a token that names no subject.
+  // it is the server's single user), so it is "" only for a token that names no subject.
   const subject = whoami?.subject ?? "";
   const viewerOfShown = shown && shown.role === "viewer" ? needsRole("writer", collectionTitle(shown)) : null;
   const roleLoading = !shown && (roleRead.loading || !whoami);
@@ -351,7 +421,12 @@ export function Documents() {
     return collections.error ? { reason: NO_LIST_TO_ADD, waits: false } : { reason: ADD_WAITS, waits: true };
   };
   const add = addReason();
-  const writeReason = add?.reason ?? null;
+  // The record time the search and the document panel read at (`?known_as_of=`). While
+  // one is set the page changes nothing: every write is unavailable.
+  const [time, setTime] = usePastTime();
+  const then = time.knownAsOf;
+  const [passagesCoverage, setPassagesCoverage] = useState<Coverage | null>(null);
+  const writeReason = then ? PAST_READ_ONLY : (add?.reason ?? null);
   // Known to be unable to add, rather than not known yet: the empty state's words.
   const knownReadOnly = !!add && !add.waits;
   // Shared sources require the same admin standing as credential rotation. An admin claim
@@ -398,9 +473,74 @@ export function Documents() {
   const searchRef = useRef<HTMLInputElement | null>(null);
   const focusSearchOnRead = useRef(false);
   const [sortBy, setSortBy] = useState<SortBy>("recency");
+  // The Possibly stale, Mine to act on and property filters and Hide replaced, which the
+  // server reads over every page.
+  const [living, setLiving] = useState<LivingFilter>(NO_FILTER);
+  const livingOn = living.stale || living.mine || propertyFiltered(living);
+  // What the last read says was checked of the repositories, and a filter it did not apply.
+  const [checked, setChecked] = useState<CheckStateOut[]>([]);
+  const [notSupported, setNotSupported] = useState("");
   // The order the server lists and pages in: by the source's date for that sort, else by
   // upload, which every other sort arranges in the browser over the rows loaded.
   const serverOrder = sortBy === "source" ? "recent" : "ingested";
+  // Only the documents holding text their original hid (`holds_hidden_text`).
+  const [hiddenOnly, setHiddenOnly] = useState(false);
+  // The list's date range, two local days kept in the address (`?from=`, `?to=`): the server
+  // lists the documents dated inside it, so it covers the pages not loaded yet.
+  const from = dayOf(useUrlParam("from"));
+  const to = dayOf(useUrlParam("to"));
+  const [, setRangeMoves] = useState(0);
+  const setRange = (next: DayRange) => {
+    setViewParam("from", next.from || null);
+    setViewParam("to", next.to || null);
+    // The address moved without a navigation: the page reads it again.
+    setRangeMoves((n) => n + 1);
+  };
+  const rangeKey = `${from}/${to}`;
+  const ranged = rangeKey !== "/";
+  // The range the list reads: the one in the fields once it has held still, so a year typed a
+  // digit at a time is one read, and no read sends a year half typed.
+  const [readRange, setReadRange] = useState(rangeKey);
+  useEffect(() => {
+    const t = setTimeout(() => setReadRange(rangeKey), 250);
+    return () => clearTimeout(t);
+  }, [rangeKey]);
+  const [readFrom, readTo] = readRange.split("/");
+  const readIsRanged = readRange !== "/";
+  const rangeSent = {
+    ...(readFrom ? { since: dayBound(readFrom) } : {}),
+    ...(readTo ? { until: dayBound(readTo, true) } : {}),
+  };
+  // A server a release behind read a page without the range: the range is dropped, the list
+  // is read without it at once, and the page says why.
+  const dropIgnoredRange = () => {
+    setRange({ from: "", to: "" });
+    setReadRange("/");
+    toast(RANGE_IGNORED, "info");
+  };
+  // The record time and the date range wait behind the Dates button, so the first document
+  // keeps its place. Either one coming into force (a link, Back) opens them; the person
+  // folds them, the button then filled while one is in force, as a filter in force is.
+  const datesInForce = !!then || ranged;
+  const [datesOpen, setDatesOpen] = useState(datesInForce);
+  const [datesSeen, setDatesSeen] = useState({ then: !!then, ranged });
+  if (datesSeen.then !== !!then || datesSeen.ranged !== ranged) {
+    setDatesSeen({ then: !!then, ranged });
+    if ((!!then && !datesSeen.then) || (ranged && !datesSeen.ranged)) setDatesOpen(true);
+  }
+  const datesButton = (className: string) => (
+    <span className={className}>
+      <IconButton
+        icon="calendar-with-time"
+        type={datesInForce ? "secondary" : "ghost"}
+        label={datesInForce ? "Dates, some in force" : "Dates"}
+        tooltip="Document dates, and the library as recorded at another time"
+        aria-expanded={datesOpen}
+        aria-controls={datesOpen ? DATES_PANEL_ID : undefined}
+        onClick={() => setDatesOpen((v) => !v)}
+      />
+    </span>
+  );
   const [passageHitsShown, setPassageHitsShown] = useState(false);
   const [passagesOpen, setPassagesOpen] = useState(false);
   // The arrows move through the list focus was last in: the passages or the documents.
@@ -413,7 +553,15 @@ export function Documents() {
   // The preview's Tables dialog: the typed datasets its file became.
   const [tablesFor, setTablesFor] = useState<KnowledgeEntry | null>(null);
   const [showText, setShowText] = useState(false);
-  const [replaceEntry, setReplaceEntry] = useState<KnowledgeEntry | null>(null);
+  // The document a Replace writes over, with the revision the preview loaded (unset: the
+  // dialog reads it as it opens) and the text a callout's Replace… opens with.
+  const [replacing, setReplacing] = useState<{ entry: KnowledgeEntry; live?: LiveRevision; text?: string } | null>(
+    null,
+  );
+  // The preview's Replaces… dialog.
+  const [linkingReplaced, setLinkingReplaced] = useState(false);
+  // A delete the document's revision refused: what is live now, over the page.
+  const [deleteConflict, setDeleteConflict] = useState<{ entry: KnowledgeEntry; conflict: WriteConflict } | null>(null);
   // The documents being moved, their source and an optional destination picked by a drop.
   // Showing another place closes the dialog.
   const [moving, setMoving] = useState<{
@@ -519,15 +667,18 @@ export function Documents() {
     return () => clearTimeout(t);
   }, [tagKey]);
   const shownScope = useRef("");
-  // The tags the rows on screen were read for, and why the last read failed.
+  // The tags, the date range and the filters the rows on screen were read for, and why the
+  // last read failed.
+  const readStamp = `${serverTags}\n${readRange}\n${living.stale}/${living.mine}/${hiddenOnly}`;
   const [rowsFor, setRowsFor] = useState("");
   const [loadError, setLoadError] = useState<unknown>(null);
   // The namespace the failed read was for: an error belongs to the place it came from.
   const [loadErrorFor, setLoadErrorFor] = useState("");
   // A Load more in flight: a new read stops it.
   const moreRead = useRef<AbortController | null>(null);
-  // The place (`place`) whose list returned a document on this visit: a later filtered, failed
-  // or rescoped read there keeps the passages (an unfiltered empty one is an empty library).
+  // The place (`place`) whose list returned a document on this visit, or was read inside a
+  // date range: a later filtered, failed or rescoped read there keeps the passages (an
+  // unfiltered empty one is an empty library).
   const [listedScope, setListedScope] = useState("");
   const listedFor = useRef("");
   const load = (signal: AbortSignal, live: () => boolean) => {
@@ -536,6 +687,7 @@ export function Documents() {
     if (resolving || noPlace || (across && placesWaiting)) {
       shownScope.current = "";
       setRows(null);
+      setChecked([]);
       setLoadError(null);
       return;
     }
@@ -547,6 +699,7 @@ export function Documents() {
     if (shownScope.current !== scope) {
       shownScope.current = scope;
       setRows(null);
+      setChecked([]);
       // The last place's failure is not this one's, nor its earlier load on another visit.
       setLoadError(null);
     }
@@ -558,18 +711,28 @@ export function Documents() {
     setNextCursor(null);
     const tags = JSON.parse(serverTags) as string[];
     const order = serverOrder;
+    const stamp = readStamp;
+    const filter = living;
     // No place to read: nothing is asked, and the page says why.
     if (places.length === 0) {
       setRows([]);
       setRowsScope(scope);
-      setRowsFor(serverTags);
+      setRowsFor(stamp);
       setReadOf({ key: scope, read: [], failed: [], oneAtATime: false });
       return;
     }
     listAcross(
       identity.org,
       places,
-      { fields: LIBRARY_LIST_FIELDS, limit: LIBRARY_PAGE, order, ...(tags.length ? { tags } : {}) },
+      {
+        fields: LIBRARY_LIST_FIELDS,
+        limit: LIBRARY_PAGE,
+        order,
+        holdsHiddenText: hiddenOnly,
+        ...rangeSent,
+        ...(tags.length ? { tags } : {}),
+        ...livingOptions(filter),
+      },
       signal,
       // One place is read whatever was refused: a refusal there is the page's own error.
       across ? refusals.skip : [],
@@ -582,36 +745,66 @@ export function Documents() {
             setSortBy("recency");
             toast(SOURCE_ORDER_IGNORED, "info");
           }
+          // One that names a bound of the range lists documents of any date: the range is
+          // dropped, which these rows match.
+          if (readIsRanged && r.rangeIgnored) dropIgnoredRange();
+          // A filter the server ignored lists more than it says: no row is shown for it.
+          const ignored = notApplied({ ignored_args: r.ignored }, livingSent(filter));
+          setNotSupported(ignored[0] ?? "");
+          setChecked(r.checked);
+          // One that names the hidden-text filter lists every document: the filter is
+          // dropped, which these rows match.
+          if (hiddenOnly && r.hiddenIgnored) {
+            setHiddenOnly(false);
+            toast(HIDDEN_FILTER_IGNORED, "info");
+          }
           setLoadError(null);
-          setRows(r.rows);
+          setRows(ignored.length ? [] : r.rows);
           setRowsScope(scope);
           setReadOf({ key: scope, read: r.read, failed: r.failed, oneAtATime: r.oneAtATime });
           // A read of one place says nothing of the others' refusals.
           if (across) refusals.record(under, r);
           // A read that returned a document: the library holds one, whatever filter
-          // narrows a later read. An unfiltered read that returned none: it holds none.
-          if (r.rows?.length) setListedScope(at);
-          else if (!tags.length) setListedScope("");
+          // narrows a later read. An unfiltered read that returned none: it holds none. A
+          // range comes with the address, so the first read of a place can be inside one:
+          // one that returned none says nothing of the library, and its passages are offered.
+          if (r.rows?.length || readIsRanged) setListedScope(at);
+          else if (!tags.length && !filter.stale && !filter.mine && !hiddenOnly) setListedScope("");
           // A collection that answers again earns a fresh re-read if it is refused later.
           reReadFor.current = "";
-          setRowsFor(serverTags);
-          setNextCursor(r.next_cursor ?? null);
+          setRowsFor(stamp);
+          setNextCursor(ignored.length ? null : (r.next_cursor ?? null));
         }
       })
       .catch((e) => {
         if (!live()) return;
+        // An older server refuses the stale list's order: the filter is not supported there.
+        const refused = filter.stale ? refusedField(e, ["order"]) : null;
+        setNotSupported(refused ?? "");
         // A failed read is said as a failure, never as an empty library.
-        setLoadError(e);
+        setLoadError(refused ? null : e);
         setLoadErrorFor(places.length === 1 ? places[0] : "");
         setRows([]);
+        setChecked([]);
         setRowsScope(scope);
-        setRowsFor(serverTags);
+        setRowsFor(stamp);
         setReadOf(null);
       });
   };
 
   // A memory write cannot change the document list.
-  useAbortableEffect(load, [readKey, serverTags, serverOrder, reloads, resolving, noPlace, across && placesWaiting]);
+  useAbortableEffect(load, [
+    readKey,
+    serverTags,
+    readRange,
+    serverOrder,
+    living,
+    hiddenOnly,
+    reloads,
+    resolving,
+    noPlace,
+    across && placesWaiting,
+  ]);
   // A collection refused or gone while shown (deleted, or the grant revoked): reading the
   // collections again leaves it, and the page shows the namespace.
   const refusedShown =
@@ -636,8 +829,19 @@ export function Documents() {
     reloadCollections();
   }, [refusedShown, shown, collection, reloadCollections, pickCollection, fallback]);
 
-  // The library is empty only when nothing narrowed the read and the read worked.
-  const emptyLibrary = rows !== null && rows.length === 0 && !loadError && serverTags === "[]" && tagKey === serverTags;
+  // The library is empty only when the rows shown are of the read asked for, nothing
+  // narrowed it and it worked.
+  const emptyLibrary =
+    rows !== null &&
+    rows.length === 0 &&
+    rowsFor === readStamp &&
+    !loadError &&
+    serverTags === "[]" &&
+    tagKey === serverTags &&
+    !ranged &&
+    readRange === rangeKey &&
+    !livingOn &&
+    !hiddenOnly;
   // Where the page is, as the URL names it: a collection, All documents, else the namespace.
   const urlPlace = all ? ALL_DOCUMENTS : (collection ?? picked.namespace);
   const share = useCollectionSharing({
@@ -652,6 +856,14 @@ export function Documents() {
     onOpenPlace: goTo,
   });
   const readTags = JSON.parse(serverTags) as string[];
+  // The tags chosen, each as a document loaded stores it: the list matches a tag in any
+  // case and a passage search exactly.
+  const passageTags = useMemo(() => {
+    const stored = new Map<string, string>();
+    for (const r of rows ?? [])
+      for (const t of r.tags ?? []) if (!stored.has(t.toLowerCase())) stored.set(t.toLowerCase(), t);
+    return (JSON.parse(tagKey) as string[]).map((t) => stored.get(t.toLowerCase()) ?? t);
+  }, [rows, tagKey]);
   const loadMore = async () => {
     // The cursor holds for the places its first page read, which the report names.
     if (!nextCursor || loadingMore || !report) return;
@@ -669,14 +881,39 @@ export function Documents() {
           cursor: nextCursor,
           fields: LIBRARY_LIST_FIELDS,
           limit: LIBRARY_PAGE,
-          // The order and the tags the list was read with, so the cursor and they agree.
+          // The order, the range and the tags the list was read with, so the cursor and they agree.
           order: serverOrder,
+          holdsHiddenText: hiddenOnly,
+          ...rangeSent,
           ...(readTags.length ? { tags: readTags } : {}),
+          ...livingOptions(living),
         },
         ac.signal,
       );
       if (scopeRef.current !== scope) return;
+      // A server a release behind read this page without the range: its documents are of
+      // any date, so none is added and the list starts again without the range.
+      if (readIsRanged && r.rangeIgnored) {
+        dropIgnoredRange();
+        return;
+      }
+      // One that ignored a filter lists more than it says: no row is shown for it, as on
+      // the first page.
+      const ignored = notApplied({ ignored_args: r.ignored }, livingSent(living));
+      if (ignored.length) {
+        setNotSupported(ignored[0]);
+        setRows([]);
+        setNextCursor(null);
+        return;
+      }
+      // Likewise without the hidden-text filter: none is added and the list starts again.
+      if (hiddenOnly && r.hiddenIgnored) {
+        setHiddenOnly(false);
+        toast(HIDDEN_FILTER_IGNORED, "info");
+        return;
+      }
       setRows((prev) => [...(prev || []), ...r.rows]);
+      setChecked((prev) => mergeChecks(prev, r.checked));
       setNextCursor(r.next_cursor ?? null);
     } catch (e) {
       if (scopeRef.current !== scope || ac.signal.aborted) return;
@@ -719,6 +956,9 @@ export function Documents() {
   // themselves: its answer then opens nothing.
   const linkRead = useRef<AbortController | null>(null);
   useEffect(() => () => linkRead.current?.abort(), [place]);
+  // The open mark a link names (`?mark=`, the worklist's section): its callout takes the
+  // focus once the linked document shows it.
+  const linkedMark = useRef<string | null>(null);
   // Where a row's document is: the place it was read from, else the place shown.
   const placeOf = (r: KnowledgeEntry) => ({ org: identity.org, namespace: r.namespace || identity.namespace });
 
@@ -729,6 +969,7 @@ export function Documents() {
     if (!pendingDocSourceUri || !rows || rowsScope !== readKey) return;
     if (collection && !shown) return;
     const uri = pendingDocSourceUri;
+    linkedMark.current = urlParam("mark");
     clearPendingDoc();
     // A link to a document the namespace does not hold opens nothing, and the URL stops
     // naming it; a failed read says so and keeps the link.
@@ -743,6 +984,12 @@ export function Documents() {
   }, [rows]);
   const onDelete = async (r: KnowledgeEntry) => {
     const source_uri = r.source_uri;
+    const place = placeOf(r);
+    // The revision the delete is guarded by, read while the person confirms.
+    const reading = liveRevision(place, source_uri).then(
+      (live) => ({ live }),
+      (error: unknown) => ({ error }),
+    );
     if (
       !(await confirmAction({
         title: "Delete this document?",
@@ -753,9 +1000,27 @@ export function Documents() {
       }))
     )
       return;
-    const place = placeOf(r);
+    const read = await reading;
+    if ("error" in read) {
+      toastError("Delete failed", read.error, { read: true });
+      return;
+    }
+    const { live } = read;
+    // Changed since the list was read: the person chose to delete a document they never saw.
+    const changed = live && changedSinceListed(r, live);
+    if (changed) {
+      setDeleteConflict({ entry: r, conflict: changed });
+      return;
+    }
     try {
-      await deleteKnowledge(place, source_uri);
+      // With nothing live the delete retires what is left at the address, as an unguarded one
+      // does, and a document added since stays.
+      const answer = await deleteKnowledge(place, source_uri, live ? overRevision(live.revision) : CREATE_ONLY);
+      const conflict = conflictOf(source_uri, answer);
+      if (conflict) {
+        setDeleteConflict({ entry: r, conflict });
+        return;
+      }
       toast(`Deleted ${source_uri}`, "ok", undoNotice(place, source_uri));
     } catch (e) {
       if (!isPublicationPending(e)) {
@@ -772,6 +1037,24 @@ export function Documents() {
     // The row and its menu leave with the next read: focus then goes to the search.
     focusSearchOnRead.current = true;
     reloadAfterWrite();
+  };
+  // Excludes a source's copy from its source: the copy is retired and later syncs skip
+  // the document, where a delete would see it imported again. The row does not say who
+  // manages its source, so the server's refusal is worded for a caller who does not.
+  const onExclude = async (r: KnowledgeEntry) => {
+    const source = sourceOfTags(r.tags);
+    const title = r.title || r.original_filename || r.source_uri;
+    if (!source || !(await confirmAction(excludeConfirm(source, title)))) return;
+    if (!(await sendExclusion(placeOf(r), source, { source_uri: r.source_uri, title }, "exclude"))) return;
+    // The row and its menu leave with the next read: focus then goes to the search.
+    focusSearchOnRead.current = true;
+    reloadAfterWrite();
+  };
+  // An assigned source's details send their reader here: the search is replaced by the
+  // source's tag, which the list reads as it does a typed one, and takes the focus.
+  const showSourceDocuments = (source: string) => {
+    setQuery(`tag:source:${source}`);
+    (searchRef.current ?? document.getElementById("main"))?.focus();
   };
 
   // The delete's Undo: the place it was deleted from, whatever the page shows now.
@@ -829,9 +1112,11 @@ export function Documents() {
     // another place has no address here: the link would open it in the place shown.
     const at = placeOf(r);
     setViewParam("doc", !all && at.namespace === identity.namespace ? r.source_uri : null);
+    setViewParam("mark", null);
     setPreviewEntry(r);
     setPreviewDoc(null);
     setShowText(false);
+    setLinkingReplaced(false);
     if (previewFile?.url) {
       try {
         URL.revokeObjectURL(previewFile.url);
@@ -844,33 +1129,103 @@ export function Documents() {
     // An answer for an open the page has since left (another place shown) is dropped.
     const opened = ++openSeq.current;
     try {
-      const docPromise = getKnowledge(at, r.source_uri).catch((e) => {
-        if (opened === openSeq.current) toastError("Open failed", e, { read: true });
-        return null;
-      });
-      const blobPromise = r.has_blob
-        ? fetchKnowledgePreview(at, r.source_uri).catch(() => null)
-        : Promise.resolve(null);
+      // At a record time the passages of then are read, and never the original file.
+      // A person reads the passages the original hid, to review them.
+      const docPromise = getKnowledge(
+        at,
+        r.source_uri,
+        then ? { knownAsOf: then } : r.holds_hidden_text ? { includeHidden: true } : {},
+      )
+        .then((d) => {
+          // No block: today's document from a server that did not read the time.
+          if (then && !d.history_coverage) throw new Error(NOT_ANSWERED);
+          return d;
+        })
+        .catch((e) => {
+          if (opened === openSeq.current) toastError("Open failed", e, { read: true });
+          return null;
+        });
+      const blobPromise =
+        r.has_blob && !then ? fetchKnowledgePreview(at, r.source_uri).catch(() => null) : Promise.resolve(null);
       const [d, blob] = await Promise.all([docPromise, blobPromise]);
       if (opened !== openSeq.current) {
         if (blob?.url) URL.revokeObjectURL(blob.url);
         return;
       }
       setPreviewDoc(d);
+      // A document with a marked section opens on its text, where the callouts are.
+      setShowText(!!d?.stale_sections?.length);
       setPreviewFile(blob);
     } finally {
       if (opened === openSeq.current) setPreviewLoading(false);
     }
   };
+  // A person's choice of the hidden passages agents read, then the document and its row
+  // read again, so the banner and the row badge say who reviewed it. An answer for a
+  // document the preview has since left is dropped.
+  const [choosingHidden, setChoosingHidden] = useState(false);
+  const chooseHidden = async (visible: string[] | "all_current") => {
+    const r = previewEntry;
+    if (!r) return;
+    const at = placeOf(r);
+    const opened = openSeq.current;
+    const still = () => opened === openSeq.current;
+    setChoosingHidden(true);
+    try {
+      const out = await updateKnowledgeMetadata(at, r.source_uri, { hidden_visible: visible });
+      if (!still()) return;
+      if (out.ignored_args?.includes("hidden_visible")) {
+        toast(HIDDEN_CHOICE_IGNORED, "info");
+        return;
+      }
+      const [doc, row] = await Promise.all([
+        getKnowledge(at, r.source_uri, { includeHidden: true }),
+        findDocument(at, r.source_uri),
+      ]);
+      if (!still()) return;
+      setPreviewDoc(doc);
+      if (row) {
+        const read = { ...row, namespace: row.namespace || at.namespace };
+        const key = rowKeyOf(read, across);
+        setPreviewEntry(read);
+        setRows((prev) => prev?.map((x) => (rowKeyOf(x, across) === key ? read : x)) ?? prev);
+      }
+    } catch (e) {
+      if (still()) toastError("Change failed", e);
+    } finally {
+      setChoosingHidden(false);
+    }
+  };
+  // One revision of the open document, chosen in the panel's list.
+  const openRevision = async (revision: number) => {
+    const r = previewEntry;
+    if (!r) return;
+    const opened = ++openSeq.current;
+    setPreviewLoading(true);
+    try {
+      const d = await getKnowledge(placeOf(r), r.source_uri, { revision });
+      if (opened !== openSeq.current) return;
+      if (!d.history_coverage) throw new Error(NOT_ANSWERED);
+      setPreviewDoc(d);
+    } catch (e) {
+      if (opened === openSeq.current) toastError("Open failed", e, { read: true });
+    } finally {
+      if (opened === openSeq.current) setPreviewLoading(false);
+    }
+  };
   // A document by its address and place (the place shown unless given): from the rows
-  // loaded, else read on its own (a link or a passage past the first page), under one abort
-  // so a newer open wins; `onMissing` when the namespace does not hold it.
+  // loaded, else read on its own (a link or a passage past the first page).
   const openByUri = (uri: string, onMissing: () => void, ns = identity.namespace) => {
     const target = rows?.find((r) => r.source_uri === uri && placeOf(r).namespace === ns);
     if (target) {
       void onOpen(target);
       return;
     }
+    openRead(uri, onMissing, ns);
+  };
+  // A document with its row read on its own, as it is now, under one abort so a newer open
+  // wins; `onMissing` when the namespace `ns` does not hold it.
+  const openRead = (uri: string, onMissing: () => void, ns: string) => {
     linkRead.current?.abort();
     const ac = new AbortController();
     linkRead.current = ac;
@@ -885,12 +1240,28 @@ export function Documents() {
         if (!ac.signal.aborted) toastError("Open failed", e, { read: true });
       });
   };
+  // A conflict's Reload: the dialog closes, the list is read again and the document opens
+  // with its row as it is now, so its actions start from what is live; one no longer live
+  // only leaves the list.
+  const reloadDocument = (entry: KnowledgeEntry, live: boolean) => {
+    setReplacing(null);
+    setEditEntry(null);
+    setDeleteConflict(null);
+    reloadAfterWrite();
+    if (live) openRead(entry.source_uri, () => sayGone(entry.source_uri), placeOf(entry).namespace);
+  };
+  // A Replace from the preview writes over the revision the preview loaded: the document as
+  // it is now, not as read at a time or at a revision picked in its list.
+  const replaceFromPreview = (entry: KnowledgeEntry, text?: string) => {
+    const live = previewDoc?.found && !previewDoc.history_coverage ? liveOf(previewDoc) : undefined;
+    closePreview();
+    setReplacing({ entry, live, text });
+  };
   const onMove = (r: KnowledgeEntry, action?: "add-to-collection") =>
     openMove(placeOf(r).namespace, [r.source_uri], { action });
   // Stable, so the passage list is not built again on each render of the page.
   const openPassage = useCallback(
-    (uri: string, ns?: string) =>
-      handlers.current.openByUri(uri, () => toast(`${uri} is no longer in this library`, "info"), ns),
+    (uri: string, ns?: string) => handlers.current.openByUri(uri, () => sayGone(uri), ns),
     [],
   );
 
@@ -909,6 +1280,7 @@ export function Documents() {
     setPreviewEntry(null);
     setPreviewDoc(null);
     setShowText(false);
+    setLinkingReplaced(false);
     setViewParam("doc", null);
   };
 
@@ -937,7 +1309,8 @@ export function Documents() {
     // A batch that has started keeps sending where it began; a dialog with nothing sent closes.
     if (!batchStarted.current) setAddOpen(false);
     setAddingSource(false);
-    setReplaceEntry(null);
+    setReplacing(null);
+    setDeleteConflict(null);
     setEditEntry(null);
     setStewardOf(null);
     setTablesFor(null);
@@ -983,8 +1356,10 @@ export function Documents() {
         return freeText.every((t) => haystack.includes(t));
       });
     }
-    // By the source's date the rows stay as the server ordered and paged them.
+    // By the source's date, and on the stale list, the rows stay as the server ordered and
+    // paged them.
     const sorted = [...r];
+    if (living.stale) return sorted;
     if (sortBy === "recency") {
       sorted.sort((a, b) => (b.ingested_at || "").localeCompare(a.ingested_at || ""));
     } else if (sortBy === "title") {
@@ -996,24 +1371,47 @@ export function Documents() {
       sorted.sort((a, b) => (b.blob_size || 0) - (a.blob_size || 0));
     }
     return sorted;
-  }, [rows, parsedQuery.tags, freeText, sortBy]);
+  }, [rows, parsedQuery.tags, freeText, sortBy, living.stale]);
 
   // Checkboxes: one row, a Shift-click range, every row shown; Escape clears them while no
   // dialog is up (each owns its Escape).
   const shownRows = firstScreenOnly ? visibleRows?.slice(0, FIRST_SCREEN_ROWS) : visibleRows;
+  // Each row's trust word: its marks, the checks of what it tracks, else its stewardship state.
+  const listedPlaces = useMemo(
+    () => (rows ?? []).map((r) => r.namespace || identity.namespace),
+    [rows, identity.namespace],
+  );
+  const stewardState = useStewardshipStates(identity.org, listedPlaces);
+  const trustByRow = useMemo(() => {
+    const words = new Map<string, readonly TrustPart[]>();
+    for (const r of rows ?? []) {
+      const parts = trustWord(r, checked, stewardState(r.namespace || identity.namespace, r.source_uri));
+      if (parts.length) words.set(rowKeyOf(r, across), parts);
+    }
+    return words;
+  }, [rows, checked, stewardState, across, identity.namespace]);
+  // The filters show where they can apply, so a library with no tracked or stewarded document
+  // spends no row on them: a listed document has a word or tracks a checked repository, or
+  // one is on.
+  const livingShown = livingOn || checked.length > 0 || trustByRow.size > 0;
+  // The property filters offer the keys and values of the rows loaded, and show with Hide
+  // replaced once a row has a property or a replacement, or one is on.
+  const values = useMemo(() => propertyValues(rows ?? []), [rows]);
+  const propertiesShown =
+    propertyFiltered(living) || Object.keys(values).length > 0 || !!rows?.some((r) => r.replaced_by);
   // Why a row's writes are unavailable: the place shown's reason, or, for a row of another
   // place, that place's role (a viewer of a collection; the server decides the rest).
   const reasonFor = useCallback(
     (r: KnowledgeEntry): string | null => {
       const ns = r.namespace || identity.namespace;
-      if (ns === identity.namespace) return writeReason;
+      if (then || ns === identity.namespace) return writeReason;
       const c = byName.get(ns);
       if (c) return c.role === "viewer" ? needsRole("writer", collectionTitle(c)) : null;
       // With a collection shown, `viewerHere` does not wait for the namespace's role: this does.
       if (ns === picked.namespace) return roleRead.loading || !whoami ? ROLE_LOADING : viewerHere;
       return null;
     },
-    [identity.namespace, writeReason, byName, picked.namespace, roleRead.loading, whoami, viewerHere],
+    [identity.namespace, then, writeReason, byName, picked.namespace, roleRead.loading, whoami, viewerHere],
   );
   // Only rows whose place takes the writes can be selected: the selection holds bulk writes.
   const rowKeys = useMemo(
@@ -1029,12 +1427,22 @@ export function Documents() {
   // The preview's writes: the previewed document's place's.
   const previewReason = previewEntry ? reasonFor(previewEntry) : writeReason;
   const previewNs = previewEntry ? placeOf(previewEntry).namespace : identity.namespace;
+  // The repositories' link templates for View change, and who may confirm a mark.
+  const templateOf = useLinkTemplates(identity.org, checked);
+  const writerReason = useWriterReason();
   const previewCollection = byName.get(previewNs);
   const previewIn = previewCollection ? collectionTitle(previewCollection) : previewNs;
   const previewLink = displayLink(previewEntry?.source_link);
   const rowByKey = useMemo(() => new Map((rows ?? []).map((r) => [rowKeyOf(r, across), r])), [rows, across]);
   const dialogOpen =
-    !!previewEntry || addOpen || addingSource || !!replaceEntry || !!editEntry || !!moving || !!stewardOf;
+    !!previewEntry ||
+    addOpen ||
+    addingSource ||
+    !!replacing ||
+    !!editEntry ||
+    !!moving ||
+    !!stewardOf ||
+    !!deleteConflict;
   const selection = useRowSelection(rowKeys, { enabled: !dialogOpen && rowKeys.length > 0 });
   const { selected } = selection;
   const clearSelection = selection.clear;
@@ -1049,9 +1457,9 @@ export function Documents() {
     [listNav],
   );
   const passagesBox = useRef<HTMLDivElement | null>(null);
-  // Finding a passage: once the place's list has returned a document on this visit, and
-  // through a later filtered or failed read (it searches the whole namespace). A new place
-  // folds it.
+  // Finding a passage: once the place's list has returned a document or been read inside a
+  // date range on this visit, and through a later filtered or failed read (it searches the
+  // whole namespace). A new place folds it.
   const canFindPassages = !emptyLibrary && listedScope === place;
   // Taken away (a new place, or the library emptied), the panel comes back folded.
   useEffect(() => {
@@ -1153,8 +1561,37 @@ export function Documents() {
   };
   // The deep-link effect, the rows and the passage panel call the latest render's handlers
   // without re-firing on them or rendering every row again.
-  const handlers = useRef({ onOpen, onDownload, onDelete, openByUri, onMove, startDrag });
-  handlers.current = { onOpen, onDownload, onDelete, openByUri, onMove, startDrag };
+  const handlers = useRef({ onOpen, onDownload, onDelete, onExclude, openByUri, onMove, startDrag });
+  handlers.current = { onOpen, onDownload, onDelete, onExclude, openByUri, onMove, startDrag };
+  // The open document is read again when the time changes: the panel never shows one
+  // time's answer under another.
+  const openAt = useRef(then);
+  useEffect(() => {
+    if (openAt.current === then) return;
+    openAt.current = then;
+    if (previewEntry) void handlers.current.onOpen(previewEntry);
+  }, [then, previewEntry]);
+  // The answer the panel shows for a time or a revision, and whether it shows one at all.
+  const pastDoc = previewDoc?.history_coverage ? previewDoc : null;
+  const pastPanel = !!then || !!pastDoc;
+  // The open marks of the document as it is now, each above its section in the text.
+  const previewMarks = (!pastPanel && previewDoc?.found && previewDoc.stale_sections) || [];
+  // A marked document with no stored file shows its text where the file would be.
+  const textInPlace = previewMarks.length > 0 && !!previewEntry && !previewEntry.has_blob;
+  // A linked mark's callout, once the document's text shows it.
+  useEffect(() => {
+    const id = linkedMark.current;
+    if (!id || !previewDoc?.stale_sections?.some((m) => m.mark_id === id)) return;
+    linkedMark.current = null;
+    const callout = document.getElementById(calloutId({ mark_id: id }));
+    callout?.scrollIntoView?.({ block: "start" });
+    callout?.focus();
+  }, [previewDoc]);
+  // After a confirm the document and the list are read again.
+  const reopenPreview = () => {
+    if (previewEntry) void onOpen(previewEntry);
+    reload();
+  };
 
   const aggregateStats = useMemo(() => {
     if (!rows) return null;
@@ -1172,6 +1609,10 @@ export function Documents() {
   }, [rows]);
 
   const failed = !!loadError;
+  // The server refused the range itself (it ends before it starts).
+  const rangeRefused = refusedSearchControl(loadError) === "range";
+  const timeShown = datesOpen || !!then;
+  const rangeShown = (datesOpen || rangeRefused) && !emptyLibrary && !resolving;
   const docCount = aggregateStats && rows ? `${rows.length.toLocaleString()}${nextCursor ? "+" : ""}` : "";
   // The tags and the two orders by time are the server's (they cover the library); the
   // words and the other sorts run here, over the rows loaded so far. While the cursor
@@ -1195,10 +1636,18 @@ export function Documents() {
         : browserOnly
           ? `The first ${(rows?.length ?? 0).toLocaleString()}, sorted`
           : `${shownCount.toLocaleString()} shown`;
-  const reading = rows !== null && rowsFor !== serverTags;
+  const reading = rows !== null && rowsFor !== readStamp;
   const lastCount = useRef("");
   if (countText && !reading) lastCount.current = countText;
   const countShown = reading ? lastCount.current : countText;
+  const hiddenToggle = (className: string) => (
+    <Checkbox
+      label="Holds hidden text"
+      checked={hiddenOnly}
+      onCheckedChange={(v) => setHiddenOnly(v === true)}
+      className={className}
+    />
+  );
   const sortSelect = (className: string) => (
     <Select
       value={sortBy}
@@ -1224,18 +1673,20 @@ export function Documents() {
     () => ({
       open: (r) => void handlers.current.onOpen(r),
       download: (r) => void handlers.current.onDownload(r),
-      replace: setReplaceEntry,
+      replace: (r) => setReplacing({ entry: r }),
       edit: setEditEntry,
       steward: setStewardOf,
       remove: (r) => void handlers.current.onDelete(r),
+      exclude: (r) => void handlers.current.onExclude(r),
       move: (r, action) => handlers.current.onMove(r, action),
       toggle: toggleRow,
       tag: (t) => setQuery((cur) => toggleQueryToken(cur, `tag:${t}`)),
       openPlace: (p) => goTo(p),
+      openDocument: openPassage,
       dragStart: (r, key, e) => handlers.current.startDrag(r, key, e),
       dragEnd: endDrag,
     }),
-    [toggleRow, goTo, endDrag],
+    [toggleRow, goTo, endDrag, openPassage],
   );
   // Each place's line on a row, once per place, so a memoised row keeps its props.
   const whereOf = useMemo(() => {
@@ -1310,6 +1761,28 @@ export function Documents() {
       className="mt-6"
     />
   );
+  // Whether the place shown reaches the caller's sessions: a collection's documents through
+  // the coding plugins' file hook, a namespace's guide and pinned memories. My files and All
+  // documents state nothing.
+  const sessions = all
+    ? null
+    : headerCollection
+      ? headerCollection.personal
+        ? null
+        : {
+            entry: takenUp.has(headerCollection.namespace)
+              ? { ...headerCollection, in_sessions: true }
+              : headerCollection,
+            kind: "documents" as const,
+            takeUp: () => takeUpCollection(headerCollection.namespace),
+          }
+      : ownShelf && !collection
+        ? {
+            entry: mine?.find((r) => r.namespace === picked.namespace),
+            kind: "memory" as const,
+            takeUp: () => takeUpNamespace(picked.org, picked.namespace),
+          }
+        : null;
   const picker = (
     <LibraryCollections
       org={picked.org}
@@ -1329,6 +1802,12 @@ export function Documents() {
       claimCreateVersion={claimCreateVersion}
       onCreated={openCreated}
       besideTree={besideTree}
+      takenUp={takenUp}
+      onTakeUp={(c) =>
+        void takeUpCollection(c.namespace).catch((e) =>
+          toastError(docsText("ui.sessions.take_up_failed_named", { namespace: c.namespace }), e),
+        )
+      }
     />
   );
 
@@ -1585,6 +2064,10 @@ export function Documents() {
                   panel={sourcesPanel}
                   // The add dialog lists the Library's collections as destinations.
                   destinations={{ collections, repeated, byName, onOpenPlace: goTo }}
+                  onShowDocuments={showSourceDocuments}
+                  // An exclusion made in a source's details retired a copy this list may
+                  // show. The details stay open and keep the focus.
+                  onExclusionsChanged={reloadAfterWrite}
                 />
               </Suspense>
             )}
@@ -1608,6 +2091,9 @@ export function Documents() {
                 panel={sourcesPanel}
               />
             )}
+            {/* In the header from the `sm` width up, where the toolbar beside the tree has no
+                room for it; a phone has it under the toolbar. */}
+            {datesButton("hidden sm:inline-flex")}
             {share.button}
             {/* The empty state's own Add is the one primary while it shows. */}
             {!emptyLibrary && !resolving && (
@@ -1642,6 +2128,7 @@ export function Documents() {
         className={`mb-4 min-h-6 flex-wrap items-center gap-x-3 gap-y-1 text-sm text-text-muted tabular ${headerCollection ? "flex" : "hidden sm:flex"}`}
       >
         {share.line}
+        {sessions && <InYourSessions entry={sessions.entry} kind={sessions.kind} onTakeUp={sessions.takeUp} />}
         <span className={`min-w-0 items-center gap-1 ${headerCollection ? "hidden shrink-0 sm:flex" : "flex"}`}>
           <span className="min-w-0 truncate">
             {docCount && aggregateStats && rows && rows.length > 0
@@ -1727,23 +2214,76 @@ export function Documents() {
           </Button>
         )}
         {canFindPassages && passagesToggle("hidden shrink-0 sm:inline-flex")}
+        {hiddenToggle("hidden shrink-0 sm:inline-flex")}
         {sortSelect("hidden w-40 shrink-0 sm:block")}
       </ListToolbar>
-      {/* A phone's toolbar has room for the search only; the passage toggle and the sort sit
-          under it. */}
+      {/* A phone's toolbar has room for the search only; the passage toggle, the sort and
+          the Dates button sit under it. */}
       <div className="-mt-1 mb-3 flex items-center justify-end gap-2 sm:hidden">
         {canFindPassages && passagesToggle("mr-auto")}
+        {hiddenToggle("inline-flex shrink-0")}
         {sortSelect("w-32 shrink sm:w-40")}
+        {datesButton("inline-flex shrink-0")}
       </div>
+      {!emptyLibrary && !resolving && livingShown && <LivingFilters filter={living} onChange={setLiving} />}
+      {!emptyLibrary && !resolving && propertiesShown && (
+        <LibraryPropertyFilters filter={living} values={values} onChange={(f) => setLiving({ ...living, ...f })} />
+      )}
       {scopeLine}
       {readNotes}
+      {/* Folding hides only a field with nothing to say: a time in force keeps its field, its
+          coverage and Today, and a refused range its fields and why. An edit in either opens
+          Dates, so the field stays, focus in it, once what kept it is gone. */}
+      {(timeShown || rangeShown) && (
+        <div id={DATES_PANEL_ID} className="mb-3">
+          {/* The list's date range sits beside the record time, in its row: it takes no
+              height from the rows where the page has the width for both. */}
+          <div className="flex flex-wrap items-end gap-x-6 gap-y-2">
+            {timeShown && (
+              <div className="min-w-0 flex-1 basis-64">
+                <PastTimeControl
+                  recordOnly
+                  time={time}
+                  onChange={(next) => {
+                    setDatesOpen(true);
+                    setTime(next);
+                  }}
+                  coverage={then ? (pastDoc?.history_coverage ?? passagesCoverage) : null}
+                />
+              </div>
+            )}
+            {/* The range narrows the list on the server; a refused one says why under its fields. */}
+            {rangeShown && (
+              <DateRange
+                label="Document dates"
+                value={{ from, to }}
+                onChange={(next) => {
+                  setDatesOpen(true);
+                  setRange(next);
+                }}
+                error={rangeRefused ? errorLine(loadError, { read: true }) : null}
+              />
+            )}
+          </div>
+        </div>
+      )}
+      {/* Said while a time is in force, the fields folded or not. */}
+      {then && (
+        <p className="-mt-1 mb-3 text-xs text-text-muted">
+          Find a passage and an opened document read at this time. The list below is today's.
+        </p>
+      )}
 
       {/* Inside the documents: a passage, cited by revision and place, opens its document. */}
       {canFindPassages && passagesOpen && (
         <div ref={passagesBox}>
           <LibraryPassages
             identity={{ org: identity.org, namespace: passagesIn?.[0] ?? identity.namespace }}
-            namespaces={passagesIn?.slice(1) ?? []}
+            // A search at a time reads the one namespace.
+            namespaces={then ? [] : (passagesIn?.slice(1) ?? [])}
+            knownAsOf={then}
+            tags={passageTags}
+            onCoverage={setPassagesCoverage}
             waiting={passagesIn === null && !failed}
             unavailable={
               passagesIn === null && failed
@@ -1752,7 +2292,7 @@ export function Documents() {
             }
             notSearched={passagesLeftOut}
             placeLabel={across ? placeLabel : undefined}
-            everywhere={across}
+            everywhere={across && !then}
             navEnabled={!dialogOpen && keysIn === "passages"}
             onHitsShown={setPassageHitsShown}
             onOpen={openPassage}
@@ -1760,22 +2300,26 @@ export function Documents() {
         </div>
       )}
 
-      {!!replaceEntry && (
+      {replacing && (
         <AddDocumentDialog
           open
           onOpenChange={(v) => {
-            if (!v) setReplaceEntry(null);
+            if (!v) setReplacing(null);
           }}
-          identity={placeOf(replaceEntry)}
+          identity={placeOf(replacing.entry)}
           onAdded={reloadAfterWrite}
           replaceMode={{
-            sourceUri: replaceEntry.source_uri,
-            title: replaceEntry.title,
-            description: replaceEntry.description,
-            tags: replaceEntry.tags,
-            sourceLink: replaceEntry.source_link,
-            sourceModifiedAt: replaceEntry.source_modified_at,
+            sourceUri: replacing.entry.source_uri,
+            listedAt: replacing.entry.ingested_at,
+            live: replacing.live,
+            title: replacing.entry.title,
+            description: replacing.entry.description,
+            tags: replacing.entry.tags,
+            sourceLink: replacing.entry.source_link,
+            sourceModifiedAt: replacing.entry.source_modified_at,
+            text: replacing.text,
           }}
+          onReload={(live) => reloadDocument(replacing.entry, live)}
         />
       )}
       <EditDocumentMetadataDialog
@@ -1786,7 +2330,17 @@ export function Documents() {
         identity={editEntry ? placeOf(editEntry) : { org: identity.org, namespace: identity.namespace }}
         entry={editEntry}
         onSaved={reloadAfterWrite}
+        onReload={(live) => editEntry && reloadDocument(editEntry, live)}
       />
+      {deleteConflict && (
+        <WriteConflictDialog
+          title="Not deleted"
+          act="delete"
+          conflict={deleteConflict.conflict}
+          onReload={() => reloadDocument(deleteConflict.entry, !!deleteConflict.conflict.current)}
+          onClose={() => setDeleteConflict(null)}
+        />
+      )}
       {stewardOf && (
         <Suspense fallback={null}>
           <StewardshipDialog
@@ -1794,6 +2348,9 @@ export function Documents() {
             {...placeOf(stewardOf)}
             target={{ kind: "document", uri: stewardOf.source_uri }}
             onClose={() => setStewardOf(null)}
+            // The row's own document, in the place shown: a navigation by address alone
+            // leaves a collection for the header's namespace, which does not hold it.
+            onOpenDocument={() => void onOpen(stewardOf)}
           />
         </Suspense>
       )}
@@ -1808,7 +2365,8 @@ export function Documents() {
         </LoadingSkeleton>
       )}
 
-      {failed && <ListState kind="error" things="documents" error={loadError} onRetry={reload} />}
+      {/* A refused range is said under its fields, where it is changed: a Retry would send it again. */}
+      {failed && !rangeRefused && <ListState kind="error" things="documents" error={loadError} onRetry={reload} />}
 
       {/* All documents with no place to read: the collections' failure, or none at all. */}
       {noneToRead &&
@@ -1879,11 +2437,21 @@ export function Documents() {
         </ListState>
       )}
 
+      {living.stale && rows !== null && !failed && !notSupported && (
+        <StaleHeader org={identity.org} checks={checked} rows={rows} onChanged={reload} />
+      )}
+
+      {livingOn && rows !== null && rows.length === 0 && !failed && (
+        <LivingEmpty filter={living} notSupported={notSupported} org={identity.org} namespace={identity.namespace} />
+      )}
+
       {rows !== null &&
         !emptyLibrary &&
         !failed &&
-        rowsFor === serverTags &&
+        !(livingOn && rows.length === 0) &&
+        rowsFor === readStamp &&
         tagKey === serverTags &&
+        readRange === rangeKey &&
         visibleRows?.length === 0 && (
           <ListState
             kind="filtered"
@@ -1896,7 +2464,10 @@ export function Documents() {
                   ? "the places read"
                   : undefined
             }
-            onClear={() => setQuery("")}
+            onClear={() => {
+              setQuery("");
+              if (ranged) setRange({ from: "", to: "" });
+            }}
           />
         )}
 
@@ -1915,6 +2486,7 @@ export function Documents() {
               writeReason={reasonFor(r)}
               where={across ? (whereOf.get(placeOf(r).namespace) ?? null) : null}
               draggable={besideTree}
+              trust={trustByRow.get(rowKeyOf(r, across)) ?? NO_TRUST}
             />
           ))}
         </div>
@@ -1982,6 +2554,9 @@ export function Documents() {
               </>
             )}
             <TagList tags={previewEntry?.tags || []} max={4} />
+            {!pastPanel && (
+              <ReplacedByBadge replacedBy={previewDoc?.replaced_by} pageNs={previewNs} onOpen={openPassage} />
+            )}
           </div>
           {previewEntry && (
             // On a phone the buttons wrap under the details; wider, they stay at the right.
@@ -1996,15 +2571,19 @@ export function Documents() {
                   type="secondary"
                   htmlType="button"
                   iconLeft="refresh"
-                  onClick={() => {
-                    const r = previewEntry;
-                    closePreview();
-                    setReplaceEntry(r);
-                  }}
+                  onClick={() => replaceFromPreview(previewEntry)}
                 >
                   Edit content
                 </Button>
               </Unavailable>
+              {/* A server that serves no replaces has no list to edit. */}
+              {!pastPanel && previewDoc?.found && previewDoc.replaces && (
+                <Unavailable reason={previewReason}>
+                  <Button type="secondary" htmlType="button" onClick={() => setLinkingReplaced(true)}>
+                    {docsText("ui.links.replaces")}
+                  </Button>
+                </Unavailable>
+              )}
               <AskAboutThis
                 what="document"
                 // A collection's document is not in the namespace the answer reads: said by title.
@@ -2024,6 +2603,24 @@ export function Documents() {
                   closePreview();
                 }}
               />
+              {/* At a record time nothing is offered until the document of that time is on
+                  screen: the dialog's own read would name today's revision. */}
+              {(!then || previewDoc?.found) && (
+                <ReportProblemButton
+                  place={placeOf(previewEntry)}
+                  target={{ kind: "document", uri: previewEntry.source_uri }}
+                  name={previewEntry.title || previewEntry.original_filename || previewEntry.source_uri}
+                  read={{
+                    // The copy and the revision the preview read; neither while it holds none,
+                    // and the dialog then reads the document itself.
+                    write: {
+                      kind: "document",
+                      docId: previewDoc?.found ? (previewDoc.doc_id ?? "") : "",
+                      revision: previewDoc?.found ? (previewDoc.revision ?? 0) : 0,
+                    },
+                  }}
+                />
+              )}
               <Tip
                 content={
                   hasOriginalFile(previewEntry) ? "Download the original file" : "Save the stored text as Markdown"
@@ -2036,8 +2633,18 @@ export function Documents() {
             </div>
           )}
         </div>
+        {pastPanel && previewLoading && <Loading label="Loading the document" className="h-24" />}
+        {pastPanel && !previewLoading && pastDoc && <DocumentAtTime doc={pastDoc} />}
+        {pastPanel && !previewLoading && !pastDoc && (
+          <p className="rounded-lg bg-surface-2 p-4 text-sm text-text-muted">
+            The document could not be read at the time set.
+          </p>
+        )}
         {/* Sized to what the dialog leaves after its header and footer, so only the pane scrolls. */}
-        <div className="h-[max(12rem,calc(75vh-14rem))] overflow-hidden rounded-lg bg-surface-2 relative">
+        <div
+          hidden={pastPanel || textInPlace}
+          className="h-[max(12rem,calc(75vh-14rem))] overflow-hidden rounded-lg bg-surface-2 relative"
+        >
           {previewLoading && <Loading label="Loading preview" className="absolute inset-0" />}
           {/* Only passive types reach here (previewKind): text as a text node, which nothing
                   parses, and images as <img>. Nothing else is drawn from the file's bytes. */}
@@ -2094,10 +2701,7 @@ export function Documents() {
                     htmlType="button"
                     iconLeft="refresh"
                     className="mt-4"
-                    onClick={() => {
-                      closePreview();
-                      setReplaceEntry(previewEntry);
-                    }}
+                    onClick={() => replaceFromPreview(previewEntry)}
                   >
                     Re-upload
                   </Button>
@@ -2118,7 +2722,18 @@ export function Documents() {
             </div>
           )}
         </div>
-        <div className="mt-4 border-t border-border">
+        <JumpList marks={previewMarks} onJump={(m) => jumpToCallout(m, () => setShowText(true))} />
+        <div hidden={pastPanel} className="mt-4 border-t border-border">
+          {previewEntry && previewDoc?.found && !pastPanel && (
+            <HiddenTextBanner
+              passages={previewDoc.hidden_passages ?? []}
+              reviewedBy={previewEntry.hidden_reviewed_by}
+              newSinceReview={previewEntry.hidden_new_since_review}
+              writeReason={previewReason}
+              busy={choosingHidden}
+              onChoose={(visible) => void chooseHidden(visible)}
+            />
+          )}
           <button
             type="button"
             aria-expanded={showText}
@@ -2128,17 +2743,32 @@ export function Documents() {
             <span>Extracted text (what your agents search)</span>
             <Icon name={showText ? "chevron-down" : "chevron-right"} size="xs" aria-hidden="true" />
           </button>
-          {showText && previewDoc && previewDoc.found && (
-            <pre className="whitespace-pre-wrap text-xs leading-normal text-text-muted font-sans px-1 pb-4">
-              {previewDoc.content || "(no extracted text)"}
-            </pre>
+          {showText && previewEntry && previewDoc && previewDoc.found && (
+            <MarkedText
+              text={previewDoc.content || "(no extracted text)"}
+              marks={previewMarks}
+              passages={previewDoc.hidden_passages}
+              templateOf={templateOf}
+              target={{
+                ...placeOf(previewEntry),
+                sourceUri: previewEntry.source_uri,
+                revision: previewDoc.revision ?? 0,
+              }}
+              owner={previewDoc.text_owner}
+              writeReason={writerReason(previewNs)}
+              onUpload={() => replaceFromPreview(previewEntry)}
+              onReplace={() => replaceFromPreview(previewEntry, previewDoc.content ?? "")}
+              onOpenSource={openPassage}
+              onConfirmed={reopenPreview}
+              onReload={reopenPreview}
+            />
           )}
           {showText && previewDoc && !previewDoc.found && (
             <div className="text-xs text-text-muted px-1 pb-4">
               Document not found — it may have been deleted in another tab.
             </div>
           )}
-          {previewEntry && previewDoc?.found && (
+          {previewEntry && previewDoc?.found && !pastPanel && (
             // Keyed by the document: another one opened starts with an empty form.
             <CheckQuote
               key={`${placeOf(previewEntry).namespace}/${previewEntry.source_uri}`}
@@ -2148,7 +2778,87 @@ export function Documents() {
               text={previewDoc.content ?? ""}
             />
           )}
+          {previewEntry && previewDoc?.found && (
+            // Keyed by the document, as the quote check is: another one opened reads its own.
+            <SchemaCheckSection
+              key={`schema-check:${placeOf(previewEntry).namespace}/${previewEntry.source_uri}`}
+              place={placeOf(previewEntry)}
+              target={{ kind: "document", uri: previewEntry.source_uri }}
+              read={{
+                sha: previewDoc.content_sha256 || null,
+                write: { kind: "document", docId: previewDoc.doc_id ?? "", revision: previewDoc.revision ?? 0 },
+              }}
+            />
+          )}
+          {previewEntry && previewDoc?.found && (
+            <Suspense fallback={null}>
+              <ServedRevisionsSection
+                // Keyed by the document, as the checks above are: another one opened reads its own.
+                key={`served:${placeOf(previewEntry).namespace}/${previewEntry.source_uri}`}
+                namespace={placeOf(previewEntry).namespace}
+                kind="document"
+                itemKey={previewEntry.source_uri}
+              />
+            </Suspense>
+          )}
+          {/* The Runs page lists the header's namespace: a collection holds no run, and a key
+              over the op's bound would open the page on a refusal. */}
+          {previewEntry &&
+            previewDoc?.found &&
+            placeOf(previewEntry).namespace === picked.namespace &&
+            previewEntry.source_uri.length <= RUN_LIST_MAX_SERVED_KEY && (
+              <div>
+                <PageLink
+                  view="runs"
+                  query={{ served_kind: "document", served_key: previewEntry.source_uri }}
+                  namespace={picked.namespace}
+                  mono={false}
+                >
+                  {RUNS_SERVED_THIS}
+                </PageLink>
+              </div>
+            )}
+          {previewEntry && previewDoc?.found && !pastPanel && (
+            <Suspense fallback={null}>
+              <DocumentPanels
+                key={`living:${placeOf(previewEntry).namespace}/${previewEntry.source_uri}`}
+                place={placeOf(previewEntry)}
+                sourceUri={previewEntry.source_uri}
+                revision={previewDoc.revision ?? 0}
+                writeReason={writerReason(previewNs)}
+                onReload={reopenPreview}
+                derivedFrom={previewDoc.derived_from}
+                properties={previewDoc.properties}
+                onOpen={openPassage}
+              />
+            </Suspense>
+          )}
         </div>
+        {linkingReplaced && previewEntry && previewDoc?.replaces && (
+          <Suspense fallback={null}>
+            <ReplacesDialog
+              onOpenChange={setLinkingReplaced}
+              place={placeOf(previewEntry)}
+              sourceUri={previewEntry.source_uri}
+              revision={previewDoc.revision ?? 0}
+              replaces={previewDoc.replaces}
+              onSaved={reopenPreview}
+              onReload={() => {
+                setLinkingReplaced(false);
+                reopenPreview();
+              }}
+            />
+          </Suspense>
+        )}
+        {previewEntry && (
+          <DocumentRevisions
+            key={`${placeOf(previewEntry).namespace}/${previewEntry.source_uri}`}
+            place={{ org: identity.org, namespace: placeOf(previewEntry).namespace }}
+            sourceUri={previewEntry.source_uri}
+            shown={pastDoc && !then ? (pastDoc.revision ?? null) : null}
+            onChoose={(revision) => void openRevision(revision)}
+          />
+        )}
       </Modal>
       {tablesFor && (
         <DatasetsDialog
@@ -2190,12 +2900,16 @@ interface DocRowActions {
   /** Who answers for the document: a read every reader of the row can make. */
   steward: (r: KnowledgeEntry) => void;
   remove: (r: KnowledgeEntry) => void;
+  /** Exclude a source's copy from its source. */
+  exclude: (r: KnowledgeEntry) => void;
   move: (r: KnowledgeEntry, action?: "add-to-collection") => void;
   /** Selection, for the bulk writes, by the row's key; a row whose writes are unavailable has none. */
   toggle: (key: string, range?: boolean) => void;
   tag: (tag: string) => void;
   /** Open a place: a collection, or null for the header's namespace. */
   openPlace: (place: string | null) => void;
+  /** Open another document, by its address and namespace. */
+  openDocument: OpenDocument;
   /** A drag of the row (by its key) onto the tree starts, or ends. */
   dragStart: (r: KnowledgeEntry, key: string, e: DragEvent) => void;
   dragEnd: () => void;
@@ -2292,6 +3006,8 @@ interface DocRowProps {
   where: DocPlace | null;
   /** The tree is beside the list: a row whose writes are available drags onto it. */
   draggable: boolean;
+  /** The document's trust word: its marks, what was not checked, or its stewardship state. */
+  trust: readonly TrustPart[];
 }
 
 // Memoised: a hundred rows of Click UI checkboxes, badges, icons and menus rendered again
@@ -2307,6 +3023,7 @@ const DocRow = memo(function DocRow({
   writeReason,
   where,
   draggable,
+  trust,
 }: DocRowProps) {
   const name = r.title || r.original_filename || r.source_uri;
   const file = r.title ? r.original_filename || r.source_uri : "";
@@ -2337,6 +3054,18 @@ const DocRow = memo(function DocRow({
         );
       },
     },
+    // Only a source's copy: a delete of one is undone by the next sync, an exclusion is not.
+    ...(sourceOfTags(r.tags)
+      ? [
+          {
+            label: EXCLUDE_FROM_SOURCE,
+            icon: "line-in-circle",
+            danger: true,
+            reason: writeReason,
+            onSelect: () => actions.exclude(r),
+          } satisfies RowMenuItem,
+        ]
+      : []),
     { label: "Delete", icon: "trash", danger: true, reason: writeReason, onSelect: () => remove(r) },
   ];
   return (
@@ -2387,6 +3116,27 @@ const DocRow = memo(function DocRow({
                 <span className="sr-only">, superseded: a newer version of this URI was uploaded</span>
               </span>
             )}
+            {r.holds_hidden_text && (
+              <span className="inline-flex shrink-0">
+                <Badge
+                  text={r.hidden_new_since_review ? "New hidden text" : "Hidden text"}
+                  state="warning"
+                  size="sm"
+                  aria-hidden="true"
+                />
+                <span className="sr-only">
+                  {r.hidden_new_since_review
+                    ? ", new hidden text since the last review"
+                    : ", holds text its original hid"}
+                </span>
+              </span>
+            )}
+            {r.hidden_checked === false && (
+              <span className="inline-flex shrink-0">
+                <Badge text="Not checked for hidden text" state="neutral" size="sm" aria-hidden="true" />
+                <span className="sr-only">, not checked for text its original hid</span>
+              </span>
+            )}
           </span>
           {/* The meta slot: flush right; under 640 px its own line. */}
           <span className="basis-full text-xs text-text-muted tabular sm:ml-auto sm:basis-auto sm:shrink-0">
@@ -2410,6 +3160,13 @@ const DocRow = memo(function DocRow({
           </span>
         )}
       </button>
+      <TrustLine parts={trust} className="mt-1" />
+      <ReplacedByBadge
+        replacedBy={r.replaced_by}
+        pageNs={r.namespace ?? ""}
+        onOpen={actions.openDocument}
+        className="list-row-control mt-1 block w-fit"
+      />
       {/* Where it lives, a link to that place, on a list of several places. */}
       {where && (
         <span className="mt-1 flex min-w-0 items-center gap-1 text-xs text-text-muted">

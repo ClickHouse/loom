@@ -656,7 +656,7 @@ async def test_edit_context_keeps_optional_caller_source_when_aliases_share_defi
         "text": "def run():\n    value()",
     }
 
-    async def read(_request, target, *, in_batch):
+    async def read(_request, target, *, in_batch, related_test_names):
         assert in_batch
         via = {"symbol": "src.action::run", "path": "src/action.py", "line": 2}
         if target.name == names[source_position]:

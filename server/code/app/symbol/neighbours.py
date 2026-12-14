@@ -13,7 +13,7 @@ from typing import Any
 
 from server.code.app.own_callees import own_callees
 from server.code.app.spans import code_span, span_attrs
-from server.code.app.symbol.coverage import _scip_coverage
+from server.code.app.symbol.coverage import _coverage_and_marks
 from server.code.app.symbol.resolve import walk_ids
 from server.code.domain.index.epistemic import classify
 from server.code.store.index import CodeRepo
@@ -238,13 +238,13 @@ async def _attach_enclosing_neighbours(
         return [r for r in rows if is_doc_path(str(r.get("path") or ""))]
 
     with code_span("enclosing.neighbours", results=len(anchors), depth=k) as sp:
-        callers_read, (callees, _), docs, tmap, misses, scip_paths = await asyncio.gather(
+        callers_read, (callees, _), docs, tmap, misses, (scip_paths, marked) = await asyncio.gather(
             _soft(edges("callers"), None),
             _soft(edges("callees"), ([], set())),
             _soft(citing_docs(), []),
             _soft(repo.test_map_for(org, ns, paths, limit=len(paths) * k * 2), []),
             _soft(repo.call_misses_for_names(org, ns, names), {}),
-            _scip_coverage(repo, org, ns, paths, anchors),
+            _coverage_and_marks(repo, org, ns, paths, anchors),
         )
         # a failed callers read: no anchor's callers are known
         callers, callers_cut = callers_read if callers_read is not None else ([], set(anchor_name))
@@ -291,6 +291,7 @@ async def _attach_enclosing_neighbours(
             ambiguous=int(m.get("ambiguous", 0)),
             seed_paths=[path],
             scip_paths=scip_paths,
+            scip_stale=bool(marked),
             truncated=len(callers_of) > k or aid in callers_cut,
         )
         entry = {

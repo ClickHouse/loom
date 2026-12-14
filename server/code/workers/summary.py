@@ -27,6 +27,7 @@ from server.code.domain.index.card_selection import (
     split_csv,
     twin_rows,
 )
+from server.core import org_registry
 from server.llm import customer
 from server.observability.genai import staged
 from server.settings import settings
@@ -84,7 +85,9 @@ async def _run(result: CodeSummaryResult) -> None:
     from server.code.app.index.denylist import denylist_for
     from server.code.domain.index.repos import configured_repos
 
-    repos = list(configured_repos())
+    # An org that is not active on this cell waits; a shut cell gate takes no entry.
+    refused = await org_registry.work_refused()
+    repos = [c for c in configured_repos() if org_registry.takes_work(c.org, refused)]
     cap = int(settings.code_summary_max_scopes_per_pass)
     for i, cfg in enumerate(repos):
         # The cap is the pass's, shared out: each repository may write up to

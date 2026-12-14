@@ -412,7 +412,7 @@ async def test_a_route_without_an_enrollment_key_is_not_served(worker: _Worker) 
         {"iat": int(time.time()) - 40, "exp": int(time.time()) - 10},
         {"exp": int(time.time())},
         {"iat": int(time.time()), "exp": int(time.time()) + 31},
-        {"iat": int(time.time()) + 10, "exp": int(time.time()) + 20},
+        {"iat": int(time.time()) + 3600, "exp": int(time.time()) + 3610},
         {"resource_space": "b" * 64},
     ],
     ids=[

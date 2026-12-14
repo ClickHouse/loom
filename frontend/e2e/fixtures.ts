@@ -239,7 +239,7 @@ export interface RecordedCalls {
   list: Record<string, unknown>[];
   /** Every `knowledge.list` body — the Library page asks for the fields its rows read. */
   knowledge: Record<string, unknown>[];
-  /** Every `audit.list` body — the Audit log page asks for the four fields its rows read. */
+  /** Every `audit.list` body — the Audit log page asks for the six fields its rows read. */
   audit: Record<string, unknown>[];
   /** Every `namespace.browse` body — a search over a full page goes to the server. */
   browse: Record<string, unknown>[];
@@ -432,6 +432,10 @@ function isJoinRole(v: unknown): v is (typeof JOIN_ROLES)[number] {
 
 export const CODE_REPO = "ClickHouse/ClickHouse";
 
+// The keys `code.repos` sends on every row whatever `fields` names: the server's
+// `CODE_REPOS_ALWAYS` (`server/code/app/repos.py`), held equal by a unit test.
+const CODE_REPOS_ALWAYS = ["namespace", "tier_health", "groups", "default_branch", "documents"];
+
 export function codeReposFixture(now = Date.now()): CodeRepoFixture[] {
   const indexed = new Date(now - 2 * 3600 * 1000).toISOString().slice(0, 19).replace("T", " ");
   const row = (
@@ -461,6 +465,297 @@ export function codeReposFixture(now = Date.now()): CodeRepoFixture[] {
     row("code-clickhouse", "master"),
     row("code-clickhouse-25-8", "25.8"),
     row("code-clickhouse-25-7", "25.7", "approval"),
+  ];
+}
+
+/** `code.agent_use` for `codeReposFixture`'s repository: Claude Code and Cursor over the last
+ *  three weeks, Codex calling the index over MCP with no code hook reporting, data starting
+ *  inside the window, Cursor experimental with its savings and follows not measured, and one
+ *  path to improve. */
+export function agentUseFixture(now = Date.now()): Record<string, unknown> {
+  const day = (ms: number) => new Date(ms).toISOString().slice(0, 10);
+  // The ISO week's Monday, UTC, `back` weeks before this one.
+  const week = (back: number) => {
+    const d = new Date(now - back * 7 * 86_400_000);
+    return day(d.getTime() - ((d.getUTCDay() + 6) % 7) * 86_400_000);
+  };
+  const ratio = (num: number, den: number) => ({ num, den });
+  const firstEvent = day(now - 18 * 86_400_000);
+  const row = (client: string, wk: string, n: number, tokens: number | null) => ({
+    repo: CODE_REPO,
+    namespaces: ["code-clickhouse", "code-clickhouse-25-8"],
+    client,
+    week: wk,
+    checked: 40 * n,
+    eligible: 4 * n,
+    answered: 3 * n,
+    ran_locally: 36 * n,
+    no_full_answer: n,
+    observed: 0,
+    ran_locally_reasons: [
+      { reason: "modified", count: 20 * n, tokens: 9000 * n },
+      { reason: "targeted_span", count: 15 * n, tokens: 4000 * n },
+      { reason: "index_base_unknown", count: n, tokens: 300 * n },
+    ],
+    no_full_answer_reasons: [{ reason: "index_timeout", count: n, tokens: 500 * n }],
+    outcomes: { followed: 2 * n, re_ran: 0, worked_around: n, none: 0 },
+    answered_of_eligible: ratio(3 * n, 4 * n),
+    answered_of_checked: ratio(3 * n, 40 * n),
+    re_ran_or_worked_around: ratio(n, 3 * n),
+    tokens_saved_net: tokens,
+    sessions: n,
+    mcp: { calls: 5 * n, sessions: n, abstained: n, followed: n, fell_back: 0, unattributed_calls: 0 },
+    new_ops: { "code.rename_plan": n, "code.diagram": 0, "code.read:prefix": n },
+  });
+  // Codex: three MCP calls in one session and no hook event, what `mcp_without_hook` reports.
+  const codex = (wk: string) => ({
+    ...row("codex", wk, 0, 0),
+    ran_locally_reasons: [],
+    no_full_answer_reasons: [],
+    sessions: 1,
+    mcp: { calls: 3, sessions: 1, abstained: 0, followed: 0, fell_back: 0, unattributed_calls: 0 },
+  });
+  const rows = [
+    row("claude-code", week(0), 3, 12000),
+    codex(week(0)),
+    row("cursor", week(0), 1, null),
+    row("claude-code", week(1), 2, 8000),
+    row("claude-code", week(2), 1, -400),
+  ];
+  return {
+    summary: `${CODE_REPO} (2 branches), 28 days: 280 reads and searches checked.`,
+    scope: "repository",
+    since: day(now - 28 * 86_400_000),
+    first_event: firstEvent,
+    rows,
+    totals: [
+      row("claude-code", day(now - 28 * 86_400_000), 6, 19600),
+      codex(day(now - 28 * 86_400_000)),
+      row("cursor", day(now - 28 * 86_400_000), 1, null),
+    ],
+    top_paths: [
+      { namespace: "code-clickhouse", path: "src/Core/Settings.cpp", answers: 4, re_ran: 0, worked_around: 2 },
+    ],
+    sessions_visible: "all",
+    empty_reason: "",
+    notes: [
+      {
+        code: "mcp_without_hook",
+        client: "codex",
+        text: "Codex calls the index over MCP, but no code hook reported: install or enable the Loom plugin; LOOM_SHUNT_REPORT=off also stops hook events.",
+        detail: { calls: "3" },
+      },
+      {
+        code: "data_starts",
+        client: "",
+        text: `Data starts at ${firstEvent}; nothing in this scope was recorded before it.`,
+        detail: { first_event: firstEvent },
+      },
+      {
+        code: "client_experimental",
+        client: "cursor",
+        text: "Cursor (Grok Build) support is experimental; checked with version 3.32.10.",
+        detail: { checked_versions: "3.32.10" },
+      },
+      {
+        code: "savings_not_measured",
+        client: "cursor",
+        text: "Est. tokens saved is not measured for Cursor (Grok Build): Loom has not verified that its refusals reach the model.",
+        detail: {},
+      },
+      {
+        code: "follow_by_tool_unmeasured",
+        client: "cursor",
+        text: "Calls of the tool an answer named are not seen for Cursor (Grok Build); 'followed' is a lower bound.",
+        detail: {},
+      },
+    ],
+    method: "Est. tokens saved (net): for each answer, the local result it replaced, minus the answer's size.",
+  };
+}
+
+/** `code.agent_sessions` for `codeReposFixture`'s repository: the caller's own Claude Code
+ *  session, which answered and was followed, and another person's Cursor session on two
+ *  branches. */
+export function agentSessionsFixture(now = Date.now()): Record<string, unknown> {
+  const at = (hoursAgo: number) => new Date(now - hoursAgo * 3_600_000).toISOString().slice(0, 19).replace("T", " ");
+  return {
+    sessions: [
+      {
+        session_id: "sess-e2e",
+        client: "claude-code",
+        actor: "dev-user",
+        own: true,
+        first_ts: at(3),
+        last_ts: at(2),
+        namespaces: ["code-clickhouse"],
+        checked: 6,
+        answered: 3,
+        re_ran: 0,
+        worked_around: 1,
+        mcp_calls: 2,
+      },
+      {
+        session_id: "sess-e2e-other",
+        client: "cursor",
+        actor: "teammate",
+        own: false,
+        first_ts: at(30),
+        last_ts: at(26),
+        namespaces: ["code-clickhouse", "code-clickhouse-25-8"],
+        checked: 2,
+        answered: 1,
+        re_ran: 1,
+        worked_around: 0,
+        mcp_calls: 0,
+      },
+    ],
+    next_cursor: "",
+    visible: "all",
+    empty_reason: "",
+  };
+}
+
+/** `code.session_timeline` for `agentSessionsFixture`'s own session: two code calls, a local
+ *  search the index answered and the agent followed, a read that ran locally, a shell search,
+ *  a call whose query only its author reads, and one call of the same person that named no
+ *  session. */
+export function sessionTimelineFixture(now = Date.now()): Record<string, unknown> {
+  const start = now - 3 * 3_600_000;
+  const at = (minutes: number, ms = false) => {
+    const iso = new Date(start + minutes * 60_000).toISOString().replace("T", " ");
+    return ms ? iso.slice(0, 23) : iso.slice(0, 19);
+  };
+  const step = (fields: Record<string, unknown>) => ({
+    kind: "code_call",
+    ts: at(0),
+    namespace: "code-clickhouse",
+    repo: CODE_REPO,
+    op: "",
+    query: "",
+    query_hidden: false,
+    route: "",
+    returned_paths: [],
+    returned_ids: [],
+    result_count: 0,
+    abstain: false,
+    origin: "",
+    trace_run_id: "",
+    tool: "",
+    path: "",
+    start_line: 0,
+    end_line: 0,
+    decision: "",
+    reason: "",
+    follow: "",
+    event_id: "",
+    follows: "",
+    outcome: "",
+    only_here: false,
+    redacted: false,
+    ...fields,
+  });
+  return {
+    session_id: "sess-e2e",
+    client: "claude-code",
+    actor: "dev-user",
+    own: true,
+    first_ts: at(0),
+    last_ts: at(58),
+    steps: [
+      step({
+        op: "code.search",
+        query: "MergeTreeSettings max_parts_in_total",
+        route: "lexical",
+        returned_paths: ["src/Storages/MergeTree/MergeTreeSettings.cpp"],
+        returned_ids: ["MergeTreeSettings::loadFromQuery"],
+        result_count: 4,
+        trace_run_id: "trace-e2e-1",
+      }),
+      step({
+        kind: "local",
+        ts: at(2, true),
+        op: "code.search",
+        tool: "Grep",
+        path: "src/Storages/MergeTree/MergeTreeSettings.cpp",
+        decision: "answered",
+        outcome: "followed",
+        event_id: "evt-e2e-1",
+      }),
+      step({
+        kind: "local",
+        ts: at(4, true),
+        tool: "Read",
+        path: "src/Core/Settings.cpp",
+        start_line: 120,
+        end_line: 180,
+        decision: "ran_locally",
+        reason: "targeted_span",
+        follow: "followed",
+        follows: "evt-e2e-1",
+        event_id: "evt-e2e-2",
+      }),
+      step({
+        kind: "local",
+        ts: at(9, true),
+        tool: "Bash:rg",
+        path: "src/Core/Settings.h",
+        decision: "ran_locally",
+        reason: "modified",
+        event_id: "evt-e2e-3",
+      }),
+      step({
+        ts: at(31),
+        op: "code.read",
+        query_hidden: true,
+        route: "symbol",
+        result_count: 1,
+        trace_run_id: "trace-e2e-2",
+      }),
+      step({
+        ts: at(58),
+        op: "code.callers",
+        query: "MergeTreeData::checkPartitionCanBeDropped",
+        route: "graph",
+        result_count: 0,
+        abstain: true,
+        trace_run_id: "trace-e2e-3",
+      }),
+    ],
+    next_cursor: "",
+    total_steps: 6,
+    truncated: false,
+    unattributed: [
+      step({
+        ts: at(40),
+        op: "code.outline",
+        query: "src/Interpreters/Context.h",
+        result_count: 1,
+        trace_run_id: "trace-e2e-4",
+      }),
+    ],
+    compare: null,
+    empty_reason: "",
+  };
+}
+
+/** `code.repo_group.list` for `codeReposFixture`'s branches: one group the caller reads only
+ *  part of, with the restricted 25.7 branch request-only and one member the caller cannot
+ *  see, counted. */
+export function repoGroupsFixture(): Record<string, unknown>[] {
+  return [
+    {
+      repo_group: "clickhouse-releases",
+      members: ["code-clickhouse", "code-clickhouse-25-8", "code-clickhouse-25-7"],
+      description: "The trunk and the supported release branches",
+      readable: false,
+      maintainer: false,
+      unreadable: ["code-clickhouse-25-7"],
+      hidden_members: 1,
+      not_indexed: 0,
+      version: 1,
+      updated_at: "2026-09-16T00:00:00+00:00",
+    },
   ];
 }
 
@@ -890,6 +1185,8 @@ export interface InstallOptions {
   savedNamespace?: string | null;
   /** Answer `code.repos` with these rows (joins flip their standing). Default: none. */
   codeRepos?: CodeRepoFixture[];
+  /** Answer `code.repo_group.list` with these groups. Default: none. */
+  repoGroups?: Record<string, unknown>[];
   /** Answer `memory.list` with this many rows, each carrying a ~600-character preview — a
    *  render-budget fixture. Default: the empty list. */
   memoryRows?: number;
@@ -1060,6 +1357,7 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
             member_count: 1,
             writes_7d: 0,
             recalls_7d: 0,
+            served_7d: 0,
           })),
           agents: [],
           agent_namespaces: [],
@@ -1191,7 +1489,15 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
       case "/v1/task.history":
         return json(taskHistoryFixture(String(body.task_id ?? "")));
       case "/v1/code.repos":
-        return json({ repos: projectRows(codeRepos, body, "namespace") });
+        return json({ repos: projectRows(codeRepos, body, CODE_REPOS_ALWAYS) });
+      case "/v1/code.repo_group.list":
+        return json({ groups: options.repoGroups ?? [] });
+      case "/v1/code.agent_use":
+        return json(agentUseFixture());
+      case "/v1/code.agent_sessions":
+        return json(agentSessionsFixture());
+      case "/v1/code.session_timeline":
+        return json(sessionTimelineFixture());
       case "/v1/skill.list":
         // The built-in skills hold no draft: the Review queue's count of the drafts that
         // wait is zero here.
@@ -1209,6 +1515,9 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
       case "/v1/skill.usage":
         // The built-in skills are no namespace's: the report names none.
         return json({ window_days: 30, statement: "", skills: [] });
+      case "/v1/knowledge.corrections.list":
+        // What an opened report's Corrections section and the Corrections tab read: none.
+        return json({ items: [], next_cursor: "" });
       case "/v1/knowledge.suites.list":
         return json({ suites: SUITES });
       case "/v1/knowledge.suites.get":
@@ -1238,7 +1547,13 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
       case "/v1/run.get":
         return json(runGetFixture(runRowsFixture(options.runRows ?? 0, ns), String(body.run_id ?? "")));
       case "/v1/run.reliance":
-        return json(RUN_RELIANCE_FIXTURE);
+        return json(runRelianceFixture(String(body.namespace ?? ns)));
+      case "/v1/run.revision_runs":
+        return json(
+          revisionRunsFixture(String(body.namespace ?? ns), String(body.kind ?? "memory"), String(body.key ?? "")),
+        );
+      case "/v1/run.compare_revisions":
+        return json(compareRevisionsFixture(body));
       case "/v1/tracker.source.list":
         calls.trackerSources++;
         if (trackerSources === null) {
@@ -1259,6 +1574,9 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
           });
         }
         return json({ sources: options.knowledgeSources ?? [], enabled: options.knowledgeSources !== undefined });
+      case "/v1/knowledge.source.worker_accounts":
+        // No worker is set up here, so the Sources list shows no "Worker accounts" entry.
+        return json({ status: "unavailable", profiles: [] });
       case "/v1/namespace.join": {
         calls.join.push({ op: "join", ...body });
         const code = codeRow(ns);
@@ -1395,6 +1713,47 @@ export async function installApi(page: Page, options: InstallOptions = {}): Prom
           warnings: 0,
           infos: 0,
         });
+      // The audit card's stored counts: none stored, and none being stored.
+      case "/v1/namespace.findings_history":
+        return json({
+          org: "dev",
+          namespace: String(body.namespace ?? ""),
+          window_days: 30,
+          scheduled: false,
+          cadence_seconds: 86_400,
+          codes: [],
+          days: [],
+          not_shown: [],
+        });
+      // A namespace that holds no documents: the settings dialog reads the estimate of
+      // this answer, which the default answer does not carry.
+      case "/v1/knowledge.vector_search_status":
+        return json({
+          method: "brute_force",
+          state: "off",
+          serving: false,
+          detail: "",
+          chunks_live: 0,
+          chunks_indexed: 0,
+          checked_recall: null,
+          index_bytes: 0,
+          memory_bytes: 0,
+          estimate: { storage_bytes: 0, memory_bytes: 0, build_seconds: 0 },
+          reference: null,
+          eligible: false,
+          refusal: "This namespace has 0 chunks. The index is offered from 200,000.",
+        });
+      // A namespace no SQL user is granted: the settings dialog's SQL read access line.
+      case "/v1/insights.sql_access":
+        return json({
+          grants: [],
+          total: 0,
+          truncated: false,
+          views_unread: false,
+          restricted: false,
+          restricted_in_configuration_only: false,
+          statement: "No SQL user is granted this namespace.",
+        });
       default:
         break;
     }
@@ -1438,17 +1797,18 @@ function inventoryFor(org: string, namespace: string) {
 }
 
 /** A fixture answers what a projecting server would send. When the request carries
- *  `fields`, every row keeps only those keys (plus the operation's always-field) — so a
- *  page that reads a field its list forgot to ask for fails here, not in production (a
- *  missing field crashes the row; a key the server lacks is a 422). */
+ *  `fields`, every row keeps only those keys plus the operation's always-fields (one name,
+ *  or a list of which a row keeps the ones it holds) — so a page that reads a field its
+ *  list forgot to ask for fails here, not in production (a missing field crashes the row;
+ *  a key the server lacks is a 422). */
 function projectRows<T extends object>(
   rows: T[],
   body: Record<string, unknown>,
-  always: keyof T & string,
+  always: (keyof T & string) | string[],
 ): Partial<T>[] {
   const fields = body.fields;
   if (!Array.isArray(fields) || fields.length === 0) return rows;
-  const keep = new Set<unknown>([...fields, always]);
+  const keep = new Set<unknown>(fields.concat(always));
   return rows.map((r) => {
     const kept: Partial<T> = {};
     for (const k of keep) if (isKeyOf(r, k)) kept[k] = r[k];
@@ -1493,6 +1853,156 @@ function runRowsFixture(n: number, namespace: string): Record<string, unknown>[]
     namespace,
     org: "acme",
   }));
+}
+
+/** `run.reliance` for a run of `namespace` (RunRelianceOutput in
+ *  server/tasks/api/models_run.py): every item is held by the run's own namespace. */
+function runRelianceFixture(namespace: string): Record<string, unknown> {
+  return {
+    ...RUN_RELIANCE_FIXTURE,
+    items: RUN_RELIANCE_FIXTURE.items.map((item) => ({ namespace, ...item })),
+  };
+}
+
+/** `run.revision_runs` for one item (RunRevisionRunsOutput in
+ *  server/tasks/api/models_revision.py): two revisions of it, the newer with a readable
+ *  run, the older with runs stored where the call did not read. */
+function revisionRunsFixture(namespace: string, kind: string, key: string): Record<string, unknown> {
+  const memory = kind === "memory";
+  const revision = (version: string, over: Record<string, unknown>) => ({
+    versions: [version],
+    written_at: memory ? "2026-09-19T08:00:00.000Z" : null,
+    comparable: true,
+    revision_recorded: true,
+    first_served_at: "2026-09-19T09:00:00.000Z",
+    last_served_at: "2026-09-20T08:00:00.000Z",
+    receipts: 3,
+    unlabelled_receipts: 0,
+    runs: 1,
+    runs_readable: 1,
+    grades: { pass: 1, fail: 0, ungraded: 0 },
+    reported: memory ? 1 : null,
+    retrieved_only: memory ? 0 : null,
+    reliance_unknown: memory ? 0 : null,
+    runs_elsewhere: 0,
+    runs_ambiguous: 0,
+    reports: null,
+    resolved_reports: null,
+    flags: [],
+    runs_listed: [
+      {
+        namespace,
+        run_id: "run-0001",
+        status: "completed",
+        grade: "pass",
+        grade_source: "ci",
+        graded_at: "2026-09-20T08:05:00.000Z",
+        duration_ms: 42000,
+        reported: memory ? true : null,
+      },
+    ],
+    session_runs: 0,
+    readers: 2,
+    statement: "The record holds 3 reads of it by 2 readers. 1 run read it.",
+    ...over,
+  });
+  return {
+    found: true,
+    kind,
+    key,
+    since: "2026-08-21T00:00:00Z",
+    until: "2026-09-20T09:00:00Z",
+    revisions: [
+      revision(memory ? "1789891260000000000" : "2", {}),
+      revision(memory ? "1789804800000000000" : "1", {
+        runs: 2,
+        runs_readable: 0,
+        runs_elsewhere: 2,
+        grades: { pass: 0, fail: 0, ungraded: 0 },
+        reported: memory ? 0 : null,
+        runs_listed: [],
+        statement: "2 runs are not shown: their rows are in a namespace this call did not read.",
+      }),
+    ],
+    revisions_total: 2,
+    truncated: false,
+    statement: `The record holds reads of 2 revisions of this ${kind}.`,
+  };
+}
+
+/** `run.compare_revisions` for the two revisions of that listing (RunCompareRevisionsOutput
+ *  in server/tasks/api/models_revision.py): the baseline's runs are stored where the call
+ *  did not read, so it has no graded run and no known cost; the compared side has one run.
+ *  A memory's answer lists one suite, which holds no result set for the baseline. */
+function compareRevisionsFixture(body: Record<string, unknown>): Record<string, unknown> {
+  const kind = String(body.kind ?? "memory");
+  const memory = kind === "memory";
+  const none = { top: [], other: 0 };
+  const side = (version: unknown, over: Record<string, unknown>) => ({
+    versions: [String(version ?? "")],
+    runs: 0,
+    grades: { pass: 0, fail: 0, ungraded: 0 },
+    pass_share: null,
+    pass_share_interval: null,
+    reported: memory ? 0 : null,
+    retrieved_only: memory ? 0 : null,
+    reliance_unknown: memory ? 0 : null,
+    duration_ms_p50: null,
+    duration_ms_p90: null,
+    runs_without_duration: 0,
+    values: { agent: none, environment: none, model: none, consumer: none },
+    runs_examined: 0,
+    runs_elsewhere: 0,
+    runs_ambiguous: 0,
+    session_runs: 0,
+    cost: { agent_execution_usd: null, turns: 0, runs_with_cost: 0, runs_cost_unknown: 0 },
+    ...over,
+  });
+  const one = (value: string) => ({ top: [{ value, runs: 1 }], other: 0 });
+  return {
+    found: true,
+    kind,
+    key: String(body.key ?? ""),
+    since: "2026-08-21T00:00:00Z",
+    until: "2026-09-20T09:00:00Z",
+    baseline: side(body.baseline, { runs_examined: 2, runs_elsewhere: 2 }),
+    compared: side(body.compared, {
+      runs: 1,
+      grades: { pass: 1, fail: 0, ungraded: 0 },
+      pass_share: 1,
+      pass_share_interval: { low: 0.2065, high: 1 },
+      reported: memory ? 1 : null,
+      duration_ms_p50: 42000,
+      duration_ms_p90: 42000,
+      values: { agent: one("loom-ui"), environment: none, model: one("m-large"), consumer: none },
+      runs_examined: 1,
+      cost: { agent_execution_usd: 0.42, turns: 6, runs_with_cost: 1, runs_cost_unknown: 0 },
+    }),
+    missing: [],
+    truncated: false,
+    served_both: 0,
+    outside_task_set: 0,
+    differs: [],
+    cost_not_included: ["capture", "extraction", "curation", "embedding", "indexing", "serving"],
+    shared_preparation: "not attributed",
+    suites: memory
+      ? [
+          {
+            suite: "release-checks",
+            revision: 1,
+            baseline: null,
+            compared: { sets: 1, passed: 4, failed: 0, unavailable: 0 },
+          },
+        ]
+      : null,
+    suites_note: memory
+      ? "Result sets are matched by the content hash the read record stored, so a set recorded under another hash of the same value is not shown."
+      : "",
+    suites_truncated: false,
+    statement:
+      "Baseline: no run with a readable row. Compared: 1 run, 1 passed. 2 runs of the baseline are not shown: their rows are in a namespace this call did not read.",
+    note: "The counts describe the runs listed. A difference between the two sides is an association, not a cause: the runs differ in more than the revision they were served.",
+  };
 }
 
 /** What a run read, one row of each state: a memory recalled and reported, a document only
@@ -1661,6 +2171,7 @@ function auditRowsFixture(n: number): Record<string, unknown>[] {
     ts: `2026-09-19T${String(23 - (i % 24)).padStart(2, "0")}:${String(i % 60).padStart(2, "0")}:00Z`,
     event_type: ["memory.set", "memory.delete", "memory.pin"][i % 3],
     actor: i % 2 ? "alice@example.com" : "alert-bot",
+    namespace: "team-alerts",
     subject: JSON.stringify({
       namespace: "team-alerts",
       memory_key: `alerts/2026-09-19/${String(i).padStart(4, "0")}`,
@@ -1707,14 +2218,16 @@ function threadRowsFixture(n: number): Record<string, unknown>[] {
 }
 
 /** `conversation.search` over `threadRowsFixture(n)`: three turns of each thread, cut to
- *  `topK`. */
+ *  `topK`, each with its speaker and ref, in the caller's own sessions. */
 function conversationHitsFixture(n: number, topK: number): Record<string, unknown>[] {
   return threadRowsFixture(n)
     .flatMap((t, i) =>
       [0, 1, 2].map((k) => ({
         thread_id: t.thread_id,
         msg_id: `msg-${i}-${k}`,
-        role: k % 2 ? "assistant" : "user",
+        said: k % 2 ? "assistant" : "user",
+        ref: `session:${t.thread_id}#${k + 1}`,
+        by: "",
         content_excerpt: `The lane ${i % 5} exporter backlog grew again; replay ${k} drained it.`,
         ts: t.last_seen,
       })),
@@ -1905,7 +2418,7 @@ export const SUITES = [
 
 /** `knowledge.suites.get` for `suite`: the first listed suite with its cases, sorted by id;
  *  any other name is not found. */
-function suiteFixture(suite: string): Record<string, unknown> {
+export function suiteFixture(suite: string): Record<string, unknown> {
   const head = SUITES[0];
   if (suite !== head.suite)
     return {
@@ -2060,6 +2573,7 @@ export const ROUTES = [
   "/settings",
   "/settings/connected-accounts",
   "/repositories",
+  "/repositories?session=sess-e2e",
   "/flow",
   "/library",
   "/skills",

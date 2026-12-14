@@ -12,6 +12,7 @@ import { useStore } from "../lib/state";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import type { MyNamespaceEntry, NamespaceInfo } from "../api";
 import type { CuratorStatus } from "../api/curator";
+import { toast } from "../components/Toast";
 
 vi.mock("../components/Toast", () => ({ toast: vi.fn(), toastError: vi.fn(), ToastViewport: () => null }));
 
@@ -42,16 +43,23 @@ const base: NamespaceInfo = {
 let stored: NamespaceInfo;
 // What curator.status answers; null fails the read.
 let needs: CuratorStatus | null;
+// The fields a register call answers in `ignored_args`, as a server a release behind does.
+let ignoring: string[] = [];
 const fetchMock = vi.fn(async (path: string, init: { body: string }) => {
   const answer = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
   const body = JSON.parse(init.body) as Partial<NamespaceInfo>;
   if (path === "/v1/namespace.get") return answer({ found: true, ...stored });
   if (path === "/v1/curator.status")
     return needs ? answer(needs) : new Response(JSON.stringify({ detail: "no answer" }), { status: 503 });
+  // The dialog's SQL read access line, from a server without the operation: no line.
+  if (path === "/v1/insights.sql_access")
+    return new Response(JSON.stringify({ detail: { code: "NOT_FOUND", message: "unknown operation" } }), {
+      status: 404,
+    });
   if (path !== "/v1/namespace.register") throw new Error(`unexpected call: ${path}`);
   if (body.curator_mode !== undefined) stored = { ...stored, curator_mode: body.curator_mode };
   if (body.requires_approval !== undefined) stored = { ...stored, requires_approval: body.requires_approval };
-  return answer({ registered: true, namespace: stored.namespace, updated_at: "" });
+  return answer({ registered: true, namespace: stored.namespace, updated_at: "", ignored_args: ignoring });
 });
 
 // The clients are real, so a read or a save is several promise turns: a task later, every
@@ -117,6 +125,7 @@ async function pick(label: string, option: string) {
 beforeEach(() => {
   vi.clearAllMocks();
   needs = NEEDS;
+  ignoring = [];
   resetNamespaceRoleCache();
   vi.stubGlobal("fetch", fetchMock);
 });
@@ -170,6 +179,21 @@ describe("NamespaceSettingsDialog curator mode", () => {
     expect("curator_mode" in registered()[0]).toBe(false);
   });
 
+  it("says a field the server ignored was not saved, in place of Settings saved", async () => {
+    await open();
+    await userEvent.click(screen.getByLabelText("Require approval for viewer (read-only) joins too"));
+    await settle();
+    expect(toast).toHaveBeenCalledWith("Settings saved", "ok");
+    vi.mocked(toast).mockClear();
+    ignoring = ["requires_approval"];
+    await userEvent.click(screen.getByLabelText("Require approval for viewer (read-only) joins too"));
+    await settle();
+    expect(toast).toHaveBeenCalledExactlyOnceWith(
+      "requires_approval was not saved: this server does not support it.",
+      "info",
+    );
+  });
+
   // Fails when the note or an unmet entry appears only after the save, when a met entry or
   // the mode's own is listed, or when a pick of the mode saves without the note.
   it("says what assist sends and what is unmet before saving", async () => {
@@ -191,7 +215,9 @@ describe("NamespaceSettingsDialog curator mode", () => {
       "the namespace's guide;",
       "the text of each pending proposal of its shared scope that is not marked high, cut to 2,000 characters;",
       "the questions people keep asking that no search answered;",
-      "the passages of its shared documents that answer them.",
+      "the text of open missing-knowledge reports, cut to 600 characters;",
+      "the passages of its shared documents that answer them;",
+      "each reported fact of its shared scope that is not marked high, with the words of the report about it and the passages of its shared documents on the subject.",
       "Title of provider. Needed for model opinions. An operator of this deployment can change this.",
       "Title of guide. Needed for model opinions. A namespace admin can change this.",
     ]);
@@ -225,6 +251,40 @@ describe("NamespaceSettingsDialog curator mode", () => {
     expect(note()).toHaveTextContent("waits in the Review queue until an admin accepts it");
   });
 
+  // Fails when the disclosure lacks the reports' text, or its cut: an admin who saves the
+  // mode would not know that what a writer filed as a report reaches the model provider.
+  // Fails too when the sentence of what the mode does names a repeated question alone.
+  it("says assist sends the text of open missing-knowledge reports", async () => {
+    await open({ curator_mode: "off" });
+    expect(screen.getByText(/^With findings, a scheduled pass reports/)).toHaveTextContent(
+      "to draft an answer to a question people keep asking, or to an open missing-knowledge report, from a shared document that answers it;",
+    );
+    await pick("Curator", ASSIST);
+    expect(registered()).toEqual([]);
+    const sends = within(note())
+      .getAllByRole("listitem")
+      .map((item) => item.textContent ?? "");
+    expect(sends).toContain("the text of open missing-knowledge reports, cut to 600 characters;");
+  });
+
+  // Fails when the disclosure lacks the reported fact, the report's words or the passages
+  // on its subject: an admin who saves the mode would not know that a fact someone
+  // reported, and what they wrote about it, reach the model provider.
+  it("lists a reported fact among what assist sends", async () => {
+    await open({ curator_mode: "off" });
+    await pick("Curator", ASSIST);
+    expect(registered()).toEqual([]);
+    const sends = within(note())
+      .getAllByRole("listitem")
+      .map((item) => item.textContent ?? "");
+    expect(sends).toContain(
+      "each reported fact of its shared scope that is not marked high, with the words of the report about it and the passages of its shared documents on the subject.",
+    );
+    expect(note()).toHaveTextContent(
+      "A correction it prepares for a reported fact changes nothing until a person accepts it.",
+    );
+  });
+
   it("Cancel leaves the stored mode and sends nothing", async () => {
     await open({ curator_mode: "findings" });
     await pick("Curator", ASSIST);
@@ -247,8 +307,8 @@ describe("NamespaceSettingsDialog curator mode", () => {
       "This namespace has no daily cost cap, so the curator's model calls are not capped.",
     );
     expect(within(note()).queryByText("Not met yet:")).toBeNull();
-    // The four things the mode sends, and no entry.
-    expect(within(note()).getAllByRole("listitem")).toHaveLength(4);
+    // The six things the mode sends, and no entry.
+    expect(within(note()).getAllByRole("listitem")).toHaveLength(6);
   });
 
   it("still says what is sent and saves when what the curator needs cannot be read", async () => {

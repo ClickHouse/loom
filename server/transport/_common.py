@@ -3,25 +3,40 @@ budget violations, op audits."""
 
 from __future__ import annotations
 
+import math
 import re
 import uuid
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from server.auth.context import current_auth
+from server.auth.single_user import single_user_subject
 from server.core.errors import (
     AuthInsufficientError,
     IdentityIncompleteError,
     loads_keeping_non_finite,
 )
+from server.core.ttl_cache import TtlCache
 from server.identity.domain.read_scope import ReadFilters, request_read_filters
 
 if TYPE_CHECKING:
+    from server.auth.jwt import AuthInfo
     from server.core.request_work import RequestWork
 
 # The actor recorded when a request carries no auth. One spelling for both
 # transports, so unauthenticated traffic is one identity in every by-user view;
 # the transport is already carried by the `loom.transport` label.
 ANONYMOUS_ACTOR = "anonymous"
+
+
+def op_audit_actor(auth: AuthInfo | None) -> str:
+    """The actor of an op's own audit row: the token's subject; with no token, the one
+    user of a single-user server only this machine reaches (`you`,
+    `server.auth.single_user.single_user_subject`), as the audit rows of its decisions
+    and copies name it; else `ANONYMOUS_ACTOR`."""
+    if auth is not None:
+        return auth.subject
+    return single_user_subject() or ANONYMOUS_ACTOR
 
 
 IDENTITY_FIELDS: tuple[str, ...] = ("org", "namespace", "agent", "user_id", "session_id")
@@ -101,9 +116,9 @@ def bind_request(op_name: str, request_id: str) -> None:
 
 def sli_columns(op_name: str, transport: str) -> dict[str, Any]:
     """The ledger row's SLI columns for a call of `op_name` (`emit_agent_event`
-    keywords): its transport, its SLO class and the budget it is held to."""
+    keywords): its transport, its SLO class and the budget its `latency_ms` is judged by."""
     from server.observability import sli
-    from server.observability.budgets import effective_budget_ms
+    from server.observability.budgets import ledger_budget_ms
     from server.operations.base import Role
     from server.operations.registry import OPERATIONS_BY_NAME
 
@@ -117,7 +132,7 @@ def sli_columns(op_name: str, transport: str) -> dict[str, Any]:
             writes=not op.read_only,
             admin=op.required_role >= Role.ADMIN,
         ),
-        "budget_ms": effective_budget_ms(op.name, op.budget_p99_ms),
+        "budget_ms": ledger_budget_ms(op.name, op.budget_p99_ms),
     }
 
 
@@ -128,7 +143,7 @@ def begin_request() -> RequestWork:
     injection counts, skipped legs). A fresh set per op, so nothing leaks
     across requests on a long-lived task."""
     from server.auth import fail_closed
-    from server.core import request_work
+    from server.core import pg, request_work, write_deadline
     from server.memory.app.blacklist_guard import begin_request_budget
     from server.observability import cost_accumulator, degradations
 
@@ -136,6 +151,8 @@ def begin_request() -> RequestWork:
     degradations.begin()
     fail_closed.reset()
     begin_request_budget()
+    pg.answer_request()
+    write_deadline.clear()  # the gate draws the call's own
     return request_work.begin()
 
 
@@ -166,23 +183,26 @@ async def emit_budget_violation(
     namespace: str,
     agent: str,
     elapsed_ms: int,
+    loom_ms: int,
     budget_ms: int,
     transport: str = "",
     consumer: str | None = None,
 ) -> None:
-    """Best-effort `budget.violated` telemetry row (SLO alerts hang off these).
+    """Best-effort `budget.violated` telemetry row: a sampled per-namespace drill-down of
+    the calls over their budget (the latency objective's alerts read `loom.requests`).
 
     The row is an event of kind `budget_violation` on the `loom.events`
     stream, not an audit_log row: a budget violation is a latency reading,
     not a memory-changing write, and audit rows feed an hourly checkpoint
     digest that exists to make state changes tamper-evident (violations
-    would be about a third of them). `memory.budget_violations` and the
-    SLO alerts read the stream (`admin_repo.budget_violations`). The
-    identity columns are typed on the event; the reading rides the payload.
+    would be about a third of them). `/v1/admin/budget.violations` reads the
+    stream (`admin_repo.budget_violations`). The identity columns are typed on
+    the event; the reading rides the payload.
 
-    `budget_ms` is the already-resolved effective budget. overage_ratio uses a
-    finite sentinel (1e9) when budget_ms=0: float('inf') serializes to the
-    non-standard JSON `Infinity`, which CH can't parse.
+    `elapsed_ms` is the request's end-to-end time, `loom_ms` its Loom time (`budgets.loom_ms`)
+    and `budget_ms` the budget its Loom time is judged by (`budgets.judged_budget_ms`);
+    overage_ratio is `loom_ms / budget_ms`, a finite sentinel (1e9) when budget_ms=0:
+    float('inf') serializes to the non-standard JSON `Infinity`, which CH can't parse.
 
     `consumer` rides the event's payload; None reads the
     request-scoped value the transport published.
@@ -201,7 +221,7 @@ async def emit_budget_violation(
     suppressed = _budget_violation_gate(op_name, org, namespace)
     if suppressed is None:
         return
-    overage_ratio = round(elapsed_ms / budget_ms, 3) if budget_ms > 0 else 1e9
+    overage_ratio = round(loom_ms / budget_ms, 3) if budget_ms > 0 else 1e9
     row: dict[str, Any] = {
         "event_type": BUDGET_VIOLATED_EVENT,
         "org": org,
@@ -211,6 +231,7 @@ async def emit_budget_violation(
         "request_id": request_id,
         "operation": op_name,
         "elapsed_ms": elapsed_ms,
+        "loom_ms": loom_ms,
         "budget_ms": budget_ms,
         "overage_ratio": overage_ratio,
     }
@@ -227,9 +248,20 @@ async def emit_budget_violation(
 BUDGET_VIOLATED_EVENT = "budget.violated"
 
 
-_BUDGET_LAST_EMIT: dict[str, float] = {}
-_BUDGET_WINDOW_ROWS: dict[str, int] = {}
-_BUDGET_SUPPRESSED: dict[str, int] = {}
+@dataclass
+class _Window:
+    """One key's rate-limit window: when it began, the rows it wrote, and the
+    violations counted since its last row."""
+
+    start: float
+    rows: int = 1
+    suppressed: int = 0
+
+
+# A key the cap drops loses only its own suppressed count.
+_BUDGET_WINDOWS: TtlCache[str, _Window] = TtlCache(
+    math.inf, name="transport.budget_windows", maxsize=10_000
+)
 
 
 def _budget_violation_gate(
@@ -252,19 +284,14 @@ def _budget_violation_gate(
     t = time.monotonic() if now is None else now
     if interval <= 0:
         return 0
-    start = _BUDGET_LAST_EMIT.get(key)
-    if start is None or t - start >= interval:
-        if len(_BUDGET_LAST_EMIT) > 10_000:  # bounded: bench namespace churn must not grow it
-            _BUDGET_LAST_EMIT.clear()
-            _BUDGET_WINDOW_ROWS.clear()
-            _BUDGET_SUPPRESSED.clear()
-        _BUDGET_LAST_EMIT[key] = t
-        _BUDGET_WINDOW_ROWS[key] = 1
-        return _BUDGET_SUPPRESSED.pop(key, 0)
-    if _BUDGET_WINDOW_ROWS.get(key, 0) < burst:
-        _BUDGET_WINDOW_ROWS[key] = _BUDGET_WINDOW_ROWS.get(key, 0) + 1
+    window = _BUDGET_WINDOWS.get(key)
+    if window is None or t - window.start >= interval:
+        _BUDGET_WINDOWS.put(key, _Window(start=t))
+        return 0 if window is None else window.suppressed
+    if window.rows < burst:
+        window.rows += 1
         return 0
-    _BUDGET_SUPPRESSED[key] = _BUDGET_SUPPRESSED.get(key, 0) + 1
+    window.suppressed += 1
     return None
 
 
@@ -277,10 +304,11 @@ async def emit_op_audit(
     actor: str,
     subject: dict[str, Any],
 ) -> None:
-    """Best-effort audit row for an op declared `audit=True`."""
+    """Best-effort audit row for an op declared `audit=True`, which the call does not
+    wait to land (`audit.emit_unawaited`)."""
     from server.observability import audit
 
-    await audit.emit(
+    await audit.emit_unawaited(
         event_type=op_name,
         org=org,
         namespace=namespace,

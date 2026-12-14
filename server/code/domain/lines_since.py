@@ -33,33 +33,10 @@ def hunks(diff: str) -> list[Hunk]:
     ]
 
 
-def placed(hunks_of_file: list[Hunk], line: int) -> Placed:
-    """Where `line` of the older file is in the later one. A line no hunk touches moves by
-    the lines the hunks above it add and remove. A line a hunk rewrites lands on the line
-    of the hunk's new side at the same offset, or on its last line; a line a hunk removes
-    lands on the line kept before the removal (line 1 for a removal at the top), which
-    the later file holds also when the removal was at its end, unless it emptied the
-    file."""
-    shift = 0
-    for h in hunks_of_file:  # git lists a file's hunks in order
-        if h.old_len == 0:  # lines added after old line `old_start`
-            if line > h.old_start:
-                shift += h.new_len
-            continue
-        if line < h.old_start:
-            break
-        if line < h.old_start + h.old_len:
-            if h.new_len == 0:  # removed: the header names the new line before the cut
-                return Placed(max(h.new_start, 1), True)
-            return Placed(h.new_start + min(line - h.old_start, h.new_len - 1), True)
-        shift += h.new_len - h.old_len
-    return Placed(line + shift, False)
-
-
 class HunkIndex:
     """A file's hunks indexed so placing a line finds the hunks around it by binary search
-    instead of walking the hunks above it, for a caller that places many lines of one
-    file."""
+    instead of walking the hunks above it: a caller places thousands of lines of one file
+    against thousands of hunks."""
 
     def __init__(self, hunks_of_file: list[Hunk]) -> None:
         self.hunks = hunks_of_file  # git lists them in order, none overlapping
@@ -67,9 +44,26 @@ class HunkIndex:
         # the lines the first i hunks add, less the lines they remove
         self.shifts = list(accumulate((h.new_len - h.old_len for h in hunks_of_file), initial=0))
 
+    def placed(self, old: int) -> Placed:
+        """Where line `old` of the older file is in the later one. A line no hunk touches
+        moves by the lines the hunks above it add and remove. A line a hunk rewrites lands
+        on the line of the hunk's new side at the same offset, or on its last line; a line
+        a hunk removes lands on the line kept before the removal (line 1 for a removal at
+        the top), which the later file holds also when the removal was at its end, unless
+        it emptied the file."""
+        i = bisect_left(self.starts, old)
+        # a hunk starting at the line, or the last one above it, can hold it; a hunk of no
+        # old lines inserts after its start and holds none
+        for h in self.hunks[max(i - 1, 0) : i + 1]:
+            if h.old_len and h.old_start <= old < h.old_start + h.old_len:
+                if h.new_len == 0:  # removed: the header names the new line before the cut
+                    return Placed(max(h.new_start, 1), True)
+                return Placed(h.new_start + min(old - h.old_start, h.new_len - 1), True)
+        return Placed(self.line(old), False)
+
     def line(self, old: int) -> int:
-        """Where old line `old`, which no hunk changed, is in the later file: `placed`'s
-        answer for it, moved by the hunks above it."""
+        """Where old line `old`, which no hunk changed, is in the later file, moved by the
+        hunks above it."""
         return old + self.shifts[bisect_left(self.starts, old)]
 
     def moved_start(

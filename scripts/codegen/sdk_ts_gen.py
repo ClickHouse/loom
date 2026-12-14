@@ -4,10 +4,12 @@ server's operation registry.
 Every `Operation` in `server.operations.registry.ALL_OPERATIONS` declares a Pydantic
 input and output model. This script turns those into
 `sdk/typescript/src/generated/ops.ts`: one TypeScript interface per model
-(shared `$defs` hoisted once), an `OPS` table with each op's name, group,
-method, role, idempotency, maturity and latency budget, and an `OpMap` type
-that binds the two so `client.call("memory.search", input)` is typed end to
-end. The TypeScript client never hand-maintains a shape: what the server
+(shared `$defs` hoisted once), an `OPS` table (each op's name, group, method,
+role, idempotency, maturity, latency budget, audit and read-only flags, client
+timeout, the time and coverage fields of an op that answers for another time, and
+the request fields a client checks were applied with their proof fields), and an
+`OpMap` type that binds the two so `client.call("memory.search", input)` is typed
+end to end. The TypeScript client never hand-maintains a shape: what the server
 serves is what the SDK types.
 
     python scripts/codegen/sdk_ts_gen.py           # write the file
@@ -45,6 +47,7 @@ if str(ROOT) not in sys.path:  # run as a file
 from scripts.codegen.common import (  # noqa: E402
     GeneratedFile,
     OpFacts,
+    applied_fields,
     generator_main,
     ident,
     pascal,
@@ -233,6 +236,8 @@ def build() -> str:
         "  readonly timeFields?: readonly string[];",
         "  /** The answer field that holds the coverage block of an answer for another time. */",
         "  readonly coverageField?: string;",
+        '  /** Request fields a client checks were applied, each with the answer field that proves it (`""`: `ignored_args` alone tells); `entries[].<name>` is a field of each entry. */',  # noqa: E501
+        "  readonly appliedFields?: Readonly<Record<string, string>>;",
         "}",
         "",
         "export type OpName =",
@@ -250,6 +255,7 @@ def build() -> str:
     ]
     lines += ["}", "", "export const OPS: readonly OpSpec[] = ["]
     past_time = past_time_ops()
+    applied = applied_fields()
     for f, _, _ in rows:
         group, _, method = f.name.partition(".")
         fields = ", ".join(
@@ -272,6 +278,7 @@ def build() -> str:
                     if f.name in past_time
                     else []
                 ),
+                *([f"appliedFields: {json.dumps(applied[f.name])}"] if f.name in applied else []),
             ]
         )
         lines.append(f"  {{ {fields} }},")
@@ -282,7 +289,9 @@ def build() -> str:
         "  OPS.map((o) => [o.name, o]),",
         ") as Readonly<Record<OpName, OpSpec>>;",
         "",
-        f"export const GENERATED_OP_COUNT = {len(rows)};",
+        # The table's length, not a written number: every new op would rewrite that line,
+        # so two changes that each add one would merge cleanly into a count one short.
+        "export const GENERATED_OP_COUNT = OPS.length;",
         "",
     ]
     return "\n".join(lines)

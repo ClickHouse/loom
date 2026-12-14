@@ -312,13 +312,16 @@ async def test_a_coalesced_set_against_a_pinned_row_raises_as_alone(agent: Agent
     [
         ("skipped_pinned", "pinned", "PINNED_CONFLICT", 409),
         ("skipped_locked", "locked", "LOCKED", 423),
+        ("skipped_review_required", "review_required", "KEY_HOLDS_FACT", 409),
     ],
 )
 async def test_a_coalesced_set_to_a_pinned_or_locked_key_raises_as_alone(
     agent: Agent, skipped: str, verdict: str, code: str, status: int
 ) -> None:
-    # Alone, a set to a pinned key answers 409 and to a read_only key 423; the
-    # batch skips the entry, gives it that verdict and names it in its skipped list.
+    # Alone, a set to a pinned key answers 409 and to a read_only key 423, and a
+    # service account's set over a fact answers 409 where the namespace requires
+    # review; the batch skips the entry, gives it that verdict and names it in its
+    # skipped list.
     from loom.errors import LoomError
 
     t: Any = agent.transport
@@ -330,6 +333,75 @@ async def test_a_coalesced_set_to_a_pinned_or_locked_key_raises_as_alone(
     (refused,) = [r for r in results if isinstance(r, BaseException)]
     assert isinstance(refused, LoomError) and refused.code == code
     assert refused.status == status
+
+
+async def test_a_coalesced_set_stored_as_a_proposal_says_so(agent: Agent) -> None:
+    """Fails when a coalesced set the namespace's review rule stored as a proposal
+    comes back without `status: "proposed"` and the advisory line memory.set alone
+    answers: the caller's next recall does not return what it wrote. A duplicate, and
+    a set that wrote nothing, wait for nobody and carry neither."""
+    from server.memory.domain.review_policy import SET_ADVISORY
+
+    t: Any = agent.transport
+    t.row_verdicts = {"d": "duplicate"}
+    t.unchanged_values = {"e"}
+    # The server lists a key once, whichever of its entries waits as a proposal.
+    t.bulk_extra = {"proposed": ["a", "c", "d", "e"]}
+    t.row_extra = {"c": {"advisories": ["the value looks base64"]}}
+    by_key = {
+        r["memory_key"]: r for r in await asyncio.gather(*[agent.memory.set(k, k) for k in "abcde"])
+    }
+    assert t.paths().count("/v1/memory.bulk_set") == 1
+    # The first two sets went alone, and the server answered them itself.
+    waiting = {k: (r.get("status"), r.get("advisories")) for k, r in by_key.items() if k in "cde"}
+    assert waiting == {
+        "c": ("proposed", [SET_ADVISORY, "the value looks base64"]),
+        "d": (None, None),
+        "e": (None, None),
+    }
+
+
+async def test_a_coalesced_set_a_required_suite_holds_raises_as_alone(agent: Agent) -> None:
+    """Fails when a coalesced set whose text a required regression suite holds comes
+    back as a result: alone, memory.set answers 409 CHECKS_REQUIRED, and a caller that
+    read a result would take the value for written."""
+    from loom.errors import LoomError
+
+    held = {"memory_key": "d", "suite": "deploys", "revision": 3, "content_sha256": "c" * 64}
+    t: Any = agent.transport
+    t.row_verdicts = {"d": "checks_required"}
+    t.bulk_extra = {"skipped_checks_required": [held, {**held, "memory_key": "z"}]}
+    results = await asyncio.gather(
+        *[agent.memory.set(k, {"v": k}) for k in "abcde"], return_exceptions=True
+    )
+    (refused,) = [r for r in results if isinstance(r, BaseException)]
+    assert isinstance(refused, LoomError)
+    assert (refused.code, refused.status) == ("CHECKS_REQUIRED", 409)
+    assert refused.detail["held"] == [held] and refused.detail["held_total"] == 1
+
+
+async def test_two_held_texts_of_one_key_each_raise_with_their_own_hash(agent: Agent) -> None:
+    """Fails when a coalesced set reads every held entry of its key: two callers that
+    set one key to two held texts would each be told the other's content hash too,
+    where memory.set alone lists only the hash of the text it was sent."""
+    from loom.errors import LoomError
+
+    first = {"memory_key": "d", "suite": "deploys", "revision": 3, "content_sha256": "1" * 64}
+    second = {**first, "content_sha256": "2" * 64}
+    t: Any = agent.transport
+    t.row_verdicts = {"d": "checks_required"}
+    t.bulk_extra = {"skipped_checks_required": [first, second]}
+    results = await asyncio.gather(
+        *[agent.memory.set(k, {"v": k}) for k in "abc"],
+        agent.memory.set("d", {"v": "one"}),
+        agent.memory.set("d", {"v": "two"}),
+        return_exceptions=True,
+    )
+    (bulk,) = [body for path, body in t.calls if path == "/v1/memory.bulk_set"]
+    assert [e["value"]["v"] for e in bulk["entries"] if e["memory_key"] == "d"] == ["one", "two"]
+    refused = [r for r in results if isinstance(r, LoomError)]
+    assert [r.detail["held"] for r in refused] == [[first], [second]]
+    assert [r.detail["held_total"] for r in refused] == [1, 1]
 
 
 @pytest.mark.parametrize(

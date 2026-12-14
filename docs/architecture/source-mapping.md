@@ -8,8 +8,8 @@ engine runs a reader, and how a server's results are recorded as test fixtures.
 
 The reader and the engine are libraries of the worker package. No route of the
 [source worker](mcp-source-worker.md) calls them: a live read uses the tool mapping of
-the [outbound MCP source client](mcp-source-client.md), which this format does not
-replace.
+the source worker's MCP client (`source_worker/loom_source_worker/mcp_client.py`), which
+this format does not replace.
 
 The engine runs a second reader beside the mapped one:
 [the sitemap reader](#the-sitemap-reader) reads a public site over HTTPS, with no
@@ -25,6 +25,8 @@ mapping and no tool channel.
 - `source_worker/loom_source_worker/readers/sitemap.py` (`SitemapSite`,
   `SitemapReader`): lists a site's sitemap and fetches its pages, and
   `readers/html_text.py` (`to_markdown`): a page's title and text.
+- `source_worker/loom_source_worker/readers/table.py` (`TableSource`, `TableReader`):
+  lists and fetches the rows of a table over ClickHouse's HTTP interface.
 - `source_worker/loom_source_worker/sync_types.py`: `SourceReader`, `ToolCaller`, the
   values they exchange and `ReaderError` with its codes.
 - `source_worker/loom_source_worker/sync.py` (`run_turn`, `SyncLimits`, `TurnReport`):
@@ -310,6 +312,108 @@ The class builds its transport on the first turn, and `SitemapSite.aclose`, whic
 service backend awaits when it closes, closes that transport; one passed in stays
 open.
 
+## The table reader
+
+`TableReader` reads a table or a view of a ClickHouse that a team runs itself, over
+that server's HTTP interface: a document is one row, and the reach is one origin, one
+table and the columns the profile maps. It needs no mapping and no `ToolCaller`.
+`TableSource` is its reader class in the service worker's `READERS`, under the name
+`table`: it admits a profile and answers a new `TableReader` for each turn. The
+profile's keys and the reader's rules are in the
+[guide](../guides/document-worker-as-a-service.md#a-table-of-documents-in-a-teams-own-clickhouse).
+
+One reader over a table serves every source a team can write into a table, so no
+vendor needs a connector of its own. The team's job owns the upstream's API, its
+credential and its schedule; the reader owns only the copy.
+
+**Binding.** A profile names the namespaces it serves and, with a `container` column,
+the values of that column it serves; both are inside the digest an administrator
+approves. `TableSource.reader` raises `tool_not_allowed` before any request for a
+binding in another namespace, for one whose single item is not one of those values,
+and for a `selected` source. Without a `container` column the only item is `*`. The
+assignment alone therefore cannot point an approved profile at another namespace or
+another container.
+
+**Statements.** The statements are built once, when the profile is loaded, from the
+profile's database, table and column names, each of which matches
+`^[A-Za-z_][A-Za-z0-9_]*$`. A column is written with its database and table, so a
+column named as one of a statement's aliases still reads as the column. Every value is
+a query parameter that the ClickHouse server parses by its declared type
+(`{id:String}`), sent escaped beside the statement and never written into it. Each
+request that reads the table sets `max_execution_time`, `max_result_rows` and
+`max_result_bytes` with the overflow modes `throw`. Every request asks for
+`FORMAT JSON`, whose answer parses only when it was written to its end and whose
+`rows` must equal the rows it holds.
+
+**Session.** A turn's first statement reads the session's `readonly` setting. 2 is the
+only value that goes on: 0 is a user that can write, and 1 is a user that cannot set
+the limits above. That statement sets none of them, so a session at 1 answers it and
+is refused with `tool_not_allowed`. The password is read from the profile's file
+before that statement and sent in the `X-ClickHouse-Key` header.
+
+**Listing.** With a `fresh_until` column, `list_since` first asks whether the newest
+value among the item's rows has passed by the server's clock, and raises
+`upstream_unavailable` when it has. It then yields a `Page` for each statement:
+
+```sql
+SELECT <id>, <updated_at> [, <revision>, <deleted>, <private>]
+FROM <database>.<table> [FINAL]
+WHERE (<updated_at>, <id>) > ({at:DateTime64(3)}, {id:String}) [AND <container> = {item:String}]
+ORDER BY <updated_at>, <id> LIMIT {page_rows:UInt32}
+```
+
+The statement also keeps only rows whose id is 1 to 2,048 bytes. The cursor is the
+pair, so rows that share one time are each listed once. Its time is sent as seconds
+since 1970 with a fraction, which reads the same in every time zone. A row marked
+deleted, or marked private under a profile without `allow_private`, is in the page's
+`gone` list and not among its items, so the engine never fetches it and retires the
+copy it holds. A private mark that is `NULL` reads as private. An item's revision is
+the `revision` column, and the row's time when the profile maps none.
+
+The checkpoint is a time, an id and two flags: whether the listing has pages left, and
+whether it began at the table's start. The id is held in base64, so the checkpoint of
+an id of 2,048 bytes fits a commit whatever characters the id holds. A listed row
+without a time or an id raises `upstream_unavailable`, because no cursor can pass it. A
+`full` call starts at the table's start,
+unless its checkpoint is an unfinished listing that began there, which it goes on
+with. Any other call goes on with an unfinished listing, or starts 60 seconds before
+the time of a finished one. The last page is `complete` only when one call read the
+listing from the table's start to a page shorter than `page_rows`. One call lists 1,000
+pages at most and leaves `more` true on its last page when rows are left. A row that
+sorts before the cursor, as a time column finer than a millisecond causes, raises
+`protocol`: the cursor holds milliseconds, so no later page would name that row. A
+full page that does not move the cursor raises `protocol` too.
+
+**Fetch.** One statement by the row's id, with the container predicate repeated, which
+reads the deleted and private marks again: no row, a row that is marked, and a row
+whose body is `NULL` refuse with `protocol`, which costs the one document. A title,
+link, date or revision that is `NULL`, and a date before 1970, read as none. The
+statement answers an empty body for a row over 4,000,000 bytes,
+and `fetch` raises `too_large`. The document's date is the `date` column, and the
+row's time when the profile maps none; its media type follows `body_format`. Its tags
+are the row's, without a tag over 64 characters, a tag that starts with a prefix the
+put sets itself, and any tag after the 32nd.
+
+**Removal.** `removed` answers `gone` for a row the table marks deleted or private,
+when this reader's listing read a page before it. A row that is absent by its id
+answers `unknown`: only a complete listing shows absence. Every failure answers
+`unknown`.
+
+**Failures.** A 429, or a 503 with `Retry-After`, raises `rate_limited`. A connection
+that fails, any other status that is not 200, a redirect, a compressed answer, an
+answer that does not parse to its end or carries an exception, a name that resolves to
+no address the profile allows, and an `http` origin at an address that is not this
+machine's raise `upstream_unavailable`. A password file that cannot be read raises
+`reconnect_required`. None of these retires a copy.
+
+**Construction.** `TableSource(profile)` is what the worker calls. Statements go
+through a transport that reads no proxy setting. The name is resolved by
+`resolve_public_address`, or by the system's resolver when the profile sets
+`allow_private_address`, and the reader checks the resolved address against the
+profile itself. The keyword arguments `transport`, `resolve` and `pages_per_call`
+replace those for a test. The reader keeps nothing on the worker's disk: its
+checkpoint is the turn's state in Loom.
+
 ## The engine's turn
 
 `run_turn(loom, backend, readers=..., digests=..., limits=..., now=...)` runs one turn of
@@ -478,5 +582,4 @@ channel's code unchanged. The package never imports the module.
 ## Related
 
 - [MCP source worker](mcp-source-worker.md)
-- [Outbound MCP source client](mcp-source-client.md)
 - [Document sources](document-sources.md)

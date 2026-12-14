@@ -15,7 +15,7 @@ from typing import TYPE_CHECKING, Any
 from server.auth.directory import ClassificationUnavailable, directory
 from server.auth.fail_closed import note_answered_unverified, refused_unverified, reset
 from server.core.ch import set_quota_key
-from server.core.naming import is_reserved_name, not_reserved_sql
+from server.core.naming import is_reserved_name, not_reserved_sql, present
 from server.core.principals import COLLECTION_PREFIX
 
 if TYPE_CHECKING:
@@ -42,11 +42,35 @@ def current_caller() -> tuple[str, str | None]:
     return auth.subject or "", auth.org
 
 
+def caller_org(auth: Any) -> str | None:
+    """The org a caller acts in by default: its token's (for a `*` token the org
+    of the request's host, else the self-signup org), or the single-user org with
+    no auth; None when no caller can be identified."""
+    from server.auth import org_host
+    from server.settings import settings
+
+    if auth is not None:
+        if not auth.subject:
+            return None
+        if auth.org and auth.org != "*":
+            return str(auth.org)
+        return org_host.current() or settings.self_signup_org
+    if settings.effective_identity_provider() == "single-user":
+        return settings.self_signup_org
+    return None
+
+
 def quota_key_for(auth: AuthInfo | None) -> str:
     """The ClickHouse quota key of a verified caller, `<org>:<subject>`; '' without one."""
     if auth is None:
         return ""
     return f"{auth.org}:{auth.subject}"
+
+
+def org_quota_key(org: str) -> str:
+    """The ClickHouse quota key of a read the org's callers share, `<org>:`: it carries no
+    subject, so the read is charged to the org rather than to the caller who started it."""
+    return f"{org}:"
 
 
 def set_current_auth(auth: AuthInfo | None) -> None:
@@ -151,10 +175,12 @@ async def resolve_my_namespaces(org: str, subject: str | None = None) -> list[st
 def named_claims(auth: AuthInfo, org: str) -> list[str]:
     """The namespaces of `org` the token's claim names, in order, without `*`. A claim
     names namespaces of the token's own org (of every org for an org-wide token): in
-    another org it names none, as a namespace there only shares a claimed name."""
+    another org it names none, as a namespace there only shares a claimed name. A `-` or
+    blank entry names no namespace: an org-level row is filed under `-`, which is no
+    namespace a claim names."""
     if auth.org not in ("*", org):
         return []
-    return list(dict.fromkeys(ns for ns in auth.namespaces if ns and ns != "*"))
+    return list(dict.fromkeys(ns for ns in auth.namespaces if present(ns) and ns != "*"))
 
 
 async def _gate_readable(auth: AuthInfo, org: str, namespaces: list[str]) -> list[str]:
@@ -197,21 +223,18 @@ async def _delegated_namespaces(auth: AuthInfo, org: str) -> list[str]:
     return [ns for ns in auth.namespaces if ns in granted]
 
 
-async def readable_named_claims(
-    auth: AuthInfo | None, org: str, gate: CachedGate | None = None
-) -> list[str]:
-    """The namespaces `auth` names (no `*`), in claim order, that the gate
-    (`authz.check_authorized`) lets it read, asked through `gate` (a new
-    `authz.CachedGate` when not given). Empty with no token. The MCP transport
-    names these when a token has no default. Grants come from the cached grant
-    maps, so a steady-state call reads nothing new."""
-    from server.auth.authz import CachedGate, may_act_in_org
-    from server.operations.base import Role
+async def readable_named_claims(auth: AuthInfo | None, org: str) -> list[str]:
+    """The namespaces `auth` names (no `*`), in claim order, that the whole gate
+    (`authz.check_authorized`, platform reach included) lets it read. Empty with no
+    token. An org-wide read hides the others (`every_namespace_scope`), and single-user
+    mode's default is the first; every other default leaves platform reach out
+    (`caller_home`). Grants come from the cached grant maps, so a steady-state call
+    reads nothing new."""
+    from server.auth.authz import may_act_in_org
 
     if auth is None or not may_act_in_org(auth, org):
         return []
-    gate = gate or CachedGate(auth, org)
-    return [ns for ns in named_claims(auth, org) if await gate.admits(ns, Role.VIEWER)]
+    return await _gate_readable(auth, org, named_claims(auth, org))
 
 
 async def delegated_reach(
@@ -349,13 +372,17 @@ def reads_every_namespace(auth: AuthInfo, org: str) -> bool:
 
     An org admin administers its own org; only a platform admin spans orgs. An org
     admin whose token lists namespaces reads as a member does: the gate admits it to
-    no other namespace by name. A platform admin reads the org whole whatever its
-    claim: its dashboard session lists only the person's own namespaces
-    (`login._identity_from_rows`)."""
+    no other namespace by name. A token scoped to namespaces reads as a member does,
+    whatever its flat roles and claim, as the gate reads its role on a namespace from
+    its map. A platform admin reads the org whole whatever its claim: its dashboard
+    session lists only the person's own namespaces (`login._identity_from_rows`)."""
     from server.operations.base import Role
 
     return auth.has_role(Role.PLATFORM_ADMIN) or (
-        auth.has_role(Role.ORG_ADMIN) and auth.org in ("*", org) and "*" in auth.namespaces
+        not auth.has_ns_roles()
+        and auth.has_role(Role.ORG_ADMIN)
+        and auth.org in ("*", org)
+        and "*" in auth.namespaces
     )
 
 
@@ -373,7 +400,9 @@ async def resolve_org_scope(org: str, *, column: str = "namespace") -> OrgScopeF
     param names, so equal lists never read as the same scope.
     """
     auth = current_auth()
-    if auth is None or not auth.subject:
+    # A token scoped to namespaces is never the auth-off caller, subject or no subject:
+    # it takes the member branch, which reads its map.
+    if auth is None or (not auth.subject and not auth.has_ns_roles()):
         return OrgScopeFilter(accessible=True, where=f" AND {not_reserved_sql(column)}", params={})
     if reads_every_namespace(auth, org):
         return await every_namespace_scope(org, column=column)

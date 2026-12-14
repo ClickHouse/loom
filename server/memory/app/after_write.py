@@ -22,9 +22,10 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import logging
-from collections.abc import Coroutine
+from collections.abc import Awaitable, Coroutine
 from typing import Any
 
+from server.core import lease_writes, pg
 from server.core.background import register_deferred_task
 
 log = logging.getLogger("server.memory.app.after_write")
@@ -44,7 +45,10 @@ def schedule(
     nobody is closed) when no loop is running. `scope` is the (org, namespace)
     the task writes, for `settle`. `detached` runs it with an empty context: a
     task that outlives its request and sends other requests' rows carries none
-    of the request's tag, deadline or identity."""
+    of the request's tag, deadline or identity. Either way it waits for Postgres
+    as background work does (`pg.leave_request`), and it is outside the memory refusal
+    fence block it was scheduled in (`lease_writes.leave_refusal_block`): that block never
+    waits for it."""
     try:
         loop = asyncio.get_running_loop()
     except RuntimeError:
@@ -55,7 +59,10 @@ def schedule(
     for stale in [t for t in _TASKS if t.done() or t.get_loop() is not loop]:
         _TASKS.discard(stale)
         _SCOPES.pop(stale, None)
-    context = contextvars.Context() if detached else None
+    if detached:
+        context = contextvars.Context()
+    else:
+        context = lease_writes.leave_refusal_block(pg.leave_request(contextvars.copy_context()))
     task = register_deferred_task(loop.create_task(coro, name=name, context=context))
     _TASKS.add(task)
     task.add_done_callback(_TASKS.discard)
@@ -77,6 +84,19 @@ def index_late_rows(rows: list[dict[str, Any]], *, ch: Any) -> asyncio.Task[Any]
     if not late:
         return None
     return schedule(memory_repo.index_late_rows(late, ch=ch), name="loom-bm25-late-rows")
+
+
+async def await_followups(followups: list[Awaitable[Any]]) -> list[Any]:
+    """Run a committed row's awaited follow-ups together and return their results.
+
+    The first failure is raised once all have ended, so one failed step does not abandon
+    the others.
+    """
+    results = await asyncio.gather(*followups, return_exceptions=True)
+    for result in results:
+        if isinstance(result, BaseException):
+            raise result
+    return results
 
 
 def _forget_scope(task: asyncio.Task[Any]) -> None:
@@ -120,4 +140,4 @@ async def settle(org: str, namespace: str, *, timeout_s: float) -> int:
     return len(live)
 
 
-__all__ = ["drain", "index_late_rows", "pending", "schedule", "settle"]
+__all__ = ["await_followups", "drain", "index_late_rows", "pending", "schedule", "settle"]

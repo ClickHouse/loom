@@ -159,7 +159,7 @@ async def test_the_check_runs_after_the_last_pool_and_before_fusion(
     async def nothing(*_a: Any, **_k: Any) -> None:
         return None
 
-    async def key_match(ctx: Any) -> None:
+    async def key_match(ctx: Any, _early: Any) -> None:
         ctx.all_hits.append(_hit("definition/arr"))
 
     async def staged(_ctx: Any, _name: str, coro: Any, *, active: bool) -> None:
@@ -196,7 +196,7 @@ async def test_the_check_runs_after_the_last_pool_and_before_fusion(
         effective_entity_filter=None,
         resolved_dates=None,
     )
-    await handler._run_retrieval_stages(ctx, None, None, None, None)  # type: ignore[arg-type]
+    await handler._run_retrieval_stages(ctx, None, None, None, None, None)  # type: ignore[arg-type]
     assert fused == [["note"]]
     assert ctx.actual_work["shared_definitions_withheld"] == 1
 

@@ -240,7 +240,7 @@ test("bulk actions fit the toolbar beside the sidebar and Ask AI", async ({ page
       const bounds = await bar.boundingBox();
       expect(bounds?.height).toBe(48);
       const inline = bar.getByRole("button", { name: "Add to collection…" });
-      if (bounds!.width < 640) {
+      if (bounds!.width < 680) {
         await expect(inline).toBeHidden();
         await bar.getByRole("button", { name: "Actions", exact: true }).click();
         await expect(page.getByRole("menuitem", { name: "Add to collection…" })).toBeVisible();

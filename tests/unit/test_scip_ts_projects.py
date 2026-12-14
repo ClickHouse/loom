@@ -227,35 +227,42 @@ def test_delta_selects_a_root_tsconfig_for_a_root_source_change() -> None:
     ]
 
 
-def test_filter_reads_and_prints_names_that_are_not_utf8(tmp_path: Path) -> None:
-    """Window lists carry raw git names; a member path is printed back byte for byte."""
+def test_filter_drops_names_that_are_not_utf8_and_prints_members_verbatim(
+    tmp_path: Path,
+) -> None:
+    """A window name that is not UTF-8 is dropped with the converter's warning: no tier
+    holds a row under one, so it selects no member. A member path is printed back byte
+    for byte, one whose name is not UTF-8 too."""
     changed = tmp_path / "changed.txt"
-    changed.write_bytes(b"packages/caf\xe9/src/a.ts\npackages/lib/caf\xe9.md\n")
     # A UTF-8 locale other than C gives stdout the strict error handler;
     # pin it so the test does not depend on the host's locale.
     env = {**os.environ, "PYTHONIOENCODING": "utf-8:strict"}
     env.pop("PYTHONUTF8", None)
-    out = subprocess.run(
-        [
-            sys.executable,
-            os.fsencode(_SCRIPT),
-            b"filter",
-            b"--changed-file-list",
-            os.fsencode(changed),
-            b"--",
-            b"packages/caf\xe9",
-            b"packages/lib",
-        ],
-        env=env,
-        check=True,
-        capture_output=True,
-    )
-    assert out.stdout == b"packages/caf\xe9\n"
-    changed.write_bytes(b"caf\xe9.md\npackage.json\n")
-    for cmd in (b"has-config", b"has-shared"):
+
+    def run(cmd: bytes, *members: bytes) -> subprocess.CompletedProcess[bytes]:
         argv = [sys.executable, os.fsencode(_SCRIPT), cmd, b"--changed-file-list"]
-        rc = subprocess.run([*argv, os.fsencode(changed)], env=env, capture_output=True)
+        return subprocess.run([*argv, os.fsencode(changed), *members], env=env, capture_output=True)
+
+    changed.write_bytes(b"packages/caf\xe9/src/a.ts\0packages/lib/caf\xe9.md\0")
+    out = run(b"filter", b"--", b"packages/caf\xe9", b"packages/lib")
+    assert out.returncode == 0, out.stderr
+    assert out.stdout == b""
+    assert out.stderr.count(b"warning: skipping a path that is not UTF-8") == 2
+    changed.write_bytes(b"caf\xe9.md\0package.json\0")
+    # NUL-terminated: a member name may hold any byte but NUL, a newline included.
+    out = run(b"filter", b"--", b"packages/caf\xe9", b"packages/lib")
+    assert out.stdout == b"packages/caf\xe9\0packages/lib\0"
+    for cmd in (b"has-config", b"has-shared"):
+        rc = run(cmd)
         assert rc.returncode == 0, rc.stderr
+
+
+def test_a_member_named_with_a_byte_that_is_not_utf8_owns_no_valid_name() -> None:
+    """`packages/caf\ufffd` is a valid directory, and `replace` decoding spells the member
+    `packages/caf<0xe9>` the same way: a change under the first selects the first only."""
+    odd = os.fsdecode(b"packages/caf\xe9")
+    twin = "packages/caf\ufffd"
+    assert select_projects_for_delta([odd, twin], [f"{twin}/src/a.ts"]) == [twin]
 
 
 def _closure_tree(root: Path) -> list[str]:
@@ -352,15 +359,44 @@ def test_plan_keeps_a_reference_whose_files_may_leave_its_directory(tmp_path: Pa
     assert merge == [(0, "packages/app"), (1, "packages/app"), (2, "packages/app")]
 
 
+def test_plan_keeps_a_members_run_alone_when_its_tsconfig_references_a_sibling(
+    tmp_path: Path,
+) -> None:
+    """`lib` references `app`, the sibling member the umbrella also names. `lib`'s
+    run drops that reference and indexes `lib`'s documents alone, so no other
+    member's merge reads it: its failure is `lib`'s, though its empty part is still
+    the empty of a run that did not run alone (`own` 0)."""
+    _write(
+        tmp_path,
+        "tsconfig.json",
+        json.dumps(
+            {"files": [], "references": [{"path": "packages/app"}, {"path": "packages/lib"}]}
+        ),
+    )
+    _write(tmp_path, "packages/app/tsconfig.json", json.dumps({"include": ["src"]}))
+    _write(
+        tmp_path,
+        "packages/lib/tsconfig.json",
+        json.dumps({"include": ["src"], "references": [{"path": "../app"}]}),
+    )
+    targets = ["packages/app", "packages/lib"]
+    runs, merge = plan_project_runs(tmp_path, targets)
+    assert [(run.drop_references, run.own, run.exclusive) for run in runs] == [
+        (False, True, True),
+        (True, False, True),
+    ]
+    assert merge == [(0, "packages/app"), (1, "packages/lib")]
+
+
 def test_plan_without_references_runs_the_members_as_they_are(tmp_path: Path) -> None:
     for name in ("app", "lib"):
         _write(tmp_path, f"packages/{name}/tsconfig.json", json.dumps({"include": ["src"]}))
     targets = ["packages/app", "packages/lib"]
     assert write_plan(tmp_path, targets) == [
-        "index\t0\tpackages/app\t1",
-        "index\t1\tpackages/lib\t1",
-        "merge\t0\tpackages/app",
-        "merge\t1\tpackages/lib",
+        ("index", "0", "packages/app", "1", "1"),
+        ("index", "1", "packages/lib", "1", "1"),
+        ("merge", "0", "packages/app"),
+        ("merge", "1", "packages/lib"),
     ]
     assert sorted(p.name for p in (tmp_path / "packages/app").iterdir()) == ["tsconfig.json"]
 
@@ -369,15 +405,17 @@ def test_plan_writes_a_config_that_extends_the_project_without_its_references(
     tmp_path: Path,
 ) -> None:
     targets = _closure_tree(tmp_path)
-    lines = write_plan(tmp_path, targets)
+    records = write_plan(tmp_path, targets)
     generated = sorted(tmp_path.glob("packages/*/.scip-norefs.*"))
-    assert sorted(line for line in lines if line.startswith("config")) == sorted(
-        f"config\t{path}" for path in generated
+    assert sorted(r for r in records if r[0] == "config") == sorted(
+        ("config", str(path)) for path in generated
     )
     build = next(path for path in generated if path.name.endswith(".tsconfig.build.json"))
     assert build.parent == tmp_path / "packages/a"
     assert json.loads(build.read_text()) == {"extends": "./tsconfig.build.json"}
-    assert f"index\t0\t{build.relative_to(tmp_path)}\t0" in lines
+    # `a`'s build config is read by both of `a`'s members' merges, so neither
+    # member's failure may take it.
+    assert ("index", "0", str(build.relative_to(tmp_path)), "0", "0") in records
     assert len(generated) == 2  # a's build and spec configs; b has no references
 
 

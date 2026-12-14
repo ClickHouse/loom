@@ -33,7 +33,7 @@ from tests.unit.test_cli_doctor import _passing_httpx_client
 def forwarded(monkeypatch: pytest.MonkeyPatch) -> list[list[str]]:
     calls: list[list[str]] = []
 
-    def fake_main(argv: list[str] | None = None) -> int:
+    def fake_main(argv: list[str] | None = None, **kwargs: object) -> int:
         calls.append(list(argv or []))
         return 0
 
@@ -185,10 +185,17 @@ def test_an_offline_native_mint_refuses_without_enrollment(
     assert out == "" and "enrolled scope" in err
 
 
-def _doctor(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> tuple[int, str]:
+def _reachable_clickhouse(monkeypatch: pytest.MonkeyPatch) -> None:
+    """ClickHouse answers the doctor's HTTP probes; its session-search read, made with
+    the server's client, reports no gap."""
     monkeypatch.setattr(settings, "ch_host", "ch.example.com")
     monkeypatch.setattr(settings, "ch_port", 8443)
     monkeypatch.setattr("httpx.Client", _passing_httpx_client)
+    monkeypatch.setattr(doctor, "_doctor_session_search_checks", lambda: [])
+
+
+def _doctor(monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]) -> tuple[int, str]:
+    _reachable_clickhouse(monkeypatch)
     rc = doctor._cmd_doctor(argparse.Namespace())
     return rc, capsys.readouterr().out
 
@@ -224,8 +231,7 @@ def test_report_body_carries_the_warn_grade(monkeypatch: pytest.MonkeyPatch) -> 
     from server.cli.doctor import _build_report_body
 
     _auth_on_with(monkeypatch, DEV_JWT_SECRET)
-    monkeypatch.setattr(settings, "ch_host", "ch.example.com")
-    monkeypatch.setattr("httpx.Client", _passing_httpx_client)
+    _reachable_clickhouse(monkeypatch)
     body = _build_report_body()
     assert "[WARN]  jwt_secret" in body
     assert DEV_JWT_SECRET not in body.replace(f"({DEV_JWT_SECRET!r})", "")  # only in the hint

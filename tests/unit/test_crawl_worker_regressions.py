@@ -20,7 +20,7 @@ from server.knowledge.app import crawl_authority, private_sync, source_sync_craw
 from server.knowledge.app import source_sync as sync
 from server.knowledge.domain import access_list
 from server.knowledge.domain.source_crawl import Expansion, File, Person
-from server.knowledge.domain.sources import SYNC_WORKER_ACTOR, mirror_uri
+from server.knowledge.domain.sources import CUT_TIME, SYNC_WORKER_ACTOR, mirror_uri
 from server.knowledge.store import documents
 from server.memory.domain.provenance import pipeline_actor
 from server.settings import settings
@@ -486,7 +486,7 @@ async def test_a_turn_cut_by_time_in_retirement_still_records_its_listing(
         # the authority's clock is past the budget's stop but inside its margin.
         run_.budget = sync.PassBudget(now, time.monotonic())
         monkeypatch.setattr(crawl_authority, "_now", lambda: stopped + 1)
-        result.mark(sync.TurnMark.PASS_BOUND)
+        result.mark(sync.TurnMark.PASS_BOUND, bound=CUT_TIME)
         return None
 
     monkeypatch.setattr(source_sync_crawl, "_gone", out_of_time)

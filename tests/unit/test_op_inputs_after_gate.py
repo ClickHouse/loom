@@ -32,6 +32,7 @@ _WRITES = {
     "code.reindex",
     "code.calibrate",
     "code.outcome",
+    "code.hook_events",
     "code.repo.add",
     "code.repo.add_branch",
     "code.repo.remove",

@@ -10,14 +10,22 @@ outcome = a record revision that also credits the deciding run's memories.
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
 from datetime import datetime
 from typing import Any
 
 from fastapi import HTTPException
 
 from server.core.ch import get_client
+from server.core.ch_errors import is_connection_failure
 from server.core.datetimes import naive_utc_now as _now
-from server.core.errors import NotFoundError, PreconditionFailedError
+from server.core.errors import (
+    DependsOnNotLinkedError,
+    LoomServerError,
+    NotFoundError,
+    PreconditionFailedError,
+    ValidationError,
+)
 from server.core.naming import SENTINEL, named
 from server.identity.app.request_scope import request_scope
 from server.memory.api.models_crud import MemorySetInput
@@ -41,8 +49,10 @@ from server.memory.api.models_records import (
 )
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app import decisions as svc
+from server.memory.app import upstream_settle
 from server.memory.app.sensitivity_level import decoded_text, resolve_level
 from server.memory.app.set_commit import count_attribute_tags, count_write
+from server.memory.app.upstream import RowRef
 from server.memory.domain.decision_schema import (
     DECISION_TAG,
     FAILURE_TAG,
@@ -60,12 +70,14 @@ from server.memory.domain.sensitivity import (
     Sensitivity,
     attribute_tags,
 )
+from server.memory.domain.upstream import watches_upstream
 from server.memory.store import (
     Identity,
     MemoryRow,
     WriterRecord,
     active_decision_records,
     active_record,
+    decision_keys_for_runs,
     get_by_key,
     live_writer_record,
     next_version,
@@ -137,6 +149,27 @@ def _row(key: str, rec: dict[str, Any], similarity: float = 0.0) -> Any:
         stage=rec["stage"],
         similarity=float(similarity),
     )
+
+
+async def decisions_for_runs(
+    org: str, namespace: str, run_ids: Sequence[str], *, per_run: int = 50
+) -> dict[str, list[DecisionRow]]:
+    """The decisions recorded under each of `run_ids` in the namespace, newest first, at
+    most `per_run` a run; a run with none has no entry. A record names its run only in its
+    JSON, so the read parses every decision record of the namespace: call this once per
+    namespace with all of its runs, never once per run."""
+    if not run_ids:
+        return {}
+    ch = get_client()
+    keys = await decision_keys_for_runs(org, namespace, run_ids, per_run=per_run, ch=ch)
+    records = await _decision_records(ch, org, namespace, list(dict.fromkeys(k for _, k in keys)))
+    found: dict[str, list[DecisionRow]] = {}
+    for run_id, key in keys:
+        if key in records:
+            found.setdefault(run_id, []).append(_row(key, records[key]))
+    for rows in found.values():
+        rows.sort(key=lambda row: row.made_at, reverse=True)
+    return found
 
 
 # ------------------------------------------------------------------ tags
@@ -240,7 +273,7 @@ async def _write_decision(
             pinned=pinned,
         )
     )
-    count_attribute_tags(namespace, added)
+    count_attribute_tags(added)
     await check_revised()
     rec_out = await handle_memory_record_write(
         MemoryRecordWriteInput(
@@ -279,11 +312,11 @@ async def _checked_statement(
         full_text = "\n".join(svc.blacklist_fields(payload))
         await enforce_on_insert(org=org, namespace=namespace, value=full_text)
     except HTTPException:
-        count_write(namespace, "blacklisted")
+        count_write("blacklisted")
         raise
     except Exception:
         # An accounting hook, as in memory.set: an outage counts as `error`, re-raised.
-        count_write(namespace, "error")
+        count_write("error")
         raise
     fields = svc.label_fields(payload)
     sensitivity = await resolve_level("", await decoded_text([*fields, statement]))
@@ -293,9 +326,115 @@ async def _checked_statement(
     return statement, sensitivity, added
 
 
-async def handle_decision_record(input: DecisionRecordInput) -> DecisionRecordOutput:
+# not a setting: the longest depends_on key decision.record takes
+DEPENDS_ON_KEY_CHARS = 1024
+
+
+def _depends_on_keys(raw: Sequence[str], key: str) -> list[str]:
+    """The depends_on keys stripped and each once; an empty or over-long key, or the
+    decision's own, refuses the call before anything is written."""
+    keys = list(dict.fromkeys(k.strip() for k in raw))
+    bad = [k for k in keys if not k or len(k) > DEPENDS_ON_KEY_CHARS or k == key]
+    if bad:
+        raise ValidationError(
+            "depends_on takes memory keys of other memories, each 1 to "
+            f"{DEPENDS_ON_KEY_CHARS} characters; nothing was written",
+            reason="field_invalid",
+            field="depends_on",
+            keys=bad,
+        )
+    return keys
+
+
+def _write_status(e: BaseException) -> int:
+    """The status a failed edge write answers under: a server error's own, 503 when
+    ClickHouse did not answer or timed out, else 500; never a 4xx, which would read as the
+    request's fault."""
+    if isinstance(e, LoomServerError) and e.status_code >= 500:
+        return e.status_code
+    if isinstance(e, TimeoutError) or is_connection_failure(e):
+        return 503
+    return 500
+
+
+def _edge_input(
+    input: DecisionRecordInput,
+    from_key: str,
+    to_key: str,
+    relation: str,
+    explanation: str,
+    evidence: list[str],
+) -> MemoryLinkInput:
+    """A decision's edge, with the call as its evidence."""
+    return MemoryLinkInput(
+        org=input.org,
+        namespace=input.namespace,
+        from_key=from_key,
+        to_key=to_key,
+        relation=relation,
+        explanation=explanation,
+        evidence=evidence,
+        confidence=float(input.confidence) if input.confidence > 0 else 1.0,
+        run_id=named(input.run_id) or SENTINEL,
+    )
+
+
+async def _link_depends_on(
+    input: DecisionRecordInput, key: str, keys: Sequence[str], outcome: str, evidence: list[str]
+) -> dict[str, BaseException]:
+    """Write a `depends_on` edge from the decision to each of `keys`; the failed ones, each
+    with its error."""
+    from server.memory.app.ops import edge_author, edge_row, link_edge
+
+    author = edge_author()
+    failed: dict[str, BaseException] = {}
+    for dep in keys:
+        why = f"the decision {outcome[:120]!r} rests on {dep}"
+        link = _edge_input(input, key, dep, "depends_on", why, evidence)
+        try:
+            await link_edge(edge_row(link, key, dep, "depends_on", author))
+        except Exception as e:  # noqa: BLE001 — every premise is tried; the call fails after
+            log.warning("decision.record: edge %s -depends_on-> %s failed: %s", key, dep, e)
+            failed[dep] = e
+    return failed
+
+
+async def _link_causes(
+    input: DecisionRecordInput, key: str, outcome: str, evidence: list[str]
+) -> int:
+    """Write the `caused` and `influenced` edges into the decision; how many were written.
+    A failed one is logged and skipped."""
     from server.memory.app.ops import handle_memory_link
 
+    edges = 0
+    for rel, keys in (("caused", input.caused_by), ("influenced", input.influenced_by)):
+        for src in dict.fromkeys(k.strip() for k in keys if k and k.strip()):
+            if src == key:
+                continue
+            why = f"{src} {rel} the decision {outcome[:120]!r}"
+            try:
+                await handle_memory_link(_edge_input(input, src, key, rel, why, evidence))
+                edges += 1
+            except Exception as e:  # noqa: BLE001 — an edge never fails the record
+                log.warning("decision.record: edge %s -%s-> %s failed: %s", src, rel, key, e)
+    return edges
+
+
+def _not_linked(
+    failed: dict[str, BaseException], key: str, record_id: str
+) -> DependsOnNotLinkedError:
+    return DependsOnNotLinkedError(
+        f"decision {key} is recorded; the edges to these depends_on keys were not written: "
+        "call decision.record again with the same fields, which restates the decision and "
+        "writes them, or add them with memory.link",
+        status=max(_write_status(e) for e in failed.values()),
+        memory_key=key,
+        record_id=record_id,
+        depends_on_failed=list(failed),
+    )
+
+
+async def handle_decision_record(input: DecisionRecordInput) -> DecisionRecordOutput:
     empty = svc.fields_without_key_text(input.category, input.scenario)
     if empty:
         raise HTTPException(
@@ -306,9 +445,10 @@ async def handle_decision_record(input: DecisionRecordInput) -> DecisionRecordOu
                 "fields": empty,
             },
         )
+    key = svc.decision_key(input.category, input.scenario)
+    depends_on = _depends_on_keys(input.depends_on, key)
     ch = get_client()
     await ensure_schema(input.org, input.namespace)
-    key = svc.decision_key(input.category, input.scenario)
     # superseded_prior needs only whether an active record exists.
     prior = await active_record(input.org, input.namespace, SCHEMA_NAME, key, ch=ch)
     made_at = (input.valid_at or _now()).isoformat()
@@ -328,8 +468,44 @@ async def handle_decision_record(input: DecisionRecordInput) -> DecisionRecordOu
     caller_tags = [t for t in input.tags if t and t.strip().lower() != PROPOSED_TAG]
     stage_tags = [PROPOSED_TAG] if input.stage == "proposed" else []
     tags = [*_decision_tags(payload["category"]), *caller_tags, *stage_tags]
+    writer = RowRef(
+        input.namespace, input.agent, input.user_id or "-", input.session_id or "-", key
+    )
+    statement = memory_value(payload, proposed=PROPOSED_TAG in tags)
+    check = await upstream_settle.check_depends_on(input.org, writer, depends_on, statement)
+    record_id = await _record(input, key, payload, tags)
+    evidence = [f"decision.record: {payload['scenario'][:200]}"]
+    failed = await _link_depends_on(input, key, depends_on, payload["outcome"], evidence)
+    edges = await _link_causes(input, key, payload["outcome"], evidence)
+    if failed:
+        raise _not_linked(failed, key, record_id)
+    return DecisionRecordOutput(
+        memory_key=key,
+        record_id=record_id,
+        superseded_prior=prior is not None,
+        edges_written=edges,
+        depends_on_linked=depends_on,
+        depends_on_unknown=list(check.unknown),
+        upstream_not_live=list(check.not_live),
+        watches_upstream=bool(depends_on)
+        and watches_upstream("depends_on", key, named(input.run_id) or SENTINEL),
+        notes_settled=check.settled(),
+        next=(
+            f"decision {key} recorded. When the outcome is known, call "
+            "decision.outcome(memory_key, realized_outcome, success) — it also credits "
+            "the memories the run relied on. Before a similar decision, call "
+            "decision.precedents."
+        ),
+    )
+
+
+async def _record(
+    input: DecisionRecordInput, key: str, payload: dict[str, Any], tags: list[str]
+) -> str:
+    """The decision's row and record, written; its record id. A pinned row refuses with
+    the advice to unpin it."""
     try:
-        record_id = await _write_decision(
+        return await _write_decision(
             org=input.org,
             namespace=input.namespace,
             agent=input.agent,
@@ -358,43 +534,6 @@ async def handle_decision_record(input: DecisionRecordInput) -> DecisionRecordOu
                 "before it can be recorded again",
             },
         ) from None
-
-    edges = 0
-    evidence = [f"decision.record: {payload['scenario'][:200]}"]
-    for rel, keys in (("caused", input.caused_by), ("influenced", input.influenced_by)):
-        for src in dict.fromkeys(k.strip() for k in keys if k and k.strip()):
-            if src == key:
-                continue
-            try:
-                await handle_memory_link(
-                    MemoryLinkInput(
-                        org=input.org,
-                        namespace=input.namespace,
-                        from_key=src,
-                        to_key=key,
-                        relation=rel,
-                        explanation=f"{src} {rel} the decision {payload['outcome'][:120]!r}",
-                        evidence=evidence,
-                        confidence=float(input.confidence) if input.confidence > 0 else 1.0,
-                        run_id=named(input.run_id) or SENTINEL,
-                    )
-                )
-                edges += 1
-            except Exception as e:  # noqa: BLE001 — an edge never fails the record
-                log.warning("decision.record: edge %s -%s-> %s failed: %s", src, rel, key, e)
-
-    return DecisionRecordOutput(
-        memory_key=key,
-        record_id=record_id,
-        superseded_prior=prior is not None,
-        edges_written=edges,
-        next=(
-            f"decision {key} recorded. When the outcome is known, call "
-            "decision.outcome(memory_key, realized_outcome, success) — it also credits "
-            "the memories the run relied on. Before a similar decision, call "
-            "decision.precedents."
-        ),
-    )
 
 
 async def handle_decision_precedents(input: DecisionPrecedentsInput) -> DecisionPrecedentsOutput:
@@ -437,20 +576,32 @@ async def handle_decision_chain(input: DecisionChainInput) -> DecisionChainOutpu
     ch = get_client()
 
     async def fetch(frontier: list[str], direction: str) -> list[tuple[str, str, str]]:
-        col = "to_key" if direction == "upstream" else "from_key"
+        # The frontier's column: a causal edge's downstream end is its to_key, a dependency
+        # edge's its from_key (`svc.chain_ends`). One SELECT per column, so each reads
+        # through its own index (the sort key for from_key, the bloom filter for to_key);
+        # an OR of the two would read the namespace's every edge.
+        upward = direction == "upstream"
+        causal, rests = ("to_key", "from_key") if upward else ("from_key", "to_key")
         rows = await ch.query_all(
             f"""
-            SELECT from_key, to_key, relation FROM loom.operator_edges FINAL
-            WHERE org = {{org:String}} AND namespace = {{ns:String}}
-              AND {col} IN {{keys:Array(String)}}
-              AND relation IN {{rels:Array(String)}} AND tombstoned_at IS NULL
-            LIMIT 1000
+            (SELECT from_key, to_key, relation FROM loom.operator_edges FINAL
+             WHERE org = {{org:String}} AND namespace = {{ns:String}}
+               AND {causal} IN {{keys:Array(String)}} AND relation IN {{causal:Array(String)}}
+               AND tombstoned_at IS NULL
+             LIMIT 1000)
+            UNION ALL
+            (SELECT from_key, to_key, relation FROM loom.operator_edges FINAL
+             WHERE org = {{org:String}} AND namespace = {{ns:String}}
+               AND {rests} IN {{keys:Array(String)}} AND relation IN {{rests:Array(String)}}
+               AND tombstoned_at IS NULL
+             LIMIT 1000)
             """,
             params={
                 "org": input.org,
                 "ns": input.namespace,
                 "keys": list(frontier),
-                "rels": list(svc.CHAIN_RELATIONS),
+                "causal": [r for r in svc.CHAIN_RELATIONS if r not in svc.UPSTREAM_IS_TO],
+                "rests": sorted(svc.UPSTREAM_IS_TO),
             },
         )
         return [(str(r["from_key"]), str(r["to_key"]), str(r["relation"])) for r in rows]

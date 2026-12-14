@@ -25,7 +25,7 @@ from server.core import grant_cache
 from server.core.ch import CHClient, get_client
 from server.core.errors import BackendUnavailableError
 from server.core.logging_config import log_value
-from server.identity.app import account_admin
+from server.identity.app import account_admin, namespace_kinds
 from server.identity.app.namespace_classification import may_administer
 from server.identity.app.registration import namespace_row
 from server.identity.app.restricted_access import note_restricted_access
@@ -223,8 +223,9 @@ async def _release(
     row["description"] = f"Released by {actor_subject}" + (f" ({reason})" if reason else "")
     row["updated_at"] = max(now, existing.get("updated_at") or now)
     rewritten.append(True)
-    with identity_write():
+    with identity_write(org):
         await ch.insert("loom.namespaces", [row])
+    namespace_kinds.forget(org, namespace)  # its fan-outs here stop reading it at once
 
     # A bot's exchange reads its live namespaces sequentially, so no token
     # issued from here on carries this one: the bots' cutoff is taken now.

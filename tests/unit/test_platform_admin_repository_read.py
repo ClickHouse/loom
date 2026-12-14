@@ -383,7 +383,11 @@ async def test_admin_listing_returns_actual_heads_and_counts(
     monkeypatch.setattr(
         listing,
         "_repo_directory_state",
-        AsyncMock(return_value=({(ORG, NS): join_policy}, {}, {}, set())),
+        AsyncMock(
+            return_value=listing._DirectoryState(
+                {(ORG, NS): join_policy}, {(ORG, NS): "code"}, {}, {}, set()
+            )
+        ),
     )
     monkeypatch.setattr(listing, "_bound_trackers", AsyncMock(return_value=lambda *a: []))
     status = SimpleNamespace(
@@ -804,17 +808,31 @@ async def test_a_reads_admin_check_answers_a_retry_while_the_registry_is_unreada
         assert await runtime._gate_role(_admin(), ORG, STANDARD) == "unknown"
 
 
-async def test_inspect_reports_the_policy_unreadable_while_the_registry_is(repository, monkeypatch):
-    """`memory.inspect` and `namespace.tune` ask the org-admin check for one field: a
-    registry it cannot read leaves that field unread, never the whole report a 503, and
-    marks the request the server's."""
-    from server.auth import fail_closed
+async def test_inspect_reads_the_policy_without_the_registry_and_reports_a_retry_as_unreadable(
+    repository, monkeypatch
+):
+    """`memory.inspect` and `namespace.tune` ask who reads the extraction rules for one
+    field. The org's admin is checked on the org, which reads no registry, so the field
+    is read while the registry is down. A check that answers a retry leaves the field
+    unread, never the whole report a 503, and marks the request the server's."""
+    from server.auth import fail_closed, login, scim
     from server.core import request_work
     from server.memory.app import extraction_policy
 
+    async def _policy(org: str, namespace: str) -> str:
+        return "Never store PINs."
+
+    monkeypatch.setattr(extraction_policy, "effective", _policy)
     request_work.begin()
     monkeypatch.setattr(grant_cache, "grant_map", AsyncMock(return_value=grant_cache.GrantMap({})))
     monkeypatch.setattr(repo_registry, "registered", AsyncMock(side_effect=OSError("down")))
+    with acting_as(_admin()):
+        read = await extraction_policy.for_caller(ORG, STANDARD)
+    assert read == extraction_policy.CallerPolicy("Never store PINs.", "", "")
+    assert not fail_closed.answered_unverified()
+
+    unread = AsyncMock(side_effect=login.SignInUnavailable("provisioning unread"))
+    monkeypatch.setattr(scim, "refuses_auth", unread)
     with acting_as(_admin()):
         read = await extraction_policy.for_caller(ORG, STANDARD)
     assert read == extraction_policy.CallerPolicy(

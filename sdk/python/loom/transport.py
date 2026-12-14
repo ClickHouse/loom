@@ -28,6 +28,7 @@ from typing import Any
 import httpx
 
 from loom._logging import logger, redact_headers, redact_secret
+from loom._not_applied import check_applied
 from loom._protected_stream import protect_event_stream
 from loom._version import __version__
 from loom.credentials import StoredLogin
@@ -53,6 +54,7 @@ from loom.session_protection import (
     has_protection,
     observation_scope,
     observe_response,
+    refuse_constant,
     refuse_response,
     require_automatic_allowed,
     response_roots,
@@ -178,7 +180,7 @@ class CallResult:
     """One successful call with the response metadata the server sends:
     `request_id` finds the call in the server's ledger,
     `schema_version` is the wire schema it answered with, `server_timing_ms`
-    its own measure of the handler, `rate_limit` the `X-RateLimit-*` reading
+    its own measure of the request, `rate_limit` the `X-RateLimit-*` reading
     on this response (None when the endpoint sends none)."""
 
     data: dict[str, Any]
@@ -287,6 +289,10 @@ def unreachable_error(
     return err
 
 
+# The request header that declares session protection; the server reads exactly `v1`.
+SESSION_PROTECTION_HEADER = "X-Loom-Session-Protection"
+
+
 class Transport:
     """One Transport per Agent. Owns an httpx AsyncClient with HTTP/2 + pool.
 
@@ -299,6 +305,11 @@ class Transport:
     `RateLimited`. A client that fires bursts without reading the hint sees
     a large share of its calls rejected. `pacing=False` restores the
     immediate `RateLimited` for callers that schedule retries themselves.
+
+    `declare_session_protection=True` sends `X-Loom-Session-Protection: v1` with every
+    request: the promise that text of a private source reaches nothing this client
+    sends later on its own. It needs the `session_protection` capsule that keeps the
+    promise; a capsule without the option sends no declaration.
     """
 
     # Cap a single pre-flight sleep so a long Reset can't stall a caller forever.
@@ -318,11 +329,19 @@ class Transport:
         consumer: str = "",
         auth: StoredLogin | MachineLogin | None = None,
         session_protection: SessionProtection | None = None,
+        declare_session_protection: bool = False,
     ) -> None:
         self._base_url = base_url.rstrip("/")
         if not _sendable(self._base_url):
             # Refused when built, not on the first call.
             bad = LoomError("Transport: base_url must be an http(s) URL with a host")
+            _set_sdk_class(bad, "input", False)
+            raise bad
+        if declare_session_protection and session_protection is None:
+            # The declaration promises what only a capsule enforces.
+            bad = LoomError(
+                "Transport: declare_session_protection needs a session_protection capsule"
+            )
             _set_sdk_class(bad, "input", False)
             raise bad
         #: The consumer this process speaks for. Stamped into every body that
@@ -353,12 +372,17 @@ class Transport:
         # answer.
         self._timeout_set = timeout_s is not None
         self._timeout_s = _DEFAULT_TIMEOUT_S if timeout_s is None else float(timeout_s)
+        defaults = {"Authorization": f"Bearer {api_key}"} if api_key else {}
+        if declare_session_protection:
+            # A client default, so operation posts, raw requests, uploads and streams all
+            # carry the declaration.
+            defaults[SESSION_PROTECTION_HEADER] = "v1"
         self._client = httpx.AsyncClient(
             base_url=self._base_url,
             timeout=self._timeout_s,
             http2=True,
             limits=httpx.Limits(max_connections=100, max_keepalive_connections=50),
-            headers={"Authorization": f"Bearer {api_key}"} if api_key else {},
+            headers=defaults,
             auth=auth,
             event_hooks={"request": [self._before_dispatch], "response": [self._before_response]},
         )
@@ -407,7 +431,7 @@ class Transport:
                 decoded = (
                     {}
                     if not response.content and response.status_code in {204, 304}
-                    else response.json()
+                    else response.json(parse_constant=refuse_constant)
                 )
             except (ValueError, RecursionError):
                 refuse_response(self.session_protection)
@@ -694,6 +718,8 @@ class Transport:
 
         Raises:
             RateLimited: On a 429 past the pacing budget (see `Transport`).
+            NotAppliedError: On a 2xx answer that shows a field the payload sent
+                was not applied (`OlderReplicaError` for `expected_revision`).
             LoomError: Any other failure, after the policy's retries.
         """
         require_automatic_allowed(self.session_protection)
@@ -886,6 +912,13 @@ class Transport:
                 continue
             result = self._result(op_path, resp, echoed, call.sent, elapsed_ms)
             _require_coverage(op_path, payload, result.data, echoed)
+            check_applied(
+                op_path.rsplit("/", 1)[-1],
+                payload,
+                result.data,
+                request_id=echoed,
+                status=result.status,
+            )
             return result
 
     def _result(
@@ -1078,7 +1111,7 @@ def _op_is_idempotent(op_path: str) -> bool:
 
 def app_duration_ms(server_timing: str | None) -> float | None:
     """The `dur` of the `app` metric in a `Server-Timing` header (the
-    server's own measure of the handler), or None when absent."""
+    server's own measure of the request), or None when absent."""
     for metric in (server_timing or "").split(","):
         name, *params = (p.strip() for p in metric.split(";"))
         if name != "app":

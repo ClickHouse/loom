@@ -452,6 +452,30 @@ describe("Add a tracker", () => {
     expect(vi.mocked(addTrackerSource).mock.calls[0][0]).not.toHaveProperty("mapping");
   });
 
+  it("the done step says the admins of a closed namespace add its readers", async () => {
+    vi.mocked(inspectTrackerSource).mockResolvedValueOnce({
+      ...INSPECTED,
+      proposal: { mode: "views", roles: {}, fields: {}, mapping: null },
+    });
+    const namespaces: TrackerSourceAddResult["namespaces"] = [
+      { namespace: "tracker-kj", repos: ["Acme/kj"], classification: "restricted", join_policy: "closed" },
+    ];
+    vi.mocked(addTrackerSource)
+      .mockResolvedValueOnce(result({ namespaces }))
+      .mockResolvedValueOnce(result({ namespaces, dry_run: false, written: true }));
+    render(
+      <RegisterTrackerSourceDialog open org="dev" repo="Acme/kj" onOpenChange={() => {}} onRegistered={() => {}} />,
+    );
+    await toMap();
+    fireEvent.click(screen.getByRole("button", { name: /^Check$/ }));
+    expect(await screen.findByText("Ready to add. Nothing has been saved yet.")).toBeInTheDocument();
+    await waitFor(() => expect(screen.getByRole("button", { name: "Add and link Acme/kj" })).toBeEnabled());
+    fireEvent.click(screen.getByRole("button", { name: "Add and link Acme/kj" }));
+    expect(await screen.findByText(/^Admins add readers to/)).toHaveTextContent(
+      "Admins add readers to tracker-kj (private, closed). You are its admin.",
+    );
+  });
+
   it("check writes nothing and says what loom can do; Add sends the checked mapping; a changed mapping must be checked again", async () => {
     const onRegistered = vi.fn();
     vi.mocked(addTrackerSource)
@@ -484,6 +508,9 @@ describe("Add a tracker", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: "Add and link Acme/kj" })).toBeEnabled());
     fireEvent.click(screen.getByRole("button", { name: "Add and link Acme/kj" }));
     expect(await screen.findByText("kj is connected")).toBeInTheDocument();
+    expect(screen.getByText(/^Readers join/)).toHaveTextContent(
+      "Readers join tracker-kj (public, joins at once). You are its admin.",
+    );
     expect(onRegistered).toHaveBeenCalledWith("tracker-kj", expect.objectContaining({ written: true }));
     expect(vi.mocked(addTrackerSource).mock.calls[2][0]).toMatchObject({
       dry_run: false,
@@ -626,8 +653,11 @@ describe("the Trackers list", () => {
     expect(await axeViolations(document.body)).toEqual([]);
   });
 
-  it("disables the verbs a writer session cannot use on a private tracker, and says why", () => {
-    useStore.setState({ whoami: { authenticated: true, subject: "ann", org: "dev", roles: ["writer"] } });
+  it.each([
+    ["a writer session", { roles: ["writer"] }],
+    ["a token holding platform_admin without wielding it", { roles: ["PLATFORM_ADMIN"], wielded_roles: ["WRITER"] }],
+  ])("disables the verbs %s cannot use on a private tracker, and says why", (_, claims) => {
+    useStore.setState({ whoami: { authenticated: true, subject: "ann", org: "dev", ...claims } });
     const priv = { ...src().namespaces[0], namespace: "tracker-kj-private", classification: "restricted" as const };
     try {
       render(

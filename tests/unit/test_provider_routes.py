@@ -90,6 +90,17 @@ def test_retry_passes_only_the_requested_job_id(client, monkeypatch):
     assert client.post("/v1/admin/models/retry", json={"config_id": "invalid"}).status_code == 422
 
 
+def test_discard_passes_only_the_requested_job_id(client, monkeypatch):
+    config_id = uuid4()
+    handler = AsyncMock(return_value=ProviderSaveResult(config_id=str(config_id), state="active"))
+    monkeypatch.setattr(routes, "discard_configuration", handler)
+    response = client.post("/v1/admin/models/discard", json={"config_id": str(config_id)})
+    assert response.status_code == 200
+    assert handler.await_args.args[0].config_id == config_id
+    assert client.post("/v1/admin/models/discard", json={"config_id": "invalid"}).status_code == 422
+    assert client.post("/v1/admin/models/discard", content="{}").status_code == 415
+
+
 def test_retry_refuses_cross_origin_requests(client, monkeypatch):
     handler = AsyncMock()
     monkeypatch.setattr(routes, "retry_configuration", handler)
@@ -215,9 +226,9 @@ def test_namespace_and_org_roles_cannot_manage_provider_keys(
     monkeypatch.setattr(routes, "require_admin", AsyncMock(return_value=auth))
     assert client.post("/v1/admin/models/validate", json=payload()).status_code == 403
     assert client.post("/v1/admin/models/reset", json={"expected_version": "0"}).status_code == 403
-    assert (
-        client.post("/v1/admin/models/retry", json={"config_id": str(uuid4())}).status_code == 403
-    )
+    for action in ("retry", "discard"):
+        response = client.post(f"/v1/admin/models/{action}", json={"config_id": str(uuid4())})
+        assert response.status_code == 403
 
 
 def test_platform_admin_can_validate(client: TestClient, monkeypatch: pytest.MonkeyPatch) -> None:

@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from server.memory.api.models_crud import MemoryDeleteVersionInput
+from server.memory.api.models_crud import MemoryDeleteVersionInput, MemoryDeleteVersionOutput
 from server.memory.app import handlers
 from server.memory.store import pg_memory, rows
 from server.memory.store.delete_checks import checked_state_sha256
@@ -85,6 +85,34 @@ async def test_a_known_pre_send_race_returns_changed_without_refusing_the_old_va
     assert not out.tombstoned and out.reason == "version_changed"
     assert handlers._write_tombstone_row.await_count == 1
     assert store.record_delete_check.call_args.kwargs == {"done": True}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("refused_twice", [False, True])
+async def test_a_refused_copy_back_runs_the_check_once_more_without_the_history_rerun(
+    store, monkeypatch, refused_twice
+):
+    """The tombstone committed, so the second run is the check itself, which does not wait
+    for that tombstone, not `rerun_delete_check`, which does. A second refusal is the 503."""
+    refused = pg_memory.AdmissionContendedError("head changed")
+    changed = MemoryDeleteVersionOutput(tombstoned=False, reason="version_changed")
+    finish = AsyncMock(side_effect=[refused, refused if refused_twice else changed])
+    rerun = AsyncMock()
+    monkeypatch.setattr(handlers, "_write_tombstone_row", AsyncMock())
+    monkeypatch.setattr(handlers, "finish_delete_check", finish)
+    monkeypatch.setattr(handlers, "rerun_delete_check", rerun)
+    fields = {"checked", "tombstone", "checked_state_sha256"}
+    delete = MemoryDeleteVersionInput(
+        **{k: v for k, v in _check().items() if k not in fields}, version=10
+    )
+    identity = rows.Identity(org="org", namespace="ns", agent="agent")
+    if refused_twice:
+        with pytest.raises(handlers._DeleteDeferred):
+            await handlers._delete_version_locked(delete, identity)
+    else:
+        assert await handlers._delete_version_locked(delete, identity) == changed
+    assert finish.await_count == 2
+    rerun.assert_not_awaited()
 
 
 @pytest.mark.asyncio

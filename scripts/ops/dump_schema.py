@@ -5,17 +5,20 @@
     make schema-check     # python -m scripts.ops.dump_schema --check (CI)
 
 Run it against a fresh ClickHouse of the release CI runs, the latest (see
-`dev/ci_start_clickhouse.sh`), after `loom migrate`: the dump is what that
-server prints, so another release, a server without the `Quantized` codec, or
-a database that holds rebuild twins dumps differently. `--check` names the
-release it dumped from, so a new release that prints DDL differently is told
-from a schema change.
+`dev/ci_start_clickhouse.sh`), after `loom migrate` under the ClickHouse
+authority: the dump is what that server prints, so another release, a server
+without the `Quantized` codec, a database that holds rebuild twins, or one
+migrated under the Postgres authority (whose `partition_layout.UNPARTITIONED`
+tables have no `PARTITION BY`) dumps differently. `--check` names the release
+it dumped from, so a new release that prints DDL differently is told from a
+schema change.
 
 It connects with the `LOOM_CH_*` settings `loom migrate` uses. The dump is
 built in full before anything is written: a failed dump leaves the file as it
 was, and `--check` never writes. Internal tables (`_migrations`, leading `_`
 or `.` names) and `vector_similarity` indexes added by hand are left out; the
-one a migration declares, on `loom.chunk_vectors`, is dumped.
+ones the migrations declare, on the index tables (`vector_index_ddl.INDEX_TABLES`),
+are dumped.
 """
 
 from __future__ import annotations

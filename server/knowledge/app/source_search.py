@@ -43,6 +43,7 @@ async def collect_leg(
     counts only when the date and the address it is served under sort after the
     position (`search_order.copy_position`): a copy at the position's own address and
     second is left out whatever its version, as one answered or shadowed there."""
+    # served: hidden_text.served
     sources = {
         key: original
         for key, original in plan.discovery_sources.items()
@@ -73,6 +74,8 @@ async def collect_leg(
     try:
         with sequential_reads(), private_work():
             mirrors = tuple(sorted({ns for ns, _sid in sources}))
+            # Mirror namespaces hold no source assigned to a worker subject, so this
+            # read takes the scope without the check of `search._where`.
             where, params = _common_where(replace(query, namespaces=mirrors))
             where.append("hasAny(tags, {source_tags:Array(String)})")
             params.update(

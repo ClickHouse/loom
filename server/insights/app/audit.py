@@ -8,6 +8,7 @@ from datetime import datetime
 from functools import partial
 from typing import Any
 
+from server.code.app.groups import listed_members
 from server.core.ch import get_client
 from server.core.cursors import decode_cursor as _decode_cursor
 from server.core.cursors import encode_cursor as _encode_cursor
@@ -15,6 +16,7 @@ from server.core.errors import ValidationError
 from server.erasure.domain.failure_reason import caller_audit_subject
 from server.insights.api.models_audit import AuditListInput, AuditListOutput, AuditListRow
 from server.insights.store import audit as audit_repo
+from server.memory.app.copy_rule_audit import readable_sources
 from server.operations.read_projection import project_rows
 
 
@@ -149,6 +151,7 @@ async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
         scope_where=scope_where,
         scope_params=params,
         event_type=input.event_type,
+        actors=input.actor,
         since=input.since,
         limit=input.limit + 1,  # +1 to detect "more"
         ch=ch,
@@ -157,8 +160,21 @@ async def handle_audit_list(input: AuditListInput) -> AuditListOutput:
     page = await read_page(before=before)
     # The page's last write is read again under the same cursor.
     page, has_more = await _finish_the_write(page, input.limit, partial(read_page, before=before))
+    # A copy rule run's source counts go only to a caller who reads that source, and a
+    # repository group's members only to one `code.repos` lists them to. Decided before
+    # the field projection, so a call that asks for `subject` alone gets the same.
+    events = [(r.event_type, r.subject) for r in page]
+    readable = await readable_sources(input.org, events, op="audit.list")
+    listed = await listed_members(input.org, events)
     rows = [
-        AuditListRow(**{**r.model_dump(), "subject": caller_audit_subject(r.event_type, r.subject)})
+        AuditListRow(
+            **{
+                **r.model_dump(),
+                "subject": caller_audit_subject(
+                    r.event_type, r.subject, readable_sources=readable, listed_members=listed
+                ),
+            }
+        )
         for r in page
     ]
     next_cursor = _encode_cursor(page[-1].ts, page[-1].request_id) if rows and has_more else None

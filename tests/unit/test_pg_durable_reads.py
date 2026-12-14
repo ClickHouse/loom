@@ -27,8 +27,9 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 # encode: everything else is a read.
 _NOT_READS = {
     "pg_memory": {
-        "encode_row", "decode_row", "encode_audit", "decode_audit", "protection",
-        "heads_unchanged", "unchanged", "policy_scopes", "policy_part", "deleted_decision",
+        "encode_row", "sparse_row", "decode_row", "encode_audit", "decode_audit", "protection",
+        "heads_unchanged", "write_recheck",
+        "unchanged", "policy_scopes", "policy_part", "deleted_decision",
         "embedded", "newer_copy", "commit_versions", "complete", "complete_each", "hand_over",
         "claim_due", "defer_audits", "release", "renew", "sweep_settled", "claim_outbox",
         "drop_outbox", "fail_outbox", "sweep_erasure_evidence", "record_failure", "redact",
@@ -42,7 +43,7 @@ _NOT_READS = {
         "hold_for_republish", "hold_heads", "release_held",
     },
     # Writes, each in its own transaction, and the ClickHouse projection; `take` commits
-    # the token it returns.
+    # the token it returns; `expire` is one autocommit delete.
     "pg_jobs": {"project", "insert", "adopt", "take", "save", "request_cancel", "expire"},
     # Writes, each in its own transaction (an upsert returns the rows it wrote, a delete
     # what it removed, `forget_published` also the snapshots later rows serve, which only
@@ -67,11 +68,18 @@ _CALLERS = {
     "writes it decides commit",
     "server/knowledge/workers/pg_delivery.py": "counts the backlog for a gauge; sends nothing",
     "server/memory/workers/pg_delivery.py": "counts the backlogs for gauges; sends nothing",
+    "server/knowledge/workers/pg_retention_sweep.py": "reads a sweep's backlog age for a "
+    "gauge; sends nothing",
+    "server/memory/workers/pg_retention_sweep.py": "reads a sweep's backlog age for a gauge; "
+    "sends nothing",
     "server/knowledge/app/ingest_jobs.py": "a job's status to the caller and the worker's "
     "queue, and the versions knowledge.inspect compares (sends nothing); a job reaches "
     "ClickHouse from `ingest_run._take`'s durable read or a save",
     "server/knowledge/app/ingest_run.py": "a job is projected from a durable read or its own "
     "save; a run's read under its token decides a save, which commits",
+    "server/knowledge/app/grep.py": "filters what a knowledge.grep page serves; sends nothing",
+    "server/knowledge/app/covering.py": "drops documents deleted at the head from what a "
+    "knowledge.covering page serves; sends nothing",
     "server/knowledge/app/inspect.py": "a report to the caller; sends nothing",
     "server/knowledge/app/restore_reconcile.py": "the reconcile's heads, held sources and "
     "lost dataset sources decide holds and print commands; a held head reaches ClickHouse "
@@ -94,25 +102,46 @@ _CALLERS = {
     "then reinforces",
     "server/memory/app/conflicts.py": "refuses a write before its commit",
     "server/memory/app/curation.py": "scrubs delete; a row kept for a head a failover "
-    "loses is residue the reconcile removes",
+    "loses is residue the reconcile removes; the versions a history lists answer the "
+    "caller and send nothing",
+    "server/memory/app/edge_links.py": "reads durably which rows are still 'high' before "
+    "ClickHouse deletes their links",
+    "server/memory/app/finding_evidence.py": "which samples a report lists; sends nothing",
+    "server/memory/app/graph_holders.py": "a fence's head only decides whether committed "
+    "rows still stand (storage-authority.md)",
+    "server/memory/app/graph_relink.py": "the oldest owed row's commit only moves a sweep's "
+    "start earlier; sends nothing",
     "server/memory/app/high_fence.py": "the outcome of the caller's own commit",
     "server/memory/app/key_supersession.py": "decides a write, which commits",
     "server/memory/app/namespace_rollback.py": "plans a rollback, which commits",
     "server/memory/app/period_digest.py": "decides a write, which commits",
     "server/memory/app/pg_admission.py": "the barrier and the admission; a write commits",
     "server/memory/app/pg_delivery.py": "a head that is not the claimed revision is read again "
-    "durably, and the document built or settled from that read",
+    "durably, and the document built or settled from that read; the owed audit read only "
+    "holds the audit verifier back and sends nothing",
     "server/memory/app/restore_reconcile.py": "the reconcile's heads decide holds, its "
     "redactions run through a commit; a held revision reaches ClickHouse through a claim",
     "server/memory/app/restore.py": "the outcome of the caller's own commit",
+    "server/memory/app/retrieval/chunks.py": "drops the chunks of a parent a search would "
+    "not serve, and dates the rest; sends nothing",
+    "server/memory/app/retrieval/pool.py": "the values a search matches its set chunks "
+    "against; sends nothing",
+    "server/memory/app/search/payload.py": "a search's usage rows to the caller; sends nothing",
     "server/memory/app/search/pg_validation.py": "filters what a search serves; sends nothing",
     "server/memory/app/sensitivity_sweep.py": "closes facts only of a version ClickHouse holds",
+    "server/memory/app/served_duplicates.py": "hides the duplicates a search pooled; sends nothing",
     "server/memory/app/snapshot_rows.py": "a snapshot to the caller; a restore commits",
     "server/memory/app/stewardship.py": "tells a head ClickHouse trails from an absent one, "
     "which only asks the caller to retry; sends nothing",
     "server/memory/app/update.py": "a write's guard; the write commits",
     "server/memory/app/write.py": "a write's guard; the write commits",
-    "server/memory/store/embeddings.py": "filters rows ClickHouse already holds",
+    "server/memory/store/conflicts.py": "reads durably whether a writer still holds the "
+    "texts an allowed pair records before `conflicts.resolve` writes the pair again",
+    "server/memory/store/dedup.py": "the canonicals, successors and ids a read names; sends "
+    "nothing but `memory.dedup_collapse`'s restamp of a duplicate's mirror to the status "
+    "`loom.memory` already holds",
+    "server/memory/store/embeddings.py": "filters rows ClickHouse already holds; a vector "
+    "copy's head check reads durably before it tombstones the copy",
     "server/memory/store/history.py": "history to the caller; sends nothing",
     "server/memory/store/lifecycle.py": "decides a delete, which commits",
     "server/memory/store/past_time.py": "the heads decide whether a read at another time "
@@ -136,6 +165,11 @@ _CALLERS = {
     "server/memory/store/sweeps.py": "withholds the orphan scan's stub from a key whose "
     "search document a delivery owes; a revision a failover loses is queued by a later "
     "pass; sends nothing",
+    "server/memory/store/upstream_reads.py": "the heads tell a history that trails them "
+    "from a caught-up one for the upstream notes a read serves; sends nothing",
+    "server/memory/store/usage.py": "names the row a usage event or served row lands on "
+    "(an id, never content); the id may name a first version a failover loses, or a row "
+    "whose newest revision a failover loses",
     "server/memory/workers/pg_payload_clear.py": "clears through its own commit, and only "
     "revisions delivered a horizon ago that ClickHouse holds",
 }
@@ -225,6 +259,21 @@ def test_durable_transaction_writes_its_message_last_before_the_commit(
 
     asyncio.run(run())
     assert log == ["begin", "read", "message", "commit"]
+
+
+def test_the_heads_a_clickhouse_write_checks_are_read_durably(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Which rows are still 'high' decides a links delete, a head's sensitivity the
+    tombstones over copied vectors, and which writer still holds an allowed pair's texts
+    the hashes the pair is written with."""
+    log: list[str] = []
+    _fake_transaction(monkeypatch, log)
+    mid = "00000000-0000-0000-0000-000000000001"
+    asyncio.run(pg_memory.high_entities_by_ids("o", "n", [mid]))
+    asyncio.run(pg_memory.head_sensitivities([("o", "n", "a", "u", "s", "k")]))
+    asyncio.run(pg_memory.pair_still_held("o", "n", "a", "1" * 64, "b", "2" * 64))
+    assert log == ["begin", "read", "message", "commit"] * 3
 
 
 def _claim(version: int, sha: str = "a") -> pg_memory.Claimed:
@@ -386,53 +435,50 @@ def test_the_pending_heads_of_a_decision_are_the_authoritys(
 ) -> None:
     """Under Postgres a decision picks among the authority's live heads of its keys that
     are still proposed, whole as the authority holds them, so a proposal ClickHouse has
-    not published is decided and one it still shows as pending is not. Fails when the
-    read asks ClickHouse, or keeps a head of another status."""
-    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    not published is decided and one it still shows as pending is not. The statement
+    keeps the proposed heads, so the rows of a key in another status are not fetched.
+    Fails when the read asks ClickHouse, or filters the status after the fetch."""
     from server.memory.store import reads
 
-    asked: list[tuple[Any, ...]] = []
+    sent: list[tuple[str, tuple[Any, ...]]] = []
 
-    def head(memory_id: str, key: str, status: str, user: str) -> dict[str, Any]:
-        row = pg_memory.decode_row(
-            {
-                "memory_id": memory_id,
-                "org": "o",
-                "namespace": "n",
-                "agent": "a",
-                "user_id": user,
-                "session_id": "-",
-                "memory_key": key,
-                "memory_type": "semantic",
-                "value": "the text",
-                "status": status,
-                "version": 3,
-                "confidence": 0.5,
-                "pinned": 0,
-                "created_at": "2026-01-01T00:00:00",
-                "content_sha256": "ab" * 32,
-            }
-        )
-        return row
+    def head(memory_id: str, key: str, user: str) -> dict[str, Any]:
+        row = {
+            "memory_id": memory_id,
+            "org": "o",
+            "namespace": "n",
+            "agent": "a",
+            "user_id": user,
+            "session_id": "-",
+            "memory_key": key,
+            "memory_type": "semantic",
+            "value": "the text",
+            "status": "proposed",
+            "version": 3,
+            "confidence": 0.5,
+            "pinned": 0,
+            "created_at": "2026-01-01T00:00:00",
+            "content_sha256": "ab" * 32,
+        }
+        counters = {"folded_evidence": None, "folded_recall": None, "folded_recalled_at": None}
+        return {**row, "row": row, **counters}  # the typed columns beside the stored row
 
-    async def live_key_heads(org, namespace, keys, *, scope):  # type: ignore[no-untyped-def]
-        asked.append((org, namespace, list(keys), scope))
-        return [
-            head("m1", "k1", "proposed", "u1"),
-            head("m2", "k1", "proposed", "u2"),
-            head("m3", "k2", "rejected", "u1"),
-            head("m4", "k3", "active", "u1"),
-        ]
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        sent.append((sql, args))
+        return [head("m1", "k1", "u1"), head("m2", "k1", "u2")]
 
     class _NoClickHouse:
         async def query_all(self, *a: Any, **k: Any) -> list[Any]:
             raise AssertionError("the authority answers, not ClickHouse")
 
-    monkeypatch.setattr(pg_memory, "live_key_heads", live_key_heads)
+    monkeypatch.setattr(pg, "fetch", fetch)
     monkeypatch.setattr(pg, "enabled", lambda: True)
     ch: Any = _NoClickHouse()
     heads = asyncio.run(reads.pending_heads_by_keys("o", "n", ["k2", "k1", "k1"], cap=10, ch=ch))
-    assert asked == [("o", "n", ["k1", "k2"], WHOLE_NAMESPACE)]
+    ((sql, args),) = sent
+    # Every identity of the namespace, and only the heads still proposed.
+    assert args == ("o", "n", ["k1", "k2"], "proposed")
+    assert "coalesce(row->>'status', 'active') = $4" in sql
     assert [(h["memory_id"], h["memory_key"], h["content_sha256"]) for h in heads] == [
         ("m1", "k1", "ab" * 32),
         ("m2", "k1", "ab" * 32),

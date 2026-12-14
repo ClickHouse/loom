@@ -3,7 +3,12 @@
 `skill.check` answers the package rules and the operations a skill folder names. The
 rules are `server.identity.domain.skill_format`; this module adds what only the serving
 build knows: which of the names are its operations and MCP tools, the role each needs
-and how MCP serves it.
+and how MCP serves it, and which arguments each takes (`taken_arguments`), so an example
+call that passes another is reported (`server.identity.domain.skill_arguments`). It
+also knows the built-in skills (`_builtin_lines`), so a `SKILL.md` that takes the name
+of one or repeats its text is reported (`skill_format.builtin_findings`).
+With `from_memories` the op first builds the `SKILL.md` it checks from memories its
+caller names, and answers that text and its evidence (`skill_from_memories.py`).
 
 `skill.list` and `skill.get` catalog two kinds of skill. A built-in one is held by the
 server image: the agent guide (`AGENT_GUIDE_DIR`) and the skills the MCP transport
@@ -22,9 +27,28 @@ or time of a revision that was never published. The text of a revision that is n
 the served one is never answered where a reader looks for a skill to follow
 (`content`, `files`), only under `unserved_content` and `unserved_files`.
 
-A `skill.get` that answers the served text of a team skill notes a read receipt of
-kind `skill` (`read_receipts.note_skill`), unless the caller is an inspector
+A `skill.get` that answers the served text of a team skill, or with `known_as_of`
+the text of the revision served then, notes a read receipt of kind `skill`
+(`read_receipts.note_skill`), unless the caller is an inspector
 (`INSPECTOR_CONSUMERS`): looking at a skill is not using it.
+
+A `skill.get` says whether the revision it answers is a fork (`forked`), read from
+the skill's rows (`skill_state.lineage_of`), and names the original (`forked_from`)
+only to a caller who may read the original's namespace (`_lineage_fields`).
+
+A draft is published by an administrator of its namespace, signed in as a person, who
+saved no part of it. `no_publisher_of` says when the grants name no such person
+(`no_publisher` on a `skill.get` of a draft, a `skill.save` and a `skill.fork`). It is
+a hint computed on each answer: it decides no publish, and a grants read that fails
+leaves the answer without it.
+
+A `skill.get` with `include_evidence` answers the runs and memories the answered
+revision names (`_evidence_fields`): how many, and each one in a namespace the caller
+may read with whether its row still exists. Without the flag no statement is added.
+
+A `skill.get` with `known_as_of` answers the revision that was published at that
+record time (`_team_get_at`): the acts recorded by then are folded as today's are, and
+the caller's access is today's.
 
 `session_listing` is what a context pack lists of the caller's namespaces: one line a
 published skill that asks to be listed (`skill_format.listing_line`). `skill.check` and
@@ -38,15 +62,20 @@ import copy
 import functools
 import hashlib
 import json
+import logging
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal, NamedTuple
 
 from server import __version__
 from server.auth.directory import repositories_read_once
 from server.auth.fanout import namespaces_to_search
+from server.auth.single_user import reachable_only_locally
 from server.core.ch import own_write_reads, sequential_reads
-from server.core.paths import AGENT_GUIDE_DIR, REPO_ROOT, SERVED_SKILLS_DIR
+from server.core.datetimes import as_aware_utc
+from server.core.errors import PastTimeUnsupportedError
+from server.core.paths import AGENT_GUIDE_DIR, REPO_ROOT, SERVED_SKILLS_DIR, SHIPPED_ROOT
 from server.core.served_skills import shipped
 from server.identity.api.models_skills import (
     SkillBinding,
@@ -54,6 +83,7 @@ from server.identity.api.models_skills import (
     SkillCheckOutput,
     SkillFile,
     SkillFileEntry,
+    SkillForkedFrom,
     SkillGetInput,
     SkillGetOutput,
     SkillHistoryEntry,
@@ -66,12 +96,16 @@ from server.identity.api.models_skills import (
     SkillRow,
     SkillSource,
 )
+from server.identity.app import past_reads, skill_evidence, skill_from_memories
 from server.identity.domain import skill_catalog
+from server.identity.domain.skill_arguments import argument_findings
+from server.identity.domain.skill_decide import evidence_of, no_publisher
 from server.identity.domain.skill_drafts import by_skill
 
 # `_load_frontmatter` is the rules' one frontmatter loader. A read answers the mapping
 # it builds, so a check and a read never load one text two ways.
 from server.identity.domain.skill_format import (
+    FILE_BYTES_MAX,
     NAMESPACE_TOKEN,
     SKILL_FILE,
     Mention,
@@ -79,6 +113,9 @@ from server.identity.domain.skill_format import (
     _load_frontmatter,
     _Notes,
     _utf8,
+    _within_package_limits,
+    body_lines,
+    builtin_findings,
     check_package,
     listing,
     listing_line,
@@ -89,6 +126,7 @@ from server.identity.domain.skill_state import (
     DELETE,
     DRAFT,
     NEVER_DECIDE,
+    PUBLISH,
     PUBLISHED,
     REJECTED,
     SUPERSEDED,
@@ -97,16 +135,22 @@ from server.identity.domain.skill_state import (
     Row,
     SkillState,
     fold,
+    lineage_of,
+    serving_ended,
 )
+from server.identity.store import grants as grants_repo
 from server.identity.store import skills as repo
 from server.memory.app import recall_credit
 from server.memory.app.read_receipts import note_skill, records_receipts
 from server.memory.domain.okf_bundle import split_frontmatter
 from server.observability.consumer import INSPECTOR_CONSUMERS
+from server.operations.arguments import IDENTITY_KEYS, TRANSPORT_KEYS, known_fields
 from server.settings import settings
 
 if TYPE_CHECKING:
     from server.operations.base import Operation
+
+log = logging.getLogger(__name__)
 
 # The two MCP tools no operation owns. Literals, because an `app` module may not import
 # `server.transport`; tests/unit/test_unowned_tool_names.py holds them to its constants.
@@ -149,17 +193,57 @@ def operations_report(
     return out
 
 
+def taken_arguments(
+    registry: Mapping[str, Operation], *, code_upload_tools: bool
+) -> dict[str, frozenset[str] | None]:
+    """The names a call may carry, for each op of `registry` and for each MCP tool that
+    serves one: the fields and aliases of its input model, the fields of its answer, and
+    the keys every call may carry. None for an op whose input or output model keeps
+    fields it has no name for. The tools are those `operations_report` knows."""
+    shared = TRANSPORT_KEYS | IDENTITY_KEYS
+    out: dict[str, frozenset[str] | None] = {}
+    for op in registry.values():
+        sent = known_fields(op.input_model, include_forbidden=True)
+        answered = known_fields(op.output_model, include_forbidden=True)
+        names = None if sent is None or answered is None else sent | answered | shared
+        out[op.name] = names
+        if _op_facts(op, code_upload_tools=code_upload_tools)["mcp"] != "none":
+            out[op.mcp_tool_name] = names
+    return out
+
+
 def _check(
-    files: list[tuple[str, str]], groups: frozenset[str], namespace: str
+    files: list[tuple[str, str]],
+    groups: frozenset[str],
+    namespace: str,
+    taken: Mapping[str, frozenset[str] | None],
+    builtins: Mapping[str, frozenset[str]],
 ) -> tuple[PackageReport, list[Mention]]:
-    return check_package(files, namespace), package_mentions(files, groups)
+    report = check_package(files, namespace)
+    # Only on a package the rules accept: the finding quotes two names of the text, and
+    # a refusal can be about that text.
+    if not report.refusals:
+        report.findings.extend(argument_findings(files, taken))
+    # With or without a refusal: these quote nothing of the package. Text past a size
+    # limit is not read, as for every content rule; the report holds the package's totals.
+    skill = next((text for path, text in files if path == SKILL_FILE), None)
+    if (
+        skill is not None
+        and _within_package_limits(report.file_count, (report.bytes,))
+        and len(_utf8(skill)) <= FILE_BYTES_MAX
+    ):
+        report.findings.extend(builtin_findings(report.name, skill, builtins))
+    return report, package_mentions(files, groups)
 
 
 async def checked(
     files: Sequence[SkillFile], namespace: str
 ) -> tuple[PackageReport, list[SkillOperation]]:
     """The package rules' report on `files`, checked for `namespace`, and the operations
-    their text names: what `skill.check` answers and `skill.save` stores by."""
+    their text names: what `skill.check` answers and `skill.save` stores by. A package
+    with no refusal also carries the findings of `skill_arguments.argument_findings`,
+    and a `SKILL.md` within the limits those of `skill_format.builtin_findings`. Raises
+    when a built-in skill cannot be read: the two findings are never left out."""
     # Imported here: the registry imports the op modules, which import this one.
     from server.operations.registry import OPERATIONS_BY_NAME
 
@@ -167,10 +251,11 @@ async def checked(
     groups = frozenset(name.split(".")[0] for name in OPERATIONS_BY_NAME)
     # Off the event loop: a package at the size limits takes hundreds of milliseconds,
     # and one over them is not read, so that is the most a request costs.
-    report, mentions = await asyncio.to_thread(_check, pairs, groups, namespace)
-    return report, operations_report(
-        mentions, OPERATIONS_BY_NAME, code_upload_tools=settings.mcp_code_upload_tools
-    )
+    upload = settings.mcp_code_upload_tools
+    taken = taken_arguments(OPERATIONS_BY_NAME, code_upload_tools=upload)
+    builtins = _builtin_lines()
+    report, mentions = await asyncio.to_thread(_check, pairs, groups, namespace, taken, builtins)
+    return report, operations_report(mentions, OPERATIONS_BY_NAME, code_upload_tools=upload)
 
 
 def notes(found: Sequence[Any]) -> list[SkillNote]:
@@ -185,7 +270,29 @@ def asks_to_be_listed(content: str) -> bool:
     return (loaded_frontmatter(content) or {}).get("disable-model-invocation") is not True
 
 
+async def _drafted(input: SkillCheckInput) -> SkillCheckOutput:
+    """The check of the `SKILL.md` built from `input.from_memories`, with that text and
+    its evidence. A refused memory answers its refusals alone. A text over the size of
+    one file is refused by the package rules and is not answered: no save takes it."""
+    built = await skill_from_memories.build(
+        input.org, input.from_memories, name=input.name, description=input.description
+    )
+    if built.refusals:
+        return SkillCheckOutput(ok=False, refusals=built.refusals)
+    # Not validated as a request's file is: the text may be over a file's bound, and
+    # that refusal is the package rules' to make.
+    files = [SkillFile.model_construct(path=SKILL_FILE, text=built.text)]
+    plain = SkillCheckInput.model_construct(org=input.org, namespace=input.namespace, files=files)
+    answer = await handle_skill_check(plain)
+    if len(_utf8(built.text)) > FILE_BYTES_MAX:
+        return answer
+    skill_from_memories.note_served(input.org, input.from_memories)
+    return answer.model_copy(update={"draft": built.text, "evidence": built.evidence})
+
+
 async def handle_skill_check(input: SkillCheckInput) -> SkillCheckOutput:
+    if input.from_memories:
+        return await _drafted(input)
     report, operations = await checked(input.files, input.namespace)
     content = next((f.text for f in input.files if f.path == SKILL_FILE), "")
     return SkillCheckOutput(
@@ -273,7 +380,7 @@ def _builtins() -> dict[str, _Builtin]:
     for name in _GUIDE_FILES:
         raw = (AGENT_GUIDE_DIR / name).read_bytes()
         guide.append(_File(name, len(raw), hashlib.sha256(raw).hexdigest(), raw.decode("utf-8")))
-    found = [_builtin(AGENT_GUIDE_DIR.relative_to(REPO_ROOT).as_posix(), "guide", guide)]
+    found = [_builtin(AGENT_GUIDE_DIR.relative_to(SHIPPED_ROOT).as_posix(), "guide", guide)]
     entries, texts = shipped()
     for entry in entries:
         name = entry["frontmatter"]["name"]
@@ -289,6 +396,13 @@ def _builtins() -> dict[str, _Builtin]:
         tracked = (SERVED_SKILLS_DIR / name).relative_to(REPO_ROOT).as_posix()
         found.append(_builtin(tracked, "mcp", files))
     return {b.name: b for b in sorted(found, key=lambda b: b.name)}
+
+
+@functools.cache
+def _builtin_lines() -> dict[str, frozenset[str]]:
+    """The body lines of each built-in's `SKILL.md` by name, computed once per process:
+    what a checked `SKILL.md` is compared with. Raises as `_builtins()` does."""
+    return {name: body_lines(builtin.content) for name, builtin in _builtins().items()}
 
 
 def _notice(route: str) -> str:
@@ -624,8 +738,9 @@ def _origin(stored: str) -> SkillOrigin:
 
 
 def _note_fetch(namespace: str, name: str, revision: Revision) -> None:
-    """The receipt of a fetch that answered the served text. An inspector's look is not
-    a fetch; a token minted with a `consumer` claim keeps that name, so its reads count."""
+    """The receipt of a fetch that answered a revision's text. An inspector's look is
+    not a fetch; a token minted with a `consumer` claim keeps that name, so its reads
+    count."""
     if recall_credit.current_named_consumer() in INSPECTOR_CONSUMERS:
         return
     note_skill(namespace, name, revision=revision.revision, sha256=revision.content_sha256)
@@ -674,6 +789,52 @@ def _revision_fields(
         "contributors": [str(name) for name in revision.row["contributors"]],
         "operations": stored_operations(revision.row["op_names"]),
     }
+
+
+async def _lineage_fields(org: str, state: SkillState, revision: Revision) -> dict[str, Any]:
+    """`forked` and `forked_from` of an answered revision. The original is named only
+    to a caller who may read its namespace: any other reader of the fork is told that
+    it is one, and no namespace, name, number or hash of the original."""
+    lineage = lineage_of(state, revision.revision)
+    if lineage is None:
+        return {}
+    original = SkillForkedFrom(**lineage)
+    readable, _, _ = await reach(org, [original.namespace])
+    return {"forked": True, "forked_from": original if readable else None}
+
+
+async def _evidence_fields(org: str, revision: Revision) -> dict[str, Any]:
+    """`evidence_count`, `evidence` and `evidence_withheld` of an answered revision. The
+    count is a fact of the skill's own row. An entry is answered only to a caller who
+    may read its namespace: of any other, no id, namespace or position. A revision that
+    names no evidence asks for no role and reads nothing."""
+    entries = evidence_of(str(revision.row["origin"]))
+    if not entries:
+        return {}
+    readable, _, _ = await reach(org, list(dict.fromkeys(entry[1] for entry in entries)))
+    answered = await skill_evidence.shown(org, entries, readable)
+    return {
+        "evidence_count": len(entries),
+        "evidence": answered,
+        "evidence_withheld": len(answered) < len(entries),
+    }
+
+
+async def no_publisher_of(org: str, namespace: str, contributors: Sequence[str]) -> str:
+    """Why a draft of `namespace` that `contributors` saved may have nobody to publish
+    it (`skill_decide.no_publisher`); empty when someone may. Without sign-in no grant
+    is read: the one user of a server only this machine reaches publishes its own
+    drafts, and on any other server no caller is a person. The count is not read with
+    sequential consistency, so the code may trail a grant another replica wrote."""
+    if not settings.auth_actually_required():
+        single_user = settings.effective_identity_provider() == "single-user"
+        return "" if single_user and reachable_only_locally() else no_publisher(False, 0)
+    try:
+        others = await grants_repo.count_active_admins(org, namespace, excluding=contributors)
+    except Exception as e:  # noqa: BLE001 — a hint must not fail a read or a save that is already written
+        log.warning("skill: the admin grants of %s/%s were not read: %r", org, namespace, e)
+        return ""
+    return no_publisher(True, others)
 
 
 async def _team_get(input: SkillGetInput) -> SkillGetOutput:
@@ -728,11 +889,286 @@ async def _team_get(input: SkillGetInput) -> SkillGetOutput:
         return SkillGetOutput()
     if revision.state == PUBLISHED:
         _note_fetch(input.namespace, input.name, revision)
-    return SkillGetOutput(**skill, **_revision_fields(input, state, revision, body, binding))
+    fields = _revision_fields(input, state, revision, body, binding)
+    # A draft is answered to a writer only, so the code reaches no reader below one.
+    waits = (
+        await no_publisher_of(input.org, input.namespace, fields["contributors"])
+        if revision.state == DRAFT
+        else ""
+    )
+    evidence = await _evidence_fields(input.org, revision) if input.include_evidence else {}
+    return SkillGetOutput(
+        **skill,
+        **fields,
+        **await _lineage_fields(input.org, state, revision),
+        **evidence,
+        no_publisher=waits,
+    )
+
+
+# What a read at a time answers as it is now: who may read, and the states.
+_TODAYS = ("access", "state")
+
+
+def _times_readable(rows: Sequence[Row], now: SkillState, *, writer: bool) -> list[datetime]:
+    """The record times of a skill's rows that its caller may learn: every act's for a
+    writer of the namespace, and for any other reader the `publish` acts of the
+    revisions it reads by number. The time of a draft is its writers' to read."""
+    if writer:
+        return [as_aware_utc(row["at"]) for row in rows]
+    return [
+        as_aware_utc(row["at"])
+        for row in rows
+        if row["act"] == PUBLISH
+        and (revision := now.revisions.get(int(row["revision"]))) is not None
+        and revision.state in (PUBLISHED, SUPERSEDED)
+    ]
+
+
+def _counted_in_second(
+    rows: Sequence[Row], k_s: datetime, times: Sequence[datetime], retained_from: datetime | None
+) -> bool:
+    """Whether a row recorded in the second `k_s` decided the answer of a read at it or
+    dated its block: it is counted, and may have been written after the time asked.
+    `_served_at` folds every row of that second whoever asks. So beside the times the
+    caller may read, the `delete` the block is dated from counts, and so does every
+    act that decides what is served (an `archive`, a `publish` of a revision deleted
+    since). The answer changes at such a second, so naming it tells no time of a
+    draft. A `save` and a `reject` decide nothing a reader below writer is answered,
+    and stay unnamed. An older `delete` stays unnamed too: a read in its second is
+    before `retained_from` and already lists `before_retained_history`."""
+    return (
+        k_s in times
+        or k_s == retained_from
+        or any(row["act"] not in NEVER_DECIDE and as_aware_utc(row["at"]) == k_s for row in rows)
+    )
+
+
+async def _served_at(
+    input: SkillGetInput, rows: Sequence[Row], k_s: datetime, now: SkillState, *, writer: bool
+) -> SkillGetOutput | None:
+    """What was served at the second `k_s`, as the caller may read it now, without its
+    coverage; None for a read that finds nothing the caller may learn of. The acts
+    recorded by `k_s` are folded as today's are, so one rule says what was served. A
+    revision deleted since is void at every time: its text is never answered."""
+    held = [row for row in rows if as_aware_utc(row["at"]) <= k_s]
+    served = fold(held).served
+    if served is None:
+        # Nothing was published then: no skill to answer, and no text.
+        return SkillGetOutput()
+    ended = serving_ended(served, [row for row in rows if as_aware_utc(row["at"]) > k_s])
+    revision = now.revisions.get(served.revision)
+    if revision is None:
+        return SkillGetOutput(since="deleted", superseded_at=ended["at"] if ended else None)
+    if revision.content_sha256 != served.content_sha256:
+        return None
+    if not (writer or revision.state in (PUBLISHED, SUPERSEDED)):
+        return None
+    with sequential_reads():
+        body = await repo.body(
+            input.org,
+            input.namespace,
+            input.name,
+            int(revision.row["seq"]),
+            revision.revision,
+            revision.content_sha256,
+        )
+    if body is None:
+        return None
+    current = revision.state == PUBLISHED
+    binding = SkillBinding(namespace=input.namespace, writable=writer)
+    return SkillGetOutput(
+        found=True,
+        namespace=input.namespace,
+        name=input.name,
+        kind=TEAM,
+        state=now.state,
+        history=_history(held, now) if input.history else [],
+        build_commit=settings.build_commit,
+        binding=binding,
+        recorded_at=served.row["at"],
+        since="current" if current else "changed",
+        superseded_at=ended["at"] if ended and not current else None,
+        **_revision_fields(input, now, revision, body, binding),
+        **await _lineage_fields(input.org, now, revision),
+    )
+
+
+async def _team_get_at(input: SkillGetInput, known_as_of: datetime) -> SkillGetOutput:
+    """A namespace's skill as it was served at a record time. The caller's access is
+    today's, by the rules of a read by number: every read `_team_get` answers the empty
+    body for answers one here, with the block of a skill that holds no history. The
+    text of a revision that is no longer the published one comes as unserved text. A
+    time before the skill's newest `delete` is before its retained history. An
+    erasure of the namespace that may be removing the rows answers the same empty
+    body. An answer that returns a revision's text notes its receipt."""
+    instants = past_reads.record_instants(known_as_of, input.revision)
+    missing = SkillGetOutput(
+        coverage=past_reads.coverage(
+            instants, input.namespace, "skills", retained_from=None, todays=_TODAYS
+        )
+    )
+    readable, writable, _ = await reach(input.org, [input.namespace])
+    writer = bool(writable)
+    if not readable or (input.history and not writer):
+        return missing
+    # Sequential, as a read of today is: an archive or a delete another replica wrote
+    # decides what this one may answer.
+    with sequential_reads():
+        rows = await repo.skill_acts(input.org, input.namespace, input.name)
+    now = fold(rows)
+    if not rows or not (writer or now.served):
+        return missing
+    k_s = past_reads.second(instants)
+    answer = await _served_at(input, rows, k_s, now, writer=writer)
+    # After the rows were read: an erasure registered meanwhile is seen.
+    oldest = min(as_aware_utc(row["at"]) for row in rows)
+    if answer is None or await past_reads.fenced(input.org, input.namespace, oldest):
+        return missing
+    if answer.found:
+        # The revision in force at the time asked, served now or not: the receipt
+        # carries the read's record time, which tells it from a fetch of today's text.
+        _note_fetch(input.namespace, input.name, now.revisions[answer.revision])
+    times = _times_readable(rows, now, writer=writer)
+    # A `delete` removes the rows of its revision, so the rows left are the skill's
+    # whole record only from its newest `delete` on, whether or not the removal ran.
+    # A `delete` older than every time the caller may read took nothing from their
+    # history and is not a time they may learn (a deleted draft's is its writers'),
+    # so their oldest readable time dates the block. A writer reads the time of every
+    # act, the `delete` among them, so no `delete` is older than theirs.
+    deleted = [as_aware_utc(row["at"]) for row in rows if row["act"] == DELETE]
+    retained_from = max([min(times), *deleted]) if times else None
+    block = past_reads.coverage(
+        instants,
+        input.namespace,
+        "skills",
+        retained_from=retained_from,
+        same_instant=_counted_in_second(rows, k_s, times, retained_from),
+        todays=_TODAYS,
+    )
+    return answer.model_copy(update={"coverage": block})
+
+
+class RevisionAsServed(NamedTuple):
+    """One revision of a skill a run was served, as it is held now."""
+
+    # `hash`: the revision holds the hash the read held; `version`: the read held none.
+    match: Literal["hash", "version"]
+    content: str
+    recorded_at: datetime
+    since: Literal["current", "changed", "deleted"]
+
+
+class SkillAsServed(NamedTuple):
+    # By the (revision number, content hash) asked; a revision that is not returned is
+    # absent.
+    revisions: dict[tuple[int, str], RevisionAsServed]
+    # The revision served now, with the time it was published; None when none is.
+    now: tuple[int, datetime] | None = None
+    # The text served now, read when a returned revision is no longer the served one.
+    now_content: str | None = None
+
+
+async def revisions_as_served(
+    org: str, namespace: str, asked: Mapping[str, Sequence[tuple[int, str]]]
+) -> dict[str, SkillAsServed]:
+    """The text of the revisions of a namespace's skills that read receipts name, by
+    skill name: each a revision number with the content hash the read held ('' for
+    none), by the removal and access rules of a read of the skill at a past time. A
+    revision a `delete` voided since is not returned whether or not its rows are gone,
+    a revision whose hash is not the one the read held is not returned (no other text
+    stands in), a caller below writer gets no text of a revision whose state now is
+    neither published nor superseded or of a skill that serves nothing now, and an
+    erasure that may be removing the namespace's rows hides every text.
+
+    One statement reads the acts of every skill named, one the text of the revisions
+    kept and of what each changed skill serves now, and one the erasure ledger, from
+    the oldest act read. Nothing is noted, stored or credited."""
+    readable, writable, _ = await reach(org, [namespace])
+    writer = bool(writable)
+    if not readable or not asked:
+        return {}
+    with sequential_reads():
+        acts = await repo.acts_of(org, namespace, list(asked))
+    states = {name: fold(rows) for name, rows in acts.items()}
+    states = {name: now for name, now in states.items() if writer or now.served}
+    kept: dict[tuple[str, int, str], Revision] = {}
+    wanted: dict[tuple[str, int], Revision] = {}
+    for name, now in states.items():
+        for number, sha256 in dict.fromkeys(asked[name]):
+            revision = now.revisions.get(number)
+            if revision is None or (sha256 and sha256 != revision.content_sha256):
+                continue
+            if not (writer or revision.state in (PUBLISHED, SUPERSEDED)):
+                continue
+            kept[(name, number, sha256)] = wanted[(name, number)] = revision
+            # Today's text stands beside a revision that is no longer the served one.
+            current = None if now.served is None else now.revisions.get(now.served.revision)
+            if current is not None and revision.state != PUBLISHED:
+                wanted[(name, current.revision)] = current
+    if not states:
+        return {}
+    with sequential_reads():
+        texts = (
+            await repo.contents(
+                org,
+                namespace,
+                [
+                    (name, int(revision.row["seq"]), number, revision.content_sha256)
+                    for (name, number), revision in wanted.items()
+                ],
+            )
+            if wanted
+            else {}
+        )
+    # After the rows were read: an erasure registered meanwhile is seen.
+    oldest = min(as_aware_utc(row["at"]) for name in states for row in acts[name])
+    if await past_reads.fenced(org, namespace, oldest):
+        return {}
+    out: dict[str, SkillAsServed] = {}
+    for name, now in states.items():
+        served = now.served
+        found: dict[tuple[int, str], RevisionAsServed] = {}
+        for (held, number, sha256), revision in kept.items():
+            content = texts.get((name, number))
+            if held != name or content is None:
+                continue
+            since: Literal["current", "changed", "deleted"] = (
+                "current"
+                if revision.state == PUBLISHED
+                else "deleted"
+                if served is None
+                else "changed"
+            )
+            found[(number, sha256)] = RevisionAsServed(
+                "hash" if sha256 else "version", content, revision.row["at"], since
+            )
+        if served is None:
+            out[name] = SkillAsServed(found)
+            continue
+        changed = any(r.since == "changed" for r in found.values())
+        out[name] = SkillAsServed(
+            found,
+            (served.revision, served.row["at"]),
+            texts.get((name, served.revision)) if changed else None,
+        )
+    return out
 
 
 @records_receipts()
 async def handle_skill_get(input: SkillGetInput) -> SkillGetOutput:
+    if input.known_as_of is not None:
+        if input.kind == BUILTIN:
+            raise PastTimeUnsupportedError(
+                "skill.get cannot read a built-in skill with known_as_of: a built-in is the "
+                "serving build's file and has no recorded history; send kind=team, or "
+                "leave known_as_of out"
+            )
+        if input.include_evidence:
+            raise PastTimeUnsupportedError(
+                "evidence is read as it is now: ask for it without `known_as_of`"
+            )
+        return await _team_get_at(input, input.known_as_of)
     if input.kind == TEAM:
         return await _team_get(input)
     builtin = _builtins().get(input.name)

@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import asyncio
 import dataclasses
+import inspect
 import json
 import socket
 import uuid
@@ -567,7 +568,7 @@ def test_invalid_throughput_cannot_become_passing_number(value):
 
 @pytest.mark.asyncio
 async def test_actual_production_worker_body_runs_five_times_with_unchanged_batch(monkeypatch):
-    from server.core import idempotency, pg
+    from server.core import pg
     from server.llm import customer
     from server.memory.app import pg_delivery as publish
     from server.memory.store import pg_memory
@@ -581,19 +582,13 @@ async def test_actual_production_worker_body_runs_five_times_with_unchanged_batc
     monkeypatch.setattr(pg_memory, "claim_due", claim)
     attribution = []
 
-    async def publish_claims(claims):
+    async def publish_claims(claims, **_kw):
         attribution.append(customer._attribution.get())
         assert len(claims) == 2
         return 2, 0
 
     monkeypatch.setattr(publish, "publish_claims", publish_claims)
-    for module, name in (
-        (idempotency, "sweep_expired"),
-        (pg_memory, "sweep_erasure_evidence"),
-        (pg_memory, "sweep_settled"),
-        (publish, "publish_audit_outbox"),
-    ):
-        monkeypatch.setattr(module, name, AsyncMock(return_value=0))
+    monkeypatch.setattr(publish, "publish_audit_outbox", AsyncMock(return_value=0))
     times = iter([0, 2_000_000_000])
     monkeypatch.setattr(gate.time, "perf_counter_ns", lambda: next(times))
     events = []
@@ -683,10 +678,18 @@ async def test_stage_calls_real_commit_interface_with_due_fresh_targets(monkeypa
         rows=block.rows, audits=block.audits, seqs=[("org", "ns", 1)], targets=[7]
     )
     commit = AsyncMock(return_value=committed)
+    real = inspect.signature(pg_memory.commit_versions)
     monkeypatch.setattr(pg_memory, "commit_versions", commit)
     conn = SimpleNamespace(fetchval=AsyncMock(side_effect=[0, 1]))
     await gate._stage(conn, object(), block)
-    assert commit.await_args.kwargs == {"targets": 7, "publisher_lease": False}
+    assert commit.await_args.kwargs == {
+        "writer": gate.SUBJECT,
+        "rules": {("org", "ns"): ""},
+        "targets": 7,
+        "publisher_lease": False,
+    }
+    # The mock takes any call: the commit's own signature refuses one it cannot take.
+    real.bind(*commit.await_args.args, **commit.await_args.kwargs)
     assert block.seqs == [("org", "ns", 1)]
     assert [call.args[1] for call in debt.await_args_list] == [0, 1]
     absent.assert_awaited_once()
@@ -2431,7 +2434,7 @@ def native_guard_edges(monkeypatch, config, events):
     monkeypatch.setattr(cell, "_deployment_id", "")
     monkeypatch.setattr(cell, "_code_orgs", None)
     monkeypatch.setattr(tenancy, "_held", set())
-    monkeypatch.setattr(tenancy, "_elsewhere", {})
+    tenancy._elsewhere.clear()
     monkeypatch.setattr(ch, "get_client", Client)
     monkeypatch.setattr(pg_profile, "check_configured", AsyncMock())
     monkeypatch.setattr(pg_profile, "deployment_id", AsyncMock(return_value="deployment"))

@@ -606,6 +606,29 @@ describe("the search's answer card", () => {
     expect(await screen.findByTestId("search-answer")).toHaveTextContent("Ask AI can't answer: configuration failed.");
   });
 
+  it("is offered while the token state is out of date, and names that state in a refusal", async () => {
+    useDock.setState({ reason: { kind: "token_state" }, reasonShort: "token state out of date" });
+    const user = userEvent.setup();
+    render(<HeaderSearch />);
+    await user.type(field(), "what does billing remember");
+    await screen.findByRole("option", { name: 'Ask AI about "what does billing remember"' });
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(chats).toHaveLength(1));
+    await act(async () => {
+      chats[0].fail(
+        new ApiError({
+          status: 503,
+          code: "ASSISTANT_UNAVAILABLE",
+          message: "the native assistant cannot answer",
+          detail: { reason: "revocation_list_unready" },
+        }),
+      );
+    });
+    expect(await screen.findByTestId("search-answer")).toHaveTextContent(
+      "Ask AI can't answer: token state out of date.",
+    );
+  });
+
   it("keeps results first for a question with a search filter, its Ask AI option last", async () => {
     const user = userEvent.setup();
     render(<HeaderSearch />);

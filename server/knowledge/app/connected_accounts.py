@@ -551,9 +551,11 @@ async def stop_subjects(
         stopped_accounts = [account for account, _ in ended]
         # The worker rows go first, in their own window. When they fail the native
         # erasure still runs, but their error is the one answered.
+        loop = asyncio.get_running_loop()
+        window = loop.time() + settings.knowledge_connected_stop_timeout_s
         try:
-            async with asyncio.timeout(settings.knowledge_connected_stop_timeout_s):
-                await _erase_worker_owners(subjects, org, found, spellings)
+            async with asyncio.timeout_at(window):
+                await _erase_worker_owners(subjects, org, found, spellings, window)
         except BaseException:
             with contextlib.suppress(Exception):
                 await _erase_stopped_owners(stopped_accounts)
@@ -603,19 +605,33 @@ async def _alias_tied(
     return tied
 
 
+async def worker_erasure_cutoff(spellings: list[str]) -> tuple[bool, int | None]:
+    """Whether an owner under these spellings is revoked, and the `before` an erasure of
+    its source worker rows runs with: None when a revocation is outright, which ends
+    every row, else the latest cutoff (unix seconds), which ends the rows written
+    before it. An unrevoked owner keeps every row."""
+    cutoffs = list((await revocation.cutoffs(spellings)).values())
+    if not cutoffs:
+        return False, None
+    return True, None if None in cutoffs else max(c for c in cutoffs if c is not None)
+
+
 async def _erase_worker_owners(
     subjects: list[str],
     org: str | None,
     accounts: list[ConnectedAccount],
     spellings: dict[tuple[str, str], list[str]],
+    until: float,
 ) -> None:
     """Delete the source worker rows of each connected-account owner in `accounts`, each
     owner named by one of `subjects`, and each owner a verified alias ties to one of
     them in its own org, by the reactivation cutoff rule: a row written (a worker
     source registered) at or after the owner's revocation cutoff is kept, and an
-    unrevoked owner's are all kept. Each owner's Postgres worker accounts, challenges
-    and reader links go first, then its worker source rows: a registration needs a
-    current worker account, so none lands behind the delete."""
+    unrevoked owner's are all kept. Each owner's accounts are revoked at their workers
+    first (`revoke_for_owner`, which stops asking before `until`, the loop time the
+    caller's window ends), then its Postgres worker accounts, challenges and reader
+    links go, then its worker source rows: a registration needs a current worker
+    account, so none lands behind the delete."""
     owners = {(account.org, account.subject) for account in accounts}
     if pg.enabled():  # the worker tables live only under the Postgres authority
         owners.update(await worker_accounts.owners(subjects, org=org))
@@ -625,12 +641,15 @@ async def _erase_worker_owners(
     for owner_org, owner in sorted(owners):
         if (owner_org, owner) not in spellings:
             spellings[owner_org, owner] = await aliases.verified_spellings(owner_org, owner)
-        cutoffs = list((await revocation.cutoffs(spellings[owner_org, owner])).values())
-        if not cutoffs:
+        revoked, before = await worker_erasure_cutoff(spellings[owner_org, owner])
+        if not revoked:
             continue
-        # An outright revocation ends every row; cutoffs end rows written before the latest.
-        before = None if None in cutoffs else max(c for c in cutoffs if c is not None)
         if pg.enabled():
+            # The workers delete the owner's tokens first: an unconfirmed one raises, and
+            # the retry erases the owner's remaining rows, sources and copies.
+            from server.knowledge.app.mcp_worker_credentials import revoke_for_owner
+
+            await revoke_for_owner(owner_org, owner, before=before, until=until)
             await worker_accounts.erase_subject(owner_org, owner, before=before)
         await _erase_worker_sources(owner_org, owner, before)
 
