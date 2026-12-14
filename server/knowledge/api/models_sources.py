@@ -19,10 +19,12 @@ from server.knowledge.domain.mcp_worker_source import WorkerMode
 from server.knowledge.domain.source_crawl import MAX_PEOPLE
 from server.knowledge.domain.source_exclusions import MAX_ADDRESSES
 from server.knowledge.domain.sources import (
+    MAX_BACKFILL_DAYS,
     MAX_DEPTH,
     MAX_ITEMS,
     MAX_PAGE_STORE_IDS,
     MAX_PROJECTS,
+    MAX_SLACK_CHANNELS,
     MAX_WALK_FOLDERS,
 )
 
@@ -31,23 +33,51 @@ MAX_LINK_CHARS = 2048  # not a setting: the wire's bound on one link
 _Link = Annotated[str, Field(max_length=MAX_LINK_CHARS)]
 
 
+class KnowledgeSourceChannel(BaseModel):
+    """One channel of a slack source."""
+
+    # The channel's id (C…).
+    id: str
+    # Its name without '#', as the last probe or sync pass read it; '' before the first.
+    name: str = ""
+    # ok, channel_private, channel_external, archived, not_in_channel or
+    # channel_not_found.
+    status: str = "ok"
+    # When reading started (add or read_again), ISO UTC; threads whose first message is up
+    # to backfill_days earlier are read too. '' in a probe's answer.
+    read_from: str = ""
+
+
+_PARTICIPANTS = Literal["", "available", "unavailable"]
+
+
 class KnowledgeSourceProbe(BaseModel):
     """What a probe that succeeded found; a probe that fails refuses the call."""
 
     # Documents the source lists now: the first page, 1000 at most, of the folders, of
     # each shared drive and of each filter, and each file item (gdrive); at most 1000
     # (recording); each project's first page (linear); the listed pages and the first
-    # 100 pages of each of up to three databases (notion).
+    # 100 pages of each of up to three databases (notion); slack: 0 (a probe reads no
+    # message).
     documents: int = 0
     # True when more documents match than were listed, so `documents` is a lower bound.
     more: bool = False
-    # Up to five document titles, most recently changed first.
+    # Up to five document titles, most recently changed first; [] for slack, whose
+    # channels are in `channels`.
     sample: list[str] = Field(default_factory=list)
     # Items the probe checked: every item of the probed set while there are at most 20,
-    # else the 20 given or added last.
+    # else the 20 given or added last; every channel of a slack source.
     checked: int = 0
     # True when the probed items were more than the 20 checked.
     sampled: bool = False
+    # Slack only: every channel probed, with the name and status Slack answered;
+    # `read_from` ''.
+    channels: list[KnowledgeSourceChannel] = Field(default_factory=list)
+    # Slack: `available` when the token holds users:read and users:read.email (members'
+    # names and emails), else `unavailable`; '' for other kinds.
+    participants: _PARTICIPANTS = ""
+    # With `participants` `unavailable`: the first of the two scopes the token lacks.
+    missing_scope: str = ""
 
 
 class KnowledgeSourceSync(BaseModel):
@@ -399,6 +429,15 @@ class KnowledgeSourceEntry(BaseModel):
     # How many documents the source's exclusion list keeps out of it
     # (`knowledge.source.exclude`); 0 for a list that cannot be read.
     excluded: int = 0
+    # Slack only, to a caller shown the items: each channel with its name, status and
+    # when reading started; [] otherwise.
+    channels: list[KnowledgeSourceChannel] = Field(default_factory=list)
+    # Slack only, to a caller shown the items: how many days before each channel was added
+    # its threads are also read; None otherwise.
+    backfill_days: int | None = None
+    # Slack only, to a caller shown the items: the notice to post in each channel, as it
+    # reads for the source now; '' otherwise, and when it could not be built.
+    notice: str = ""
 
 
 class KnowledgeSourceListInput(BaseModel):
@@ -449,8 +488,8 @@ class KnowledgeSourceListOutput(BaseModel):
 
 _ITEMS_DESCRIPTION = (
     f"The things the source reads, each an object with a `type`: "
-    f"1-{MAX_ITEMS} for gdrive, 1-{MAX_PROJECTS} for linear and 1-{MAX_PAGE_STORE_IDS} "
-    f"for notion; gdrive: "
+    f"1-{MAX_ITEMS} for gdrive, 1-{MAX_PROJECTS} for linear, 1-{MAX_PAGE_STORE_IDS} "
+    f"for notion and 1-{MAX_SLACK_CHANNELS} for slack; gdrive: "
     f"{{type: folder, id, recursive (default false; subfolders to a depth of "
     f"{MAX_DEPTH}, at most {MAX_WALK_FOLDERS} subfolders per source)}}, "
     f"{{type: file, id}}, "
@@ -459,11 +498,12 @@ _ITEMS_DESCRIPTION = (
     f"the name), kinds (as include), modified_after (YYYY-MM-DD), in (a folder id)}}; "
     f"notion: {{type: page | database, id}}; "
     f"linear: {{type: project, id (a UUID) or slug_id (the 12 hex characters a project "
-    f"link ends with)}}."
+    f"link ends with)}}; slack: {{type: channel, id (C…)}}."
 )
 _LINKS_DESCRIPTION = (
-    "Links to folders, files, documents, slides, pages, databases or projects, read as "
-    "items (`knowledge.source.parse_links`); an unreadable link refuses the call (BAD_LINK)."
+    "Links to folders, files, documents, slides, pages, databases, projects or Slack "
+    "channels, read as items (`knowledge.source.parse_links`); an unreadable link refuses "
+    "the call (BAD_LINK)."
 )
 
 
@@ -542,8 +582,9 @@ class KnowledgeSourceAddInput(BaseModel):
     kind: str = Field(
         ...,
         description="The source kind: `gdrive` (a shared-folder store), `linear` (a project "
-        "tracker's project documents), `notion` (a page store's pages and databases) or "
-        "`recording` (Zoom recording transcripts). Meet transcripts and notes use `gdrive`.",
+        "tracker's project documents), `notion` (a page store's pages and databases), "
+        "`recording` (Zoom recording transcripts) or `slack` (public Slack channels, read "
+        "with an internal app's bot token). Meet transcripts and notes use `gdrive`.",
     )
     items: list[dict[str, Any]] | None = Field(
         None, max_length=MAX_ITEMS, description=_ITEMS_DESCRIPTION
@@ -579,7 +620,9 @@ class KnowledgeSourceAddInput(BaseModel):
         "account that sees the projects; notion: an integration token with read content "
         "access, the pages and databases shared to it; recording: a server-to-server app's "
         "{account_id, client_id, client_secret} with read-only "
-        "scopes); stored encrypted, never returned.",
+        "scopes; slack: the bot token (xoxb-…) of an internal app with channels:history and "
+        "channels:read, optionally users:read, users:read.email and reactions:read, and no "
+        'other scope, bare or as {"bot_token": "xoxb-…"}); stored encrypted, never returned.',
     )
     mine_decisions: bool = Field(
         True,
@@ -593,6 +636,22 @@ class KnowledgeSourceAddInput(BaseModel):
         description="Shared credential only: the repository the source's documents describe "
         "(a repository id, `owner/name` or a remote URL you read); each document is tagged "
         "with it, so the names it writes as code become anchors there. Default none.",
+    )
+    members_notified: bool = Field(
+        False,
+        description="slack only: true says the person adding the source posted the notice (the "
+        "dry run's `notice`) in each channel; required for a slack source unless dry_run, "
+        "recorded in the audit log with the caller and time, and refused on MCP: a person "
+        "gives it.",
+    )
+    backfill_days: int | None = Field(
+        None,
+        ge=0,
+        le=MAX_BACKFILL_DAYS,
+        description="slack only: how many days before each channel is added its threads are "
+        "also read, 0-365; default 30; fixed once the source is added, and used for channels "
+        "added later. A thread is read when its first message is inside the window; one "
+        "started earlier is never read, even when people reply to it later.",
     )
     dry_run: bool = Field(False, description="Probe and write nothing.")
 
@@ -620,6 +679,18 @@ class KnowledgeSourceAddOutput(BaseModel):
     access_rule: KnowledgeSourceAccessRule | None = None
     # The repository id the source's documents are tagged `repo:<id>` with; '' none.
     repo: str = ""
+    # Slack only: each channel with its name and status; a real add also says when
+    # reading started. [] for other kinds.
+    channels: list[KnowledgeSourceChannel] = Field(default_factory=list)
+    # Slack only: how many days before each channel is added its threads are also read;
+    # None for other kinds.
+    backfill_days: int | None = None
+    notice: str = Field(
+        default="",
+        description="slack only: the notice to post in each channel before members_notified is "
+        "sent: what Loom reads, who can see it, how long it is kept and how to exclude a "
+        "thread. '' for other kinds, and when it could not be built.",
+    )
 
 
 class KnowledgeSourceUpdateInput(BaseModel):
@@ -703,6 +774,13 @@ class KnowledgeSourceUpdateInput(BaseModel):
         "it; '' clears it and None keeps it. Its live documents are tagged again over the "
         "next sync turns, their text untouched.",
     )
+    members_notified: bool | None = Field(
+        None,
+        description="slack only: true says the caller posted the notice in each channel "
+        "added; required with add_items or add_links on a slack source (without it the call "
+        "checks the channels and answers the notice, writing nothing), recorded in the audit "
+        "log, and refused on MCP: a person gives it.",
+    )
 
 
 class KnowledgeSourceUpdateOutput(BaseModel):
@@ -736,6 +814,12 @@ class KnowledgeSourceUpdateOutput(BaseModel):
         description="With `copies` `expiring`: when the paused source's copies are deleted "
         "unless it is resumed and verified first, ISO UTC; '' otherwise.",
     )
+    # Slack only: each channel as now stored, with its name, status and when reading
+    # started; [] for other kinds.
+    channels: list[KnowledgeSourceChannel] = Field(default_factory=list)
+    # Slack only: the notice to post in each channel as it reads after the update, so a
+    # client can tell when it changed; '' for other kinds, and when it could not be built.
+    notice: str = ""
 
 
 class KnowledgeSourceParseLinksInput(BaseModel):
@@ -881,6 +965,15 @@ class KnowledgeSourceInspectOutput(BaseModel):
     # The documents the source's exclusion list keeps out of it, in the order they
     # were excluded, at most 1,000; [] for a list that cannot be read.
     exclusions: list[KnowledgeSourceExclusion] = Field(default_factory=list)
+    # Slack only, to a caller shown the items: each channel with its name, status and
+    # when reading started; [] otherwise.
+    channels: list[KnowledgeSourceChannel] = Field(default_factory=list)
+    # Slack only, to a caller shown the items: how many days before each channel was added
+    # its threads are also read; None otherwise.
+    backfill_days: int | None = None
+    # Slack only, to a caller shown the items: the notice to post in each channel, as it
+    # reads for the source now; '' otherwise, and when it could not be built.
+    notice: str = ""
 
 
 class KnowledgeSourceCheckInput(BaseModel):
@@ -915,10 +1008,19 @@ class KnowledgeSourceCheckOutput(BaseModel):
     checked: int = 0
     # True when the source holds more items than were checked.
     sampled: bool = False
-    # One line: what was found, or why it failed.
+    # One line: what was found, or why it failed; for slack how many channels are readable
+    # and why the others are not, in words.
     summary: str = ""
     # When the probe ran, ISO UTC.
     checked_at: str = ""
+    # Slack only: every channel probed, with the name and status Slack answered;
+    # `read_from` ''. A channel's state never makes a slack source unreachable.
+    channels: list[KnowledgeSourceChannel] = Field(default_factory=list)
+    # Slack: `available` when the token holds users:read and users:read.email (members'
+    # names and emails), else `unavailable`; '' for other kinds.
+    participants: _PARTICIPANTS = ""
+    # With `participants` `unavailable`: the first of the two scopes the token lacks.
+    missing_scope: str = ""
 
 
 class KnowledgeSourceRotateInput(BaseModel):

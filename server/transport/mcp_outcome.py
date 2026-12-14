@@ -14,6 +14,7 @@ from server.core import llm_free, request_work
 from server.core.naming import present
 from server.observability import degradations, genai
 from server.transport._common import ledger_identity
+from server.transport.arg_check import _note, attach, search_ignored_block
 from server.transport.lean_results import keep_coverage, mcp_op_result, tool_text
 from server.transport.mcp_config import TOOL_EXEC_FAILED, _err, _ok
 from server.transport.mcp_identity import default_namespace_note
@@ -117,7 +118,8 @@ def found_nothing_usable(answer: Any) -> bool:
 def _search_answer(call: _AdmittedCall, result: Any) -> dict[str, Any]:
     """The `loom_search` tool's result: a text summary and the lean sections,
     rendered from the payload as the handler assembled it (its timestamps
-    unconverted), for the namespace the call addressed. An answer that found
+    unconverted), for the namespace the call addressed. The arguments it did not
+    read are named in `ignored_args` and a text line. An answer that found
     nothing usable ends with the call's request id, as a text line and as a key."""
     from server.transport.mcp_tools import search_answer
 
@@ -126,6 +128,11 @@ def _search_answer(call: _AdmittedCall, result: Any) -> dict[str, Any]:
     if notes := structured.get("degraded"):
         # The text summary a client reads first says so too.
         answer["content"][0]["text"] += "\nDegraded: " + "; ".join(notes) + "."
+    if ignored := search_ignored_block(call.op, call.arguments):
+        _note(call.op, ignored["ignored_args"])
+        structured = attach(structured, ignored)
+        names = ", ".join(ignored["ignored_args"])
+        answer["content"][0]["text"] += f"\nIgnored arguments: {names}."
     if found_nothing_usable(structured):
         # Both channels: a client may be served the text or the structure alone.
         answer["content"][0]["text"] += f"\nRequest id: {call.request_id}"

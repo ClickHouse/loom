@@ -296,6 +296,21 @@ dialog with nothing picked, and **New collection** beside the Destination create
 collection to add to, saying who will see it before Create. See
 [document sources](knowledge.md#document-sources).
 
+For the kind **Slack channels** (a namespace admin's shared credential), the form takes
+the channels' links or ids, one per line, the bot token, how many days of earlier
+threads to read, and an optional contact for removal requests, which is added to the
+notice and never sent. A passed **Check** lists each channel by name and shows the
+notice to post in each one, with **Copy notice**; the box that says the members were
+told stays off until a check of the form as it stands passed, and is cleared by any
+change to the channels, the window or the contact. **Add** stays off until the box is
+ticked. A refused check lists one line per channel that cannot be read, with the
+`/invite` command for a channel the app is not in. **Edit items** on a Slack source lists
+its channels to remove, and channel links to add go through the same check, notice and
+box; a link to a channel the source already reads is named, to be removed, before the
+check. The source's details list its channels with the time each is read from, the
+earlier threads it reads, and its notice. See
+[read Slack channels into a namespace](../guides/slack-channels.md).
+
 While a source of the place has copies that are withheld, the **Sources** button carries
 a warning mark and its name says how many sources have withheld copies; the source's
 row says how many copies, since when nobody verified its connection, and when they are

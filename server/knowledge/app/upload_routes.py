@@ -30,6 +30,7 @@ from server.auth.authz import check_acted_for, check_authorized
 from server.auth.bearer import missing_bearer, verify_bearer_header
 from server.auth.context import set_current_auth
 from server.auth.gateway import effective_auth, personal_namespace
+from server.auth.single_user import bind_http_peer
 from server.core import ratelimit, tenant_slots
 from server.core.document_formats import format_of
 from server.identity.app.namespace_autoregister import maybe_autoregister
@@ -126,6 +127,9 @@ async def knowledge_upload(
             if auth is not None:
                 auth = effective_auth(auth, request.headers.get("X-Loom-On-Behalf-Of") or "")
             set_current_auth(auth)  # the upload's author, as an op's transport binds it
+            # And its peer, so a single user's upload and `knowledge.ingest` from this
+            # machine name the same actor (`document_rules.review_actor`).
+            bind_http_peer(request.client.host if request.client else "")
             namespace = personal_namespace(auth, org, namespace)
             await check_acted_for(auth, org)  # what the op gate checks before it authorizes
             await check_authorized(auth, Role.WRITER, org=org, namespace=namespace)
@@ -158,6 +162,7 @@ async def _store(
     sha256: str,
 ) -> JSONResponse:
     """Read, check and store the file; answers the upload."""
+    from server.knowledge.app import document_rules
     from server.knowledge.app.writes import authorship_of
     from server.knowledge.store import blobs, ingestions
 
@@ -167,7 +172,9 @@ async def _store(
     digest = hashlib.sha256(data).hexdigest()
     if sha256 and sha256.lower() != digest:
         raise _refuse(422, "CHECKSUM_MISMATCH", "the bytes do not hash to the sha256 sent")
-    author = authorship_of(agent="", session_id="", source_class=None)
+    author = authorship_of(
+        agent="", session_id="", source_class=None, actor=document_rules.review_actor()
+    )
     await blobs.put(org, namespace, data, uploader=author["user_id"])
     row = ingestions.upload_row(
         org=org,

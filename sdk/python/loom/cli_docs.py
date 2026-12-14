@@ -49,13 +49,12 @@ if TYPE_CHECKING:
     from loom.agent import Agent
 
 EXIT_OK, EXIT_NEGATIVE, EXIT_FAILED = 0, 1, 2
-# Every string a `loom docs` command prints of its own, by key.
+# Every string a `loom docs` command prints of its own, by key; `loom call` prints
+# `cli.no_terminal` and `cli.declined` too.
 CLI_TEXT: Mapping[str, str] = {
     "cli.refused": "loom docs {cmd}: {message} ({reason})",
     "cli.not_supported": "this server does not support {field}; nothing was {what}",
-    "cli.no_terminal": (
-        "loom docs {cmd}: a person must run this in their own terminal; agents: tell the user"
-    ),
+    "cli.no_terminal": "{cmd}: a person must run this in their own terminal; agents: tell the user",
     "cli.declined": "nothing was changed",
     "cli.no_such_document": "loom docs {cmd}: {address}: no such document",
     "cli.repo_unknown": "loom docs {cmd}: {ref}: unknown to this server, or you cannot read it",
@@ -511,7 +510,7 @@ def confirm_on_terminal(prompt: str) -> bool:
 
 def need_terminal(cmd: str) -> int:
     """Refuse what only a person at a terminal may do; exit 2."""
-    warn("cli.no_terminal", cmd=cmd)
+    warn("cli.no_terminal", cmd=f"loom docs {cmd}")
     return EXIT_FAILED
 
 

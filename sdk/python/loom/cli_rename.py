@@ -162,7 +162,7 @@ async def _patch(agent: Any, body: dict[str, Any], top: str, args: argparse.Name
     """The whole plan, made without the files that differ from its `as_of` in the
     checkout at `top`: its diff on standard output, its report on standard error."""
     changed: list[str] = []
-    edited: set[object] = set()  # the files every reply's plan edited
+    edited: set[str] = set()  # the files any reply's plan edited
     for _ in range(_CALLS):
         reply = await agent.call(OP, body)
         verdict = str(reply.get("verdict"))
@@ -183,7 +183,7 @@ async def _patch(agent: Any, body: dict[str, Any], top: str, args: argparse.Name
                 file=sys.stderr,
             )
             return 4
-        touched = {f.get("path") for f in _mappings(reply.get("files"))}
+        touched = {str(f.get("path")) for f in _mappings(reply.get("files"))}
         # The plan was asked to leave out every file that differs from its as_of, and its
         # diff edits none of them: past the server's limit a call sends only some.
         if now == changed and not touched.intersection(now):
@@ -222,7 +222,7 @@ def _changed(top: str, as_of: str) -> list[str] | None:
         ["diff", "-z", "--name-only", "--no-renames", as_of, "--"],
         ["ls-files", "-z", "-o", "--exclude-standard"],
     ):
-        done = _checkout._run(args, top, _LIST_TIMEOUT_S)
+        done = _checkout.run_git(args, top, _LIST_TIMEOUT_S)
         if done is None or done[0] != 0:
             return None
         for raw in filter(None, done[1].split(b"\0")):
@@ -231,7 +231,7 @@ def _changed(top: str, as_of: str) -> list[str] | None:
     return sorted(paths)
 
 
-def _sent(changed: list[str], edited: set[object]) -> list[str]:
+def _sent(changed: list[str], edited: set[str]) -> list[str]:
     """The changed paths a call sends: all of them, or past the server's limit first the
     files a reply edited, so the next plan leaves those out."""
     if len(changed) <= CHANGED_PATHS_MAX:

@@ -17,6 +17,7 @@ from server.identity.app.me_routes import _with_served
 from server.memory.app import served_reads
 from server.memory.store import served
 from server.observability import degradations
+from tests.unit.ch_fake import identity_answers_nothing, identity_has_time
 
 
 class _SummaryCH:
@@ -43,6 +44,8 @@ def test_a_failed_served_read_answers_the_summary_with_the_figure_null(
     monkeypatch.setattr(served, "served_sum", _fails)
     monkeypatch.setattr(served, "served_sums", _fails)
     monkeypatch.setattr(namespace_summary, "get_client", _SummaryCH)
+    identity_answers_nothing(monkeypatch)
+    identity_has_time(monkeypatch)
 
     async def read() -> tuple[Any, Any, Any, list[str]]:
         single = await served_reads.served_7d("o", "team")

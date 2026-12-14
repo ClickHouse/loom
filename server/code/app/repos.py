@@ -32,6 +32,7 @@ from server.knowledge.domain import mark_notes
 from server.observability import degradations
 from server.operations.base import Role, grant_rank, rank_role
 from server.operations.read_projection import project_rows
+from server.settings import settings
 
 logger = logging.getLogger(__name__)
 
@@ -73,7 +74,7 @@ async def handle_code_repos(input: CodeReposInput) -> CodeReposOutput:
     await _stamp_groups(out)
     set_code_span_attributes(results=len(out), consumer=input.consumer)
     project_rows(out, CodeRepoSummary, input.fields, always=CODE_REPOS_ALWAYS)
-    return CodeReposOutput(repos=out)
+    return CodeReposOutput(repos=out, self_service=settings.code_self_service_enabled)
 
 
 async def _stamp_groups(rows: list[Any]) -> None:

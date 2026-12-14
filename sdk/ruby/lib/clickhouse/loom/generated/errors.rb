@@ -560,7 +560,7 @@ module ClickHouse
       CODE = "KNOWN_AS_OF_IN_FUTURE"
     end
 
-    # `LOCKED`: HTTP 423. 423 — nothing was stored because what the call changes is locked: a memory under a lock (only its user unlocks it), or a document mirrored from a repository file (edit that file and commit).
+    # `LOCKED`: HTTP 423. 423 — nothing was stored because what the call changes is locked: a memory under a lock (only its user unlocks it), a document mirrored from a repository file (edit that file and commit), or a…
     class Locked < Error
       CODE = "LOCKED"
     end
@@ -918,6 +918,11 @@ module ClickHouse
     # `REPO_FROM_CONFIG`: Server code
     class RepoFromConfig < Error
       CODE = "REPO_FROM_CONFIG"
+    end
+
+    # `REPO_NAMESPACE_SHARED`: Server code
+    class RepoNamespaceShared < Error
+      CODE = "REPO_NAMESPACE_SHARED"
     end
 
     # `REPO_NOT_INDEXED`: Server code
@@ -1420,6 +1425,7 @@ module ClickHouse
       "REMOTE_REFUSED" => RemoteRefused,
       "REPO_EXISTS" => RepoExists,
       "REPO_FROM_CONFIG" => RepoFromConfig,
+      "REPO_NAMESPACE_SHARED" => RepoNamespaceShared,
       "REPO_NOT_INDEXED" => RepoNotIndexed,
       "REPO_QUOTA" => RepoQuota,
       "REQUEST_DEADLINE" => RequestDeadline,

@@ -449,3 +449,39 @@ async def test_the_fresh_slice_starts_when_the_key_read_answers(
     with degradations.scoped() as notes:
         plain = await _resolve(slow([]), "tom")
     assert plain.degraded
+
+
+async def test_the_namespace_mapping_joins_every_mapped_name_and_hides_marked_ones() -> None:
+    """The communities pass, the export and consolidation map every name through the
+    whole namespace's joins and decisions, read the decisions again sequentially when
+    the identity key is in the window, and read the degree of every name they name.
+    Fails when a join or a `same` is left out, a hidden name shows, or the decisions are
+    read only plainly in the window."""
+    modes: list[bool] = []
+    made = [_decision("same", "thomas", "ts", keep="entity"), _decision("not_entity", "misc")]
+
+    def decided(_sql: str, _params: dict[str, Any]) -> list[dict[str, Any]]:
+        modes.append(sequential_reads_active())
+        return made
+
+    joins = [
+        {
+            "mention_text": "tom",
+            "canonical_text": "thomas",
+            "strategy": "exact",
+            "confidence": 1.0,
+            "created_at": _AT,
+        }
+    ]
+    ch = (
+        RecordingCH()
+        .on("namespace_write_keys", lambda _s, p: [{"key": k} for k in p["keys"]])
+        .on("mention_text != canonical_text", joins)
+        .on("FROM loom.entity_decisions FINAL", decided)
+        .on("loom.entity_degree", lambda _s, p: [{"entity": n, "n": 1} for n in p["names"]])
+    )
+    names = await identity_app.namespace_mapping("o", "n", ch=ch)
+    assert names.display("tom") == names.display("ts") == "thomas"
+    assert names.hidden("misc") and not names.hidden("tom")
+    assert names.display("ada") == "ada"
+    assert modes == ([False, True] if settings.ch_read_your_writes else [False])
