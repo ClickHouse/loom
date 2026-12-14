@@ -14,6 +14,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from server.core.past_time import Coverage
+from server.memory.api.models_identity import IdentityEntry, OmitsEmptyIdentity
 
 _MAX_LIMIT = 500
 _DEFAULT_LIMIT = 50
@@ -86,6 +87,12 @@ class FactRow(BaseModel):
     # live: in a namespace whose memories are not linked to their triples yet, and for
     # a triple stored only as facet edges.
     stale: bool = False
+    # False when the namespace's identity joins this subject with another stored name
+    # that states a newer value of this single-valued relation: that value is current.
+    current: bool = True
+    # Why `current` is false ("identity: <subject> is the same entity as <name>"); null
+    # when it is true.
+    not_current_reason: str | None = None
 
 
 class SourceRef(BaseModel):
@@ -96,7 +103,7 @@ class SourceRef(BaseModel):
     status: str
 
 
-class FactsListOutput(BaseModel):
+class FactsListOutput(OmitsEmptyIdentity):
     # The matching triples in `sort_by` order. Without `as_of`, only the triples a live
     # memory's current value states and whose interval has not ended.
     rows: list[FactRow]
@@ -104,6 +111,9 @@ class FactsListOutput(BaseModel):
     # `object`, `entity` or `relation` stopped after testing 50 times `limit`
     # candidates with fewer than `limit` found: filter by a name for the exact list.
     truncated: bool = False
+    # One entry for each asked name the namespace's identity widened to more stored
+    # names or hides; omitted when there is none.
+    identity: list[IdentityEntry] | None = None
     # Set when `as_of` was sent: the graph is today's, filtered by that date, and keeps
     # no history, so the block is at level `today_only` and never complete.
     coverage: Coverage | None = None
@@ -136,7 +146,7 @@ class _RelatedEntity(BaseModel):
     role: Literal["subject", "object", "both"]
 
 
-class FactsRelatedOutput(BaseModel):
+class FactsRelatedOutput(OmitsEmptyIdentity):
     # `entity` canonicalised like a write, or "" when it has no canonical form.
     entity: str
     # Its type among the namespace's accepted entity types: the one the most rows gave
@@ -145,6 +155,9 @@ class FactsRelatedOutput(BaseModel):
     # Neighbours of `entity` over any relation a live memory states, by summed
     # `co_occur` descending.
     related: list[_RelatedEntity]
+    # One entry for each asked name the namespace's identity widened to more stored
+    # names or hides; omitted when there is none.
+    identity: list[IdentityEntry] | None = None
     # Set when `as_of` was sent: the graph is today's, filtered by that date, and keeps
     # no history, so the block is at level `today_only` and never complete.
     coverage: Coverage | None = None
@@ -224,7 +237,11 @@ class FactsTraverseInput(BaseModel):
 
 
 class _TraversalNode(BaseModel):
+    # The node's name: the display name of its cluster in the namespace's identity.
     entity: str
+    # The stored names of the cluster the walk reached for this node, in the order it
+    # reached them.
+    spellings: list[str] = Field(default_factory=list)
     hop: int
     cumulative_weight: float
     via_co_occur: int  # the strongest edge that brought this node in
@@ -256,7 +273,7 @@ class _TraversalNode(BaseModel):
     path: list[str] = Field(default_factory=list)
 
 
-class FactsTraverseOutput(BaseModel):
+class FactsTraverseOutput(OmitsEmptyIdentity):
     seed: str  # the seed's first spelling with edges, else its canonical form
     # Community of the seed in the latest community pass; `None` when unclustered.
     seed_community_id: int | None = None
@@ -267,6 +284,9 @@ class FactsTraverseOutput(BaseModel):
     # in the order the walk met them; empty when the policy is off or no
     # node crossed the threshold.
     hubs: list[str] = Field(default_factory=list)
+    # One entry for each asked name the namespace's identity widened to more stored
+    # names or hides; omitted when there is none.
+    identity: list[IdentityEntry] | None = None
     # Set when `as_of` was sent: the graph is today's, filtered by that date, and keeps
     # no history, so the block is at level `today_only` and never complete.
     coverage: Coverage | None = None
@@ -318,7 +338,7 @@ class _PathEdge(BaseModel):
     valid_to: datetime | None = None
 
 
-class FactsPathOutput(BaseModel):
+class FactsPathOutput(OmitsEmptyIdentity):
     entity_a: str  # canonical form searched
     # Canonical form searched for the other end.
     entity_b: str
@@ -332,6 +352,9 @@ class FactsPathOutput(BaseModel):
     # the way. False + not found = the two entities are not connected
     # within `max_hops` on qualifying edges.
     truncated: bool
+    # One entry for each asked name the namespace's identity widened to more stored
+    # names or hides; omitted when there is none.
+    identity: list[IdentityEntry] | None = None
     # Set when `as_of` was sent: the graph is today's, filtered by that date, and keeps
     # no history, so the block is at level `today_only` and never complete.
     coverage: Coverage | None = None

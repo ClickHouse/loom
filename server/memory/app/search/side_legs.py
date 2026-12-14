@@ -13,7 +13,7 @@ from server.core.ch import get_client
 from server.core.errors import VectorInputTooLargeError
 from server.core.vectors.private_first import each
 from server.memory.app.search.ann_entity_boosts import _ann_entity_boosts
-from server.memory.app.search.context import SearchContext
+from server.memory.app.search.context import SearchContext, entities_for
 from server.memory.app.search.scope import _retain_task_result
 from server.memory.app.search.vector_legs import _leg_or_empty
 from server.memory.domain.search_types import SearchHit
@@ -157,11 +157,11 @@ async def _launch_entity_summary_leg(ctx: SearchContext) -> asyncio.Task[Any] | 
     input = ctx.input
     embedder = ctx.embedder
     # PRE-BUILT entity-summary leg. When the query carries entities, fetch
-    # the offline-worker-built per-entity summaries for those entities (the entity_filter is
-    # already canonical/alias-expanded) and fold them in as source="entity_summary" ADDITIVE
-    # dense rows — RRF-fused like session summaries, NEVER pool-displacing. It is a PURE CH
-    # read of pre-built rows — NO LLM on the hot path, so the leg is latency-flat. Launched
-    # concurrently with the other legs.
+    # the offline-worker-built per-entity summaries for those entities (and, per
+    # namespace, the other names of their clusters in its identity) and fold them in as
+    # source="entity_summary" ADDITIVE dense rows — RRF-fused like session summaries,
+    # NEVER pool-displacing. It is a PURE CH read of pre-built rows — NO LLM on the hot
+    # path, so the leg is latency-flat. Launched concurrently with the other legs.
     from server.settings import settings as _es_settings
 
     # The parsed-intent entity filter (ctx.effective_entity_filter) is EMPTY on the cheap
@@ -196,7 +196,10 @@ async def _launch_entity_summary_leg(ctx: SearchContext) -> asyncio.Task[Any] | 
                     user_id=input.user_id,
                     query_vec=ctx.query_vec,
                     embedding_model=embedder.model_name,
-                    entity_filter=_es_entities,
+                    # the seeds, then the asked names' clusters in this namespace
+                    entity_filter=list(dict.fromkeys([*_es_entities, *entities_for(ctx, ns)]))[
+                        :_MAX_ENTITY_SUMMARY_SEEDS
+                    ],
                     n=_entity_summary_top_n,
                 )
 
@@ -234,7 +237,7 @@ def _launch_observation_leg(ctx: SearchContext) -> asyncio.Task[Any] | None:
                     user_id=input.user_id,
                     query_vec=ctx.query_vec,
                     embedding_model=embedder.model_name,
-                    entity_filter=ctx.effective_entity_filter,
+                    entity_filter=entities_for(ctx, ns),
                 )
 
             per_ns = await each(_observation_for_ns)(ctx.namespaces)

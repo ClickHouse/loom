@@ -11,6 +11,7 @@ from typing import Literal
 from pydantic import BaseModel, Field
 
 from server.memory.api.models_common import MemoryType, _Identity
+from server.memory.api.models_identity import IdentityEntry, OmitsEmptyIdentity
 from server.operations.base import MCP_HIDDEN
 
 
@@ -241,7 +242,7 @@ class MemoryRelatedInput(_Identity):
     memory_key: str
     # At most this many related memories (1–100), most shared entities first.
     top_k: int = Field(default=10, ge=1, le=100)
-    # Min overlapping entities to qualify. 1 = any shared entity.
+    # Min shared source entities to qualify (a cluster counts once). 1 = any shared entity.
     min_overlap: int = Field(default=1, ge=1, le=32)
 
 
@@ -249,11 +250,14 @@ class _MemoryRelatedHit(BaseModel):
     memory_key: str
     memory_type: MemoryType
     content_excerpt: str
+    # The source entities the row shares, each counted once whichever name of its
+    # cluster in the namespace's identity the row holds.
     overlap_count: int
+    # The stored names the row shares with the source entities' clusters.
     shared_entities: list[str]
 
 
-class MemoryRelatedOutput(BaseModel):
+class MemoryRelatedOutput(OmitsEmptyIdentity):
     # Live memories sharing entities with the source (the source excluded), by overlap,
     # without a match whose listed version was gone before its excerpt was read. Such a
     # match's key was written again, or erased, while the read ran.
@@ -263,6 +267,9 @@ class MemoryRelatedOutput(BaseModel):
     # Reason code when results=[] for a precondition (not an empty result set):
     # "source_not_found" | "source_has_no_entities".
     reason: str = ""
+    # The source entities the namespace's identity widened to more stored names, or
+    # that a person hides (they share nothing); omitted otherwise.
+    identity: list[IdentityEntry] | None = None
 
 
 class MemoryLinkInput(BaseModel):

@@ -1205,7 +1205,7 @@ module ClickHouse
       CODE = "VALIDATION_FAILED"
     end
 
-    # `VECTOR_INPUT_TOO_LARGE`: HTTP 422. 422 — an entity filter exceeds 64 raw names, or its canonical aliases or summary seeds exceed 256 distinct names.
+    # `VECTOR_INPUT_TOO_LARGE`: HTTP 422. 422 — an entity filter exceeds 64 raw names, or its summary seeds exceed 256 distinct names.
     class VectorInputTooLarge < Error
       CODE = "VECTOR_INPUT_TOO_LARGE"
     end

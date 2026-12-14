@@ -1120,6 +1120,7 @@ async def _services(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.app import entity_communities as EC
     from server.memory.app import entity_resolution as ER
     from server.memory.app import extraction_queue as EQ
+    from server.memory.app import identity as IDN
     from server.memory.app import namespace_retrieval_defaults as RD
     from server.memory.app import procedure_ledger as PL
     from server.memory.app import projection_failures as PF
@@ -1189,7 +1190,10 @@ async def _services(ch: RecordingCH, c: dict[str, Any]) -> None:
     # a tested namespace whose read found no pair: the probe, then the removal
     await EC.has_pass(ch, ORG, NS)
     await EC.retire_passes(ch, ORG, NS)
-    await ER.lookup_canonical_entities(ch, org=ORG, namespaces=[NS], entity_texts=["Nate"])
+    # a name-matching read's identity: the gather's rounds, the far side, a search's names
+    nate = await IDN.resolve(ORG, NS, ["Nate"], op="memory.timeline", ch=ch)
+    await IDN.hidden_among(nate, ["sam"], op="memory.timeline", ch=ch)
+    await IDN.search_names(ORG, [NS, "n2"], ["Nate"], op="memory.search", ch=ch)
     await ER.resolve_entities_for_write(ch, org=ORG, namespace=NS, entity_texts=["Nate"])
     await DC.neighbours(
         ch, org=ORG, namespace=NS, agent=AGENT, user_id="alice", session_id="s1", at=_DT
@@ -1244,7 +1248,7 @@ async def _services(ch: RecordingCH, c: dict[str, Any]) -> None:
     await fetch_timeline(
         org=ORG,
         namespace=NS,
-        entity="nate" if f else "",
+        entities=["nate"] if f else (),
         tags=["ops"] if f else None,
         memory_key_prefix="user_" if f else "",
         since=_DT if f else None,

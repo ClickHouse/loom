@@ -30,6 +30,8 @@ from server.memory.api.models_facts import (
     _RelatedEntity,
     _TraversalNode,
 )
+from server.memory.app import identity as identity_app
+from server.memory.app.identity import EntityIdentity
 from server.memory.domain.graph_quality import entity_spellings
 from server.memory.store import entity_type_rows, fact_relations
 from server.memory.store.fact_graph import (
@@ -106,28 +108,33 @@ async def _reads_own_graph_writes[T](
     return await read()
 
 
-def _list_filters(input: FactsListInput) -> tuple[list[str], dict[str, Any], str] | None:
+def _asked(input: FactsListInput) -> dict[str, str]:
+    """The names a `facts.list` filters by, by parameter. `entity` ORs across subject and
+    object; when set it overrides them, so the caller cannot write a contradictory
+    filter set."""
+    if input.entity is not None:
+        return {"ent": input.entity}
+    return {
+        n: raw for n, raw in (("subj", input.subject), ("obj", input.object)) if raw is not None
+    }
+
+
+def _list_filters(
+    input: FactsListInput, identity: EntityIdentity
+) -> tuple[list[str], dict[str, Any], str] | None:
     """(the predicates over a relation's raw rows, their parameters, the test of its
-    summed rows) of a `facts.list`, or None when a name it filters by has no canonical
-    form: such a name is no node, and nothing can match it."""
+    summed rows) of a `facts.list`, or None when a name it filters by matches no stored
+    name: one with no canonical form is no node, and a hidden one is no entity."""
     where = ["org = {org:String}", "namespace = {ns:String}"]
     params: dict[str, Any] = {"org": input.org, "ns": input.namespace, "lim": input.limit + 1}
-    # `entity` ORs across subject and object. When set, it overrides them, so the caller
-    # cannot write a contradictory filter set. A name matches every spelling a stored
+    # A name matches its cluster in the namespace's identity, in every spelling a stored
     # node can have for it (`entity_spellings`): "repos" finds "repo", "Tomas" a row an
-    # older version stored as "toma".
-    names = (
-        {"ent": input.entity}
-        if input.entity is not None
-        else {"subj": input.subject, "obj": input.object}
-    )
+    # older version stored as "toma", "sarah" a row stored under "sarah chen" joined to it.
     column = {"subj": "subject", "obj": "object"}
-    for name, raw in names.items():
-        if raw is None:
-            continue
-        if not (spellings := entity_spellings(raw)):
+    for name, raw in _asked(input).items():
+        if not (names := identity.matching(raw)):
             return None
-        params[name] = spellings
+        params[name] = list(names)
         where.append(
             "(subject IN {ent:Array(String)} OR object IN {ent:Array(String)})"
             if name == "ent"
@@ -156,11 +163,15 @@ def _list_filters(input: FactsListInput) -> tuple[list[str], dict[str, Any], str
 
 
 async def _facts_list(input: FactsListInput) -> FactsListOutput:
-    filters = _list_filters(input)
-    if filters is None:
-        return FactsListOutput(rows=[])
-    where, params, having = filters
+    asked = list(_asked(input).values())
     ch = get_client()
+    identity = await identity_app.resolve(input.org, input.namespace, asked, op="facts.list", ch=ch)
+    identity_app.note_capped("facts.list", identity, asked)
+    block = identity.block() or None
+    filters = _list_filters(input, identity)
+    if filters is None:
+        return FactsListOutput(rows=[], identity=block)
+    where, params, having = filters
     supported = await _needs_support(input.org, input.namespace)
     cut_short = False
     if supported:
@@ -182,7 +193,7 @@ async def _facts_list(input: FactsListInput) -> FactsListOutput:
         sql = fact_relations.list_sql(where, having=having, sort_by=input.sort_by)
         rows = await ch.query_all(sql, params=params)
     has_more = len(rows) > input.limit
-    page = rows[: input.limit]
+    page = await _visible(rows[: input.limit], identity, op="facts.list", ch=ch)
 
     types = await _types_of(
         ch, input, {str(r[side]) for r in page for side in ("subject", "object")}, op="facts.list"
@@ -225,7 +236,49 @@ async def _facts_list(input: FactsListInput) -> FactsListOutput:
             stale=unbacked and triple_is_stale([ref.status for ref in refs]),
         )
 
-    return FactsListOutput(rows=[_row(r) for r in page], truncated=has_more or cut_short)
+    served = [_row(r) for r in page]
+    await _one_current_across_names(input, served, identity)
+    return FactsListOutput(rows=served, truncated=has_more or cut_short, identity=block)
+
+
+async def _visible(
+    rows: list[dict[str, Any]], identity: EntityIdentity, *, op: str, ch: Any
+) -> list[dict[str, Any]]:
+    """`rows` without the relations whose subject or object a person hides."""
+    hidden = await identity_app.hidden_among(
+        identity, {str(r[side]) for r in rows for side in ("subject", "object")}, op=op, ch=ch
+    )
+    return [r for r in rows if str(r["subject"]) not in hidden and str(r["object"]) not in hidden]
+
+
+async def _one_current_across_names(
+    input: FactsListInput, rows: list[FactRow], identity: EntityIdentity
+) -> None:
+    """Mark older values of a single-valued relation that the identity joins under one
+    entity as not current: for each (cluster, relation), the value seen last stays
+    current, and a different value stated under another stored name of the cluster is
+    `current: false`, with the reason. Rows are served under their stored names and
+    nothing is written."""
+    from server.identity.app.namespace_ontology import load_relation_cardinality
+    from server.memory.domain.graph_quality import is_single_valued_relation
+
+    groups: dict[tuple[str, str], list[FactRow]] = {}
+    for row in rows:
+        if row.subject in identity.by_name:
+            groups.setdefault((identity.display(row.subject), row.relation), []).append(row)
+    joined = {k: g for k, g in groups.items() if len({r.subject for r in g}) > 1}
+    if not joined:
+        return
+    declared = await load_relation_cardinality(input.org, input.namespace)
+    for (display, relation), group in joined.items():
+        if not is_single_valued_relation(relation, declared):
+            continue
+        newest = max(group, key=lambda r: (r.last_seen, r.subject))
+        for row in group:
+            if row.subject != newest.subject and row.object != newest.object:
+                other = display if display != row.subject else newest.subject
+                row.current = False
+                row.not_current_reason = f"identity: {row.subject} is the same entity as {other}"
 
 
 def _triple_of(r: Mapping[str, Any]) -> tuple[str, str, str]:
@@ -317,10 +370,18 @@ async def _facts_related(input: FactsRelatedInput) -> FactsRelatedOutput:
     if not spellings:
         return FactsRelatedOutput(entity="", related=[])  # no canonical form, no node
     ch = get_client()
+    identity = await identity_app.resolve(
+        input.org, input.namespace, [input.entity], op="facts.related", ch=ch
+    )
+    identity_app.note_capped("facts.related", identity, [input.entity])
+    block = identity.block() or None
+    names = identity.matching(input.entity)
+    if not names:
+        return FactsRelatedOutput(entity=spellings[0], related=[], identity=block)
     params: dict[str, Any] = {
         "org": input.org,
         "ns": input.namespace,
-        "ent": spellings,
+        "ent": list(names),
         "lim": input.top_k,
     }
     if input.as_of is not None:
@@ -331,15 +392,22 @@ async def _facts_related(input: FactsRelatedInput) -> FactsRelatedOutput:
         rows = await _supported_rows(ch, "facts.related", first, second, params)
     else:
         rows = await ch.query_all(fact_relations.related_sql(past=past), params=params)
+    hidden = await identity_app.hidden_among(
+        identity, {str(r["neighbor"]) for r in rows}, op="facts.related", ch=ch
+    )
     related = [
         _RelatedEntity(entity=str(r["neighbor"]), co_occur=int(r["co_occur"]), role=r["role"])
         for r in rows
+        if str(r["neighbor"]) not in hidden
     ]
 
     # The type of the entity returned: another spelling can be another entity ("mar").
     types = await _types_of(ch, input, spellings[:1], op="facts.related")
     return FactsRelatedOutput(
-        entity=spellings[0], entity_type=types.get(spellings[0], ""), related=related
+        entity=spellings[0],
+        entity_type=types.get(spellings[0], ""),
+        related=related,
+        identity=block,
     )
 
 
@@ -544,9 +612,36 @@ async def _handle_facts_traverse_uncached(input: FactsTraverseInput) -> FactsTra
     # possessives stripped, head noun singularised, first person -> "user"), exactly as
     # facts.path does: a bare lower() would make "Alice's" and "The user" miss the rows
     # written for "alice" and "user", and memory.ask's expansion step passes seeds in the
-    # question's own words. The walk leaves from every spelling a node can have for it.
+    # question's own words. The walk leaves from every name of the seed's cluster in the
+    # namespace's identity, in every spelling a node can have for it.
     raw = input.seed_entity.strip().lower()
     spellings = entity_spellings(input.seed_entity) or [raw]
+    identity = await identity_app.resolve(
+        input.org,
+        input.namespace,
+        [input.seed_entity],
+        slice_s=identity_app.SLICE_WALK_S,
+        op="facts.traverse",
+        ch=ch,
+    )
+    identity_app.note_capped("facts.traverse", identity, [input.seed_entity])
+    block = identity.block() or None
+    if identity.hidden(spellings[0]):
+        return FactsTraverseOutput(seed=spellings[0], nodes=[], identity=block)
+    seeds = list(identity.matching(input.seed_entity)) or spellings
+
+    async def see(names: list[str]) -> dict[str, tuple[str, ...]]:
+        """Each name a hop reached with its cluster's names, the display name first;
+        the hidden ones left out. One more round of the identity for each hop."""
+        nonlocal identity
+        identity = await identity_app.widen(identity, names, op="facts.traverse", ch=ch)
+        hidden = await identity_app.hidden_among(identity, names, op="facts.traverse", ch=ch)
+        return {
+            n: tuple(dict.fromkeys((identity.display(n), *identity.names_for(n))))
+            for n in names
+            if n not in hidden
+        }
+
     params: dict[str, Any] = {
         "org": input.org,
         "ns": input.namespace,
@@ -602,7 +697,7 @@ async def _handle_facts_traverse_uncached(input: FactsTraverseInput) -> FactsTra
     hub_degree, hub_share = _hub_policy_for(input)
     seed, nodes, truncated, hubs = await _walk(
         _hop,
-        seed_spellings=spellings,
+        seed_spellings=seeds,
         max_hops=int(input.max_hops),
         max_nodes=int(input.max_nodes),
         hub_fn=(
@@ -610,10 +705,16 @@ async def _handle_facts_traverse_uncached(input: FactsTraverseInput) -> FactsTra
             if (hub_degree or hub_share)
             else None
         ),
+        see=see,
     )
     seed_cid = await _colour_by_community(ch, input.org, input.namespace, seed, nodes)
     return FactsTraverseOutput(
-        seed=seed, seed_community_id=seed_cid, nodes=nodes, truncated=truncated, hubs=hubs
+        seed=seed,
+        seed_community_id=seed_cid,
+        nodes=nodes,
+        truncated=truncated,
+        hubs=hubs,
+        identity=block,
     )
 
 
@@ -707,23 +808,32 @@ async def _walk(
     max_hops: int,
     max_nodes: int,
     hub_fn: Any = None,
+    see: Callable[[list[str]], Awaitable[Mapping[str, tuple[str, ...]]]] | None = None,
 ) -> tuple[str, list[Any], bool, list[str]]:
-    """The hop loop of facts.traverse: the first hop leaves from every spelling of the
-    seed at once (each one a parent, none of them reported as a node), then the walk
-    expands frontier by frontier until max_hops, an empty frontier, or the node ceiling.
-    Returns (the seed: the first spelling with an edge, else the first; nodes ordered by
-    hop then weight; truncated; hubs). A path starts at the spelling its first edge is
-    stored on, which is another entity when two names share a spelling ("mars", "mar").
+    """The hop loop of facts.traverse: the first hop leaves from every name of the seed
+    at once (each one a parent, none of them reported as a node), then the walk expands
+    frontier by frontier until max_hops, an empty frontier, or the node ceiling.
+    Returns (the seed: the first name with an edge, else the first; nodes ordered by
+    hop then weight; truncated; hubs). A path starts at the stored name its first edge
+    is stored on, which is another entity when two names share a spelling ("mars",
+    "mar").
 
     `hub_fn`, when given, takes the hop's new (entity, via_co_occur) pairs and names which
     are hubs, with every node's degree; hubs are reported like any other node but leave the
     frontier, so the walk does not continue through them. The seed is never asked about: the
-    caller chose it. None = every node expands."""
+    caller chose it. None = every node expands.
+
+    `see`, when given, maps each name a hop reached to its cluster's names, the display
+    name first, and leaves out the hidden ones: a hidden name is no node, and the names
+    of one cluster are one node, shown under the display name and listing the stored
+    names the walk reached in `spellings`. The cluster's other names join the frontier
+    and are not reported again."""
 
     rows: list[dict[str, Any]] = await hop_fn(list(seed_spellings), list(seed_spellings))
     with_edges = {str(r["src"]) for r in rows}
     seed = next((s for s in seed_spellings if s in with_edges), seed_spellings[0])
     nodes: list[Any] = []
+    by_entity: dict[str, Any] = {}
     hubs: list[str] = []
     visited: list[str] = list(seed_spellings)
     weight_of: dict[str, float] = dict.fromkeys(seed_spellings, 1.0)
@@ -732,56 +842,69 @@ async def _walk(
     capped = False
     while True:
         new_rows = _new_nodes(rows, seen=weight_of)
+        names: Mapping[str, tuple[str, ...]] = {}
+        if see is not None and new_rows:
+            names = await see([str(r["dst"]) for r in new_rows])
+            new_rows = [r for r in new_rows if str(r["dst"]) in names]
         room = max_nodes - len(nodes)
         capped = len(new_rows) > room
         kept = new_rows[: max(0, room)]
-        held: set[str] = set()
-        # Degrees the hop SQL joined; None = not joined.
-        degree_of: dict[str, int] = {
-            str(r["dst"]): int(r["degree"]) for r in kept if r.get("degree") is not None
-        }
-        if hub_fn is not None and kept:
-            held, more = await hub_fn(
-                [
-                    (str(r["dst"]), int(r["pair_co_occur"]), degree_of.get(str(r["dst"])))
-                    for r in kept
-                ]
-            )
-            held = set(held)
-            degree_of.update(more)
+        held, degree_of = await _hubs_of(kept, hub_fn)
         frontier: list[str] = []
         for r in kept:
             parent, dst = str(r["src"]), str(r["dst"])
+            cluster = names.get(dst, (dst,))
+            entity, reached = cluster[0], tuple(dict.fromkeys((dst, *cluster)))
+            if entity in by_entity:
+                # another name of a cluster this hop already made a node
+                by_entity[entity].spellings.append(dst)
+                continue
             cw = weight_of.get(parent, 1.0) + 1.0 / float(hop)
             path = [*path_of.get(parent, [parent]), dst]
-            weight_of[dst] = cw
-            path_of[dst] = path
-            visited.append(dst)
+            for name in reached:
+                if name not in weight_of:
+                    weight_of[name] = cw
+                    path_of[name] = path
+                    visited.append(name)
             held_here = dst in held
             if held_here:
-                hubs.append(dst)
+                hubs.append(entity)
             else:
-                frontier.append(dst)
-            nodes.append(
-                _TraversalNode(
-                    entity=dst,
-                    hop=hop,
-                    cumulative_weight=cw,
-                    via_co_occur=int(r["pair_co_occur"]),
-                    via_relation=str(r.get("relation") or ""),
-                    via_direction=str(r.get("direction") or ""),
-                    via_provenance=str(r.get("provenance") or ""),
-                    hub=held_here,
-                    degree=int(degree_of.get(dst, 0)),
-                    path=path,
-                )
+                frontier.extend(n for n in reached if n not in frontier)
+            node = _TraversalNode(
+                entity=entity,
+                spellings=[dst],
+                hop=hop,
+                cumulative_weight=cw,
+                via_co_occur=int(r["pair_co_occur"]),
+                via_relation=str(r.get("relation") or ""),
+                via_direction=str(r.get("direction") or ""),
+                via_provenance=str(r.get("provenance") or ""),
+                hub=held_here,
+                degree=int(degree_of.get(dst, 0)),
+                path=path,
             )
+            by_entity[entity] = node
+            nodes.append(node)
         if capped or not frontier or hop >= max_hops:
             break
         hop += 1
         rows = await hop_fn(frontier, visited)
     nodes.sort(key=lambda n: (n.hop, -n.cumulative_weight, n.entity))
     return seed, nodes, capped, hubs
+
+
+async def _hubs_of(kept: list[dict[str, Any]], hub_fn: Any) -> tuple[set[str], dict[str, int]]:
+    """The hubs among a hop's kept rows and every node's degree: the degrees the hop SQL
+    joined, and those `hub_fn` read. No hub without `hub_fn`."""
+    degree_of = {str(r["dst"]): int(r["degree"]) for r in kept if r.get("degree") is not None}
+    if hub_fn is None or not kept:
+        return set(), degree_of
+    held, more = await hub_fn(
+        [(str(r["dst"]), int(r["pair_co_occur"]), degree_of.get(str(r["dst"]))) for r in kept]
+    )
+    degree_of.update(more)
+    return set(held), degree_of
 
 
 async def _colour_by_community(
@@ -836,36 +959,61 @@ async def _facts_path(input: FactsPathInput) -> FactsPathOutput:
     typed or not, reads with sequential consistency inside the replication window after
     the namespace's last graph write, as a walk does.
     """
-    a_spellings = entity_spellings(input.entity_a) or [input.entity_a.strip().lower()]
-    b_spellings = entity_spellings(input.entity_b) or [input.entity_b.strip().lower()]
-    a_text, b_text = a_spellings[0], b_spellings[0]
-    if a_text == b_text:
-        return FactsPathOutput(
-            entity_a=a_text,
-            entity_b=b_text,
-            found=True,
-            path=[a_text],
-            edges=[],
-            hops=0,
-            truncated=False,
-        )
-
     return await _reads_own_graph_writes(
-        "facts.path",
-        input.org,
-        input.namespace,
-        lambda: _path_search(input, a_spellings, b_spellings),
+        "facts.path", input.org, input.namespace, lambda: _path_between(input)
     )
 
 
+async def _path_between(input: FactsPathInput) -> FactsPathOutput:
+    """`_facts_path` once the graph projections in flight landed: each end is its
+    cluster in the namespace's identity, and a hidden end is no node."""
+    a_spellings = entity_spellings(input.entity_a) or [input.entity_a.strip().lower()]
+    b_spellings = entity_spellings(input.entity_b) or [input.entity_b.strip().lower()]
+    a_text, b_text = a_spellings[0], b_spellings[0]
+    asked = [input.entity_a, input.entity_b]
+    identity = await identity_app.resolve(
+        input.org,
+        input.namespace,
+        asked,
+        slice_s=identity_app.SLICE_WALK_S,
+        op="facts.path",
+        ch=get_client(),
+    )
+    identity_app.note_capped("facts.path", identity, asked)
+    block = identity.block() or None
+    a_names = list(identity.matching(input.entity_a)) or a_spellings
+    b_names = list(identity.matching(input.entity_b)) or b_spellings
+    ends = FactsPathOutput(
+        entity_a=a_text,
+        entity_b=b_text,
+        found=False,
+        path=[],
+        edges=[],
+        hops=0,
+        truncated=False,
+        identity=block,
+    )
+    if identity.hidden(a_text) or identity.hidden(b_text):
+        return ends
+    if identity.display(a_text) == identity.display(b_text):
+        # one canonical form, or one cluster: one entity, a zero-hop path
+        return ends.model_copy(update={"found": True, "path": [a_text]})
+    return await _path_search(input, a_names, b_names, identity)
+
+
 async def _path_search(
-    input: FactsPathInput, a_spellings: list[str], b_spellings: list[str]
+    input: FactsPathInput,
+    a_spellings: list[str],
+    b_spellings: list[str],
+    identity: EntityIdentity,
 ) -> FactsPathOutput:
     """The search of `_facts_path` between two different entities, each given as the
-    spellings a stored node can have for its name, the canonical form first."""
+    names of its cluster, every spelling a stored node can have for them included, the
+    canonical form first. A name a person hides is crossed by no path."""
     from server.memory.domain import graph_path as gp
 
     a_text, b_text = a_spellings[0], b_spellings[0]
+    block = identity.block() or None
 
     ch = get_client()
     params: dict[str, Any] = {
@@ -921,7 +1069,10 @@ async def _path_search(
             rows = await ch.query_all(frontier_sql, params=at)
         if any(int(r.get("degree") or 0) > int(input.top_k_per_hop) for r in rows):
             trimmed = True
-        new = gp.absorb(side, rows)
+        hidden = await identity_app.hidden_among(
+            identity, {str(r["dst"]) for r in rows}, op="facts.path", ch=ch
+        )
+        new = gp.absorb(side, [r for r in rows if str(r["dst"]) not in hidden])
         hops_explored += 1
         other = b if side is a else a
         hit = gp.meet(a, b, (n for n in new if n in other.visited))
@@ -946,6 +1097,7 @@ async def _path_search(
                 ],
                 hops=len(edges),
                 truncated=False,
+                identity=block,
             )
     exhausted_budget = bool(a.frontier and b.frontier)
     return FactsPathOutput(
@@ -956,6 +1108,7 @@ async def _path_search(
         edges=[],
         hops=hops_explored,
         truncated=exhausted_budget or trimmed,
+        identity=block,
     )
 
 

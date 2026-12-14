@@ -43,7 +43,6 @@ def install_search_fakes(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     import server.core.ch as ch_mod
     import server.llm.client as llm_client
     import server.memory.app.embedder_calibration as ec
-    import server.memory.app.entity_resolution as er
     import server.memory.app.rerank as rerank_mod
     import server.memory.app.retrieval as msearch
     import server.memory.app.search_llm as sllm
@@ -99,12 +98,22 @@ def install_search_fakes(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
 
     monkeypatch.setattr(sllm, "extract_query_triples_llm", fake_query_triples)
 
-    async def fake_lookup(
-        ch: Any, *, org: str, namespaces: list[str], entity_texts: list[str]
-    ) -> list[str]:
-        return list(entity_texts)
-
-    monkeypatch.setattr(er, "lookup_canonical_entities", fake_lookup)
+    pass_names_through(monkeypatch)
     monkeypatch.setattr(llm_client, "get_llm_client", lambda: _FakeLLM())
     monkeypatch.setattr(llm_client, "get_llm_client_for_model", lambda *a, **k: _FakeLLM())
     return state
+
+
+def pass_names_through(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The search's identity read answers the asked names as given, in every namespace."""
+    from server.memory.app import identity as identity_app
+
+    async def fake_names(
+        org: str, namespaces: list[str], asked: list[str], *, op: str, ch: Any = None
+    ) -> tuple[dict, dict]:
+        return (
+            {ns: identity_app.EntityIdentity(org, ns, asked=tuple(asked)) for ns in namespaces},
+            {ns: list(asked) for ns in namespaces},
+        )
+
+    monkeypatch.setattr(identity_app, "search_names", fake_names)

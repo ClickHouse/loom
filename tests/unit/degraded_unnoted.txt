@@ -400,6 +400,7 @@ server/memory/app/handlers.py::handle_memory_touch::1                           
 server/memory/app/high_fence.py::_settled_fence::1                                     write
 server/memory/app/high_fence.py::fence_committed::1                                    write
 server/memory/app/high_fence.py::recheck_live_vectors::1                               write
+server/memory/app/identity.py::resolve_many.in_window::1                               full_answer_fallback  # an unread identity key reads the decisions with sequential consistency, as inside the window
 server/memory/app/inline_records.py::_write_inline_record_projection::1                write
 server/memory/app/inspect.py::_record_exposure::1                                      telemetry
 server/memory/app/intent_marks.py::flush::1                                            write

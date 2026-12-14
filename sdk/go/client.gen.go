@@ -1604,6 +1604,12 @@ type HookDocumentRow = wire.HookDocumentRow
 // HookMarkRow is a model used by Loom operations.
 type HookMarkRow = wire.HookMarkRow
 
+// IdentityDecisionRef is a model used by Loom operations.
+type IdentityDecisionRef = wire.IdentityDecisionRef
+
+// IdentityEntry is a model used by Loom operations.
+type IdentityEntry = wire.IdentityEntry
+
 // InboxCount is a model used by Loom operations.
 type InboxCount = wire.InboxCount
 

@@ -290,6 +290,33 @@ other spellings of it that the namespace holds, and so do the subject and catego
 `entity_type` that `facts.related` returns is the type of the canonical form alone: a node stored without the name's
 final "s" (`toma`) gives `Tomas` its neighbours and no type, until a write types `tomas`.
 
+### A name's cluster
+
+Each of those reads, and `memory.related` and `memory.search`, matches a name's cluster in the namespace's identity:
+the stored names the alias map joins to it, followed for at most three hops, together with the identity decisions
+recorded for the namespace (`loom.entity_decisions`). A `same` decision joins two clusters, a `different` decision
+separates two names whatever the map says, and a `not_entity` decision hides a name: a read matches nothing for it,
+and the relations, neighbours and nodes that name it are left out. Memory rows that name a hidden name are still
+served by their text. A map row between two identifiers that name different things (`file-1` and `file-2`, two
+commits) joins nothing until a `same` decision joins them. The identity is read at every call, beside the read's own
+statements; nothing is kept between calls.
+
+The answer names what the identity did in an `identity` list, left out when empty: one entry for each asked name
+it widened to more stored names (its `display_name`, up to 10 of the stored names it matched by graph degree, their
+count, and the `same` decision that joined it, if any), and one with `hidden: true` for each asked name a person
+hides. A search lists them per namespace, and each hit that matched through another name of the cluster says which
+in `entity_via`. Under a token whose read scope is narrowed to a user or a session, an entry names only the asked
+name and the stored names the answer's own rows matched. A cluster matches at most 256 stored names, the asked
+name first; past that the read matches the first 256 and lists `identity_capped` in `degraded`. When the identity
+cannot be read in its time slice (10 ms for a list, 20 ms for a walk or a path, each times
+`LOOM_LATENCY_BUDGET_MULTIPLIER`), the read matches each name as written and lists `identity_unavailable`.
+
+Rows keep the names they were stored under. In `facts.list`, a single-valued relation stated under two names of one
+cluster keeps the value seen last current; the other values carry `current: false` and a `not_current_reason`
+naming the join. `facts.traverse` reports the names of one cluster as one node, under the cluster's display name,
+with the stored names it reached in `spellings`, and `facts.path` reads two names of one cluster as one entity, a
+zero-hop path. `memory.related` counts a source entity once, whichever name of its cluster a row shares.
+
 ### `facts.list`
 
 Unfiltered, it returns the top triples by `co_occur`; `sort_by="recency"` orders by `last_seen`.
@@ -563,7 +590,8 @@ every walk makes one partial pass a walk: the streak never reaches three, so the
 - **A new value closes an older one only under the same spelling of the subject.** A single-valued fact about `Tomas`
   leaves open the value a row holds for `toma`, and one about `repos` the value held for `repo`: a spelling that a
   lookup also tries is no proof of one entity. `facts.list` by the name returns both values until the row that
-  states the older one is superseded, expires or is deleted.
+  states the older one is superseded, expires or is deleted. Under two names the identity joins, the older value is
+  served with `current: false` ([a name's cluster](#a-names-cluster)); no row is closed.
 
 ## Related
 

@@ -12,6 +12,12 @@ from typing import Any
 import pytest
 
 from server.memory.domain import graph_path as gp
+from tests.unit.ch_fake import identity_answers_nothing
+
+
+@pytest.fixture(autouse=True)
+def _no_identity(monkeypatch: pytest.MonkeyPatch) -> None:
+    identity_answers_nothing(monkeypatch)
 
 
 def _row(src: str, dst: str, co: int = 1, rel: str = "", direction: str = "", degree: int = 1):

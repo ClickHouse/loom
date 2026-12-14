@@ -16,6 +16,7 @@ from server.memory.api.models_search import MemorySearchInput, TermLegStatus, _M
 
 if TYPE_CHECKING:
     from server.embedding import Embedder
+    from server.memory.app.identity import EntityIdentity
     from server.memory.app.search.budget import SearchBudget
     from server.memory.domain.query_intent import QueryIntent
     from server.memory.domain.query_planner import MemorySearchPlan
@@ -77,6 +78,10 @@ class SearchContext:
 
     # The set-question instance phrases (plan phase 6); each runs as a supplemental leg.
     set_expansion_phrases: list[str] = field(default_factory=list)
+    # Per namespace: the identity of the asked names there, and the names its legs bind
+    # (`identity.search_names`); empty without asked names.
+    identity_by_ns: dict[str, EntityIdentity] = field(default_factory=dict)
+    entity_filter_by_ns: dict[str, list[str]] = field(default_factory=dict)
     # --- graph-mode expansion maps (built once, then read) ---
     graph_expanded_by_ns: dict[str, list[str]] = field(default_factory=dict)
     # neighbour -> [seed, ..., neighbour] per namespace; filled by fetch_graph_neighbors
@@ -124,3 +129,9 @@ class SearchContext:
     # The recall-credit verdict for this read (`credited` | `not_credited (<reason>)`), None
     # when auto_touch was off or nothing was served; rides the response as `reinforcement`.
     recall_credit: str | None = None
+
+
+def entities_for(ctx: SearchContext, ns: str) -> list[str]:
+    """The entity names a leg reading `ns` binds: its namespace's names, else the asked
+    names."""
+    return ctx.entity_filter_by_ns.get(ns, ctx.effective_entity_filter)

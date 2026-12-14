@@ -45,9 +45,9 @@ class ValidationError(LoomServerError):
 
 
 class VectorInputTooLargeError(ValidationError):
-    """422 — an entity filter exceeds 64 raw names, or its canonical aliases or
-    summary seeds exceed 256 distinct names. Narrow the query or filter; entity
-    names are never truncated."""
+    """422 — an entity filter exceeds 64 raw names, or its summary seeds exceed 256
+    distinct names. Narrow the query or filter; the names asked are never truncated
+    (a name's cluster above 256 names is cut, noted `identity_capped`)."""
 
     code = "VECTOR_INPUT_TOO_LARGE"
     status_code = 422

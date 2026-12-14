@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Any
 from server.core.ch import get_client
 from server.core.errors import VectorInputTooLargeError
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
+from server.memory.app import identity as identity_app
 from server.memory.app.search.budget import SearchBudget
 from server.memory.app.search.context import SearchContext
 from server.memory.app.search.embed import _bounded_embed
@@ -45,23 +46,15 @@ def _read_identity(input: Any) -> dict[str, Any]:
 
 
 async def _canonical_terms(input: Any, term: str | None) -> list[str] | None:
-    """`term` through the namespace's canonical map for the derived aggregate;
-    None when there is no term or the lookup fails (the term counts unexpanded)."""
+    """`term`'s cluster in the namespace's identity for the derived aggregate, as the
+    search legs bind it; None when there is no term or it has no name (a failed identity
+    read counts the term as written)."""
     if not term:
         return None
-    from server.memory.app.entity_resolution import lookup_canonical_entities
-
-    try:
-        out = await lookup_canonical_entities(
-            get_client(), org=input.org, namespaces=[input.namespace], entity_texts=[term]
-        )
-        return out or None
-    except VectorInputTooLargeError:
-        raise
-    except Exception as e:  # noqa: BLE001 — the term counts unexpanded
-        degradations.partial("memory.search", "aggregate_unexpanded", e)
-        log.warning("derived canonical expand failed (non-fatal): %s", e)
-        return None
+    _, by_ns = await identity_app.search_names(
+        input.org, [input.namespace], [term], op="memory.search"
+    )
+    return by_ns[input.namespace] or None
 
 
 async def _predicate_verbs(ctx: SearchContext, predicate: str | None) -> list[str] | None:
