@@ -893,7 +893,7 @@ One report, with the problem, the suggested correction and the evidence, when yo
 
 The namespace's report queue, newest change first: every report for an admin, the reports you filed for anyone else.
 
-`POST /v1/knowledge.reports.list` · MCP `loom_knowledge_reports_list` · role `viewer` · write · not listed under the MCP `all` toolset
+`POST /v1/knowledge.reports.list` · MCP `loom_knowledge_reports_list` · role `viewer` · read · not listed under the MCP `all` toolset
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |

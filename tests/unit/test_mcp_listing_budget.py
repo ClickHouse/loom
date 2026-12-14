@@ -1080,8 +1080,9 @@ def test_tracker_toolset_lists_the_tracker_record_bisect_pr_check_and_impact_wit
 
 def test_marked_fields_are_unlisted_but_still_accepted():
     """A field carrying MCP_HIDDEN is absent from every listed
-    schema, the op's model still validates it (HTTP / SDK / MCP by name), and
-    nothing a curated description or skill tells an agent to pass is marked."""
+    schema, the op's model still validates it (HTTP / SDK / MCP by name), and the
+    fields of `keep` stay listed. A marked field a skill names is one
+    `HELP_ONLY_ARGS` puts in the `loom_op` help row."""
     from server.operations.base import MCP_HIDDEN
 
     # `all` lists every core tool plus the stable surface.
@@ -1107,7 +1108,8 @@ def test_marked_fields_are_unlisted_but_still_accepted():
         {"org": "o", "namespace": "n", "query": "q", "kind_prior": "flat", "vector_shortlist": 50}
     )
     assert m.kind_prior == "flat" and m.vector_shortlist == 50
-    # the fields a description or a skill names stay listed
+    # these fields, each named by a description or a skill, stay listed; a marked field
+    # a skill names is in the help row instead (`HELP_ONLY_ARGS`)
     keep = {
         "code.grep": {"include_lessons"},
         "code.search": {"query", "expand", "namespaces", "top_k", "cursor"},

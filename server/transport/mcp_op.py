@@ -74,14 +74,16 @@ def _required(op: Any) -> list[str]:
 
 
 def _row(op: Any, purpose: str | None = None) -> dict[str, Any]:
-    """One catalog row: the op, its required AND optional args (a help call
-    names every arg, so the call after it needs no second help), and a line of
-    purpose."""
+    """One catalog row: the op, its required AND optional args, and a line of purpose.
+    The row names every arg the listed schema has, then the hidden ones
+    `HELP_ONLY_ARGS` names, so the call after a help call needs no second help."""
     from server.transport.arg_feedback import optional_args, shaped
+    from server.transport.mcp_descriptions import HELP_ONLY_ARGS
 
     model = op.input_model
     row: dict[str, Any] = {"op": op.name, "required": [shaped(model, n) for n in _required(op)]}
-    optional = [shaped(model, n) for n in optional_args(op)]
+    named = (*optional_args(op), *HELP_ONLY_ARGS.get(op.name, ()))
+    optional = [shaped(model, n) for n in named]
     if optional:
         row["optional"] = optional
     row["purpose"] = _purpose(op) if purpose is None else purpose
