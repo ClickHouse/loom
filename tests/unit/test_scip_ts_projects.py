@@ -635,6 +635,41 @@ def test_a_commit_that_only_retargets_a_link_an_extends_passes_changes_a_config(
     assert select_projects_for_delta(projects, changed) == []
 
 
+@pytest.mark.parametrize("edit", ["aliases", "field"])
+def test_a_workspace_package_an_extends_names_counts_the_config_its_manifest_names(
+    tmp_path: Path, edit: str
+) -> None:
+    """A bare `extends` names a workspace package, linked under node_modules, whose
+    `package.json` names its config in its `tsconfig` field: TypeScript reads that file,
+    not the package's tsconfig.json. A window that edits only its path aliases, or points
+    the field at another file, rebuilds every member, as a change to the config does."""
+    _write(tmp_path, ".gitignore", "node_modules/\n")
+    _write(tmp_path, "apps/web/tsconfig.json", json.dumps({"extends": "@org/config"}))
+    manifest = {"name": "@org/config", "tsconfig": "settings.json"}
+    _write(tmp_path, "packages/config/package.json", json.dumps(manifest))
+    aliases = {"compilerOptions": {"paths": {"@app/*": ["src/*"]}}}
+    _write(tmp_path, "packages/config/settings.json", json.dumps(aliases))
+    _write(tmp_path, "packages/config/strict.json", "{}")
+    (tmp_path / "node_modules/@org").mkdir(parents=True)
+    (tmp_path / "node_modules/@org/config").symlink_to("../../packages/config")
+    _git(tmp_path, "init", "-q")
+    _git(tmp_path, "add", "-A")
+    _git(tmp_path, "commit", "-qm", "base")
+    if edit == "aliases":
+        aliases["compilerOptions"]["paths"] = {"@app/*": ["lib/*"]}
+        _write(tmp_path, "packages/config/settings.json", json.dumps(aliases))
+    else:
+        manifest["tsconfig"] = "strict.json"
+        _write(tmp_path, "packages/config/package.json", json.dumps(manifest))
+    _git(tmp_path, "commit", "-qam", edit)
+    changed = [p for p in _git(tmp_path, "diff", "--name-only", "HEAD~1", "HEAD").split("\n") if p]
+    assert changed == [f"packages/config/{'settings' if edit == 'aliases' else 'package'}.json"]
+    extended = frozenset(_MOD.extended_configs(tmp_path))
+    assert set(changed) <= extended
+    projects = ["apps/web", "apps/admin"]
+    assert select_projects_for_delta(projects, changed, extended) == projects
+
+
 def test_a_commit_that_deletes_a_directory_link_an_extends_passes_changes_a_config(
     tmp_path: Path,
 ) -> None:

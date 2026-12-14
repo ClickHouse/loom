@@ -267,15 +267,33 @@ def _walk_references(checkout: Path, root: str, seen: set[str]) -> Iterator[tupl
 
 def _extends_candidates(config: Path, spec: str) -> list[Path]:
     """The files an `extends` entry can name, in the order TypeScript tries them: a
-    relative path, or a config under node_modules by its path."""
+    relative path, or a config under node_modules by its path, where a package's
+    `package.json` can name its config in its `tsconfig` field (`_package_config`)."""
     if spec.startswith(".") or os.path.isabs(spec):
         path = Path(os.path.normpath(os.path.join(config.parent, spec)))
         return [path, path.with_name(path.name + ".json")]
     candidates = []
     for parent in (config.parent, *config.parent.parents):
         base = parent / "node_modules" / spec
-        candidates += [base, base.with_name(base.name + ".json"), base / "tsconfig.json"]
+        candidates += [base, base.with_name(base.name + ".json")]
+        candidates += [*_package_config(base), base / "tsconfig.json"]
     return candidates
+
+
+def _package_config(package: Path) -> list[Path]:
+    """The files the `tsconfig` field of the `package.json` in `package` can name, as
+    TypeScript tries them before the package's own tsconfig.json: the path, with `.json`
+    added, and a tsconfig.json in it. None when the manifest holds no such field or cannot
+    be read."""
+    try:
+        data = json.loads((package / "package.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return []
+    field = data.get("tsconfig") if isinstance(data, dict) else None
+    if not isinstance(field, str) or not field:
+        return []
+    path = Path(os.path.normpath(package / field))
+    return [path, path.with_name(path.name + ".json"), path / "tsconfig.json"]
 
 
 def _extended_config(config: Path, spec: str) -> Path | None:
@@ -553,8 +571,23 @@ def extended_configs(checkout: Path) -> set[str]:
             base = next((path for path in candidates if path.is_file()), None)
             for path in candidates if base is None else [base]:
                 found |= _reported_names(path, checkout, root)
+            for manifest in _manifests_read(config, spec):
+                found |= _reported_names(manifest, checkout, root)
             if base is not None:
                 todo.append(base)
+    return found
+
+
+def _manifests_read(config: Path, spec: str) -> list[Path]:
+    """The `package.json` files TypeScript reads to resolve a package `extends` entry
+    (`_package_config`): one that gains, changes or drops its `tsconfig` field moves the
+    config the entry names."""
+    if spec.startswith(".") or os.path.isabs(spec):
+        return []
+    found = []
+    for parent in (config.parent, *config.parent.parents):
+        if (manifest := parent / "node_modules" / spec / "package.json").is_file():
+            found.append(manifest)
     return found
 
 
