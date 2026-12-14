@@ -85,8 +85,8 @@ _CODE_LINKS = (
 )
 
 # The parse records, anchors and marks, lightweight deletes: a user's by whole key.
-# A namespace's anchor rules go with it; a user erasure rewrites the rules rows that
-# name the user.
+# A namespace's anchor rules go with it; a user erasure rewrites the rules rows, then
+# the repository documents options, that name the user.
 _LIVING_TABLES = (
     (L, "loom.document_parses"),
     (L, "loom.document_anchors"),
@@ -94,7 +94,10 @@ _LIVING_TABLES = (
     (L, "loom.document_marks"),
     (L, "loom.document_mark_events"),
 )
-_LIVING_DOCUMENTS_USER = ("living_documents.delete", (*_LIVING_TABLES, ("OTHER", "INSERT")))
+_LIVING_DOCUMENTS_USER = (
+    "living_documents.delete",
+    (*_LIVING_TABLES, ("OTHER", "INSERT"), ("OTHER", "INSERT")),
+)
 _LIVING_DOCUMENTS_NS = ("living_documents.delete", (*_LIVING_TABLES, (L, "loom.document_rules")))
 
 # The stub answers one namespace that holds sources: its lease taken and released (every
