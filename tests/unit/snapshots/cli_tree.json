@@ -15170,6 +15170,7 @@
            "dests": [
             "help",
             "worker",
+            "failing",
             "json",
             "server_url",
             "token",
@@ -15208,6 +15209,21 @@
            "type": null,
            "required": false,
            "help": "Print this worker alone",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--failing"
+           ],
+           "dest": "failing",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "Print only the workers that are degraded or stalled, and those the server gave no state for",
            "metavar": null
           },
           {
@@ -15280,7 +15296,7 @@
        "choices_help": [
         {
          "dest": "status",
-         "help": "Print each worker's last pass, and what the retirement of source copies counted in its newest pass and over 28 days (GET /v1/admin/workers.status; platform administrator).",
+         "help": "Print each worker's state, its last pass and what the pass counted, and under the retirement of source copies its reading over 28 days (GET /v1/admin/workers.status; platform administrator).",
          "metavar": "status"
         }
        ]

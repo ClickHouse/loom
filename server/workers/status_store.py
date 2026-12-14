@@ -818,6 +818,8 @@ def merge_status(
                     "interval_seconds": r.get("interval_s") or None,
                     "disabled_reason": None,
                     "disabled_detail": None,
+                    # This build has no sentence for a worker only the store names.
+                    "description": None,
                 },
                 r,
                 reporters.get(name, set()),
@@ -849,6 +851,10 @@ def _merge_one(
         row["last_pass_status"] = str(store.get("status") or "ok")
         row["rows_written"] = int(store.get("rows_written") or 0)
         row["items_done"] = int(store.get("items_done") or 0)
+        row["items_planned"] = int(store.get("items_planned") or 0)
+        row["llm_calls"] = int(store.get("llm_calls") or 0)
+        row["spent_usd"] = float(store.get("spent_usd") or 0.0)
+        row["partial_failures"] = int(store.get("partial_failures") or 0)
         row["detail"] = str(store.get("detail") or "")
         row["reporting_from"] = str(store.get("instance_label") or "") or "unlabelled process"
         # Where the pass reached and why it ran.
@@ -865,6 +871,38 @@ def _merge_one(
         return row
     row["source"] = None
     return row
+
+
+# --------------------------------------------------------------------------- state
+
+# What `/v1/admin/workers.status` answers as a worker's `state`.
+WORKER_STATES = ("healthy", "degraded", "stalled", "disabled", "waiting")
+
+
+def worker_state(row: dict[str, Any], now: datetime) -> str:
+    """The state of one merged row at `now`, the first of these that holds: `disabled`
+    (the worker is off in this process), `degraded` (a failure streak, or a last pass that
+    failed, timed out or lost a leg), `waiting` (no pass reported), `stalled` (the last
+    pass ended longer ago than three of the worker's waits, or than one wait and one whole
+    pass when that is longer), `healthy`. A wait is the longer of the interval and the idle
+    interval; a worker with neither never stalls."""
+    if not row.get("effective"):
+        return "disabled"
+    if (row.get("consecutive_failures") or 0) > 0:
+        return "degraded"
+    if row.get("last_pass_status") in ("failed", "timeout", "partial"):
+        return "degraded"
+    last_run = _parse(row.get("last_run_at"))
+    if last_run is None:
+        return "waiting"
+    cadence = max(row.get("interval_seconds") or 0, row.get("idle_interval_seconds") or 0)
+    if cadence > 0:
+        # A worker reports when a pass ends, so one whose pass may outlast two waits is
+        # given one wait and one whole pass.
+        bound = max(3 * cadence, cadence + (row.get("max_pass_seconds") or 0))
+        if (_utc(now) - last_run).total_seconds() > bound:
+            return "stalled"
+    return "healthy"
 
 
 # --------------------------------------------------------------------------- helpers
@@ -958,6 +996,7 @@ __all__ = [
     "STATUSES",
     "TABLE",
     "TRIGGERS",
+    "WORKER_STATES",
     "build_row",
     "classify",
     "counts",
@@ -977,4 +1016,5 @@ __all__ = [
     "reset_for_tests",
     "resume_cursor",
     "wall_from_monotonic",
+    "worker_state",
 ]

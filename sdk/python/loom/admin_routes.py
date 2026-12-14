@@ -298,7 +298,7 @@ class AdminRoutes:
         )
 
     async def workers_status(self, params: dict[str, Any] | None = None) -> Any:
-        """`GET /v1/admin/workers.status` (platform_admin). Snapshot of each background worker's config + most recent run summary. `params` are its query parameters."""
+        """`GET /v1/admin/workers.status` (platform_admin). Each background worker's configuration, state and most recent pass. `params` are its query parameters."""
         return await self._agent.transport.request_json(
             "GET", "/v1/admin/workers.status", params=params
         )

@@ -498,12 +498,12 @@
  ],
  "loom workers": [
   "usage: loom workers [-h] {status} ...",
-  "positional arguments: {status} status Print each worker's last pass, and what the retirement of source copies counted in its newest pass and over 28 days (GET /v1/admin/workers.status; platform administrator).",
+  "positional arguments: {status} status Print each worker's state, its last pass and what the pass counted, and under the retirement of source copies its reading over 28 days (GET /v1/admin/workers.status; platform administrator).",
   "options: -h, --help show this help message and exit"
  ],
  "loom workers status": [
-  "usage: loom workers status [-h] [--worker WORKER] [--json] [--server-url URL] [--token TOKEN] [--profile NAME]",
-  "options: -h, --help show this help message and exit --worker WORKER Print this worker alone --json Print the route's answer as JSON --server-url, --server URL Server URL (default: $LOOM_BASE_URL, the server `loom login` signed in to, ~/.loom/config.json url, http://localhost:7777) --token TOKEN JWT (default: $LOOM_API_KEY, the file $LOOM_API_KEY_FILE names, the `loom login` session, ~/.loom/config.json token, ~/.loom/token; an agent, LOOM_CLIENT_ID with a workload token, takes only this flag or $LOOM_API_KEY) --profile NAME The `loom login` profile whose session signs the call, on the server it signed in to (default: $LOOM_PROFILE, else default)"
+  "usage: loom workers status [-h] [--worker WORKER] [--failing] [--json] [--server-url URL] [--token TOKEN] [--profile NAME]",
+  "options: -h, --help show this help message and exit --worker WORKER Print this worker alone --failing Print only the workers that are degraded or stalled, and those the server gave no state for --json Print the route's answer as JSON --server-url, --server URL Server URL (default: $LOOM_BASE_URL, the server `loom login` signed in to, ~/.loom/config.json url, http://localhost:7777) --token TOKEN JWT (default: $LOOM_API_KEY, the file $LOOM_API_KEY_FILE names, the `loom login` session, ~/.loom/config.json token, ~/.loom/token; an agent, LOOM_CLIENT_ID with a workload token, takes only this flag or $LOOM_API_KEY) --profile NAME The `loom login` profile whose session signs the call, on the server it signed in to (default: $LOOM_PROFILE, else default)"
  ],
  "loom org": [
   "usage: loom org [-h] {erase} ...",
