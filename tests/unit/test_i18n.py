@@ -930,9 +930,9 @@ def test_a_missing_region_or_package_stops_with_what_to_do(
 
 
 def _pins(lines: list[str]) -> dict[str, str]:
-    """{package: version} of the `name==version` lines, extras and comments dropped."""
-    found = (re.match(r"([\w.-]+)(?:\[[^\]]*\])?==(\S+)", x.split("#")[0].strip()) for x in lines)
-    return {m[1].lower(): m[2] for m in found if m}
+    """{package: version} of the `name==version` lines, names normalized as PEP 503 does."""
+    found = (re.match(r"([\w.-]+)==(\S+)", x.strip()) for x in lines)
+    return {re.sub(r"[-_.]+", "-", m[1]).lower(): m[2] for m in found if m}
 
 
 @pytest.mark.parametrize("runtime", ["scripts/i18n", "scripts/docs_site"])
