@@ -447,6 +447,7 @@ _PRIVATE = (
 def _stateful_repo(state: dict[str, str], details: dict[str, str] | None = None) -> AsyncMock:
     repo = AsyncMock()
     repo.details = {} if details is None else details
+    repo.stamps = {}  # each key's `updated_at`; None until a write stamps it
 
     async def get_state(org, ns, key):
         return state.get(key, "")
@@ -454,11 +455,16 @@ def _stateful_repo(state: dict[str, str], details: dict[str, str] | None = None)
     async def get_state_entry(org, ns, key):
         if key not in state:
             return None
-        return {"value": state[key], "detail": repo.details.get(key, "")}
+        return {
+            "value": state[key],
+            "detail": repo.details.get(key, ""),
+            "updated_at": repo.stamps.get(key),
+        }
 
     async def set_state(org, ns, key, value, detail="", updated_at=None):
         state[key] = value
         repo.details[key] = detail
+        repo.stamps[key] = updated_at
         writes.append(key)
 
     writes: list[str] = []
@@ -1649,8 +1655,8 @@ async def test_a_native_pass_after_an_upload_s_batch_indexes_every_module(
     runs: list[Any],
     unnamed_failure: bool,
 ) -> None:
-    """The batch held only the modules its producer built, so no window from its commit,
-    and no restamp, can vouch for the others. A module failure the upload recorded with
+    """The batch held only the modules its producer built, so no window from its commit
+    can vouch for the others. A module failure the upload recorded with
     no module named runs every module too, and still retires the window's deletions."""
     if unnamed_failure:
         runs = [("--full", [])]
@@ -1677,7 +1683,6 @@ async def test_a_native_pass_after_an_upload_s_batch_indexes_every_module(
     monkeypatch.setattr("server.code.app.index.scip_delta.apply_delta", applied)
     await w._run_repo(repo, _Cfg(git_branch=""), w.CodeScipGoDeltaResult())
     assert built == runs
-    # no restamp either: the batch's watermark stays as it wrote it
     assert state[w.WATERMARK] == (_B if not runs else target)
     assert repo.details[w.WATERMARK] == ("batch-1" if not runs else "")
     # the full run past the batch still retires the files the window deletes
@@ -1865,8 +1870,34 @@ async def test_a_watermark_set_to_the_target_after_a_clear_still_retires_the_kep
     assert windows == [(_B, _T)]
     assert [c.args[3].deleted_files for c in applied.await_args_list] == [["a/gone.go"]]
     assert state[w.DELETED_SINCE] == ""
-    # the watermark stays as its writer set it, a batch's id with it
     assert (state[w.WATERMARK], repo.details[w.WATERMARK]) == (_T, detail)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("other", [False, True], ids=["target-rows", "another-commit"])
+async def test_a_current_pass_moves_its_native_watermarks_stamp_past_the_targets_rows(
+    monkeypatch: pytest.MonkeyPatch, other: bool
+) -> None:
+    """A pass that finds the tier current at the target, on a watermark no batch wrote,
+    moves its stamp to the pass's own start when every Go row newer than it was indexed
+    at the target (`restamp_current`); a newer row of another commit keeps it."""
+    from server.code.app.index import compiler_tier
+
+    stamp, old = datetime(2026, 1, 1, 12, 0, 0), datetime(2026, 1, 1, 11, 0, 0)
+    state = {"git_head": _T, w.WATERMARK: _T}
+    repo = _stateful_repo(state)
+    repo.stamps[w.WATERMARK] = old
+
+    async def written_after(*a: Any, limit: int, other_than: str = "", **kw: Any) -> list[str]:
+        assert a[2:] == (w.WATERMARK, compiler_tier.SUFFIXES[w.PRODUCER])
+        return ["a/x.go"] if other or not other_than else []
+
+    repo.paths_written_after.side_effect = written_after
+    monkeypatch.setattr(w, "target_stamp", lambda: stamp)
+    monkeypatch.setattr(w, "_kept_when_nothing_built", AsyncMock(return_value=False))
+    await w._run_repo(repo, _Cfg(git_branch=""), w.CodeScipGoDeltaResult())
+    assert (state[w.WATERMARK], repo.details.get(w.WATERMARK, "")) == (_T, "")
+    assert repo.stamps[w.WATERMARK] == (old if other else stamp)
 
 
 @pytest.mark.asyncio
