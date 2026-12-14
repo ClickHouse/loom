@@ -1,12 +1,14 @@
 """loom.erasure_ledger: Postgres's record of the erasures requested of this deployment,
 beside ClickHouse's own (`loom.erasure_requests`, `ledger.py`). After a restore of
 either store, the erasures the other records as completed past the restore point run
-again (`loom reconcile`, docs/operations/backup-and-recovery.md).
+again (`loom reconcile`, docs/operations/backup-and-recovery.md). Under the Postgres
+authority the readers' erasure fences read it too (`ledger_reads`).
 
-A saga's row is written before its first ClickHouse checkpoint, and gets `completed_at`
-or `abandoned_at` with its terminal one. `backfill` copies in the erasures only
-ClickHouse records (an earlier build's) and the terminal states this ledger missed.
-Rows older than LOOM_ERASURE_LEDGER_DAYS are swept."""
+A saga's row is written before its first ClickHouse checkpoint and again before its
+steps run, and gets `completed_at` or `abandoned_at` with its terminal one, after its
+last step. A missed terminal state leaves the row open, which keeps fencing. `backfill`
+copies in the erasures only ClickHouse records (an earlier build's) and the terminal
+states this ledger missed. Rows older than LOOM_ERASURE_LEDGER_DAYS are swept."""
 
 from __future__ import annotations
 
@@ -51,14 +53,16 @@ _OPEN_CHECK_AFTER = timedelta(minutes=10)
 
 
 async def record(row: Mapping[str, Any]) -> None:
-    """The ledger row of a saga being registered (`saga.begin_erasure`); a second
-    registration keeps its fields and can only promote its privacy mark."""
+    """The ledger row of a saga being registered (`saga.begin_erasure`) or run; a second
+    registration keeps its fields and can only promote its privacy mark, and reopens a
+    row the recovery worker abandoned: the saga runs again (`loom erasure-re-verify
+    --resume`), so the fences that leave abandoned sagas out must see it."""
     await pg.execute(
         "INSERT INTO loom.erasure_ledger AS l (org, id, scope_type, scope_value, purge, requester, "
         "urgency, requested_at, mirror_marked) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) "
         "ON CONFLICT (org, id) DO UPDATE SET "
-        "mirror_marked = l.mirror_marked OR EXCLUDED.mirror_marked "
-        "WHERE NOT l.mirror_marked AND EXCLUDED.mirror_marked",
+        "mirror_marked = l.mirror_marked OR EXCLUDED.mirror_marked, abandoned_at = NULL "
+        "WHERE (NOT l.mirror_marked AND EXCLUDED.mirror_marked) OR l.abandoned_at IS NOT NULL",
         row["org"],
         UUID(str(row["id"])),
         row["scope_type"],
@@ -254,6 +258,67 @@ async def open_namespace_scopes_on(conn: Any, org: str, namespace: str, limit: i
             limit,
         )
     )
+
+
+# The org's erasures a reader that started at $2 is fenced by: every row with no completion
+# (an abandoned one too) and each completed since, the two ranges the index
+# `erasure_ledger_unfinished` holds them in. A session saga deletes only raw turns, which no
+# fenced reader serves.
+_UNFINISHED = (
+    "org = $1 AND scope_type <> 'session' AND (completed_at IS NULL OR completed_at >= $2)"
+)
+
+
+async def unfinished_since(org: str, since: datetime, limit: int | None) -> list[dict[str, Any]]:
+    """The org's erasures, a session's aside, that had not finished by `since`: running,
+    abandoned, or completed since, at most `limit` of them (every one for None). Each row
+    has `erasure_id`, `scope_type`, `scope_value` and `state`: `completed`, `failed` for
+    an abandoned one, else `in_progress`."""
+    rows = await pg.fetch(
+        "SELECT id::text AS erasure_id, scope_type, scope_value, CASE "
+        "WHEN completed_at IS NOT NULL THEN 'completed' "
+        "WHEN abandoned_at IS NOT NULL THEN 'failed' ELSE 'in_progress' END AS state "
+        f"FROM loom.erasure_ledger WHERE {_UNFINISHED} LIMIT $3",
+        org,
+        as_aware_utc(since),
+        limit,
+    )
+    return [dict(r) for r in rows]
+
+
+async def unfinished_reaching(
+    org: str, namespace: str, user_id: str | None, since: datetime, *, skip_abandoned: bool
+) -> list[dict[str, Any]]:
+    """The erasures `unfinished_since` reads that may reach a row of `namespace`: its own,
+    the user scopes of `user_id` (of every user for None), and every other scope, which
+    the caller parses (namespace lists). `skip_abandoned` leaves out an abandoned one.
+    Each row has `scope_type` and `scope_value`."""
+    rows = await pg.fetch(
+        f"SELECT scope_type, scope_value FROM loom.erasure_ledger WHERE {_UNFINISHED} "
+        "AND NOT ($3 AND abandoned_at IS NOT NULL) "
+        "AND ((scope_type = 'namespace' AND scope_value = $4) "
+        "OR (scope_type = 'user_id' AND ($5::text IS NULL OR scope_value = $5)) "
+        "OR scope_type NOT IN ('namespace', 'user_id'))",
+        org,
+        as_aware_utc(since),
+        skip_abandoned,
+        namespace,
+        user_id,
+    )
+    return [dict(r) for r in rows]
+
+
+async def open_namespace_erasures(org: str) -> list[dict[str, Any]]:
+    """The org's namespace and namespace-list erasures with no terminal state: running, or
+    awaiting the recovery worker or a restore's replay, which the deployment does not
+    start before. Each row has `scope_type` and `scope_value`."""
+    rows = await pg.fetch(
+        "SELECT scope_type, scope_value FROM loom.erasure_ledger "
+        "WHERE org = $1 AND completed_at IS NULL AND abandoned_at IS NULL "
+        "AND scope_type IN ('namespace', 'namespace_list')",
+        org,
+    )
+    return [dict(r) for r in rows]
 
 
 async def _rows(where: str, *args: Any) -> list[dict[str, Any]]:

@@ -5,12 +5,19 @@ that may reach one namespace's rows, which a document restore checks; the namesp
 erasures that will still run, which a document source's add waits for; the
 unfinished namespace erasures that source worker setup writes (an approval, an account
 enrollment) are fenced by; and the session sagas that will still run, which a session
-delete reuses and caps by."""
+delete reuses and caps by.
+
+Under the Postgres authority the fences (`unfinished_since`, `unfinished_reaching`,
+`open_namespace_erasures`) read Postgres's ledger, which records every saga before its
+first step and its end after the last; under the ClickHouse authority they read
+`loom.erasure_requests` with sequential consistency."""
 
 from __future__ import annotations
 
+from datetime import UTC, datetime
 from typing import Any
 
+from server.core import pg
 from server.erasure.domain.scopes import may_cover
 from server.erasure.store import census, ledger, pg_ledger, steps_pg
 
@@ -28,16 +35,26 @@ async def pg_holds_namespace(org: str, namespace: str) -> bool:
     return await steps_pg.pg_holds_namespace(org, namespace)
 
 
+def _since(since_s: int, margin_s: int) -> datetime:
+    """The instant a fence reads Postgres's ledger from: `since_s` less the clock margin."""
+    return datetime.fromtimestamp(since_s - margin_s, UTC)
+
+
 async def unfinished_since(
     org: str, since_s: int, margin_s: int, *, limit: int | None = None
 ) -> list[dict[str, Any]]:
-    """The org's erasures that had not finished by `since_s` (`ledger.unfinished_since`)."""
+    """The org's erasures that had not finished by `since_s` (`ledger.unfinished_since`,
+    `pg_ledger.unfinished_since`)."""
+    if pg.enabled():
+        return await pg_ledger.unfinished_since(org, _since(since_s, margin_s), limit)
     return await ledger.unfinished_since(org, since_s, margin_s, limit=limit)
 
 
 async def open_namespace_erasures(org: str, *, ch: Any = None) -> list[dict[str, Any]]:
-    """The org's namespace erasures that will still run (`ledger.open_namespace_erasures`):
-    a source add waits for them."""
+    """The org's namespace erasures that will still run (`ledger.open_namespace_erasures`,
+    `pg_ledger.open_namespace_erasures`): a source add waits for them."""
+    if pg.enabled():
+        return await pg_ledger.open_namespace_erasures(org)
     return await ledger.open_namespace_erasures(org, ch=ch)
 
 
@@ -69,7 +86,12 @@ async def unfinished_reaching(
     *,
     skip_abandoned: bool = False,
 ) -> list[dict[str, Any]]:
-    """The org's unfinished erasures that may reach `namespace` (`ledger.unfinished_reaching`)."""
+    """The org's unfinished erasures that may reach `namespace` (`ledger.unfinished_reaching`,
+    `pg_ledger.unfinished_reaching`)."""
+    if pg.enabled():
+        return await pg_ledger.unfinished_reaching(
+            org, namespace, user_id, _since(since_s, margin_s), skip_abandoned=skip_abandoned
+        )
     return await ledger.unfinished_reaching(
         org, namespace, user_id, since_s, margin_s, skip_abandoned=skip_abandoned
     )

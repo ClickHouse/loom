@@ -1575,6 +1575,22 @@ its worker confirmed, fails as retryable while one is unconfirmed, marks nothing
 makes the same pass before it deletes the subject's rows. Under the
 ClickHouse authority the saga has no Postgres step and the census no Postgres rows.
 
+A reader that must not keep or serve what an erasure removes checks a fence
+(`server/erasure/app/ledger_reads.py`): the erasures unfinished since it started, all of an
+organization's (`unfinished_since`) or those that may reach one namespace
+(`unfinished_reaching`), or the namespace erasures that will still run
+(`open_namespace_erasures`). Under the Postgres authority each fence is one read of
+`loom.erasure_ledger` through the index `erasure_ledger_unfinished` on
+`(org, completed_at)`: the rows with no completion, abandoned ones among them, and those
+completed since the reader started, less the clock margin, are two ranges of it, and the
+write path's reads of the open rows use it too. The row is written before the saga's first
+step and completed after its last, so the fence holds while any step may run, and a
+completion the saga could not record leaves the row open until the recovery pass copies it.
+A saga run again records its row again, which reopens a row the recovery worker abandoned: a
+fence that leaves abandoned sagas out still sees the run `loom erasure-re-verify --resume`
+starts. Under the ClickHouse authority each fence reads `loom.erasure_requests` with `FINAL`
+and sequential consistency.
+
 Under the Postgres authority `namespace.snapshot` reads the heads the authority holds,
 so a delete ClickHouse has not published, or never will (a parked delivery), is not
 snapshotted. `namespace.inventory`'s memory counts read ClickHouse once it holds every
