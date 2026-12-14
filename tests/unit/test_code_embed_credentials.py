@@ -95,6 +95,12 @@ _KEY = "HTTP 400 API_KEY_INVALID"
             id="another-reason",
         ),
         pytest.param(_google_400({**_ARGUMENT, "message": "Invalid input"}), "", id="argument"),
+        # another provider's 400 about a missing key: not Gemini's status, not a refused key
+        pytest.param(
+            _google_400({"code": "invalid_request_error", "message": "API key is required"}),
+            "",
+            id="no-google-status",
+        ),
         # a message about an input that names a key, not about the key
         pytest.param(
             _google_400({**_ARGUMENT, "message": "Invalid value at 'input': API key"}),
