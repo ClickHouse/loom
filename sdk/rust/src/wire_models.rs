@@ -17930,6 +17930,14 @@ pub struct CodeRepoDocuments {
     pub auto_anchor_exclude: Vec<String>,
     #[serde(default = "default_code_repo_documents_body_marks")]
     pub body_marks: CodeRepoDocumentsBodyMarks,
+    #[serde(default = "default_code_repo_documents_repo_id")]
+    pub repo_id: String,
+    #[serde(default = "default_code_repo_documents_can_enable")]
+    pub can_enable: bool,
+    #[serde(default = "default_code_repo_documents_notice")]
+    pub notice: String,
+    #[serde(default = "default_code_repo_documents_enable_effects")]
+    pub enable_effects: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -89395,6 +89403,18 @@ fn default_code_repo_documents_auto_anchor_exclude() -> Vec<String> {
 }
 fn default_code_repo_documents_body_marks() -> CodeRepoDocumentsBodyMarks {
     serde_json::from_str("\"demote\"").expect("schema default")
+}
+fn default_code_repo_documents_repo_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_repo_documents_can_enable() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_code_repo_documents_notice() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_repo_documents_enable_effects() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_code_review_brief_output_verdict() -> CodeReviewBriefOutputVerdict {
     serde_json::from_str("\"\"").expect("schema default")

@@ -19,18 +19,18 @@ from tests.unit.test_code_embed_recovery_reuse import _Repo
 
 
 class _RefusesOrg:
-    """Embeds every org's texts but `refused`'s, whose calls get `code`, a status or an
-    answer."""
+    """Embeds every org's texts but `refused`'s, whose calls get `answer`: a status, or
+    the error itself."""
 
-    def __init__(self, refused: str, code: int | Exception) -> None:
-        self.refused, self.code = refused, code
+    def __init__(self, refused: str, answer: int | Exception) -> None:
+        self.refused, self.answer = refused, answer
         self.calls: dict[str, int] = {}
 
     async def embed_many(self, texts: list[str]) -> list[list[float]]:
         org = customer.current()
         self.calls[org] = self.calls.get(org, 0) + 1
         if org == self.refused:
-            raise self.code if isinstance(self.code, Exception) else _status(self.code)
+            raise self.answer if isinstance(self.answer, Exception) else _status(self.answer)
         return [[0.5, 0.5] for _ in texts]
 
 

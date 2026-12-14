@@ -86,6 +86,16 @@ class CodeRepoDocuments(BaseModel):
     # How a body-only change of the code marks a section: `demote` ranks it below fresh
     # ones, `label` lists and labels it and sorts it last.
     body_marks: BodyMarks = "demote"
+    # The id in the addresses of the repository's documents (`repo-doc:<repo_id>:<path>`).
+    repo_id: str = ""
+    # Whether code.repo.set_documents admits you on the trunk (admin there by a grant or
+    # your token, or a server with auth off).
+    can_enable: bool = False
+    # While the option is off: what turning it on does and who can, worded for the person
+    # (show it as it is); '' while it is on, and with no `repo_id` (it cannot be turned on).
+    notice: str = ""
+    # What turning the option on does, worded for the person who decides.
+    enable_effects: str = ""
 
 
 class CodeRepoSummary(ProjectedRow):

@@ -982,12 +982,12 @@ async def _edge_round(
 
 
 async def _below_rewritten_classes(run: _Run, python: set[str], since: int) -> list[str]:
-    """The `python` files holding a class up to `_PY_BASES_DEPTH` levels below a class of
+    """The `python` files holding a class up to `PY_BASES_DEPTH` levels below a class of
     a `python` file whose `inherits` rows were written from `since` on: the levels a
     file's hierarchy read climbs; the walk passes through classes of other files. Read
     sequentially, right after other connections' inserts: a replica that lags them would
     miss a class."""
-    from server.code.app.index.ingest_edges import _PY_BASES_DEPTH
+    from server.code.app.index.ingest_edges import PY_BASES_DEPTH
     from server.code.store.index.edges import EDGE_READ_IDS_MAX as cap
     from server.code.store.index.edges import INHERITS_WRITTEN_PAGE
     from server.core.ch import sequential_reads
@@ -1002,7 +1002,7 @@ async def _below_rewritten_classes(run: _Run, python: set[str], since: int) -> l
                 break
             after = page[-1][0]
         seen = set(ids)
-        for _ in range(_PY_BASES_DEPTH):
+        for _ in range(PY_BASES_DEPTH):
             below = []
             for i in range(0, len(ids), cap):
                 rows = await repo.edges_for_symbols(

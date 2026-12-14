@@ -2211,6 +2211,10 @@ export interface CodeRepoDocuments {
   auto_anchors?: boolean;
   auto_anchor_exclude?: string[];
   body_marks?: "demote" | "label";
+  repo_id?: string;
+  can_enable?: boolean;
+  notice?: string;
+  enable_effects?: string;
 }
 
 export interface CodeReposOutput {

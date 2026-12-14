@@ -203,7 +203,11 @@ once the repository's index is ready; `LOOM_PROMPT_CONTEXT` does not change the 
 `$loom-setup --remove` takes the block out, and the `loom-status` skill warns when a
 checkout lacks the block it needs. Where prompts get pointers it warns of a block the
 file holds: any block under `LOOM_PROMPT_PACK=on`, and with the variable unset or `auto`
-only one that is not the current text.
+only one that is not the current text. Where the repository's own Markdown files are not
+Loom documents, the skill relays the server's `loom:` notice
+[as under Claude Code](claude-code.md#the-instruction-block) and never turns them on
+itself: an admin of the repository runs `loom docs enable --repo <repo>` in their own
+terminal ([turning them on from a terminal](../code-index/repositories.md#turning-them-on-from-a-terminal)).
 
 Codex without the plugin reads the longer block in
 [agent instructions](agent-instructions.md) from `AGENTS.md` at the repository root: that

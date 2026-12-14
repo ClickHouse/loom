@@ -2525,6 +2525,10 @@ type CodeRepoDocuments struct {
 	AutoAnchors       *bool     `json:"auto_anchors,omitempty"`
 	AutoAnchorExclude *[]string `json:"auto_anchor_exclude,omitempty"`
 	BodyMarks         *string   `json:"body_marks,omitempty"`
+	RepoID            *string   `json:"repo_id,omitempty"`
+	CanEnable         *bool     `json:"can_enable,omitempty"`
+	Notice            *string   `json:"notice,omitempty"`
+	EnableEffects     *string   `json:"enable_effects,omitempty"`
 }
 
 // CodeRepoGroupDeleteInput is the request to code.repo_group.delete.
