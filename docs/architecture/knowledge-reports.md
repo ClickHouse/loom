@@ -742,8 +742,9 @@ reference, and the reporter cannot add evidence to it there (rule 145).
 
 The dashboard files a report from three controls: **Report a problem…**, on a memory, a
 document passage, a row of a run's read list and a definition on the Review queue's
-Definitions tab; **Report missing knowledge…**, under a search on the Recall page; and a
-correction request in the stewardship review dialog.
+Definitions tab; **Report missing knowledge…**, under a search on the Recall page and
+beside the count of the Library's **Find a passage**; and a correction request in the
+stewardship review dialog.
 
 **Report a problem…** opens one dialog wherever it is pressed. It takes the kind
 (`incorrect` or `outdated`), what is wrong and, optionally, what the item should say, and
@@ -797,6 +798,16 @@ and up to 20 of the memories the answer served, each with the `version_text` the
 read. The query is in no field. The report is filed in the namespace the search read. No
 entry is offered for a search at another time, for a ranked search that failed, or for an
 answer whose response carried no request id.
+
+The Library's **Find a passage** offers the same control beside the count of a passage
+search whose answer is on screen and whose response carried a request id, with passages
+or with none. Its `search` holds the `X-Request-Id` of that response, `op`
+`knowledge.search`, up to 8 `degraded` entries and up to 20 of the documents the answer
+served, one hit a document, each with its address and the revision the passage was read
+from, and no verdict field. The query and the filters are in no field. The report is
+filed in the namespace searched. In a search of several places the control is unavailable
+and says to search one place. No entry is offered for a search at a record time, after a
+search that failed, or for an answer whose response carried no request id.
 
 A correction request in the [stewardship](stewardship.md#reviewing) review dialog
 submits an `incorrect` report in

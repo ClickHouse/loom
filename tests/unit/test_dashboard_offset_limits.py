@@ -3,10 +3,13 @@ past the largest `offset` an op serves, its Runs search is cut to the longest `q
 check refuses a quote outside the lengths a citation takes, its Agent use windows are days
 code.agent_use reports, its session list, timeline pages, timeline window and session
 ids are what code.agent_sessions and code.session_timeline take, its worklist card lists a
-kind in full at the largest `limit` namespace.worklist takes, and its audit card's Over time
-windows are days namespace.findings_history answers. Each constant in frontend/src/api, and
-the session id pattern in frontend/src/lib/sessionId.ts, must equal the server's bound, or
-the request is a 422."""
+kind in full at the largest `limit` namespace.worklist takes, its audit card's Over time
+windows are days namespace.findings_history answers, a hit it names in a report's search
+reference has a key knowledge.reports.submit takes, and its passage search's folder is one
+`uri_prefix` entry knowledge.search takes. Each constant in frontend/src/api, the session id
+pattern in frontend/src/lib/sessionId.ts and the folder's length in
+frontend/src/views/LibraryPassageFilters.tsx must equal the server's bound, or the request
+is a 422."""
 
 from __future__ import annotations
 
@@ -14,6 +17,7 @@ import re
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 from server.code.api.models_agent_use import (
     CodeAgentSessionsInput,
@@ -25,6 +29,8 @@ from server.identity.api.models_findings_history import NamespaceFindingsHistory
 from server.identity.api.models_worklist import NamespaceWorklistInput
 from server.knowledge.api.models_citations import MAX_QUOTE_CHARS, MIN_QUOTE_CHARS
 from server.knowledge.api.models_conversations import ConversationThreadsInput
+from server.knowledge.api.models_knowledge import KnowledgeSearchInput
+from server.knowledge.api.models_reports import KnowledgeReportSearchHit
 from server.tasks.api.models_run import RunListInput
 
 FRONTEND_API = Path(__file__).resolve().parents[2] / "frontend/src/api"
@@ -117,3 +123,21 @@ def test_the_over_time_windows_are_days_bounds() -> None:
     default = NamespaceFindingsHistoryInput.model_fields["days"].default
     assert _constant("assistant.ts", "FINDINGS_HISTORY_DEFAULT_DAYS") == default
     assert default in windows
+
+
+def test_a_reported_hit_key_is_within_the_wire_bound() -> None:
+    assert _constant("reports.ts", "HIT_KEY_MAX") == _bound(
+        KnowledgeReportSearchHit, "key", "max_length"
+    )
+
+
+def test_the_folder_filter_is_one_uri_prefix_entry() -> None:
+    src = (FRONTEND_API.parent / "views/LibraryPassageFilters.tsx").read_text()
+    m = re.search(r"const FOLDER_MAX = ([0-9_]+);", src)
+    assert m, "FOLDER_MAX not found in frontend/src/views/LibraryPassageFilters.tsx"
+    longest = int(m.group(1).replace("_", ""))
+    # The bound is in a validator, not on the field: the model decides.
+    took = KnowledgeSearchInput(org="o", namespace="n", query="q", uri_prefix=["x" * longest])
+    assert took.uri_prefix == ["x" * longest]
+    with pytest.raises(ValidationError):
+        KnowledgeSearchInput(org="o", namespace="n", query="q", uri_prefix=["x" * (longest + 1)])

@@ -2,7 +2,8 @@
  * The passage panel (its toggle is the Library's, tested with the page): a query runs
  * `knowledge.search` in the namespace shown, each hit is cited by revision and place and
  * opens its document, Show more asks for more until a read adds none, and no match and a
- * failure each say so.
+ * failure each say so. An answer whose response carried a request id offers "Report missing
+ * knowledge…" beside its count, and an answer with a note says what it is missing.
  */
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
@@ -21,6 +22,7 @@ vi.mock("../api/knowledgeSources", async (importOriginal) => ({
 import { type KnowledgeHit, type KnowledgeSearchResult, passageFilterFields, searchKnowledge } from "../api";
 import { dayBound } from "../components/DateRange";
 import { ApiError } from "../lib/errors";
+import { NO_MATCH, SEVERAL_PLACES, TIE_LINE } from "../lib/passageWords";
 import { navigationHref, useStore } from "../lib/state";
 import { axeViolations } from "../test/axe";
 import { must } from "../test/must";
@@ -99,6 +101,73 @@ const setDay = (name: "From" | "To", day: string) =>
 const refusal = (code: string, message: string) => new ApiError({ status: 422, code, message });
 const page = (n: number, from = 0) => Array.from({ length: n }, (_, i) => ({ ...HIT, chunk_idx: from + i }));
 
+const REQUEST_ID = "5f0c2a1e-7b3d-4e9a-8c61-0d2f4a6b8c1e";
+const ENTRY = "Report missing knowledge…";
+const LEAD_IN = "Part of this answer is missing:";
+const entry = () => screen.queryByRole("button", { name: ENTRY });
+/** The count's status region: an answer with a note has a second one under it. */
+const countLine = () => must(document.querySelector<HTMLElement>("#library-passages p[role=status]"), "the count");
+/** The region of the notes; null for an answer with none. */
+const notesRegion = () => screen.queryAllByRole("status").find((region) => region !== countLine()) ?? null;
+
+/** The next search answers `found`, under the response header `requestId`; "" is a
+ *  response without the header. */
+function answers(found: KnowledgeSearchResult, requestId = REQUEST_ID) {
+  vi.mocked(searchKnowledge).mockImplementationOnce(async (_id, _query, _topK, opts) => {
+    opts?.onRequestId?.(requestId);
+    return found;
+  });
+}
+
+/** A person who holds `role` on each of `places`. */
+function signedIn(role: "writer" | "viewer", places = ["docs"]) {
+  useStore.setState({
+    whoami: {
+      authenticated: true,
+      subject: "ada@example.com",
+      org: "o",
+      roles: [role.toUpperCase()],
+      namespaces: places,
+    },
+    identity: { ...identity, agent: "loom-ui" },
+    myNamespaces: places.map((namespace) => ({
+      namespace,
+      role,
+      status: "active" as const,
+      visibility: "private" as const,
+      description: "",
+      joined_at: null,
+      is_new: false,
+    })),
+  });
+}
+
+/** The body of each report the panel files, without the `consumer` every call names; any
+ *  other request fails the test. */
+function reportsFiled(): Record<string, unknown>[] {
+  const filed: Record<string, unknown>[] = [];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (url: string, init?: RequestInit) => {
+      if (!String(url).endsWith("/v1/knowledge.reports.submit")) throw new Error(`the panel sent ${url}`);
+      const { consumer: _every, ...body } = JSON.parse(String(init?.body));
+      filed.push(body);
+      return Response.json({ report_id: "rep-1", state: "open", version: 1 });
+    }),
+  );
+  return filed;
+}
+
+/** Open the dialog from the entry, say what is missing and file it. */
+async function report(user: ReturnType<typeof userEvent.setup>, words: string) {
+  await user.click(screen.getByRole("button", { name: ENTRY }));
+  const dialog = await screen.findByRole("dialog", { name: "Report missing knowledge" });
+  await user.click(await within(dialog).findByLabelText("What is missing (required)"));
+  await user.paste(words);
+  await user.click(within(dialog).getByRole("button", { name: "File report" }));
+  await within(dialog).findByText("Problem report filed");
+}
+
 describe("LibraryPassages", () => {
   afterEach(() => {
     cleanup();
@@ -172,7 +241,8 @@ describe("LibraryPassages", () => {
   });
 
   // Fails when the order by date is offered in a mode with a vector leg, which the server
-  // refuses, or at a record time, which takes no order by date.
+  // refuses, or at a record time, which takes no order by date; when every word, the exact
+  // text or the folder is offered in one mode alone; or when the row changes its order.
   it("the order control shows only in word mode", async () => {
     const user = userEvent.setup();
     const panel = (knownAsOf: string | null = null) => (
@@ -182,26 +252,42 @@ describe("LibraryPassages", () => {
     );
     const { rerender } = render(panel());
     const row = within(filterRow());
+    // The controls of both modes, as the row orders them.
+    const inBothModes = () => [
+      row.getByRole("group", { name: "Dates searched" }),
+      row.getByRole("switch", { name: "All of these tags" }),
+      row.getByLabelText("Folder"),
+      row.getByRole("radiogroup", { name: "Match" }),
+      row.getByRole("switch", { name: "All words" }),
+      row.getByLabelText("Exact text"),
+    ];
+    const follows = (controls: HTMLElement[]) =>
+      controls.slice(1).every((c, i) => controls[i].compareDocumentPosition(c) & Node.DOCUMENT_POSITION_FOLLOWING);
     expect(row.getByRole("radio", { name: "Meaning and words" })).toBeChecked();
     expect(row.queryByRole("radiogroup", { name: "Order" })).toBeNull();
-    expect(row.queryByRole("switch", { name: "All words" })).toBeNull();
-    expect(row.queryByLabelText("Exact text")).toBeNull();
+    expect(follows(inBothModes())).toBe(true);
     await user.click(row.getByRole("radio", { name: "Words" }));
     const order = within(row.getByRole("radiogroup", { name: "Order" }));
     expect(order.getByRole("radio", { name: "Most relevant" })).toBeChecked();
     expect(order.getByRole("radio", { name: "Newest at the source" })).not.toBeChecked();
-    expect(row.getByRole("switch", { name: "All words" })).toBeInTheDocument();
-    expect(row.getByLabelText("Exact text")).toBeInTheDocument();
+    // Order sits beside Match, before All words.
+    const [dates, tags, folder, match, allWords, exact] = inBothModes();
+    expect(follows([dates, tags, folder, match, row.getByRole("radiogroup", { name: "Order" }), allWords, exact])).toBe(
+      true,
+    );
     expect(await axeViolations(document.body)).toEqual([]);
     rerender(panel("2026-01-01T00:00:00Z"));
     expect(row.queryByRole("radiogroup", { name: "Order" })).toBeNull();
+    expect(follows(inBothModes())).toBe(true);
     rerender(panel());
     await user.click(row.getByRole("radio", { name: "Meaning and words" }));
     expect(row.queryByRole("radiogroup", { name: "Order" })).toBeNull();
+    expect(follows(inBothModes())).toBe(true);
   });
 
-  // Fails when the order chosen in word mode is still sent after the mode is left.
-  it("sends the order, every word and the exact text in word mode alone", async () => {
+  // Fails when the order chosen in word mode is still sent after the mode is left, or when
+  // every word or the exact text stops being sent with it.
+  it("sends the order in word mode alone, and every word and the exact text in both", async () => {
     vi.mocked(searchKnowledge).mockResolvedValue({ results: [HIT], next_cursor: null });
     const { user } = await openAndFind("events");
     await screen.findByRole("list", { name: "Passages found" });
@@ -211,7 +297,36 @@ describe("LibraryPassages", () => {
     await waitFor(() => expect(sentFields()).toEqual({ search_mode: "lexical", order: "recent", match: "all" }));
     await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent(/^1 passage, newest first$/));
     await user.click(within(filterRow()).getByRole("radio", { name: "Meaning and words" }));
-    await waitFor(() => expect(sentFields()).toEqual({}));
+    await waitFor(() => expect(sentFields()).toEqual({ match: "all" }));
+    await user.type(within(filterRow()).getByLabelText("Exact text"), "ERR-4012");
+    await waitFor(() => expect(sentFields()).toEqual({ match: "all", contains: "ERR-4012" }));
+  });
+
+  // Fails when the folder goes under another name, as more than one prefix or untrimmed,
+  // when spaces alone are sent as a prefix, or when a reload or a navigation drops it.
+  it("a folder is sent as one uri_prefix, trimmed, and kept in the address", async () => {
+    vi.mocked(searchKnowledge).mockResolvedValue({ results: [HIT] });
+    const { user } = await openAndFind("events");
+    await screen.findByRole("list", { name: "Passages found" });
+    const folder = () => within(filterRow()).getByLabelText("Folder");
+    expect(folder()).toHaveAttribute("maxlength", "1024");
+    expect(folder()).toHaveAttribute("placeholder", "e.g. docs/guides/");
+    await user.type(folder(), "   ");
+    // Past the wait a change is sent after: spaces alone are no filter and start no search.
+    await act(() => new Promise((done) => setTimeout(done, 300)));
+    expect(searchKnowledge).toHaveBeenCalledTimes(1);
+    await user.type(folder(), "docs/guides/ ");
+    await waitFor(() => expect(sentFields()).toEqual({ uri_prefix: ["docs/guides/"] }));
+    // As typed: no slash is added.
+    await user.clear(folder());
+    await user.type(folder(), "docs");
+    await waitFor(() => expect(sentFields()).toEqual({ uri_prefix: ["docs"] }));
+    expect(Object.fromEntries(new URLSearchParams(window.location.search))).toEqual({ passage_folder: "docs" });
+    expect(navigationHref("knowledge")).toContain("passage_folder=docs");
+    // A reload reads the folder back from the address.
+    cleanup();
+    render(<LibraryPassages identity={identity} navEnabled onHitsShown={vi.fn()} onOpen={vi.fn()} />);
+    expect(folder()).toHaveValue("docs");
   });
 
   // Fails when a refusal the server words for one control shows as the panel's general
@@ -269,19 +384,25 @@ describe("LibraryPassages", () => {
   it("filtered-empty offers to clear the filters", async () => {
     vi.mocked(searchKnowledge).mockResolvedValueOnce({ results: [] });
     const { user } = await openAndFind("events");
-    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("No passage answers that."));
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe(NO_MATCH));
     // No filter is on: there is none to clear.
     expect(screen.queryByRole("button", { name: "Clear filters" })).toBeNull();
 
-    vi.mocked(searchKnowledge).mockResolvedValueOnce({ results: [] });
-    setDay("From", "2026-03-01");
+    // A folder is a filter: no hit under it reads as the filters' doing.
+    vi.mocked(searchKnowledge).mockResolvedValue({ results: [] });
+    await user.type(within(filterRow()).getByLabelText("Folder"), "drafts/");
     await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent(/^No passage matches these filters\.$/));
-    vi.mocked(searchKnowledge).mockResolvedValueOnce({ results: [HIT] });
+    expect(sentFields()).toEqual({ uri_prefix: ["drafts/"] });
+    setDay("From", "2026-03-01");
+    await waitFor(() => expect(sentFields()).toEqual({ since: dayBound("2026-03-01"), uri_prefix: ["drafts/"] }));
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent(/^No passage matches these filters\.$/));
+    vi.mocked(searchKnowledge).mockResolvedValue({ results: [HIT] });
     await user.click(screen.getByRole("button", { name: "Clear filters" }));
     await screen.findByRole("list", { name: "Passages found" });
     expect(sentFields()).toEqual({});
     expect(window.location.search).toBe("");
     expect(within(filterRow()).getByLabelText("From")).toHaveValue("");
+    expect(within(filterRow()).getByLabelText("Folder")).toHaveValue("");
     expect(screen.queryByRole("button", { name: "Clear filters" })).toBeNull();
     expect(document.activeElement).toBe(screen.getByLabelText("Passage to find"));
   });
@@ -302,6 +423,21 @@ describe("LibraryPassages", () => {
     setDay("To", "2026-03-31");
     await waitFor(() => expect(screen.queryByText("Not every filter was applied. Search again.")).toBeNull());
     expect(screen.getByRole("button", { name: "Show more" })).toBeInTheDocument();
+  });
+
+  // Fails when every word is sent outside the mode Words and a server a release behind,
+  // which does not read it there, has its hits shown as the filtered ones.
+  it("an answer that ignored All words in the mode Meaning and words says so and offers no more", async () => {
+    vi.mocked(searchKnowledge).mockResolvedValueOnce({ results: page(10) });
+    const { user } = await openAndFind("events");
+    await screen.findByRole("button", { name: "Show more" });
+    vi.mocked(searchKnowledge).mockResolvedValueOnce({ results: page(10), ignored_args: ["match"] });
+    expect(within(filterRow()).getByRole("radio", { name: "Meaning and words" })).toBeChecked();
+    await user.click(within(filterRow()).getByRole("switch", { name: "All words" }));
+    expect(await screen.findByText("Not every filter was applied. Search again.")).toBeVisible();
+    expect(sentFields()).toEqual({ match: "all" });
+    expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
+    expect(screen.getByRole("list", { name: "Passages found" })).toBeInTheDocument();
   });
 
   // Fails when a page by date is asked for as a larger first page, replaces the hits it
@@ -613,7 +749,7 @@ describe("LibraryPassages", () => {
   it("says when no passage answers, and when the search failed", async () => {
     vi.mocked(searchKnowledge).mockResolvedValueOnce({ results: [] });
     const { user } = await openAndFind("nothing like this");
-    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("No passage answers that."));
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("No passage matches."));
     vi.mocked(searchKnowledge).mockRejectedValueOnce(new TypeError("Failed to fetch"));
     await user.click(screen.getByRole("button", { name: "Find" }));
     await waitFor(() => expect(screen.getByRole("alert")).toHaveTextContent(/Lost connection to Loom/));
@@ -931,7 +1067,7 @@ describe("LibraryPassages", () => {
   it("shows no label when nothing was found", async () => {
     vi.mocked(searchKnowledge).mockResolvedValue({ results: [], vector_methods: ["hnsw"] });
     await openAndFind("events");
-    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("No passage answers that."));
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("No passage matches."));
   });
 
   // Fails when a hit offers no report, or reports the document in the page's namespace, at
@@ -994,5 +1130,283 @@ describe("LibraryPassages", () => {
       ],
     ]);
     expect(onOpen).not.toHaveBeenCalled();
+  });
+
+  // Fails when an answer with hits offers no report of what it lacks, when the report is
+  // filed under the memory op or names a passage twice, or when the query or a filter
+  // leaves the search for the report.
+  it("offers Report missing knowledge beside the count, and files the search", async () => {
+    signedIn("writer");
+    const filed = reportsFiled();
+    // Two passages of one document, found under a folder.
+    history.replaceState(null, "", `/?passage_folder=${encodeURIComponent("repo://handbook/")}`);
+    answers({ results: [HIT, { ...HIT, chunk_idx: 5 }] });
+    const { user } = await openAndFind("how long are events kept");
+    await screen.findByRole("list", { name: "Passages found" });
+    expect(sentFields()).toEqual({ uri_prefix: ["repo://handbook/"] });
+    // In the count's row, with no reason against it for a writer of the place.
+    const row = must(countLine().parentElement, "the status row");
+    expect(within(row).getByRole("button", { name: ENTRY })).not.toHaveAttribute("aria-disabled");
+    await report(user, "No page on the archive tier.");
+    expect(filed).toEqual([
+      {
+        org: "o",
+        namespace: "docs",
+        kind: "missing",
+        problem: "No page on the archive tier.",
+        search: {
+          request_id: REQUEST_ID,
+          op: "knowledge.search",
+          degraded: [],
+          hits: [{ kind: "document", key: HIT.source_uri, version: "3" }],
+        },
+      },
+    ]);
+  });
+
+  // Fails when a search that found nothing, the case a report is for, offers none.
+  it("offers it when no passage matches", async () => {
+    signedIn("writer");
+    const filed = reportsFiled();
+    answers({ results: [] });
+    const { user } = await openAndFind("archive tier");
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe("No passage matches."));
+    await report(user, "No page on the archive tier.");
+    expect(filed.map((sent) => sent.search)).toEqual([
+      { request_id: REQUEST_ID, op: "knowledge.search", degraded: [], hits: [] },
+    ]);
+  });
+
+  // Fails when a report can name a response that failed or carried no id, a search at a
+  // record time, or the search of a place other than the one it is filed in.
+  it("offers none before a search, after a failed search, without a request id and at a record time", async () => {
+    signedIn("writer", ["docs", "wiki"]);
+    const filed = reportsFiled();
+    const props = { identity, navEnabled: true, onHitsShown: vi.fn(), onOpen: vi.fn() };
+    const panel = (more: Partial<Parameters<typeof LibraryPassages>[0]> = {}) => (
+      <main>
+        <LibraryPassages {...props} {...more} />
+      </main>
+    );
+    const { rerender } = render(panel());
+    const user = userEvent.setup();
+    const find = () => user.click(screen.getByRole("button", { name: "Find" }));
+    expect(entry()).toBeNull();
+    answers({ results: [HIT] });
+    await user.type(screen.getByLabelText("Passage to find"), "events");
+    await find();
+    await screen.findByRole("button", { name: ENTRY });
+
+    // The last response failed: the hits it would have replaced stay, the report does not.
+    vi.mocked(searchKnowledge).mockRejectedValueOnce(new TypeError("Failed to fetch"));
+    await find();
+    await screen.findByRole("alert");
+    expect(entry()).toBeNull();
+    expect(screen.getByRole("list", { name: "Passages found" })).toBeInTheDocument();
+    answers({ results: [HIT] });
+    await find();
+    await screen.findByRole("button", { name: ENTRY });
+
+    // A response without the header names nothing to report.
+    answers({ results: [HIT] }, "");
+    await find();
+    await waitFor(() => expect(entry()).toBeNull());
+    expect(screen.getByRole("list", { name: "Passages found" })).toBeInTheDocument();
+
+    // A search at a record time, its answer on screen under a request id.
+    const then = "2030-01-01T09:00:00Z";
+    answers({
+      results: [HIT],
+      coverage: { clock: "record", known_as_of: then, namespace: "docs", complete: true, gaps: [], summary: "" },
+    });
+    rerender(panel({ knownAsOf: then }));
+    await screen.findByRole("list", { name: "Passages found" });
+    expect(entry()).toBeNull();
+    answers({ results: [HIT] });
+    rerender(panel());
+    await screen.findByRole("button", { name: ENTRY });
+
+    // Another place is shown while its search is out: the reference left with the answer
+    // of the place before, and the next report is filed where its search read.
+    let land: (found: KnowledgeSearchResult) => void = () => {};
+    vi.mocked(searchKnowledge).mockImplementationOnce(
+      (_id, _query, _topK, opts) =>
+        new Promise((resolve) => {
+          land = (found) => {
+            opts?.onRequestId?.("req-wiki");
+            resolve(found);
+          };
+        }),
+    );
+    rerender(panel({ identity: { org: "o", namespace: "wiki" } }));
+    await waitFor(() =>
+      expect(vi.mocked(searchKnowledge).mock.calls.at(-1)?.[0]).toEqual({ org: "o", namespace: "wiki" }),
+    );
+    expect(entry()).toBeNull();
+    await act(async () => land({ results: [] }));
+    await screen.findByRole("button", { name: ENTRY });
+    await report(user, "No page on the archive tier.");
+    expect(filed).toEqual([
+      {
+        org: "o",
+        namespace: "wiki",
+        kind: "missing",
+        problem: "No page on the archive tier.",
+        search: { request_id: "req-wiki", op: "knowledge.search", degraded: [], hits: [] },
+      },
+    ]);
+  }, 20_000);
+
+  // Fails when a report after Show more names the first page's response, or the merged
+  // list as one response's hits, or when the page added drops the notes of the pages before.
+  it("a page added by cursor is reported by its own response", async () => {
+    signedIn("writer");
+    const filed = reportsFiled();
+    history.replaceState(null, "", "/?passage_mode=words&passage_order=recent");
+    const notes = ["knowledge: lexical_page_short", "knowledge: lexical_leg_dropped (TimeoutError)"];
+    answers(
+      { results: [{ ...HIT, source_uri: "docs/a.md", revision: 1 }], next_cursor: "c-1", degraded: [notes[0]] },
+      "req-page-1",
+    );
+    const { user } = await openAndFind("events");
+    await waitFor(() => expect(countLine().textContent).toBe("1 passage, newest first"));
+    answers(
+      { results: [{ ...HIT, source_uri: "docs/b.md", revision: 2 }], next_cursor: null, degraded: [notes[1]] },
+      "req-page-2",
+    );
+    await user.click(screen.getByRole("button", { name: "Show more" }));
+    await waitFor(() => expect(countLine().textContent).toBe("2 passages, newest first"));
+    expect(sentFields()).toMatchObject({ cursor: "c-1" });
+    // The list on screen is both pages', so it shows the notes of both.
+    expect(
+      within(must(notesRegion(), "the notes"))
+        .getAllByRole("listitem")
+        .map((li) => li.textContent),
+    ).toEqual(notes);
+    await report(user, "No page on the archive tier.");
+    expect(filed.map((sent) => sent.search)).toEqual([
+      {
+        request_id: "req-page-2",
+        op: "knowledge.search",
+        degraded: [notes[1]],
+        hits: [{ kind: "document", key: "docs/b.md", version: "2" }],
+      },
+    ]);
+  });
+
+  // Fails when a search of several places files a report in the first of them, or hides the
+  // control without saying why.
+  it("a search of several places shows the button unavailable with why", async () => {
+    signedIn("writer", ["docs", "wiki"]);
+    reportsFiled();
+    answers({ results: [{ ...HIT, namespace: "wiki" }] });
+    const { user } = await openAndFind("events", vi.fn(), vi.fn(), {
+      namespaces: ["wiki"],
+      everywhere: true,
+      placeLabel: (n) => n,
+    });
+    const button = await screen.findByRole("button", { name: ENTRY });
+    expect(button).toHaveAttribute("aria-disabled", "true");
+    expect(button).toHaveAccessibleDescription(SEVERAL_PLACES);
+    await user.click(button);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  // Fails when a person who cannot write the place is offered a report the server refuses,
+  // or loses the control with no word on the role it takes.
+  it("a reader sees the button unavailable with the role it needs", async () => {
+    signedIn("viewer");
+    reportsFiled();
+    answers({ results: [] });
+    const { user } = await openAndFind("events");
+    const button = await screen.findByRole("button", { name: ENTRY });
+    expect(button).toHaveAttribute("aria-disabled", "true");
+    expect(button).toHaveAccessibleDescription("Needs writer on docs. An admin of it can grant that.");
+    await user.click(button);
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  // Fails when a page whose last word score was shared by more passages than it holds does
+  // not say how they were chosen, or says it for a leg this dashboard has no words for.
+  it.each([
+    [
+      { tie_shortlisted_legs: ["lexical"] },
+      "The best 10 passages. Lexical search method: Postings. More passages matched the words equally than this page holds; the closest in meaning are shown.",
+    ],
+    [{ tie_shortlisted_legs: [] }, "The best 10 passages. Lexical search method: Postings."],
+    [{}, "The best 10 passages. Lexical search method: Postings."],
+    [
+      { tie_shortlisted_legs: ["a word a later server sends"] },
+      "The best 10 passages. Lexical search method: Postings.",
+    ],
+  ])("says when a tie was cut by meaning: %j", async (tie, line) => {
+    vi.mocked(searchKnowledge).mockResolvedValue({ results: page(10), lexical_methods: ["postings"], ...tie });
+    await openAndFind("events");
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe(line));
+    expect(line.endsWith(TIE_LINE)).toBe("tie_shortlisted_legs" in tie && tie.tie_shortlisted_legs.includes("lexical"));
+  });
+
+  // Fails when an answer that left something out reads as a complete one, or when a note is
+  // reworded, repeated or announced inside the count.
+  it("shows what the answer is missing under the count", async () => {
+    signedIn("writer");
+    const notes = ["knowledge: lexical_leg_dropped (TimeoutError)", "rerank: input_order_kept"];
+    answers({ results: [HIT], degraded: [...notes, notes[0]] });
+    await openAndFind("events");
+    const list = await screen.findByRole("list", { name: "Passages found" });
+    expect(countLine().textContent).toBe("The best passage");
+    const region = must(notesRegion(), "the notes");
+    expect(region.querySelector("p")?.textContent).toBe(LEAD_IN);
+    expect(
+      within(region)
+        .getAllByRole("listitem")
+        .map((li) => li.textContent),
+    ).toEqual(notes);
+    // Under the count's row and above the hits.
+    expect(countLine().parentElement?.nextElementSibling).toBe(region);
+    expect(region.nextElementSibling).toBe(list);
+    expect(entry()).toBeInTheDocument();
+    expect(await axeViolations(document.body)).toEqual([]);
+  });
+
+  // Fails when a search whose leg was dropped and that lists nothing says no passage
+  // matches, or blames the filters and offers to clear them.
+  it("a partial answer with no hit is not said to match nothing", async () => {
+    signedIn("writer");
+    const filed = reportsFiled();
+    const note = "knowledge: lexical_leg_dropped (TimeoutError)";
+    answers({ results: [], degraded: [note] });
+    await openAndFind("events");
+    await waitFor(() => expect(countLine().textContent).toBe("0 passages"));
+    expect(within(must(notesRegion(), "the notes")).getByText(note)).toBeVisible();
+    expect(screen.queryByText(NO_MATCH)).toBeNull();
+
+    // In the mode Words ordered by date, with a filter on: the same count, no filter blamed.
+    cleanup();
+    history.replaceState(null, "", "/?passage_mode=words&passage_order=recent&passage_from=2026-03-01");
+    answers({ results: [], degraded: [note], next_cursor: null });
+    const { user } = await openAndFind("events");
+    await waitFor(() => expect(countLine().textContent).toBe("0 passages"));
+    expect(sentFields()).toEqual({ since: dayBound("2026-03-01"), search_mode: "lexical", order: "recent" });
+    expect(within(must(notesRegion(), "the notes")).getByText(note)).toBeVisible();
+    expect(screen.queryByText(NO_MATCH)).toBeNull();
+    expect(screen.queryByText("No passage matches these filters.")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Clear filters" })).toBeNull();
+    await report(user, "No page on the archive tier.");
+    expect(filed.map((sent) => sent.search)).toEqual([
+      { request_id: REQUEST_ID, op: "knowledge.search", degraded: [note], hits: [] },
+    ]);
+  });
+
+  // Fails when the notes of an answer stay on screen under the answer that replaced it.
+  it("the notes leave with the next answer that has none", async () => {
+    answers({ results: [HIT], degraded: ["rerank: input_order_kept"] });
+    const { user } = await openAndFind("events");
+    await waitFor(() => expect(notesRegion()).not.toBeNull());
+    vi.mocked(searchKnowledge).mockResolvedValueOnce({ results: [HIT] });
+    await user.click(screen.getByRole("button", { name: "Find" }));
+    await waitFor(() => expect(notesRegion()).toBeNull());
+    expect(screen.queryByText(LEAD_IN)).toBeNull();
+    expect(screen.getByRole("list", { name: "Passages found" })).toBeInTheDocument();
   });
 });
