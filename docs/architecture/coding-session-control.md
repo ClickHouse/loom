@@ -637,10 +637,11 @@ batch, since that key's own undo takes the text away; when the answer names no k
 the row is then outside the caller's read scope; and when Loom refuses the earlier text
 (`422` `forgotten`), as it does once the batch's other key holding it is deleted. A pin
 also keeps it: a write that does not pin never replaces a pinned key, and Loom refuses one
-whose text is close to a pinned row's but not the same, answering `conflict_verdict:
-rejected` to a `dry_run` and `409` `PINNED_CONFLICT` to the write. Without `--apply` each restore is sent with
-`dry_run`, so the listing reads the answers `--apply` reads, for Loom as it is before any
-key is undone.
+whose text is close to a pinned row's without being the same once case, punctuation and
+spacing are ignored (the same text merges, as above). Loom answers either refusal with
+`conflict_verdict: rejected` to a `dry_run` and `409` `PINNED_CONFLICT` to the write.
+Without `--apply` each restore is sent with `dry_run`, so the listing reads the answers
+`--apply` reads, for Loom as it is before any key is undone.
 
 ## Transcript import
 
