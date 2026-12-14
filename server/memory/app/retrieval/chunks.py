@@ -525,12 +525,13 @@ def _chunk_overlap_join(q: SearchQuery, chunk_params: dict[str, Any]) -> tuple[s
     each parent contributes one count."""
     if not q.entity_filter:
         return "", "0"
-    chunk_params["ent_filter"] = [t.lower() for t in q.entity_filter]
+    # The entities a parent shares with the filter: a cluster's names count once.
+    chunk_params["ent_groups"] = q.entity_groups_lower()
     overlap_join = """
             LEFT JOIN (
                 SELECT memory_key,
-                       length(arrayIntersect(entities,
-                                             {ent_filter:Array(String)}))
+                       arrayCount(g -> hasAny(entities, g),
+                                  {ent_groups:Array(Array(String))})
                            AS entity_overlap_count
                 FROM loom.memory_embeddings FINAL
                 WHERE org = {org:String}

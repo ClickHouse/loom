@@ -60,8 +60,8 @@ class _SearchRun:
     # caller's namespaces the all_mine fan-out cut at its cap.
     order_authoritative: bool = False
     namespaces_skipped: list[str] = field(default_factory=list)
-    # The asked names' canonical forms; per namespace, the names its legs bind and the
-    # identity that widened them (`identity.search_names`).
+    # The searched names' canonical forms some namespace does not hide; per namespace,
+    # the names its legs bind and the identity that widened them (`identity.search_names`).
     effective_entity_filter: list[str] = field(default_factory=list)
     entity_filter_by_ns: dict[str, list[str]] = field(default_factory=dict)
     identity_by_ns: dict[str, EntityIdentity] = field(default_factory=dict)
@@ -197,8 +197,18 @@ def _entity_filter(input: MemorySearchInput, llm_query_entities: list[str]) -> l
     return names_only(llm_query_entities)
 
 
-def _search_names(input: MemorySearchInput, run: _SearchRun, asked: list[str]) -> Any:
-    return identity_app.search_names(input.org, list(run.namespaces), asked, op="memory.search")
+def _search_names(input: MemorySearchInput, run: _SearchRun, names: list[str]) -> Any:
+    """The identity read of a search's names (`identity.search_names`): the caller's
+    `entity_filter` names are asked; the intent parser's are extracted, and an identity
+    entry lists them only when a person hides them."""
+    own = bool(names_only(input.entity_filter or []))
+    return identity_app.search_names(
+        input.org,
+        list(run.namespaces),
+        names if own else [],
+        extracted=[] if own else names,
+        op="memory.search",
+    )
 
 
 async def _prelaunch_canonical_lookup(
@@ -245,4 +255,4 @@ async def _resolve_entity_scope(
     if names is None:
         return
     run.identity_by_ns, run.entity_filter_by_ns = names
-    run.effective_entity_filter = list(next(iter(run.identity_by_ns.values())).asked)
+    run.effective_entity_filter = identity_app.visible_names(run.identity_by_ns)

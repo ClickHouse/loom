@@ -1068,9 +1068,10 @@ class MemorySearchOutput(BaseModel):
     # each `source: effect (kind)`, such as `rerank: input_order_kept (ReadTimeout)`;
     # left out of the response when empty.
     degraded: list[str] = []
-    # One entry for each entity asked (the filter or the query's entities) that a
-    # searched namespace's identity widened to more stored names or hides, naming that
-    # namespace when the search read more than one; omitted otherwise.
+    # One entry for each `entity_filter` name that a searched namespace's identity
+    # widened to more stored names or hides, and for each entity found in the query that
+    # it hides, naming that namespace when the search read more than one; omitted
+    # otherwise.
     identity: list[IdentityEntry] | None = None
     # Named recipe applied (if any) + a terse final scoring posture.
     recipe: str = ""

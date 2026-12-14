@@ -2413,7 +2413,7 @@ Semantic search over the agent's own memory.
 | `abstain_reason` | `str` | Human-readable reason for `abstain`; empty when it is False. |
 | `abstain_code` | `Literal['', 'no_match', 'below_threshold', 'low_calibrated_confidence', 'entity_absent', 'page_expired']` | Bounded machine-readable companion to `abstain_reason`. |
 | `degraded` | `list[str]` | What this answer fell back on or left out (a provider, a store read or a gate), each `source: effect (kind)`, such as `rerank: input_order_kept (ReadTimeout)`; left out of the response when empty. |
-| `identity` | `list[IdentityEntry] \| None` | One entry for each entity asked (the filter or the query's entities) that a searched namespace's identity widened to more stored names or hides, naming that namespace when the search read more than one; omitted otherwise. |
+| `identity` | `list[IdentityEntry] \| None` | One entry for each `entity_filter` name that a searched namespace's identity widened to more stored names or hides, and for each entity found in the query that it hides, naming that namespace when the search read more than one; omitted… |
 | `recipe` | `str` | Named recipe applied (if any) + a terse final scoring posture. |
 | `score_explanation` | `str` | Terse scoring posture: mode, recipe, hyde, rerank and tag filter, then the retrieval plan (`mode=rrf, hyde=on; plan=...`). |
 | `retrieval_confidence` | `float` | Calibrated confidence in the hit set, 0 to 1, from top similarity, top-two margin, route agreement and result count; 0 on no hits. |

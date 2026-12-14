@@ -694,12 +694,15 @@ async def fetch_timeline(
     order_dir = "DESC" if order == "desc" else "ASC"
     params["lim"] = int(top_k)
 
+    # The names a row holds, for the identity entry, only when an entity filter already
+    # reads the column.
+    named = ", entities" if entities else ""
     # count() OVER () returns the total matching alongside the top_k page,
     # so count + page is one round-trip.
     sql = f"""
     SELECT
         memory_key, memory_type, content_excerpt,
-        valid_at, created_at, namespace, entities,
+        valid_at, created_at, namespace{named},
         count() OVER () AS total_matching
     FROM loom.memory_embeddings FINAL
     WHERE {" AND ".join(where_clauses)}

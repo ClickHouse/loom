@@ -135,3 +135,14 @@ def entities_for(ctx: SearchContext, ns: str) -> list[str]:
     """The entity names a leg reading `ns` binds: its namespace's names, else the asked
     names."""
     return ctx.entity_filter_by_ns.get(ns, ctx.effective_entity_filter)
+
+
+def entity_groups_for(ctx: SearchContext, ns: str) -> list[list[str]]:
+    """`entities_for(ctx, ns)` by entity: the names of one cluster in `ns`'s identity are
+    one group, so a rank term that counts the entities a row shares with the filter
+    counts a cluster once, however many of its names the filter binds."""
+    identity = ctx.identity_by_ns.get(ns)
+    groups: dict[str, list[str]] = {}
+    for name in entities_for(ctx, ns):
+        groups.setdefault(identity.display(name) if identity else name, []).append(name)
+    return list(groups.values())

@@ -23,6 +23,7 @@ fails the read."""
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import logging
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
@@ -245,7 +246,8 @@ class _Reads:
         if not names:
             return []
         when = self.deadline()
-        left = _scaled(SLICE_DECIDE_S) if when is None else when - asyncio.get_running_loop().time()
+        assert when is not None  # every identity read runs under a timeout that has one
+        left = when - asyncio.get_running_loop().time()
         with (
             sequential_reads() if sequential or self.strict else plain_reads(),
             statement_timeout(max(left, 0.001)),
@@ -475,19 +477,17 @@ async def resolve_many(
         )
     began = asyncio.get_running_loop().time()
     timeout = asyncio.timeout_at(began + _scaled(SLICE_DECIDE_S if strict else slice_s))
+    if keys is not None:
+        keys.add_done_callback(partial(_fresh_in_window, timeout, began + _scaled(SLICE_FRESH_S)))
 
     async def in_window(task: asyncio.Task[frozenset[str]], namespace: str) -> bool:
         """Whether `namespace`'s identity key landed within the window (an unread key
-        counts as in it); then the read's deadline is `SLICE_FRESH_S`."""
+        counts as in it)."""
         try:
-            inside = namespace in await task
+            return namespace in await task
         except Exception as e:  # noqa: BLE001 — an unread key counts as in the window
             log.debug("identity keys unread: %s", type(e).__name__)
-            inside = True
-        when = timeout.when()
-        if inside and when is not None:
-            timeout.reschedule(max(when, began + _scaled(SLICE_FRESH_S)))
-        return inside
+            return True
 
     async def one(namespace: str) -> EntityIdentity:
         reads = _Reads(ch, org, namespace, timeout.when, strict=strict)
@@ -501,7 +501,7 @@ async def resolve_many(
     try:
         async with timeout:
             found = await asyncio.gather(*(one(ns) for ns in namespaces))
-    except Exception as e:
+    except Exception as e:  # re-raised under strict; else names as written, never a failed read
         if strict:
             raise IdentityUnavailable(type(e).__name__) from e
         degradations.partial(op, "identity_unavailable", e)
@@ -513,6 +513,20 @@ async def resolve_many(
         if keys is not None and not keys.done():
             keys.cancel()
     return dict(zip(namespaces, found, strict=True))
+
+
+def _fresh_in_window(
+    timeout: asyncio.Timeout, fresh: float, keys: asyncio.Task[frozenset[str]]
+) -> None:
+    """Move the read's deadline to `fresh` the moment the key read answers that a
+    namespace's key landed within the window, or fails (an unread key counts as in it),
+    not once the first round's other reads are done."""
+    if keys.cancelled() or (keys.exception() is None and not keys.result()):
+        return
+    when = timeout.when()
+    if when is not None and when < fresh:
+        with contextlib.suppress(RuntimeError):  # the read ended before the key answered
+            timeout.reschedule(fresh)
 
 
 async def widen(
@@ -561,22 +575,31 @@ async def hidden_among(
 
 
 async def search_names(
-    org: str, namespaces: Sequence[str], asked: Sequence[str], *, op: str, ch: Any = None
+    org: str,
+    namespaces: Sequence[str],
+    asked: Sequence[str],
+    *,
+    extracted: Sequence[str] = (),
+    op: str,
+    ch: Any = None,
 ) -> tuple[dict[str, EntityIdentity], dict[str, list[str]]]:
-    """Each namespace's identity for a search's asked names, and the names its legs bind
-    there: the asked names' canonical forms first, then the clusters of every spelling of
-    them, at most `READABLE_CAP` and one bound parameter (`identity_capped` past that).
-    A spelling no map row holds is kept only when a searchable row names it
-    (`held_entity_spellings`): the extraction worker stores entities without mapping
-    them, and a spelling no row holds would only dilute the entity boost."""
+    """Each namespace's identity for a search's names, and the names its legs bind there.
+    `asked` is the caller's entity filter; `extracted` are the entities the server found
+    in the query, which an identity entry lists only when a person hides them. The legs
+    bind the canonical forms first, then the clusters of every spelling of them, at most
+    `READABLE_CAP` and one bound parameter (`identity_capped` past that). A spelling no
+    map row holds is kept only when a searchable row names it (`held_entity_spellings`):
+    the extraction worker stores entities without mapping them, and a spelling no row
+    holds would only dilute the entity boost."""
     ch = ch or get_client()
-    found = await resolve_many(org, namespaces, asked, op=op, ch=ch)
+    found = await resolve_many(org, namespaces, asked, extracted=extracted, op=op, ch=ch)
+    raw_names = [*asked, *extracted]
 
     def unmapped(identity: EntityIdentity) -> set[str]:
         facts = identity.facts
         return {
             s
-            for raw in asked
+            for raw in raw_names
             for s in entity_spellings(raw)[1:]
             if s not in facts.forward and s not in facts.members
         }
@@ -592,11 +615,25 @@ async def search_names(
     by_ns: dict[str, list[str]] = {}
     for ns, identity in found.items():
         drop = unmapped(identity) - held
-        names = [n for n in identity.asked if not identity.hidden(n)]
-        names += (n for raw in asked for n in identity.matching(raw) if n not in drop)
+        names = [n for n in (*identity.asked, *identity.extracted) if not identity.hidden(n)]
+        names += (n for raw in raw_names for n in identity.matching(raw) if n not in drop)
         names = list(dict.fromkeys(names))
         by_ns[ns] = fitting(names[:READABLE_CAP])
         if len(by_ns[ns]) < len(names):
             degradations.partial(op, "identity_capped")
-        note_capped(op, identity, asked)
+        note_capped(op, identity, raw_names)
     return found, by_ns
+
+
+def visible_names(found: Mapping[str, EntityIdentity]) -> list[str]:
+    """The canonical forms of a search's names that some searched namespace does not
+    hide. A name hidden in every namespace boosts, seeds and prefers nothing; one hidden
+    in some is still left out of those namespaces' bound names (`search_names`)."""
+    if not found:
+        return []
+    first = next(iter(found.values()))
+    return [
+        n
+        for n in (*first.asked, *first.extracted)
+        if any(not identity.hidden(n) for identity in found.values())
+    ]

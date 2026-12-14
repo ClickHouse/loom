@@ -48,12 +48,16 @@ def _read_identity(input: Any) -> dict[str, Any]:
 async def _canonical_terms(input: Any, term: str | None) -> list[str] | None:
     """`term`'s cluster in the namespace's identity for the derived aggregate, as the
     search legs bind it; None when there is no term or it has no name (a failed identity
-    read counts the term as written)."""
+    read counts the term as written); empty when a person hides it, so nothing counts
+    under it."""
     if not term:
         return None
-    _, by_ns = await identity_app.search_names(
+    found, by_ns = await identity_app.search_names(
         input.org, [input.namespace], [term], op="memory.search"
     )
+    identity = found[input.namespace]
+    if any(identity.hidden(n) for n in identity.asked):
+        return []
     return by_ns[input.namespace] or None
 
 
@@ -106,26 +110,32 @@ async def _maybe_derived_aggregate(ctx: SearchContext) -> dict[str, Any] | None:
                     _canonical_terms(input, subj if subj != "user" else None),
                     _predicate_verbs(ctx, pred),
                 )
-                agg = await fetch_derived_aggregate(
-                    get_client(),
-                    org=input.org,
-                    namespace=input.namespace,
-                    subject=subj,
-                    predicate=pred,
-                    category=cat,
-                    object_like=obj,
-                    subject_canonical_expanded=subj_expanded,
-                    category_canonical_expanded=cat_expanded,
-                    object_canonical_expanded=obj_expanded,
-                    verbs=verbs,
-                    **_read_identity(input),
+                # A term a person hides is no entity: nothing counts under it.
+                hidden_term = [] in (cat_expanded, obj_expanded, subj_expanded)
+                agg = (
+                    None
+                    if hidden_term
+                    else await fetch_derived_aggregate(
+                        get_client(),
+                        org=input.org,
+                        namespace=input.namespace,
+                        subject=subj,
+                        predicate=pred,
+                        category=cat,
+                        object_like=obj,
+                        subject_canonical_expanded=subj_expanded,
+                        category_canonical_expanded=cat_expanded,
+                        object_canonical_expanded=obj_expanded,
+                        verbs=verbs,
+                        **_read_identity(input),
+                    )
                 )
                 # The canonical map may not carry the category surface; if
                 # the category filter matched nothing, broaden to
                 # predicate-only once rather than abstain. Flagged so the
                 # reader can hedge.
                 broadened = False
-                if agg is None and cat:
+                if agg is None and cat and not hidden_term:
                     agg = await fetch_derived_aggregate(
                         get_client(),
                         org=input.org,

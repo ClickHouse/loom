@@ -6,6 +6,7 @@ them with `install_search_fakes(monkeypatch)`."""
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Sequence
 from types import SimpleNamespace
 from typing import Any
 
@@ -109,11 +110,23 @@ def pass_names_through(monkeypatch: pytest.MonkeyPatch) -> None:
     from server.memory.app import identity as identity_app
 
     async def fake_names(
-        org: str, namespaces: list[str], asked: list[str], *, op: str, ch: Any = None
+        org: str,
+        namespaces: list[str],
+        asked: list[str],
+        *,
+        extracted: Sequence[str] = (),
+        op: str,
+        ch: Any = None,
     ) -> tuple[dict, dict]:
+        named = [*asked, *extracted]
         return (
-            {ns: identity_app.EntityIdentity(org, ns, asked=tuple(asked)) for ns in namespaces},
-            {ns: list(asked) for ns in namespaces},
+            {
+                ns: identity_app.EntityIdentity(
+                    org, ns, asked=tuple(asked), extracted=tuple(extracted)
+                )
+                for ns in namespaces
+            },
+            {ns: list(named) for ns in namespaces},
         )
 
     monkeypatch.setattr(identity_app, "search_names", fake_names)

@@ -23,7 +23,7 @@ from server.memory.domain.graph_quality import identifier_mismatch
 PERSON_KINDS: Final = ("same", "different", "not_entity")
 # not a setting: chain hops a read follows from a name to its head
 HOPS: Final = 3
-# not a setting: the names one read binds for a name's cluster, today's search contract
+# not a setting: the names one read binds for a name's cluster (the entity_filter contract)
 READABLE_CAP: Final = 256
 
 

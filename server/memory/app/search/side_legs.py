@@ -188,6 +188,16 @@ async def _launch_entity_summary_leg(ctx: SearchContext) -> asyncio.Task[Any] | 
 
         async def _entity_summary_legs() -> list[Any]:
             async def _entity_summary_for_ns(ns: str) -> list[SearchHit]:
+                # the seeds, then the asked names' clusters in this namespace, without
+                # the asked names a person hides there: a hidden name has no summary entry
+                identity = ctx.identity_by_ns.get(ns)
+                seeds = [
+                    n
+                    for n in dict.fromkeys([*_es_entities, *entities_for(ctx, ns)])
+                    if identity is None or not identity.hidden(n)
+                ][:_MAX_ENTITY_SUMMARY_SEEDS]
+                if not seeds:
+                    return []
                 return await fetch_entity_summaries(
                     get_client(),
                     org=input.org,
@@ -196,10 +206,7 @@ async def _launch_entity_summary_leg(ctx: SearchContext) -> asyncio.Task[Any] | 
                     user_id=input.user_id,
                     query_vec=ctx.query_vec,
                     embedding_model=embedder.model_name,
-                    # the seeds, then the asked names' clusters in this namespace
-                    entity_filter=list(dict.fromkeys([*_es_entities, *entities_for(ctx, ns)]))[
-                        :_MAX_ENTITY_SUMMARY_SEEDS
-                    ],
+                    entity_filter=seeds,
                     n=_entity_summary_top_n,
                 )
 

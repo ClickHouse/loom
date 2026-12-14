@@ -266,10 +266,10 @@ class _TraversalNode(BaseModel):
     # Community of the node in the latest entity_communities pass; None when the worker
     # has not run or the entity is unclustered.
     community_id: int | None = None
-    # The chain of stored nodes that reached this node, this entity last. It starts at
-    # the spelling of the seed its first edge is stored on, which may not be `seed`;
-    # hop == len(path) - 1. Lets a reader draw the walk
-    # as a tree instead of a star, and lets an agent cite the route.
+    # The chain of nodes that reached this node, each named by its `entity`, this one
+    # last. It starts at the stored name of the seed its first edge is stored on, which
+    # may not be `seed`; hop == len(path) - 1. Lets a reader draw the walk as a tree
+    # instead of a star, and lets an agent cite the route.
     path: list[str] = Field(default_factory=list)
 
 

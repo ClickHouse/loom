@@ -305,3 +305,76 @@ async def test_each_namespace_binds_its_own_names() -> None:
     _, by_ns = await identity_app.search_names("o", ["a", "b"], ["tom"], op="t", ch=ByNamespace())
     assert "thomas" in by_ns["a"]
     assert "thomas" not in by_ns["b"]
+
+
+async def test_an_extracted_name_is_listed_only_when_hidden() -> None:
+    """R1.11a: a query entity the server extracted gets an identity entry only when a
+    person hides it; a widened one is matched through its cluster but not listed. Fails
+    when every extracted name with aliases gets an entry."""
+    ch = _ch({"tom": "thomas"}, made=[_decision("not_entity", "misc")])
+    found, by_ns = await identity_app.search_names(
+        "o", ["n"], [], extracted=["Tom", "misc"], op="t", ch=ch
+    )
+    identity = found["n"]
+    assert identity.asked == () and identity.extracted == ("tom", "misc")
+    [entry] = identity.block()
+    assert entry.asked == "misc" and entry.hidden
+    assert {"tom", "thomas"} <= set(by_ns["n"]) and "misc" not in by_ns["n"]
+    assert identity_app.visible_names(found) == ["tom"]
+
+
+async def test_a_narrowed_entry_names_only_the_asked_name_and_what_the_rows_matched() -> None:
+    """Under a read scope narrowed to one user, an entry lists the asked name and the
+    stored names the answer's own rows matched, and shows the asked name: the cluster's
+    other names come from the whole namespace. Fails when a narrowed entry lists a name
+    no served row holds."""
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
+
+    ch = _ch(
+        {"tom": "thomas", "tommy": "thomas"},
+        made=[_decision("same", "thomas", "t.s", keep="entity")],
+    )
+    identity = await _resolve(ch, "tom")
+    one_user = ReadFilters(scope="own_user", user_id="u1", session_id=None)
+
+    [entry] = identity.block(scope=one_user, matched={"tommy", "unrelated"})
+    assert entry.display_name == "tom"
+    assert entry.members_used == ["tom", "tommy"] and entry.members_total == 2
+    assert entry.decision is not None, "the decision reference names no content and stays"
+    assert identity.block(scope=one_user, matched=set()) == [], "nothing matched: no entry"
+
+    [whole] = identity.block(scope=WHOLE_NAMESPACE, matched=set())
+    assert whole.display_name == "thomas" and whole.members_total == 4
+
+
+async def test_the_fresh_slice_starts_when_the_key_read_answers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """§1.13: once the key read says a decision landed within the window, the read gets
+    the fresh slice at once, not after its first round's slower reads. Fails when a
+    first round slower than the plain slice degrades a namespace in the window."""
+    if not settings.ch_read_your_writes:
+        pytest.skip("read-your-writes is off: no key is read")
+
+    class SlowMap(RecordingCH):
+        async def query_all(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> Any:
+            if "SELECT mention_text, canonical_text, strategy" in sql:
+                await asyncio.sleep(0.1)
+            return await super().query_all(sql, params, **kw)
+
+    def slow(keys: Iterable[str]) -> SlowMap:
+        inner = _ch(keys=keys)
+        ch = SlowMap(strict=False)
+        ch._routes = inner._routes
+        return ch
+
+    # 40 ms plain slice and 200 ms fresh slice around a 100 ms map read
+    monkeypatch.setattr(settings, "latency_budget_multiplier", 4.0)
+    with degradations.scoped() as notes:
+        fresh = await _resolve(slow(["n"]), "tom")
+    assert not fresh.degraded and fresh.sequential
+    assert list(notes) == []
+
+    with degradations.scoped() as notes:
+        plain = await _resolve(slow([]), "tom")
+    assert plain.degraded

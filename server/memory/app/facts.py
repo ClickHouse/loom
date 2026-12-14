@@ -2,14 +2,17 @@
 
 from __future__ import annotations
 
+import asyncio
 import logging
-from collections.abc import Awaitable, Callable, Collection, Mapping
+from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping
+from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import TYPE_CHECKING, Any, NamedTuple
 
 from pydantic import BaseModel
 
 from server.core.ch import get_client
+from server.core.ch_params import chunks, fitting
 from server.core.datetimes import utc_now
 from server.core.past_time import kind_coverage, todays_coverage
 from server.core.ttl_cache import TtlCache
@@ -183,17 +186,26 @@ async def _facts_list(input: FactsListInput) -> FactsListOutput:
             past=input.as_of is not None,
             named=any(name is not None for name in named),
         )
-        rows = await _supported_rows(ch, "facts.list", first, second, params)
+    else:
+        sql = fact_relations.list_sql(where, having=having, sort_by=input.sort_by)
+
+    async def relations(lim: int) -> list[dict[str, Any]]:
+        nonlocal cut_short
+        at = {**params, "lim": lim}
+        if not supported:
+            return await ch.query_all(sql, params=at)
+        rows = await _supported_rows(ch, "facts.list", first, second, at)
         # A read of the whole namespace that is still short found fewer supported
         # relations than a page among the candidates it may test: what it found is
         # served as a truncated answer.
         cut_short = any(r.get("short") for r in rows)
-        rows = [r for r in rows if r.get("ok", True)]
-    else:
-        sql = fact_relations.list_sql(where, having=having, sort_by=input.sort_by)
-        rows = await ch.query_all(sql, params=params)
+        return [r for r in rows if r.get("ok", True)]
+
+    rows = await _visible(
+        relations, input.limit + 1, identity, sides=("subject", "object"), op="facts.list", ch=ch
+    )
     has_more = len(rows) > input.limit
-    page = await _visible(rows[: input.limit], identity, op="facts.list", ch=ch)
+    page = rows[: input.limit]
 
     types = await _types_of(
         ch, input, {str(r[side]) for r in page for side in ("subject", "object")}, op="facts.list"
@@ -242,13 +254,31 @@ async def _facts_list(input: FactsListInput) -> FactsListOutput:
 
 
 async def _visible(
-    rows: list[dict[str, Any]], identity: EntityIdentity, *, op: str, ch: Any
+    read: Callable[[int], Awaitable[list[dict[str, Any]]]],
+    lim: int,
+    identity: EntityIdentity,
+    *,
+    sides: tuple[str, ...],
+    op: str,
+    ch: Any,
 ) -> list[dict[str, Any]]:
-    """`rows` without the relations whose subject or object a person hides."""
-    hidden = await identity_app.hidden_among(
-        identity, {str(r[side]) for r in rows for side in ("subject", "object")}, op=op, ch=ch
-    )
-    return [r for r in rows if str(r["subject"]) not in hidden and str(r["object"]) not in hidden]
+    """The first `lim` rows of `read(n)`, a statement cut at `n` rows, that name no name a
+    person hides in `sides`. Whether a far side is hidden is known only once its rows
+    are read, so they take places under the statement's limit: when they did and the
+    statement was full, it is read again with twice the limit, until `lim` rows are
+    visible or the store has no more."""
+    n = lim
+    hidden: set[str] = set()
+    checked: set[str] = set()
+    while True:
+        rows = await read(n)
+        names = {str(r[side]) for r in rows for side in sides} - checked
+        hidden |= await identity_app.hidden_among(identity, names, op=op, ch=ch)
+        checked |= names
+        visible = [r for r in rows if not any(str(r[side]) in hidden for side in sides)]
+        if len(visible) >= lim or len(rows) < n:
+            return visible[:lim]
+        n *= 2
 
 
 async def _one_current_across_names(
@@ -387,18 +417,21 @@ async def _facts_related(input: FactsRelatedInput) -> FactsRelatedOutput:
     if input.as_of is not None:
         params["as_of"] = input.as_of
     past = input.as_of is not None
-    if await _needs_support(input.org, input.namespace):
-        first, second = fact_relations.related_statements(past=past)
-        rows = await _supported_rows(ch, "facts.related", first, second, params)
-    else:
-        rows = await ch.query_all(fact_relations.related_sql(past=past), params=params)
-    hidden = await identity_app.hidden_among(
-        identity, {str(r["neighbor"]) for r in rows}, op="facts.related", ch=ch
+    supported = await _needs_support(input.org, input.namespace)
+    first, second = fact_relations.related_statements(past=past) if supported else ("", "")
+
+    async def neighbours(lim: int) -> list[dict[str, Any]]:
+        at = {**params, "lim": lim}
+        if supported:
+            return await _supported_rows(ch, "facts.related", first, second, at)
+        return await ch.query_all(fact_relations.related_sql(past=past), params=at)
+
+    rows = await _visible(
+        neighbours, input.top_k, identity, sides=("neighbor",), op="facts.related", ch=ch
     )
     related = [
         _RelatedEntity(entity=str(r["neighbor"]), co_occur=int(r["co_occur"]), role=r["role"])
         for r in rows
-        if str(r["neighbor"]) not in hidden
     ]
 
     # The type of the entity returned: another spelling can be another entity ("mar").
@@ -689,10 +722,19 @@ async def _handle_facts_traverse_uncached(input: FactsTraverseInput) -> FactsTra
     windowed = _traverse_hop_sql(**hop, windowed=True) if supported else ""
 
     async def _hop(frontier: list[str], visited: list[str]) -> list[dict[str, Any]]:
-        at = {**params, "frontier": list(frontier), "visited": list(visited)}
-        if supported:
-            return await _supported_rows(ch, "facts.traverse", windowed, sql, at)
-        return await ch.query_all(sql, params=at)
+        # A cluster's names make long lists. Each part of the frontier fits one form field
+        # and reads its own parents' top-K. `visited` only spares the statement rows the
+        # walk drops anyway, so past one field its first names are bound.
+        skip = fitting(visited)
+
+        async def part(names: list[str]) -> list[dict[str, Any]]:
+            at = {**params, "frontier": names, "visited": skip}
+            if supported:
+                return await _supported_rows(ch, "facts.traverse", windowed, sql, at)
+            return await ch.query_all(sql, params=at)
+
+        found = await asyncio.gather(*(part(names) for names in chunks(frontier)))
+        return [r for rows in found for r in rows]
 
     hub_degree, hub_share = _hub_policy_for(input)
     seed, nodes, truncated, hubs = await _walk(
@@ -787,7 +829,7 @@ def _hub_lookup(ch: Any, org: str, namespace: str, hub_degree: int, hub_share: f
     return _hubs
 
 
-def _new_nodes(rows: list[dict[str, Any]], *, seen: Mapping[str, float]) -> list[dict[str, Any]]:
+def _new_nodes(rows: list[dict[str, Any]], *, seen: Collection[str]) -> list[dict[str, Any]]:
     """One row per entity a hop reached for the first time: the strongest
     edge that reached it wins, strongest first, name as the tie-break."""
     best: dict[str, dict[str, Any]] = {}
@@ -799,6 +841,54 @@ def _new_nodes(rows: list[dict[str, Any]], *, seen: Mapping[str, float]) -> list
         if cur is None or int(r["pair_co_occur"]) > int(cur["pair_co_occur"]):
             best[dst] = r
     return sorted(best.values(), key=lambda r: (-int(r["pair_co_occur"]), str(r["dst"])))
+
+
+@dataclass
+class _Reached:
+    """The stored names a walk reached, each with its node's weight and path, and in
+    `visited` the names it left out too: the hop SQL skips them all."""
+
+    visited: dict[str, None]
+    weight_of: dict[str, float]
+    path_of: dict[str, list[str]]
+
+    @classmethod
+    def seeds(cls, names: list[str]) -> _Reached:
+        return cls(dict.fromkeys(names), dict.fromkeys(names, 1.0), {s: [s] for s in names})
+
+    def mark(self, names: Iterable[str], weight: float, path: list[str]) -> list[str]:
+        """Record `names` as reached at `weight` along `path`; the ones new to the walk."""
+        new = [n for n in dict.fromkeys(names) if n not in self.weight_of]
+        for name in new:
+            self.weight_of[name] = weight
+            self.path_of[name] = path
+            self.visited[name] = None
+        return new
+
+
+def _by_cluster(
+    rows: list[dict[str, Any]],
+    names: Mapping[str, tuple[str, ...]],
+    nodes: Collection[str],
+    room: int,
+) -> tuple[dict[str, dict[str, Any]], list[tuple[str, str]], bool]:
+    """A hop's new rows, strongest first, by cluster: the row that makes each new node
+    (its cluster's strongest, while there is `room` for nodes), the (entity, stored
+    name) of each row whose cluster already is a node, and whether a node was left out
+    for room."""
+    fresh: dict[str, dict[str, Any]] = {}
+    merged: list[tuple[str, str]] = []
+    capped = False
+    for r in rows:
+        dst = str(r["dst"])
+        entity = names.get(dst, (dst,))[0]
+        if entity in nodes or entity in fresh:
+            merged.append((entity, dst))
+        elif len(fresh) < room:
+            fresh[entity] = r
+        else:
+            capped = True
+    return fresh, merged, capped
 
 
 async def _walk(
@@ -816,7 +906,7 @@ async def _walk(
     Returns (the seed: the first name with an edge, else the first; nodes ordered by
     hop then weight; truncated; hubs). A path starts at the stored name its first edge
     is stored on, which is another entity when two names share a spelling ("mars",
-    "mar").
+    "mar"), and then names each node by its `entity`.
 
     `hub_fn`, when given, takes the hop's new (entity, via_co_occur) pairs and names which
     are hubs, with every node's degree; hubs are reported like any other node but leave the
@@ -824,10 +914,11 @@ async def _walk(
     caller chose it. None = every node expands.
 
     `see`, when given, maps each name a hop reached to its cluster's names, the display
-    name first, and leaves out the hidden ones: a hidden name is no node, and the names
-    of one cluster are one node, shown under the display name and listing the stored
-    names the walk reached in `spellings`. The cluster's other names join the frontier
-    and are not reported again."""
+    name first, and leaves out the hidden ones: a hidden name is no node, and joins
+    `visited` so later hops spend no place on it. The names of one cluster are one node,
+    shown under the display name and listing the stored names the walk reached in
+    `spellings`; the cluster's other names join the frontier and are not reported
+    again."""
 
     rows: list[dict[str, Any]] = await hop_fn(list(seed_spellings), list(seed_spellings))
     with_edges = {str(r["src"]) for r in rows}
@@ -835,42 +926,30 @@ async def _walk(
     nodes: list[Any] = []
     by_entity: dict[str, Any] = {}
     hubs: list[str] = []
-    visited: list[str] = list(seed_spellings)
-    weight_of: dict[str, float] = dict.fromkeys(seed_spellings, 1.0)
-    path_of: dict[str, list[str]] = {s: [s] for s in seed_spellings}
+    reached = _Reached.seeds(seed_spellings)
     hop = 1
     capped = False
     while True:
-        new_rows = _new_nodes(rows, seen=weight_of)
+        new_rows = _new_nodes(rows, seen=reached.visited)
         names: Mapping[str, tuple[str, ...]] = {}
         if see is not None and new_rows:
-            names = await see([str(r["dst"]) for r in new_rows])
+            dsts = [str(r["dst"]) for r in new_rows]
+            names = await see(dsts)
+            reached.visited.update(dict.fromkeys(n for n in dsts if n not in names))
             new_rows = [r for r in new_rows if str(r["dst"]) in names]
-        room = max_nodes - len(nodes)
-        capped = len(new_rows) > room
-        kept = new_rows[: max(0, room)]
-        held, degree_of = await _hubs_of(kept, hub_fn)
-        frontier: list[str] = []
-        for r in kept:
+        fresh, merged, capped = _by_cluster(new_rows, names, by_entity, max_nodes - len(nodes))
+        held, degree_of = await _hubs_of(list(fresh.values()), hub_fn)
+        frontier: dict[str, None] = {}
+        for entity, r in fresh.items():
             parent, dst = str(r["src"]), str(r["dst"])
-            cluster = names.get(dst, (dst,))
-            entity, reached = cluster[0], tuple(dict.fromkeys((dst, *cluster)))
-            if entity in by_entity:
-                # another name of a cluster this hop already made a node
-                by_entity[entity].spellings.append(dst)
-                continue
-            cw = weight_of.get(parent, 1.0) + 1.0 / float(hop)
-            path = [*path_of.get(parent, [parent]), dst]
-            for name in reached:
-                if name not in weight_of:
-                    weight_of[name] = cw
-                    path_of[name] = path
-                    visited.append(name)
+            cw = reached.weight_of.get(parent, 1.0) + 1.0 / float(hop)
+            path = [*reached.path_of.get(parent, [parent]), entity]
+            new_names = reached.mark((dst, *names.get(dst, ())), cw, path)
             held_here = dst in held
             if held_here:
                 hubs.append(entity)
             else:
-                frontier.extend(n for n in reached if n not in frontier)
+                frontier.update(dict.fromkeys(new_names))
             node = _TraversalNode(
                 entity=entity,
                 spellings=[dst],
@@ -886,10 +965,17 @@ async def _walk(
             )
             by_entity[entity] = node
             nodes.append(node)
+        for entity, dst in merged:
+            node = by_entity[entity]
+            if dst not in node.spellings:
+                node.spellings.append(dst)
+            new_names = reached.mark([dst], node.cumulative_weight, node.path)
+            if new_names and entity in fresh and not node.hub:
+                frontier[dst] = None  # a node of this hop leaves from all its names
         if capped or not frontier or hop >= max_hops:
             break
         hop += 1
-        rows = await hop_fn(frontier, visited)
+        rows = await hop_fn(list(frontier), list(reached.visited))
     nodes.sort(key=lambda n: (n.hop, -n.cumulative_weight, n.entity))
     return seed, nodes, capped, hubs
 

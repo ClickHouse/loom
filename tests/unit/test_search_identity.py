@@ -1,0 +1,160 @@
+"""memory.search over the namespace's identity: which names are asked and which are the
+query's own, that a name a person hides boosts, seeds and counts nothing, and that a
+hit's `entity_via` comes from the row the hit serves, within the read scope."""
+
+from __future__ import annotations
+
+import asyncio
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from server.identity.domain.read_scope import ReadFilters
+from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
+from server.memory.app import identity as identity_app
+from server.memory.app.search import computed, output, scope, side_legs
+from tests.unit.ch_fake import RecordingCH, identity_has_time
+from tests.unit.test_identity import _ch, _decision
+
+
+@pytest.fixture(autouse=True)
+def _has_time(monkeypatch: pytest.MonkeyPatch) -> None:
+    identity_has_time(monkeypatch)
+
+
+async def _scope(
+    monkeypatch: pytest.MonkeyPatch, ch: RecordingCH, request: MemorySearchInput, parsed: list[str]
+) -> scope._SearchRun:
+    """The names `request` searches for, resolved as phase 11 resolves them, with
+    `parsed` the entities the intent parser found."""
+    monkeypatch.setattr(identity_app, "get_client", lambda: ch)
+    monkeypatch.setattr(scope, "_enrichment_parser_gate_active", lambda _input: False)
+
+    async def settled(_input: object, _run: object, _work: object) -> None:
+        return None
+
+    monkeypatch.setattr(scope, "_settle_namespaces", settled)
+    calibration = asyncio.create_task(asyncio.sleep(0))
+    await calibration
+    run = scope._SearchRun("", None, calibration, None)
+    run.namespaces = ["n"]
+    await scope._resolve_entity_scope(request, run, parsed, {})
+    return run
+
+
+async def test_the_parsers_entities_are_extracted_and_listed_only_when_hidden(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R1.11a: without an `entity_filter`, the query's entities are the server's own; the
+    hidden one is listed, the widened one only matched. Fails when the parser's names
+    are passed as asked."""
+    ch = _ch({"tom": "thomas"}, made=[_decision("not_entity", "misc")])
+    request = MemorySearchInput(org="o", namespace="n", query="what did tom say about misc")
+    run = await _scope(monkeypatch, ch, request, ["Tom", "misc"])
+    identity = run.identity_by_ns["n"]
+    assert identity.asked == () and identity.extracted == ("tom", "misc")
+    [entry] = identity.block()
+    assert entry.asked == "misc" and entry.hidden
+    assert run.effective_entity_filter == ["tom"]
+
+    asked = MemorySearchInput(org="o", namespace="n", query="q", entity_filter=["Tom"])
+    run = await _scope(monkeypatch, ch, asked, ["misc"])
+    assert run.identity_by_ns["n"].asked == ("tom",)
+    assert run.identity_by_ns["n"].extracted == ()
+
+
+async def test_a_hidden_filter_name_boosts_and_seeds_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R1.11: a hidden `entity_filter` name is not embedded for the entity boost and does
+    not seed the entity-summary leg; a visible one still does. Fails when the hidden
+    name reaches either."""
+    ch = _ch(made=[_decision("not_entity", "misc")])
+    request = MemorySearchInput(org="o", namespace="n", query="q", entity_filter=["misc", "acme"])
+    run = await _scope(monkeypatch, ch, request, [])
+    assert run.effective_entity_filter == ["acme"]
+    assert run.entity_filter_by_ns["n"] == ["acme"]
+
+    embedded: list[list[str]] = []
+
+    async def boosts(*, query_entities: list[str], **_kw: Any) -> dict:
+        embedded.append(list(query_entities))
+        return {}
+
+    monkeypatch.setattr(side_legs, "_ann_entity_boosts", boosts)
+    ctx = SimpleNamespace(
+        input=request,
+        actual_work={"embedding_calls": 0},
+        embedder=None,
+        namespaces=["n"],
+        effective_entity_filter=run.effective_entity_filter,
+    )
+    task = side_legs._launch_entity_boost(ctx)  # type: ignore[arg-type]
+    assert task is not None
+    await task
+    assert embedded == [["acme"]]
+    assert side_legs._seed_entity_summary_entities("q", run.effective_entity_filter) == ["acme"]
+
+    only_hidden = MemorySearchInput(org="o", namespace="n", query="q", entity_filter=["misc"])
+    run = await _scope(monkeypatch, ch, only_hidden, [])
+    assert run.effective_entity_filter == []
+    ctx.effective_entity_filter = run.effective_entity_filter
+    assert side_legs._launch_entity_boost(ctx) is None  # type: ignore[arg-type]
+
+
+async def test_a_hidden_aggregate_term_counts_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The derived aggregate counts nothing under a term a person hides, and counts a
+    term with no name as written. Fails when a hidden term falls back to equality."""
+    ch = _ch({"tom": "thomas"}, made=[_decision("not_entity", "misc")])
+    monkeypatch.setattr(identity_app, "get_client", lambda: ch)
+    request = SimpleNamespace(org="o", namespace="n")
+    assert await computed._canonical_terms(request, "misc") == []
+    assert set(await computed._canonical_terms(request, "tom") or []) >= {"tom", "thomas"}
+    assert await computed._canonical_terms(request, "!!!") is None
+
+
+async def test_entity_via_reads_the_hits_own_row_within_the_read_scope(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two users wrote key `k`. Under a token narrowed to u1, the point read binds u1 and
+    `entity_via` names what u1's row holds; the identity entry lists only that. Fails
+    when another user's row at the key supplies the entities."""
+    identity = await identity_app.resolve(
+        "o", "n", ["tom"], op="t", ch=_ch({"tom": "thomas", "tommy": "thomas"})
+    )
+    rows = {
+        "u1": {"namespace": "n", "agent": "a", "user_id": "u1", "session_id": "-"},
+        "u2": {"namespace": "n", "agent": "a", "user_id": "u2", "session_id": "-"},
+    }
+    held = {"u1": ["tommy"], "u2": ["thomas"]}
+
+    def point_read(_sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        users = [params["scope_uid"]] if "scope_uid" in params else list(rows)
+        return [{**rows[u], "memory_key": "k", "entities": held[u]} for u in users]
+
+    ch = RecordingCH(strict=False).on("FROM loom.memory_embeddings FINAL", point_read)
+    one_user = ReadFilters(scope="own_user", user_id="u1", session_id=None)
+    monkeypatch.setattr(output, "get_client", lambda: ch)
+    monkeypatch.setattr(output, "request_scope", lambda: one_user)
+    ctx = SimpleNamespace(
+        input=SimpleNamespace(org="o", namespace="n"),
+        effective_entity_filter=["tom"],
+        identity_by_ns={"n": identity},
+    )
+
+    def hit(*, writer: tuple[str, str, str] | None) -> _MemorySearchHit:
+        h = _MemorySearchHit(
+            memory_key="k", memory_type="semantic", content_excerpt="", distance=0.1, similarity=0.9
+        )
+        h._row_identity = writer
+        return h
+
+    named, unnamed = hit(writer=("a", "u1", "-")), hit(writer=None)
+    await output._fill_entity_via(ctx, [named, unnamed])  # type: ignore[arg-type]
+    [statement] = ch.statements("FROM loom.memory_embeddings FINAL")
+    assert "user_id = {scope_uid:String}" in statement.sql
+    assert named.entity_via == "tommy"
+    assert unnamed.entity_via == "tommy", "the key's one row in scope"
+    [entry] = output._identity_block(ctx, [named, unnamed])  # type: ignore[arg-type]
+    assert entry.members_used == ["tom", "tommy"] and entry.display_name == "tom"

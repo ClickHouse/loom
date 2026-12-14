@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import replace
 from datetime import datetime
 from types import SimpleNamespace
@@ -898,12 +899,31 @@ def _canonical_recorder(monkeypatch: pytest.MonkeyPatch) -> list[dict]:
     calls: list[dict] = []
 
     async def fake_names(
-        org: str, namespaces: list[str], asked: list[str], *, op: str, ch: Any = None
+        org: str,
+        namespaces: list[str],
+        asked: list[str],
+        *,
+        extracted: Sequence[str] = (),
+        op: str,
+        ch: Any = None,
     ) -> tuple[dict, dict]:
-        calls.append({"org": org, "namespaces": list(namespaces), "asked": list(asked)})
+        calls.append(
+            {
+                "org": org,
+                "namespaces": list(namespaces),
+                "asked": list(asked),
+                "extracted": list(extracted),
+            }
+        )
+        named = [*asked, *extracted]
         return (
-            {ns: identity_app.EntityIdentity(org, ns, asked=tuple(asked)) for ns in namespaces},
-            {ns: [f"C:{e}" for e in asked] for ns in namespaces},
+            {
+                ns: identity_app.EntityIdentity(
+                    org, ns, asked=tuple(asked), extracted=tuple(extracted)
+                )
+                for ns in namespaces
+            },
+            {ns: [f"C:{e}" for e in named] for ns in namespaces},
         )
 
     monkeypatch.setattr(identity_app, "search_names", fake_names)
