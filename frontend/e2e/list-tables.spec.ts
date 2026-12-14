@@ -83,16 +83,18 @@ const WORKERS = {
       total_runs: 1200,
       rows_written: 44,
       reporting_from: "deploy:workers:green",
+      state: "healthy",
     },
-    dedup_worker: {
+    erasure_recovery: {
       effective: true,
       interval_seconds: 300,
       last_run_at: ago(3),
       last_duration_ms: 12_300,
       consecutive_failures: 3,
       last_error: "ConnectionError: refused",
+      state: "degraded",
     },
-    conflicts_worker: { effective: false, disabled_reason: "disabled_by_setting" },
+    pg_delivery: { effective: false, disabled_reason: "disabled_by_setting", state: "disabled" },
   },
   store: { table: "loom.worker_status", rows: 3, reporters: ["deploy:workers:green"] },
 };

@@ -178,6 +178,7 @@ NOT_READS: dict[str, frozenset[str]] = {
             "insert_one",
             "list_filters_sql",
             "new_source",
+            "not_replaced_sql",
             "path_after_sql",
             "prefixes_sql",
             "property_equals_sql",

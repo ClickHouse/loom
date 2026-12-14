@@ -173,6 +173,10 @@ CLI_TEXT: Mapping[str, str] = {
     "cli.confirm_commit_what.body": "changed only bodies",
     "cli.confirm_commit_what.returned": "changed code that is now back as the text describes it",
     "cli.files.ls_stopped": "loom docs ls: stopped after {n} entries; list a deeper prefix",
+    "cli.files.replaced": "loom docs cat: {address}: replaced by {replacer}: read that one instead",
+    "cli.files.replaced_unreadable": (
+        "loom docs cat: {address}: replaced by a document you cannot read"
+    ),
     "cli.files.grep_stopped": (
         "loom docs grep: stopped after {n} lines; narrow the pattern or the prefix, or raise "
         "--limit"

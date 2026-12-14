@@ -1,4 +1,4 @@
-"""The rules of `derived_from` edges, as pure functions: what an edge is now against its
+"""The rules of `derived_from` and `replaces` edges, as pure functions: what an edge is now against its
 source's head, what a write that sends `derived_from` does to the stored edges and the
 source mark, and what a reader is told.
 
@@ -6,7 +6,9 @@ A defect these fail on: a reindex or a title edit at the same revision read as a
 source text; a revised source that moved on again with no new part; a deleted source
 whose `revision_now` is 0, so a confirm cannot name it; a scrubbed edge that keeps its
 address; a rebuild at the live revision that leaves its part open; a dropped source
-whose part stays open; an older revision linked as live."""
+whose part stays open; an older revision linked as live; a replaces link the field still
+names ended by an edit of the frontmatter; a repository path that leaves its repository
+read as an address."""
 
 from __future__ import annotations
 
@@ -276,3 +278,122 @@ def test_built_from_state(
     open_states: tuple[str, ...], has_sources: bool, expected: str | None
 ) -> None:
     assert rules.built_from_state(open_states, has_sources=has_sources) == expected
+
+
+def _replaces(uri: str, *, by: str = "field", edge_id: str = "r1", **over: object) -> EdgeFacts:
+    fields: dict[str, object] = {
+        "edge_id": edge_id,
+        "kind": "replaces",
+        "target_uri": uri,
+        "target_key": rules.target_key(ORG, NS, uri),
+        "target_revision": 0,
+        "target_sha256": "",
+        "target_revision_now": 0,
+        "declared_by": by,
+    }
+    return _edge(**(fields | over))
+
+
+def _named(uri: str) -> rules.ResolvedFacts:
+    return rules.ResolvedFacts(NS, uri, rules.target_key(ORG, NS, uri), "-")
+
+
+def _summary(diff: rules.LinkDiff) -> list[tuple[str, str, str]]:
+    """Each write as (edge id or 'new', target, what it does)."""
+    out = []
+    for w in diff.writes:
+        if w.prior is None:
+            out.append(("new", str(w.fields["target_uri"]), str(w.fields["declared_by"])))
+        else:
+            what = "end" if w.end else str(w.fields.get("declared_by", "same"))
+            out.append((w.prior.edge_id, w.prior.target_uri, what))
+    return sorted(out)
+
+
+def test_plan_replaces_links_the_union_of_both_declarers_and_the_field_wins_a_tie() -> None:
+    diff = rules.plan_replaces(
+        [],
+        field=[_named("kb/old.md")],
+        frontmatter=[_named("kb/old.md"), _named("kb/older.md")],
+        new_id=_ids(),
+    )
+    assert _summary(diff) == [("new", "kb/old.md", "field"), ("new", "kb/older.md", "frontmatter")]
+    assert sorted(t for _, t in diff.newly_replaced()) == [(NS, "kb/old.md"), (NS, "kb/older.md")]
+
+
+def test_plan_replaces_ends_a_frontmatter_link_the_text_dropped() -> None:
+    current = [_replaces("kb/old.md", by="frontmatter")]
+    diff = rules.plan_replaces(current, field=None, frontmatter=[], new_id=_ids())
+    assert _summary(diff) == [("r1", "kb/old.md", "end")]
+    assert diff.newly_replaced() == []
+
+
+def test_a_field_resend_without_a_link_the_frontmatter_holds_keeps_it_as_frontmatter() -> None:
+    current = [_replaces("kb/old.md", by="field")]
+    diff = rules.plan_replaces(current, field=[], frontmatter=[_named("kb/old.md")], new_id=_ids())
+    assert _summary(diff) == [("r1", "kb/old.md", "frontmatter")]
+
+
+def test_none_keeps_what_that_declarer_linked() -> None:
+    current = [
+        _replaces("kb/a.md", by="field", edge_id="r1"),
+        _replaces("kb/b.md", by="frontmatter", edge_id="r2"),
+    ]
+    assert rules.plan_replaces(current, field=None, frontmatter=None, new_id=_ids()).empty()
+    kept = rules.plan_replaces(current, field=None, frontmatter=[], new_id=_ids())
+    assert _summary(kept) == [("r2", "kb/b.md", "end")]
+
+
+def test_a_scrubbed_or_repeated_replaces_edge_ends() -> None:
+    current = [
+        _replaces("kb/a.md", edge_id="r1"),
+        _replaces("kb/a.md", edge_id="r2"),
+        _replaces("kb/gone.md", edge_id="r3", target_key=0),
+    ]
+    diff = rules.plan_replaces(current, field=None, frontmatter=None, new_id=_ids())
+    assert _summary(diff) == [("r2", "kb/a.md", "end"), ("r3", "kb/gone.md", "end")]
+
+
+def test_end_all_ends_every_edge() -> None:
+    diff = rules.end_all([_replaces("kb/a.md"), _edge()])
+    assert all(w.end for w in diff.writes) and len(diff.writes) == 2
+
+
+REPO = "r1"
+OWN = "repo-doc:r1:docs/guide/intro.md"
+
+
+@pytest.mark.parametrize(
+    ("raw", "repo", "expected"),
+    [
+        pytest.param("kb/old.md", "", (NS, "kb/old.md"), id="same-namespace"),
+        pytest.param("  kb/old.md\n", "", (NS, "kb/old.md"), id="whitespace"),
+        pytest.param("knowledge:team/kb/old.md", "", ("team", "kb/old.md"), id="knowledge-form"),
+        pytest.param("knowledge:Bad Name/x.md", "", "not a namespace", id="invalid-namespace"),
+        pytest.param("knowledge:@me/x.md", "", "not a namespace", id="personal-alias"),
+        pytest.param("knowledge:team/", "", "no address after the namespace", id="no-address"),
+        pytest.param("", "", "empty", id="empty"),
+        pytest.param("old.md", REPO, (NS, "repo-doc:r1:docs/guide/old.md"), id="repo-relative"),
+        pytest.param("../api.md", REPO, (NS, "repo-doc:r1:docs/api.md"), id="repo-parent"),
+        pytest.param("/README.md", REPO, (NS, "repo-doc:r1:README.md"), id="repo-root"),
+        pytest.param("../../../x.md", REPO, "leaves the repository", id="leaves-repository"),
+        pytest.param("/../x.md", REPO, "leaves the repository", id="root-escape"),
+        pytest.param(
+            "repo-doc:r2:docs/x.md", REPO, (NS, "repo-doc:r2:docs/x.md"), id="absolute-repo-doc"
+        ),
+        pytest.param("intro.md", REPO, "names this document", id="self-relative"),
+    ],
+)
+def test_parse_address(raw: str, repo: str, expected: object) -> None:
+    source_uri = OWN if repo else "kb/page.md"
+    got = rules.parse_address(
+        raw, namespace=NS, source_uri=source_uri, repo=repo, repo_path="docs/guide/intro.md"
+    )
+    assert got == expected
+
+
+def test_parse_address_refuses_the_document_itself() -> None:
+    got = rules.parse_address(
+        "kb/page.md", namespace=NS, source_uri="kb/page.md", repo="", repo_path=""
+    )
+    assert got == "names this document"

@@ -1,6 +1,7 @@
 """`anchoring`: resolving a revision's declarations on the code index, the warnings the
-writer is answered, and the fast path that plans nothing. The registry, the code index
-and the two stores are in-memory fakes."""
+writer is answered, the fast path that plans nothing but a record whose link warnings
+changed, and no mark opening on a document another one replaces. The registry, the code
+index and the stores are in-memory fakes."""
 
 from __future__ import annotations
 
@@ -29,12 +30,18 @@ from server.knowledge.domain.anchor_grammar import (
     AutoPolicy,
 )
 from server.knowledge.domain.anchor_rows import AnchorRow
+from server.knowledge.domain.document_links import UNVERIFIED, LinkWarning
 from server.knowledge.domain.hidden_text import Part
 from server.knowledge.domain.marks import Mark
 from server.knowledge.domain.md_links import LINKS_MAX
 from server.knowledge.domain.sections import SectionLookup, from_record
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
-from server.knowledge.store import document_anchors, document_marks, document_parses
+from server.knowledge.store import (
+    document_anchors,
+    document_links,
+    document_marks,
+    document_parses,
+)
 from server.knowledge.store.document_marks import DocIdentity
 from server.knowledge.store.document_parses import ParseRow
 from server.knowledge.store.documents import DocumentRow
@@ -157,6 +164,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     async def namespace_rules(org: str, ns: str) -> NamespaceAnchorRules:
         return w.namespace_rules
 
+    async def unreplaced(org: str, docs: Sequence[tuple[str, str]]) -> set[tuple[str, str]]:
+        return set()  # no live document replaces any of them
+
     monkeypatch.setattr(anchoring, "repositories_by_id", lambda org: dict(w.repos))
     monkeypatch.setattr(anchoring, "resolve_repository", resolve)
     monkeypatch.setattr(anchoring, "anchor_targets", targets)
@@ -169,6 +179,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(document_parses, "records", records)
     monkeypatch.setattr(document_anchors, "for_documents", for_documents)
     monkeypatch.setattr(document_marks, "open_of_documents", open_marks)
+    monkeypatch.setattr(document_links, "replaced", unreplaced)
     return w
 
 
@@ -889,6 +900,40 @@ async def test_the_record_leaves_out_a_link_in_a_passage_the_original_hid(
     plan = await _plan(row.model_copy(update={"hidden_json": hidden_json}))
     assert plan.parse is not None
     assert [link[2] for link in plan.parse["md_links"]] == ["setup.md"]
+
+
+async def test_a_kept_record_is_written_again_only_when_its_link_warnings_changed(
+    world: _World,
+) -> None:
+    """A same-text save keeps the record, but the writer's grant can link an entry the
+    record lists as not linked: the record is then written again with the new warnings."""
+    entry = "knowledge:team/kb/old.md"
+    first = _doc(f"---\nreplaces: {entry}\n---\n# Guide\n", namespace="docs")
+    unverified = LinkWarning("replaces_unknown", "replaces", entry, UNVERIFIED)
+    stored = (await _plan(first)).with_link_warnings([unverified]).parse
+    assert stored is not None
+    world.records[first.source_uri] = stored
+    later = T0 + timedelta(minutes=1)
+    again = await _plan(first.model_copy(update={"version": 2}), prior=first, at=later)
+    assert again.parse is None and again.with_link_warnings([unverified]).parse is None
+    rewritten = again.with_link_warnings([]).parse
+    assert rewritten is not None and rewritten["link_warnings"] == "[]"
+    assert rewritten["version"] > stored["version"]
+    kept = {k: v for k, v in rewritten.items() if k not in ("link_warnings", "version")}
+    assert kept == {k: v for k, v in stored.items() if k not in ("link_warnings", "version")}
+
+
+async def test_a_text_over_an_older_parse_versions_record_says_so(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An older build kept no frontmatter edge in step with the text its record holds."""
+    first = _doc("# Guide\n")
+    world.store(await _plan(first))
+    edited = _doc("# Guide\n\nMore.\n", version=2)
+    later = T0 + timedelta(minutes=1)
+    assert not (await _plan(edited, prior=first, at=later)).older_record
+    monkeypatch.setattr(anchoring.grammar, "PARSE_VERSION", anchoring.grammar.PARSE_VERSION + 1)
+    assert (await _plan(edited, prior=first, at=later)).older_record
 
 
 async def test_a_refused_repository_the_writer_reads_now_parses_again(world: _World) -> None:
@@ -1637,3 +1682,27 @@ async def test_a_delete_answers_every_mark_it_closed(world: _World) -> None:
     assert {(p["how"], p["by"], p["by_kind"], p["by_channel"]) for p in t.after.parts} == {
         ("document_deleted", "agent:bot", "agent", "worker")
     }
+
+
+@pytest.mark.parametrize("replaced", [False, True])
+async def test_a_write_opens_no_mark_on_a_document_another_one_replaces(
+    world: _World, monkeypatch: pytest.MonkeyPatch, replaced: bool
+) -> None:
+    """A text change that still cites a definition the code lost opens a part, unless a
+    live document replaces the document: then its rows are planned and no mark opens."""
+    reads: list[Any] = []
+
+    async def replacing(org: str, docs: Sequence[tuple[str, str]]) -> set[tuple[str, str]]:
+        reads.append(list(docs))
+        return set(docs) if replaced else set()
+
+    monkeypatch.setattr(document_links, "replaced", replacing)
+    first = _doc(GUIDE)
+    world.store(await _plan(first))
+    world.defs = [d for d in world.defs if d.name != "charge"]
+    edited = _doc(GUIDE.replace("Call `charge`", "Charge with `charge`"), version=2)
+    plan = await _plan(edited, prior=first, at=T0 + timedelta(minutes=1))
+    assert _by_declared(plan)["src/billing.py#charge"]["state"] == "missing"
+    opened = [t.after for t in plan.marks.transitions if t.before is None]
+    assert [m.cause for m in opened] == ([] if replaced else ["code"])
+    assert reads == [[(BILLING.code_namespace, "doc://guide.md")]]

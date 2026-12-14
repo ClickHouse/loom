@@ -4067,6 +4067,11 @@ fn knowledge_add() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "knowledge.add:properties_skipped"
     );
+    assert_eq!(
+        encoded["link_warnings"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.add:link_warnings"
+    );
 }
 #[test]
 fn knowledge_reads() {
@@ -4161,6 +4166,11 @@ fn knowledge_upsert() {
         encoded["properties_skipped"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "knowledge.upsert:properties_skipped"
+    );
+    assert_eq!(
+        encoded["link_warnings"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.upsert:link_warnings"
     );
 }
 #[test]
@@ -4573,6 +4583,16 @@ fn knowledge_get() {
         "knowledge.get:derived_from"
     );
     assert_eq!(
+        encoded["replaced_by"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:replaced_by"
+    );
+    assert_eq!(
+        encoded["replaces"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:replaces"
+    );
+    assert_eq!(
         encoded["as_recorded"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.get:as_recorded"
@@ -4855,6 +4875,11 @@ fn knowledge_bulk_add() {
         encoded["sources_linked"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.bulk_add:sources_linked"
+    );
+    assert_eq!(
+        encoded["replaces_linked"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.bulk_add:replaces_linked"
     );
 }
 #[test]

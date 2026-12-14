@@ -530,6 +530,10 @@ _CATALOGUE = frozenset(
         "hook.marks_header",
         "hook.mark_line",
         "hidden.omitted",
+        "link_warning.bad_syntax",
+        "link_warning.limit_exceeded",
+        "link_warning.replaces_unknown",
+        "link_warning.replaces_unverified",
         "once.indexed",
         "reason.backfilling",
         "reason.behind",
@@ -538,6 +542,8 @@ _CATALOGUE = frozenset(
         "reason.not_indexed",
         "reason.unknown",
         "reason.worker_off",
+        "replaced.readable",
+        "replaced.unreadable",
         "source.deleted",
         "source.deleted_unread",
         "source.first.deleted",
@@ -595,6 +601,7 @@ _CATALOGUE = frozenset(
         "not_extracted",
         "no_original",
         "mirrored_from_repository",
+        "replaces_unknown",
     }
 )
 
