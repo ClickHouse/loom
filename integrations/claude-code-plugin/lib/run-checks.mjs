@@ -1,0 +1,325 @@
+// The checks a session's shell calls ran (a test run, a lint), as
+// run.progress and run.complete take them, and the session's log of them.
+//
+// A check is read from what the call printed or from its command. A summary
+// line a runner prints names the check and its result (pytest's `1 failed,
+// 12 passed in 0.52s`, ruff's `All checks passed!`, mypy's and unittest's last
+// lines). A command of the exit-status table (`go test`, `make lint`, a prefix
+// LOOM_CHECK_COMMANDS names) is a check whose result is the call's exit
+// status, read only where the command's last list part runs it with no pipe:
+// the status is that part's alone. A check's name never carries the command's
+// arguments, since the run's checks are summed up by it.
+//
+// A check is sent when its call ran (run.progress) and kept in the session's
+// `run-checks` log, which SessionEnd sends again with run.complete under the
+// same ids: the server stores one row a check id, so the replay adds none.
+//
+// The summary recognisers are also the session brief's (lib/session-brief.mjs
+// imports them): they live here because the launcher loads this module on
+// every tool call, and the brief's imports are no part of that path.
+
+import crypto from "node:crypto";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+import { isErrorEvent } from "./after-tool.mjs";
+import { redactHead, redactSecrets } from "./loom-client.mjs";
+import { LIST_SEPARATORS, commandText, normalizeToolName, shellWords, splitOutsideQuotes } from "./shell-command.mjs";
+import { startsRunner } from "./test-gate.mjs";
+import { visibleOutput } from "./test-report.mjs";
+import { readPrivateFile, removeFile, sessionStatePath, writePrivateFile } from "./tmp-state.mjs";
+
+export const CHECKS_PER_CALL = 4;
+export const CHECKS_AT_END = 50;
+// The output's end the summary lines are read from.
+export const OUTPUT_TAIL = 4000;
+// The session's close is kept within this many bytes: its oldest checks are
+// left out first, each sent already when it ran.
+export const END_BODY_MAX = 60_000;
+// The bounds the server takes a check's fields within.
+const TEXT_MAX = 300;
+const ID_MAX = 64;
+const SUBAGENT_MAX = 128;
+const PREFIX_MAX = 80;
+const DURATION_MAX = 86_400_000;
+// A log past this size is rewritten with its newest checks.
+const LOG_MAX = 256 * 1024;
+// A host's id for the call, which a check's id is made from.
+const CALL_ID = /^[\w.:-]{1,50}$/;
+
+// Keep only recognizable runner summaries. Full shell output can contain unrelated data.
+// A run of a minute or more ends its time with the clock form: `in 62.27s (0:01:02)`.
+// Each runner's failing line is taken with its passing one: a later run whose
+// line is not recognised would leave an earlier pass as the last check.
+export const CHECK_SUMMARY =
+  /^(?:(?:Tests\s+)?(?:\d+ (?:passed|failed|skipped|deselected|xfailed|xpassed|warnings?|errors?)(?:(?:,| \|) \d+ (?:passed|failed|skipped|deselected|xfailed|xpassed|warnings?|errors?))*|no tests ran)(?: \(\d+\))?(?: in [\d.]+s(?: \(\d+:\d\d:\d\d\))?)?|All checks passed[.!]?|Found \d+ errors?\.|Success: no issues found in \d+ source files?|Found \d+ errors? in \d+ files? \(checked \d+ source files?\))$/i;
+// unittest ends a run with two lines: `Ran 3 tests in 0.2s`, then `OK` or
+// `FAILED (failures=1)`. Neither line alone says a test run ended.
+export const UNITTEST = /^Ran \d+ tests? in [\d.]+s\s+(?:OK|FAILED)(?: \([^)\n]*\))?$/gm;
+// The checkers whose summary lines CHECK_SUMMARY reads and that are no test
+// runner, at a part's start: bare, by a path or through `uv run`, `poetry run`
+// or `python -m`. A file path such as `mypy/build.py` is none.
+export const CHECKER =
+  /^\s*(?:\(\s*)?(?:(?:uv|poetry)\s+run\s+)?(?:\S*\/)?(?:python[\d.]*\s+-m\s+)?(?:mypy|ruff)(?![\w./-])/;
+const PART_END = /\n|;|&&|\|\|/g;
+const SETS_UP = /^\s*(?:\(\s*)?(?:cd|export|source|\.)\s/;
+
+/** The lines of a command's output as a summary is read from them: trimmed,
+ *  and pytest's `=` rule around its summary dropped. */
+export const outputLines = (text) => text.split(/\r?\n/).map((line) => line.trim().replace(/^=+\s*|\s*=+$/g, ""));
+
+// A session that edits and tests in one command leads it with the edit, and
+// the cut then hides the run: a command longer than `max` is shown from its
+// first part that names a runner or starts a checker, with the `cd`, `export`
+// and `source` parts right before it. A command that fits is whole.
+// ponytail: parts are cut at every line end, `;`, `&&` and `||`, quoted or
+// not, since a heredoc body's apostrophe would open a quote that hides the
+// run. So a script line or a part that only names a runner begins the check
+// early, a wrapper around a quoted run (`sh -c '...'`) is left out, and a
+// long command that leads with a checker CHECKER does not know is shown from
+// its runner. The caller cuts the text to `max` either way.
+export function runnerPart(command, max) {
+  if (command.length <= max) return command;
+  const text = command.replace(/\\\n/g, " "); // a backslash at a line's end joins the next line
+  const starts = [0, ...[...text.matchAll(PART_END)].map((m) => m.index + m[0].length)];
+  const parts = text.split(PART_END);
+  let at = parts.findIndex((part) => startsRunner(part) || CHECKER.test(part));
+  if (at < 0) return command;
+  // `cd pkg &&` at a line's end leaves an empty part before the run.
+  while (at > 0 && (!parts[at - 1].trim() || SETS_UP.test(parts[at - 1]))) at -= 1;
+  return text.slice(starts[at]).trim();
+}
+
+/** A test runner's result from its summary line. */
+const testsResult = (line) => {
+  if (/\b\d+ failed\b/i.test(line)) return "fail";
+  if (/\b\d+ errors?\b/i.test(line)) return "error";
+  return /no tests ran/i.test(line) ? "skipped" : "pass";
+};
+
+// Which check a CHECK_SUMMARY line is, and its result: the first rule whose
+// shape it has. vitest leads its counts with `Tests`; any other count line is
+// pytest's.
+const SUMMARY_RULES = [
+  { name: "ruff", line: /^All checks passed/i, result: () => "pass" },
+  { name: "ruff", line: /^Found \d+ errors?\.$/i, result: () => "fail" },
+  { name: "mypy", line: /^Success: no issues found/i, result: () => "pass" },
+  { name: "mypy", line: /^Found \d+ errors? in /i, result: () => "fail" },
+  { name: "vitest", line: /^Tests\s/i, result: testsResult },
+  { name: "pytest", line: /^/, result: testsResult },
+];
+
+/** unittest's result from its closing lines: `OK`, `FAILED` with failures,
+ *  or `FAILED` with errors alone. */
+function unittestResult(closing) {
+  const verdict = closing.replace(/^Ran [^\n]*\s+/, "");
+  if (verdict.startsWith("OK")) return "pass";
+  return /\berrors=/.test(verdict) && !/\bfailures=/.test(verdict) ? "error" : "fail";
+}
+
+// The commands whose exit status is their check's result, by their leading
+// words; a program may be named by its path (`node_modules/.bin/jest`).
+const EXIT_CHECKS = [
+  "go test",
+  "cargo test",
+  "npm test",
+  "pnpm test",
+  "yarn test",
+  "bun test",
+  "vitest",
+  "jest",
+  "tsc",
+  "eslint",
+  "biome",
+  "make test",
+  "make lint",
+  "make check",
+].map((name) => name.split(" "));
+// What only starts the program after it.
+const STARTERS = new Set(["time", "npx", "bunx"]);
+const LAUNCHERS = new Set(["pnpm exec", "uv run", "poetry run"]);
+const ASSIGNMENT_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
+
+/** The command prefixes LOOM_CHECK_COMMANDS names, comma-separated, each 1 to
+ *  80 characters: a command that starts with one is a check by its exit status. */
+export function checkCommandsEnv(env = process.env) {
+  return String(env.LOOM_CHECK_COMMANDS || "")
+    .split(",")
+    .map((prefix) => prefix.trim().replace(/\s+/g, " "))
+    .filter((prefix) => prefix && prefix.length <= PREFIX_MAX);
+}
+
+/** The words of one command part from its program on: variable assignments
+ *  and what only starts the program (`time`, `npx`, `uv run`, …) left out. */
+function programWords(part) {
+  let words = shellWords(part.trim());
+  for (;;) {
+    if (ASSIGNMENT_RE.test(words[0] || "") || STARTERS.has(words[0])) words = words.slice(1);
+    else if (LAUNCHERS.has(`${words[0]} ${words[1]}`)) words = words.slice(2);
+    else return words;
+  }
+}
+
+const leads = (prefix, words) => prefix.every((word, i) => words[i] === word);
+
+/** The name of the exit-status check the command part runs, "" for none: a
+ *  command of the table, else the first LOOM_CHECK_COMMANDS prefix its words
+ *  start with, as written. */
+function exitCheckName(part, env) {
+  const words = programWords(part);
+  if (!words.length) return "";
+  const named = [path.basename(words[0]), ...words.slice(1)];
+  const builtIn = EXIT_CHECKS.find((name) => leads(name, named));
+  if (builtIn) return builtIn.join(" ");
+  return checkCommandsEnv(env).find((prefix) => leads(prefix.split(" "), words)) ?? "";
+}
+
+/** Whether `command` starts a check: a test runner (`startsRunner`), a
+ *  checker (`CHECKER`) or a command of the exit-status table, in any of its
+ *  parts. Its output is not read: this runs on every tool call's host path. */
+export function isCheckCommand(command, env = process.env) {
+  const text = String(command || "");
+  if (startsRunner(text)) return true;
+  const parts = splitOutsideQuotes(text.replace(/\\\n/g, " "), [...LIST_SEPARATORS, "|"]);
+  return parts.some((part) => CHECKER.test(part) || exitCheckName(part, env) !== "");
+}
+
+/** The checks the summary lines of `output` name, by name in the order they
+ *  first appear: each name's last line counts, unittest's after the others. */
+function summaryChecks(output) {
+  const found = new Map();
+  for (const line of outputLines(output)) {
+    if (!CHECK_SUMMARY.test(line)) continue;
+    const rule = SUMMARY_RULES.find((r) => r.line.test(line));
+    found.set(rule.name, { result: rule.result(line), summary: line });
+  }
+  for (const closing of output.match(UNITTEST) || []) {
+    found.set("unittest", { result: unittestResult(closing), summary: closing.replace(/\s+/g, " ") });
+  }
+  return found;
+}
+
+/** Whether the shell call of `payload` may have run a check, for a report
+ *  outside the throttle: its command starts one, or its output's end holds a
+ *  summary line (a wrapper such as `just test` printed pytest's). */
+export function ranCheck(payload, env = process.env) {
+  if (normalizeToolName(payload.tool_name || "") !== "Bash") return false;
+  if (isCheckCommand(commandText(payload.tool_input), env)) return true;
+  return summaryChecks(visibleOutput(payload).slice(-OUTPUT_TAIL)).size > 0;
+}
+
+/** Whether the call failed, or null where nothing says. Claude Code runs
+ *  PostToolUseFailure for a command that ended with a non-zero status, and
+ *  another host may flag the result or give the status; Codex hands its hooks
+ *  the output text alone, also of a failed command. A command sent to the
+ *  background, or interrupted, has no status yet. */
+function callFailed(event, payload) {
+  if (payload.tool_input?.run_in_background === true) return null;
+  if (isErrorEvent(event, payload)) return true;
+  const r = payload.tool_response;
+  if (!r || typeof r !== "object" || r.interrupted === true) return null;
+  const status = r.exit_code ?? r.exitCode;
+  return status !== undefined && status !== null && Number(status) !== 0;
+}
+
+/** The subagent that made the call: its id whole, or "" when redaction would
+ *  change it or it is too long to send whole. */
+function subagentOf(id) {
+  return typeof id === "string" && id.length <= SUBAGENT_MAX && redactSecrets(id) === id ? id : "";
+}
+
+const durationOf = (ms) => (Number.isFinite(ms) ? Math.min(DURATION_MAX, Math.max(0, Math.round(ms))) : 0);
+
+/**
+ * The checks the shell call of `payload` ran, at most CHECKS_PER_CALL, as
+ * run.progress takes them: one a summary line names, and one for the exit
+ * status of a command of the table that ends the command with no pipe, unless
+ * a summary line named it already. Each one's id is the call's (`tool_use_id`,
+ * else a hash of the session, the command and `now`) and its place. The
+ * command is redacted before it is cut, and the summary line read before any
+ * redaction, which could take the line with a secret before it.
+ */
+export function checksOf(event, payload, { env = process.env, now = Date.now(), sessionId = payload.session_id } = {}) {
+  if (normalizeToolName(payload.tool_name || "") !== "Bash") return [];
+  const command = commandText(payload.tool_input);
+  const found = summaryChecks(visibleOutput(payload).slice(-OUTPUT_TAIL));
+  const parts = splitOutsideQuotes(command.replace(/\\\n/g, " "), LIST_SEPARATORS).map((p) => p.trim());
+  const last = parts.filter(Boolean).at(-1) ?? "";
+  const name = splitOutsideQuotes(last, ["|"]).length === 1 ? exitCheckName(last, env) : "";
+  const failed = name && !found.has(name) ? callFailed(event, payload) : null;
+  if (failed !== null) found.set(name, { result: failed ? "fail" : "pass", summary: "" });
+  if (!found.size) return [];
+  const ranAt = new Date(now).toISOString();
+  const callId = CALL_ID.test(payload.tool_use_id || "")
+    ? payload.tool_use_id
+    : `h${crypto.createHash("sha256").update(`${sessionId}\n${command}\n${ranAt}`).digest("hex").slice(0, 24)}`;
+  const sent = runnerPart(redactSecrets(command), TEXT_MAX).slice(0, TEXT_MAX);
+  const subagent = subagentOf(payload.agent_id);
+  return [...found].slice(0, CHECKS_PER_CALL).map(([check, { result, summary }], i) => ({
+    check_id: `${callId}:${i}`.slice(0, ID_MAX),
+    name: check,
+    command: sent,
+    result,
+    summary: redactHead(summary, TEXT_MAX).slice(0, TEXT_MAX),
+    source: "hook",
+    ran_at: ranAt,
+    duration_ms: durationOf(payload.duration_ms),
+    ...(subagent ? { subagent } : {}),
+  }));
+}
+
+const logPath = (sessionId, tmp) => sessionStatePath("run-checks", sessionId, { ext: ".jsonl", tmp });
+const logText = (checks) => checks.map((c) => `${JSON.stringify(c)}\n`).join("");
+
+/** Keep `checks` in the session's log, as sent, for its close. Best effort:
+ *  a check the log lost was still sent when it ran. */
+export function appendChecks(sessionId, checks, { tmp = os.tmpdir() } = {}) {
+  if (!checks.length) return;
+  const file = logPath(sessionId, tmp);
+  try {
+    writePrivateFile(file, logText(checks), { append: true });
+    if (fs.lstatSync(file).size > LOG_MAX) writePrivateFile(file, logText(sessionChecks(sessionId, { tmp })));
+  } catch {
+    /* not kept: the close sends what the log holds */
+  }
+}
+
+/** The session's logged checks, one a check id (its last copy), the newest
+ *  `max` by `ran_at`, oldest first. */
+export function sessionChecks(sessionId, { tmp = os.tmpdir(), max = CHECKS_AT_END } = {}) {
+  let text;
+  try {
+    text = readPrivateFile(logPath(sessionId, tmp));
+  } catch {
+    return [];
+  }
+  const byId = new Map();
+  for (const line of text.split("\n")) {
+    let check;
+    try {
+      check = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (typeof check?.check_id !== "string" || !check.check_id || typeof check.name !== "string") continue;
+    byId.delete(check.check_id);
+    byId.set(check.check_id, check);
+  }
+  return [...byId.values()].sort((a, b) => String(a.ran_at).localeCompare(String(b.ran_at))).slice(-max);
+}
+
+/** Remove the session's log at its end. */
+export function endChecks(sessionId, { tmp = os.tmpdir() } = {}) {
+  removeFile(logPath(sessionId, tmp));
+}
+
+/** `body`, a run.complete, with its oldest checks left out until it is at
+ *  most `max` bytes as JSON. */
+export function fitChecks(body, max = END_BODY_MAX) {
+  if (!body.checks?.length) return body;
+  const fitted = { ...body, checks: [...body.checks] };
+  while (fitted.checks.length && Buffer.byteLength(JSON.stringify(fitted)) > max) fitted.checks.shift();
+  if (!fitted.checks.length) delete fitted.checks;
+  return fitted;
+}

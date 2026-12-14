@@ -2312,6 +2312,60 @@ test("after a tool call a report is due at once to clear a wait or reopen a clos
   }
 });
 
+const checksLog = (box) => sessionStatePath("run-checks", SESSION, { ext: ".jsonl", tmp: box.tmp });
+
+test("a test run in code mode is reported at once with its check, and the close sends the check again under its id", async () => {
+  const box = sandbox();
+  begin(box);
+  const loom = await heldLoom();
+  loom.release();
+  try {
+    // A report went out ten seconds ago: only the check makes this one due.
+    const now = Date.now();
+    seedMarker(box, { at: now - 10_000, turn_open: true, waiting: "", seq: now - 10_000 });
+    const hookEnv = env(box, loom.url, { LOOM_MODE: "code" });
+    const run = payload("PostToolUse", box, {
+      tool_name: "Bash",
+      tool_use_id: "toolu_check1",
+      tool_input: { command: "uv run pytest -q tests/test_parser.py" },
+      tool_response: { stdout: "..F\n==== 1 failed, 2 passed in 0.31s ====\n", stderr: "", interrupted: false },
+    });
+    const r = await runLauncher(["PostToolUse"], hookEnv, run);
+    assert.deepEqual(r, { code: 0, stdout: "", stderr: "" });
+    await until(() => reports(loom).length > 0);
+    await quiet(box);
+    const [report] = reports(loom);
+    const check = {
+      check_id: "toolu_check1:0",
+      name: "pytest",
+      command: "uv run pytest -q tests/test_parser.py",
+      result: "fail",
+      summary: "1 failed, 2 passed in 0.31s",
+      source: "hook",
+    };
+    assert.equal(report.last_action, "ran pytest");
+    assert.equal(report.checks.length, 1);
+    const { ran_at: ranAt, duration_ms: _ms, ...sent } = report.checks[0];
+    assert.deepEqual(sent, check);
+    assert.ok(Date.parse(ranAt) >= now, ranAt);
+    // A shell call that ran no check, inside the minute, is due nothing.
+    const quietCall = payload("PostToolUse", box, { tool_name: "Bash", tool_input: { command: "git status" } });
+    await runLauncher(["PostToolUse"], env(box, loom.url, { ...dyingCopy(box), LOOM_MODE: "code" }), quietCall);
+    assert.deepEqual(handedOff(box), []);
+    // The close sends the check as it was sent, and the log goes with the session.
+    const end = await runLauncher(["SessionEnd"], hookEnv, payload("SessionEnd", box));
+    assert.equal(end.code, 0, end.stderr);
+    await arrived(loom, ["run.complete"]);
+    await quiet(box);
+    const done = JSON.parse(loom.bodies.find((b) => b.op === "run.complete").raw);
+    assert.deepEqual(done.checks, report.checks);
+    assert.equal(fs.existsSync(checksLog(box)), false);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
 test("a Stop, an interrupt and an idle prompt close the turn, and a Stop says what the run did only where recording reads on", async () => {
   const box = sandbox();
   begin(box);
@@ -2484,6 +2538,8 @@ test("an off session reports only its turn and wait", async () => {
     }
     await quiet(box);
     onlyMarks(loom);
+    // Its test run is neither sent nor kept for the close.
+    assert.equal(fs.existsSync(checksLog(box)), false);
     const sent = reports(loom);
     assert.deepEqual(
       sent.map((b) => [b.waiting, b.turn_open]),

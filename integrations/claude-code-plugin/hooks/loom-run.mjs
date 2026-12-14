@@ -16,9 +16,11 @@
 //                       and, where the namespace records conversations, the
 //                       first sentence of the reply as `doing`.
 //   SessionEnd        → run.complete with the transcript's last assistant
-//                       text as final_response. outcome:"none" — the hook
-//                       knows the run ended, not whether it succeeded, and
-//                       it never guesses which memories were used.
+//                       text as final_response and the checks the session
+//                       reported, again under their ids (lib/run-checks.mjs).
+//                       outcome:"none" — the hook knows the run ended, not
+//                       whether it succeeded, and it never guesses which
+//                       memories were used.
 //
 // Every observe.record the capture hook posts carries the same run_id, so
 // run.get shows the session's observations, writes and cost without the
@@ -42,6 +44,7 @@ import {
   scheduleExit,
 } from "../lib/loom-client.mjs";
 import { readRecording } from "../lib/recording.mjs";
+import { endChecks, fitChecks, sessionChecks } from "../lib/run-checks.mjs";
 import {
   SIGNAL_EVENTS,
   checkoutFacts,
@@ -170,6 +173,12 @@ async function main() {
     // Read before a request is awaited: loom-session-memory, which runs
     // beside this script, removes the stash.
     const recalled = readRecalledStash(sessionId);
+    // The session's checks, each sent when it ran, go again with the close;
+    // none off the record. The log goes here, also where no run was begun,
+    // and not with the marker: Claude Code's launcher removes that before
+    // this copy runs.
+    const checks = view.off ? [] : sessionChecks(sessionId);
+    endChecks(sessionId);
     let state = readRunState(sessionId);
     let completeOpts = opts;
     let deadline;
@@ -208,7 +217,8 @@ async function main() {
     // past its own request is reported as cancelled even after the row
     // landed. loom-record runs this script beside others in one process,
     // where scheduleExit leaves the exit to it.
-    const body = completeBody(scope, payload, finalText, process.env, recalled, view, counts);
+    const extras = checks.length ? { checks } : {};
+    const body = fitChecks(completeBody(scope, payload, finalText, process.env, recalled, view, counts, extras));
     // No longer begun, so a resumed session's next prompt opens a new run. The
     // id stays for the other SessionEnd hooks, which run beside this one; the
     // stale-file sweep removes it later.

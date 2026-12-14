@@ -13,9 +13,10 @@
 // cannot reopen a turn a later Stop closed.
 //
 // After a tool call the launcher (or the Codex hook) decides once whether a
-// report is due (`progressDue`): at once when it clears a wait or follows a
-// Stop, else at most once a minute. That decision is on every tool call's
-// host path, so it reads one file and nothing else.
+// report is due (`progressDue`): at once when it clears a wait, follows a
+// Stop or ran a check (lib/run-checks.mjs), else at most once a minute. That
+// decision is on every tool call's host path, so it reads one file and
+// nothing else.
 
 import os from "node:os";
 import path from "node:path";
@@ -35,6 +36,7 @@ import {
   resolveToken,
 } from "./loom-client.mjs";
 import { isLoomTool } from "./mentor-hint.mjs";
+import { appendChecks, checksOf, ranCheck } from "./run-checks.mjs";
 import { COMMIT_ID, readRunState, runLedgerEnabled, sessionRunId } from "./run-hook.mjs";
 import { offView } from "./session-switches.mjs";
 import { LIST_SEPARATORS, commandText, normalizeToolName, shellWords, splitOutsideQuotes } from "./shell-command.mjs";
@@ -182,11 +184,19 @@ export function jobSignal(payload) {
   return { turn_open: s.turn_open, waiting: s.waiting, seq: s.seq };
 }
 
+/** What of a tool call is due a report at once, outside the throttle, or
+ *  null for nothing: a check it ran (`ranCheck`). Read on every tool call's
+ *  host path, from the payload alone. */
+export function signalOf(event, payload, env = process.env) {
+  return ranCheck(payload, env) ? { check: true } : null;
+}
+
 /** Whether a tool call is due a run.progress: one file read, no git and no
  *  request, since it runs on every tool call's host path. Never before a
  *  prompt reported; at once to clear a wait (also off the record) or, on a
  *  host that reports turns, after a Stop or interrupt ended the turn; else
- *  at most once a minute, and never off the record. */
+ *  at most once a minute or at once for a check it ran (`signalOf`), and
+ *  never off the record. */
 export function progressDue(
   event,
   payload,
@@ -198,7 +208,8 @@ export function progressDue(
   if (m.waiting) return true;
   if (turns && m.turn_open === false) return true;
   if (off) return false;
-  return now - m.at >= THROTTLE_MS;
+  if (now - m.at >= THROTTLE_MS) return true;
+  return Boolean(signalOf(event, payload, env));
 }
 
 /** The tool's name past a client's MCP prefix (`mcp__loom__loom_search` →
@@ -306,9 +317,11 @@ export function lookupCheckout(cwd) {
  *  sends the snapshot its launcher stamped (none: the launcher decided no
  *  report was due); a Codex hook decides and stamps here, reading the run's
  *  state only for a report that is due. Nothing before the run's begin
- *  answered. `off`: whether the session is off the record, as the caller read
- *  it; `checkout`: the checkout's lookupCheckout, asked only for a report that
- *  is sent, which the caller reuses. */
+ *  answered. The checks the call ran go with the report and into the
+ *  session's log, which the close sends again. `off`: whether the session is
+ *  off the record, as the caller read it, which sends no check and logs none;
+ *  `checkout`: the checkout's lookupCheckout, asked only for a report that is
+ *  sent, which the caller reuses. */
 export async function afterToolProgress(
   event,
   payload,
@@ -330,7 +343,15 @@ export async function afterToolProgress(
   const token = resolveToken();
   if (!token) return;
   const { root, scope } = checkout();
-  const fields = off ? {} : { last_action: lastActionOf(payload, { root }) };
+  const fields = {};
+  if (!off) {
+    fields.last_action = lastActionOf(payload, { root });
+    const checks = checksOf(event, payload, { env, now, sessionId: sid });
+    if (checks.length) {
+      appendChecks(sid, checks);
+      fields.checks = checks;
+    }
+  }
   await sendProgress(progressBody(scope, sid, fields, { marker, turns, off }), {
     token,
     serverUrl: resolveServerUrl(),
