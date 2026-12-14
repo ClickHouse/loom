@@ -13,7 +13,7 @@ import pytest
 from server.cli import code_backfill
 from server.code.store.index import version_now
 
-# file -> (class, base) it declares, and the base it calls a method of through super()
+# file -> (class, base) it declares; each class's super() call reaches `Func`, the root
 CLASSES = {
     "lookups.py": ("Transform", "Func"),
     "functions/math.py": ("Round", "Transform"),
@@ -47,7 +47,10 @@ class _Store:
             for r in self.rows
         )
 
-    async def inherits_written_since(self, org: str, ns: str, since: int) -> list[str]:
+    async def inherits_written_since(
+        self, org: str, ns: str, since: int, *, path_suffix: str
+    ) -> list[str]:
+        assert path_suffix == ".py"
         return sorted(
             {
                 r["from_symbol_id"]
@@ -119,10 +122,11 @@ async def test_a_subclass_resolved_before_its_base_edge_is_resolved_again() -> N
         "unrelated.py",
     ]
 
-    await code_backfill._second_edge_pass(run, paths, None, size=10)  # type: ignore[arg-type]
+    second = await code_backfill._second_edge_pass(run, paths, None, size=10)  # type: ignore[arg-type]
 
     assert store.has("calls", "Round.as_sqlite", "Func.get_source_expressions")
     assert store.has("calls", "Floor.as_sqlite", "Func.get_source_expressions")
     # one more round over the pass's two files below Transform, and none after it
     assert resolved == [*paths, "functions/math.py", "functions/sub.py"]
     assert not store.has("calls", "Ceil.as_sqlite", "Func.get_source_expressions")
+    assert second["files"] == len(paths)  # a file resolved again counts once in the pass

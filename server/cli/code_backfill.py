@@ -902,7 +902,9 @@ async def _second_edge_pass(
         for part in await workers.edge_batches(batches):
             add_counters(counters, part)
     if not write_failed(counters):
-        await _rebind_subclasses(run, set(paths), since, size=size)
+        again = await _rebind_subclasses(run, workers, set(paths), since, size=size)
+        counters["edges"] += again["edges"]
+        count_unwritten(counters, unwritten(again))
     why = write_failed(counters)
     ended = f"stopped: {why}" if why else "complete"
     print(
@@ -912,54 +914,98 @@ async def _second_edge_pass(
     return counters
 
 
-async def _rebind_subclasses(run: _Run, covered: set[str], since: int, *, size: int) -> None:
-    """Resolve again the files of the pass (`covered`) below a class whose `inherits` rows
-    were written from `since` on. A subclass resolved before its base's edge landed left
-    the calls it makes through that base (`super().m()`, an inherited `self.m()`) unbound.
-    An `inherits` edge binds against the finished name table alone, so after the pass the
-    hierarchy is final and one round binds them; the next finds nothing to redo. A file
-    outside the pass stays as the revision that indexed it left it."""
+async def _rebind_subclasses(
+    run: _Run,
+    workers: code_backfill_workers.Workers | None,
+    covered: set[str],
+    since: int,
+    *,
+    size: int,
+) -> dict[str, int]:
+    """A second resolution, across `workers` as the pass ran, of the pass's Python files
+    (`covered`) below a class whose `inherits` rows were written from `since` on. A subclass
+    resolved
+    before its base's edge landed left the calls it makes through that base
+    (`super().m()`, an inherited `self.m()`) unbound. An `inherits` edge binds against the
+    finished name table alone, so after the pass the hierarchy is final and one round
+    binds them; the next finds nothing to redo. A file outside the pass stays as the
+    revision that indexed it left it. Counted apart from the pass, where each file counts
+    once."""
+    from server.code.domain.extract.treesitter import lang_for_path
     from server.code.store.index import version_now
 
-    for _ in range(3):  # a store another writer keeps changing ends here
-        below = await _below_rewritten_classes(run.repo, run.org, run.ns, since)
-        paths = [p for p in below if p in covered]
+    counters = edge_counters()
+    python = {p for p in covered if lang_for_path(p) == "python"}
+    for _ in range(3 if python else 0):  # a store another writer keeps changing ends here
+        stamp = version_now()
+        paths = [p for p in await _below_rewritten_classes(run, since) if p in python]
         if not paths:
-            return
-        since = version_now()
+            break
+        since = stamp
         print(f"second edge pass: {len(paths)} files below a class whose bases it wrote")
-        for _b, chunk in _cursor_batches(paths, size=size):
+        if await _edge_round(run, workers, _cursor_batches(paths, size=size), counters):
+            break
+    if counters["files"]:
+        print(
+            f"second edge pass, files resolved again: files={counters['files']} "
+            f"edges=+{counters['edges']} errors={counters['errors']}"
+        )
+    return counters
+
+
+async def _edge_round(
+    run: _Run,
+    workers: code_backfill_workers.Workers | None,
+    batches: list[tuple[int, list[str]]],
+    counters: dict[str, int],
+) -> str:
+    """Edges-only batches into `counters`: "" once written, else why the run stops."""
+    if workers is not None:
+        for part in await workers.edge_batches(batches):
+            add_counters(counters, part)
+        return write_failed(counters)
+    kept, run.edges = run.edges, counters
+    try:
+        for _b, chunk in batches:
             if await run.edge_batch(chunk):
-                return
+                break
+    finally:
+        run.edges = kept
+    return write_failed(counters)
 
 
-async def _below_rewritten_classes(repo: Any, org: str, ns: str, since: int) -> list[str]:
-    """The Python files holding a class up to `_PY_BASES_DEPTH` levels below a class whose
+async def _below_rewritten_classes(run: _Run, since: int) -> list[str]:
+    """The files holding a class up to `_PY_BASES_DEPTH` levels below a Python class whose
     `inherits` rows were written from `since` on: the levels a file's hierarchy read
-    climbs."""
+    climbs. Read right after other connections' inserts, so sequentially: a replica that
+    lags them would miss a class."""
     from server.code.app.index.ingest_edges import _PY_BASES_DEPTH
-    from server.code.domain.extract.treesitter import lang_for_path
+    from server.code.store.index.edges import EDGE_READ_IDS_MAX as cap
+    from server.core.ch import sequential_reads
 
-    ids = await repo.inherits_written_since(org, ns, since)
-    seen, paths = set(ids), set()
-    for _ in range(_PY_BASES_DEPTH):
-        below = []
-        for i in range(0, len(ids), 500):  # the ids one edges_for_symbols read binds
-            rows = await repo.edges_for_symbols(
-                org,
-                ns,
-                ids[i : i + 500],
-                direction="callers",
-                edge_kinds=["inherits"],
-                limit=100_000,
-            )
-            for r in rows:
-                paths.add(str(r["path"]))
-                if (frm := str(r["from_symbol_id"])) not in seen:
-                    seen.add(frm)
-                    below.append(frm)
-        ids = below
-    return sorted(p for p in paths if lang_for_path(p) == "python")
+    repo, org, ns = run.repo, run.org, run.ns
+    paths: set[str] = set()
+    with sequential_reads():
+        ids = await repo.inherits_written_since(org, ns, since, path_suffix=".py")
+        seen = set(ids)
+        for _ in range(_PY_BASES_DEPTH):
+            below = []
+            for i in range(0, len(ids), cap):
+                rows = await repo.edges_for_symbols(
+                    org,
+                    ns,
+                    ids[i : i + cap],
+                    direction="callers",
+                    edge_kinds=["inherits"],
+                    limit=100_000,
+                )
+                for r in rows:
+                    paths.add(str(r["path"]))
+                    if (frm := str(r["from_symbol_id"])) not in seen:
+                        seen.add(frm)
+                        below.append(frm)
+            ids = below
+    return sorted(paths)
 
 
 async def _dialect_folder_pass(repo: Any, org: str, ns: str, head: str) -> dict[str, int]:

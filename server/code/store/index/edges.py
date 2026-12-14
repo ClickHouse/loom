@@ -25,6 +25,9 @@ CALLER_COUNT_IDS_MAX = 800
 # not a setting: the classes one `inherits_written_since` read returns
 INHERITS_WRITTEN_MAX = 100_000
 
+# not a setting: the symbol ids one `edges_for_symbols` statement binds; callers batch past it
+EDGE_READ_IDS_MAX = 500
+
 # `edges_for_symbols(own_first=True)`: the edge's target has a definition row in the
 # namespace. Only the compiler tier writes edges to names the index does not define, so
 # only its targets are looked up: they come from the `by_from` projection for the
@@ -613,7 +616,7 @@ class EdgesMixin(CodeRepoBase):
             {
                 "org": org,
                 "ns": ns,
-                "ids": symbol_ids[:500],
+                "ids": symbol_ids[:EDGE_READ_IDS_MAX],
                 "kinds": kinds,
                 "limit": limit,
                 "minc": float(min_confidence),
@@ -734,19 +737,29 @@ class EdgesMixin(CodeRepoBase):
         )
         return rows
 
-    async def inherits_written_since(self, org: str, ns: str, since: int) -> list[str]:
-        """The classes whose parser-tier `inherits` rows, written or tombstoned, carry a
-        version of `since` (`version_now`) or later. The backfill's edge pass reads which
-        hierarchies it rewrote, once per pass, over the namespace's parser-tier edges."""
+    async def inherits_written_since(
+        self, org: str, ns: str, since: int, *, path_suffix: str
+    ) -> list[str]:
+        """The classes in files ending in `path_suffix` whose parser-tier `inherits` rows,
+        written or tombstoned, carry a version of `since` (`version_now`) or later. The
+        backfill's edge pass reads which hierarchies it rewrote, after the pass and after
+        each round of files it resolves again, over the namespace's parser-tier edges."""
         rows = await self._ch.query_all(
             """
             SELECT DISTINCT from_symbol_id
             FROM loom.code_edges
             WHERE org = {org:String} AND namespace = {ns:String} AND tier = 'treesitter'
               AND edge_kind = 'inherits' AND version >= {since:UInt64}
+              AND endsWith(path, {suffix:String})
             LIMIT {limit:UInt32}
             """,
-            {"org": org, "ns": ns, "since": since, "limit": INHERITS_WRITTEN_MAX},
+            {
+                "org": org,
+                "ns": ns,
+                "since": since,
+                "suffix": path_suffix,
+                "limit": INHERITS_WRITTEN_MAX,
+            },
         )
         return [str(r["from_symbol_id"]) for r in rows]
 

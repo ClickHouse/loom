@@ -314,8 +314,17 @@ def _prepare(log: str, opts: dict[str, Any]) -> None:
     async def _file_identities(self: object, org: str, ns: str) -> list[tuple[str, str, str]]:
         return []  # the namespace holds no file the commit lacks
 
-    async def _no_classes(self: object, org: str, ns: str, since: int) -> list[str]:
-        return []  # the edge pass wrote no `inherits` row
+    rewritten = ["Base"] if opts.get("rebind") else []
+
+    async def _rewritten(self: object, org: str, ns: str, since: int, **_k: Any) -> list[str]:
+        # the classes whose bases the edge pass wrote; the round after it writes none
+        found, rewritten[:] = list(rewritten), []
+        return found
+
+    async def _subclasses(
+        self: object, org: str, ns: str, ids: list[str], **_k: Any
+    ) -> list[dict[str, Any]]:
+        return [{"path": "f7.py", "from_symbol_id": "Sub"}] if "Base" in ids else []
 
     async def _resolve(run: Any, path: str) -> int:
         # the import resolver's own oracle, as a file's ingest reads it
@@ -352,7 +361,8 @@ def _prepare(log: str, opts: dict[str, Any]) -> None:
     CodeRepo.set_state = _set_state
     CodeRepo.live_path_set = _live_path_set
     CodeRepo.file_identities = _file_identities
-    CodeRepo.inherits_written_since = _no_classes
+    CodeRepo.inherits_written_since = _rewritten
+    CodeRepo.edges_for_symbols = _subclasses
     provider_command.register_process = _enroll
     provider_command.load_active_configuration = _load
     provider_command.drain_task_sets = _true
@@ -699,6 +709,20 @@ def test_the_edge_pass_in_a_worker_resolves_imports_to_files_another_worker_wrot
     edges = [e for e in _events(log) if e["event"] == "edges"]
     assert {e["role"] for e in edges} == {"worker"} and len({e["pid"] for e in edges}) == 2
     assert {e["live"] for e in edges} == {1000}
+
+
+def test_the_files_below_a_rewritten_class_are_resolved_again_across_the_workers(
+    tmp_path: Path,
+) -> None:
+    """Once the pass ends, a file below a class whose bases it wrote goes to a worker
+    once more, and the round after it finds nothing to redo."""
+    proc, log = _spawn(tmp_path, 2, rebind=True)
+    proc.join(120)
+    assert proc.exitcode == 0
+    edges = [e for e in _events(log) if e["event"] == "edges"]
+    again = [e for e in edges if e["first"] == "f7.py"]
+    assert len(again) == 1 and again[0]["role"] == "worker"
+    assert edges[-1] == again[0]  # after every batch of the pass
 
 
 def test_a_worker_that_cannot_open_its_run_fails_the_command_with_its_reason(
