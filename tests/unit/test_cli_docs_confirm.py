@@ -1,13 +1,14 @@
 """`loom docs confirm` over a scripted server: what was read is required and sent as
-given, never filled from a fresh read, for a page built from other documents each source
-at the revision named and the mark of sources no longer available; `--row` refuses a listing from another server or
-org, a mark that changed or closed since and one whose change the caller cannot read;
-`--commit` confirms only the sections the commit moved, changed in bodies or changed in code
-now back as the text describes it (named by the reverted commit, not the revert), at most
-50 a call with each mark's own commit, reads a few documents at a time, leaves out what
-the caller cannot write and goes on past a conflict, and under --json prints the answers
-of the calls it made even when a later one is refused; the channel, the terminal a
-protected document needs, every output's catalogue line and the served conflict note."""
+given, never filled from a fresh read. For a page built from other documents, each source
+is sent at the revision named, then the mark of sources no longer available. `--row`
+refuses a listing from another server or org, a mark that changed or closed since and one
+whose change the caller cannot read; `--commit` confirms only the sections the commit
+moved, changed in bodies or changed in code now back as the text describes it (named by
+the reverted commit, not the revert), at most 50 a call with each mark's own commit, reads
+a few documents at a time, leaves out what the caller cannot write and goes on past a
+conflict, and under --json prints the answers of the calls it made even when a later one
+is refused; the channel, the terminal a protected document needs, every output's catalogue
+line and the served conflict note."""
 
 from __future__ import annotations
 
@@ -206,6 +207,8 @@ BAD_SEEN_REVISION = (
     ("args", "err"),
     [
         (["--section", "Refunds", "--seen-revision", "a.md@4"], SEEN_USAGE),
+        (["--seen-revision", "a.md@4"], SEEN_USAGE),
+        (["--mark", "m"], SEEN_USAGE),
         (["--document", "--seen", "a1b2c3d", "--seen-revision", "a.md@4"], SEEN_USAGE),
         (["--document", "--seen", "a1b2c3d", "--mark", "m"], SEEN_USAGE),
         (["--document", "--mark", "m", "--mark", "n"], SEEN_USAGE),

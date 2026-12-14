@@ -806,19 +806,17 @@ def seen_source(value: str) -> dict[str, Any] | None:
 
 
 def _form(args: argparse.Namespace) -> Literal["document", "row", "commit"] | None:
-    """Which of the three forms the arguments name; None for a mix of them."""
-    names_section = (
-        args.section is not None
-        or args.document
-        or args.seen is not None
-        or bool(args.seen_revision or args.mark)
-    )
+    """Which of the three forms the arguments name; None for a mix of them. A built-from
+    mark's flags name the document form even without `--document`, so that its check
+    says they need it."""
+    names_part = args.section is not None or args.document or bool(args.seen_revision or args.mark)
+    names_section = names_part or args.seen is not None
     if args.row is not None:
         alone = not (args.target or args.repo or args.commit or args.kind or names_section)
         return "row" if alone else None
     if args.commit is not None:
         return "commit" if args.kind and not (args.target or names_section) else None
-    if args.target and (args.section is not None or args.document) and not args.kind:
+    if args.target and names_part and not args.kind:
         return "document"
     return None
 
