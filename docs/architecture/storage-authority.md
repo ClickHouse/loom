@@ -1586,15 +1586,19 @@ completed since the reader started, less the clock margin, are two ranges of it,
 write path's reads of the open rows use it too. The row is written before the saga's first
 step and completed after its last, so the fence holds while any step may run, and a
 completion the saga could not record leaves the row open until the recovery pass copies it.
-`loom erasure-re-verify --resume` runs an abandoned saga again: it writes ClickHouse's
-`in_progress` checkpoint before any step, then records the row again, which reopens it, so a
-fence that leaves abandoned sagas out sees the run in either mode. A recovery pass that read
-ClickHouse's row before that checkpoint can still copy the abandonment back; a completion
-replaces an abandonment, the run's own or one the next pass copies from ClickHouse. A
-completed row is swept after `LOOM_ERASURE_LEDGER_DAYS`, an unfinished one only after the 89
-days ClickHouse's ledger reads keep, so the setting never ends a fence early. Under the
-ClickHouse authority each fence reads `loom.erasure_requests` with `FINAL` and sequential
-consistency.
+The row follows ClickHouse's: each `in_progress` checkpoint of a run clears an abandonment
+after ClickHouse's checkpoint lands, so the recovery pass, which reads ClickHouse with
+sequential consistency, finds none to copy back, and a completion replaces one.
+`loom erasure-re-verify --resume` writes that checkpoint before the first step of an
+abandoned saga it runs again. The recovery pass abandons a saga whose attempts are spent once
+its row has had no checkpoint for 300 seconds, so a run whose step takes longer reads as
+abandoned in either mode until its next checkpoint, as it does after a pass that read
+ClickHouse just before one: for that time the fences that leave abandoned sagas out
+(`unfinished_reaching` with `skip_abandoned`, `open_namespace_erasures`) miss the run. A
+completed row is swept after `LOOM_ERASURE_LEDGER_DAYS`, an unfinished one only once
+ClickHouse's ledger TTL (90 days) would drop it, since ClickHouse's fences hold on it until
+then. Under the ClickHouse authority each fence reads `loom.erasure_requests` with `FINAL`
+and sequential consistency.
 
 Under the Postgres authority `namespace.snapshot` reads the heads the authority holds,
 so a delete ClickHouse has not published, or never will (a parked delivery), is not

@@ -1,9 +1,9 @@
 """Postgres's erasure ledger as the readers' fences read it under the Postgres authority
 (`pg_ledger.unfinished_since`, `unfinished_reaching`, `open_namespace_erasures`): the rows
 each returns, the index `erasure_ledger_unfinished` each statement reads among an org's
-many completed rows, a saga run again reopening a row the recovery worker abandoned and
-completing it whatever the recovery pass copies, and the sweep keeping an unfinished row
-past the ledger's days. Each test runs in a database of its own (`own_database`); needs
+many completed rows, a running saga's row reopened after each abandonment and completed
+whatever the recovery pass copies, and the sweep keeping an unfinished row as long as
+ClickHouse's ledger does. Each test runs in a database of its own (`own_database`); needs
 only LOOM_PG_DSN."""
 
 from __future__ import annotations
@@ -131,12 +131,12 @@ async def test_each_fence_reads_the_unfinished_index_among_many_completed_rows(
             "CREATE INDEX erasure_ledger_unfinished ON loom.erasure_ledger "
             "USING btree (org, completed_at)"
         )
-        # A year of an org's completed erasures, a few open ones, and another org's.
+        # Two months of an org's completed erasures, a few open ones, and another org's.
         for org in (ORG, "p"):
             await admin.execute(
                 "INSERT INTO loom.erasure_ledger (org, id, scope_type, scope_value, "
                 "requested_at, completed_at) SELECT $1, gen_random_uuid(), 'user_id', 'u' || g, "
-                "now() - interval '1 year', now() - interval '1 day' - g * interval '1 minute' "
+                "now() - interval '60 days', now() - interval '1 day' - g * interval '1 minute' "
                 "FROM generate_series(1, 5000) g",
                 org,
             )
@@ -198,12 +198,12 @@ def _ch_row(
     return {**row, "completed_at": completed, "abandoned_at": abandoned}
 
 
-async def test_a_saga_run_again_reopens_its_abandoned_row_and_its_completion_lands(
+async def test_a_running_saga_reopens_each_abandonment_and_its_completion_lands(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     requested = datetime.now(UTC).replace(microsecond=0) - timedelta(hours=1)
     row = _request(requested)
-    erasure_id = row["id"]
+    erasure_id = str(row["id"])
     stored = {**row, "pg_steps": [], "completed_at": None, "abandoned_at": None}
     abandoned_at = requested + timedelta(minutes=5)
     completed_at = requested + timedelta(minutes=9)
@@ -211,44 +211,51 @@ async def test_a_saga_run_again_reopens_its_abandoned_row_and_its_completion_lan
     ch = _ClickHouse()
     monkeypatch.setattr(pg_ledger, "_cursor", None)
 
-    async def fenced() -> list[dict[str, Any]]:
+    async def fenced() -> bool:
         since_s = int(requested.timestamp())
-        return await pg_ledger.unfinished_reaching(ORG, NS, "", since_s, 0, skip_abandoned=True)
+        reaching = await pg_ledger.unfinished_reaching(ORG, NS, "", since_s, 0, skip_abandoned=True)
+        assert reaching == await pg_ledger.open_namespace_erasures(ORG)
+        return reaching == [{"scope_type": "namespace", "scope_value": NS}]
 
     async with _ledger(monkeypatch) as admin:
         await pg_ledger.record(row)
-        await pg_ledger.abandon(ORG, str(erasure_id), abandoned_at)
+        await pg_ledger.abandon(ORG, erasure_id, abandoned_at)
         ch.rows = [_ch_row(row, abandoned=abandoned_at)]
         await pg_ledger.backfill(100, ch=ch)  # type: ignore[arg-type]
-        assert dict(await admin.fetchrow(sql, ORG, erasure_id)) == {
+        assert dict(await admin.fetchrow(sql, ORG, row["id"])) == {
             **stored,
             "abandoned_at": abandoned_at,
         }
-        assert await pg_ledger.open_namespace_erasures(ORG) == []
-        assert await fenced() == []
+        assert not await fenced()
 
-        # `loom erasure-re-verify --resume` runs the saga again: ClickHouse's `in_progress`
-        # checkpoint, then the row recorded again (`saga._run_steps`), then a recovery pass.
+        # `loom erasure-re-verify --resume` runs it again: ClickHouse's `in_progress`
+        # checkpoint, then the reopen (`saga._checkpoint_running`); a recovery pass then
+        # finds nothing to copy back.
         ch.rows = [_ch_row(row)]
-        await pg_ledger.record(row)
+        await pg_ledger.reopen(ORG, erasure_id)
         await pg_ledger.backfill(100, ch=ch)  # type: ignore[arg-type]
-        assert dict(await admin.fetchrow(sql, ORG, erasure_id)) == stored
-        assert await pg_ledger.open_namespace_erasures(ORG) == [
-            {"scope_type": "namespace", "scope_value": NS}
-        ]
-        assert await fenced() == [{"scope_type": "namespace", "scope_value": NS}]
+        assert dict(await admin.fetchrow(sql, ORG, row["id"])) == stored
+        assert await fenced()
 
-        # A pass that read ClickHouse's abandoned row before that checkpoint copies the
-        # abandonment back; the run's completion replaces it.
+        # A step outlasts the recovery pass's stale threshold, which abandons the saga
+        # while it runs (or copies back an abandonment it read before the checkpoint): the
+        # fences miss the run until the step's own checkpoint reopens the row.
+        await pg_ledger.abandon(ORG, erasure_id, abandoned_at)
+        assert not await fenced()
+        await pg_ledger.reopen(ORG, erasure_id)
+        assert await fenced()
+
+        # One lands between the last step's checkpoint and the completion, which replaces it.
         await pg_ledger._upsert([_ch_row(row, abandoned=abandoned_at)])
-        await pg_ledger.complete(ORG, str(erasure_id), completed_at)
-        await pg_ledger.record(row)  # a completed row stays completed
+        await pg_ledger.complete(ORG, erasure_id, completed_at)
+        await pg_ledger.reopen(ORG, erasure_id)  # a completed row stays completed
+        await pg_ledger.record(row)
         done = {**stored, "completed_at": completed_at}
-        assert dict(await admin.fetchrow(sql, ORG, erasure_id)) == done
-        assert [r["id"] for r in await pg_ledger.completed_since(requested)] == [erasure_id]
+        assert dict(await admin.fetchrow(sql, ORG, row["id"])) == done
+        assert [r["id"] for r in await pg_ledger.completed_since(requested)] == [row["id"]]
 
-        # A completion the saga could not record over a copied-back abandonment: the next
-        # pass copies ClickHouse's.
+        # A completion the saga could not record over an abandonment: the next pass copies
+        # ClickHouse's.
         other = _request(requested + timedelta(seconds=1))
         await pg_ledger.record(other)
         await pg_ledger.abandon(ORG, str(other["id"]), abandoned_at)
@@ -259,20 +266,23 @@ async def test_a_saga_run_again_reopens_its_abandoned_row_and_its_completion_lan
             **other,
             "completed_at": completed_at,
         }
-        assert dict(await admin.fetchrow(sql, ORG, erasure_id)) == done
+        assert dict(await admin.fetchrow(sql, ORG, row["id"])) == done
 
 
-async def test_the_sweep_keeps_an_unfinished_row_past_the_ledgers_days(
+async def test_the_sweep_keeps_an_unfinished_row_while_clickhouse_keeps_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr(settings, "erasure_ledger_days", 14)
     now = datetime.now(UTC)
-    young, old, past = now - timedelta(days=10), now - timedelta(days=20), now - timedelta(days=90)
+    young, old = now - timedelta(days=10), now - timedelta(days=20)
+    # Past the 89 days a ledger read acts on, inside the 90 the TTL keeps; then past both.
+    last, past = now - timedelta(days=89, hours=12), now - timedelta(days=91)
     rows = {
         "done_young": (young, young, None),
         "done_old": (old, old, None),
         "open_old": (old, None, None),
         "abandoned_old": (old, None, old),
+        "open_last": (last, None, None),
         "open_past": (past, None, None),
         "abandoned_past": (past, None, past),
     }
@@ -286,4 +296,16 @@ async def test_the_sweep_keeps_an_unfinished_row_past_the_ledgers_days(
             pass
         named = {v: k for k, v in ids.items()}
         left = await admin.fetch("SELECT id FROM loom.erasure_ledger")
-        assert {named[r["id"]] for r in left} == {"done_young", "open_old", "abandoned_old"}
+        assert {named[r["id"]] for r in left} == {
+            "done_young",
+            "open_old",
+            "abandoned_old",
+            "open_last",
+        }
+        # The fences hold on that last day, as ClickHouse's do; a source add, as ClickHouse's
+        # `open_namespace_erasures`, no longer waits for a saga the recovery worker will not
+        # resume.
+        since_s = int(now.timestamp())
+        found = await pg_ledger.unfinished_since(ORG, since_s, 0)
+        assert ids["open_last"] in {uuid.UUID(r["erasure_id"]) for r in found}
+        assert len(await pg_ledger.open_namespace_erasures(ORG)) == 1

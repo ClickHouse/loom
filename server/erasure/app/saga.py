@@ -249,6 +249,20 @@ async def checkpoint(
     await erasure_ledger.insert_request_checkpoint(ck)
 
 
+async def _checkpoint_running(row: RequestRow, completed: set[str]) -> None:
+    """The `in_progress` checkpoint of a running saga. Checkpoint before reopening
+    Postgres's row: until then ClickHouse's row may read abandoned, and a recovery pass
+    would copy that back over the reopened row (docs/architecture/storage-authority.md)."""
+    await checkpoint(
+        row=row,
+        status="in_progress",
+        steps_completed=sorted(completed),
+        current_step=len(completed),
+    )
+    if pg.enabled():
+        await erasure_pg_ledger.reopen(row["org"], str(row["id"]))
+
+
 async def begin_erasure(
     input: ErasureRequestInput,
 ) -> tuple[ErasureRequestInput, RequestRow, str, datetime]:
@@ -411,12 +425,7 @@ async def _mark_mirrored(row: RequestRow, scope: str | Sequence[str], completed:
     try:
         if pg.enabled():
             await erasure_pg_ledger.record(row)
-        await checkpoint(
-            row=row,
-            status="in_progress",
-            steps_completed=sorted(completed),
-            current_step=len(completed),
-        )
+        await _checkpoint_running(row, completed)
     except Exception as e:  # no mirror count precedes its durable privacy mark
         raise MirrorMarkUnavailable from e
 
@@ -435,7 +444,7 @@ class _Run:
     # What the census counts: the scope, a `namespace_list`'s names once parsed.
     scope_value: str | Sequence[str]
     # A run again of a saga the recovery worker abandoned (`run_saga`).
-    abandoned: bool = False
+    resumes_abandoned: bool = False
     steps: list[_ErasureStepResult] = field(default_factory=list)
     # Filled by the verify step, or by the census tail after a step failed.
     verify: dict[str, Any] = field(default_factory=dict)
@@ -449,7 +458,7 @@ async def run_saga(
     requested_at: datetime,
     previously_completed: set[str],
     residue: Mapping[str, Any] | str | None = None,
-    abandoned: bool = False,
+    resumes_abandoned: bool = False,
 ) -> ErasureRequestOutput:
     """Execute (or resume) the Saga. Recovery worker calls this too.
 
@@ -459,9 +468,8 @@ async def run_saga(
     census is evidence of what it left. Without this, a saga an older build tombstoned
     would fail `verify.residue` on every resume, its tombstone steps checkpointed.
 
-    `abandoned` is a run again of a saga the recovery worker abandoned (`loom
-    erasure-re-verify --resume`; the worker resumes none): its row reads `in_progress`
-    again before any step runs.
+    `resumes_abandoned`: a run again of a saga the recovery worker abandoned (`loom
+    erasure-re-verify --resume`), whose row reads `in_progress` before any step runs.
 
     A saga a call runs, in its handler or in a task it spawned, is held to the call's
     write deadline (`write_deadline`). Its steps are stopped `HANDOFF_BEFORE_DEADLINE_S`
@@ -478,7 +486,7 @@ async def run_saga(
         requested_at=requested_at,
         completed=set(previously_completed),
         scope_value=input.scope_value,
-        abandoned=abandoned,
+        resumes_abandoned=resumes_abandoned,
     )
     left = write_deadline.left_s()
     handoff = write_deadline.HANDOFF_BEFORE_DEADLINE_S
@@ -524,25 +532,18 @@ async def _run_steps(run: _Run, residue: Mapping[str, Any] | str | None) -> Exce
     Returns the failure that stopped the steps, None when they all ran."""
     input, row, erasure_id = run.input, run.row, run.erasure_id
     await pg.verify_deployment()  # a resumed saga too: refused before any step writes
+    if pg.enabled():
+        # A saga a process of the previous build registered has no Postgres ledger row,
+        # and its Postgres steps would mark none (`steps_pg._mark_step`).
+        await erasure_pg_ledger.record(row)
     # What the census tail counts if a step fails before `verify.residue`.
     census_scope = census_scope_type(input.scope_type)
     run.completed = await _reopen_checkpointed_steps(
         input.org, erasure_id, run.completed, residue, census_scope
     )
-    if run.abandoned:
-        # The row reads abandoned until a step that runs checkpoints, so the fences that
-        # leave abandoned sagas out would miss this run. Before Postgres's row reopens: the
-        # recovery pass would copy that abandonment back (`pg_ledger.backfill`).
-        await checkpoint(
-            row=row,
-            status="in_progress",
-            steps_completed=sorted(run.completed),
-            current_step=len(run.completed),
-        )
-    if pg.enabled():
-        # A saga a process of the previous build registered has no Postgres ledger row,
-        # and its Postgres steps would mark none (`steps_pg._mark_step`).
-        await erasure_pg_ledger.record(row)
+    if run.resumes_abandoned:
+        # Its row reads abandoned until a checkpoint: the fences would miss this run.
+        await _checkpoint_running(row, run.completed)
     # The saga id names every mutation this run submits,
     # so a resumed step finds its own pending mutation instead of adding one.
     with (
@@ -893,12 +894,7 @@ async def _do_step(
         notes = "stub: not configured"
     result = _ErasureStepResult(step=step_name, rows_affected=n, notes=notes)
     completed.add(step_name)
-    await checkpoint(
-        row=row,
-        status="in_progress",
-        steps_completed=sorted(completed),
-        current_step=len(completed),
-    )
+    await _checkpoint_running(row, completed)
     return result
 
 

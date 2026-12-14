@@ -4,13 +4,11 @@ either store, the erasures the other records as completed past the restore point
 again (`loom reconcile`, docs/operations/backup-and-recovery.md). Under the Postgres
 authority the readers' erasure fences read it too (`ledger_reads`).
 
-A saga's row is written before its first ClickHouse checkpoint and again before its
-steps run, and gets `completed_at` or `abandoned_at` with its terminal one, after its
-last step. A missed terminal state leaves the row open, which keeps fencing. `backfill`
-copies in the erasures only ClickHouse records (an earlier build's) and the terminal
-states this ledger missed. A completion replaces an abandonment: a run again of an
-abandoned saga can complete it. Completed rows older than LOOM_ERASURE_LEDGER_DAYS are
-swept, the others after 89 days."""
+A saga's row is written before its first ClickHouse checkpoint, and gets `completed_at`
+or `abandoned_at` with its terminal one. `backfill` copies in the erasures only
+ClickHouse records (an earlier build's) and the terminal states this ledger missed.
+Rows older than LOOM_ERASURE_LEDGER_DAYS are swept (`sweep`). How the row follows a saga
+that runs again: docs/architecture/storage-authority.md, on the erasure fences."""
 
 from __future__ import annotations
 
@@ -20,9 +18,11 @@ from typing import Any
 from uuid import UUID
 
 from server.core import pg
+from server.core.ch import sequential_reads
 from server.core.datetimes import as_aware_utc, to_naive_utc
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.domain.failure_reason import ABANDONED_REASON_PREFIX
+from server.erasure.domain.ledger_sql import LEDGER_TTL_DAYS, LIVE_LEDGER_DAYS
 from server.erasure.store.ledger import LIVE_LEDGER
 from server.settings import settings
 
@@ -55,19 +55,14 @@ _OPEN_CHECK_AFTER = timedelta(minutes=10)
 
 
 async def record(row: Mapping[str, Any]) -> None:
-    """The ledger row of a saga being registered (`saga.begin_erasure`) or run; a second
-    registration keeps its fields and can only promote its privacy mark, and reopens a
-    row the recovery worker abandoned: the saga runs again (`loom erasure-re-verify
-    --resume`), so the fences that leave abandoned sagas out must see it. Such a run
-    writes ClickHouse's `in_progress` checkpoint first (`saga._run_steps`): a `backfill`
-    that reads ClickHouse after it copies no abandonment back, and `complete` replaces
-    one an earlier read copies."""
+    """The ledger row of a saga being registered (`saga.begin_erasure`); a second
+    registration keeps its fields and can only promote its privacy mark."""
     await pg.execute(
         "INSERT INTO loom.erasure_ledger AS l (org, id, scope_type, scope_value, purge, requester, "
         "urgency, requested_at, mirror_marked) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) "
         "ON CONFLICT (org, id) DO UPDATE SET "
-        "mirror_marked = l.mirror_marked OR EXCLUDED.mirror_marked, abandoned_at = NULL "
-        "WHERE (NOT l.mirror_marked AND EXCLUDED.mirror_marked) OR l.abandoned_at IS NOT NULL",
+        "mirror_marked = l.mirror_marked OR EXCLUDED.mirror_marked "
+        "WHERE NOT l.mirror_marked AND EXCLUDED.mirror_marked",
         row["org"],
         UUID(str(row["id"])),
         row["scope_type"],
@@ -126,15 +121,23 @@ async def forget(org: str, erasure_id: str) -> None:
 
 
 async def complete(org: str, erasure_id: str, at: datetime) -> None:
-    """Mark a saga completed, at its terminal checkpoint's time. It replaces an
-    abandonment, which a recovery pass can copy back from an older read of ClickHouse's
-    ledger while a run again of the saga is going."""
+    """Mark a saga completed, at its terminal checkpoint's time, over an abandonment too."""
     await pg.execute(
         "UPDATE loom.erasure_ledger SET completed_at = $3, abandoned_at = NULL "
         "WHERE org = $1 AND id = $2 AND completed_at IS NULL",
         org,
         UUID(erasure_id),
         as_aware_utc(at),
+    )
+
+
+async def reopen(org: str, erasure_id: str) -> None:
+    """Clear a saga's abandonment: a run of it checkpointed `in_progress` after it."""
+    await pg.execute(
+        "UPDATE loom.erasure_ledger SET abandoned_at = NULL "
+        "WHERE org = $1 AND id = $2 AND abandoned_at IS NOT NULL",
+        org,
+        UUID(erasure_id),
     )
 
 
@@ -168,7 +171,13 @@ async def backfill(limit: int, *, ch: _CHClient | None = None) -> int:
     earlier build's, or one a process of the previous build ran during a rolling
     upgrade); then the terminal state of up to `limit` rows still open here after
     `_OPEN_CHECK_AFTER`, where ClickHouse records one. Returns how many rows it wrote."""
-    ch = ch or _default_client()
+    # Sequential: an abandonment a lagging replica still reads, copied here, would undo
+    # the `reopen` of a saga that runs again.
+    with sequential_reads():
+        return await _copy(limit, ch or _default_client())
+
+
+async def _copy(limit: int, ch: _CHClient) -> int:
     after_at, after_id = _cursor or (datetime(1970, 1, 1), "00000000-0000-0000-0000-000000000000")
     rows = await ch.query_all(
         _CH_ROWS
@@ -334,12 +343,15 @@ async def unfinished_reaching(
 async def open_namespace_erasures(org: str) -> list[dict[str, Any]]:
     """The org's namespace and namespace-list erasures with no terminal state: running, or
     awaiting the recovery worker or a restore's replay, which the deployment does not
-    start before. Each row has `scope_type` and `scope_value`."""
+    start before. Within the days the recovery worker resumes (`ledger.LIVE_LEDGER`), as
+    ClickHouse's read. Each row has `scope_type` and `scope_value`."""
     rows = await pg.fetch(
         "SELECT scope_type, scope_value FROM loom.erasure_ledger "
         "WHERE org = $1 AND completed_at IS NULL AND abandoned_at IS NULL "
-        "AND scope_type IN ('namespace', 'namespace_list')",
+        "AND scope_type IN ('namespace', 'namespace_list') "
+        "AND requested_at > now() - make_interval(days => $2)",
         org,
+        LIVE_LEDGER_DAYS,
     )
     return [dict(r) for r in rows]
 
@@ -355,16 +367,17 @@ async def _rows(where: str, *args: Any) -> list[dict[str, Any]]:
 
 async def sweep(limit: int) -> int:
     """Delete up to `limit` rows requested more than LOOM_ERASURE_LEDGER_DAYS ago, an
-    unfinished one (running or abandoned) only past the 89 days ClickHouse's ledger reads
-    keep (`ledger.LIVE_LEDGER`): the fences hold on it until then, whatever the setting."""
+    unfinished one (running or abandoned) only once ClickHouse's ledger TTL would drop it:
+    ClickHouse's fences hold on such a row until then."""
     n = await pg.fetchval(
         "WITH gone AS (DELETE FROM loom.erasure_ledger WHERE ctid IN ("
         "  SELECT ctid FROM loom.erasure_ledger "
         "  WHERE requested_at < now() - make_interval(days => $1) "
-        "  AND (completed_at IS NOT NULL OR requested_at < now() - interval '89 days') "
+        "  AND (completed_at IS NOT NULL OR requested_at < now() - make_interval(days => $3)) "
         "  ORDER BY requested_at LIMIT $2 FOR UPDATE SKIP LOCKED) RETURNING 1) "
         "SELECT count(*) FROM gone",
         settings.erasure_ledger_days,
         limit,
+        LEDGER_TTL_DAYS,
     )
     return int(n)

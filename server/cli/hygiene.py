@@ -920,7 +920,9 @@ async def _re_verify_run(ch: Any, args: argparse.Namespace) -> int:
                 requested_at=row["requested_at"],
                 previously_completed=set(done),
                 residue={**last, **census},
-                abandoned=str(row.get("failure_reason") or "").startswith(ABANDONED_REASON_PREFIX),
+                resumes_abandoned=str(row.get("failure_reason") or "").startswith(
+                    ABANDONED_REASON_PREFIX
+                ),
             )
             touched = {s.step: s.rows_affected for s in out.steps if s.rows_affected}
             skipped = sum(1 for s in out.steps if "skipped" in (s.notes or ""))

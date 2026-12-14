@@ -1,10 +1,12 @@
 """The readers' erasure fences read the ledger of the mode: under the Postgres authority
 `loom.erasure_ledger`, sending ClickHouse no statement, and under the ClickHouse
-authority `loom.erasure_requests`, sending Postgres none. The fences' predicates run
+authority `loom.erasure_requests`, sending Postgres none; the recovery pass's copy into
+Postgres's ledger reads ClickHouse with sequential consistency. The fences' predicates run
 against a real Postgres in tests/integration/test_erasure_ledger_fences_pg.py."""
 
 from __future__ import annotations
 
+import uuid
 from datetime import UTC, datetime
 from typing import Any
 
@@ -12,8 +14,10 @@ import pytest
 
 from server.code.app.index import erasing
 from server.core import pg
+from server.core.ch import sequential_reads_active
 from server.core.errors import ErasureRunningError
 from server.erasure.app import ledger_reads
+from server.erasure.store import pg_ledger
 from server.knowledge.app import sources
 from tests.unit.ch_fake import RecordingCH
 
@@ -108,3 +112,24 @@ async def test_under_clickhouse_the_fences_read_its_ledger_alone(
     assert await ledger_reads.unfinished_since(ORG, 1_000_000, 60) == []
     await sources._require_no_erasure(ORG, NS)
     assert len(ch.statements("FROM loom.erasure_requests FINAL")) == 3
+
+
+async def test_the_recovery_pass_copies_from_clickhouse_with_sequential_reads(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A lagging replica's abandoned row, copied over a reopened one, would hide a running
+    saga from the fences until its next checkpoint."""
+    sequential: list[bool] = []
+
+    class _ClickHouse:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[Any]:
+            sequential.append(sequential_reads_active())
+            return []
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        return [{"id": uuid.uuid4()}]  # a row still open here, checked against ClickHouse
+
+    monkeypatch.setattr(pg, "fetch", fetch)
+    monkeypatch.setattr(pg_ledger, "_cursor", None)
+    assert await pg_ledger.backfill(10, ch=_ClickHouse()) == 0  # type: ignore[arg-type]
+    assert sequential == [True, True]
