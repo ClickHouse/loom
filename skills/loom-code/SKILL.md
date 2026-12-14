@@ -1,6 +1,6 @@
 ---
 name: loom-code
-description: "Use before you grep or open files to answer a question about a Loom-indexed codebase: where something is defined, how it works, who calls it, what a change touches. NOT for unindexed repositories."
+description: "Use before you grep or open files of a Loom-indexed codebase: where something is defined, how it works, who calls it, what a change touches, a Mermaid diagram of it. NOT for unindexed repositories."
 license: Apache-2.0
 metadata:
   version: "1.4.1"
@@ -17,10 +17,9 @@ newer, say this copy is older and follow the server's guide (that reply's
 `text`) and `loom_op {op: "help"}` where they differ from this file.
 
 The thought "let me grep for that" or "let me read a few files" is the cue:
-pick a row below; `loom_code_grep` covers exact literals too. A
-`loom_code_search` that abstains on everything means the repository is not
-indexed: work locally, or with no checkout (a chat client) say the index
-does not hold it.
+pick a row below; `loom_code_grep` covers exact literals too. A `loom_code_search`
+that abstains on everything means the repository is not indexed: work locally,
+or with no checkout (a chat client) say the index does not hold it.
 
 Loom indexes this codebase (symbols, call graph,
 tests, PR history), served as MCP tools. Choose the operation that answers the question; do not call tools just to
@@ -47,6 +46,8 @@ make it a literal-search request.
 | the function around a `path:line` | `loom_code_symbol` with `name="src/F.cpp:123"`, or `loom_code_enclosing` |
 | how does X work, in prose, with citations | `loom_code_ask` |
 | a bundle for a task (symbols, callers, tests, history) | `loom_code_context_pack` |
+| callers, a change or modules as a Mermaid diagram | `code.diagram` through `loom_op` (`kind`); paste `mermaid` unchanged |
+| rename a symbol | `loom_code_rename_plan` (`name`, `new_name`); apply it by running its `patch_command` |
 
 Pass `namespace` when you know the repository's code namespace
 (`code.repos` lists them). The MCP code tools infer
@@ -68,6 +69,6 @@ Pass `namespace` when you know the repository's code namespace
   chain callers + impact + history as a ritual.
 - If two loom calls in a row did not move you forward, grep.
 
-The full substitution table (impact, test_gate, pr_check, trace, verify,
-outline, grep neighbours) and the verification gate are in `reference.md`
-beside this file; open it only when one of those rows is what you need.
+The full substitution table (impact, test_gate, pr_check, trace, verify, outline, grep
+neighbours, repository groups, directory reads), applying a rename plan and the verification
+gate are in `reference.md` beside this file; open it only when one of those is what you need.

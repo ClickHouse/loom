@@ -6,9 +6,10 @@ request as a role the caller holds or names no command that takes a namespace up
 `show` drops or reorders a field or prints a value that is not the token that sets it;
 when `set` sends a field the row already holds, loses the stored owner, tags or the keys
 of a stored object, sends a null or a `tag_registry` the operation would not store as
-printed, or exits 0 for a field the server did not apply; when `tune` sends a draft's
-text, a draft the operation does not apply or the drafts of another namespace; and when
-`--json` prints anything but what the server answered.
+printed, sends a prefix change from a shell with no terminal, or exits 0 for a field the
+server did not apply; when `tune` sends a draft's text, a draft the operation does not
+apply or the drafts of another namespace; and when `--json` prints anything but what the
+server answered.
 """
 
 from __future__ import annotations
@@ -739,6 +740,32 @@ def test_set_json_prints_the_body_then_the_answer(
     assert (code, err) == (0, "")
     assert json.loads(out) == server.answers[-1]
     assert server.calls[-1] == (REGISTER, body)
+
+
+def test_set_sends_protected_prefixes_only_from_a_persons_terminal(
+    server: _Server, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A shell an agent runs may hold the person's session: a prefix change, a person's
+    act, is sent only once the person at the terminal agrees; a dry run asks nothing."""
+    prefixes = ('protected_prefixes:=["policies/"]',)
+    monkeypatch.setattr("sys.stdin.isatty", lambda: False)
+    assert _run(capsys, "set", "support", *prefixes)[0] == 0
+    with pytest.raises(SystemExit) as stopped:
+        cli.main(["namespace", "set", "support", *prefixes, "--apply", "--org", "acme"])
+    assert stopped.value.code == 2
+    assert capsys.readouterr().err == (
+        "loom namespace set (it sets protected_prefixes): a person must run this in their "
+        "own terminal; agents: tell the user\n"
+    )
+    assert server.ops() == [GET, GET]
+    monkeypatch.setattr("sys.stdin.isatty", lambda: True)
+    monkeypatch.setattr("sys.stdout.isatty", lambda: True)
+    monkeypatch.setattr("builtins.input", lambda _prompt: "y")
+    stored = {"prefix": "policies/", "set_by": "human:alice", "set_at": READ_AT}
+    server.registered["document_rules"] = {"namespace": "support", "protected_prefixes": [stored]}
+    assert _run(capsys, "set", "support", *prefixes, "--apply")[0] == 0
+    assert server.calls[-1][0] == REGISTER
+    assert server.calls[-1][1]["protected_prefixes"] == ["policies/"]
 
 
 def test_a_refused_register_exits_1(server: _Server, capsys: pytest.CaptureFixture[str]) -> None:

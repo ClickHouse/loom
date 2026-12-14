@@ -947,6 +947,10 @@ def _turn_of(src: KnowledgeSource) -> Callable[..., Awaitable[TurnResult]]:
         from server.knowledge.app import source_sync_recording
 
         return source_sync_recording.turn
+    if kind == "slack":
+        from server.knowledge.app import source_sync_slack
+
+        return source_sync_slack.turn
     return _turn
 
 
@@ -1973,7 +1977,8 @@ async def retire(src: KnowledgeSource, uri: str) -> bool:
     pass_context.check_stop()
     try:
         out = await writes.handle_knowledge_delete(
-            KnowledgeDeleteInput(org=src.org, namespace=namespace, source_uri=uri)
+            KnowledgeDeleteInput(org=src.org, namespace=namespace, source_uri=uri),
+            review_route="internal:source-sync",
         )
         deleted = out.deleted
     except PublicationPending:  # the delete is committed; the worker publishes it

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Mapping
 from dataclasses import replace
 from datetime import UTC, datetime
 from typing import Any
@@ -192,10 +193,12 @@ async def _register(
     path_prefixes: list[str],
     exclude: list[str],
     remote_head: str,
+    embed_exclude: list[str] | None = None,
     exclude_generated: bool = True,
     scip_producer: str = "",
     git_proxy_identity: str = "",
     base_namespace: str = "",
+    columns: Mapping[str, Any] | None = None,
 ) -> CodeRepoAddOutput:
     from server.auth.default_namespace import auth_off_subject
     from server.code.app.index.bootstrap import set_stage
@@ -252,11 +255,13 @@ async def _register(
                 github_token=github_token,
                 path_prefixes=path_prefixes,
                 exclude=exclude,
+                embed_exclude=embed_exclude,
                 created_by=subject,
                 exclude_generated=exclude_generated,
                 scip_producer=scip_producer,
                 git_proxy_identity=git_proxy_identity,
                 base_namespace=base_namespace,
+                columns=columns,
             )
             stored = True
 
@@ -666,6 +671,24 @@ async def handle_code_repo_remove(input: CodeRepoRemoveInput) -> CodeRepoRemoveO
     )
 
 
+def inherited_rules(src: Any) -> dict[str, Any]:
+    """How a branch added from `src` is indexed, the keywords of `_register`: the path
+    prefixes and exclusion rules of the index it is added from, so the two index the same
+    paths and embed the same chunks, its compiler tier (`scip_producer`; in `columns` the
+    further tiers and the TypeScript projects: a tier switched off there is off here) and
+    what it takes in beyond the path rules. `src` is the entry as resolved, an operator's
+    or a row, and an operator entry spells the whole tree `("",)`, which a row holds as
+    no prefix."""
+    return {
+        "path_prefixes": [p for p in src.path_prefixes if p],
+        "exclude": list(src.exclude),
+        "embed_exclude": list(src.embed_exclude),
+        "exclude_generated": bool(getattr(src, "exclude_generated", True)),
+        "scip_producer": str(getattr(src, "scip_producer", "") or ""),
+        "columns": reg.indexing_columns(src),
+    }
+
+
 async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepoAddOutput:
     require_code_intel()
     _require_self_service()
@@ -757,11 +780,8 @@ async def handle_code_repo_add_branch(input: CodeRepoAddBranchInput) -> CodeRepo
         classification="restricted" if restricted else src.classification,
         join_policy=join_policy,
         github_token=src.github_token,
-        path_prefixes=list(src.path_prefixes),
-        exclude=list(src.exclude),
+        **inherited_rules(src),
         remote_head=head,
-        exclude_generated=bool(getattr(src, "exclude_generated", True)),
-        scip_producer=str(getattr(src, "scip_producer", "") or ""),
         git_proxy_identity=src.git_proxy_identity,
         base_namespace=src.namespace,
     )
@@ -1106,6 +1126,7 @@ async def handle_code_repo_set_documents(
         exclude=exclude,
         body_marks=input.body_marks,
     )
+    await _judge_anchor_switches(input.org, input.namespace, previous, wanted)
     await repo.set_state(
         input.org,
         input.namespace,
@@ -1131,6 +1152,26 @@ async def handle_code_repo_set_documents(
         body_marks=wanted.body_marks,
         previous_body_marks=previous.body_marks,
     )
+
+
+async def _judge_anchor_switches(
+    org: str, code_namespace: str, previous: docs.Options, wanted: docs.Options
+) -> None:
+    """Refuse, before it is stored, an agent's switch that would close marks on protected
+    documents anchored in the repository (`document_rules.judge_scope_change`): automatic
+    anchors turned off, or an exclusion glob added."""
+    # the knowledge plane imports server.code.app modules
+    from server.knowledge.app import document_rules
+
+    actor = document_rules.review_actor()
+    if previous.auto_anchors and not wanted.auto_anchors:
+        await document_rules.judge_scope_change(
+            org, act="auto_anchors_off", actor=actor, code_namespace=code_namespace
+        )
+    if set(wanted.auto_anchor_exclude) - set(previous.auto_anchor_exclude):
+        await document_rules.judge_scope_change(
+            org, act="auto_anchor_exclude", actor=actor, code_namespace=code_namespace
+        )
 
 
 def _exclusions(globs: list[str] | None) -> tuple[str, ...] | None:

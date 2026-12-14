@@ -426,8 +426,10 @@ def test_client_notes_follow_the_registry() -> None:
     by_code = {(n.code, n.client) for n in notes}
     assert ("client_experimental", "cursor") in by_code
     assert ("savings_not_measured", "cursor") in by_code
-    assert ("follow_by_tool_unmeasured", "codex") in by_code
     assert ("follow_by_tool_unmeasured", "cursor") in by_code
+    # Codex's hook sees its MCP calls, as a recorded payload shows
+    # (integrations/claude-code-plugin/tests/fixtures/hook-payloads/codex/mcp-symbol.json).
+    assert ("follow_by_tool_unmeasured", "codex") not in by_code
     assert not {c for code, c in by_code if c == "claude-code"}
     experimental = next(n for n in notes if n.code == "client_experimental")
     assert experimental.detail == {"checked_versions": "3.32.10"}

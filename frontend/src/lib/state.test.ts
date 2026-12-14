@@ -136,6 +136,20 @@ describe("navigationHref keeps only the query keys the target view owns", () => 
     expect(window.location.pathname + window.location.search).toBe("/admin/suites?suite=finance&revision=2");
   });
 
+  // Fails if a reload, a copied link or a navigation on the page drops the collection whose
+  // suites it reads, or the key rides into the Library's address, which names its own
+  // collection under another key.
+  it("Regression suites keeps the collection it reads, and the Library does not take it", () => {
+    setLocation("/admin/suites?suites_of=col-handbook&suite=finance&collection=col-other");
+    expect(navigationHref("admin:suites")).toBe("/admin/suites?suite=finance&suites_of=col-handbook");
+    expect(navigationHref("admin:suites", { suites_of: "col-handbook" })).toBe("/admin/suites?suites_of=col-handbook");
+    expect(navigationHref("knowledge")).toBe("/library?collection=col-other");
+    useStore.getState().bootView("admin:suites");
+    expect(window.location.pathname + window.location.search).toBe(
+      "/admin/suites?suite=finance&suites_of=col-handbook",
+    );
+  });
+
   it("shortens links to the default Settings tab", () => {
     setLocation("/?view=setup&tab=tokens");
     expect(pathnameView()).toBe("setup");

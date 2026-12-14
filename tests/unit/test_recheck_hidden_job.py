@@ -129,9 +129,9 @@ def test_a_recheck_marks_the_hidden_passage_and_keeps_the_revision(
     carried: list[tuple[int, int]] = []
     real_judge = document_rules.judge
 
-    def judge(route: str, **kw: Any) -> None:
+    async def judge(route: str, **kw: Any) -> None:
         judged.append((route, kw["actor"]))
-        real_judge(route, **kw)
+        await real_judge(route, **kw)
 
     async def carry(org: str, ns: str, uri: str, from_version: int, to_version: int) -> None:
         carried.append((from_version, to_version))

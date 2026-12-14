@@ -47,6 +47,7 @@ from server.identity.api.models_instance import (
     InstanceImportInput,
     TransferDeleteInput,
     TransferGetInput,
+    TransferListInput,
 )
 from server.identity.app import instance_transfers as h
 from server.identity.domain.instance_map import (
@@ -1949,3 +1950,29 @@ async def test_a_pass_with_its_cell_gate_shut_takes_no_transfer(
     t = await h.handle_export(InstanceExportInput(orgs=["acme"]))
     assert await _pass() == 0
     assert ledger.rows[t.id]["status"] == "queued"
+
+
+async def test_a_clickhouse_only_deployment_sends_transfers_no_postgres_statement(
+    ledger: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The ledger and its KeeperMap lease serve every path: no transfer job is read."""
+    from server.cli import instance_export
+    from server.core import pg
+
+    def refused(*_: Any, **__: Any) -> Any:
+        raise AssertionError("a ClickHouse-only deployment sent a Postgres statement")
+
+    for name in ("fetch", "fetchrow", "fetchval", "execute", "transaction"):
+        monkeypatch.setattr(pg, name, refused)
+
+    async def export(ch: Any, *, orgs: list[str], namespaces: Any, out: Path) -> dict[str, Any]:
+        return _bundle(out, orgs)
+
+    monkeypatch.setattr(instance_export, "export", export)
+    assert not pg.enabled()
+    t = await h.handle_export(InstanceExportInput(orgs=["acme"]))
+    assert await _pass() == 1
+    assert (await h.handle_get(TransferGetInput(transfer_id=t.id))).status == "ready"
+    assert [r.id for r in (await h.handle_list(TransferListInput(limit=5))).transfers] == [t.id]
+    assert (await h.handle_delete(TransferDeleteInput(transfer_id=t.id))).status == "deleted"
+    assert await _pass() == 0
