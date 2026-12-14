@@ -21,19 +21,27 @@ from functools import cached_property
 from pathlib import Path
 from typing import Final, TextIO
 
-from server.cli._client import NOT_SIGNED_IN, connect, jwt_claims, refused_for_agent
+from server.cli._client import (
+    NOT_SIGNED_IN,
+    agent_mode,
+    connect,
+    jwt_claims,
+    loom_config,
+    refused_for_agent,
+)
 from server.cli._ingest_extract import Window, extracts, window_body, windows
 from server.cli._ingest_http import (
     NamespacePolicy,
     OpReply,
     Readers,
+    capabilities,
     check_op,
+    checked_ops,
     ledger_reader,
     namespace_policy,
     post_op,
     post_turn,
     readers,
-    request_fields,
     thread_turns,
 )
 from server.cli._ingest_off_record import (
@@ -72,7 +80,8 @@ from server.cli._transcripts.model import (
     session_sort_key,
     turn_msg_ids,
 )
-from server.cli.doctor_client import capture_review_switch
+from server.cli.native_memory import checkout_remote
+from server.code.domain.index.remote import repo_tag
 
 BATCH_RE: Final = re.compile(r"^imp_[0-9a-f]{16}$")
 # not a setting: a scan or check that ends sooner needs no status line
@@ -121,6 +130,12 @@ EXTRACTION_OFF = (
 EXTRACTION_UNSUPPORTED = (
     "this server does not take source_class on memory.set_from_messages, so it would store "
     f"the memories as extracted: {_NOT_LATER}"
+)
+# A replica of an older build took the call and ignored the field: the call is queued.
+EXTRACTION_MIXED = (
+    "a server replica that does not take source_class on memory.set_from_messages queued "
+    "extraction call {queue_id} for {session}: its memories are stored as extracted, not "
+    "imported, with the tag import-batch:{batch}; for the rest " + _NOT_LATER
 )
 CAPTURED = "already recorded in {namespace} by another agent, such as the coding-agent plugin"
 
@@ -347,12 +362,14 @@ def import_turns(
     source: str,
     use_import: bool,
     tally: Tally,
+    start: int = 0,
 ) -> None:
     """Post the turns in order, each carrying the run's batch id, counting into `tally`
     as each answer arrives; stop at the first error, at an ignored `ts`/`source_class`
-    (exit 4) or when recording is off."""
+    (exit 4) or when recording is off. `start` is the first turn's index in its thread's
+    turns, which an error names."""
     meta: dict[str, str] = {"import_batch": target.batch} | ({"source": source} if source else {})
-    for i, t in enumerate(turns):
+    for i, t in enumerate(turns, start):
         body: dict[str, object] = {
             "org": target.org,
             "namespace": target.namespace,
@@ -564,7 +581,7 @@ class _Run:
     checked: int = 0
     # Queue memory extraction: off with --no-extract, or once the server refuses it.
     extract: bool = True
-    proposed: bool = False  # the person's capture review switch, as the plugins read it
+    repos: dict[str, str] = field(default_factory=dict)  # project -> its `repo:<id>` tag
 
     @property
     def reads_target(self) -> bool:
@@ -587,6 +604,14 @@ class _Run:
             env=self.env,
             claims=jwt_claims(self.target.token),
         )
+
+    def repo_tag(self, info: SessionInfo) -> str:
+        """The `repo:<id>` tag the plugins stamp on a capture from the session's checkout,
+        from its remote as it is now; "" when the folder is gone or has no remote."""
+        if info.project not in self.repos:
+            remote = checkout_remote(Path(info.project), self.env) if info.project else ""
+            self.repos[info.project] = repo_tag(remote)
+        return self.repos[info.project]
 
     def ledger_for(self, info: SessionInfo) -> Callable[[str], LedgerMark | None] | None:
         if not self.reads_target:
@@ -722,18 +747,13 @@ def still_written(info: SessionInfo, now: datetime) -> bool:
 def _narrow(
     run: _Run, sessions: list[SessionInfo]
 ) -> tuple[list[SessionInfo], int, list[SessionInfo]] | int:
-    """The sessions within retention (the tighter of the flag and the namespace's), not
-    still being written, `--since`, `--until` and `--newest`; how many retention dropped,
-    and the sessions left out as still being written."""
+    """The sessions within retention (the tighter of the flag and the namespace's),
+    `--since` and `--until`, not still being written, and `--newest`; how many retention
+    dropped, and the sessions the dates kept that are left out as still being written."""
     args = run.args
     cli = max(0, int(_arg(args, "retention_days") or 0))  # type: ignore[call-overload]
     ns = run.policy.retention_days if run.policy else 0
     within, past = filter_by_retention(sessions, min(cli, ns) if cli and ns else cli or ns)
-    now = datetime.now(UTC)
-    kept: list[SessionInfo] = []
-    active: list[SessionInfo] = []
-    for s in within:
-        (active if still_written(s, now) else kept).append(s)
     try:
         since_raw = str(_arg(args, "since") or "").strip()
         until_raw = str(_arg(args, "until") or "").strip()
@@ -742,9 +762,16 @@ def _narrow(
     except ValueError as e:
         return _usage(str(e), 4)
     if since is not None:
-        kept = [s for s in kept if session_sort_key(s) >= since]
+        within = [s for s in within if session_sort_key(s) >= since]
     if until is not None:
-        kept = [s for s in kept if (_try_parse_iso_ts(s.first_ts) or session_sort_key(s)) <= until]
+        within = [
+            s for s in within if (_try_parse_iso_ts(s.first_ts) or session_sort_key(s)) <= until
+        ]
+    now = datetime.now(UTC)
+    kept: list[SessionInfo] = []
+    active: list[SessionInfo] = []
+    for s in within:
+        (active if still_written(s, now) else kept).append(s)
     newest = int(_arg(args, "newest") or 0)  # type: ignore[call-overload]
     return (kept[:newest] if newest > 0 else kept), past, active
 
@@ -834,8 +861,10 @@ def _old_sessions_hint(sessions: Sequence[SessionInfo]) -> None:
 
 def _extraction_line(run: _Run, calls: int, sessions: int, listed: Sequence[SessionInfo]) -> str:
     """What --apply would queue for extraction, which calls the server's model."""
-    if not run.extract:
+    if _arg(run.args, "no_extract"):
         return "would queue no extraction (--no-extract)"
+    if not run.extract:
+        return f"would queue no extraction: {EXTRACTION_UNSUPPORTED}"
     line = (
         f"would queue {calls} extraction call(s) for {sessions} session(s) "
         "(memory.set_from_messages, which calls the server's model)"
@@ -847,8 +876,21 @@ def _extraction_line(run: _Run, calls: int, sessions: int, listed: Sequence[Sess
     return line
 
 
+def _takes_declared_class(run: _Run, fields: Mapping[str, set[str]]) -> None:
+    """Turn extraction off for the run when `fields`, the request fields ops.capabilities
+    lists, show the server does not take memory.set_from_messages' `source_class`."""
+    if run.extract and "source_class" not in fields.get("memory.set_from_messages", set()):
+        run.extract = False
+
+
 def _list_sessions(run: _Run, sessions: list[SessionInfo], past: int) -> int:
-    """The dry run: each project's sessions with what an import would send."""
+    """The dry run: each project's sessions with what an import would send. With a token
+    and --namespace it reads ops.capabilities, as --apply does, so it promises no
+    extraction the server would store as `extracted`."""
+    if run.extract and run.reads_target:
+        fields, r = capabilities(run.target.base, run.target.headers)
+        if not r.rc:
+            _takes_declared_class(run, fields)
     total_turns = total_off = skipped = calls = extracted = 0
     listed: list[SessionInfo] = []
     try:
@@ -893,13 +935,13 @@ def _queue(run: _Run, info: SessionInfo, p: _Prepared, window: Window, tally: Ta
     declared class, or a replica that does not take it, turns extraction off for the
     rest of the run with its line; any other failure stops the run (`tally.rc`)."""
     t = run.target
+    repo = run.repo_tag(info)
     body = window_body(
         {"org": t.org, "namespace": t.namespace, "agent": t.agent},
         session_id=info.session_id,
         turns=p.turns,
         window=window,
-        tags=[f"source:{info.client}", f"import-batch:{t.batch}"],
-        proposed=run.proposed,
+        tags=[f"source:{info.client}", *([repo] if repo else []), f"import-batch:{t.batch}"],
     )
     r = post_op(t.base, t.headers, "memory.set_from_messages", body, timeout=30.0)
     if r.status == 422 and r.reason == "declared_source_class_off":
@@ -912,8 +954,12 @@ def _queue(run: _Run, info: SessionInfo, p: _Prepared, window: Window, tally: Ta
         return
     tally.queued += 1
     if "source_class" in {str(x) for x in r.body.get("ignored_args") or []}:
+        # ops.capabilities listed the field, so another replica answered it: this one
+        # queued the call without the field, and its facts are stored `extracted`.
         run.extract = False
-        print(EXTRACTION_UNSUPPORTED)
+        queue_id = sanitize_display_title(str(r.body.get("queue_id") or "(no id)"))
+        session = sanitize_display_title(info.session_id)
+        print(EXTRACTION_MIXED.format(queue_id=queue_id, session=session, batch=t.batch))
 
 
 def _import_session(run: _Run, info: SessionInfo, p: _Prepared, tally: Tally) -> None:
@@ -933,6 +979,7 @@ def _import_session(run: _Run, info: SessionInfo, p: _Prepared, tally: Tally) ->
             source=info.client,
             use_import=True,
             tally=tally,
+            start=done,
         )
         done = window.last + 1
         if tally.rc or tally.logging_off:
@@ -944,6 +991,7 @@ def _import_session(run: _Run, info: SessionInfo, p: _Prepared, tally: Tally) ->
         source=info.client,
         use_import=True,
         tally=tally,
+        start=done,
     )
 
 
@@ -961,16 +1009,18 @@ def _progress_line(head: str, p: _Prepared, total: Tally, before: Tally) -> str:
 
 
 def _import_sessions(run: _Run, sessions: list[SessionInfo], past: int) -> int:
-    """The apply: every session in turn, its progress line after it."""
+    """The apply: every session in turn, oldest first, its progress line after it. The
+    extraction queue replays calls in the order they were queued, so a later statement
+    is extracted after an earlier one, as it was said."""
     t = run.target
-    rc = check_op(t.base, t.headers, "conversation.import", "importing sessions")
+    rc, fields = checked_ops(t.base, t.headers, "conversation.import", "importing sessions")
     if rc:
         return rc
-    if run.extract and "source_class" not in request_fields(
-        t.base, t.headers, "memory.set_from_messages"
-    ):
-        run.extract = False
-        print(EXTRACTION_UNSUPPORTED)
+    if run.extract:
+        _takes_declared_class(run, fields)
+        if not run.extract:
+            print(EXTRACTION_UNSUPPORTED)
+    sessions = sorted(sessions, key=session_sort_key)
     print(f"importing {len(sessions)} session(s) into {t.namespace} ({past} past retention)")
     # One tally for the run, so a Ctrl-C mid-session counts what that session stored; a
     # session's line shows what it added.
@@ -1018,11 +1068,32 @@ def _import_sessions(run: _Run, sessions: list[SessionInfo], past: int) -> int:
     return 0
 
 
+def plugin_agent_refusal(args: argparse.Namespace, *, home: Path, env: Mapping[str, str]) -> str:
+    """Why `--agent` cannot be the import's agent, "" when it can: it is the agent the
+    coding-agent plugin records a session of a client the run reads as (`LOOM_AGENT`,
+    `agent` in ~/.loom/config.json, else the client id). The import skips a session the
+    plugin recorded by counting the thread's turns under other agents, which would find
+    none, so it would store and extract that session a second time."""
+    agent = str(_arg(args, "agent") or "ingest-cli").strip()
+    config = {} if agent_mode(env) else loom_config(home, env)
+    configured = str(env.get("LOOM_AGENT") or config.get("agent") or "").strip()
+    for c in _strs(args, "client") or list(CLIENT_IDS):
+        if client(c).plugin and agent == (configured or c):
+            return (
+                f"--agent {agent} is the agent the coding-agent plugin records {c} sessions "
+                "as, so the import could not tell the sessions it recorded; choose another, "
+                "such as the default ingest-cli"
+            )
+    return ""
+
+
 def run_sessions(
     args: argparse.Namespace, *, home: Path, env: Mapping[str, str], platform: str, cwd: Path
 ) -> int:
     """`--discover`, `--project`, `--client` or the current checkout: list what an
     import would send (the default), or import it with `--apply`."""
+    if refused := plugin_agent_refusal(args, home=home, env=env):
+        return _usage(refused)
     token, source = connect(args)
     # An agent gets no token: its dry run checks the local records only, as one without.
     if not args.dry_run and refused_for_agent(source):
@@ -1035,16 +1106,7 @@ def run_sessions(
     status = StatusLine()
     ctx = ScanContext(home, env, platform, [], say=status.say, show=status.show)
     target = import_target(args, token, new_batch_id())
-    run = _Run(
-        args,
-        home,
-        env,
-        status,
-        ctx,
-        target,
-        extract=not _arg(args, "no_extract"),
-        proposed=capture_review_switch(home, env) is True,
-    )
+    run = _Run(args, home, env, status, ctx, target, extract=not _arg(args, "no_extract"))
     try:
         return _run_sessions(run, cwd)
     finally:

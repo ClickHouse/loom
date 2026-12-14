@@ -12,6 +12,7 @@ import itertools
 import json
 import os
 import re
+import subprocess
 import sys
 import time
 import urllib.request
@@ -382,6 +383,9 @@ def test_since_and_until_filter_sessions(
 def test_apply_prints_progress_per_session(
     home: Path, srv: Server, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """Fails when a session's progress line is missing or when --apply takes the newest
+    session first: the extraction queue replays calls in the order they were queued, so
+    an older statement extracted after a newer one would be taken for the later one."""
     now = datetime.now(UTC)
     write_claude_session(home, "c1", TURNS, start=now - timedelta(hours=2))
     messages = gemini_messages([*TURNS, ("user", "more")], now - timedelta(hours=1))
@@ -391,8 +395,8 @@ def test_apply_prints_progress_per_session(
     batch = srv.posted("conversation.import")[0]["metadata"]["import_batch"]
     assert out[-5:] == [
         "importing 2 session(s) into n (0 past retention)",
-        "[1/2] gemini g1: 3 new, 0 already stored, 0 skipped",
-        "[2/2] claude-code c1: 2 new, 0 already stored, 0 skipped",
+        "[1/2] claude-code c1: 2 new, 0 already stored, 0 skipped",
+        "[2/2] gemini g1: 3 new, 0 already stored, 0 skipped",
         "✓ imported 2 session(s) (5 new turns) into n",
         f"undo: loom ingest-transcript --undo {batch} --namespace n",
     ]
@@ -1142,14 +1146,13 @@ def _sequence(srv: Server) -> list[str]:
 
 
 def test_a_long_session_is_extracted_in_windows_queued_before_their_turns(
-    home: Path, srv: Server, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+    home: Path, srv: Server, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Fails when a session longer than one window goes in one call or loses turns, when
     a window's turns are written before its extraction is queued (a run stopped between
     the two would never extract them), or when a body is not the plugins' capture: the
-    turns' msg ids, the turns before it as context, the person's review switch, the
-    client's and the batch's tags, and the imported class."""
-    monkeypatch.setenv("LOOM_CAPTURE_REVIEW", "on")
+    turns' msg ids, the turns before it as context, the client's and the batch's tags,
+    and the imported class."""
     write_claude_session(home, "s1", _said(450))
     assert _run("--discover", *APPLY) == 0
     out = _out(capsys)
@@ -1162,6 +1165,7 @@ def test_a_long_session_is_extracted_in_windows_queued_before_their_turns(
     imported = [b["msg_id"] for b in srv.posted("conversation.import")]
     batch = srv.posted("conversation.import")[0]["metadata"]["import_batch"]
     bodies = _queued(srv)
+    assert len(srv.posted("ops.capabilities")) == 1  # the op and the field, in one read
     assert [len(b["messages"]) for b in bodies] == [200, 200, 50]
     assert _sequence(srv) == [x for b in bodies for x in ("queue", *_ids(b["messages"]))]
     assert [i for b in bodies for i in _ids(b["messages"])] == imported
@@ -1169,9 +1173,72 @@ def test_a_long_session_is_extracted_in_windows_queued_before_their_turns(
     assert _ids(bodies[1]["last_messages"]) == imported[180:200]
     for b in bodies:
         assert (b["session_id"], b["agent"], b["source_class"]) == ("s1", "ingest-cli", "imported")
-        assert b["defer"] is True and b["proposed"] is True
+        assert b["defer"] is True and "proposed" not in b
         assert b["extra_tags"] == ["source:claude-code", f"import-batch:{batch}"]
         assert b["observation_date"] == b["messages"][-1]["timestamp"][:10]
+
+
+def test_an_import_never_holds_its_memories_for_capture_review(
+    home: Path, srv: Server, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a window is sent `proposed` (or with an offer) while the person's
+    capture review switch is on: before a held batch writes, the server rejects the
+    writer's oldest waiting captures past its ceiling, so an import of many windows
+    would reject the plugin's captures still waiting for review. Without either field
+    the server runs no expiry pass
+    (`test_capture_review_expiry.py::test_the_bulk_write_runs_the_expiry_pass_first`)."""
+    from server.memory.api.models_bulk import MemorySetFromMessagesInput
+
+    monkeypatch.setenv("LOOM_CAPTURE_REVIEW", "on")
+    write_claude_session(home, "s1", _said(450))
+    write_codex_session(home, "x1", _said(450))
+    assert _run("--discover", *APPLY) == 0
+    bodies = _queued(srv)
+    assert len(bodies) == 6
+    for b in bodies:
+        request = MemorySetFromMessagesInput.model_validate(b)
+        assert (request.proposed, request.expire_offered_before) == (False, None)
+
+
+def test_the_end_of_a_long_session_is_extracted(home: Path, srv: Server) -> None:
+    """Fails when the turns after a session's last full window are written without being
+    extracted: the 201st turn alone, or the turns after the last prompt, would make a
+    window the plugins do not send, and a rerun finds them stored. The last boundary
+    moves back so the final window is one the plugins send."""
+    write_claude_session(home, "s1", _said(201))
+    done = [("assistant", f"step {i}: ran the whole test suite and it passes") for i in range(5)]
+    write_codex_session(home, "x1", _said(200) + done)
+    assert _run("--discover", *APPLY) == 0
+    by_session: dict[str, list[dict[str, Any]]] = {}
+    for b in _queued(srv):
+        by_session.setdefault(b["session_id"], []).append(b)
+    assert [len(b["messages"]) for b in by_session["s1"]] == [199, 2]
+    assert [len(b["messages"]) for b in by_session["x1"]] == [198, 7]
+    for sid, bodies in by_session.items():
+        written = [b["msg_id"] for b in srv.posted("conversation.import") if b["thread_id"] == sid]
+        assert [i for b in bodies for i in _ids(b["messages"])] == written
+
+
+def test_a_window_carries_the_checkouts_repo_tag(home: Path, srv: Server, tmp_path: Path) -> None:
+    """Fails when an imported window lacks the `repo:<id>` tag the plugins stamp on a
+    capture from the same checkout: its facts would be tied to no repository, and its
+    kept turns would carry no `metadata.repo` for session search to keep to."""
+    from server.code.domain.index.remote import repo_tag
+
+    checkout = tmp_path / "app"
+    (checkout / "src").mkdir(parents=True)
+    remote = "git@github.com:acme/app.git"
+    for argv in (["init", "-q"], ["remote", "add", "origin", remote]):
+        subprocess.run(["git", *argv], cwd=checkout, check=True, capture_output=True)
+    write_claude_session(home, "s1", _said(4), cwd=str(checkout / "src"))
+    write_codex_session(home, "x1", _said(4))  # /work/app: no checkout here
+    assert _run("--discover", *APPLY) == 0
+    batch = srv.posted("conversation.import")[0]["metadata"]["import_batch"]
+    tags = {b["session_id"]: b["extra_tags"] for b in _queued(srv)}
+    assert tags == {
+        "s1": ["source:claude-code", repo_tag(remote), f"import-batch:{batch}"],
+        "x1": ["source:codex", f"import-batch:{batch}"],
+    }
 
 
 def test_windows_stay_within_the_ops_limits(home: Path, srv: Server) -> None:
@@ -1290,6 +1357,43 @@ def test_a_server_without_the_field_gets_no_extraction(
     assert _queued(srv) == [] and len(srv.rows) == 4
 
 
+def test_a_replica_that_ignores_the_field_is_named_with_its_queued_call(
+    home: Path, srv: Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when, in a fleet where ops.capabilities lists `source_class` but the replica
+    that takes the call ignores it, the import keeps extracting, or says nothing of the
+    call already queued, whose memories that replica stores `extracted`."""
+    srv.takes_source_class, srv.mixed_fleet = False, True
+    write_claude_session(home, "s1", _said(450))
+    assert _run("--discover", *APPLY) == 0
+    out = _out(capsys)
+    batch = srv.posted("conversation.import")[0]["metadata"]["import_batch"]
+    mixed = _ingest_sessions.EXTRACTION_MIXED.format(queue_id="q", session="s1", batch=batch)
+    assert mixed in out and _ingest_sessions.EXTRACTION_UNSUPPORTED not in out
+    assert "queued extraction call q for s1: its memories are stored as extracted" in mixed
+    assert len(_queued(srv)) == 1 and len(srv.rows) == 450
+
+
+def test_the_dry_run_promises_no_extraction_a_server_without_the_field_would_not_make(
+    home: Path, srv: Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    srv.takes_source_class = False
+    write_claude_session(home, "s1", _said(4))
+    assert _run("--discover", *LISTED) == 0
+    out = _out(capsys)
+    assert out[-1] == f"would queue no extraction: {_ingest_sessions.EXTRACTION_UNSUPPORTED}"
+
+
+def test_an_error_names_the_turn_by_its_place_in_the_session(
+    home: Path, srv: Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a turn after the first window is named by its place in its window."""
+    srv.conflict_after = 250
+    write_claude_session(home, "s1", _said(450))
+    assert _run("--discover", *APPLY) == 6
+    assert "ERROR: thread s1 turn 250 failed: HTTP 409" in capsys.readouterr().err
+
+
 def test_no_extract_imports_the_turns_only(
     home: Path, srv: Server, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -1382,6 +1486,60 @@ def test_a_wildcard_agent_is_refused(
     )
 
 
+@pytest.mark.parametrize(
+    ("agent", "env", "clients", "refused"),
+    [
+        ("claude-code", {}, [], "claude-code"),
+        ("codex", {}, ["codex"], "codex"),
+        ("me", {"LOOM_AGENT": "me"}, [], "claude-code"),
+        ("claude-code", {"LOOM_AGENT": "me"}, [], ""),
+        ("claude-code", {}, ["gemini"], ""),
+    ],
+)
+def test_the_plugins_own_agent_is_refused(
+    home: Path,
+    srv: Server,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    agent: str,
+    env: dict[str, str],
+    clients: list[str],
+    refused: str,
+) -> None:
+    """Fails when the import writes as the agent the coding-agent plugin records a
+    client's sessions as (LOOM_AGENT, ~/.loom/config.json `agent`, else the client id):
+    the thread would hold no turn of another agent, so a session the plugin recorded
+    would be stored a second time under new msg ids and extracted again."""
+    for name, value in env.items():
+        monkeypatch.setenv(name, value)
+    write_claude_session(home, "s1", _said(4))
+    write_gemini_json(home / ".gemini", "app", "g1", gemini_messages(_said(4)))
+    picked = [x for c in clients for x in ("--client", c)]
+    rc = _run("--discover", *picked, "--agent", agent, *APPLY)
+    err = capsys.readouterr().err
+    if refused:
+        assert rc == 2 and srv.requests == []
+        assert err.strip() == (
+            f"ERROR: --agent {agent} is the agent the coding-agent plugin records {refused} "
+            "sessions as, so the import could not tell the sessions it recorded; choose "
+            "another, such as the default ingest-cli"
+        )
+    else:
+        assert rc == 0 and srv.posted("conversation.import")
+
+
+def test_the_plugins_agent_comes_from_the_config_file(
+    home: Path, srv: Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    (home / ".loom").mkdir(exist_ok=True)
+    (home / ".loom" / "config.json").write_text(json.dumps({"agent": "laptop"}))
+    write_claude_session(home, "s1", _said(4))
+    assert _run("--discover", "--agent", "laptop", *APPLY) == 2
+    assert "--agent laptop is the agent the coding-agent plugin records" in (
+        capsys.readouterr().err
+    )
+
+
 def test_a_session_still_being_written_is_left_out(
     home: Path, srv: Server, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1409,6 +1567,21 @@ def test_a_session_still_being_written_is_left_out(
         "opencode o-live, claude-code live"
     ) in out
     assert {b["thread_id"] for b in srv.posted("conversation.import")} == {"o-done"}
+
+
+def test_a_session_the_dates_leave_out_is_not_named_as_still_being_written(
+    home: Path, srv: Server, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(_ingest_sessions, "STILL_WRITTEN_FOR", timedelta(minutes=5))
+    now = datetime.now(UTC)
+    write_claude_session(home, "live", _said(4), start=now - timedelta(seconds=30))
+    done = write_claude_session(home, "done", _said(4), start=now - timedelta(days=3))
+    old = (now - timedelta(days=3)).timestamp()
+    os.utime(done, (old, old))
+    until = (now - timedelta(days=2)).date().isoformat()
+    assert _run("--discover", "--until", until, *APPLY) == 0
+    assert not [x for x in _out(capsys) if x.startswith("left out ")]
+    assert {b["thread_id"] for b in srv.posted("conversation.import")} == {"done"}
 
 
 # ---- the status line ----------------------------------------------------------------------

@@ -6,13 +6,14 @@ takes the field."""
 
 from __future__ import annotations
 
-from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from pydantic import ValidationError as PydanticValidationError
 
 from server.core.errors import ValidationError
+from server.llm.client import LLMResult
 from server.memory.api.models_bulk import MemorySetFromMessagesInput
 from server.memory.app.trajectory_notes import HINT_SOURCE_TRACE
 from server.memory.domain.provenance import class_from_trace, source_class_for
@@ -39,7 +40,7 @@ def test_other_traces_keep_their_class() -> None:
 
 def _set_from_messages_input(**kw: Any) -> MemorySetFromMessagesInput:
     body = {"org": "o", "namespace": "n", "agent": "a", "messages": [{"content": "hi"}]}
-    return MemorySetFromMessagesInput(**body, **kw)
+    return MemorySetFromMessagesInput(**(body | kw))
 
 
 def test_set_from_messages_takes_only_a_downgrade() -> None:
@@ -48,34 +49,85 @@ def test_set_from_messages_takes_only_a_downgrade() -> None:
         _set_from_messages_input(source_class="asserted")
 
 
+class _Extractor:
+    """The extraction model: one fact, cited to the user's turn."""
+
+    provider = "fake"
+    model = "fake-extractor"
+
+    async def complete(self, system: str, user: str, *args: Any, **kw: Any) -> LLMResult:
+        text = (
+            '{"facts": [{"key": "cache_key_scheme", "value": "The cache key hashes org and '
+            'namespace.", "source_message_indices": [0]}]}'
+        )
+        return LLMResult(text=text, tokens_in=1, tokens_out=1, provider="fake", model="m")
+
+
 @pytest.mark.asyncio
 async def test_a_declared_downgrade_reaches_every_extracted_fact(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, settings_override: Any
 ) -> None:
-    """Fails when memory.set_from_messages with `source_class: imported` (an imported
-    transcript) stores its facts `extracted`, the class their trace implies."""
-    from server.memory.app import bulk_set
-    from server.memory.app import pipeline as pipe
-    from server.memory.app.pipeline_state import WorkflowState
+    """Through the handler, the write step and memory.bulk_set to the inserted
+    loom.memory row. Fails when memory.set_from_messages with `source_class: imported`
+    (an imported transcript) stores its facts `extracted`, the class their trace
+    implies; without the field they stay `extracted`."""
+    import server.identity.app.namespace_ontology as ont
+    import server.memory.app.extract.handler as mx
+    import server.memory.app.pipeline as pipe
+    from server.memory.app.extract import client as extract_client
+    from server.memory.app.extract import extract as extract_mod
+    from tests.unit.bulk_stubs import BatchEmbedder, StubCH, no_delete_in_flight, wire_stubs
+    from tests.unit.switch_state import policies_read_now
 
-    entries: list[Any] = []
+    async def nothing(*a: Any, **k: Any) -> Any:
+        return 0
 
-    async def bulk(input: Any, **_kw: Any) -> Any:
-        entries.extend(input.entries)
-        return SimpleNamespace(written=[], skipped_blacklisted=[])
+    async def no_evidence(*a: Any, **k: Any) -> list[str]:
+        return []
 
-    monkeypatch.setattr(bulk_set, "handle_memory_bulk_set", bulk)
-    fact = {"key": "cache_key_scheme", "value": "The cache key hashes org and namespace."}
+    async def cold(org: str, ns: str) -> dict[str, Any]:
+        return {}
+
+    async def no_conflict_policy(state: Any) -> bool:
+        return False
+
+    async def no_backfill(facts: Any, *, client: Any) -> Any:
+        return facts, None, 0
+
+    ch = StubCH()
+    wire_stubs(monkeypatch, ch, BatchEmbedder(), [])
+    no_delete_in_flight(monkeypatch)
+    monkeypatch.setattr("server.memory.store.refusals.check_intake", AsyncMock())
+    monkeypatch.setattr(extract_client, "get_llm_client", _Extractor)
+    monkeypatch.setattr(extract_mod, "_backfill_relations", no_backfill)
+    monkeypatch.setattr(pipe, "_newest_wins", no_conflict_policy)
+    monkeypatch.setattr(mx, "_write_source_evidence", no_evidence)
+    monkeypatch.setattr(mx, "_link_written_memories_to_evidence", nothing)
+    monkeypatch.setattr(mx, "write_memory_chunks", nothing)
+    monkeypatch.setattr(mx, "_write_session_summary", nothing)
+    monkeypatch.setattr(ont, "load_namespace_ontology", cold)
+    settings_override(
+        memory_extract_declared_source_class=True,
+        memory_extract_coverage_sweep_auto_min_statements=0,
+        memory_extract_coverage_sweep_auto_min_uncovered=0,
+    )
+    policies_read_now({})
+    steps = [{"step_id": "loom.llm_extract"}, {"step_id": "loom.bulk_write"}]
+    said = [{"role": "user", "content": "Our cache key hashes the org and the namespace."}]
     for declared, stored in (("imported", "imported"), (None, "extracted")):
-        entries.clear()
-        state = WorkflowState(org="o", namespace="n", operator_policy="-", source_class=declared)
-        state.extracted_facts = [dict(fact)]
-        await pipe._step_bulk_write(state, {})
-        [entry] = entries
-        requested, trace = entry.source_class, entry.source_trace
-        assert source_class_for(default="asserted", requested=requested, source_trace=trace) == (
-            stored
+        ch.insert_calls.clear()
+        await mx.handle_memory_set_from_messages(
+            _set_from_messages_input(
+                messages=said,
+                session_id="s",
+                extra_tags=["import-batch:imp_0123456789abcdef"],
+                pipeline_steps=steps,
+                source_class=declared,
+            )
         )
+        [row] = ch.rows_for("loom.memory")
+        assert (row["memory_key"], row["source_class"]) == ("cache_key_scheme", stored)
+        assert "import-batch:imp_0123456789abcdef" in row["tags"]
 
 
 @pytest.mark.asyncio

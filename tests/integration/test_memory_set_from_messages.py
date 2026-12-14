@@ -9,6 +9,7 @@ extracted fact.
 
 from __future__ import annotations
 
+import os
 import sys
 import uuid
 from pathlib import Path
@@ -20,7 +21,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / "sdk" / "python"))
 sys.path.insert(0, str(ROOT))
 
-from tests.integration._eventually import eventually  # noqa: E402
+from tests.integration._eventually import eventually, overrides_adopted_sync  # noqa: E402
 from tests.integration._resources import minted_identity  # noqa: E402
 
 # No flaky marker (fake-provider mode): set_from_messages writes to loom.memory
@@ -176,3 +177,79 @@ async def test_set_from_messages_extra_tags_merge(
     for row in written:
         tags = entries_by_key[row["memory_key"]]["tags"]
         assert "session-2026-05-20" in tags, tags
+
+
+_DECLARED = "memory_extract_declared_source_class"
+
+
+def _declared_class(url: str, value: bool | None) -> None:
+    """Set the declared-class setting (None removes the override), then wait until every
+    server process has adopted it."""
+    key = os.environ.get("LOOM_API_KEY")
+    headers = {"Authorization": f"Bearer {key}"} if key else {}
+    change = {"clear": True} if value is None else {"value": value}
+    with httpx.Client(base_url=url, timeout=20.0, headers=headers) as c:
+        r = c.post("/v1/admin/settings.set", json={"name": _DECLARED, **change})
+    assert r.status_code == 200, r.text
+    overrides_adopted_sync()
+
+
+def test_a_declared_class_is_refused_while_off_and_stored_on_every_fact_once_on(
+    control_plane_url,
+    mint_test_token,
+) -> None:
+    """While memory_extract_declared_source_class is off, a request that declares
+    `source_class` is refused with 422 and `detail.reason` `declared_source_class_off`,
+    which `loom ingest-transcript` reads; once it is on, every fact the request extracts
+    is stored `imported`, with the request's tags, and read back so."""
+    me = minted_identity(mint_test_token, f"sfm-class-{uuid.uuid4().hex[:6]}")
+    batch = f"import-batch:imp_{uuid.uuid4().hex[:16]}"
+    body = {
+        "org": me["org"],
+        "namespace": me["namespace"],
+        "agent": "a",
+        "user_id": "-",
+        "messages": [
+            {"role": "user", "content": "My dog Bowie is seven years old."},
+            {"role": "assistant", "content": "Noted that Bowie is seven."},
+        ],
+        "extra_tags": [batch],
+        "source_class": "imported",
+    }
+    _declared_class(control_plane_url, False)
+    try:
+        refused = _post(control_plane_url, "/v1/memory.set_from_messages", body, me["token"])
+        assert refused.status_code == 422, refused.text
+        detail = refused.json()["detail"]
+        assert (detail["code"], detail["reason"]) == (
+            "VALIDATION_FAILED",
+            "declared_source_class_off",
+        )
+        assert _DECLARED in detail["message"]
+        _declared_class(control_plane_url, True)
+        r = _post(control_plane_url, "/v1/memory.set_from_messages", body, me["token"])
+        assert r.status_code == 200, r.text
+        written = r.json()["written"]
+        assert written, r.json()
+        for row in written:
+            got = _post(
+                control_plane_url,
+                "/v1/memory.get_by_id",
+                {"org": me["org"], "namespace": me["namespace"], "memory_id": row["memory_id"]},
+                me["token"],
+            )
+            assert got.status_code == 200, got.text
+            stored = got.json()
+            assert (stored["memory_key"], stored["source_class"]) == (row["memory_key"], "imported")
+        tagged = _post(
+            control_plane_url,
+            "/v1/memory.list",
+            {**{k: body[k] for k in ("org", "namespace", "agent")}, "tags": [batch], "limit": 50},
+            me["token"],
+        )
+        assert tagged.status_code == 200, tagged.text
+        assert {e["memory_key"] for e in tagged.json()["entries"]} == {
+            row["memory_key"] for row in written
+        }
+    finally:
+        _declared_class(control_plane_url, None)

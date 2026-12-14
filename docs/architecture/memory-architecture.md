@@ -690,7 +690,9 @@ A request may reorder or skip steps, or name steps an operator registered
 The prompt names keys by subject and attribute, never by value
 (`memory/domain/extraction_prompts.py`), so a later statement of the same attribute
 supersedes the earlier row. A "forget this" request in the transcript retires the
-matching rows (`_retire_forgotten`).
+matching rows (`_retire_forgotten`), except in a request that declares a `source_class`:
+its turns are imported history, older than rows stored since, and Loom deletes only what
+its writer asked to delete.
 
 ### Same key, another session
 

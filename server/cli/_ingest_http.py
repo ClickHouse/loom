@@ -117,8 +117,8 @@ def post_op(
     return OpReply(status, parsed, "", 0)
 
 
-def _capabilities(base: str, headers: dict[str, str]) -> tuple[dict[str, set[str]], OpReply]:
-    """Each op `ops.capabilities` lists, with its request fields."""
+def capabilities(base: str, headers: dict[str, str]) -> tuple[dict[str, set[str]], OpReply]:
+    """Each op `ops.capabilities` lists, with its request fields, and the reply."""
     r = post_op(base, headers, "ops.capabilities", {}, timeout=15.0)
     ops = r.body.get("ops")
     listed = [o for o in ops if isinstance(o, dict)] if isinstance(ops, list) else []
@@ -126,26 +126,27 @@ def _capabilities(base: str, headers: dict[str, str]) -> tuple[dict[str, set[str
     return fields, r
 
 
-def request_fields(base: str, headers: dict[str, str], op: str) -> set[str]:
-    """The request fields `ops.capabilities` lists for `op`; empty when it cannot be read
-    or does not list the op."""
-    return _capabilities(base, headers)[0].get(op, set())
+def checked_ops(
+    base: str, headers: dict[str, str], op: str, purpose: str
+) -> tuple[int, dict[str, set[str]]]:
+    """`check_op`, with the request fields of every op the same read listed."""
+    fields, r = capabilities(base, headers)
+    if r.rc:
+        print(f"ERROR: could not check server capabilities: {r.error}", file=sys.stderr)
+        return r.rc, {}
+    if op not in fields:
+        print(
+            f"ERROR: server at {base} does not support {op}; upgrade the server before {purpose}",
+            file=sys.stderr,
+        )
+        return 4, {}
+    return 0, fields
 
 
 def check_op(base: str, headers: dict[str, str], op: str, purpose: str) -> int:
     """0 when `ops.capabilities` lists `op`; else the error printed and its exit code
     (4: the server lacks it)."""
-    names, r = _capabilities(base, headers)
-    if r.rc:
-        print(f"ERROR: could not check server capabilities: {r.error}", file=sys.stderr)
-        return r.rc
-    if op not in names:
-        print(
-            f"ERROR: server at {base} does not support {op}; upgrade the server before {purpose}",
-            file=sys.stderr,
-        )
-        return 4
-    return 0
+    return checked_ops(base, headers, op, purpose)[0]
 
 
 def post_turn(

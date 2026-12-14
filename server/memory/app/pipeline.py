@@ -1145,7 +1145,10 @@ async def _forget_plan(
     state: WorkflowState, facts: list[dict[str, Any]]
 ) -> tuple[list[dict[str, Any]], set[str], set[str]]:
     """The batch to write, the keys it retires, and the replacement facts that
-    are written even under a retired key."""
+    are written even under a retired key. A request that declares a class (an
+    imported transcript) retires no stored row: its turns were said before rows
+    stored since, which it would delete unasked. Its same-key facts still stay out
+    of the write."""
     # A request to forget is a Contract, not a fact. Collect
     # the keys the forget entries name (their own key and the existing
     # memories they link), retire them, and keep every same-key fact in this
@@ -1177,7 +1180,7 @@ async def _forget_plan(
     # old version); otherwise the "retire" would be a no-op reported as forgotten.
     rows = {str(r.get("memory_key") or "") for r in candidates}
     forget_keys -= {k for k in keep if k not in rows}
-    if forget_keys:
+    if forget_keys and state.source_class is None:
         state.forgotten = await _retire_forgotten(state, forget_keys)
         state.forgotten_keys = sorted(forget_keys)
     return facts, forget_keys, keep
@@ -1339,8 +1342,10 @@ async def _adopt(
     step). Returns every fact it did not adopt, which the caller writes as a new fact
     instead: a user's decision is never skipped. A capture held for its writer's review
     (`proposed`) adopts nothing, so each decision is written as a waiting fact: an
-    adoption would serve the decision as a new version of the stored row."""
-    if not pairs or state.propose or await _review_rule_holds(state):
+    adoption would serve the decision as a new version of the stored row. Nor does one
+    that declares a class (`imported`): the revision would keep the stored row's class
+    and tags, so text from the imported turns would be stored as the row's own."""
+    if not pairs or state.propose or state.source_class or await _review_rule_holds(state):
         return [f for f, _ in pairs]  # no adoption: each decision is written as a new fact
     mine = await _writer_actors(state)
     unadopted: list[dict[str, Any]] = []

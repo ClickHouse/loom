@@ -123,8 +123,8 @@ session:
 $ loom ingest-transcript --namespace local --apply
 ...
 importing 2 session(s) into local (0 past retention)
-[1/2] gemini 0c5e3f2a-9d41-4b7e-a2f6-1d8b7c3e5a90: 6 new, 0 already stored, 0 skipped
-[2/2] claude-code 5d1c2b8e-3a6f-4e21-9b0d-7f4c8a2e6d13: 14 new, 0 already stored, 0 skipped, 2 kept off the record, 1 queued for extraction
+[1/2] claude-code 5d1c2b8e-3a6f-4e21-9b0d-7f4c8a2e6d13: 14 new, 0 already stored, 0 skipped, 2 kept off the record, 1 queued for extraction
+[2/2] gemini 0c5e3f2a-9d41-4b7e-a2f6-1d8b7c3e5a90: 6 new, 0 already stored, 0 skipped
 ✓ imported 2 session(s) (20 new turns) into local
 queued 1 extraction call(s): the server extracts memories from them in the background
 undo: loom ingest-transcript --undo imp_3c0d9a71e25b4f86 --namespace local
@@ -145,12 +145,17 @@ composer or agent id, so one the
 [Cursor hook](../features/integrations/cursor.md#transcript-capture) captured into
 `cursor-<id>` is imported as a second thread.
 
-`--agent` names the one agent the import writes as; `*` and `-` are refused.
+`--agent` names the one agent the import writes as. It refuses `*` and `-`, and the agent
+the plugin records a Claude Code or Codex session as (`LOOM_AGENT`, `agent` in
+`~/.loom/config.json`, else `claude-code` or `codex`) while the run reads that client's
+sessions: under it the thread would hold no other agent's turns, so the import could not
+tell a session the plugin recorded.
 
 A session whose last turn is less than five minutes old, or whose file changed in the
 last five minutes when the file holds that session alone, is taken for one its tool is
 still writing: it is left out and named on a `left out N session(s) still being written`
-line. Run the import again once the session is closed.
+line, unless `--since` or `--until` leaves it out anyway. Run the import again once the
+session is closed.
 
 ### Memories from the imported sessions
 
@@ -158,12 +163,26 @@ For each Claude Code, Codex or Cursor session, `--apply` queues a
 `memory.set_from_messages` call per window of turns, as the plugins do: up to 200 turns
 and 120,000 characters a window, each message cut to 6,000 characters, with up to 20
 earlier turns of the session as context. A window shorter than two turns, without a user
-turn, or under 40 bytes of text is not sent. The other clients' sessions import their
-turns only. The server extracts in the background, and every memory it stores carries
-`source_class` `imported` and the tags `source:<client>` and `import-batch:<batch id>`.
-With capture review on (`LOOM_CAPTURE_REVIEW`, or `capture_review` in
-`~/.loom/config.json`), the memories wait for your review as a plugin's do. The dry run
-says how many calls `--apply` would queue: each one calls the server's model.
+turn, or under 40 bytes of text is not sent. When the last window of a long session would
+be one of those (its 201st turn alone, or the turns after its last prompt), the window
+before it gives up as few turns as make it one the plugins send. The other clients'
+sessions import their turns only. `--apply` takes the sessions oldest first, so the
+server, which extracts queued calls in the order they arrived, reads what was said in the
+order it was said. The dry run says how many calls `--apply` would queue: each one calls
+the server's model. With a token and `--namespace` it first checks, as `--apply` does,
+that the server takes the declared class.
+
+Every memory the server stores from them carries `source_class` `imported` and the tags
+`source:<client>`, `import-batch:<batch id>` and, when the session's folder is still a
+checkout with a remote, the `repo:<id>` tag the plugins stamp from that remote. The import does not
+know the branch a session ran on or its line of work, so it sends no `branch:` or
+`lineage:` tag and no run id. It sends no capture review fields either: a memory it stores
+is served without waiting for your review, even with capture review on
+(`LOOM_CAPTURE_REVIEW`, or `capture_review` in `~/.loom/config.json`), so that an import
+of many windows does not push your plugin captures out of the review queue. A request
+to forget in an imported session retires no stored memory, since it was said before the
+memories stored since, and a decision in one is stored as a new memory rather than a new
+version of a stored idea.
 
 The server must have
 [`LOOM_MEMORY_EXTRACT_DECLARED_SOURCE_CLASS`](../reference/configuration.md#extraction)
@@ -171,6 +190,11 @@ on. While it is off, or when the server is a build that does not take a declared
 the import says so and writes the turns without extraction. A later run does not extract
 turns it finds stored, so turn the setting on before the import. A rerun extracts only the
 turns the session gained since. `--no-extract` imports the turns only.
+
+During a rolling upgrade, the replica that answers the import's capability check may take
+the field while the one that takes a call does not. That replica queues the call, and the
+memories from it are stored `extracted`. The import names that call's queue id and stops
+extracting; those memories carry the batch's tag.
 
 ### Undo an import
 
@@ -188,8 +212,12 @@ removed 20 turns…
 
 It removes turns, not the memories extracted from them. Those carry the batch's tag and
 the session's id: `memory.list` with `session_id` `*` and `tags` `import-batch:<batch id>`
-lists them, and `memory.delete` removes one. A later import of the same session stores none of the removed turns but
-queues their extraction again; run it with `--no-extract`.
+lists them, and `memory.delete` removes one. A later import that takes the same session
+stores none of the removed turns but queues their extraction again. To leave them
+unextracted, run that import with `--no-extract`, narrowed to that session's project and
+client with `--project` and `--client`, and to its days with `--since` and `--until`:
+`--no-extract` holds for every session the run takes, and a later run does not extract the
+turns it writes.
 
 It removes only turns you wrote and nobody saved. A session left with no turn loses
 its title too, and the titler can title it again once new turns of it are imported. One

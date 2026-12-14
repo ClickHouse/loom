@@ -44,9 +44,12 @@ class Server:
     real answer), `run_list_refused` (namespaces answering 403), `ignored_args`,
     `deleted` (msg ids answered deleted), `not_indexed` (role -> the `not_indexed` a
     stored turn of that role answers, new or duplicate), `conflict` (answer 409),
+    `conflict_after` (the writes answered before every later one answers 409),
     `undo_answers` (scripted `(status, headers, body)`), `extraction_on` (false answers
     memory.set_from_messages' 422 for a declared class), `takes_source_class` (false: an
-    older server, which lists no such field and ignores it), `queue_failures` (that many
+    older server, which lists no such field and ignores it), `mixed_fleet` (with
+    `takes_source_class` false: ops.capabilities lists the field, as a newer replica
+    answers it, and memory.set_from_messages ignores it), `queue_failures` (that many
     extraction calls answer 503). `rows` holds the stored turns by (thread, msg id), each
     with its agent; conversation.get and conversation.list read them."""
 
@@ -86,9 +89,11 @@ class Server:
         self.deleted: set[str] = set()
         self.not_indexed: dict[str, str] = {}
         self.conflict = False
+        self.conflict_after: int | None = None
         self.undo_answers: list[tuple[int, dict[str, str], dict[str, Any]]] = []
         self.extraction_on = True
         self.takes_source_class = True
+        self.mixed_fleet = False
         self.queue_failures = 0
         self.rows: dict[tuple[str, str], dict[str, Any]] = {}
         self.calls: list[dict[str, Any]] = []
@@ -111,7 +116,8 @@ class Server:
 
     def _ops_capabilities(self, url: str, body: dict[str, Any]) -> Resp:
         names = list(self.ops) + (["conversation.import"] if self.advertise_import_op else [])
-        extract = ["messages", *(["source_class"] if self.takes_source_class else [])]
+        listed = self.takes_source_class or self.mixed_fleet
+        extract = ["messages", *(["source_class"] if listed else [])]
         ops = [{"name": n} for n in names]
         return Resp(
             {"ops": [*ops, {"name": "memory.set_from_messages", "request_fields": extract}]}
@@ -157,7 +163,9 @@ class Server:
 
     def _store(self, url: str, body: dict[str, Any]) -> Resp:
         self.calls.append(body)
-        if self.conflict:
+        if self.conflict or (
+            self.conflict_after is not None and len(self.calls) > self.conflict_after
+        ):
             raise urllib.error.HTTPError(
                 url,
                 409,

@@ -32,6 +32,7 @@ async def _write(
     extracted: list[dict[str, Any]],
     fetched: list[list[str]] | None = None,
     states: list[Any] | None = None,
+    source_class: str | None = None,
 ) -> tuple[dict[str, str], list[str]]:
     written: dict[str, str] = {}
     deleted: list[str] = []
@@ -60,6 +61,7 @@ async def _write(
         messages=[{"role": r, "content": t} for r, t in user_turns],
         existing_memories=existing,
         extracted_facts=extracted,
+        source_class=source_class,
     )
     await mp._step_bulk_write(state, {})
     if states is not None:
@@ -160,6 +162,24 @@ async def test_a_pure_request_is_never_turned_into_a_fact(monkeypatch) -> None:
     )
     assert written == {}
     assert deleted == ["user_salary"]
+
+
+@pytest.mark.asyncio
+async def test_an_imported_request_to_forget_retires_no_stored_row(monkeypatch) -> None:
+    """Fails when a request to forget in an imported window (`source_class` `imported`)
+    tombstones a stored row: the import queues months-old turns, and the row may hold
+    what the user said after the request. The request itself is still not written."""
+    request = {
+        "key": "user_salary",
+        "value": "User no longer wants their salary stored.",
+        "forget": True,
+        "linked_keys": ["user_salary"],
+        "source_message_indices": [0],
+    }
+    turns = [("user", "please forget my salary")]
+    imported = await _write(monkeypatch, turns, [SALARY], [dict(request)], source_class="imported")
+    assert imported == ({}, [])
+    assert await _write(monkeypatch, turns, [SALARY], [dict(request)]) == ({}, ["user_salary"])
 
 
 @pytest.mark.asyncio

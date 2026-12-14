@@ -1,7 +1,8 @@
 """The memory extraction a session import queues: the turns of a session its thread does
 not hold yet, cut into windows the size the coding-agent plugins send, and the
-`memory.set_from_messages` body of each, as `sessionMemoryBody` in the plugins'
-lib/session-memory.mjs builds one. No I/O."""
+`memory.set_from_messages` body of each, built as `sessionMemoryBody` in the plugins'
+lib/session-memory.mjs builds one, less what only a live session knows (its run, its
+branch and lineage) and the capture review fields. No I/O."""
 
 from __future__ import annotations
 
@@ -90,8 +91,33 @@ def windows(
         else:
             groups.append([(i, t)])
             chars = size
-    cut = [Window([t for _, t in g], g[0][0], g[-1][0]) for g in groups]
+    cut = [Window([t for _, t in g], g[0][0], g[-1][0]) for g in _last_sent(groups)]
     return [w for w in cut if sent(w.turns)]
+
+
+def _fits(group: Sequence[tuple[int, ExportTurn]]) -> bool:
+    return (
+        len(group) <= MAX_TURNS and sum(len(clip(t.content)) for _, t in group) <= MAX_TOTAL_CHARS
+    )
+
+
+def _last_sent(groups: list[list[tuple[int, ExportTurn]]]) -> list[list[tuple[int, ExportTurn]]]:
+    """`groups` with the boundary before the last one moved back as little as makes the
+    last a window the plugins send, keeping the one before it sent and both within the
+    limits. Without it the remainder of a long session (the 201st turn alone, or the
+    turns after its last prompt) would be written and never extracted, since a rerun
+    finds those turns stored. The plugins send a session's last turns, so they never
+    leave such a remainder."""
+    if len(groups) < 2 or sent([t for _, t in groups[-1]]):
+        return groups
+    before, last = groups[-2], groups[-1]
+    for cut in range(len(before) - 1, 0, -1):
+        moved = before[cut:] + last
+        if not _fits(moved):
+            break
+        if sent([t for _, t in moved]) and sent([t for _, t in before[:cut]]):
+            return [*groups[:-2], before[:cut], moved]
+    return groups
 
 
 def _message(t: ExportTurn) -> dict[str, str]:
@@ -108,12 +134,15 @@ def window_body(
     turns: Sequence[ExportTurn],
     window: Window,
     tags: Sequence[str],
-    proposed: bool,
 ) -> dict[str, Any]:
     """The `memory.set_from_messages` body of `window` of a session's `turns`: queued
     (`defer`), its facts declared `imported`, the turns before it riding as
-    `last_messages`, dated by its last turn, and held for review when `proposed` (the
-    person's capture review switch, as the plugins send it)."""
+    `last_messages`, and dated by its last turn. Never `proposed`, whatever the
+    person's capture review switch says: before a held batch writes, the server rejects
+    the writer's oldest waiting captures past its ceiling, and an import of many windows
+    would push out the plugin's captures still waiting for review. The person ran the
+    import after its dry run, and the facts are stored `imported`, below what the
+    plugins' extraction stores."""
     before = turns[max(0, window.first - MAX_CONTEXT_TURNS) : window.first]
     last = window.turns[-1].ts
     body: dict[str, Any] = {
@@ -127,6 +156,4 @@ def window_body(
     }
     if before:
         body["last_messages"] = [_message(t) for t in before]
-    if proposed:
-        body["proposed"] = True
     return body
