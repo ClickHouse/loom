@@ -19,6 +19,7 @@ from server.memory.app import entity_communities as ec
 from server.memory.app.entity_communities import (
     EntityCommunitiesConfig,
     EntityCommunitiesResult,
+    clustered_edges,
     label_propagation,
     rows_for_namespace,
     run_entity_communities,
@@ -27,6 +28,7 @@ from server.memory.app.entity_communities import (
 from server.workers import pass_context
 from server.workers import supervisor as sup
 from server.workers.registry import WorkerSpec
+from tests.unit.ch_fake import namespace_identity
 from tests.unit.supervisor_fake import Passes
 from tests.unit.test_entity_communities_walked import _fused_graph
 
@@ -132,6 +134,41 @@ async def test_worker_pass_writes_one_row_per_entity_and_truncates_oversized() -
     # the edge scan is current-edges-only and weight-summed
     edge_sql = [q for q, _ in ch.queries if "sum(co_occur)" in q][0]
     assert "invalid_at IS NULL" in edge_sql and "sum(co_occur) AS w" in edge_sql
+
+
+def test_a_cluster_is_one_node_and_a_hidden_name_is_in_no_pair() -> None:
+    """Pairs are read between clusters: both spellings of a joined name are one node
+    whose pairs to the same cluster add up, a pair inside a cluster is no edge, and a
+    pair naming a hidden name is dropped. Fails when a stored spelling is a node of its
+    own or a hidden name joins a community."""
+    names = namespace_identity({"ada lovelace": "ada"}, hidden=["todo"])
+    raw = [
+        {"entity_a": "ada", "entity_b": "babbage", "w": 2},
+        {"entity_a": "ada lovelace", "entity_b": "babbage", "w": 1},
+        {"entity_a": "ada", "entity_b": "ada lovelace", "w": 5},
+        {"entity_a": "ada", "entity_b": "todo", "w": 9},
+    ]
+    assert clustered_edges(names, raw) == [("ada", "babbage", 3.0)]
+
+
+@pytest.mark.asyncio
+async def test_the_pass_writes_clusters_under_their_display_names(monkeypatch) -> None:
+    async def mapping(*_a: Any, **_k: Any) -> Any:
+        return namespace_identity({"grace hopper": "grace"}, hidden=["misc"])
+
+    monkeypatch.setattr(ec.identity, "namespace_mapping", mapping)
+    ch = _StubCH(
+        namespaces=[{"org": "o", "namespace": "n"}],
+        edges={
+            "n": [
+                {"entity_a": "grace hopper", "entity_b": "cobol", "w": 2},
+                {"entity_a": "grace", "entity_b": "misc", "w": 4},
+            ]
+        },
+    )
+    await run_entity_communities(EntityCommunitiesConfig(walked_days=0), ch=ch)
+    [(_table, rows)] = ch.inserted
+    assert {r["entity"] for r in rows} == {"grace", "cobol"}
 
 
 @pytest.mark.asyncio

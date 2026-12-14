@@ -7,6 +7,7 @@ from typing import Any
 
 from server.memory.app import graph_entities
 from server.observability import metrics
+from tests.unit.ch_fake import namespace_identity
 
 
 class _Hops:
@@ -55,3 +56,32 @@ async def test_a_first_read_that_decides_every_entity_is_the_only_read(monkeypat
     }
     assert ch.frontiers == [["alice", "bob"]] and counted == []
     assert await graph_entities._named(ch, "namespace.summary", "o", "n", []) == set()
+
+
+async def test_hubs_list_a_cluster_once_with_its_names_degrees_summed(monkeypatch) -> None:
+    # Fails when two names of one cluster are two hubs, a hidden name is a hub, or the
+    # ranking is read only as deep as the answer, so a member past it adds nothing.
+    asked: list[int] = []
+    ranked = [
+        {"entity": "ada", "degree": 5},
+        {"entity": "todo", "degree": 4},
+        {"entity": "babbage", "degree": 3},
+        {"entity": "ada lovelace", "degree": 2},
+    ]
+
+    class _Ranking:
+        async def query_all(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+            asked.append(params["lim"])
+            return ranked
+
+    async def resolved(*_a: Any, **_k: Any) -> Any:
+        return namespace_identity({"ada lovelace": "ada"}, hidden=["todo"])
+
+    async def unrelinked(*_a: Any) -> bool:
+        return False
+
+    monkeypatch.setattr(graph_entities.graph_support, "applies", unrelinked)
+    monkeypatch.setattr(graph_entities.identity, "resolve_stored", resolved)
+    hubs = await graph_entities.hubs(_Ranking(), org="o", namespace="n", limit=2)
+    assert hubs == [{"entity": "ada", "degree": 7}, {"entity": "babbage", "degree": 3}]
+    assert asked == [6]

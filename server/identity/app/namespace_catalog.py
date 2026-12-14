@@ -4,6 +4,7 @@ registered categories."""
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import logging
@@ -30,35 +31,22 @@ from server.identity.api.models_namespace_catalog import (
     _TaxonomyCommunity,
     _TaxonomyEntry,
 )
+from server.memory.app import identity
+from server.observability import degradations
 from server.settings import settings
 
 _taxonomy_cache: TtlCache[tuple[Any, ...], NamespaceTaxonomyOutput] = TtlCache(
     lambda: settings.namespace_taxonomy_ttl_s, name="identity.taxonomy", maxsize=512
 )
+_OP = "namespace.taxonomy"
+# The memo's key: the namespace's newest memory, map and decision versions
+# (`identity.memo_versions`).
+_Versions = tuple[int, int, int]
 
 
 def reset_taxonomy_cache() -> None:
     """Tests."""
     _taxonomy_cache.clear()
-
-
-async def _taxonomy_version(ch: Any, org: str, namespace: str) -> int | None:
-    """The namespace's newest memory version, or None when the client cannot
-    say (a fake without `query_one`, a failed read) — then nothing is
-    remembered."""
-    query_one = getattr(ch, "query_one", None)
-    if query_one is None:
-        return None
-    try:
-        row = await query_one(
-            "SELECT max(version) AS v FROM loom.memory "
-            "WHERE org = {org:String} AND namespace = {ns:String}",
-            params={"org": org, "ns": namespace},
-        )
-    except Exception:  # noqa: BLE001 — the memo is an optimisation
-        return None
-    v = (row or {}).get("v")
-    return int(v) if v else None
 
 
 async def handle_namespace_taxonomy(
@@ -67,50 +55,57 @@ async def handle_namespace_taxonomy(
     """Aggregate tag / entity / type frequencies for one namespace."""
 
     ch = get_client()
-    nsv = await _taxonomy_version(ch, input.org, input.namespace)
+    versions = await identity.memo_versions(input.org, input.namespace, ch=ch)
     memo_key = (
         input.org,
         input.namespace,
-        nsv,
+        versions,
         int(input.top_n_tags),
         int(input.top_n_entities),
         int(input.top_n_communities),
     )
-    if nsv is not None:
+    if versions is not None:
         hit = _taxonomy_cache.get(memo_key)
         if hit is not None:
             return hit.model_copy(deep=True)
     # The memo is per process, and the dashboard's Graph opens land on several. A state row
-    # keyed by the namespace version holds the answer the first process computed
+    # keyed by the namespace's versions holds the answer the first process computed
     # (7 statements, 9.4 MB, 111 ms) so the others read 20 kB instead. Only a caller that
     # looked and found no row computes and publishes.
-    published = await _published_taxonomy(input, nsv) if nsv is not None else None
-    out = published if published is not None else await _compute_taxonomy(ch, input)
-    if nsv is not None:
+    published = await _published_taxonomy(input, versions) if versions is not None else None
+    if published is not None:
+        out, whole = published, True
+    else:
+        with degradations.unit():
+            out = await _compute_taxonomy(ch, input)
+            # An answer an identity read left on the names as written is served, never kept.
+            whole = degradations.keepable()
+    if versions is not None and whole:
         _taxonomy_cache.put(memo_key, out.model_copy(deep=True))
         if published is None:
-            await _publish_taxonomy(input, nsv, out)
+            await _publish_taxonomy(input, versions, out)
     return out
 
 
-def taxonomy_state_key(input: NamespaceTaxonomyInput, nsv: int) -> str:
-    """The `code_index_state` key of one namespace version's taxonomy answer for one shape of
-    request. `v2`: an answer an earlier build published still counted high rows' entities,
-    so this build never reads one."""
+def taxonomy_state_key(input: NamespaceTaxonomyInput, versions: _Versions) -> str:
+    """The `code_index_state` key of the taxonomy answer for one shape of request at the
+    namespace's memory, map and decision versions. `v3`: an answer an earlier build
+    published counted stored names apart, so this build never reads one."""
+    v, mv, dv = versions
     return (
-        f"taxonomy.v2@{int(nsv)}:{int(input.top_n_tags)}:{int(input.top_n_entities)}"
-        f":{int(input.top_n_communities)}"
+        f"taxonomy.v3@{int(v)}:{int(mv)}:{int(dv)}:{int(input.top_n_tags)}"
+        f":{int(input.top_n_entities)}:{int(input.top_n_communities)}"
     )
 
 
 async def _published_taxonomy(
-    input: NamespaceTaxonomyInput, nsv: int
+    input: NamespaceTaxonomyInput, versions: _Versions
 ) -> NamespaceTaxonomyOutput | None:
     from server.code.app.reads import code_index
 
     try:
         repo = code_index()  # a disconnected client raises here; no row is no row
-        raw = await repo.get_state(input.org, input.namespace, taxonomy_state_key(input, nsv))
+        raw = await repo.get_state(input.org, input.namespace, taxonomy_state_key(input, versions))
     except Exception as e:  # noqa: BLE001 — no row is no row
         logging.getLogger(__name__).debug("namespace.taxonomy: published read failed: %s", e)
         return None
@@ -123,7 +118,7 @@ async def _published_taxonomy(
 
 
 async def _publish_taxonomy(
-    input: NamespaceTaxonomyInput, nsv: int, out: NamespaceTaxonomyOutput
+    input: NamespaceTaxonomyInput, versions: _Versions, out: NamespaceTaxonomyOutput
 ) -> None:
     from server.code.app.reads import code_index
 
@@ -132,7 +127,7 @@ async def _publish_taxonomy(
         await repo.set_state(
             input.org,
             input.namespace,
-            taxonomy_state_key(input, nsv),
+            taxonomy_state_key(input, versions),
             out.model_dump_json(),
             detail="taxonomy view shared across processes",
         )
@@ -140,12 +135,12 @@ async def _publish_taxonomy(
         logging.getLogger(__name__).debug("namespace.taxonomy: publish failed: %s", e)
 
 
-async def _compute_taxonomy(ch: Any, input: NamespaceTaxonomyInput) -> NamespaceTaxonomyOutput:
-    """The four scans and the community lookup, uncached."""
+async def _scans(ch: Any, input: NamespaceTaxonomyInput) -> list[dict[str, Any]]:
+    """The four scans in one round trip: the top tags, three times the top entities asked
+    for (`identity.per_cluster` sums them per cluster), the memory types and the total,
+    each row with a `kind` column."""
     from server.memory.domain.entity_sentinels import SENTINEL_ENTITIES
 
-    # One round-trip: top-N tag/entity/type + total via UNION ALL, with
-    # a `kind` discriminator column.
     sql = """
         SELECT 'tag' AS kind, value, total AS count FROM (
             SELECT arrayJoin(tags) AS value, count() AS total
@@ -188,69 +183,97 @@ async def _compute_taxonomy(ch: Any, input: NamespaceTaxonomyInput) -> Namespace
         WHERE org = {org:String} AND namespace = {ns:String}
           AND tombstoned_at IS NULL
     """
-    rows = await ch.query_all(
+    rows: list[dict[str, Any]] = await ch.query_all(
         sql,
         params={
             "org": input.org,
             "ns": input.namespace,
             "ntag": int(input.top_n_tags),
-            "nent": int(input.top_n_entities),
+            "nent": 3 * int(input.top_n_entities),
             "sent": sorted(SENTINEL_ENTITIES),
         },
     )
+    return rows
 
-    tags: list[_TaxonomyEntry] = []
-    entities: list[_TaxonomyEntry] = []
-    types: list[_TaxonomyEntry] = []
+
+async def _communities(ch: Any, input: NamespaceTaxonomyInput) -> list[dict[str, Any]]:
+    """The largest communities of the namespace's latest pass, none when none is asked
+    for or the lookup fails."""
+    if int(input.top_n_communities) <= 0:
+        return []
+    try:
+        from server.memory.app.entity_communities import fetch_communities
+
+        return await fetch_communities(
+            ch, org=input.org, namespace=input.namespace, top_n=int(input.top_n_communities)
+        )
+    except Exception as e:  # noqa: BLE001 — communities are additive
+        logging.getLogger(__name__).warning("namespace.taxonomy: community lookup failed: %s", e)
+        return []
+
+
+async def _visible_communities(
+    ch: Any, found: list[dict[str, Any]], entities: identity.EntityIdentity
+) -> list[_TaxonomyCommunity]:
+    """The communities without the names a person hides, which the pass that stored them
+    may not have known of: a hidden top entity is left out, a hidden label gives way to
+    the first visible top entity, and a community with no visible name is left out. A
+    failed read of the names the entities' gather did not reach hides none of them."""
+    hidden = await identity.hidden_among(
+        entities,
+        [n for c in found for n in (c["label"], *c["top_entities"])],
+        op=_OP,
+        ch=ch,
+    )
+    out: list[_TaxonomyCommunity] = []
+    for c in found:
+        top = [e for e in c["top_entities"] if e not in hidden]
+        label = c["label"]
+        if label in hidden:
+            if not top:
+                continue
+            label = top[0]
+        out.append(
+            _TaxonomyCommunity(
+                community_id=c["community_id"], label=label, size=c["size"], top_entities=top
+            )
+        )
+    return out
+
+
+async def _compute_taxonomy(ch: Any, input: NamespaceTaxonomyInput) -> NamespaceTaxonomyOutput:
+    """The four scans, the entities summed per cluster and the communities without hidden
+    names, uncached. The communities are read beside the scans."""
+    rows, found = await asyncio.gather(_scans(ch, input), _communities(ch, input))
+    by_kind: dict[str, list[_TaxonomyEntry]] = {"tag": [], "entity": [], "type": []}
     memory_count = 0
     for r in rows:
-        kind = r["kind"]
-        if kind == "tag":
-            tags.append(_TaxonomyEntry(value=r["value"], count=int(r["count"])))
-        elif kind == "entity":
-            entities.append(_TaxonomyEntry(value=r["value"], count=int(r["count"])))
-        elif kind == "type":
-            types.append(_TaxonomyEntry(value=r["value"], count=int(r["count"])))
-        elif kind == "count":
+        if r["kind"] == "count":
             memory_count = int(r["count"])
-
-    communities: list[_TaxonomyCommunity] = []
-    computed_at = ""
-    if int(input.top_n_communities) > 0:
-        try:
-            from server.memory.app.entity_communities import fetch_communities
-
-            found = await fetch_communities(
-                ch,
-                org=input.org,
-                namespace=input.namespace,
-                top_n=int(input.top_n_communities),
-            )
-            for c in found:
-                communities.append(
-                    _TaxonomyCommunity(
-                        community_id=c["community_id"],
-                        label=c["label"],
-                        size=c["size"],
-                        top_entities=c["top_entities"],
-                    )
-                )
-            if found and found[0].get("computed_at"):
-                computed_at = str(found[0]["computed_at"])
-        except Exception as e:  # noqa: BLE001 — communities are additive
-            import logging
-
-            logging.getLogger(__name__).warning(
-                "namespace.taxonomy: community lookup failed: %s", e
-            )
-
+        else:
+            by_kind[r["kind"]].append(_TaxonomyEntry(value=r["value"], count=int(r["count"])))
+    ranked = by_kind["entity"]
+    # 3N names at most (1,500 for the Graph view): the fresh slice, which a sequential
+    # re-read inside the read-your-writes window also fits.
+    entities = await identity.resolve_stored(
+        input.org,
+        input.namespace,
+        [e.value for e in ranked],
+        slice_s=identity.SLICE_FRESH_S,
+        op=_OP,
+        ch=ch,
+    )
+    summed = identity.per_cluster(
+        entities, ((e.value, e.count) for e in ranked), int(input.top_n_entities)
+    )
+    communities = await _visible_communities(ch, found, entities) if found else []
     return NamespaceTaxonomyOutput(
-        tags=tags,
-        entities=entities,
-        memory_types=types,
+        tags=by_kind["tag"],
+        entities=[_TaxonomyEntry(value=v, count=n) for v, n in summed],
+        memory_types=by_kind["type"],
         memory_count=memory_count,
         communities=communities,
-        communities_computed_at=computed_at,
+        communities_computed_at=str(found[0].get("computed_at") or "") if communities else "",
     )
 
 

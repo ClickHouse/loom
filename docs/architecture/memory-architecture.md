@@ -1125,8 +1125,10 @@ until `graph_support.applies` answers for it:
   matched relation at their current value, which the test's read of the rows gathers.
   A relation stored only as facet edges has no row and returns no key.
 - The top entities of `namespace.summary` and the hubs of `memory.outline`
-  (`server/memory/app/graph_entities.py`) rank as before, test the first
-  `limit * WINDOW` ranked entities with the hop statement of a walk that keeps one pair
+  (`server/memory/app/graph_entities.py`) list three times the entities asked for
+  (`limit` here) and add them up per cluster of the namespace's identity
+  (`identity.per_cluster`). They rank as before, test the first `limit * WINDOW` ranked
+  entities with the hop statement of a walk that keeps one pair
   a parent, and rank once more, to `limit * SCAN`, when fewer than `limit` pass. A
   candidate that hop cannot decide (`short`) has every pair tested in a second
   statement that reads those candidates alone: a row of the first is the answer for

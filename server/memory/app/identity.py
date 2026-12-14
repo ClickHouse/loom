@@ -3,7 +3,11 @@
 Every read that matches entity names (facts.*, memory.timeline, memory.related, search)
 resolves the names it was asked through `resolve` (one namespace) or `resolve_many`
 (several), and matches each name's cluster: the alias map's joins combined with the
-decisions people made (`server.memory.domain.entity_identity`). Nothing is kept between
+decisions people made (`server.memory.domain.entity_identity`). A read that ranks names
+(outline hubs, summary top entities, the taxonomy) resolves the stored names it ranked
+(`resolve_stored`) and sums them per cluster (`per_cluster`); a reader that maps every
+name of a namespace (the communities pass, `loom entity-export`, `memory.consolidate`)
+reads the namespace's whole identity (`namespace_mapping`). Nothing is kept between
 reads.
 
 A gather reads in rounds: the forward map rows, the members (through the map's
@@ -464,17 +468,78 @@ async def resolve_many(
     by `hidden_among`, beside its own statement. `strict` reads everything with
     sequential consistency under `SLICE_DECIDE_S` and raises `IdentityUnavailable`
     instead of degrading."""
-    ch = ch or get_client()
-    namespaces = list(dict.fromkeys(namespaces))
     asked_c, asked_s = _canonical(asked)
     extracted_c, extracted_s = _canonical(extracted)
     extracted_c = tuple(n for n in extracted_c if n not in asked_c)
     start = list(dict.fromkeys([*asked_s, *extracted_s]))
+    return await _gathered(
+        org,
+        namespaces,
+        start,
+        asked_c,
+        extracted_c,
+        strict=strict,
+        slice_s=SLICE_DECIDE_S if strict else SLICE_S,
+        op=op,
+        ch=ch,
+    )
+
+
+async def resolve_stored(
+    org: str,
+    namespace: str,
+    names: Sequence[str],
+    *,
+    slice_s: float = SLICE_S,
+    op: str,
+    ch: Any = None,
+) -> EntityIdentity:
+    """The identity of stored names, each gathered as it is stored and in no other
+    spelling: the names an aggregate ranked (`per_cluster`). None of them is asked, so
+    the identity lists no entry."""
+    start = list(dict.fromkeys(n for n in names if n))
+    found = await _gathered(
+        org, [namespace], start, (), (), strict=False, slice_s=slice_s, op=op, ch=ch
+    )
+    return found[namespace]
+
+
+def per_cluster(
+    identity: EntityIdentity, counted: Iterable[tuple[str, int]], limit: int
+) -> list[tuple[str, int]]:
+    """`counted` (a stored name and its count) summed per cluster under the cluster's
+    display name, hidden names left out: the `limit` largest, then by name. A member
+    `counted` does not hold adds nothing, so an aggregate ranks three times the names it
+    answers before it sums them."""
+    totals: dict[str, int] = {}
+    for name, n in counted:
+        if not identity.hidden(name):
+            display = identity.display(name)
+            totals[display] = totals.get(display, 0) + n
+    return sorted(totals.items(), key=lambda kv: (-kv[1], kv[0]))[:limit]
+
+
+async def _gathered(
+    org: str,
+    namespaces: Sequence[str],
+    start: list[str],
+    asked_c: tuple[str, ...],
+    extracted_c: tuple[str, ...],
+    *,
+    strict: bool,
+    slice_s: float,
+    op: str,
+    ch: Any,
+) -> dict[str, EntityIdentity]:
+    """Each namespace's gather from the stored names `start`, under one `slice_s`
+    deadline (`resolve_many`)."""
+    ch = ch or get_client()
+    namespaces = list(dict.fromkeys(namespaces))
     if not start and not strict:
         # Nothing to gather: a far-side read reads the identity key beside its own.
         return {ns: EntityIdentity(org, ns, asked_c, extracted_c) for ns in namespaces}
     keys = None if strict else _keys_read(org, namespaces, ch)
-    timeout = _deadline(SLICE_DECIDE_S if strict else SLICE_S, keys)
+    timeout = _deadline(slice_s, keys)
 
     async def one(namespace: str) -> EntityIdentity:
         reads = _Reads(ch, org, namespace, timeout.when, strict=strict)
@@ -619,6 +684,73 @@ async def hidden_among(
     finally:
         _drop(keys)
     return frozenset(known | found)
+
+
+async def _fresh[T](org: str, namespace: str, read: Callable[[], Awaitable[T]], ch: Any) -> T:
+    """`read()` plainly, beside the read of the namespace's identity key, and again with
+    sequential consistency when the key landed within the window or could not be read:
+    what a read gets after `entity.decide` answered, on any replica."""
+    keys = _keys_read(org, [namespace], ch)
+    try:
+        with plain_reads():
+            found = await read()
+        if keys is not None and await _in_window(keys, namespace):
+            with sequential_reads():
+                found = await read()
+    finally:
+        _drop(keys)
+    return found
+
+
+async def memo_versions(org: str, namespace: str, *, ch: Any = None) -> tuple[int, int, int] | None:
+    """The key of `namespace.taxonomy`'s memo: the namespace's newest memory, map and
+    decision versions, so a decision, a revoke or a join misses the memo on every process
+    as a memory write does. None when the read fails or the namespace holds no memory:
+    then nothing is remembered."""
+    ch = ch or get_client()
+    try:
+        versions = await _fresh(
+            org, namespace, partial(store.taxonomy_versions, ch, org=org, namespace=namespace), ch
+        )
+    except Exception as e:  # noqa: BLE001 — the memo is an optimisation: no key keeps nothing
+        log.debug("namespace.taxonomy: memo versions unread: %s", type(e).__name__)
+        return None
+    return versions if versions[0] else None
+
+
+async def namespace_mapping(org: str, namespace: str, *, ch: Any = None) -> EntityIdentity:
+    """The whole namespace's identity, for a reader that maps every name it holds (the
+    communities pass, `loom entity-export`, `memory.consolidate`): every join of the map
+    and every decision in force, the decisions read as `memo_versions` reads, with the
+    degree of the names they name. A name neither names is its own entity. Raises when a
+    read fails."""
+    ch = ch or get_client()
+
+    async def made() -> list[store.DecisionRow]:
+        return await store.namespace_decisions(ch, org=org, namespace=namespace)
+
+    with plain_reads():
+        joins, rows = await asyncio.gather(
+            store.namespace_joins(ch, org=org, namespace=namespace),
+            _fresh(org, namespace, made, ch),
+        )
+        fetched = [r.decision() for r in rows]
+        names = sorted(
+            {
+                *joins,
+                *(r.canonical for r in joins.values()),
+                *(n for d in fetched for n in d.names()),
+            }
+        )
+        degree: dict[str, int] = {}
+        for found in await asyncio.gather(
+            *(store.degree(ch, org=org, namespace=namespace, names=part) for part in chunks(names))
+        ):
+            degree.update(found)
+    facts = Facts(forward=joins, decisions=decisions(fetched), degree=degree)
+    # Tens of thousands of names in the largest namespace: the algebra runs off the loop.
+    by_name = await asyncio.to_thread(clusters, facts, names)
+    return EntityIdentity(org, namespace, facts=facts, by_name=by_name, read=frozenset(names))
 
 
 async def search_names(

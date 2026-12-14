@@ -4,7 +4,9 @@ The graph in `loom.entity_edges` says which entities are mentioned together
 and how often. This module finds its clusters — deterministic weighted
 label propagation, pure Python, no networkx — and writes one row per
 entity to `loom.entity_communities` with a community id, its size and a
-human-readable label (the highest-degree member). Readers use the latest
+human-readable label (the highest-degree member). An entity is a cluster of the
+namespace's identity, under its display name, and a name a person hides is in no
+community (`clustered_edges`). Readers use the latest
 pass per namespace. Once the relink pass has gone past a namespace, a pass
 whose read held every pair of the namespace and found none a live row names
 removes the namespace's rows.
@@ -30,7 +32,7 @@ from typing import Any, Protocol
 
 from server.core import org_registry
 from server.core.datetimes import naive_utc_now
-from server.memory.app import graph_support
+from server.memory.app import graph_support, identity
 from server.memory.store import graph_reads
 from server.observability.store.event_reads import MASKED_EVENTS
 from server.workers import pass_context
@@ -322,6 +324,24 @@ async def _remove_unnamed(
     log.info("entity_communities: %s names no pair; its passes removed", key)
 
 
+def clustered_edges(
+    entities: identity.EntityIdentity, raw: list[dict[str, Any]]
+) -> list[tuple[str, str, float]]:
+    """The pairs `raw` holds, between the clusters of the namespace's identity: each name
+    read as its cluster's display name, a pair inside one cluster or naming a hidden name
+    left out, and the weights of the pairs that join the same two clusters summed, so a
+    cluster is one node of the partition."""
+    weights: dict[tuple[str, str], float] = {}
+    for r in raw:
+        a, b = str(r["entity_a"]), str(r["entity_b"])
+        if entities.hidden(a) or entities.hidden(b):
+            continue
+        a, b = sorted((entities.display(a), entities.display(b)))
+        if a != b:
+            weights[a, b] = weights.get((a, b), 0.0) + float(r["w"] or 0)
+    return [(a, b, w) for (a, b), w in weights.items()]
+
+
 def drop_hubs(
     edges: list[tuple[str, str, float]], fraction: float
 ) -> tuple[list[tuple[str, str, float]], list[str]]:
@@ -468,7 +488,9 @@ async def _compute_namespace(
                 len(raw),
                 raw[-1]["w"] if raw else None,
             )
-        edges = [(str(r["entity_a"]), str(r["entity_b"]), float(r["w"] or 0)) for r in raw]
+        edges = (
+            clustered_edges(await identity.namespace_mapping(org, ns, ch=ch), raw) if raw else []
+        )
         # Hub drop + propagation (escalated up to ~5 partitions) is seconds
         # of CPU on a max_edges graph: run it in a thread so the loop keeps
         # serving requests and other workers. Only this coroutine touches

@@ -9,16 +9,20 @@ from xml.etree import ElementTree as ET
 
 import pytest
 
+from server.memory.app import entity_export
 from server.memory.app.entity_export import (
     CoEdge,
     EntityGraph,
     Triple,
+    clustered,
     export_entity_graph,
     fetch_graph,
     to_graphml,
     to_jsonld,
 )
+from server.memory.app.identity import EntityIdentity
 from tests.unit import clickhouse_local as local
+from tests.unit.ch_fake import namespace_identity
 
 
 def _graph() -> EntityGraph:
@@ -118,12 +122,79 @@ class _FakeCH:
 
 async def test_export_dispatches_and_rejects_unknown_format() -> None:
     ch = _FakeCH()
-    xml = await export_entity_graph(ch, org="o", namespace="n", fmt="graphml")
+    xml = await export_entity_graph(ch, org="o", namespace="n", fmt="graphml", stored_names=True)
     assert "Grace" in xml and xml.startswith("<?xml")
-    js = json.loads(await export_entity_graph(ch, org="o", namespace="n", fmt="jsonld"))
+    js = json.loads(
+        await export_entity_graph(ch, org="o", namespace="n", fmt="jsonld", stored_names=True)
+    )
     assert any(it.get("label") == "Grace" for it in js["@graph"])
     with pytest.raises(ValueError, match="unknown format"):
-        await export_entity_graph(ch, org="o", namespace="n", fmt="dot")
+        await export_entity_graph(ch, org="o", namespace="n", fmt="dot", stored_names=True)
+
+
+def _stored() -> EntityGraph:
+    return EntityGraph(
+        org="o",
+        namespace="n",
+        co_edges=[
+            CoEdge(a="ada", b="grace", co_occur=3),
+            CoEdge(a="ada lovelace", b="grace", co_occur=2),
+            CoEdge(a="ada", b="ada lovelace", co_occur=1),
+            CoEdge(a="todo", b="grace", co_occur=4),
+        ],
+        triples=[
+            Triple("ada lovelace", "knows", "grace", provenance="extracted"),
+            Triple("grace", "fixes", "todo", provenance="extracted"),
+        ],
+    )
+
+
+def test_a_cluster_is_one_node_with_its_aliases_and_a_hidden_name_none() -> None:
+    """`ada lovelace` is joined to `ada` and `todo` is no entity: one `ada` node, aliased
+    `ada lovelace`, every fact between it and `grace` kept as stored, the co-occurrence
+    inside the cluster and every fact of `todo` left out. Fails when the export names a
+    node by a member, keeps a hidden name, or drops the decisions."""
+    names = namespace_identity({"ada lovelace": "ada"}, hidden=["todo"])
+    graph = clustered(_stored(), names)
+    assert graph.nodes() == ["ada", "grace"]
+    assert [(e.a, e.b, e.co_occur) for e in graph.co_edges] == [
+        ("ada", "grace", 3),
+        ("ada", "grace", 2),
+    ]
+    assert [(t.subject, t.relation, t.object) for t in graph.triples] == [("ada", "knows", "grace")]
+    assert graph.aliases == {"ada": ["ada lovelace"]}
+    assert graph.decisions == list(names.facts.decisions.ordered)
+
+    ns = "{http://graphml.graphdrawing.org/xmlns}"
+    root = ET.fromstring(to_graphml(graph).split("?>", 1)[1])
+    data = {d.get("key"): d.text for n in root.iter(f"{ns}node") for d in n.iter(f"{ns}data")}
+    assert json.loads(data["d_aliases"]) == ["ada lovelace"]
+    [made] = json.loads(root.find(f"{ns}graph/{ns}data").text)
+    assert (made["decision"], made["entity"], made["actor"]) == ("not_entity", "todo", "human:ana")
+
+    doc = json.loads(to_jsonld(graph))
+    [ada] = [it for it in doc["@graph"] if it.get("label") == "ada"]
+    assert [a["label"] for a in ada["owl:sameAs"]] == ["ada lovelace"]
+    assert doc["@context"]["owl"].startswith("http://www.w3.org/2002/07/owl")
+    assert [d["decision_id"] for d in doc["loom:decisions"]] == ["hide-todo"]
+
+
+async def test_the_export_reads_the_namespace_identity_unless_asked_for_stored_names(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def mapping(org: str, namespace: str, *, ch: Any = None) -> EntityIdentity:
+        return namespace_identity({"Grace": "Ada"})
+
+    monkeypatch.setattr(entity_export.identity, "namespace_mapping", mapping)
+    ch = _FakeCH()
+    clustered_doc = json.loads(await export_entity_graph(ch, org="o", namespace="n", fmt="jsonld"))
+    assert {it["label"] for it in clustered_doc["@graph"] if "label" in it} == {"Ada"}
+    [node] = [it for it in clustered_doc["@graph"] if it.get("@type") == "loom:Entity"]
+    assert node["label"] == "Ada" and node["owl:sameAs"][0]["label"] == "Grace"
+    stored = json.loads(
+        await export_entity_graph(ch, org="o", namespace="n", fmt="jsonld", stored_names=True)
+    )
+    assert {it["label"] for it in stored["@graph"] if "label" in it} == {"Ada", "Grace"}
 
 
 @pytest.mark.skipif(local.CLICKHOUSE is None, reason="needs the clickhouse binary")

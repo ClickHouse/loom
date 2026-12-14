@@ -3,7 +3,7 @@ row. The entity projection builds the rows (`projections.write_entity_types`).""
 
 from __future__ import annotations
 
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from typing import Any
 
 from server.core.ch_params import chunks
@@ -38,10 +38,17 @@ async def insert_rows(ch: Any, rows: Sequence[dict[str, Any]]) -> None:
 
 
 async def entity_types(
-    ch: Any, *, org: str, namespace: str, entities: Collection[str]
+    ch: Any,
+    *,
+    org: str,
+    namespace: str,
+    entities: Collection[str],
+    clusters: Mapping[str, Sequence[str]] | None = None,
 ) -> dict[str, str]:
     """The type of each of `entities` that has one: of the types the namespace accepts
-    (`ACCEPTED_SQL`), the one the most distinct rows gave it, the first by name on a tie; of
+    (`ACCEPTED_SQL`), the one the most distinct rows gave it, the first by name on a tie;
+    with `clusters`, the one the rows of every stored name `clusters[entity]` holds gave
+    it (the entity's cluster in the namespace's identity; none for an empty one). Of
     an entity typed in more than `VOTE_SAMPLE` rows, the one most of `VOTE_SAMPLE` of them
     gave it, chosen by `cityHash64(memory_id)` among every row that ever gave it an
     accepted type. A row counts while it holds the value that gave the type
@@ -55,8 +62,9 @@ async def entity_types(
     Raises past `MAX_ROWS_READ`."""
     if not entities:
         return {}
-    best: dict[str, tuple[int, str]] = {}
-    for part in chunks(sorted(set(entities))):
+    groups = {e: (e,) for e in entities} | dict(clusters or {})
+    votes: dict[str, dict[str, int]] = {}
+    for part in chunks(sorted({n for e in entities for n in groups[e]})):
         rows = await ch.query_all(
             f"""
             WITH voting AS (
@@ -95,8 +103,13 @@ async def entity_types(
             },
         )
         for r in rows:
-            entity, entity_type, n = str(r["entity"]), str(r["entity_type"]), int(r["rows"])
-            held = best.get(entity)
-            if held is None or n > held[0] or (n == held[0] and entity_type < held[1]):
-                best[entity] = (n, entity_type)
-    return {entity: entity_type for entity, (_n, entity_type) in best.items()}
+            votes.setdefault(str(r["entity"]), {})[str(r["entity_type"])] = int(r["rows"])
+    out: dict[str, str] = {}
+    for entity in entities:
+        summed: dict[str, int] = {}
+        for name in groups[entity]:
+            for entity_type, n in votes.get(name, {}).items():
+                summed[entity_type] = summed.get(entity_type, 0) + n
+        if summed:
+            out[entity] = min(summed, key=lambda t: (-summed[t], t))
+    return out

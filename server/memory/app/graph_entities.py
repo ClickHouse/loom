@@ -4,14 +4,19 @@ The ranking (`store.graph_reads.TOP_ENTITIES_SQL`, `HUBS_SQL`) counts every pair
 was not retired, so it can rank an entity that only deleted memories named. Once the
 relink pass has gone past the namespace an entity is listed only while a pair a live
 row names holds it: the read ranks, tests the candidates and, when too few pass, ranks
-further down once."""
+further down once.
+
+A cluster of names the namespace's identity reads as one entity is listed once, under
+its display name with its names' degrees summed, and a hidden name not at all: the read
+lists three times the entities asked for, resolves them (`identity.resolve_stored`) and
+keeps the strongest clusters (`identity.per_cluster`)."""
 
 from __future__ import annotations
 
 from collections.abc import Callable
 from typing import Any
 
-from server.memory.app import graph_support
+from server.memory.app import graph_support, identity
 from server.memory.store import graph_reads
 from server.memory.store.fact_relations import SCAN
 from server.memory.store.graph_support import WINDOW
@@ -82,27 +87,45 @@ async def _listed(
     return listed[:limit]
 
 
+async def _clustered(
+    ch: Any, rows: list[dict[str, Any]], *, op: str, org: str, namespace: str, limit: int
+) -> list[dict[str, Any]]:
+    """The `entity` and `degree` of the `limit` strongest clusters of the listed `rows`."""
+    found = await identity.resolve_stored(
+        org, namespace, [str(r["entity"]) for r in rows], op=op, ch=ch
+    )
+    counted = ((str(r["entity"]), int(r.get("degree") or 0)) for r in rows)
+    return [
+        {"entity": entity, "degree": degree}
+        for entity, degree in identity.per_cluster(found, counted, limit)
+    ]
+
+
 async def top_entities(
     ch: Any, *, org: str, namespace: str, limit: int, keep: Callable[[str], bool]
 ) -> list[dict[str, Any]]:
-    """The `entity` and `degree` of the namespace's `limit` strongest entities `keep`
-    takes, for `namespace.summary`. The ranking is read twice over `limit`, so `keep`
-    still fills it."""
-    return await _listed(
+    """The `entity` and `degree` of the namespace's `limit` strongest clusters of the
+    entities `keep` takes, for `namespace.summary`. The ranking is read twice over what
+    is listed, so `keep` still fills it."""
+    op = "namespace.summary"
+    rows = await _listed(
         ch,
         graph_reads.TOP_ENTITIES_SQL,
-        op="namespace.summary",
+        op=op,
         org=org,
         namespace=namespace,
-        limit=limit,
+        limit=limit * 3,
         spare=2,
         keep=keep,
     )
+    return await _clustered(ch, rows, op=op, org=org, namespace=namespace, limit=limit)
 
 
 async def hubs(ch: Any, *, org: str, namespace: str, limit: int) -> list[dict[str, Any]]:
-    """The `entity` and `degree` of the namespace's `limit` highest-degree entities,
-    for `memory.outline`."""
-    return await _listed(
-        ch, graph_reads.HUBS_SQL, op="memory.outline", org=org, namespace=namespace, limit=limit
+    """The `entity` and `degree` of the namespace's `limit` highest-degree clusters, for
+    `memory.outline`."""
+    op = "memory.outline"
+    rows = await _listed(
+        ch, graph_reads.HUBS_SQL, op=op, org=org, namespace=namespace, limit=limit * 3
     )
+    return await _clustered(ch, rows, op=op, org=org, namespace=namespace, limit=limit)
