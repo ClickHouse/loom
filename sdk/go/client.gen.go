@@ -239,6 +239,21 @@ type ChangedFile = wire.ChangedFile
 // CheckStateOut is a model used by Loom operations.
 type CheckStateOut = wire.CheckStateOut
 
+// CheckTextAnchor is a model used by Loom operations.
+type CheckTextAnchor = wire.CheckTextAnchor
+
+// CheckTextIn is a model used by Loom operations.
+type CheckTextIn = wire.CheckTextIn
+
+// CheckTextLink is a model used by Loom operations.
+type CheckTextLink = wire.CheckTextLink
+
+// CheckTextResult is a model used by Loom operations.
+type CheckTextResult = wire.CheckTextResult
+
+// CheckTextWarning is a model used by Loom operations.
+type CheckTextWarning = wire.CheckTextWarning
+
 // CheckoutLinesOut is a model used by Loom operations.
 type CheckoutLinesOut = wire.CheckoutLinesOut
 

@@ -66,6 +66,7 @@ import {
 } from "../lib/repositoryCard";
 import { RecordSourceDetails } from "./TrackerSources";
 import { RepoDocsList } from "./RepoDocs";
+import { RepoDocumentChecks } from "./RepoDocumentChecks";
 import { RepoMarkdownDocuments, sameOption, type StoredOption } from "./RepoMarkdownDocuments";
 import { oneOf } from "../lib/oneOf";
 import { canCallOwnConnections } from "../lib/ownConnections";
@@ -1032,6 +1033,9 @@ export const RepositoryCard = memo(function RepositoryCard({
                       code.onDocumentsChanged?.();
                     }}
                   />
+                )}
+                {canCallOn("knowledge.inspect", docs, whoami) && (
+                  <RepoDocumentChecks org={docs.org} namespace={docs.namespace} />
                 )}
               </FacetRow>
             )}

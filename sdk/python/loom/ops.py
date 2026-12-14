@@ -7255,6 +7255,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "knowledge.get": {"include_hidden": "", "lines": ""},
     "knowledge.grep": {"include_hidden": ""},
     "knowledge.inspect": {
+        "check_texts": "",
         "document_budget_bytes": "",
         "finding": "",
         "sample_cursor": "",
@@ -16198,6 +16199,15 @@ class KnowledgeInspectInput(TypedDict, total=False):
     sample_cursor: NotRequired[Optional[str]]
     document_budget_bytes: NotRequired[int]
     section_budget_bytes: NotRequired[int]
+    check_texts: NotRequired[list["CheckTextIn"]]
+
+
+class CheckTextIn(TypedDict, total=False):
+    "One Markdown file of a checkout, checked as the repository mirror would store it."
+
+    repo: Required[str]
+    repo_path: Required[str]
+    content: Required[str]
 
 
 class KnowledgeInspectBody(TypedDict, total=False):
@@ -16211,6 +16221,7 @@ class KnowledgeInspectBody(TypedDict, total=False):
     sample_cursor: NotRequired[Optional[str]]
     document_budget_bytes: NotRequired[int]
     section_budget_bytes: NotRequired[int]
+    check_texts: NotRequired[list["CheckTextIn"]]
 
 
 class KnowledgeInspectOutput(TypedDict, total=False):
@@ -16232,6 +16243,7 @@ class KnowledgeInspectOutput(TypedDict, total=False):
     hidden_text: NotRequired["HiddenTextTotals"]
     anchors: NotRequired["AnchorTotals"]
     repositories: NotRequired[list["RepoAnchorTotals"]]
+    check_results: NotRequired[list["CheckTextResult"]]
     skipped: NotRequired[list[str]]
 
 
@@ -16667,6 +16679,48 @@ class ConfirmShares(TypedDict, total=False):
     by_person: Required[int]
     by_agent: Required[int]
     agent_share: NotRequired[Optional[float]]
+
+
+class CheckTextResult(TypedDict, total=False):
+    "What one checked text holds, in the order `check_texts` sent it."
+
+    repo: Required[str]
+    repo_path: Required[str]
+    known: Required[bool]
+    selected: NotRequired[bool]
+    indexed_commit: NotRequired[str]
+    anchors: NotRequired[list["CheckTextAnchor"]]
+    warnings: NotRequired[list["CheckTextWarning"]]
+    links_broken: NotRequired[list["CheckTextLink"]]
+
+
+class CheckTextAnchor(TypedDict, total=False):
+    "One anchor of a checked text, as resolved at the trunk's indexed head."
+
+    section: Required[str]
+    anchor: Required["AnchorOut"]
+    glob_re2: NotRequired[str]
+    declared_path: NotRequired[str]
+    finding: NotRequired[Literal["", "anchor_broken"]]
+
+
+class CheckTextWarning(TypedDict, total=False):
+    "An anchor declaration a write of the text could not use (anchor_invalid)."
+
+    code: Required[str]
+    declared: Required[str]
+    channel: Required[str]
+    section: Required[str]
+    text: Required[str]
+
+
+class CheckTextLink(TypedDict, total=False):
+    "A Markdown link of a checked text to a Loom document that does not exist for you."
+
+    section: Required[str]
+    line: Required[int]
+    link: Required[str]
+    target_path: NotRequired[str]
 
 
 class KnowledgeListInput(TypedDict, total=False):

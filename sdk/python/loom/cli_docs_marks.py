@@ -288,7 +288,7 @@ async def run_stale(args: argparse.Namespace, agent: Agent) -> int:
     """The stale sections of the repository or the namespace, numbered, with what to run
     for each; the listing is saved for `confirm --row`."""
     if args.repo and args.namespace:
-        warn("cli.stale_scope_usage")
+        warn("cli.scope_usage", cmd="stale")
         return EXIT_FAILED
     repo, row = args.repo or "", None
     if repo:

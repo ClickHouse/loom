@@ -162,6 +162,16 @@ async def pending_counts(
     return await pg_suites.pending_counts(org, namespace, suite, conn=conn)
 
 
+async def pending_suites(
+    org: str, namespace: str, *, limit: int, conn: Any | None = None
+) -> list[dict[str, Any]]:
+    """`suite_drafts.pending_suites` in the store that holds the drafts."""
+    if not pg.enabled():
+        return await suite_drafts.pending_suites(org, namespace, limit=limit)
+    rows = await pg_suites.pending_suites(org, namespace, limit, conn=conn)
+    return [_plain(r) for r in rows]
+
+
 async def pending_ids(
     org: str, namespace: str, suite: str, case_ids: Sequence[str], *, conn: Any | None = None
 ) -> list[str]:

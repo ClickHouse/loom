@@ -1,6 +1,7 @@
 /** Every string the dashboard's living-documents views compose, under its catalogue key.
  *  Notes the server renders (`MarkOut.note`, `cannot_check_note`, `CheckStateOut.note`,
- *  `reason_text`) are printed as served and never rebuilt here. A `{name}` is filled by
+ *  `reason_text`, a finding's `detail` and `remedy`, a place's `detail`, a `skipped`
+ *  reason) are printed as served and never rebuilt here. A `{name}` is filled by
  *  `docsText`. */
 export const DOCS_TEXT = {
   // InYourSessions: what taking a namespace or a collection up gives the caller's sessions.
@@ -239,6 +240,43 @@ export const DOCS_TEXT = {
   "ui.links.filter_max": "At most {n} property filters.",
   "ui.links.hide_replaced": "Hide replaced",
   "ui.links.none": "No document here matches these filters.",
+  // Library › Checks: the document check of the namespace shown.
+  "ui.checks.button": "Checks",
+  "ui.checks.title": "Document checks",
+  "ui.checks.section.links": "Links and anchors",
+  "ui.checks.section.repositories": "Repositories",
+  "ui.checks.section.content": "Content",
+  "ui.checks.label.anchor_broken": "Broken anchors",
+  "ui.checks.label.anchor_invalid": "Unusable anchors",
+  "ui.checks.label.document_link_broken": "Broken document links",
+  "ui.checks.label.derived_from_gone": "Sources gone",
+  "ui.checks.label.anchor_precision_low": "Low flag precision",
+  "ui.checks.label.near_duplicate_sections": "Near-duplicate sections",
+  "ui.checks.label.document_over_budget": "Documents over budget",
+  "ui.checks.label.section_over_budget": "Sections over budget",
+  "ui.checks.found": "{n} found",
+  "ui.checks.clean": "Checked, none found",
+  "ui.checks.not_checked": "Not checked: {reason}",
+  "ui.checks.not_served": "this server does not run this check",
+  "ui.checks.what_to_do": "What to do: {remedy}",
+  "ui.checks.group": "Group {n}",
+  "ui.checks.boilerplate": "Shared boilerplate (not counted)",
+  "ui.checks.low": "{repo}: {value} {share} of {closed}",
+  "ui.checks.leave_out": "Leave out of content checks",
+  "ui.checks.left_out": "Left out of content checks.",
+  "ui.checks.leave_out_failed": "Couldn't leave {uri} out of content checks",
+  "ui.checks.leave_out_not_applied": "This server does not support check: {uri} was not left out of content checks.",
+  "ui.checks.empty": "No check findings in {namespace}.",
+  "ui.checks.error": "Couldn't run the document checks: {message}",
+  "ui.checks.more_error": "Couldn't load more: {message}",
+  // The repository card's line: one check of the trunk code namespace, on click.
+  "ui.checks.repo_button": "Check documents",
+  "ui.checks.repo_found": "{n} check findings in repository documents",
+  "ui.checks.repo_found_one": "1 check finding in repository documents",
+  "ui.checks.repo_not_run": "{n} checks not run",
+  "ui.checks.repo_not_run_one": "1 check not run",
+  "ui.checks.open_library": "Open in Library",
+  "ui.checks.switched": "Switched to {namespace}",
   // Dialog words.
   "ui.dialog.cancel": "Cancel",
   "ui.dialog.load_more": "Load more",

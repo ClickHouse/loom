@@ -5506,7 +5506,18 @@ full stop covers it.
      ignores the column. `tests/integration/test_knowledge_job_leases_pg.py` checks N's
      leases; the mixed-version gate does not check this rule.
 
-282. **A retired operator entry** (`code.repo.remove` or `code.repo.remove_all` on an
+282. **A checkout's texts and the curator's document-check counts**: nothing is gated and
+     nothing stored changes shape. N-1 does not know `knowledge.inspect`'s `check_texts`:
+     it names the field in `ignored_args` and answers the namespace's report with no
+     `check_results`, and `APPLIED_FIELDS` names it, so the SDKs raise `NotAppliedError`
+     and `loom docs check --changed` and `--local` exit 2. An N-1 curator pass stores no
+     `knowledge.<code>` key in `loom.namespace_finding_counts`: `namespace.findings_history`
+     on N reads that day's keys as not counted, never as zero, and on N-1 serves a
+     `knowledge.` key N stored with an empty meaning. The dashboard's Library Checks and
+     the repository card's Check documents call only fields of rules 272 and 279, and
+     read a code a report does not run as not checked. A rollback leaves the stored keys,
+     which N-1 serves as above.
+283. **A retired operator entry** (`code.repo.remove` or `code.repo.remove_all` on an
      entry of `LOOM_CODE_REPOS_JSON`; no migration): N records the retirement as a removed `page`
      row in `loom.code_repos`, the row N-1 already reads as a namespace no operator
      entry is listed for. So N-1 neither indexes nor serves the retired entry, and logs
