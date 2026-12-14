@@ -1452,7 +1452,7 @@ before any of its steps runs again: a refusal the restore undid whose source row
 saga already removed comes back too ([backup and
 recovery](../operations/backup-and-recovery.md#restoring-one-store)). The twin holds
 every row Postgres committed and is read only by that copy; a ClickHouse restore loses
-those written after its point ([rolling-upgrade rule 264](rolling-upgrades.md#the-rules)
+those written after its point ([rolling-upgrade rule 265](rolling-upgrades.md#the-rules)
 says what that leaves). Each removed id's evidence in
 `loom.erased_memories` keeps `quiet_at`, when no publisher of what that run removed can
 still land a row: a run that finds the rows already gone (an earlier one deleted them
