@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Coroutine
 from contextlib import ExitStack
 from dataclasses import dataclass, field
 from types import TracebackType
@@ -197,10 +198,13 @@ def _entity_filter(input: MemorySearchInput, llm_query_entities: list[str]) -> l
     return names_only(llm_query_entities)
 
 
-def _search_names(input: MemorySearchInput, run: _SearchRun, names: list[str]) -> Any:
-    """The identity read of a search's names (`identity.search_names`): the caller's
-    `entity_filter` names are asked; the intent parser's are extracted, and an identity
-    entry lists them only when a person hides them."""
+def _search_names(
+    input: MemorySearchInput, run: _SearchRun, names: list[str]
+) -> Coroutine[Any, Any, _Names]:
+    """The identity read of a search's names (`identity.search_names`), over the
+    namespaces settled when it is made: the caller's `entity_filter` names are asked;
+    the intent parser's are extracted, and an identity entry lists them only when a
+    person hides them."""
     own = bool(names_only(input.entity_filter or []))
     return identity_app.search_names(
         input.org,

@@ -240,7 +240,7 @@ async def test_a_frontier_read_in_the_window_gets_the_fresh_slice(
     # 100 ms plain slice and 200 ms fresh slice around a 150 ms decision read
     monkeypatch.setattr(settings, "latency_budget_multiplier", 2.0)
     fresh = identity_app.EntityIdentity("o", "n", sequential=True)
-    plain = identity_app.EntityIdentity("o", "n")
+    plain = identity_app.EntityIdentity("o", "n", sequential=False)
     with degradations.scoped() as notes:
         assert await identity_app.hidden_among(fresh, ["misc"], op="t", ch=ch) == {"misc"}
         assert (await identity_app.widen(fresh, ["misc"], op="t", ch=ch)).hidden("misc")
@@ -248,6 +248,46 @@ async def test_a_frontier_read_in_the_window_gets_the_fresh_slice(
     with degradations.scoped() as notes:
         assert await identity_app.hidden_among(plain, ["misc"], op="t", ch=ch) == set()
     assert [str(n) for n in notes] == ["t: identity_unavailable (TimeoutError)"]
+
+
+async def test_a_frontier_name_brings_its_whole_cluster() -> None:
+    """A three-name star (tom -> thomas, tommy -> thomas) reached through a member: one
+    `widen` gathers the head's other member too, so a walk leaves from all three. Fails
+    when the round reads the head's members before it reads the member's own map row."""
+    ch = _ch({"tom": "thomas", "tommy": "thomas"})
+    identity = await _resolve(ch, "alice")
+    widened = await identity_app.widen(identity, ["tommy"], op="t", ch=ch)
+    assert set(widened.names_for("tommy")) == {"tommy", "thomas", "tom"}
+    assert widened.display("tom") == widened.display("tommy") == "thomas"
+
+
+async def test_a_read_that_asked_no_name_reads_its_key_beside_its_far_side() -> None:
+    """With no name asked, `resolve` reads nothing, so the read's own statement waits for
+    no key read. Its far-side read runs the key read beside the names, and reads the
+    names again sequentially when the key is in the window. Fails when the key is read
+    before the read's statement, or a far side inside the window is read plainly."""
+    if not settings.ch_read_your_writes:
+        pytest.skip("read-your-writes is off: no key is read")
+    modes: list[bool] = []
+    ch = _ch(made=[_decision("not_entity", "misc")], keys=["n"])
+    route = next(
+        r for r in ch._routes if r.needle == "SELECT DISTINCT name FROM loom.entity_decisions"
+    )
+    answer = route.answer
+
+    def recorded(sql: str, params: dict[str, Any]) -> Any:
+        modes.append(sequential_reads_active())
+        return answer(sql, params) if callable(answer) else answer
+
+    route.answer = recorded
+    identity = await _resolve(ch)
+    assert ch.calls == [] and identity.sequential is None
+    assert await identity_app.hidden_among(identity, ["misc", "acme"], op="t", ch=ch) == {"misc"}
+    assert len(ch.statements("namespace_write_keys")) == 1
+    assert modes == [False, True], "read plainly beside the key, then again sequentially"
+    outside = _ch(made=[_decision("not_entity", "misc")])
+    assert await identity_app.hidden_among(identity, ["misc"], op="t", ch=outside) == {"misc"}
+    assert len(outside.statements("SELECT DISTINCT name")) == 1
 
 
 async def test_an_unread_far_side_hides_nothing() -> None:

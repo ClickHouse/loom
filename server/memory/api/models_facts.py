@@ -276,7 +276,7 @@ class _TraversalNode(BaseModel):
 
 
 class FactsTraverseOutput(OmitsEmptyIdentity):
-    seed: str  # the seed's first spelling with edges, else its canonical form
+    seed: str  # the first name of the seed's cluster with an edge, else its canonical form
     # Community of the seed in the latest community pass; `None` when unclustered.
     seed_community_id: int | None = None
     nodes: list[_TraversalNode]  # ordered by hop ASC, then cumulative_weight DESC
@@ -346,7 +346,9 @@ class FactsPathOutput(OmitsEmptyIdentity):
     entity_b: str
     # True when a path within `max_hops` exists; also True when both ends canonicalise alike.
     found: bool
-    path: list[str]  # the stored nodes from entity_a to entity_b when found; [] otherwise
+    # The nodes from entity_a to entity_b when found, each by its cluster's display name;
+    # [] otherwise. `edges` hold the stored names.
+    path: list[str]
     edges: list[_PathEdge]  # len(path) - 1 when found
     hops: int  # len(edges) when found; hops explored when not
     # True when the answer may be incomplete: the hop budget ran out with

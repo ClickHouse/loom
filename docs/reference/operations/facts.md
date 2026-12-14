@@ -79,7 +79,7 @@ Find how two entities are connected: a bounded bidirectional breadth-first searc
 | `entity_a` | `str` | canonical form searched |
 | `entity_b` | `str` | Canonical form searched for the other end. |
 | `found` | `bool` | True when a path within `max_hops` exists; also True when both ends canonicalise alike. |
-| `path` | `list[str]` | the stored nodes from entity_a to entity_b when found; [] otherwise |
+| `path` | `list[str]` | The nodes from entity_a to entity_b when found, each by its cluster's display name; [] otherwise. |
 | `edges` | `list[_PathEdge]` | len(path) - 1 when found |
 | `hops` | `int` | len(edges) when found; hops explored when not |
 | `truncated` | `bool` | True when the answer may be incomplete: the hop budget ran out with unexplored frontier, or per-hop top-k trimming dropped neighbours on the way. |
@@ -132,7 +132,7 @@ Walk the entity co-occurrence graph N hops out from a seed, one bounded query pe
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `seed` | `str` | the seed's first spelling with edges, else its canonical form |
+| `seed` | `str` | the first name of the seed's cluster with an edge, else its canonical form |
 | `seed_community_id` | `int \| None` | Community of the seed in the latest community pass; `None` when unclustered. |
 | `nodes` | `list[_TraversalNode]` | ordered by hop ASC, then cumulative_weight DESC |
 | `truncated` | `bool` | True when `max_nodes` cut the walk short. |

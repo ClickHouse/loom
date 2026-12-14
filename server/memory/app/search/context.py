@@ -13,10 +13,10 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
 from server.memory.api.models_search import MemorySearchInput, TermLegStatus, _MemorySearchHit
+from server.memory.app.identity import EntityIdentity
 
 if TYPE_CHECKING:
     from server.embedding import Embedder
-    from server.memory.app.identity import EntityIdentity
     from server.memory.app.search.budget import SearchBudget
     from server.memory.domain.query_intent import QueryIntent
     from server.memory.domain.query_planner import MemorySearchPlan
@@ -135,6 +135,12 @@ def entities_for(ctx: SearchContext, ns: str) -> list[str]:
     """The entity names a leg reading `ns` binds: its namespace's names, else the asked
     names."""
     return ctx.entity_filter_by_ns.get(ns, ctx.effective_entity_filter)
+
+
+def identity_of(ctx: SearchContext, ns: str) -> EntityIdentity:
+    """`ns`'s identity of the asked names, else one that gathered nothing: a far-side
+    read on it reads the namespace's identity key beside its own (`hidden_among`)."""
+    return ctx.identity_by_ns.get(ns) or EntityIdentity(ctx.input.org, ns)
 
 
 def hidden_in(ctx: SearchContext, ns: str, name: str) -> bool:

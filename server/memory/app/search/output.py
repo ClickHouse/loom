@@ -14,7 +14,7 @@ from server.core.ch import get_client, sequential_reads
 from server.core.errors import ValidationError
 from server.embedding import get_embedder
 from server.identity.app.request_scope import request_scope
-from server.identity.domain.read_scope import READ_SCOPE_KEY, scope_and, stored_read_scope
+from server.identity.domain.read_scope import READ_SCOPE_KEY, stored_read_scope
 from server.memory.api.models_identity import IdentityEntry
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput, _MemorySearchHit
 from server.memory.app.search import pg_validation, taken_up, term_leg
@@ -52,6 +52,7 @@ from server.memory.domain.context_block import keeps_served_place
 from server.memory.domain.cut_mark import marked
 from server.memory.domain.memory_kinds import kind_tags, of_kind, serve_kinds_first
 from server.memory.domain.search_types import is_shared_row
+from server.memory.store.entities import RowEntities, row_entities
 from server.observability import degradations as _degradations
 from server.settings import settings
 
@@ -478,10 +479,6 @@ async def _shape_final_hits(
     return _unit_bodies, _namespaces_searched
 
 
-# The entities of each live row of a hit's key, by its writer (agent, user_id, session_id).
-_RowEntities = dict[tuple[str, str], dict[tuple[str, str, str], list[str]]]
-
-
 async def _fill_entity_via(ctx: SearchContext, hits: list[_MemorySearchHit]) -> None:
     """Each served hit's `entity_via`, against its own namespace's identity, when some
     namespace widened an asked name. A hit's `entities` the legs did not select are
@@ -494,10 +491,16 @@ async def _fill_entity_via(ctx: SearchContext, hits: list[_MemorySearchHit]) -> 
     }
     hits = [h for h in hits if (h.namespace or ctx.input.namespace) in widened]
     missing = [h for h in hits if not h.entities]
-    held: _RowEntities = {}
+    held: RowEntities = {}
     if missing:
         try:
-            held = await _row_entities(ctx.input.org, sorted(widened), missing)
+            held = await row_entities(
+                get_client(),
+                org=ctx.input.org,
+                namespaces=sorted(widened),
+                keys=[h.memory_key for h in missing],
+                scope=request_scope(),
+            )
         except Exception as e:  # noqa: BLE001 — `entity_via` explains a hit, never fails it
             _degradations.partial("memory.search", "entity_via_unread", e)
             return
@@ -514,36 +517,6 @@ async def _fill_entity_via(ctx: SearchContext, hits: list[_MemorySearchHit]) -> 
         h.entity_via = next(
             (via for raw in asked if (via := identity.via(raw, entities)) is not None), None
         )
-
-
-async def _row_entities(
-    org: str, namespaces: list[str], hits: list[_MemorySearchHit]
-) -> _RowEntities:
-    """One keyed statement: the entities of each live row of the hits' keys that the
-    request's read scope reaches, by writer, so a narrowed token never reads another
-    user's row."""
-    params: dict[str, Any] = {
-        "org": org,
-        "nss": namespaces,
-        "keys": sorted({h.memory_key for h in hits}),
-    }
-    scoped = scope_and(request_scope(), params)
-    rows = await get_client().query_all(
-        f"""
-        SELECT namespace, agent, user_id, session_id, memory_key, any(entities) AS entities
-        FROM loom.memory_embeddings FINAL
-        WHERE org = {{org:String}} AND namespace IN {{nss:Array(String)}}
-          AND memory_key IN {{keys:Array(String)}} AND tombstoned_at IS NULL{scoped}
-        GROUP BY namespace, agent, user_id, session_id, memory_key
-        """,
-        params,
-    )
-    found: _RowEntities = {}
-    for r in rows:
-        writers = found.setdefault((str(r["namespace"]), str(r["memory_key"])), {})
-        writer = (str(r["agent"]), str(r["user_id"]), str(r["session_id"]))
-        writers[writer] = [str(e) for e in r["entities"] or [] if e]
-    return found
 
 
 def _identity_block(ctx: SearchContext, hits: Sequence[_MemorySearchHit]) -> list[IdentityEntry]:

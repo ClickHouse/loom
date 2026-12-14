@@ -14,7 +14,9 @@ name is new, or until `NAME_CAP` added names or `ROUNDS` cut the gather (`capped
 Read-your-writes: `entity.decide` lands its namespace's identity key before its rows. A
 gather reads the keys of its namespaces beside its first round; a namespace whose key
 landed within `ch_read_your_writes_window_s` reads its first round's decisions again, and
-every later round's, with sequential consistency. Map rows are always read plainly.
+every later round's, with sequential consistency. A read that asked no name reads its key
+beside its first far-side read instead (`hidden_among`). Map rows are always read
+plainly.
 
 Each slice is scaled by `latency_budget_multiplier`, as op budgets are. A read error or a
 slice that runs out answers names as written and notes `identity_unavailable`; it never
@@ -58,12 +60,7 @@ log = logging.getLogger(__name__)
 NAME_CAP: Final = 1024
 # not a setting: gather rounds; a `same` chain costs one round a hop
 ROUNDS: Final = 8
-# The most a request's identity read waits (facts.*, memory.timeline, memory.related,
-# search, and each hop of a walk). A gather is one or two rounds of concurrent point
-# reads, 17 ms at p50 and up to 29 ms on a local ClickHouse whose round trip is 5.5 ms.
-# The ops' added budgets (10 ms, 20 ms for a walk) are p99 targets, not this cut: cut
-# there, every read on such a store matched names as written.
-# not a setting: `latency_budget_multiplier` scales it, as it scales op budgets
+# not a setting: the ceiling a healthy gather fits; `latency_budget_multiplier` scales it
 SLICE_S: Final = 0.050
 # The slice once a namespace's identity key is in the window, whose decision reads are
 # sequential: one more round trip each, about 10 ms on a replicated store.
@@ -101,8 +98,10 @@ class EntityIdentity:
     by_name: Mapping[str, Cluster] = field(default_factory=dict)
     # The names whose rows and decisions a round read.
     read: frozenset[str] = frozenset()
-    # Whether decisions were read with sequential consistency.
-    sequential: bool = False
+    # Whether decisions are read with sequential consistency; None when no read of the
+    # identity key set it (no name was asked): `widen` and `hidden_among` then read the
+    # key beside their own first statement.
+    sequential: bool | None = None
     degraded: bool = False
 
     @property
@@ -330,7 +329,7 @@ class _Gather:
             fetched=list(facts.decisions.ordered),
             degree=dict(facts.degree),
             capped=facts.capped,
-            sequential=identity.sequential,
+            sequential=bool(identity.sequential),
         )
 
     async def round(
@@ -461,42 +460,26 @@ async def resolve_many(
     ch: Any = None,
 ) -> dict[str, EntityIdentity]:
     """Each namespace's identity for the same names, every namespace concurrently under
-    one deadline (`SLICE_S`). With no name only the identity key is read, which sets the
-    mode `hidden_among` reads in. `strict` reads everything with sequential consistency
-    under `SLICE_DECIDE_S` and raises `IdentityUnavailable` instead of degrading."""
+    one deadline (`SLICE_S`). With no name nothing is read: the identity's mode is read
+    by `hidden_among`, beside its own statement. `strict` reads everything with
+    sequential consistency under `SLICE_DECIDE_S` and raises `IdentityUnavailable`
+    instead of degrading."""
     ch = ch or get_client()
     namespaces = list(dict.fromkeys(namespaces))
     asked_c, asked_s = _canonical(asked)
     extracted_c, extracted_s = _canonical(extracted)
     extracted_c = tuple(n for n in extracted_c if n not in asked_c)
     start = list(dict.fromkeys([*asked_s, *extracted_s]))
-    keys: asyncio.Task[frozenset[str]] | None = None
-    if not strict and read_your_writes_enabled():
-        keys = asyncio.ensure_future(
-            namespace_write_marks.identity_keys_within(
-                org, namespaces, float(settings.ch_read_your_writes_window_s), ch=ch
-            )
-        )
-    began = asyncio.get_running_loop().time()
-    timeout = asyncio.timeout_at(began + _scaled(SLICE_DECIDE_S if strict else SLICE_S))
-    if keys is not None:
-        keys.add_done_callback(partial(_fresh_in_window, timeout, began + _scaled(SLICE_FRESH_S)))
-
-    async def in_window(task: asyncio.Task[frozenset[str]], namespace: str) -> bool:
-        """Whether `namespace`'s identity key landed within the window (an unread key
-        counts as in it)."""
-        try:
-            return namespace in await task
-        except Exception as e:  # noqa: BLE001 — an unread key counts as in the window
-            log.debug("identity keys unread: %s", type(e).__name__)
-            return True
+    if not start and not strict:
+        # Nothing to gather: a far-side read reads the identity key beside its own.
+        return {ns: EntityIdentity(org, ns, asked_c, extracted_c) for ns in namespaces}
+    keys = None if strict else _keys_read(org, namespaces, ch)
+    timeout = _deadline(SLICE_DECIDE_S if strict else SLICE_S, keys)
 
     async def one(namespace: str) -> EntityIdentity:
         reads = _Reads(ch, org, namespace, timeout.when, strict=strict)
         gather = _Gather(names=set(start), sequential=strict)
-        window = None if keys is None else partial(in_window, keys, namespace)
-        if window is not None and not start:
-            gather.sequential = await window()
+        window = None if keys is None else partial(_in_window, keys, namespace)
         await gather.rounds(reads, added_from=len(start), in_window=window)
         return gather.identity(org, namespace, asked_c, extracted_c)
 
@@ -512,9 +495,46 @@ async def resolve_many(
             ns: EntityIdentity(org, ns, asked_c, extracted_c, degraded=True) for ns in namespaces
         }
     finally:
-        if keys is not None and not keys.done():
-            keys.cancel()
+        _drop(keys)
     return dict(zip(namespaces, found, strict=True))
+
+
+def _keys_read(org: str, namespaces: Sequence[str], ch: Any) -> asyncio.Task[frozenset[str]] | None:
+    """The read of the namespaces' identity keys, started now; None with read-your-writes
+    off, where decisions are always read plainly."""
+    if not read_your_writes_enabled():
+        return None
+    return asyncio.ensure_future(
+        namespace_write_marks.identity_keys_within(
+            org, list(namespaces), float(settings.ch_read_your_writes_window_s), ch=ch
+        )
+    )
+
+
+async def _in_window(keys: asyncio.Task[frozenset[str]], namespace: str) -> bool:
+    """Whether `namespace`'s identity key landed within the window (an unread key counts
+    as in it)."""
+    try:
+        return namespace in await keys
+    except Exception as e:  # noqa: BLE001 — an unread key counts as in the window
+        log.debug("identity keys unread: %s", type(e).__name__)
+        return True
+
+
+def _drop(keys: asyncio.Task[frozenset[str]] | None) -> None:
+    """Cancel a key read the read no longer waits for."""
+    if keys is not None and not keys.done():
+        keys.cancel()
+
+
+def _deadline(slice_s: float, keys: asyncio.Task[frozenset[str]] | None) -> asyncio.Timeout:
+    """A timeout `slice_s` (scaled) from now, moved to the fresh slice once `keys` answers
+    that a key is in the window (`_fresh_in_window`)."""
+    began = asyncio.get_running_loop().time()
+    timeout = asyncio.timeout_at(began + _scaled(slice_s))
+    if keys is not None:
+        keys.add_done_callback(partial(_fresh_in_window, timeout, began + _scaled(SLICE_FRESH_S)))
+    return timeout
 
 
 def _fresh_in_window(
@@ -531,33 +551,45 @@ def _fresh_in_window(
             timeout.reschedule(fresh)
 
 
-def _more(identity: EntityIdentity) -> float:
-    """The slice of one more read for `identity`: the fresh one when it reads decisions
-    sequentially, since each sequential statement adds a round trip."""
-    return _scaled(SLICE_FRESH_S if identity.sequential else SLICE_S)
+def _more(
+    identity: EntityIdentity, ch: Any
+) -> tuple[asyncio.Timeout, asyncio.Task[frozenset[str]] | None]:
+    """The timeout of one more read for `identity`, and the key read started beside it
+    when no read set the identity's mode. The slice is the fresh one when decisions are
+    read sequentially, since each sequential statement adds a round trip."""
+    keys = (
+        None
+        if identity.sequential is not None
+        else _keys_read(identity.org, [identity.namespace], ch)
+    )
+    return _deadline(SLICE_FRESH_S if identity.sequential else SLICE_S, keys), keys
 
 
 async def widen(
     identity: EntityIdentity, names: Iterable[str], *, op: str, ch: Any = None
 ) -> EntityIdentity:
-    """`identity` with one more round for those of `names` it did not gather, and the
-    hidden state of the names that round adds: a walk's frontier, hop by hop. A failed
-    or slow round notes `identity_unavailable` and answers `identity` as it was."""
+    """`identity` with the rounds that gather those of `names` it did not gather, until
+    no name is new, so each name brings its whole cluster: a walk's frontier, hop by hop.
+    A failed or slow read notes `identity_unavailable` and answers `identity` as it was."""
     if identity.degraded:
         return identity
-    need = sorted({n for n in names if n} - identity.read)
+    need = {n for n in names if n} - identity.read
     if not need:
         return identity
+    ch = ch or get_client()
     gather = _Gather.of(identity)
     gather.names.update(need)
+    timeout, keys = _more(identity, ch)
+    window = None if keys is None else partial(_in_window, keys, identity.namespace)
     try:
-        async with asyncio.timeout(_more(identity)) as timeout:
-            reads = _Reads(ch or get_client(), identity.org, identity.namespace, timeout.when)
-            await gather.round(reads, need)
-            await gather.close(reads)
+        async with timeout:
+            reads = _Reads(ch, identity.org, identity.namespace, timeout.when)
+            await gather.rounds(reads, added_from=len(gather.names), in_window=window)
     except Exception as e:  # noqa: BLE001 — a frontier read never fails the walk
         degradations.partial(op, "identity_unavailable", e)
         return identity
+    finally:
+        _drop(keys)
     return gather.identity(identity.org, identity.namespace, identity.asked, identity.extracted)
 
 
@@ -565,20 +597,27 @@ async def hidden_among(
     identity: EntityIdentity, names: Iterable[str], *, op: str, ch: Any = None
 ) -> frozenset[str]:
     """Those of `names` a person hides: the far side of a read, read for the names its
-    gather did not reach in the identity's consistency mode. A failed read hides
-    nothing and notes `identity_unavailable`."""
+    gather did not reach in the identity's consistency mode. An identity no key read set
+    reads its key beside the names, and the names again sequentially when the key is in
+    the window. A failed read hides nothing and notes `identity_unavailable`."""
     wanted = {n for n in names if n}
     known = {n for n in wanted if identity.hidden(n)}
     unknown = sorted(n for n in wanted if n not in identity.by_name)
     if identity.degraded or not unknown:
         return frozenset(known)
+    ch = ch or get_client()
+    timeout, keys = _more(identity, ch)
     try:
-        async with asyncio.timeout(_more(identity)) as timeout:
-            reads = _Reads(ch or get_client(), identity.org, identity.namespace, timeout.when)
-            found = await reads.hidden(unknown, sequential=identity.sequential)
+        async with timeout:
+            reads = _Reads(ch, identity.org, identity.namespace, timeout.when)
+            found = await reads.hidden(unknown, sequential=bool(identity.sequential))
+            if keys is not None and await _in_window(keys, identity.namespace):
+                found = await reads.hidden(unknown, sequential=True)
     except Exception as e:  # noqa: BLE001 — an unread far side hides nothing
         degradations.partial(op, "identity_unavailable", e)
         return frozenset(known)
+    finally:
+        _drop(keys)
     return frozenset(known | found)
 
 
@@ -591,14 +630,38 @@ async def search_names(
     op: str,
     ch: Any = None,
 ) -> tuple[dict[str, EntityIdentity], dict[str, list[str]]]:
-    """Each namespace's identity for a search's names, and the names its legs bind there.
-    `asked` is the caller's entity filter; `extracted` are the entities the server found
-    in the query, which an identity entry lists only when a person hides them. The legs
-    bind the canonical forms first, then the clusters of every spelling of them, at most
-    `READABLE_CAP` and one bound parameter (`identity_capped` past that). A spelling no
-    map row holds is kept only when a searchable row names it (`held_entity_spellings`):
-    the extraction worker stores entities without mapping them, and a spelling no row
-    holds would only dilute the entity boost."""
+    """Each namespace's identity for a search's names, and the names its legs bind there
+    (`_bound`). `asked` is the caller's entity filter; `extracted` are the entities the
+    server found in the query, which an identity entry lists only when a person hides
+    them."""
+    found, drop = await _search_identity(org, namespaces, asked, extracted, op=op, ch=ch)
+    raw_names = [*asked, *extracted]
+    return found, {ns: _bound(i, raw_names, drop[ns], op) for ns, i in found.items()}
+
+
+async def term_names(
+    org: str, namespace: str, terms: Sequence[str], *, op: str, ch: Any = None
+) -> tuple[EntityIdentity, dict[str, list[str]]]:
+    """`namespace`'s identity for a computed aggregate's terms, and the names a leg binds
+    for each term on its own (`_bound`), from one gather."""
+    found, drop = await _search_identity(org, [namespace], terms, (), op=op, ch=ch)
+    identity = found[namespace]
+    return identity, {t: _bound(identity, [t], drop[namespace], op) for t in terms}
+
+
+async def _search_identity(
+    org: str,
+    namespaces: Sequence[str],
+    asked: Sequence[str],
+    extracted: Sequence[str],
+    *,
+    op: str,
+    ch: Any,
+) -> tuple[dict[str, EntityIdentity], dict[str, set[str]]]:
+    """Each namespace's identity for a search's names, and the spellings its legs leave
+    out there: the ones no map row holds and no searchable row names
+    (`held_entity_spellings`). The extraction worker stores entities without mapping
+    them, and a spelling no row holds would only dilute the entity boost."""
     ch = ch or get_client()
     found = await resolve_many(org, namespaces, asked, extracted=extracted, op=op, ch=ch)
     raw_names = [*asked, *extracted]
@@ -620,17 +683,24 @@ async def search_names(
         )
     except Exception as e:  # noqa: BLE001 — a failed spelling read keeps the mapped names
         degradations.partial(op, "entity_spellings_dropped", e)
-    by_ns: dict[str, list[str]] = {}
-    for ns, identity in found.items():
-        drop = unmapped(identity) - held
-        names = [n for n in (*identity.asked, *identity.extracted) if not identity.hidden(n)]
-        names += (n for raw in raw_names for n in identity.matching(raw) if n not in drop)
-        names = list(dict.fromkeys(names))
-        by_ns[ns] = fitting(names[:READABLE_CAP])
-        if len(by_ns[ns]) < len(names):
-            degradations.partial(op, "identity_capped")
-        note_capped(op, identity, raw_names)
-    return found, by_ns
+    return found, {ns: unmapped(i) - held for ns, i in found.items()}
+
+
+def _bound(
+    identity: EntityIdentity, raw_names: Sequence[str], drop: set[str], op: str
+) -> list[str]:
+    """The names a search leg binds for `raw_names` in `identity`: their canonical forms
+    first, then the clusters of every spelling of them without `drop`, hidden names left
+    out, at most `READABLE_CAP` and one bound parameter (`identity_capped` past that)."""
+    canonical = (spelled[0] for raw in raw_names if (spelled := entity_spellings(raw)))
+    names = [n for n in canonical if not identity.hidden(n)]
+    names += (n for raw in raw_names for n in identity.matching(raw) if n not in drop)
+    names = list(dict.fromkeys(names))
+    bound = fitting(names[:READABLE_CAP])
+    if len(bound) < len(names):
+        degradations.partial(op, "identity_capped")
+    note_capped(op, identity, raw_names)
+    return bound
 
 
 def visible_names(found: Mapping[str, EntityIdentity]) -> list[str]:

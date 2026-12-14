@@ -24,6 +24,7 @@ from server.memory.app.search.evidence import (
 from server.memory.app.search.evidence_support import _evidence_support_count
 from server.memory.app.search.knobs import _floor_mode, _noise_floor
 from server.memory.app.search.scope import _SearchRun
+from server.memory.domain.graph_quality import entity_spellings
 from server.observability import degradations
 
 if TYPE_CHECKING:
@@ -45,20 +46,27 @@ def _read_identity(input: Any) -> dict[str, Any]:
     }
 
 
-async def _canonical_terms(input: Any, term: str | None) -> list[str] | None:
-    """`term`'s cluster in the namespace's identity for the derived aggregate, as the
-    search legs bind it; None when there is no term or it has no name (a failed identity
-    read counts the term as written); empty when a person hides it, so nothing counts
-    under it."""
-    if not term:
-        return None
-    found, by_ns = await identity_app.search_names(
-        input.org, [input.namespace], [term], op="memory.search"
+async def _canonical_terms(input: Any, terms: list[str | None]) -> list[list[str] | None]:
+    """Each term's cluster in the namespace's identity for the derived aggregate, as the
+    search legs bind it, from one identity read: None when there is no term or it has no
+    name (a failed identity read counts the term as written); empty when a person hides
+    it, so nothing counts under it."""
+    asked = [t for t in terms if t]
+    if not asked:
+        return [None] * len(terms)
+    identity, names = await identity_app.term_names(
+        input.org, input.namespace, asked, op="memory.search"
     )
-    identity = found[input.namespace]
-    if any(identity.hidden(n) for n in identity.asked):
-        return []
-    return by_ns[input.namespace] or None
+
+    def one(term: str | None) -> list[str] | None:
+        if not term:
+            return None
+        spelled = entity_spellings(term)
+        if spelled and identity.hidden(spelled[0]):
+            return []
+        return names[term] or None
+
+    return [one(t) for t in terms]
 
 
 async def _predicate_verbs(ctx: SearchContext, predicate: str | None) -> list[str] | None:
@@ -98,16 +106,13 @@ async def _maybe_derived_aggregate(ctx: SearchContext) -> dict[str, Any] | None:
                 pred = intent.get("predicate") or None
                 cat = intent.get("category") or None
                 obj = intent.get("object") or None
-                # Expand each dimension SEPARATELY through the canonical
-                # map — a combined call returns a flat union that would
-                # cross-contaminate the per-dimension IN-lists. The
-                # self-canonical "user" subject needs no lookup. The
-                # predicate is expanded once for both reads below: a failed
-                # expansion is not cached, so each read would ask again.
-                cat_expanded, obj_expanded, subj_expanded, verbs = await asyncio.gather(
-                    _canonical_terms(input, cat),
-                    _canonical_terms(input, obj),
-                    _canonical_terms(input, subj if subj != "user" else None),
+                # Each dimension binds its own term's cluster, so the per-dimension
+                # IN-lists do not mix; one identity read serves the three. The
+                # self-canonical "user" subject needs no lookup. The predicate is
+                # expanded once for both reads below: a failed expansion is not
+                # cached, so each read would ask again.
+                (cat_expanded, obj_expanded, subj_expanded), verbs = await asyncio.gather(
+                    _canonical_terms(input, [cat, obj, subj if subj != "user" else None]),
                     _predicate_verbs(ctx, pred),
                 )
                 # A term a person hides is no entity: nothing counts under it.

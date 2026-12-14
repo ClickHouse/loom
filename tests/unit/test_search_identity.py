@@ -104,6 +104,78 @@ async def test_a_hidden_filter_name_boosts_and_seeds_nothing(
     assert side_legs._launch_entity_boost(ctx) is None  # type: ignore[arg-type]
 
 
+async def test_a_hidden_handle_seeds_no_entity_summary(monkeypatch: pytest.MonkeyPatch) -> None:
+    """R1.11: on the cheap path no name is asked, so no gather ran; a query handle a person
+    hides (`@todo`) still seeds no entity summary, and a visible one does. Fails when a
+    seed the gather did not reach skips the hidden check."""
+    from server.memory.app import retrieval
+
+    seeded: list[list[str]] = []
+
+    async def present(*_a: Any, **_kw: Any) -> frozenset[str]:
+        return frozenset()
+
+    async def summaries(*_a: Any, entity_filter: list[str], **_kw: Any) -> list[Any]:
+        seeded.append(list(entity_filter))
+        return []
+
+    monkeypatch.setattr(retrieval, "summary_entities_present", present)
+    monkeypatch.setattr(retrieval, "fetch_entity_summaries", summaries)
+    monkeypatch.setattr(side_legs, "get_client", lambda: None)
+    ch = _ch(made=[_decision("not_entity", "todo")])
+    monkeypatch.setattr(identity_app, "get_client", lambda: ch)
+    ctx = SimpleNamespace(
+        input=MemorySearchInput(org="o", namespace="n", query="what about @todo and @jdoe"),
+        embedder=SimpleNamespace(model_name="m"),
+        namespaces=["n"],
+        effective_entity_filter=[],
+        entity_filter_by_ns={},
+        identity_by_ns={},
+        query_vec=[0.0],
+    )
+    task = await side_legs._launch_entity_summary_leg(ctx)  # type: ignore[arg-type]
+    assert task is not None
+    await task
+    assert seeded == [["jdoe"]]
+
+
+async def test_a_hidden_recent_seed_seeds_no_graph_expansion(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R1.11: a recent graph seed a person hides seeds no neighbour read, with no asked
+    name and so no gather. Fails when only the neighbours the read returns are checked."""
+    from server.memory.app import retrieval
+    from server.memory.app.search import graph
+
+    seeded: list[list[str]] = []
+
+    async def recent(*_a: Any) -> list[str]:
+        return ["todo", "acme"]
+
+    async def neighbors(*_a: Any, seed_entities: list[str], **_kw: Any) -> list[str]:
+        seeded.append(list(seed_entities))
+        return ["beta"]
+
+    monkeypatch.setattr(graph, "_recent_graph_seeds", recent)
+    monkeypatch.setattr(retrieval, "fetch_graph_neighbors", neighbors)
+    monkeypatch.setattr(graph, "get_client", lambda: _ch(made=[_decision("not_entity", "todo")]))
+    ctx = SimpleNamespace(
+        input=MemorySearchInput(org="o", namespace="n", query="q", search_mode="graph"),
+        actual_work={},
+        effective_entity_filter=[],
+        entity_filter_by_ns={},
+        identity_by_ns={},
+        namespaces=["n"],
+        query_anchor_iso=None,
+        obs_date=None,
+        graph_paths_by_ns={},
+        graph_expanded_by_ns={},
+    )
+    await graph._run_graph_expansion(ctx)  # type: ignore[arg-type]
+    assert seeded == [["acme"]]
+    assert ctx.graph_expanded_by_ns == {"n": ["beta"]}
+
+
 async def test_a_name_one_namespace_hides_boosts_only_the_others_rows(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -165,9 +237,12 @@ async def test_a_hidden_aggregate_term_counts_nothing(monkeypatch: pytest.Monkey
     ch = _ch({"tom": "thomas"}, made=[_decision("not_entity", "misc")])
     monkeypatch.setattr(identity_app, "get_client", lambda: ch)
     request = SimpleNamespace(org="o", namespace="n")
-    assert await computed._canonical_terms(request, "misc") == []
-    assert set(await computed._canonical_terms(request, "tom") or []) >= {"tom", "thomas"}
-    assert await computed._canonical_terms(request, "!!!") is None
+    misc, tom, nothing = await computed._canonical_terms(request, ["misc", "tom", "!!!"])
+    assert misc == []
+    assert set(tom or []) >= {"tom", "thomas"}
+    assert nothing is None
+    first = ch.statements("SELECT mention_text, canonical_text")[0]
+    assert {"misc", "tom"} <= set(first.params["names"]), "one gather for the terms"
 
 
 async def test_entity_via_reads_the_hits_own_row_within_the_read_scope(

@@ -8,8 +8,7 @@ from typing import Any
 
 from server.core.ch import get_client
 from server.memory.app import identity as identity_app
-from server.memory.app.identity import EntityIdentity
-from server.memory.app.search.context import SearchContext, entities_for
+from server.memory.app.search.context import SearchContext, entities_for, identity_of
 from server.memory.app.search.scope import _SearchRun
 
 
@@ -67,7 +66,16 @@ async def _run_graph_expansion(ctx: SearchContext) -> None:
     graph_query_date = ctx.query_anchor_iso or ctx.obs_date or None
 
     async def _neighbors_for(ns: str) -> list[str]:
-        seeds = list(dict.fromkeys([*entities_for(ctx, ns), *recent_seeds]))
+        # A name a person hides in this namespace seeds nothing and is reached by nothing.
+        identity = identity_of(ctx, ns)
+        hidden_seeds = await identity_app.hidden_among(
+            identity, recent_seeds, op="memory.search", ch=_ch
+        )
+        seeds = [
+            n
+            for n in dict.fromkeys([*entities_for(ctx, ns), *recent_seeds])
+            if n not in hidden_seeds
+        ]
         if not seeds:
             return []
         found = await fetch_graph_neighbors(
@@ -87,7 +95,6 @@ async def _run_graph_expansion(ctx: SearchContext) -> None:
             # date. NULL bounds always-valid.
             query_date=graph_query_date,
         )
-        identity = ctx.identity_by_ns.get(ns) or EntityIdentity(input.org, ns)
         hidden = await identity_app.hidden_among(identity, found, op="memory.search", ch=_ch)
         for name in hidden:
             ctx.graph_paths_by_ns[ns].pop(name, None)

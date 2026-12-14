@@ -91,5 +91,9 @@ async def test_the_aggregate_term_takes_its_cluster_in_the_namespace(
     monkeypatch.setattr(identity_app, "get_client", lambda: ch)
     identity_has_time(monkeypatch)
     scope = SimpleNamespace(org="o", namespace="n")
-    assert await computed._canonical_terms(scope, "repos") == ["repos", "repo"]
-    assert await computed._canonical_terms(scope, "bike") == ["bike", "bike gear"]
+    repos, bike, none = await computed._canonical_terms(scope, ["repos", "bike", None])
+    assert repos == ["repos", "repo"]
+    assert bike == ["bike", "bike gear"]
+    assert none is None
+    first = ch.statements("SELECT mention_text, canonical_text")[0]
+    assert {"repos", "bike"} <= set(first.params["names"]), "one gather for the terms"

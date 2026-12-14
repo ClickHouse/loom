@@ -227,6 +227,10 @@ async def test_one_entity_on_every_read(agent: Any, ch: Any) -> None:
 
     path = await agent.call("facts.path", entity_a="tom", entity_b="Thomas")
     assert path["found"] and path["hops"] == 0
+    # no edge joins tom and thomas: a path crosses their cluster as one node
+    across = await agent.call("facts.path", entity_a="acme", entity_b="nyc")
+    assert across["found"] and across["hops"] == 2
+    assert across["path"] == ["acme", "thomas", "nyc"]
 
     timeline = await agent.call("memory.timeline", entity="tom")
     assert {e["memory_key"] for e in timeline["events"]} == {"employment", "home"}

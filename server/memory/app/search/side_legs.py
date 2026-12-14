@@ -12,8 +12,9 @@ from server.core.background import create_deferred_task
 from server.core.ch import get_client
 from server.core.errors import VectorInputTooLargeError
 from server.core.vectors.private_first import each
+from server.memory.app import identity as identity_app
 from server.memory.app.search.ann_entity_boosts import _ann_entity_boosts
-from server.memory.app.search.context import SearchContext, entities_for, hidden_in
+from server.memory.app.search.context import SearchContext, entities_for, hidden_in, identity_of
 from server.memory.app.search.scope import _retain_task_result
 from server.memory.app.search.vector_legs import _leg_or_empty
 from server.memory.domain.search_types import SearchHit
@@ -196,13 +197,12 @@ async def _launch_entity_summary_leg(ctx: SearchContext) -> asyncio.Task[Any] | 
         async def _entity_summary_legs() -> list[Any]:
             async def _entity_summary_for_ns(ns: str) -> list[SearchHit]:
                 # the seeds, then the asked names' clusters in this namespace, without
-                # the asked names a person hides there: a hidden name has no summary entry
-                identity = ctx.identity_by_ns.get(ns)
-                seeds = [
-                    n
-                    for n in dict.fromkeys([*_es_entities, *entities_for(ctx, ns)])
-                    if identity is None or not identity.hidden(n)
-                ][:_MAX_ENTITY_SUMMARY_SEEDS]
+                # the names a person hides there: a hidden name has no summary entry
+                seeds = list(dict.fromkeys([*_es_entities, *entities_for(ctx, ns)]))
+                hidden = await identity_app.hidden_among(
+                    identity_of(ctx, ns), seeds, op="memory.search"
+                )
+                seeds = [n for n in seeds if n not in hidden][:_MAX_ENTITY_SUMMARY_SEEDS]
                 if not seeds:
                     return []
                 return await fetch_entity_summaries(

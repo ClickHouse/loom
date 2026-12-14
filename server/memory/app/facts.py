@@ -629,12 +629,12 @@ async def _handle_facts_traverse_uncached(input: FactsTraverseInput) -> FactsTra
     `top_k_per_hop` entities per parent of the previous hop) as an IN list, aggregates the
     bidirectional edge set per (src, dst) pair, drops anything already visited, and keeps the
     top-K strongest pairs per parent with `LIMIT K BY src`. Only those K children become the
-    next frontier, so a hop-h frontier has at most K^h entities per spelling of the seed
-    (the first frontier is the seed's spellings, `entity_spellings`: at most three) and the
-    whole walk at most `max_nodes` rows. A single WITH RECURSIVE CTE that expands every
-    qualifying neighbour and trims afterwards returns tens of thousands of nodes for a
-    two-hop walk from a hub, and exceeds the ClickHouse memory limit at three hops on a
-    graph of ~1.7M edges.
+    next frontier, each with the names of its cluster (at most `READABLE_CAP` a node), so
+    a hop-h frontier has at most K^h nodes per name of the seed's cluster (the first
+    frontier) and the whole walk at most `max_nodes` rows. A single WITH RECURSIVE CTE
+    that expands every qualifying neighbour and trims afterwards returns tens of thousands
+    of nodes for a two-hop walk from a hub, and exceeds the ClickHouse memory limit at
+    three hops on a graph of ~1.7M edges.
 
     entity_edges is plain MergeTree holding one raw row per observation
     (the write path inserts co_occur=1 each time; the engine never
@@ -1041,9 +1041,10 @@ async def _facts_path(input: FactsPathInput) -> FactsPathOutput:
     so "Alice's" finds "alice" and "error:Timeouts" finds "error:timeouts", and each
     side starts from every spelling a stored node can have for its name
     (`entity_spellings`): "repos" leaves from "repo" too, "Tomas" from a stored "toma".
-    `path` names the stored nodes, so it can start or end in such a spelling. Two names
-    with one canonical form are one entity, a zero-hop path; two that only offer each
-    other as a spelling ("Mars", "Mar") are two, each searched from its own form.
+    `path` names each node by its cluster's display name, so it can start or end in such
+    a spelling. Two names with one canonical form are one entity, a zero-hop path; two
+    that only offer each other as a spelling ("Mars", "Mar") are two, each searched from
+    its own form.
 
     A path over co-occurrence pairs crosses a pair only while a row stands behind it,
     as a walk follows it (`store.graph_support`), now and with `as_of`. Every path,
@@ -1083,7 +1084,7 @@ async def _path_between(input: FactsPathInput) -> FactsPathOutput:
         return ends
     if identity.display(a_text) == identity.display(b_text):
         # one canonical form, or one cluster: one entity, a zero-hop path
-        return ends.model_copy(update={"found": True, "path": [a_text]})
+        return ends.model_copy(update={"found": True, "path": [identity.display(a_text)]})
     return await _path_search(input, a_names, b_names, identity)
 
 
@@ -1095,7 +1096,9 @@ async def _path_search(
 ) -> FactsPathOutput:
     """The search of `_facts_path` between two different entities, each given as the
     names of its cluster, every spelling a stored node can have for them included, the
-    canonical form first. A name a person hides is crossed by no path."""
+    canonical form first. Each name a step reaches brings the other names of its
+    cluster, reached the same way, and `path` names each node by its cluster's display
+    name; `edges` keep the stored names. A name a person hides is crossed by no path."""
     from server.memory.domain import graph_path as gp
 
     a_text, b_text = a_spellings[0], b_spellings[0]
@@ -1155,10 +1158,12 @@ async def _path_search(
             rows = await ch.query_all(frontier_sql, params=at)
         if any(int(r.get("degree") or 0) > int(input.top_k_per_hop) for r in rows):
             trimmed = True
-        hidden = await identity_app.hidden_among(
-            identity, {str(r["dst"]) for r in rows}, op="facts.path", ch=ch
-        )
+        # Each name reached brings its cluster: one more read of the identity per step.
+        reached = {str(r["dst"]) for r in rows}
+        identity = await identity_app.widen(identity, reached, op="facts.path", ch=ch)
+        hidden = await identity_app.hidden_among(identity, reached, op="facts.path", ch=ch)
         new = gp.absorb(side, [r for r in rows if str(r["dst"]) not in hidden])
+        new = gp.join(side, {n: identity.names_for(n) for n in new})
         hops_explored += 1
         other = b if side is a else a
         hit = gp.meet(a, b, (n for n in new if n in other.visited))
@@ -1168,7 +1173,7 @@ async def _path_search(
                 entity_a=a_text,
                 entity_b=b_text,
                 found=True,
-                path=nodes,
+                path=[identity.display(n) for n in nodes],
                 edges=[
                     _PathEdge(
                         entity_a=e.entity_a,

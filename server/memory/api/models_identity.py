@@ -26,11 +26,13 @@ class IdentityEntry(BaseModel):
     asked: str
     # The namespace of the cluster; set when the read covers more than one namespace.
     namespace: str | None = None
-    # The name the cluster is shown under: the name a person's `same` kept, else the
-    # head of its joined names.
+    # The name the cluster is shown under: the name a person's newest `same` kept, else
+    # the head of its star with the highest summed graph degree; when that name is
+    # hidden, the visible member of highest graph degree.
     display_name: str
     # The stored names the read matched for it, at most 10: the asked name first, then
-    # by graph degree (the co-occurrence count Loom keeps per name).
+    # the display name, then by graph degree (the co-occurrence count Loom keeps per
+    # name), then the clusters of the asked name's other spellings.
     members_used: list[str] = Field(default_factory=list)
     # How many stored names the read matched for it.
     members_total: int = 0

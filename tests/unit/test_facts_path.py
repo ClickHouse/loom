@@ -272,6 +272,43 @@ async def test_two_names_that_offer_each_other_as_a_spelling_are_two_entities(
     assert out.found and out.path == [a, b] and out.hops == 1
 
 
+@pytest.mark.asyncio
+async def test_a_path_crosses_a_joined_middle_node(monkeypatch: pytest.MonkeyPatch) -> None:
+    # acme—ledger and general ledger—zed, with the map joining `general ledger` to
+    # `ledger` and no edge between the two: a walk crosses that cluster as one node, and
+    # so must a path. Fails when a step's frontier holds only the stored names it reached.
+    from server.memory.app import facts as facts_handlers
+    from server.memory.domain.entity_identity import MapRow
+    from server.memory.store import entity_identity
+
+    async def map_rows(*_a: Any, names: list[str], **_kw: Any) -> dict[str, MapRow]:
+        join = MapRow("general ledger", "ledger")
+        return {join.mention: join} if join.mention in names else {}
+
+    async def members_of(*_a: Any, heads: list[str], **_kw: Any) -> Any:
+        return ({"ledger": ["general ledger"]} if "ledger" in heads else {}), set()
+
+    monkeypatch.setattr(entity_identity, "map_rows", map_rows)
+    monkeypatch.setattr(entity_identity, "members_of", members_of)
+    ch = StubCH([[_row("acme", "ledger", 3)], [_row("zed", "general ledger", 2)]])
+    monkeypatch.setattr(facts_handlers, "get_client", lambda: ch)
+    out = await facts_handlers.handle_facts_path(_input(entity_a="Acme", entity_b="Zed"))
+    assert out.found and out.hops == 2
+    assert out.path == ["acme", "ledger", "zed"], "the middle node by its display name"
+    edges = [(e.entity_a, e.entity_b) for e in out.edges]
+    assert edges == [("acme", "ledger"), ("general ledger", "zed")], "edges keep stored names"
+    assert [p["frontier"] for _, p in ch.calls] == [["acme"], ["zed"]]
+
+
+def test_join_reaches_a_cluster_by_its_members_parent() -> None:
+    a = gp.Side(root="acme")
+    assert gp.absorb(a, [_row("acme", "ledger")]) == ["ledger"]
+    assert gp.join(a, {"ledger": ("ledger", "general ledger")}) == ["ledger", "general ledger"]
+    assert a.frontier == ["ledger", "general ledger"]
+    assert a.depth_of("general ledger") == 1
+    assert gp.chain_to_root(a, "general ledger")[0] == ["acme", "general ledger"]
+
+
 def test_a_side_starts_from_every_spelling_and_a_chain_ends_at_the_one_it_reached() -> None:
     a = gp.Side(root="repos", spellings=("repo",))
     assert a.frontier == ["repos", "repo"] and a.visited == {"repos", "repo"}
