@@ -475,9 +475,6 @@ def test_the_bootstrap_slice_stops_starting_rounds_at_the_budget_and_its_cursor_
         async def get_state(self, org: str, ns: str, key: str) -> str:
             return self.state.get(key, "")
 
-        async def get_states(self, org: str, ns: str, keys: list[str]) -> dict[str, str]:
-            return {k: self.state[k] for k in keys if k in self.state}
-
         async def set_state(
             self, org: str, ns: str, key: str, value: str, detail: str = ""
         ) -> None:
@@ -797,9 +794,6 @@ class _OwedRepo:
 
     async def get_state(self, org: str, ns: str, key: str) -> str:
         return ""
-
-    async def get_states(self, org: str, ns: str, keys: list[str]) -> dict[str, str]:
-        return {}
 
     async def set_state(self, org: str, ns: str, key: str, value: str) -> None:
         # a scan that reaches the last path stamps when it did; it moves no position

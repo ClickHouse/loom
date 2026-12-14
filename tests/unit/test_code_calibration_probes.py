@@ -689,7 +689,10 @@ def _calibrate_with(monkeypatch, documented, pool, *, size=24):
         written: dict[str, str] = {}
 
         async def get_state(self, org, ns, key):
-            return {"extractor_stamp_chunk": "chunks-at"}.get(key, "")
+            # The chunk stage converges while the probes are drawn: the stamp to record is
+            # the one the chunks were at before the units were read.
+            assert key == "extractor_stamp_chunk"
+            return "chunks-later" if reads else "chunks-at"
 
         async def set_state(self, org, ns, key, value, detail=""):
             self.written[key] = value
@@ -887,6 +890,7 @@ async def test_code_calibrate_falls_back_to_the_fixture_when_its_probes_do_not_s
     assert (result.probe_source, result.positives, result.distractors) == ("fixture", 6, 6)
     assert result.abstain_threshold == pytest.approx(0.27)
     assert insert.call_count == 1
+    assert admin.CodeRepo.written == {"calibration_source": "chunks-at"}
 
 
 async def test_calibration_units_pair_each_documented_chunk_with_its_doc_comment() -> None:
@@ -1021,7 +1025,7 @@ def test_python_doc_rows_are_split_once_per_file() -> None:
     _CountingSource.splits = 0
     pf = parse_python("pkg/mod.py", _CountingSource(src.encode()))
     assert sum(1 for s in pf.symbols if s.doc_span != (0, 0)) == 12
-    assert _CountingSource.splits <= 1  # once per file, not once per symbol
+    assert _CountingSource.splits == 1
 
 
 def test_domain_lane_registry_needs_no_app_package() -> None:

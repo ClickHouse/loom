@@ -1301,7 +1301,7 @@ The memory plane outside search/ask/extraction: writes, conflicts, lifecycle, wo
 | --- | --- | --- | --- | --- |
 | `LOOM_RECALIBRATION_ENABLED` | `bool` | `True` |  | Periodically re-run the embedder calibration probe so thresholds follow a silently revised embedder. Fake providers skip. |
 | `LOOM_RECALIBRATION_INTERVAL_SECONDS` | `int` | `604800` |  | Seconds between embedder calibration probes. |
-| `LOOM_CODE_CALIBRATION_ENABLED` | `bool` | `False` |  | Calibrate a code namespace once it is embedded and has no calibration under the served embedder (a first embed, or an embedder change), or holds a fixed-corpus one its chunks have outgrown (a new chunk-stage stamp); one namespace a pass. |
+| `LOOM_CODE_CALIBRATION_ENABLED` | `bool` | `False` |  | Calibrate a code namespace once it is embedded and has no calibration under the served embedder (a first embed, or an embedder change), or holds one recorded as taken from the fixed corpus that its chunks have outgrown (a new chunk-stage stamp); a row from before the record is kept. One namespace a pass. |
 | `LOOM_CODE_CALIBRATION_INTERVAL_SECONDS` | `int` | `3600` |  | Seconds between code calibration passes. |
 | `LOOM_REPAIR_SLICE_ROWS` | `int` | `50000` | live | Rows of loom.memory one step of a repair walk reads: the embedding worker's orphan scan, the entity extractor's backlog read and the integrity census walk every org's memories in slices of this many rows of the sort key, one slice a pass or step. |
 | `LOOM_REPAIR_WALK_INTERVAL_SECONDS` | `int` | `1800` | live | Seconds from the start of one repair walk to the start of the next. A walk over a small table ends within a few passes and the next waits out the rest; a longer walk starts the next at once. 0 = at once. |

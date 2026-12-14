@@ -645,9 +645,6 @@ def test_a_bootstrap_slice_held_at_a_file_leaves_its_cursor(monkeypatch, error) 
         async def get_state(self, org: str, ns: str, key: str) -> str:
             return ""
 
-        async def get_states(self, org: str, ns: str, keys: list[str]) -> dict[str, str]:
-            return {}
-
         async def set_state(self, org: str, ns: str, key: str, value: str, **k: Any) -> None:
             self.state[key] = value
 

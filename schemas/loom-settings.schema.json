@@ -904,7 +904,7 @@
         "code_calibration_enabled": {
           "default": false,
           "type": "boolean",
-          "description": "Calibrate a code namespace once it is embedded and has no calibration under the served embedder (a first embed, or an embedder change), or holds a fixed-corpus one its chunks have outgrown (a new chunk-stage stamp); one namespace a pass."
+          "description": "Calibrate a code namespace once it is embedded and has no calibration under the served embedder (a first embed, or an embedder change), or holds one recorded as taken from the fixed corpus that its chunks have outgrown (a new chunk-stage stamp); a row from before the record is kept. One namespace a pass."
         },
         "code_calibration_interval_seconds": {
           "default": 3600,

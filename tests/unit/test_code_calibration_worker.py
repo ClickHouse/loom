@@ -234,8 +234,9 @@ async def test_a_fixture_row_is_recalibrated_once_the_chunks_reach_the_running_s
     world: _World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The chunker fills the doc rows the namespace's own probes need: a row taken from the
-    fixed corpus before then, or written before its source was recorded, is tried again;
-    one taken from the fixed corpus at the running stamp, or from the namespace, is kept."""
+    fixed corpus before then is tried again; one taken from the fixed corpus at the
+    running stamp, from the namespace, or written before its source was recorded is kept,
+    so an upgrade does not queue every calibrated namespace ahead of those with no row."""
     running = stage_stamps()["chunk"]
     at = {
         "unrecorded": {"extractor_stamp_chunk": running},
@@ -250,7 +251,7 @@ async def test_a_fixture_row_is_recalibrated_once_the_chunks_reach_the_running_s
         _namespaces(monkeypatch, {ns: (0, 5)}, {ns: _stored(SERVED)}, index_state={ns: held})
         await _pass()
         calibrated += world.calibrated
-    assert calibrated == ["unrecorded", "before"]
+    assert calibrated == ["before"]
 
 
 async def test_one_namespace_is_calibrated_a_pass(

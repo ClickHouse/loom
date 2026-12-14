@@ -1493,9 +1493,6 @@ class _Pass(_RepoWithBlobs):
     async def get_state(self, org, ns, key):
         return ""
 
-    async def get_states(self, org, ns, keys):
-        return {}
-
     async def retire(self, _repo, _cfg, paths):
         self.tombstoned.extend(paths)
         self.rows3 = [r for r in self.rows3 if r[0] not in paths]

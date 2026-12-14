@@ -153,6 +153,10 @@ async def calibrate_namespace(org: str, ns: str) -> CodeCalibrateOutput:
     probed; the stored row stays."""
     from server.memory.app.embedder_calibration import persist_namespace_calibration
 
+    repo = CodeRepo()
+    # The chunk stamp the probes are drawn at, read before them: a chunk stage that
+    # converges during the calibration leaves a fixed-corpus row owed another try.
+    chunks_at = await repo.get_state(org, ns, "extractor_stamp_chunk")
     probes = await _namespace_probes(org, ns)
     source: Literal["namespace", "fixture"] = "namespace"
     if len(probes.distractors) < MIN_NAMESPACE_PROBES:  # each comes with a positive
@@ -165,10 +169,7 @@ async def calibrate_namespace(org: str, ns: str) -> CodeCalibrateOutput:
         calibration = await _probe(probes)
 
     await persist_namespace_calibration(org, ns, calibration)
-    repo = CodeRepo()
-    stamp = "namespace"
-    if source == "fixture":
-        stamp = await repo.get_state(org, ns, "extractor_stamp_chunk")
+    stamp = chunks_at if source == "fixture" else "namespace"
     await repo.set_state(org, ns, CALIBRATION_SOURCE_KEY, stamp)
     return CodeCalibrateOutput(
         noise_floor=calibration.noise_floor,

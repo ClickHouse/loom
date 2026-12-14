@@ -512,8 +512,9 @@ async def _steady_state(
     budget: PassBudget | None = None,
 ) -> None:
     """The walk every pass owes an entry whose first index exists: retiring the
-    paths its rules refuse, the reconcile heal, then the extractor re-chunk, each
-    in rounds that stop starting at the pass budget. The `embedding` → `ready` flip
+    paths its rules refuse, the queued dependents while reconciliation is off
+    (`_drain_pending_unscheduled`), the reconcile heal, then the extractor re-chunk,
+    each in rounds that stop starting at the pass budget. The `embedding` → `ready` flip
     runs after the cursors, in `_post_steps`."""
     for step in (_retire_refused, _drain_pending_unscheduled, _maybe_reconcile):
         await step(repo, cfg, head, result, budget=budget)
@@ -610,6 +611,15 @@ async def _settle_retired_dependents(
     return True
 
 
+def _report_retired(result: CodeIngestResult, cfg: Any, done: int, batch: int) -> None:
+    """Log a retirement batch; its failed tombstones go into the pass's errors."""
+    logger.info(
+        "code_ingest: %s: retired %d of %d paths the entry's rules refuse", cfg.label, done, batch
+    )
+    if done < batch:
+        result.errors.append(f"retire: {cfg.label}: {batch - done} of {batch} tombstones failed")
+
+
 def _retire_scan_due(after: str, done_at: str) -> bool:
     """A scan in progress resumes on the next pass; a new one starts once per
     `code_reconcile_interval_seconds`, so a settled namespace is read once an hour."""
@@ -647,9 +657,11 @@ async def _retire_refused(
     it can read, and no later commit need touch what it wrote. It reads the rules at
     `head` and the file rows in ordered pages of `path` (`code_reconcile_heal_per_pass`
     rows, the size of a batch it retires), and walks no commits. A pass retires at most
-    one such batch. The budget is checked before each page and each batch; when it or the
-    batch ends the scan, the position is saved in the namespace's state
-    (`_RETIRE_SCAN_KEY`) and the next pass resumes there. A scan that reaches the last
+    one such batch. The budget is checked before each page and each batch; when it, the
+    batch or a batch the cap cut short (refused paths left on the page) ends the scan,
+    the position is saved in the namespace's state
+    (`_RETIRE_SCAN_KEY`) and the next pass resumes there. The owed record and both marks
+    come from one read of the namespace's state. A scan that reaches the last
     path starts again from the first once `code_reconcile_interval_seconds` has passed
     (`_RETIRE_DONE_KEY`). A tombstone that fails is recorded in `result.errors`, and
     its path, still live and refused, is retried by the next scan; it does not count
@@ -659,14 +671,16 @@ async def _retire_refused(
     tombstone and before the dependents step left that record with no refused path to
     find, so the record is settled first, ahead of the scan."""
     try:
-        from server.code.app.index.dependents import read_owed
+        from server.code.app.index.dependents import owed_in
         from server.code.app.index.reconcile import owe_dependents
+        from server.code.domain.index.compiler_tiers import state_value
 
         size = max(1, int(settings.code_reconcile_heal_per_pass))
-        owed = await read_owed(repo, cfg.org, cfg.namespace)
-        marks = await repo.get_states(cfg.org, cfg.namespace, [_RETIRE_SCAN_KEY, _RETIRE_DONE_KEY])
-        saved = after = marks.get(_RETIRE_SCAN_KEY, "")
-        due = _retire_scan_due(after, marks.get(_RETIRE_DONE_KEY, ""))
+        # One read: the owed record and the scan's two marks are rows of the same state
+        state = await repo.all_state(cfg.org, cfg.namespace)
+        owed = owed_in(state)
+        saved = after = state_value(state, _RETIRE_SCAN_KEY)
+        due = _retire_scan_due(after, state_value(state, _RETIRE_DONE_KEY))
         if not due and not owed:
             return
         retired = 0
@@ -692,30 +706,23 @@ async def _retire_refused(
             if await _retire_spent(budget, keep, after, result, cfg, "retire@scan"):
                 return
             page = await repo.live_paths_page(cfg.org, cfg.namespace, after, size)
-            batch = [str(p) for p in page if not in_scope(str(p))][: size - retired]
+            refused = [str(p) for p in page if not in_scope(str(p))]
+            batch = refused[: size - retired]
             if batch:
                 if await _retire_spent(budget, keep, after, result, cfg, f"retire@0/{len(batch)}"):
                     return
                 await owe_dependents(repo, cfg, owed, batch)
                 done = await _tombstone_gone(repo, cfg, batch)
-                if len(done) < len(batch):
-                    result.errors.append(
-                        f"retire: {len(batch) - len(done)} of {len(batch)} tombstones failed"
-                    )
+                _report_retired(result, cfg, len(done), len(batch))
                 if not await _settle_retired_dependents(
                     repo, cfg, head, owed, result, budget, keep, after
                 ):
                     return
                 owed = {}
-                logger.info(
-                    "code_ingest: %s: retired %d of %d paths the entry's rules refuse",
-                    cfg.label,
-                    len(done),
-                    len(batch),
-                )
                 retired += len(done)
-                if retired >= size:
-                    # One heal batch a pass at most. The next pass reads this page again;
+                if retired >= size or len(batch) < len(refused):
+                    # One heal batch a pass at most, and a batch the cap cut short leaves
+                    # refused paths on the page: the next pass reads this page again, and
                     # the paths retired here have left it.
                     await keep(after)
                     return
