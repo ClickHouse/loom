@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 from server.cli import shell
+from tests.unit.login_session import empty_home, refreshes, sign_in
 
 
 def _jwt(claims: dict[str, Any]) -> str:
@@ -550,3 +551,52 @@ def test_json_agent_carries_the_stage_of_an_undecided_hit_and_the_event_of_an_ou
     assert third["event"] == _MERGED and "stage" not in third
     [taken_up] = envelope["taken_up_results"]
     assert (taken_up["stage"], taken_up["said_by"]) == ("undecided", "")
+
+
+def _bearers(monkeypatch: pytest.MonkeyPatch, accepts: str, hit: dict[str, Any]) -> list[str]:
+    """`memory.search` answers `hit` to the bearer `accepts` and 401 to any other; the
+    `Authorization` header of each request."""
+    import httpx
+
+    seen: list[str] = []
+
+    async def _post(self: Any, url: str, json: dict[str, Any], headers: Any) -> httpx.Response:
+        seen.append(headers.get("Authorization", ""))
+        if seen[-1] != f"Bearer {accepts}":
+            refusal = {"detail": {"code": "AUTH_INVALID", "message": "expired"}}
+            return httpx.Response(401, json=refusal)
+        return httpx.Response(200, json={"results": [hit]})
+
+    monkeypatch.setattr(httpx.AsyncClient, "post", _post)
+    return seen
+
+
+def test_a_sessions_401_is_refreshed_and_the_hits_print(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a search signed by a `loom login` session whose access token expired
+    ends with the 401, or is sent more than once after the refresh."""
+    stale = _jwt({"org": "acme"})
+    sign_in(empty_home(monkeypatch, tmp_path), default=("http://x", stale))
+    asked = refreshes(monkeypatch, "T2")
+    hit = {"memory_key": "kept", "content_excerpt": "found", "similarity": 0.9}
+    seen = _bearers(monkeypatch, "T2", hit)
+    assert shell._cmd_memory_search(_search_args(server_url=None, token=None, org="")) == 0
+    assert "kept" in capsys.readouterr().out
+    assert seen == [f"Bearer {stale}", "Bearer T2"] and len(asked) == 1
+
+
+def test_a_tokenless_401_says_to_sign_in(
+    tmp_path: Any, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    empty_home(monkeypatch, tmp_path)
+    seen = _bearers(monkeypatch, "T2", {})
+    assert shell._cmd_memory_search(_search_args(token=None)) == 1
+    assert capsys.readouterr().err.splitlines() == [
+        "  ✗ memory.search returned HTTP 401 AUTH_INVALID: expired",
+        "not signed in; run `loom login`",
+    ]
+    # A refused token is the server's line alone, and is not sent again.
+    assert shell._cmd_memory_search(_search_args(token="minted")) == 1
+    assert len(capsys.readouterr().err.splitlines()) == 1
+    assert seen == ["", "Bearer minted"]

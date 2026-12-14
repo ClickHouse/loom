@@ -356,6 +356,13 @@ export function resolveToken() {
   return tokenLookup().token;
 }
 
+/** Where a `tokenLookup` kind found the token, in words. */
+export function tokenSourceName(kind) {
+  if (kind === "config") return loomConfigPath();
+  if (kind === "file") return loomTokenPath();
+  return { env: "LOOM_API_KEY", agent: "the workload-token exchange", option: "the plugin's install option" }[kind];
+}
+
 // --- an agent with no Loom token of its own ------------------------------------
 // LOOM_CLIENT_ID names a workload trust (`loom bot create --agent-claim`), and
 // LOOM_WORKLOAD_TOKEN or LOOM_WORKLOAD_TOKEN_FILE holds the OIDC token the

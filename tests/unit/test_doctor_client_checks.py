@@ -40,8 +40,10 @@ TOKEN = _jwt(
 def _outside_any_checkout(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """client_checks reads Claude Code settings from the directory it runs in;
     a call without PWD reads none of the developer's own, nor the machine's
-    managed settings."""
+    managed settings, nor the code hook `loom install` put in the developer's
+    clients (found as `loom install` finds them, through HOME)."""
     monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("HOME", str(tmp_path))
     monkeypatch.setitem(dc._CLAUDE_MANAGED_DIRS, sys.platform, tmp_path / "managed")
     monkeypatch.setitem(dc._CLAUDE_MDM_DIRS, sys.platform, tmp_path / "mdm")
 

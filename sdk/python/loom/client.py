@@ -3652,6 +3652,31 @@ class OrgOps:
         """`org.get`."""
         return cast("_ops.Org", await self._agent.call("org.get", body, **options))
 
+    async def issuers_delete(
+        self, body: _ops.OrgIssuersDeleteBody | None = None, /, **options: Any
+    ) -> _ops.OrgIssuersDeleteOutput:
+        """`org.issuers.delete`."""
+        return cast(
+            "_ops.OrgIssuersDeleteOutput",
+            await self._agent.call("org.issuers.delete", body, **options),
+        )
+
+    async def issuers_get(
+        self, body: _ops.OrgIssuersGetBody | None = None, /, **options: Any
+    ) -> _ops.OrgIssuersOutput:
+        """`org.issuers.get`."""
+        return cast(
+            "_ops.OrgIssuersOutput", await self._agent.call("org.issuers.get", body, **options)
+        )
+
+    async def issuers_set(
+        self, body: _ops.OrgIssuersSetBody | None = None, /, **options: Any
+    ) -> _ops.OrgIssuersOutput:
+        """`org.issuers.set`."""
+        return cast(
+            "_ops.OrgIssuersOutput", await self._agent.call("org.issuers.set", body, **options)
+        )
+
     async def list(
         self, body: _ops.OrgListBody | None = None, /, **options: Any
     ) -> _ops.OrgListOutput:

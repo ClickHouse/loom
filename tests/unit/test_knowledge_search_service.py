@@ -193,8 +193,13 @@ async def test_shared_only_reads_no_user_document(monkeypatch: pytest.MonkeyPatc
     ]
 
     class Pools:
-        def ranked(self) -> list[ChunkHit]:
+        async def ranked(self) -> list[ChunkHit]:
             return ranked
+
+        async def read(self, served: list[ChunkHit], keep: Any) -> tuple[list[ChunkHit], int]:
+            # The rule that judges a hit taking a place keeps one hit per chunk too.
+            assert keep.func is pg_serving.keep_served_chunks
+            return served, 0
 
     async def collect(query: HybridSearchQuery, mode: str, **kw: Any) -> Pools:
         assert mode == "hybrid"

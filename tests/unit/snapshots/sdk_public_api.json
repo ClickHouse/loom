@@ -1965,6 +1965,18 @@
               "body",
               "options"
             ],
+            "issuers_delete": [
+              "body",
+              "options"
+            ],
+            "issuers_get": [
+              "body",
+              "options"
+            ],
+            "issuers_set": [
+              "body",
+              "options"
+            ],
             "list": [
               "body",
               "options"

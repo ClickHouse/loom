@@ -3071,11 +3071,14 @@ counts per repository ([agent use and session timelines](../code-index/agent-use
   would call, which lookup supplied the token and whether the MCP tools send that token
   to that server, whether the token is accepted and can write the namespace, capture
   batches that never reached the server, whether the checkout's instruction file
-  holds [the instruction block](#the-instruction-block) where it needs one, and why a prompt in this checkout
-  does or does not get code pointers ([the `pointers` check](#what-a-prompt-gets)). It
+  holds [the instruction block](#the-instruction-block) where it needs one, why a prompt in this checkout
+  does or does not get code pointers ([the `pointers` check](#what-a-prompt-gets)), and
+  the `code hook: …` lines: the index the code hook matched for the checkout, whether it
+  can tell which files are unchanged since the indexed commit, and the events waiting to
+  be posted ([a wrong answer from the index](../../guides/code-hook-wrong-answer.md)). It
   needs nothing but the plugin.
 - `loom doctor --client` (the operator CLI, from a source checkout or the server image)
-  adds the Claude Code and Codex wiring checks.
+  adds the Claude Code and Codex wiring checks and the same code hook lines.
 
 ## Troubleshooting
 

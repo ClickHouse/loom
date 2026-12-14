@@ -185,7 +185,7 @@ class Scripted:
 @pytest.fixture
 def server(monkeypatch: pytest.MonkeyPatch) -> Scripted:
     scripted = Scripted()
-    monkeypatch.setattr(knowledge_source, "resolve_token", lambda token: (token, "flag"))
+    monkeypatch.setattr(knowledge_source, "connect", lambda args: (args.token, "flag"))
     monkeypatch.setattr(knowledge_source, "refused_for_agent", lambda source: False)
     monkeypatch.setattr(cli, "post_op", scripted.post)
     monkeypatch.setattr(cli, "_sleep", scripted.sleeps.append)
@@ -606,3 +606,23 @@ def test_five_hundred_targets_with_refusals_and_a_server_that_stops_answering(
     )
     assert "stopped at memory k400 (agent -)" in streams.err
     assert "100 targets not called" in streams.err
+
+
+@pytest.mark.parametrize("argv", [["list"], ["run", "--all"], ["run", "a", "--kind", "memory"]])
+def test_a_tokenless_401_says_to_sign_in_once(
+    server: Scripted,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    argv: list[str],
+) -> None:
+    """Fails when a 401 to a call sent without a token ends the command with the refusal
+    alone, or says to sign in more than once."""
+    monkeypatch.setattr(knowledge_source, "connect", lambda args: ("", "none"))
+    unauthorized: Answer = (401, {"detail": {"code": "AUTH_REQUIRED", "message": "no token"}})
+    server.lists, server.runs = [unauthorized], {A: [unauthorized]}
+    assert _go([*argv, "--namespace", "docs", "--org", "acme", "--server-url", "http://x"]) == 1
+    shown = capsys.readouterr()
+    err = shown.err.splitlines()
+    assert err[0] == "not signed in; run `loom login`" and len(err) == 2
+    assert err[1].startswith("knowledge.schema_checks.") and "HTTP 401 AUTH_REQUIRED" in err[1]
+    assert shown.out == "" and len(server.calls) == 1

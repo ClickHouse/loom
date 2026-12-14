@@ -519,16 +519,19 @@ The `org_delete` worker sets both gauges at the end of each pass
 | `loom.org_delete.waiting_orgs` | gauge | orgs due for the ClickHouse delete past the 1,000 one pass names, left for the next pass                                   |
 | `loom.org_delete.stuck`        | gauge | deletions whose count still found rows after three rounds; each is named in a log line, and `loom org erase` runs it again |
 
-### Org sign-in connections
+### Org sign-in connections and token issuers
 
-Under the Postgres authority each process sets this gauge whenever it reads the set of
+Under the Postgres authority each process sets these gauges whenever it reads the set of
 orgs with an enabled sign-in connection
-([security](../../architecture/security.md#an-orgs-own-sign-in-connection)), with no
+([security](../../architecture/security.md#an-orgs-own-sign-in-connection)) or an enabled
+end-user token issuer of their own
+([security](../../architecture/security.md#an-orgs-own-end-user-issuers)), with no
 attributes.
 
-| Metric                       | Type  | Meaning                                                             |
-| ---------------------------- | ----- | ------------------------------------------------------------------- |
-| `loom.org_identity.sso_orgs` | gauge | orgs with an enabled sign-in connection, at the process's last read |
+| Metric                          | Type  | Meaning                                                                             |
+| ------------------------------- | ----- | ----------------------------------------------------------------------------------- |
+| `loom.org_identity.sso_orgs`    | gauge | orgs with an enabled sign-in connection, at the process's last read                 |
+| `loom.org_identity.issuer_orgs` | gauge | orgs with an enabled end-user token issuer of their own, at the process's last read |
 
 ### Session protection
 

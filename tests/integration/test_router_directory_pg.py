@@ -1280,9 +1280,9 @@ async def test_later_registration_reads_bounded_reservations_and_records_its_key
 async def test_later_registration_refuses_an_org_placed_in_another_cell(
     own_dsn: str,
 ) -> None:
-    """Attach refuses a configured or exact end-user org placed in another cell, and
-    another spelling of a configured one, so a pair that names one is refused before the
-    probe and under the lock, and no row is written."""
+    """Attach refuses a configured org placed in another cell, and another spelling of
+    one, so a pair that names one is refused before the probe and under the lock, and no
+    row is written."""
     import asyncpg
 
     first, dep = await _attaching_first(own_dsn)
@@ -1296,7 +1296,6 @@ async def test_later_registration_refuses_an_org_placed_in_another_cell(
         placed_why = f"org 'held' is placed in cell {first!r}"
         for over, why in (
             ({"configured_orgs": ["free", "held"]}, placed_why),
-            ({"end_user_orgs": ["held"]}, placed_why),
             (
                 {"configured_orgs": ["mixed"]},
                 "configured org 'mixed' is another spelling of org 'Mixed'",

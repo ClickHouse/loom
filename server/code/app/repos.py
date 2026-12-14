@@ -34,6 +34,13 @@ from server.operations.read_projection import project_rows
 
 logger = logging.getLogger(__name__)
 
+# The keys of a `code.repos` row a `fields` list never drops. `tier_health`, `groups`,
+# `default_branch` and `documents` always: a caller asking for one by name would get a
+# 422 from a replica of the build before it during a rolling upgrade.
+CODE_REPOS_ALWAYS: frozenset[str] = frozenset(
+    {"namespace", "tier_health", "groups", "default_branch", "documents"}
+)
+
 
 def repo_slug(value: str) -> str:
     """`owner/name`, lowercased, from a repository name or URL — the same reduction the
@@ -64,14 +71,7 @@ async def handle_code_repos(input: CodeReposInput) -> CodeReposOutput:
             out = await _resolve_candidates(input, slugs, out)
     await _stamp_groups(out)
     set_code_span_attributes(results=len(out), consumer=input.consumer)
-    # tier_health, groups and default_branch always: a caller asking for one by name would
-    # get a 422 from a replica of the build before it during a rolling upgrade
-    project_rows(
-        out,
-        CodeRepoSummary,
-        input.fields,
-        always=frozenset({"namespace", "tier_health", "groups", "default_branch"}),
-    )
+    project_rows(out, CodeRepoSummary, input.fields, always=CODE_REPOS_ALWAYS)
     return CodeReposOutput(repos=out)
 
 

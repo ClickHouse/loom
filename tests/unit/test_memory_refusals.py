@@ -1022,6 +1022,8 @@ class _Policy:
 
     def __init__(self, *values: str) -> None:
         self.rows = {p for value in values for p in fingerprint(value)}
+        # Each statement the Postgres check sent.
+        self.sent: list[str] = []
 
     def _lengths(self, longest: int) -> list[dict]:
         from server.memory.domain.refusals import ANCHOR
@@ -1035,6 +1037,16 @@ class _Policy:
         if any(kind == "anchor" and u <= longest for kind, u, _ in self.rows):
             sizes.add(0)
         return [{"units": u} for u in sorted(sizes)]
+
+    def _scope(self, longest: int) -> list[dict]:
+        """What the Postgres policy read finds: these refusals lie in the namespace's
+        own scope, which holds a row, its literal lengths and an anchor (size 0)."""
+        scope = {"held_kind": "namespace", "holder": ""}
+        rows = [{**scope, "kind": "value", "units": 0}] if self.rows else []
+        for r in self._lengths(longest):
+            kind = "anchor" if r["units"] == 0 else "literal"
+            rows.append({**scope, "kind": kind, "units": r["units"]})
+        return rows
 
     def _hits(self, anchors: list[str], longest: int) -> list[dict]:
         return [
@@ -1051,12 +1063,25 @@ class _Policy:
         return [{"found": 1}] if self.rows.intersection(params["candidates"]) else []
 
     async def fetch(self, sql, *args):
-        if "units::bigint" in sql:
-            return self._lengths(args[3])
-        return self._hits(args[4], args[3])
+        self.sent.append(sql)
+        if "loom.erasure_ledger" in sql:
+            return self._scope(args[3])
+        if "AS found" not in sql:
+            return []
+        # The namespace's legs of `_PG_PROBE` bind every fingerprint and every anchor.
+        kinds, units, digests, longest = args[11:15]
+        hits = [
+            {"found": False, "units": [hit["units"]], "digest": hit["anchor"]}
+            for hit in self._hits(args[20], longest)
+        ]
+        if self.rows.intersection(zip(kinds, units, digests, strict=True)):
+            hits.append({"found": True, "units": None, "digest": None})
+        return hits
 
     async def fetchval(self, sql, *args):
-        return 1 if self.rows.intersection(zip(args[3], args[4], args[5], strict=True)) else None
+        """No check sends one; a check that did still counts it."""
+        self.sent.append(sql)
+        return None
 
 
 @pytest.mark.parametrize("native", [False, True])
@@ -1081,6 +1106,30 @@ async def test_a_write_holding_no_deleted_value_passes_whatever_was_deleted(
     await check(store, [row(written)])
     with pytest.raises(ValidationError, match="refused"):
         await check(store, [row(f"{written} {values[-1]}")])
+
+
+async def test_the_postgres_check_reads_anchors_with_its_candidates():
+    """Inside the commit's lock hold the candidates statement also returns the anchors
+    the scope holds: after the policy read, a write that holds none of a long deleted
+    value sends one statement, and one that holds it sends that statement and its
+    passage probe."""
+    from server.core.errors import ValidationError
+    from server.memory.store import refusals as policy
+
+    deleted = _words(60, "d")
+    store = _Policy(deleted)
+
+    def row(text: str) -> dict:
+        return policy.content_policy_row({"org": "o", "namespace": "n"}, text)
+
+    written = " ".join(f"w{i % 977}" for i in range(3_000))
+    await policy.check_postgres(store, [row(written)])
+    assert len(store.sent) == 2
+    store.sent.clear()
+    # The deleted literal carries its mark, so only its anchor finds it.
+    with pytest.raises(ValidationError, match="refused"):
+        await policy.check_postgres(store, [row(f"{written} {deleted} {written}")])
+    assert len(store.sent) == 3
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")

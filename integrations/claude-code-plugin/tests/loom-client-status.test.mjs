@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
-import { hostEnv } from "./host-env.mjs";
+import { hostEnv, withEnv } from "./host-env.mjs";
 
 import { execFileSync } from "node:child_process";
 import http from "node:http";
@@ -87,8 +87,14 @@ test("status distinguishes an expired token, rejected bearer and viewer grant", 
 test("status reports stranded capture jobs without reading their contents", async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "loom-status-flush-"));
   try {
-    // A flusher job and a hook payload the recording launcher handed off.
-    for (const name of ["loom-flush-1790320000000-123.json", "loom-record-Stop-1790320000000-123.json"]) {
+    // A flusher job and a hook payload the recording launcher handed off count.
+    // A job of the code hook's events names only claims, which the idle sweep
+    // posts; the `code hook: reporting` line counts what waits.
+    for (const name of [
+      "loom-flush-1790320000000-123.json",
+      "loom-record-Stop-1790320000000-123.json",
+      "loom-code-events-job-1790320000000-123.json",
+    ]) {
       const job = path.join(dir, name);
       fs.writeFileSync(job, "sensitive content never read");
       fs.utimesSync(job, new Date(now - 900_000), new Date(now - 900_000));
@@ -99,6 +105,34 @@ test("status reports stranded capture jobs without reading their contents", asyn
     assert.equal(flush.grade, "WARN");
     assert.match(flush.detail, /^2 capture job\(s\) /);
     assert.equal(JSON.stringify(result).includes("sensitive content"), false);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test("the code hook's lines follow pointers, each named `code hook: <line>`", async () => {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-status-code-")));
+  try {
+    const { fetchImpl } = responses();
+    // The hook's own token lookup finds none here, so no principal line.
+    const none = { LOOM_API_KEY: undefined, LOOM_API_KEY_FILE: undefined, CLAUDE_PLUGIN_OPTION_TOKEN: undefined };
+    // `prompt_pack` off: a pointers line that sends no request.
+    const pointers = { setting: "off", root: dir, serverUrl };
+    const result = await withEnv(none, () =>
+      clientStatus({ serverUrl, token: token(), scope, now, fetchImpl, pointers, codeHook: { cwd: dir } }),
+    );
+    assert.deepEqual(result.checks.map((c) => c.name).slice(-4), [
+      "flush",
+      "pointers",
+      "code hook: checkout",
+      "code hook: reporting",
+    ]);
+    assert.deepEqual(result.checks.at(-2), {
+      name: "code hook: checkout",
+      grade: "PASS",
+      detail: "not inside a git checkout: the hook judges nothing here",
+    });
+    assert.equal(result.ok, true, "the code hook's lines never decide `ok`");
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }

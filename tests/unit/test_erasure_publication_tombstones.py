@@ -127,14 +127,18 @@ async def test_native_committed_history_delivers_after_point_deletion_but_not_er
         async def execute(self, *args):
             return None
 
-        async def fetch(self, *args):
-            return [{"units": 3}]
+        async def fetch(self, sql, *args):
+            if "AS found" in sql:
+                # A match wherever the probe binds a fingerprint ($3-$14).
+                return [{"found": True}] if any(args[2:14]) else []
+            # The policy read: `scope` holds a deleted value of the row's user ($3).
+            if not scope:
+                return []
+            holder = "" if scope == "namespace" else args[2][0]
+            return [{"held_kind": scope, "holder": holder, "kind": "value", "units": 0}]
 
         async def fetchval(self, sql, *args):
-            if "pg_try_advisory" in sql:
-                return True
-            erasure_only = "('identity','erased_identity')" not in sql
-            return bool(scope and (not erasure_only or scope != "identity"))
+            return "pg_try_advisory" in sql
 
     conn = Connection()
 
@@ -418,19 +422,20 @@ async def test_shared_canonical_retirement_cannot_recreate_erased_plaintext(
             async def execute(self, *args):
                 assert borrowed
 
-            async def fetch(self, *args):
+            async def fetch(self, sql, *args):
                 assert borrowed
-                return [{"units": 3}] if args[3] == (user or "-") else []
+                if "AS found" in sql:
+                    # A match wherever the probe binds a fingerprint ($3-$14).
+                    return [{"found": True}] if any(args[2:14]) else []
+                # The policy read: `scope` holds a deleted value of the row's user ($3).
+                if not scope or args[2] != [user or "-"]:
+                    return []
+                holder = "" if scope == "namespace" else user or "-"
+                return [{"held_kind": scope, "holder": holder, "kind": "value", "units": 0}]
 
-            async def fetchval(self, *args):
+            async def fetchval(self, sql, *args):
                 assert borrowed
-                if "pg_try_advisory" in args[0]:
-                    return True
-                return args[3] == (user or "-") and scope in {
-                    "namespace",
-                    "user_id",
-                    "erased_identity",
-                }
+                return "pg_try_advisory" in sql
 
         @asynccontextmanager
         async def transaction():

@@ -54,7 +54,11 @@ and projections, then the clauses the table below extracts:
 - **`PARTITION BY`** is most often a month of a timestamp (`toYYYYMM(ts)`,
   `toYYYYMM(created_at)`), which bounds merges and lets TTL drop whole parts;
   some registry-style tables partition by `org` or `(org, namespace)`, and many
-  small tables are not partitioned.
+  small tables are not partitioned. Under the Postgres memory authority the
+  memory tables and the tenant-partitioned tables without a vector index are
+  created with no partition key
+  ([partitioning](../architecture/clickhouse.md#partitioning-and-ttl));
+  `schema.sql` shows the ClickHouse authority's layout.
 - **`TTL`** is the schema-declared expiry. Most tables declare none: Loom keeps
   memory, knowledge and every other agent-written row until its writer deletes
   it. The TTLs the schema does declare sit on caches, traces, queues and

@@ -5,12 +5,15 @@ quotes the concept back) and a body that is not JSON."""
 
 from __future__ import annotations
 
+import argparse
+from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
 
 from server.cli import okf
+from tests.unit.login_session import empty_home, refreshes, sign_in
 
 
 def _client(handler: Any) -> okf._Client:
@@ -102,3 +105,67 @@ async def test_a_suite_refusal_is_counted_and_names_the_hash(
     assert sha not in str(refusal.message)[:200]
     okf._print_import_summary(n, args, "o", 2, 0, 0, prune_skipped=False)
     assert "1 failed (1 refused by a required suite)" in capsys.readouterr().out
+
+
+def _signed_in_client(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, accepts: set[str]
+) -> tuple[okf._Client, list[str]]:
+    """A client signed by a `loom login` session whose stored token is T1, against a
+    server that answers 200 to a bearer in `accepts` and 401 to any other."""
+    sign_in(empty_home(monkeypatch, tmp_path), default=("http://loom", "T1"))
+    args = argparse.Namespace()
+    token = okf._resolve_token(args)
+    seen: list[str] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen.append(req.headers.get("Authorization", ""))
+        if seen[-1].removeprefix("Bearer ") in accepts:
+            return httpx.Response(200, json={"status": "ok"})
+        return httpx.Response(401, json={"detail": {"code": "AUTH_INVALID", "message": "expired"}})
+
+    c = okf._Client(args.server_url, token)
+    c._c = httpx.AsyncClient(
+        base_url=args.server_url,
+        transport=httpx.MockTransport(handler),
+        headers={"Authorization": f"Bearer {token}"},
+    )
+    return c, seen
+
+
+async def test_a_sessions_401_is_refreshed_and_resent_once(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an import signed by a `loom login` session counts every write after
+    the access token expired as refused."""
+    c, seen = _signed_in_client(tmp_path, monkeypatch, {"T2"})
+    asked = refreshes(monkeypatch)
+    try:
+        assert await c.post("memory.set", {}) == {"status": "ok"}
+        assert await c.post("memory.set", {}) == {"status": "ok"}
+    finally:
+        await c.close()
+    assert seen == ["Bearer T1", "Bearer T2", "Bearer T2"] and len(asked) == 1
+
+
+async def test_a_second_401_is_the_refusal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    c, seen = _signed_in_client(tmp_path, monkeypatch, set())
+    asked = refreshes(monkeypatch)
+    try:
+        with pytest.raises(okf._OpRefused) as ei:
+            await c.post("memory.set", {})
+    finally:
+        await c.close()
+    assert ei.value.code == "AUTH_INVALID" and "HTTP 401" in str(ei.value)
+    assert seen == ["Bearer T1", "Bearer T2"] and len(asked) == 1
+
+
+def test_no_token_says_to_sign_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    empty_home(monkeypatch, tmp_path)
+    with pytest.raises(SystemExit) as refused:
+        okf._resolve_token(argparse.Namespace())
+    assert refused.value.code == 2
+    assert capsys.readouterr().err == (
+        "not signed in; run `loom login`, or pass --token or set LOOM_API_KEY\n"
+    )
