@@ -12,6 +12,7 @@ standard output in the text form. The server, the token and every refusal are
 from __future__ import annotations
 
 import argparse
+import os
 import shlex
 import sys
 from datetime import UTC, datetime
@@ -229,6 +230,12 @@ def _cmd_confirm(args: argparse.Namespace) -> int:
     if path is None:
         body["challenge_fingerprint"] = args.challenge_fingerprint
     else:
+        # Not echoed: a secret typed in place of a path arrives here. `os.path.exists`
+        # answers False where `Path.exists` raises with the value in its message (a
+        # value longer than a file's name), and True for a pipe, which is read.
+        if path != "-" and not os.path.exists(path):
+            print("--signing-secret-file: cannot read the file it names", file=sys.stderr)
+            return 2
         secret = _text_file(path, "--signing-secret-file")
         if secret is None:
             return 2

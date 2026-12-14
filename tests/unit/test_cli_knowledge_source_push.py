@@ -6,6 +6,7 @@ from __future__ import annotations
 import argparse
 import io
 import json
+import os
 import shlex
 import sys
 from pathlib import Path
@@ -46,7 +47,7 @@ CALLBACK = (
 )
 # A newline, a carriage return, an escape, a tab, a C1 control and the two Unicode
 # separators, and the line a terminal may print for them.
-HOSTILE = "Tide\ntables\r\x1b[2Jlamp\troom\x9bK log book"
+HOSTILE = "Tide\ntables\r\x1b[2Jlamp\troom\x9bK\u2028log\u2029book"
 CALMED = "Tide tables  [2Jlamp room K log book"
 
 
@@ -347,15 +348,24 @@ def test_confirm_reads_the_signing_secret_from_a_file_and_from_stdin(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when the secret is sent with the file's spaces or newline, when `-` does
-    not read standard input, or when a fingerprint is sent beside the secret."""
+    not read standard input, when a pipe the shell names is not read, or when a
+    fingerprint is sent beside the secret."""
     sent = _answers(monkeypatch, 200, ACTIVE | {"provider": "linear"})
     held = tmp_path / "secret"
     held.write_text(f" {SECRET}\n", encoding="utf-8")
     assert _run(_by_secret(str(held))) == 0
     monkeypatch.setattr(sys, "stdin", io.StringIO(f"{SECRET}\n"))
     assert _run(_by_secret("-")) == 0
+    # What `<(command)` hands a command: a path that names a pipe, not a regular file.
+    reader, writer = os.pipe()
+    os.write(writer, f"{SECRET}\n".encode())
+    os.close(writer)
+    try:
+        assert _run(_by_secret(f"/dev/fd/{reader}")) == 0
+    finally:
+        os.close(reader)
     body = {"op": OPS["confirm"], **SENT, "generation": GENERATION, "signing_secret": SECRET}
-    assert sent == [body, body]
+    assert sent == [body, body, body]
 
 
 def test_the_signing_secret_is_never_printed(
@@ -392,21 +402,25 @@ def test_a_secret_file_that_cannot_be_read_or_is_empty_sends_nothing(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """Fails when a confirmation is sent with no secret, or when a secret typed in
-    place of a file's path is sent as the secret."""
+    place of a file's path is sent as the secret or printed."""
     sent = _answers(monkeypatch, 200, ACTIVE)
     missing = str(tmp_path / "missing")
     assert _run(_by_secret(missing)) == 2
     out, err = capsys.readouterr()
-    assert out == "" and err.startswith(f"--signing-secret-file: cannot read {missing} (")
+    assert out == "" and err == "--signing-secret-file: cannot read the file it names\n"
     blank = tmp_path / "blank"
     blank.write_text("  \n", encoding="utf-8")
     assert _run(_by_secret(str(blank))) == 2
     out, err = capsys.readouterr()
     assert out == "" and err == f"--signing-secret-file: {blank} holds no secret\n"
-    # The flag's value is a path, whatever it looks like.
+    # The flag's value is a path, whatever it looks like: under the flag's own name,
+    # under the shorter spelling the parser completes, and longer than a file's name.
     monkeypatch.chdir(tmp_path)
-    assert _run(_by_secret(SECRET)) == 2
-    assert "--signing-secret-file: cannot read" in capsys.readouterr().err
+    shorter = [*_by_secret(SECRET)[:-2], "--signing-secret", SECRET]
+    for argv in (_by_secret(SECRET), shorter, _by_secret(SECRET * 20)):
+        assert _run(argv) == 2
+        err = capsys.readouterr().err
+        assert "--signing-secret-file: cannot read" in err and SECRET not in err
     assert sent == []
 
 
