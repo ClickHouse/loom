@@ -1234,6 +1234,7 @@ ORG_PICKS: dict[str, OrgPicks] = {
 # is no pick: a new Postgres claim cannot go unlisted.
 NOT_PICKS: dict[str, str] = {
     "server.core.idempotency.sweep_expired": "deletes expired keys",
+    "server.core.scan_slots.CLAIM_SQL": "takes a search permit for a request, no queued work",
     "server.erasure.store.pg_ledger.sweep": "deletes ledger rows by age",
     "server.knowledge.store.pg_documents.sweep_erasure_evidence": "deletes old evidence",
     "server.knowledge.store.pg_documents.sweep_settled": "deletes settled deliveries",
