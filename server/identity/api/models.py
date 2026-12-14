@@ -634,10 +634,11 @@ class _MineEntry(BaseModel):
     # role shown is the creator's. Restricted namespaces are never inherited
     # and never appear this way.
     inherited: bool = False
-    # True when the caller took the namespace up, so a session's context pack reads its
-    # guide and pinned memories; False when the caller reaches it and did not. None where
-    # nothing is judged: the kind is not `memory`, the status is not `active`, or the
-    # take-up state could not be read.
+    # True when the caller took the namespace up: a memory namespace's guide and pinned
+    # memories then reach a session's context pack, and a collection's documents the coding
+    # plugins' file hook. False when the caller reaches it and did not. None where nothing
+    # is judged: another kind, a collection or personal kind the knowledge fan-out does not
+    # read, a status that is not `active`, or a take-up state that could not be read.
     in_sessions: bool | None = None
 
 

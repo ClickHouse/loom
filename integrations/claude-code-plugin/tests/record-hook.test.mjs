@@ -649,6 +649,16 @@ test("mergedAnswer: the scripts' context as one answer, in their order; none wit
   assert.equal(mergedAnswer("UserPromptSubmit", []), null);
 });
 
+test("mergedAnswer: the host shows the switch's systemMessage, else the first script's", () => {
+  const answer = (text) => ({ hookSpecificOutput: { hookEventName: "PostToolUse", additionalContext: text } });
+  const notice = { systemMessage: "Docs are off." };
+  assert.deepEqual(mergedAnswer("PostToolUse", [answer("code"), notice, { systemMessage: "later" }]), {
+    systemMessage: "Docs are off.",
+    ...answer("code"),
+  });
+  assert.deepEqual(mergedAnswer("PostToolUse", [undefined, notice]), notice, "a notice with no context");
+});
+
 test("mergedAnswer: the gates that hold a stop as one block, each reason on its own line", () => {
   const block = (reason) => ({ decision: "block", reason });
   assert.deepEqual(mergedAnswer("Stop", [block("run the tests"), null, block("fix the key")]), {
@@ -1189,6 +1199,69 @@ test("a file whose memory comes after the hook stopped waiting for it is asked a
     });
     assert.equal(next.stderr, "");
     assert.match(next.stdout, /f stays pure/);
+  } finally {
+    await loom.close();
+    await removeSandbox(box);
+  }
+});
+
+/** Environment in which git's list of the checkout's Markdown (the
+ *  documents-off notice's probe) starts `ms` late. */
+function slowMarkdownList(box, ms) {
+  const preload = path.join(box.dir, "slow-markdown-list.cjs");
+  fs.writeFileSync(
+    preload,
+    `const cp = require("node:child_process");
+     const real = cp.execFile;
+     cp.execFile = (file, args, ...rest) => {
+       if (file !== "git" || !Array.isArray(args) || !args.includes("*.md")) return real(file, args, ...rest);
+       setTimeout(() => real(file, args, ...rest), ${ms});
+     };
+     require("node:module").syncBuiltinESMExports();\n`,
+  );
+  return preload;
+}
+
+test("a read whose documents probe outlives the hook's two seconds marks nothing shown: the next read shows it", async () => {
+  const box = sandbox();
+  changedCheckout(box);
+  indexed(box);
+  // Markdown Claude Code does not load by itself: the notice waits for git's list of it.
+  fs.writeFileSync(path.join(box.cwd, "README.md"), "# y\n");
+  execFileSync("git", ["add", "README.md"], { cwd: box.cwd });
+  const off = {
+    repo: "x/y",
+    repo_id: "0123456789",
+    state: "off",
+    can_enable: true,
+    notice: "Docs in x/y are not marked when their code changes.",
+    agent_note: "Only a person turns them on.",
+  };
+  // The file's answer comes at once, the list after the two seconds, and the
+  // test gate's answer holds the process past both.
+  const loom = await slowLoom({
+    replies: { "memory.for_file": { ...FOR_FILE, repository_documents: off }, "code.test_gate": TEST_GATE },
+    delays: { "code.test_gate": 2800 },
+  });
+  const read = payload("PostToolUse", box, {
+    session_id: "late-probe",
+    tool_input: { command: "cat src/app.py; sed -i s/0/1/ src/app.py" },
+  });
+  try {
+    const slow = `${unboundedOp(box, "code.test_gate").NODE_OPTIONS} --require ${slowMarkdownList(box, 2500)}`;
+    const late = await runLauncher(["PostToolUse"], env(box, loom.url, { NODE_OPTIONS: slow }), read);
+    assert.equal(late.stderr, "loom hook loom-file-context.mjs: Error: no answer within 2000 ms\n");
+    assert.match(context(late), /tests\/test_app\.py/);
+    assert.doesNotMatch(context(late), /f stays pure/);
+    assert.equal(JSON.parse(late.stdout).systemMessage, undefined);
+    assert.ok(await recorded(box), `left behind: ${handedOff(box)}`);
+    // The file is not one the session has seen, and the notice not one this machine has shown.
+    const next = await runLauncher(["PostToolUse"], env(box, loom.url), read, {
+      script: path.join(root, "hooks", "loom-file-context.mjs"),
+    });
+    assert.equal(next.stderr, "");
+    assert.equal(JSON.parse(next.stdout).systemMessage, off.notice);
+    assert.match(context(next), /f stays pure/);
   } finally {
     await loom.close();
     await removeSandbox(box);

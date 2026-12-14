@@ -221,6 +221,16 @@ def _heading_at(lines: list[str], i: int) -> tuple[int, str, str, int]:
     return 0, "", "", 1
 
 
+def heading_start(text: str, body_start: int) -> int:
+    """Where the heading over the section body starting at `body_start` (`Section.start`)
+    begins in `text`: its line, or for a setext heading its title line over the
+    underline."""
+    last = text.rfind("\n", 0, max(body_start - 1, 0)) + 1  # where its last line starts
+    if last and _SETEXT_UNDERLINE.match(text[last : body_start - 1]):
+        return text.rfind("\n", 0, last - 1) + 1
+    return last
+
+
 class _Opaque:
     """Which lines are inside a fenced code block or an HTML block, where a `#`
     or an underline is text, never a heading (CommonMark's block rules)."""
@@ -368,10 +378,10 @@ def frontmatter_end(text: str) -> int:
     return frontmatter_block(text)[2]
 
 
-def marker_lines(text: str) -> Iterator[tuple[int, str]]:
+def marker_lines(text: str, *, frontmatter: bool = True) -> Iterator[tuple[int, str]]:
     """(offset, line) of each MARKER_LINE outside fenced code and outside the frontmatter,
-    in text order."""
-    body_start = frontmatter_end(text)
+    in text order. `frontmatter=False` for a slice of a document, which opens with none."""
+    body_start = frontmatter_end(text) if frontmatter else 0
     offset = 0
     fence = ""
     for line in text.split("\n"):
@@ -385,12 +395,12 @@ def marker_lines(text: str) -> Iterator[tuple[int, str]]:
         offset += len(line) + 1
 
 
-def blank_markers(text: str) -> str:
+def blank_markers(text: str, *, frontmatter: bool = True) -> str:
     """`text` with each line `marker_lines` finds replaced by spaces (every character but
     the newline), so offsets are kept."""
     parts: list[str] = []
     end = 0
-    for offset, line in marker_lines(text):
+    for offset, line in marker_lines(text, frontmatter=frontmatter):
         parts += (text[end:offset], " " * len(line))
         end = offset + len(line)
     parts.append(text[end:])

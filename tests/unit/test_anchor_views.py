@@ -10,15 +10,17 @@ import json
 import time
 from collections.abc import Sequence
 from datetime import UTC, datetime
-from typing import Any, cast
+from typing import Any, Literal, cast
 
 import pytest
 
 from server.code.app.repo_scope import Repository
+from server.knowledge.api.models_anchors import MarkOut
 from server.knowledge.api.models_knowledge import KnowledgeListInput, KnowledgeOutlineInput
-from server.knowledge.app import anchor_views, anchoring, code_readers, document_reads
+from server.knowledge.app import anchor_views, anchoring, code_readers, document_reads, marks_read
 from server.knowledge.app.anchor_views import DocumentAnchors
 from server.knowledge.app.document_reads import _outline_output
+from server.knowledge.app.marks_read import DocumentMarks, PageMarks
 from server.knowledge.domain import anchor_grammar
 from server.knowledge.domain.anchor_grammar import (
     EXPLICIT_ANCHORS_MAX,
@@ -29,6 +31,7 @@ from server.knowledge.domain.anchor_grammar import (
 from server.knowledge.domain.anchor_rows import AnchorRow, anchor_row
 from server.knowledge.domain.chunking import chunk_document
 from server.knowledge.domain.frontmatter import read_frontmatter
+from server.knowledge.domain.marks import PartState
 from server.knowledge.domain.sections import DOCUMENT_KEY, SectionLookup, from_record
 from server.knowledge.store import document_parses
 from server.knowledge.store.documents import DocumentListRow, DocumentRow
@@ -130,11 +133,31 @@ def reads(monkeypatch: pytest.MonkeyPatch) -> set[str]:
     return readable
 
 
-async def _outline(found: DocumentAnchors, doc: DocumentRow | None = None) -> Any:
+async def _outline(
+    found: DocumentAnchors,
+    doc: DocumentRow | None = None,
+    marks: Sequence[tuple[str, MarkOut]] = (),
+) -> Any:
     doc = doc or _doc()
     chunks = chunk_document(doc.content, size=2_000, stride=2_000)
     query = KnowledgeOutlineInput(org="acme", namespace="docs", source_uri=doc.source_uri)
-    return await anchor_views.outline(_outline_output(query, doc.title, chunks), doc, chunks, found)
+    output = _outline_output(query, doc.title, chunks)
+    return await anchor_views.outline(output, doc, chunks, found, marks)
+
+
+def _mark(mark_id: str, cause: Literal["code", "source"] = "code") -> MarkOut:
+    state: PartState = "changed" if cause == "code" else "revised"
+    return MarkOut(
+        mark_id=mark_id,
+        cause=cause,
+        section="",
+        state=state,
+        demotes=True,
+        sorts_last=False,
+        change_readable=True,
+        since=T0,
+        changed_at=T0,
+    )
 
 
 async def test_a_reader_is_served_each_sections_anchors_with_their_code(reads: set[str]) -> None:
@@ -162,12 +185,51 @@ async def test_a_reader_is_served_each_sections_anchors_with_their_code(reads: s
         "",
         "file_no_names",
     )
-    assert [w.model_dump() for w in out.anchor_warnings] == [UNRESOLVED.as_json()]
+    assert [w.model_dump() for w in out.anchor_warnings] == [
+        UNRESOLVED.as_json() | {"text": f"`#gone_away` names no definition at {HEAD[:12]}"}
+    ]
     assert (out.scope_via, out.repositories, out.anchors_current) == (
         "trunk",
         ["acme/billing"],
         True,
     )
+
+
+async def test_an_entry_carries_its_sections_code_mark_and_the_document_the_others(
+    reads: set[str],
+) -> None:
+    """FR-16: a listed section's code mark goes on its entry; the document level's, a
+    built-from mark and a mark of a section no entry lists go in `document_marks`."""
+    found = _recorded()
+    keys = {e.title: e.section_key for e in (await _outline(found)).sections}
+    billing = _mark("m-billing")
+    marks = [
+        (DOCUMENT_KEY, _mark("m-document")),
+        (keys["Billing"], billing),
+        (keys["Guide"], _mark("m-built-from", cause="source")),
+        ("unlisted-section", _mark("m-unlisted")),
+    ]
+    out = await _outline(found, marks=marks)
+    assert {e.title: e.mark for e in out.sections} == {"Guide": None, "Billing": billing}
+    assert [m.mark_id for m in out.document_marks] == ["m-document", "m-built-from", "m-unlisted"]
+
+
+@pytest.mark.document_anchors
+async def test_the_outline_reads_its_marks_without_tracking_sections(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An outline names no tracking section, so its marks read skips them, as a get's."""
+    calls: list[tuple[str, Sequence[tuple[str, str]], bool]] = []
+
+    async def marks_for(
+        org: str, docs: Sequence[tuple[str, str]], *, tracking: bool = True
+    ) -> PageMarks:
+        calls.append((org, docs, tracking))
+        return PageMarks(org, {k: DocumentMarks(k, None, (), ()) for k in docs}, {}, {}, {})
+
+    monkeypatch.setattr(marks_read, "marks_for", marks_for)
+    assert await document_reads._outline_marks(_doc()) == []
+    assert calls == [("acme", [("docs", "doc://guide.md")], False)]
 
 
 async def test_anyone_else_is_served_the_same_anchors_without_code(reads: set[str]) -> None:
@@ -191,6 +253,7 @@ async def test_anyone_else_is_served_the_same_anchors_without_code(reads: set[st
         "#gone_away",
         "",
     )
+    assert warning.text == "`#gone_away` names no definition"  # its text names no commit
     assert hidden.repositories == []
 
 
@@ -265,6 +328,41 @@ def test_warning_details_that_name_no_code_are_served_to_everyone() -> None:
         "negation",
         HEAD,
     ]
+
+
+@pytest.mark.parametrize(
+    ("code", "detail", "text"),
+    [
+        ("symbol_unresolved", f"not_found@{HEAD}", "`x` names no definition"),
+        (
+            "symbol_unresolved",
+            f"ambiguous@{HEAD}",
+            "`x` names several definitions: write it with its file (`path#Name`)",
+        ),
+        (
+            "symbol_unresolved",
+            "ambiguous_repositories",
+            "`x` is defined in more than one of this document's repositories, so it is not "
+            "tracked: write it with its file (`path#Name`)",
+        ),
+        ("glob_matches_nothing", HEAD, "x matches no file"),
+        (
+            "glob_matches_nothing",
+            "ambiguous_repositories",
+            "`x` matches files in more than one of this document's repositories, so it is not "
+            "tracked",
+        ),
+    ],
+)
+def test_a_withheld_detail_keeps_its_reason_in_the_text(
+    code: anchor_grammar.WarningCode, detail: str, text: str
+) -> None:
+    """Fails when a caller who does not read the scope's repositories is served the commit,
+    or a sentence the withheld detail contradicts (an ambiguous name as one with no
+    definition)."""
+    warning = AnchorWarning(code, "x", "inline", "", detail)
+    (served,) = anchor_views.warnings_served([warning], reads_scope=False)
+    assert (served.detail, served.text) == ("", text)
 
 
 def test_tombstoned_rows_are_never_served() -> None:
@@ -481,9 +579,7 @@ async def test_derived_rows_and_their_bounds_go_only_to_a_reader_of_the_scope(
         ("automatic", "refund"),
         ("frontmatter", "src/billing.py"),
     }
-    assert [w.model_dump() for w in shown.anchor_warnings] == [
-        w.as_json() for w in [UNRESOLVED, *BOUNDS]
-    ]
+    assert shown.anchor_warnings == [anchor_views.warning_out(w) for w in [UNRESOLVED, *BOUNDS]]
 
 
 async def test_a_list_row_counts_the_bounds_of_derived_rows_only_for_a_reader_of_the_scope(

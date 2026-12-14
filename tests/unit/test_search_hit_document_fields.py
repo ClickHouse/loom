@@ -166,7 +166,9 @@ async def test_one_document_read_serves_the_page_and_synced_from(
     sql = " ".join(read.sql.split())
     assert "(namespace, source_uri) IN {addresses:Array(Tuple(String, String))}" in sql
     assert "org = {org:String}" in sql and "superseded_at IS NULL" in sql
-    selected = sql.split(" FROM ")[0]
+    selected = {c.strip() for c in sql.split(" FROM ")[0].removeprefix("SELECT ").split(",")}
+    # the text's hash decides whether the parse record is current; the text is not read
+    assert "content_sha256" in selected
     assert "content" not in selected and "embedding" not in selected
     by_uri = {h.source_uri: h for h in out.results}
     assert by_uri[COPY].title == "Page one"
@@ -187,10 +189,9 @@ async def test_one_document_read_serves_the_page_and_synced_from(
 async def test_a_search_that_serves_no_hit_reads_no_document(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Fails when a search whose caller serves no hit and no guidance of one
-    (`document_fields` off with `source_states` off: the passages `memory.ask` reads,
-    and the hits it picks whole documents from) pays the page's document read or the
-    sync state read."""
+    """Fails when a search whose caller serves no hit (`document_fields` off: the
+    passages `context.pack` and `memory.ask` read, and the hits `memory.ask` picks
+    whole documents from) pays the page's document read or the sync state read."""
     copy = _document(
         "team",
         COPY,
@@ -206,36 +207,6 @@ async def test_a_search_that_serves_no_hit_reads_no_document(
         document_fields=False,
     )
     assert ch.calls == []
-    assert [(h.title, h.source_link, h.source_modified_at, h.synced_from) for h in out.results] == [
-        ("", None, None, None)
-    ] * 2
-
-
-async def test_a_search_that_asks_for_source_states_reads_only_its_copies(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Fails when a search whose caller serves its hits' guidance and none of their
-    fields (`document_fields` off, `source_states` on: the passages of `context.pack`)
-    reads the document of a hit that can be no worker's copy, reads no document at all,
-    or fills a field it does not serve."""
-    copy = _document(
-        "team",
-        COPY,
-        "Page one",
-        actor=SYNC_WORKER_ACTOR,
-        source_name="notes",
-        source_document_id="page-1",
-    )
-    ch = _store(monkeypatch, [copy, _document("lab", "docs/rota.md", "Lab rota")])
-    out = await _search(
-        monkeypatch,
-        [_chunk("team", COPY, "imported"), _chunk("lab", "docs/rota.md")],
-        document_fields=False,
-        source_states=True,
-    )
-    (read,) = ch.statements("loom.documents")
-    assert read.params == {"org": ORG, "addresses": [("team", COPY)]}
-    assert len(ch.calls) == 2  # the copy's document, then its source's sync state
     assert [(h.title, h.source_link, h.source_modified_at, h.synced_from) for h in out.results] == [
         ("", None, None, None)
     ] * 2

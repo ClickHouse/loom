@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from loom.errors import LoomError
+from loom.ops import CodeLink, PartOut, TextOwner, UseGuidance
 
 if TYPE_CHECKING:
     from loom.agent import Agent
@@ -40,6 +41,24 @@ class SearchHit:
     title: str = ""
     source_link: str | None = None
     source_modified_at: str | None = None
+    # The worst state of the code the hit's section describes, as on memory hits: `fresh`,
+    # `moved`, `changed`, `unresolved`, `missing`, or `unknown` when Loom could not check
+    # its repository or read its marks; '' when the section tracks no code.
+    code_state: str = ""
+    # The commit that put `code_state` at `changed`, `unresolved` or `missing`, and the
+    # commit its worst anchor was anchored at; '' otherwise.
+    code_changed_since: str = ""
+    code_rev: str = ""
+    # The section's anchors whose code is now at another path or name.
+    code_moved: list[CodeLink] = field(default_factory=list)
+    # Every anchor of the section that left fresh: state, change kind, commits, new place.
+    stale_anchors: list[PartOut] = field(default_factory=list)
+    # What changed, where to fix the text and what to check; '' when nothing does.
+    stale_note: str = ""
+    # Where the document's text is changed; None when the server named no place.
+    text_owner: TextOwner | None = None
+    # What to do before relying on the hit; None when the server sent no guidance.
+    use_guidance: UseGuidance | None = None
 
 
 @dataclass(frozen=True)
@@ -52,12 +71,13 @@ class SearchPage:
     - `coverage`: what an answer to `known_as_of` covers; None without it. Send
       `known_as_of` with `order="relevance"`: the server refuses it with an order by date.
     - `vector_methods`, `lexical_methods`: what ranked each leg.
+    - `code_note`: what the hits' code states compare; '' when no hit names code.
     - `degraded`: what the read fell back on or left out.
     - `raw`: the answer as the server sent it, for every other field (`reranked_by`,
       `embedding_model`, `namespaces_skipped`, `stale_dropped`, `vector_index_skipped`,
       `tie_shortlisted_legs`, `ignored_args`). `raw["results"][i]` is the wire hit that
-      `hits[i]` was built from, with its `revision`, `score`, `use_guidance` and
-      `synced_from`. Not compared and not printed."""
+      `hits[i]` was built from, with its `revision`, `score` and `synced_from`. Not
+      compared and not printed."""
 
     hits: list[SearchHit]
     next_cursor: str | None = None
@@ -66,6 +86,7 @@ class SearchPage:
     vector_methods: tuple[str, ...] = ()
     lexical_methods: tuple[str, ...] = ()
     degraded: tuple[str, ...] = ()
+    code_note: str = ""
     raw: dict[str, Any] = field(default_factory=dict, compare=False, repr=False)
 
 
@@ -84,6 +105,14 @@ def _hit(payload: dict[str, Any]) -> SearchHit:
         title=str(payload.get("title") or ""),
         source_link=payload.get("source_link") or None,
         source_modified_at=payload.get("source_modified_at") or None,
+        code_state=str(payload.get("code_state") or ""),
+        code_changed_since=str(payload.get("code_changed_since") or ""),
+        code_rev=str(payload.get("code_rev") or ""),
+        code_moved=list(payload.get("code_moved") or ()),
+        stale_anchors=list(payload.get("stale_anchors") or ()),
+        stale_note=str(payload.get("stale_note") or ""),
+        text_owner=payload.get("text_owner") or None,
+        use_guidance=payload.get("use_guidance") or None,
     )
 
 
@@ -782,5 +811,6 @@ class KnowledgeClient:
             vector_methods=tuple(str(x) for x in (result.get("vector_methods") or ())),
             lexical_methods=tuple(str(x) for x in (result.get("lexical_methods") or ())),
             degraded=tuple(str(x) for x in (result.get("degraded") or ())),
+            code_note=str(result.get("code_note") or ""),
             raw=result,
         )

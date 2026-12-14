@@ -53,6 +53,10 @@ def test_the_body_org_follows_flag_then_token_then_dev(
         search_mode="bm25_hybrid",
         namespace_scope=None,
         reviewed_only=False,
+        tags=None,
+        memory_type=None,
+        explain=False,
+        json=False,
         json_agent=False,
     )
     assert shell._cmd_memory_search(args) == 0
@@ -144,6 +148,10 @@ def _search_args(**more: Any) -> argparse.Namespace:
         "search_mode": "bm25_hybrid",
         "namespace_scope": None,
         "reviewed_only": False,
+        "tags": None,
+        "memory_type": None,
+        "explain": False,
+        "json": False,
         "json_agent": False,
     }
     return argparse.Namespace(**{**base, **more})
@@ -181,7 +189,12 @@ def test_namespace_scope_is_sent_and_the_hits_print_under_their_namespace(
     hits or without its namespace and writer, when a home search with no hit returns
     before the taken-up hits print, or when a stored control character reaches the
     terminal."""
-    home = {"memory_key": "mine", "content_excerpt": "my note", "similarity": 0.9}
+    home = {
+        "memory_key": "mi\rne",
+        "source": "chat\x07log",
+        "content_excerpt": "my\tnote\x1b[2J",
+        "similarity": 0.9,
+    }
     taken = [
         _taken_up_hit("team-a", "rules/lint", "human:ada@example.com", "Run make\nlint.\x1b[2J"),
         _taken_up_hit("team-b", "rules/test", "", "Run the tests."),
@@ -192,8 +205,8 @@ def test_namespace_scope_is_sent_and_the_hits_print_under_their_namespace(
     assert sent[0]["namespace_scope"] == "taken_up"
     assert capsys.readouterr().out.splitlines() == [
         "  1 hit(s) for 'secret query text':",
-        "   1. mine  (sim=0.900)",
-        "      my note",
+        "   1. [chat log] mi ne  (sim=0.900)",
+        "      my note [2J",
         "  From team-a (taken up):",
         "   1. rules/lint  (sim=0.500)  by human:ada@example.com",
         "      Run make lint. [2J",
@@ -311,19 +324,31 @@ def test_reviewed_only_is_sent(
     assert "bodies" not in sent[1]
 
 
+@pytest.mark.parametrize(
+    "left_out",
+    [
+        {},
+        {"degraded": ["rerank: input_order_kept (ReadTimeout)"], "namespaces_skipped": ["team-c"]},
+    ],
+)
 @pytest.mark.parametrize("json_agent", [False, True])
 def test_an_ignored_reviewed_only_prints_no_hit_and_exits_1(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], json_agent: bool
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    json_agent: bool,
+    left_out: dict[str, Any],
 ) -> None:
     """A server that does not know the field answers unfiltered hits and names the field
-    in `ignored_args`. Fails when the command prints one of them or exits 0."""
+    in `ignored_args`. Fails when the command prints one of them or exits 0, or prints
+    what else the unfiltered answer left out."""
     hit = {"memory_key": "unreviewed", "content_excerpt": "nobody checked", "similarity": 0.9}
-    _answering(monkeypatch, {"results": [hit], "ignored_args": ["reviewed_only"]})
+    _answering(monkeypatch, {"results": [hit], "ignored_args": ["reviewed_only"], **left_out})
     args = _search_args(reviewed_only=True, json_agent=json_agent)
     assert shell._cmd_memory_search(args) == 1
     printed = capsys.readouterr()
     assert printed.err.strip() == "this server did not apply --reviewed-only"
     assert "unreviewed" not in printed.out and "nobody checked" not in printed.out
+    assert "team-c" not in printed.out and "input_order_kept" not in printed.out
     if json_agent:
         envelope = json.loads(printed.out)
         assert envelope["error"] == "this server did not apply --reviewed-only"
@@ -406,6 +431,15 @@ def test_the_human_output_prints_the_dispute_items(
         "   2. definition/b  (sim=0.800)",
         f"      {lead} ninety days",
     ]
+    # The lead of a hit's own excerpt quotes stored text: a control character in it is a space.
+    hit = _disputed_hit()
+    hit["use_guidance"]["definition_dispute"]["names"] = ["active\x07user"]
+    _answering(monkeypatch, {"results": [hit, other]})
+    assert shell._cmd_memory_search(_search_args()) == 0
+    assert capsys.readouterr().out.splitlines()[-1] == (
+        '      DISPUTED with definition/a (name "active user"): none is preferred, so show '
+        "both or ask which applies. ninety days"
+    )
 
 
 def test_the_human_output_says_when_a_dispute_may_not_show_every_definition(
@@ -600,3 +634,288 @@ def test_a_tokenless_401_says_to_sign_in(
     assert shell._cmd_memory_search(_search_args(token="minted")) == 1
     assert len(capsys.readouterr().err.splitlines()) == 1
     assert seen == ["", "Bearer minted"]
+
+
+_SEARCH = ["memory-search", "--namespace", "n", "--query", "q"]
+_PLAIN = {"memory_key": "mine", "content_excerpt": "my note", "similarity": 0.5}
+_PASS_A_NAMESPACE = "  Pass a namespace above as --namespace to search it."
+
+
+def test_the_three_flags_reach_the_body(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when `--tag`, `--type` or `--explain` does not parse, does not reach the
+    request under the op's field name, makes a body `memory.search` refuses, or when a
+    search without them sends one of the three keys."""
+    from server.memory.api.models_search import MemorySearchInput
+
+    flags = ["--tag", "a", "--tag", "b", "--type", "decision", "--explain"]
+    parsed = _parser().parse_args([*_SEARCH, *flags])
+    assert (parsed.tags, parsed.memory_type, parsed.explain) == (["a", "b"], "decision", True)
+    plain = _parser().parse_args(_SEARCH)
+    assert (plain.tags, plain.memory_type, plain.explain) == (None, None, False)
+
+    sent = _answering(monkeypatch, {"results": []})
+    args = _search_args(tags=["a", "b"], memory_type="decision", explain=True)
+    assert shell._cmd_memory_search(args) == 0
+    assert sent[0]["tags"] == ["a", "b"]
+    assert (sent[0]["memory_type"], sent[0]["explain"]) == ("decision", True)
+    MemorySearchInput.model_validate(sent[0])
+    assert shell._cmd_memory_search(_search_args()) == 0
+    assert not {"tags", "memory_type", "explain"} & set(sent[1])
+
+
+def test_skipped_namespaces_print_one_line_each_after_the_hits(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a namespace the search did not read is not named after the taken-up
+    section, when a control character in a name reaches the terminal, when more than 20
+    names print, or when an entry that is no string, or a value that is no list, prints."""
+    taken = [_taken_up_hit("team-a", "rules/lint", "", "Run make lint.")]
+    skipped = ["team-c", "team\x1b[2J-d"]
+    _answering(
+        monkeypatch, {"results": [], "taken_up_results": taken, "namespaces_skipped": skipped}
+    )
+    assert shell._cmd_memory_search(_search_args(namespace_scope="taken_up")) == 0
+    printed = capsys.readouterr()
+    assert printed.out.splitlines()[-5:] == [
+        "   1. rules/lint  (sim=0.500)",
+        "      Run make lint.",
+        "  Not searched: team-c",
+        "  Not searched: team [2J-d",
+        _PASS_A_NAMESPACE,
+    ]
+    assert printed.err == ""
+
+    names = [f"team-{i}" for i in range(23)]
+    _answering(
+        monkeypatch, {"results": [_PLAIN], "namespaces_skipped": [*names[:5], 7, *names[5:]]}
+    )
+    assert shell._cmd_memory_search(_search_args()) == 0
+    assert capsys.readouterr().out.splitlines()[3:] == [
+        *[f"  Not searched: {name}" for name in names[:20]],
+        "  and 3 more",
+        _PASS_A_NAMESPACE,
+    ]
+
+    _answering(monkeypatch, {"results": [], "namespaces_skipped": "team-c"})
+    assert shell._cmd_memory_search(_search_args()) == 0
+    assert capsys.readouterr().out == "  (no hits)\n"
+
+
+def test_skipped_namespaces_print_when_nothing_matched(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when an answer with no hit returns before it names the namespaces that were
+    not read: "nothing matches there" and "it was not read" would print alike."""
+    _answering(monkeypatch, {"results": [], "namespaces_skipped": ["team-c"]})
+    assert shell._cmd_memory_search(_search_args(namespace_scope="taken_up")) == 0
+    assert capsys.readouterr().out.splitlines() == [
+        "  (no hits)",
+        "  Not searched: team-c",
+        _PASS_A_NAMESPACE,
+    ]
+
+
+_NEAREST = ": the hits below are the nearest memories, not matches."
+_LOW = "top similarity 0.12 is below 0.30"
+
+
+@pytest.mark.parametrize(
+    ("results", "reason", "first"),
+    [
+        ([_PLAIN], _LOW, f"  No confident match ({_LOW}){_NEAREST}"),
+        ([], _LOW, f"  No confident match ({_LOW})."),
+        ([_PLAIN], "", f"  No confident match{_NEAREST}"),
+        ([], "", "  No confident match."),
+        # cut at 200 characters, on one line
+        ([], "x" * 150 + "\n" + "y" * 149, f"  No confident match ({'x' * 150} {'y' * 49})."),
+    ],
+)
+def test_an_abstaining_answer_says_so_before_the_hits(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    results: list[dict[str, Any]],
+    reason: str,
+    first: str,
+) -> None:
+    """Fails when the hits of an abstaining answer print as matches: without the line
+    before them, with a reason that spans lines or passes 200 characters, with an empty
+    parenthesis, or when an answer that does not abstain prints the line."""
+    answer = {"results": results, "abstain": True, "abstain_reason": reason}
+    _answering(monkeypatch, answer)
+    assert shell._cmd_memory_search(_search_args()) == 0
+    out = capsys.readouterr().out.splitlines()
+    assert out[0] == first
+    assert out[1] == ("  1 hit(s) for 'secret query text':" if results else "  (no hits)")
+    _answering(monkeypatch, {**answer, "abstain": False})
+    assert shell._cmd_memory_search(_search_args()) == 0
+    assert "No confident match" not in capsys.readouterr().out
+
+
+def test_notes_go_to_standard_error_after_the_text(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a field the server did not apply or a degraded entry is not printed,
+    is printed among the hits, changes the exit code, differs from the wording the SDK's
+    commands print (`loom.cli_output.notes`), or carries a control character."""
+    from loom.cli_output import notes
+
+    answer = {
+        "results": [_PLAIN],
+        "degraded": ["rerank: input_order_kept (ReadTimeout)", "graph: skipped (Timeout)"],
+        "ignored_args": ["tagz", "explain_all"],
+        "did_you_mean": {"tagz": "tags"},
+    }
+    _answering(monkeypatch, answer)
+    assert shell._cmd_memory_search(_search_args()) == 0
+    printed = capsys.readouterr()
+    lines = [
+        "not applied by the server: tagz (did you mean tags?), explain_all",
+        "degraded: rerank: input_order_kept (ReadTimeout)",
+        "degraded: graph: skipped (Timeout)",
+    ]
+    assert printed.err.splitlines() == lines == notes(answer)
+    assert "not applied" not in printed.out and "degraded" not in printed.out
+    assert printed.out.splitlines()[-1] == "      my note"
+
+    _answering(monkeypatch, {"results": [], "degraded": ["rerank:\x1b[2J kept", 7]})
+    assert shell._cmd_memory_search(_search_args()) == 0
+    assert capsys.readouterr().err == "degraded: rerank: [2J kept\n"
+
+
+def test_explain_prints_why_under_each_hit(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `--explain` prints no reason under a hit that has one, prints it
+    anywhere but as the hit's last line, prints a line for a hit with nothing to
+    explain, words it otherwise than `loom_search` does, or when a search without the
+    flag prints one."""
+    disputed = _disputed_hit()
+    disputed["use_guidance"]["definition_dispute"]["incomplete"] = True
+    disputed |= {
+        "explanation": "key_match",
+        "score_components": {"rerank_delta": 3, "date_proximity_boost": 0.12},
+    }
+    taken = {
+        **_taken_up_hit("team-a", "rules/lint", "", "Lint first."),
+        "score_components": {"foreign": 1.0},
+    }
+    answer = {"results": [disputed, _PLAIN], "taken_up_results": [taken]}
+    sent = _answering(monkeypatch, answer)
+    assert shell._cmd_memory_search(_search_args(explain=True)) == 0
+    assert sent[0]["explain"] is True
+    out = capsys.readouterr().out.splitlines()
+    # under a disputed definition: after its items and the note that ends the last of them
+    assert out[4].startswith("      - [definition/c by=unknown] ")
+    assert out[4].endswith(" (disputed: the definitions of this name may not all be shown in full)")
+    assert out[5:] == [
+        "      why: key_match, reranked+3, date+0.12",
+        "   2. mine  (sim=0.500)",
+        "      my note",
+        "  From team-a (taken up):",
+        "   1. rules/lint  (sim=0.500)",
+        "      Lint first.",
+        "      why: foreign+1.00",
+    ]
+    assert shell._cmd_memory_search(_search_args()) == 0
+    assert "explain" not in sent[1]
+    plain = capsys.readouterr().out.splitlines()
+    assert plain == [line for line in out if "why:" not in line]
+
+
+def test_json_agent_carries_what_the_answer_left_out(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the envelope drops what the answer says it skipped, could not answer
+    with confidence, fell back on or did not apply, prints a note on standard error
+    beside it, changes for an answer with none of them, or, under `--explain`, gives a
+    hit no `why`."""
+    explained = {**_PLAIN, "explanation": "key_match"}
+    left_out = {
+        "namespaces_skipped": ["team-c"],
+        "abstain": True,
+        "abstain_code": "below_threshold",
+        "abstain_reason": _LOW,
+        "degraded": ["rerank: input_order_kept (ReadTimeout)"],
+        "ignored_args": ["tagz"],
+    }
+    answer = {"results": [explained], **left_out, "did_you_mean": {"tagz": "tags"}}
+    _answering(monkeypatch, answer)
+    assert shell._cmd_memory_search(_search_args(json_agent=True)) == 0
+    printed = capsys.readouterr()
+    envelope = json.loads(printed.out)
+    five = ["command", "query", "namespace", "results", "taken_up_results"]
+    assert list(envelope) == [*five, *left_out]
+    assert {name: envelope[name] for name in left_out} == left_out
+    assert "why" not in envelope["results"][0]
+    assert printed.err == ""
+
+    # An answer that left nothing out prints the five keys, byte for byte.
+    nothing = {"abstain": False, "abstain_reason": "", "degraded": [], "namespaces_skipped": []}
+    _answering(monkeypatch, {"results": [_PLAIN], **nothing})
+    assert shell._cmd_memory_search(_search_args(json_agent=True)) == 0
+    hit = {
+        "memory_key": "mine",
+        "content": "my note",
+        "similarity": 0.5,
+        "source": "fact",
+        "temporal_anchor": "",
+        "namespace": "",
+    }
+    plain = {
+        "command": "search",
+        "query": "secret query text",
+        "namespace": "n",
+        "results": [hit],
+        "taken_up_results": [],
+    }
+    assert capsys.readouterr().out == json.dumps(plain, indent=2) + "\n"
+
+    taken = {
+        **_taken_up_hit("team-a", "rules/lint", "", "Lint first."),
+        "score_components": {"foreign": 1.0},
+    }
+    _answering(monkeypatch, {"results": [explained, _PLAIN], "taken_up_results": [taken]})
+    assert shell._cmd_memory_search(_search_args(json_agent=True, explain=True)) == 0
+    envelope = json.loads(capsys.readouterr().out)
+    assert envelope["results"][0]["why"] == "key_match"
+    assert "why" not in envelope["results"][1]
+    assert envelope["taken_up_results"][0]["why"] == "foreign+1.00"
+
+
+def test_json_prints_the_ops_answer_and_nothing_else(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `--json` drops or adds a key of the op's answer, prints a note on
+    standard error, prints the unfiltered hits of an unapplied `--reviewed-only`, or
+    when the parser takes `--json` and `--json-agent` together."""
+    answer = {
+        "results": [{**_PLAIN, "explanation": "key_match"}],
+        "namespaces_skipped": ["team-c"],
+        "abstain": True,
+        "abstain_reason": _LOW,
+        "degraded": ["rerank: input_order_kept (ReadTimeout)"],
+        "ignored_args": ["tagz"],
+        "coverage": {"namespaces_read": 3},
+    }
+    sent = _answering(monkeypatch, answer)
+    assert shell._cmd_memory_search(_search_args(json=True)) == 0
+    printed = capsys.readouterr()
+    assert json.loads(printed.out) == answer and printed.err == ""
+    # `--explain` asks the server and adds nothing of its own.
+    assert shell._cmd_memory_search(_search_args(json=True, explain=True)) == 0
+    assert sent[1]["explain"] is True
+    assert json.loads(capsys.readouterr().out) == answer
+
+    _answering(monkeypatch, {"results": [_PLAIN], "ignored_args": ["reviewed_only"]})
+    assert shell._cmd_memory_search(_search_args(json=True, reviewed_only=True)) == 1
+    printed = capsys.readouterr()
+    assert printed.out == ""
+    assert printed.err == "this server did not apply --reviewed-only\n"
+
+    with pytest.raises(SystemExit) as refused:
+        _parser().parse_args([*_SEARCH, "--json", "--json-agent"])
+    assert refused.value.code == 2
+    alone = _parser().parse_args([*_SEARCH, "--json"])
+    assert (alone.json, alone.json_agent) == (True, False)
+    agent = _parser().parse_args([*_SEARCH, "--json-agent"])
+    assert (agent.json, agent.json_agent) == (False, True)

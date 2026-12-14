@@ -1,28 +1,32 @@
 """Erasure of the Postgres memory authority: heads, revisions, their deliveries, journal
-rows, staged vectors and redaction rows, and the replay answers, the first step of a saga
-so nothing is published again from what it removes.
+rows, staged vectors, redaction rows and content keys, and the replay answers, the first
+step of a saga so nothing is published again from what it removes.
 
 The step deletes in pages: transactions of at most `pg_erasure_page_rows` heads and
 revisions, each cut from what the scope still holds, so a page's hold grows with the
 page, not the scope, but for one read: a user page tests the tags of every consolidated
 head in its namespaces for its dependents (`_DEPENDENTS`). Each page first takes the
-scope's refusal locks exclusively, and a user's erasure the organization's too
-(`refusals.lock_postgres`), which orders it against commits and their erasure and
-refusal checks. A commit that has not taken its refusal locks yet answers 503 at once
-(`refusals.RefusalLocked`); its retry after the erasure refuses a write of a memory the
-erasure removed (`pg_memory.MemoryErased`) or reads its peers anew when its verdict
-links one (`pg_memory.PeerErased`); a commit that holds them makes the erasure wait, and
-the erasure removes what that commit wrote in the erased scope. Between pages the open
-ledger row of the erasure refuses every commit into its scope. A page then advances the
-generations of the namespaces it removes rows from, so an admission that captured the
-old one checks the gap again. A user's scope also takes the consolidated rows the user's
-memories fed in their own namespace, in the same page as the rows that fed them, so a
-crash leaves both or neither. Only the last page marks the saga's step. Then the step
-waits out every publisher that may still be sending what any page deleted: a publisher
-stops sending when its lease is about to end, an insert it sent before then starts
-within the transit allowance of the lease's end (`pg_lease.leased`), and it runs for at
-most the write limit (`ch.write_limit_s`, `pg.wait_out`). The ClickHouse steps that
-follow then find every copy that arrives within that bound.
+scope's refusal locks exclusively, which orders it against commits and their erasure and
+refusal checks: a namespace page its namespaces; a user page the user's `user_erasure`
+lock, then, once it has read its cut, the cut's namespaces, so a commit of another user
+in another namespace is not refused by the page's locks (`refusals.lock_erasure`,
+`refusals.lock_namespaces`). A commit that has not taken its refusal locks yet answers
+503 at once (`refusals.RefusalLocked`); its retry after the erasure refuses a write of a
+memory the erasure removed (`pg_memory.MemoryErased`) or reads its peers anew when its
+verdict links one (`pg_memory.PeerErased`); a commit that holds them makes the erasure
+wait, and the erasure removes what that commit wrote in the erased scope. On a page and
+between pages, the open ledger row of the erasure refuses every commit it may reach
+(`refusals.ErasureUnfinished`): a user erasure's, every commit of the organization. A
+page then advances the generations of the namespaces it removes rows from, so an
+admission that captured the old one checks the gap again. A user's scope also takes the
+consolidated rows the user's memories fed in their own namespace, in the same page as
+the rows that fed them, so a crash leaves both or neither. Only the last page marks the
+saga's step. Then the step waits out every publisher that may still be sending what any
+page deleted: a publisher stops sending when its lease is about to end, an insert it
+sent before then starts within the transit allowance of the lease's end
+(`pg_lease.leased`), and it runs for at most the write limit (`ch.write_limit_s`,
+`pg.wait_out`). The ClickHouse steps that follow then find every copy that arrives
+within that bound.
 
 `pg_knowledge.delete` does the same for knowledge documents: it removes the scope's
 heads, deliveries, ingestion jobs and dataset catalog rows, and a namespace's source
@@ -42,6 +46,7 @@ from uuid import UUID
 
 from server.core import org_quota, pg, usage_counts
 from server.knowledge.domain.suites import PG_TABLES
+from server.memory.domain.content_keys import key_sql, open_row
 from server.memory.domain.head_row import TYPED_HEAD_FIELDS, head_row
 from server.settings import settings
 
@@ -227,16 +232,18 @@ async def _erase_page(
 
     refusals = current_policy()
     async with conn.transaction():
-        for value in names if user_id is None else [user_id]:
-            await refusals.lock_postgres(
-                conn, [], erasure=("namespace" if user_id is None else "user_id", org, value)
-            )
+        await refusals.lock_erasure(conn, org, user_id)
+        if user_id is None:
+            await refusals.lock_namespaces(conn, org, names)
         # Read before this page deletes anything; a user's scope reads the org's evidence.
         earlier = await _earlier_run(conn, org, names if user_id is None else None)
         candidates, read_all = await _candidates(conn, org, names, user_id, limit)
         cut = _within(candidates, limit)
         dependents: list[tuple[str, UUID]] = []
         if user_id is not None and cut:
+            # A dependent is in the namespace of the row that fed it: with the cut's
+            # namespaces held, no commit adds one there before the page's commit.
+            await refusals.lock_namespaces(conn, org, [ns for ns, _ in cut])
             found = await conn.fetch(
                 _DEPENDENTS, org, [ns for ns, _ in cut], [i for _, i in cut], user_id
             )
@@ -316,12 +323,30 @@ async def _erase_page(
             "count(*) FILTER (WHERE tombstoned_at IS NULL) AS live FROM gone",
             *args,
         )
+        # In the rows' transaction, so the key goes with them. The ciphertext they leave in
+        # freed pages and backups stays readable until the key's partition is rewritten and
+        # the backups and WAL archived before then expire (storage-authority.md).
+        await conn.execute(_DELETE_KEYS, *args[:3])
         if last:
             await _mark_step(conn, org)
         # Last, so the counter row is the last lock taken and held only to the commit.
         await usage_counts.apply(conn, org, org_quota.MEMORIES, -int(heads["live"]), key=org)
     leases = [float(x) for x in [*removed["left_s"], *earlier]]
     return int(removed["n"] or 0) + int(heads["n"]) + int(follow), leases, last
+
+
+# The content keys of the page's memories ($2, $3) that no head or revision holds any more:
+# a pair's rows of another identity, which a user's page leaves, keep theirs. The page's
+# refusal locks keep every commit out of its namespaces, so none adds a row of a pair
+# meanwhile. A journal row goes with its revision.
+_DELETE_KEYS = (
+    "DELETE FROM loom.content_keys k USING unnest($2::text[], $3::uuid[]) AS p(namespace, id) "
+    "WHERE k.org = $1 AND k.namespace = p.namespace AND k.key_id = p.id "
+    "AND NOT EXISTS (SELECT 1 FROM loom.memory_current c WHERE c.org = $1 "
+    "AND c.memory_id = p.id AND c.namespace = p.namespace) "
+    "AND NOT EXISTS (SELECT 1 FROM loom.memory_revisions r WHERE r.org = $1 "
+    "AND r.memory_id = p.id AND r.namespace = p.namespace)"
+)
 
 
 def _page_where(alias: str) -> str:
@@ -400,7 +425,11 @@ async def _capture_history(
     refusals = current_policy()
 
     async def capture(batch: list[dict[str, Any]]) -> None:
-        payloads = [source["row"] for source in batch if source["row"] is not None]
+        payloads = [
+            open_row(source["row"], source["content_key"])
+            for source in batch
+            if source["row"] is not None
+        ]
         await refusals.record_postgres(
             conn,
             payloads,
@@ -410,16 +439,23 @@ async def _capture_history(
         if user_id is not None:
             await capture_native_chunks(
                 conn,
-                [{key: value for key, value in row.items() if key != "row"} for row in batch],
+                [
+                    {key: value for key, value in row.items() if key not in ("row", "content_key")}
+                    for row in batch
+                ],
                 user_id,
             )
 
     revisions = (
-        "SELECT r.row, r.org, r.namespace, coalesce(r.agent, r.row->>'agent', '') AS agent, "
+        f"SELECT r.row, {key_sql('r')} AS content_key, r.org, r.namespace, "
+        "coalesce(r.agent, r.row->>'agent', '') AS agent, "
         "r.user_id, coalesce(r.memory_key, r.row->>'memory_key', '') AS memory_key "
         f"FROM loom.memory_revisions r WHERE {where_r}"
     )
-    heads = f"SELECT {', '.join(TYPED_HEAD_FIELDS)}, row FROM loom.memory_current WHERE {where_c}"
+    heads = (
+        f"SELECT {', '.join(TYPED_HEAD_FIELDS)}, row, {key_sql('c')} AS content_key "
+        f"FROM loom.memory_current c WHERE {where_c}"
+    )
     batch: list[dict[str, Any]] = []
 
     async def add(source: dict[str, Any]) -> None:
@@ -431,7 +467,7 @@ async def _capture_history(
     async for source in conn.cursor(revisions, *args):
         await add(dict(source))
     async for source in conn.cursor(heads, *args):
-        # A head's payload is its row with its typed columns laid over it.
+        # A head's payload is its row, opened, with its typed columns laid over it.
         await add({**dict(source), "row": head_row(source)})
     await capture(batch)
 
@@ -844,6 +880,11 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "deleted at the projection's end, or by the namespace's next begin once stale."
     ),
     "loom.graph_writes": "a graph-write counter and its last time per namespace; no content.",
+    "loom.org_scan_slots": (
+        "an org's search scan slots and the cell's pool: a holder token, the org holding a "
+        "pool row and a time per slot; no content. The org's own rows are deleted with it; "
+        "a pool row names its last holder until another claim takes it."
+    ),
     "loom.suites_backfill": (
         "when the boot's copy of the ClickHouse suite rows ended, or the copy in progress "
         "with the last (org, namespace) it copied; no content."
@@ -863,6 +904,10 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.memory_journal_floor": (
         "per namespace, the highest seq of a dropped journal partition; no content; erasure "
         "deletes none."
+    ),
+    "loom.content_keys": (
+        "the key a memory's sealed rows are encrypted under, per (org, namespace, memory_id); "
+        "no content; deleted with the last row of its memory (`_erase_page`) and with the org."
     ),
     "loom.pg_migrations": "the migration ledger; no tenant data.",
     "loom.idempotency_fences": (

@@ -1,22 +1,35 @@
-"""`loom knowledge schema-checks list|run`: a namespace's schema checks over a running
-server's `knowledge.schema_checks.list` and `knowledge.schema_checks.run` ops, as the
-token's principal. `run --all` reads the list once and runs each listed target, one call
-at a time in the list's order, and the command exits with the code of the worst outcome,
-so a scheduler runs one line. The server holds every rule: the command skips, sorts and
-filters nothing of the list, and keeps nothing between two runs."""
+"""`loom knowledge schema-checks list|run|show|set|detach`: a namespace's schema checks
+over a running server's `knowledge.schema_checks.*` ops, as the token's principal.
+`run --all` reads the list once and runs each listed target, one call at a time in the
+list's order, and the command exits with the code of the worst outcome, so a scheduler
+runs one line. `show` prints one target's check and a page of its results. `set` writes
+a definition from a file: it reads the hash of the target's content through `memory.get`
+or `knowledge.get`, binds the definition to it, and prints what the file changes in the
+attached check; `detach` ends a check. Both are a dry run until `--apply`. The server
+holds every rule: the command skips, sorts and filters nothing of the list, and of a
+definition it refuses only a file that is no declaration and content with no hash to
+bind. It keeps nothing between two invocations."""
 
 from __future__ import annotations
 
 import argparse
+import json
+import re
 import sys
 import time
 from typing import Any
 
+from server.cli._apply import add_apply_flags
 from server.cli._client import NOT_SIGNED_IN, detail_line, post_op
-from server.cli.knowledge_source import _common, _phrase, _principal
+from server.cli.knowledge_source import _common, _json_file, _phrase, _principal
+from server.tracker.domain.contract import unwrap
 
 _LIST = "knowledge.schema_checks.list"
 _RUN = "knowledge.schema_checks.run"
+_GET = "knowledge.schema_checks.get"
+_SET = "knowledge.schema_checks.set"
+_MEMORY_GET = "memory.get"
+_DOCUMENT_GET = "knowledge.get"
 
 # The run op's client timeout (`client_timeout_s`). A test holds the two equal:
 # importing the op here would load its handlers.
@@ -33,6 +46,18 @@ _EXIT = {"passed": 0, "unable": 3, "not_run": 4, "drift": 5}
 _TARGET_REFUSALS = (409, 422)
 # A refusal that names a wait in `detail.retry_after_s`.
 _WAIT_STATUSES = (429, 503)
+
+# The kinds `set` has a content read for.
+_BOUND_KINDS = ("memory", "document")
+# The fields that name a declared column.
+_NAME_FIELDS = ("database", "table", "column")
+# What `memory.get` is asked for: the hash, and the identity of the row that answered.
+_MEMORY_FIELDS = ("content_sha256", "agent", "user_id", "session_id")
+# The form of `if_match_sha256`.
+_SHA256 = re.compile(r"[0-9a-f]{64}")
+_CONTENT_CHANGED = (
+    "The content changed while the command ran. Nothing was saved. Run the command again."
+)
 
 _sleep = time.sleep
 
@@ -80,6 +105,81 @@ def register_knowledge_schema_checks_cli(ksub: Any) -> None:
         "--all", action="store_true", help="Run every check the namespace lists, in its order"
     )
     p_run.set_defaults(func=_cmd_run)
+    _register_show(csub)
+    _register_set(csub)
+    _register_detach(csub)
+
+
+def _target_arguments(p: argparse.ArgumentParser) -> None:
+    """One target, as `run` spells it."""
+    p.add_argument("target_key", help="The memory key or the document's source_uri")
+    p.add_argument("--kind", required=True, help="The target's kind: memory or document")
+    p.add_argument("--agent", default=None, help="The agent of a memory target, as list prints it")
+
+
+def _register_show(csub: Any) -> None:
+    text = (
+        "Print one target's schema check: its state, who declared it and when, the "
+        "declared columns and a page of its results, newest first, each with its id and "
+        "findings (knowledge.schema_checks.get). With --json the answer prints whole."
+    )
+    p = csub.add_parser("show", help=text, description=text)
+    _common(p, "The namespace that holds the target")
+    _target_arguments(p)
+    p.add_argument(
+        "--before",
+        metavar="TIME",
+        default=None,
+        help="Only results checked before this time: the time the `older` line of the "
+        "page before prints",
+    )
+    p.add_argument(
+        "--limit",
+        type=int,
+        metavar="N",
+        default=None,
+        help="The results in one page, 1 to 100 (default: 20)",
+    )
+    p.add_argument("--json", action="store_true", help="Print the answer as JSON")
+    p.set_defaults(func=_cmd_show)
+
+
+def _register_set(csub: Any) -> None:
+    text = (
+        "Attach a schema check to a shared memory or a document, or replace the one "
+        "attached (knowledge.schema_checks.set, namespace admin). The command reads the "
+        "hash of the content as it is now (memory.get or knowledge.get) and binds the "
+        "check to it. Without --apply it is a dry run: it prints what the declaration "
+        "adds, removes and changes and writes nothing; the server checks the declaration "
+        "only when it is written."
+    )
+    p = csub.add_parser("set", help=text, description=text)
+    _common(p, "The namespace that holds the target")
+    _target_arguments(p)
+    p.add_argument(
+        "--from",
+        dest="from_file",
+        required=True,
+        metavar="FILE",
+        help="A JSON file that holds `source`, the name of a source registered for the "
+        "namespace, and `objects`, a list of {database, table, column, type}; the answer "
+        "of `show --json` is read too; - reads standard input",
+    )
+    add_apply_flags(p, writes="attach the check")
+    p.set_defaults(func=_cmd_set)
+
+
+def _register_detach(csub: Any) -> None:
+    text = (
+        "Detach the schema check of one target (knowledge.schema_checks.set with no "
+        "objects, namespace admin). Results already recorded are kept. Without --apply it "
+        "is a dry run: it prints the check and writes nothing."
+    )
+    p = csub.add_parser("detach", help=text, description=text)
+    _common(p, "The namespace that holds the target")
+    _target_arguments(p)
+    add_apply_flags(p, writes="detach the check")
+    p.set_defaults(func=_cmd_detach)
 
 
 def _line(text: object) -> str:
@@ -166,6 +266,40 @@ class _Calls:
         print(_failure(_LIST, status, out), file=sys.stderr)
         return None
 
+    def check(self, body: dict[str, Any]) -> dict[str, Any] | None:
+        """The answer of `knowledge.schema_checks.get` for the target in `body`, or None
+        once the failure is printed."""
+        status, out = self.send(_GET, body)
+        found = out.get("found")
+        holds_check = isinstance(out.get("item"), dict)
+        if status == 200 and isinstance(found, bool) and (holds_check or not found):
+            return out
+        _say_failure(_GET, status, out)
+        return None
+
+    def written(self, body: dict[str, Any], attaches: bool) -> dict[str, Any] | None:
+        """The answer of `knowledge.schema_checks.set`, or None once the failure is
+        printed. An attach answers the check it stored; a detach answers none."""
+        status, out = self.send(_SET, body)
+        holds_check = isinstance(out.get("item"), dict)
+        if status == 200 and isinstance(out.get("changed"), bool) and (holds_check or not attaches):
+            return out
+        _say_failure(_SET, status, out)
+        detail = out.get("detail")
+        code = detail.get("code") if isinstance(detail, dict) else None
+        # The handler's one 409 of this code: the hash sent is not the content's now. The
+        # hash the refusal carries is never sent in its place.
+        if attaches and status == 409 and code == "PRECONDITION_FAILED":
+            print(_CONTENT_CHANGED, file=sys.stderr)
+        return None
+
+
+def _say_failure(op: str, status: int, out: dict[str, Any]) -> None:
+    """Print why `op` gave no check to read: its refusal, or a 200 that is not its answer."""
+    if status == 200:
+        status, out = 0, {"detail": "the answer holds no check"}
+    print(_failure(op, status, out), file=sys.stderr)
+
 
 def _calls(args: argparse.Namespace) -> _Calls | None:
     principal = _principal(args)
@@ -181,18 +315,60 @@ def _cmd_list(args: argparse.Namespace) -> int:
         return _EXIT_STOPPED
     items, counts = answer
     for item in items:
-        last = item.get("last_result") or {}
-        _say(
-            item.get("state", ""),
-            item.get("target_kind", ""),
-            item.get("target_key", ""),
-            item.get("agent", ""),
-            item.get("source", ""),
-            last.get("checked_at") or "-",
-        )
+        _check_line(item)
     by_state = counts.get("by_state") or {}
     _say(f"total {counts.get('total', '')}", *(f"{s} {n}" for s, n in by_state.items()))
     return 0
+
+
+def _check_line(item: dict[str, Any]) -> None:
+    """Print one check: its state, its target, its source and when it last ran."""
+    last = item.get("last_result")
+    _say(
+        item.get("state", ""),
+        item.get("target_kind", ""),
+        item.get("target_key", ""),
+        item.get("agent", ""),
+        item.get("source", ""),
+        (last.get("checked_at") if isinstance(last, dict) else None) or "-",
+    )
+
+
+def _objects(served: object) -> list[dict[str, Any]]:
+    """The objects of a served list: a value that is no list is an empty one, and an
+    entry that is no object is skipped."""
+    return [o for o in served if isinstance(o, dict)] if isinstance(served, list) else []
+
+
+def _name(column: dict[str, Any]) -> tuple[str, ...]:
+    """A column's database, table and column: what a declaration is sorted by."""
+    return tuple(str(column.get(f, "")) for f in _NAME_FIELDS)
+
+
+def _detail(result: dict[str, Any]) -> object:
+    """The detail of a result's line: the count of objects as declared, the reason or the
+    number of findings; '' for an outcome this build does not know."""
+    outcome = result.get("outcome")
+    if outcome == "passed":
+        return result.get("ok_count", "")
+    if outcome == "unable":
+        return result.get("reason") or ""
+    if outcome == "drift":
+        findings = result.get("findings")
+        return len(findings) if isinstance(findings, list) else 0
+    return ""
+
+
+def _say_findings(result: dict[str, Any], indent: str) -> None:
+    """One line a finding: the finding, the column, the declared type and the live type."""
+    for f in _objects(result.get("findings")):
+        _say(
+            f.get("finding", ""),
+            ".".join(_name(f)),
+            f.get("expected", ""),
+            f.get("live_type", ""),
+            indent=indent,
+        )
 
 
 def _wrong_run(args: argparse.Namespace) -> str:
@@ -221,24 +397,14 @@ def _run_target(calls: _Calls, target: dict[str, Any]) -> tuple[str, str]:
     result = out.get("result")
     result = result if isinstance(result, dict) else {}
     outcome = result.get("outcome")
-    if outcome == "passed":
-        _say("passed", *address, result.get("ok_count", ""))
-        return "passed", ""
-    findings = result.get("findings")
-    findings = findings if isinstance(findings, list) else []
-    if outcome == "unable":
-        _say("unable", *address, result.get("reason") or "")
-    elif outcome == "drift":
-        _say("drift", *address, len(findings))
-    else:
+    if outcome not in ("passed", "unable", "drift"):
         # An outcome this build does not know is printed as served and never passes.
         _say("not_run", *address, "" if outcome is None else outcome)
         return "not_run", ""
-    for f in findings:
-        if not isinstance(f, dict):
-            continue
-        name = f"{f.get('database', '')}.{f.get('table', '')}.{f.get('column', '')}"
-        _say(f.get("finding", ""), name, f.get("expected", ""), f.get("live_type", ""), indent="  ")
+    # The id a report cites the result by.
+    _say(outcome, *address, _detail(result), result.get("result_id") or "")
+    if outcome != "passed":
+        _say_findings(result, "  ")
     return str(outcome), ""
 
 
@@ -289,11 +455,260 @@ def _cmd_run(args: argparse.Namespace) -> int:
         return 2
     if args.all:
         return _run_all(calls, args.namespace)
-    target = {"target_kind": args.kind, "target_key": args.target_key}
-    if args.agent is not None:
-        target["agent"] = args.agent
+    target = _target_body(args)
     word, failure = _run_target(calls, target)
     if failure:
         _stopped(failure, target)
         return _EXIT_STOPPED
     return _EXIT[word]
+
+
+def _target_body(args: argparse.Namespace) -> dict[str, Any]:
+    """The target as the ops take it; without --agent the op's default applies."""
+    target = {"target_kind": args.kind, "target_key": args.target_key}
+    if args.agent is not None:
+        target["agent"] = args.agent
+    return target
+
+
+def _address(args: argparse.Namespace) -> tuple[str, str, str]:
+    """The target's cells on a line: its kind, its key and its agent."""
+    return args.kind, args.target_key, "-" if args.agent is None else args.agent
+
+
+def _say_no_check(args: argparse.Namespace) -> None:
+    kind, key, agent = _address(args)
+    _say(f"No schema check is attached to {kind} {key} (agent {agent}) in {args.namespace}.")
+
+
+def _cmd_show(args: argparse.Namespace) -> int:
+    calls = _calls(args)
+    if calls is None:
+        return 2
+    body = _target_body(args)
+    # The time and the range of the limit are the server's to refuse.
+    if args.before is not None:
+        body["before"] = args.before
+    if args.limit is not None:
+        body["limit"] = args.limit
+    out = calls.check(body)
+    if out is None:
+        return _EXIT_STOPPED
+    if args.json:
+        # Not through `_say`: `json.dumps` escapes every control character itself.
+        print(json.dumps(out, indent=2, sort_keys=True))
+    elif out["found"]:
+        _show(out)
+    else:
+        _say_no_check(args)
+    return 0
+
+
+def _earlier(result: dict[str, Any]) -> str:
+    """`current` for a run of the content and the definition the target holds now; else
+    which of the two the run was of an earlier one."""
+    earlier = [
+        f"earlier {what}"
+        for what in ("content", "definition")
+        if result.get(f"of_current_{what}") is not True
+    ]
+    return ", ".join(earlier) or "current"
+
+
+def _show(out: dict[str, Any]) -> None:
+    """Print a found check: its line, who declared it, its columns and its results."""
+    item = out["item"]
+    _check_line(item)
+    _say(
+        "defined",
+        item.get("defined_at", ""),
+        item.get("defined_by", ""),
+        item.get("definition_id", ""),
+    )
+    objects = _objects(item.get("objects"))
+    _say("objects", len(objects))
+    for o in objects:
+        _say(".".join(_name(o)), o.get("type", ""), indent="  ")
+    results = _objects(out.get("results"))
+    _say("results", len(results))
+    for r in results:
+        _say(
+            r.get("result_id", ""),
+            r.get("checked_at", ""),
+            r.get("outcome", ""),
+            _detail(r),
+            r.get("checked_by", ""),
+            _earlier(r),
+            indent="  ",
+        )
+        _say_findings(r, "    ")
+    if out.get("next_before") is not None:
+        _say("older", out["next_before"])
+
+
+def _names_a_column(entry: object) -> bool:
+    """Whether a file's entry names a column as text. `type` may be left out: the column
+    must then only exist."""
+    if not isinstance(entry, dict):
+        return False
+    texts = (*(entry.get(f) for f in _NAME_FIELDS), entry.get("type", ""))
+    return all(isinstance(t, str) for t in texts)
+
+
+def _wrong_declaration(source: object, objects: object) -> str:
+    """Why a file's `source` and `objects` are no declaration; '' when they are one. The
+    names, the types, the ceilings and the source are the server's to refuse."""
+    if not isinstance(source, str) or not source:
+        return "source must be the name of a registered source"
+    if not isinstance(objects, list) or not objects:
+        return "objects must list at least one column; detach removes a check"
+    seen: set[tuple[str, ...]] = set()
+    for n, entry in enumerate(objects):
+        if not _names_a_column(entry):
+            return f"objects[{n}] needs database, table and column as text"
+        if _name(entry) in seen:
+            return f"objects[{n}]: {'.'.join(_name(entry))} is declared twice"
+        seen.add(_name(entry))
+    return ""
+
+
+def _declaration(args: argparse.Namespace) -> tuple[str, list[dict[str, str]]] | None:
+    """The source and the objects the file of `--from` declares, each object with its
+    type as written, or None once the reason is printed."""
+    wrong = "expected a JSON object that holds source and objects"
+    held = _json_file(args.from_file, "--from", dict, wrong)
+    if held is None:
+        return None
+    # The answer of `show --json` holds the declaration in `item`; no other key is read.
+    if isinstance(held.get("item"), dict):
+        held = held["item"]
+    source, objects = held.get("source"), held.get("objects")
+    wrong = _wrong_declaration(source, objects)
+    if wrong:
+        print(f"--from: {_line(wrong)}", file=sys.stderr)
+        return None
+    return source, [{**{f: o[f] for f in _NAME_FIELDS}, "type": o.get("type", "")} for o in objects]
+
+
+def _content_hash(calls: _Calls, args: argparse.Namespace) -> str | None:
+    """The hash of the content the target holds now, read as the caller, or None once
+    the reason is printed. Only the row a check can bind counts: `memory.get` answers a
+    key that has no such row with the newest row of another agent or session."""
+    kind, key, agent = _address(args)
+    if kind == "memory":
+        op = _MEMORY_GET
+        body: dict[str, Any] = {"agent": agent, "memory_key": key, "fields": list(_MEMORY_FIELDS)}
+    else:
+        # One line of text; the hash served is the whole document's.
+        op, body = _DOCUMENT_GET, {"source_uri": key, "lines": {"start": 1, "end": 1}}
+    status, out = calls.send(op, body)
+    if status != 200:
+        print(_failure(op, status, out), file=sys.stderr)
+        return None
+    row = (out.get("agent"), out.get("user_id"), out.get("session_id"))
+    target = f"{kind} {key} (agent {agent})"
+    if out.get("found") is not True or (kind == "memory" and row != (agent, "-", "-")):
+        why = "a check binds content the namespace shares. Nothing was saved."
+        print(_line(f"no live {target} is shared in {args.namespace}; {why}"), file=sys.stderr)
+        return None
+    sha = out.get("content_sha256")
+    if not isinstance(sha, str) or not _SHA256.fullmatch(sha):
+        why = "was served without a content hash, so no check binds it. Nothing was saved."
+        print(_line(f"{target} {why}"), file=sys.stderr)
+        return None
+    return sha
+
+
+def _difference(
+    item: dict[str, Any] | None, source: str, objects: list[dict[str, str]]
+) -> list[tuple[str, ...]]:
+    """The lines that say what the declaration changes in the attached check `item`, or
+    adds to a target that has none; no line when it declares what is stored for the
+    content as it is now. A type is compared and printed as the server stores it."""
+    lines: list[tuple[str, ...]] = []
+    stored: dict[tuple[str, ...], str] = {}
+    if item is not None:
+        stored = {_name(o): str(o.get("type", "")) for o in _objects(item.get("objects"))}
+        if item.get("source") != source:
+            lines.append(("source", str(item.get("source", "")), source))
+        if item.get("of_current_content") is False:
+            # The set binds the content as it is now.
+            lines.append(("content", "current"))
+    declared = {_name(o): unwrap(o["type"]) for o in objects}
+    for name in sorted(stored.keys() | declared.keys()):
+        column = ".".join(name)
+        if name not in stored:
+            lines.append(("added", column, declared[name]))
+        elif name not in declared:
+            lines.append(("removed", column, stored[name]))
+        elif stored[name] != declared[name]:
+            lines.append(("type", column, stored[name], declared[name]))
+    return lines
+
+
+def _cmd_set(args: argparse.Namespace) -> int:
+    if args.kind not in _BOUND_KINDS:
+        print("--kind: set binds the content of a memory or a document", file=sys.stderr)
+        return 2
+    declaration = _declaration(args)
+    if declaration is None:
+        return 2
+    calls = _calls(args)
+    if calls is None:
+        return 2
+    source, objects = declaration
+    target = _target_body(args)
+    # A server that does not serve the group fails here, before the content is read.
+    attached = calls.check({**target, "limit": 1})
+    if attached is None:
+        return _EXIT_STOPPED
+    sha = _content_hash(calls, args)
+    if sha is None:
+        return _EXIT_STOPPED
+    item = attached["item"] if attached["found"] else None
+    difference = _difference(item, source, objects)
+    cells = (*_address(args), source)
+    if args.dry_run:
+        # What would be replaced. Whether the server takes the declaration is not told:
+        # the op has no dry run.
+        _say("attach" if item is None else "change" if difference else "unchanged", *cells)
+    else:
+        declared = {"if_match_sha256": sha, "source": source, "objects": objects}
+        out = calls.written({**target, **declared}, attaches=True)
+        if out is None:
+            return _EXIT_STOPPED
+        stored = (out["item"].get("definition_id", ""), out["item"].get("state", ""))
+        if not out["changed"]:
+            _say("unchanged", *cells, *stored)
+            return 0
+        _say("attached" if item is None else "changed", *cells, *stored)
+    for line in difference:
+        _say(*line, indent="  ")
+    return 0
+
+
+def _cmd_detach(args: argparse.Namespace) -> int:
+    calls = _calls(args)
+    if calls is None:
+        return 2
+    target = _target_body(args)
+    if args.dry_run:
+        out = calls.check({**target, "limit": 1})
+        if out is None:
+            return _EXIT_STOPPED
+        if out["found"]:
+            item = out["item"]
+            objects = _objects(item.get("objects"))
+            _say("detach", *_address(args), item.get("source", ""), len(objects))
+        else:
+            _say_no_check(args)
+        return 0
+    # No read: the op detaches a check whose target is gone, and sends no hash for it.
+    out = calls.written({**target, "objects": []}, attaches=False)
+    if out is None:
+        return _EXIT_STOPPED
+    if out["changed"]:
+        _say("detached", *_address(args))
+    else:
+        _say_no_check(args)
+    return 0

@@ -19,6 +19,7 @@ from server.code.domain.scope import current_code_scope
 from server.code.domain.units import LARGE_REPLY_TOOLS, RESULT_SIZE_HINT_CHARS
 from server.core.datetimes import utc_now as _now
 from server.core.ttl_cache import RECENT_USE_S, TtlCache
+from server.knowledge.domain import mark_notes
 from server.knowledge.domain.session_refs import (
     CONVERSATIONS_HEADER,
     MORE_TURNS,
@@ -1211,18 +1212,19 @@ def search_answer(
             val = (h.get("value") or "").replace("\n", " ").strip()
             ns_label = h.get("namespace") or "-"
             lines.append(f"  - [{h.get('label')}] (ns={ns_label}) {val[:200]}")
+    indexed_said = False
     if mem_hits:
         _due = _instructions_due(mcp_session_id)  # The rule once per session
-        lines.extend(
-            _memory_section_lines(
-                payload["memory"],
-                mem_hits,
-                top_k,
-                explain=explain,
-                instructions=_due,
-                namespace=namespace,
-            )
+        memory_lines = _memory_section_lines(
+            payload["memory"],
+            mem_hits,
+            top_k,
+            explain=explain,
+            instructions=_due,
+            namespace=namespace,
         )
+        indexed_said = any(code_change.INDEXED in line for line in memory_lines)
+        lines.extend(memory_lines)
     if know_hits:
         lines.append("\n" + HITS_HEADER)
         # A knowledge hit carries its whole chunk as `content`; bodies="none" keeps the
@@ -1234,11 +1236,18 @@ def search_answer(
             guidance = f" [use: {step}]" if (step := _next_step(h)) else ""
             # The document's title, link and source date, then the passage.
             shown = " ".join(part for part in (document_part(h), excerpt) if part)
-            lines.append(f"  - [{uri}] {shown}".rstrip() + guidance)
+            # what changed in the code its section describes, before the guidance
+            note = str(h.get("stale_note") or "")
+            lines.append(f"  - [{uri}] {shown}".rstrip() + note + guidance)
             if synced := h.get("synced_from"):
                 # An imported copy (an assigned source's upload or an MCP worker copy):
                 # how old its text may be, and the id that reads the current document.
                 lines.append(f"    {imported_line(synced, _now())}")
+        once = mark_notes.once_per_reply(know_hits[:top_k])
+        if indexed_said:  # said once per reply: the memory section printed it
+            once = once.replace(code_change.INDEXED + ".", "").strip()
+        if once:
+            lines.append(once)
     lines.extend(_conversation_lines(conv, conv_hits[:top_k], arguments, namespace))
     live_hits = (payload.get("live") or {}).get("results") or []
     if live_hits:

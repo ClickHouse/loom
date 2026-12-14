@@ -293,6 +293,9 @@ class _SetWrite:
     # or access change after its check sends it back to the check, whatever round it is in.
     policy: dict[tuple[str, str], int] = field(default_factory=dict)
     peer_rows: list[dict[str, Any]] | None = None
+    # time.monotonic() past which its verdict rounds stop (LOOM_PG_ADMISSION_DEADLINE_MS
+    # from the first): a commit's wait to measure its gap on ClickHouse ends there too.
+    admission_deadline: float | None = None
     # A committed write's publication or receipt failure, raised after its follow-ups.
     pending: pg_lease.PublicationPending | BackendUnavailableError | None = None
     max_distance: float = 0.0
@@ -360,6 +363,7 @@ async def commit_set_rows(
         pg_admission.restart_on_policy(moved.generations)
         absorbed = None
         if semantic and w.peer_rows is not None and not isinstance(moved, PeerErased):
+            assert w.admission_deadline is not None  # set where its verdict rounds start
             absorbed = await pg_admission.absorb(
                 captured=admission.generations,
                 moved=moved.generations,
@@ -372,6 +376,7 @@ async def commit_set_rows(
                 peers=w.peer_rows,
                 user_id=w.input.user_id,
                 write_scope=_write_scope(w.input),
+                deadline=w.admission_deadline,
             )
         if absorbed is None:
             w.generations, w.peer_rows = {}, None
@@ -813,8 +818,10 @@ async def _pg_peer_rows(w: _SetWrite, cfg: Any) -> str:
     passed in so a commit landing during the check can be added to them
     (`pg_admission.absorb`) instead of reading them all again; returns the namespace's
     conflict policy, resolved first (an `append_only` namespace, or a definition, reads no
-    peer). The peers are read with sequential consistency: every row the captured
-    watermark counts as published is visible to the check, on any replica."""
+    peer). The vectors are scanned with sequential consistency: every row the captured
+    watermark counts as published is visible to the check, on any replica. The scoped
+    peers' rows are then read from their heads, which no projection trails; a head that
+    moved since the capture is in the gap the commit reads."""
     from server.core.ch import get_client, sequential_reads
     from server.memory.app.conflicts import namespace_conflict_policy, peer_distance, peer_rows
     from server.memory.domain.conflicts import APPEND_ONLY_POLICY
@@ -841,6 +848,7 @@ async def _pg_peer_rows(w: _SetWrite, cfg: Any) -> str:
                         max_distance=w.max_distance,
                         user_id=input.user_id,
                         write_scope=_write_scope(input),
+                        from_heads=True,
                     )
     return str(policy)
 

@@ -1,6 +1,6 @@
 """A namespace's rules for its documents' anchors: the repository its documents describe
 when nothing in a document names one (`document_repo`), and whether automatic anchors
-are on (`document_auto_anchors`).
+are on (`document_auto_anchors`); and the review every document write passes (`judge`).
 
 Every parse reads them (`anchor_rules_of`). `namespace.register` resolves the rules a
 call names before it stores the namespace (`rules_change`), then sets those that differ
@@ -11,7 +11,7 @@ the marks of anchors the switch turned off in that setter's name.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -22,11 +22,15 @@ from server.code.domain.index.repos import RegistryUnread
 from server.core import leases
 from server.core.ch import sequential_reads
 from server.core.datetimes import naive_utc_now_ms
-from server.core.errors import OverloadedError, ValidationError
+from server.core.errors import DocumentLockedError, OverloadedError, ValidationError
 from server.knowledge.api.models_anchors import DocumentRulesOut
-from server.knowledge.app.code_readers import CodeReaders, readable_repo
+from server.knowledge.app.code_readers import CodeReaders, readable_repo, repo_display_names
+from server.knowledge.domain import document_review, mark_notes
+from server.knowledge.domain.sources import json_object
+from server.knowledge.domain.text_owner import TextOwner, text_owner
 from server.knowledge.store import document_rules
 from server.knowledge.store.document_rules import RULES_LEASE, RulesRow
+from server.knowledge.store.documents import DocumentRow
 
 RULES_LEASE_TTL_S = 30  # not a setting: one read and one insert
 RULES_LEASE_WAIT_S = 5  # not a setting: another setter of the same namespace
@@ -180,3 +184,80 @@ async def _readable_name(org: str, repo_id: str) -> str:
     if repo is None or not await CodeReaders(org).reads(repo.code_namespace):
         return ""
     return repo.name
+
+
+def text_owner_of(
+    prior: DocumentRow | None, *, uri: str, write_tags: Sequence[str] = ()
+) -> TextOwner:
+    """Where the text of the document an act changes is owned: its newest row's (a deleted
+    one too: a tombstone keeps its tags), else, for a create, the address's with the
+    write's tags. A repository is named by its id: only a refusal names it, and resolves
+    its display name then."""
+    if prior is None:
+        return text_owner(
+            source_uri=uri,
+            tags=write_tags,
+            metadata={},
+            actor="",
+            fmt="",
+            ingestion_id="",
+            source_link="",
+            repo_names={},
+        )
+    return text_owner(
+        source_uri=prior.source_uri,
+        tags=prior.tags,
+        metadata=json_object(prior.metadata),
+        actor=prior.actor,
+        fmt=prior.format,
+        ingestion_id=prior.ingestion_id,
+        source_link="",
+        repo_names={},
+    )
+
+
+def refusal(
+    route_name: str,
+    *,
+    org: str,
+    uri: str,
+    actor: str,
+    prior: DocumentRow | None,
+    write_tags: Sequence[str] = (),
+) -> DocumentLockedError | None:
+    """The refusal `judge` raises for this act, unraised; None when it publishes."""
+    owner = text_owner_of(prior, uri=uri, write_tags=write_tags)
+    verdict = document_review.decide(route_name, actor=actor, owner_kind=owner.kind)
+    if verdict.decision != "mirrored":
+        return None
+    return DocumentLockedError(
+        mark_notes.refusal_text(
+            "mirrored_from_repository",
+            uri=uri,
+            repo_path=owner.repo_path,
+            repo=repo_display_names(org).get(owner.repo, owner.repo),
+        ),
+        reason="mirrored_from_repository",
+        repo=owner.repo,
+        repo_path=owner.repo_path,
+    )
+
+
+def judge(
+    route_name: str,
+    *,
+    org: str,
+    uri: str,
+    actor: str,
+    prior: DocumentRow | None,
+    write_tags: Sequence[str] = (),
+) -> None:
+    """Raise the review's refusal of `actor`'s act through `route_name` on the document at
+    `uri`, whose newest row is `prior` (None for a create, which `write_tags` describe):
+    DocumentLockedError (423 `mirrored_from_repository`) for new text on a repository's
+    document by anyone but its mirror; return when the act publishes. Every write route
+    judges twice: before it embeds, from the row it read then, and inside the source's
+    claim, from the head read there."""
+    refused = refusal(route_name, org=org, uri=uri, actor=actor, prior=prior, write_tags=write_tags)
+    if refused is not None:
+        raise refused

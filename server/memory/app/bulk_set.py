@@ -893,7 +893,7 @@ async def _commit_batch(
                 entries, peer_ids=state.peer_ids, user_id=writer
             ),
         )
-    state.retry.start()
+    deadline = state.retry.start()
     while True:
         try:
             committed = await pg_publish.commit(
@@ -913,6 +913,7 @@ async def _commit_batch(
                 entries=entries,
                 peer_ids=state.peer_ids,
                 user_id=writer,
+                deadline=deadline,
             )
             if clear is None:
                 raise

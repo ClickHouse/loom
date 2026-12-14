@@ -113,7 +113,7 @@ Revise (or start) one brief.
 | `agent` | `str` | required | The writing or reading agent; `'-'` or `'*'` means any agent where the op allows it. |
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
 | `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
-| `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
+| `run_id` | `str` | `''` | The run the session works under, in this namespace: the done items and dead ends this save adds to the brief join its change summary, unless run.complete sent that summary. |
 | `brief_key` | `str` | `''` | The brief's address in the namespace. |
 | `project` | `str` | `''` | Project the work belongs to; with `branch` it forms the automatic key. |
 | `repo` | `str` | `''` | Repository the work is in, stored on the brief; empty keeps the stored value. |

@@ -111,7 +111,35 @@ import { hasWriterClaim } from "../lib/role";
 import { historyChange, previousVersion } from "../lib/historyChange";
 import { PastTimeAnswer, PastTimeControl, timeChosen, usePastRead, usePastTime } from "./PastTimeControl";
 import { RESTORE_LOCKED, restoreRefusal } from "../lib/restoreVersion";
+import {
+  AMENDED_PERIOD,
+  compareLabel,
+  CURRENT_LABEL,
+  holdsLine,
+  newestShown,
+  OLDER_FAILED,
+  REDACT_GONE,
+  REDACT_LIVE,
+  REDACT_NO_VERSION,
+  REDACT_TITLE,
+  redactedToast,
+  redactionLine,
+  RESTORE_TITLE,
+  restoreByEdit,
+  restoreDescription,
+  restoredToast,
+  restoreUnpinFirst,
+  retiredLine,
+  RETRY_OLDER,
+  SHOW_OLDER,
+  versionCount,
+  versionLabel,
+  versionPhrase,
+  WITHHELD_WORDS,
+} from "../lib/pastTimeWords";
+import { useLastPageFocus } from "../lib/useLastPageFocus";
 import { RestoreVersionDialog } from "../flows/RestoreVersionDialog";
+import { BusyButton } from "./ui/BusyButton";
 import { MenuTrigger } from "./ui/Menu";
 import { GatedItem, menuReasons } from "./ui/GatedItem";
 
@@ -159,6 +187,26 @@ const CLOSED: Record<SectionId, boolean> = {
   evidence: false,
   served: false,
   links: false,
+};
+
+/** The versions one read of the History section asks for. */
+const HISTORY_PAGE = 20;
+/** The largest `limit` memory.history takes: a re-read after a write asks for the rows
+ *  shown, up to this many, in one call. */
+const HISTORY_REREAD_MAX = 500;
+
+/** A history row by what tells it from every other: its memory and its exact version. The
+ *  version as a number is not enough: it is epoch nanoseconds, past 2^53, so an amendment
+ *  stamped two below the head's copy, or a retirement one above the version it retires,
+ *  rounds to its neighbour's number. */
+const historyRowId = (h: MemoryHistoryEntry) => `${h.memory_id ?? ""}:${h.version_text ?? String(h.version)}`;
+
+/** The read of an older page: in flight, failed since the last one that answered, and the
+ *  failure's words until the next press. */
+const OLDER_IDLE: { busy: boolean; failed: boolean; error: string | null } = {
+  busy: false,
+  failed: false,
+  error: null,
 };
 
 /** A secondary section of the drawer: a heading that opens, and reads, on demand. */
@@ -267,6 +315,12 @@ export function MemoryInspector({
 }: InspectorProps) {
   const [detail, setDetail] = useState<MemoryDetail | null>(null);
   const [history, setHistory] = useState<MemoryHistoryEntry[] | null>(null);
+  // Where the versions older than the loaded ones start; null when none is left.
+  const [historyCursor, setHistoryCursor] = useState<string | null>(null);
+  const [older, setOlder] = useState(OLDER_IDLE);
+  // Bumped by each re-read of the list after a write: an older page asked for before it
+  // would be appended to rows it does not follow.
+  const historyReads = useRef(0);
   const [related, setRelated] = useState<RelatedMemoryRow[] | null>(null);
   const [lineage, setLineage] = useState<LineageStep[] | null>(null);
   const [provenance, setProvenance] = useState<MemoryProvenance | null>(null);
@@ -300,7 +354,8 @@ export function MemoryInspector({
   const [keepUndecided, setKeepUndecided] = useState(false);
   // Save refused the draft as no JSON over a stored object; cleared by the next keystroke.
   const [draftRefused, setDraftRefused] = useState(false);
-  const [diffVersion, setDiffVersion] = useState<number | null>(null);
+  // The history row whose difference with the current value is open (`historyRowId`).
+  const [diffVersion, setDiffVersion] = useState<string | null>(null);
   // The versions ticked in History, as decimal strings, oldest tick first: two are compared.
   const [ticked, setTicked] = useState<string[]>([]);
   const [expanded, setExpanded] = useState(false);
@@ -495,6 +550,9 @@ export function MemoryInspector({
     setRestoreHold(null);
     setDetail(null);
     setHistory(null);
+    setHistoryCursor(null);
+    setOlder(OLDER_IDLE);
+    setDiffVersion(null);
     // A change list opens its key with the change's two versions ticked, and History open.
     const opened = useStore.getState().inspectedCompare;
     const compare = opened?.key === memoryKey ? opened.versions : null;
@@ -537,7 +595,11 @@ export function MemoryInspector({
     };
   }, [identity, memoryKey, readMemory]);
 
-  const loadHistory = (key: string) => memoryHistory(identity, key, 8).then((r) => r.rows || []);
+  const loadHistory = (key: string, limit: number = HISTORY_PAGE) => memoryHistory(identity, key, limit);
+  const showHistory = (page: { rows: MemoryHistoryEntry[]; next_cursor?: string | null }) => {
+    setHistory(page.rows || []);
+    setHistoryCursor(page.next_cursor ?? null);
+  };
   // Tick or untick a version for the comparison; a third tick drops the oldest one.
   const tick = (version: string) =>
     setTicked((cur) => (cur.includes(version) ? cur.filter((v) => v !== version) : [...cur, version].slice(-2)));
@@ -562,8 +624,8 @@ export function MemoryInspector({
     };
     want("history", () =>
       loadHistory(k)
-        .then((rows) => {
-          if (fresh()) setHistory(rows);
+        .then((page) => {
+          if (fresh()) showHistory(page);
         })
         .catch(() => {
           if (fresh()) setHistory([]);
@@ -892,25 +954,68 @@ export function MemoryInspector({
   };
 
   // A write changed the versions: the list is read again, unless the drawer moved off the
-  // memory this closure was made for.
+  // memory this closure was made for. One read asks for as many versions as were shown, so
+  // a version changed on a later page stays on screen. The count of reads moves when the
+  // read starts and when its answer replaces the list, so an older page asked for before
+  // either is dropped: its cursor follows a list no longer shown. A dropped page would
+  // leave its button busy, so that state is cleared with each move.
   const rereadHistory = () => {
     if (!showing()) return;
     const mine = inspection.current;
-    loadHistory(memoryKey)
-      .then((rows) => {
-        if (inspection.current === mine) setHistory(rows);
+    historyReads.current += 1;
+    const read = historyReads.current;
+    setOlder(OLDER_IDLE);
+    loadHistory(memoryKey, Math.min(HISTORY_REREAD_MAX, Math.max(HISTORY_PAGE, history?.length ?? 0)))
+      .then((page) => {
+        if (inspection.current !== mine || historyReads.current !== read) return;
+        historyReads.current += 1;
+        setOlder(OLDER_IDLE);
+        showHistory(page);
       })
       .catch(() => {});
+  };
+
+  // The last page removes "Show older versions", which held the focus: the first version it
+  // added takes it. The head's button is disabled and takes none.
+  const markHistoryShown = useLastPageFocus({
+    loading: older.busy,
+    more: historyCursor !== null,
+    rows: () =>
+      [...(contentRef.current?.querySelectorAll<HTMLElement>("button[data-history-row]:not(:disabled)") ?? [])].map(
+        (el) => [el.dataset.historyRow ?? "", el],
+      ),
+    fallback: () => contentRef.current,
+  });
+  // The next page of versions, by the cursor of the last one, under the identity the first
+  // read used: the server binds a cursor to the identity, the key and the period as sent.
+  // A press after a failure sends the same cursor.
+  const showOlder = () => {
+    if (historyCursor === null || history === null) return;
+    const mine = inspection.current;
+    const read = historyReads.current;
+    const current = () => inspection.current === mine && historyReads.current === read;
+    markHistoryShown(history.map(historyRowId));
+    setOlder((cur) => ({ busy: true, failed: cur.failed, error: null }));
+    memoryHistory(identity, memoryKey, HISTORY_PAGE, { cursor: historyCursor })
+      .then((page) => {
+        if (!current()) return;
+        setHistory((cur) => [...(cur ?? []), ...(page.rows || [])]);
+        setHistoryCursor(page.next_cursor ?? null);
+        setOlder(OLDER_IDLE);
+      })
+      .catch((err: unknown) => {
+        if (current()) setOlder({ busy: false, failed: true, error: errorLine(err, { read: true }) });
+      });
   };
 
   // A past version's value is scrubbed in place, with the reason (for a leaked secret or
   // personal data): `memory.redact`, through RedactVersionDialog.
   const redact = async (h: MemoryHistoryEntry, label: string, reason: string) => {
-    if (!h.memory_id || !h.version_text) throw new Error(`${label} has no exact version to redact.`);
+    if (!h.memory_id || !h.version_text) throw new Error(REDACT_NO_VERSION);
     const r = await redactMemoryVersion(identity.org, h.memory_id, h.version_text, reason);
-    if (r.refused_head) throw new Error(`${label} is a live version; edit or delete the memory instead.`);
-    if (!r.redacted) throw new Error(`${label} is no longer recorded.`);
-    toast(`Redacted ${label}`, "ok");
+    if (r.refused_head) throw new Error(REDACT_LIVE);
+    if (!r.redacted) throw new Error(REDACT_GONE);
+    toast(redactedToast(versionPhrase(label), r), "ok");
     rereadHistory();
   };
 
@@ -919,13 +1024,14 @@ export function MemoryInspector({
   // hash goes with the write, so a value the drawer never showed is not written over.
   const bringBack = async (h: MemoryHistoryEntry, label: string) => {
     if (!detail?.memory_id || !detail.content_sha256) return;
+    const phrase = versionPhrase(label);
     let unwritten = false;
     try {
       const r = await reviseMemoryById(identity.org, detail.memory_id, h.value, {
         ifMatchSha256: detail.content_sha256,
         charLimit: detail.char_limit,
       });
-      if (r.updated) toast(`Restored ${label} as a new version`, "ok");
+      if (r.updated) toast(restoredToast(phrase), "ok");
       else unwritten = true;
     } catch (e) {
       const refusal = restoreRefusal(e);
@@ -945,9 +1051,8 @@ export function MemoryInspector({
     // carries no pin: memory.set refuses a changed value over a pinned row.
     if (!row) toast("Nothing was restored", "info");
     else if (!row.found) toast("This memory is no longer live", "info");
-    else if (row.pinned)
-      toast(`Nothing was restored. Unpin this memory, then use Edit to save the text of ${label}.`, "info");
-    else toast(`Nothing was restored. Use Edit to save the text of ${label} instead.`, "info");
+    else if (row.pinned) toast(restoreUnpinFirst(phrase), "info");
+    else toast(restoreByEdit(phrase), "info");
   };
 
   // A write changes the row: read it again, unless the drawer moved off the key this
@@ -1928,7 +2033,10 @@ export function MemoryInspector({
                   icon="history"
                   open={sections.history}
                   onToggle={toggleSection}
-                  count={history && history.length > 1 ? `${history.length} versions` : undefined}
+                  // A count here reads as the total: it is shown once no older version is left.
+                  count={
+                    history && historyCursor === null && history.length > 1 ? versionCount(history.length) : undefined
+                  }
                 >
                   <div className="mb-3">
                     <PastTimeControl
@@ -1947,7 +2055,7 @@ export function MemoryInspector({
                         rows={history}
                         labelOf={(version) => {
                           const at = history.findIndex((h) => h.version_text === version);
-                          return at < 0 ? null : `v${history.length - at}`;
+                          return at < 0 ? null : versionLabel(history[at], at === 0);
                         }}
                       />
                     </div>
@@ -1957,7 +2065,12 @@ export function MemoryInspector({
                       <AmendPastPeriod
                         id={rowIdentity(identity, detail)}
                         memoryKey={memoryKey}
+                        headSha256={detail.content_sha256}
                         onAmended={rereadHistory}
+                        onStale={() => {
+                          void reread();
+                          rereadHistory();
+                        }}
                       />
                     </div>
                   )}
@@ -1967,24 +2080,29 @@ export function MemoryInspector({
                     <LoadingSkeleton label="Loading history">
                       <SkeletonText lines={2} />
                     </LoadingSkeleton>
-                  ) : history.length <= 1 ? (
+                  ) : history.length <= 1 && historyCursor === null ? (
                     <SectionEmpty>Only this version.</SectionEmpty>
                   ) : (
                     <div className="space-y-1">
-                      {history.slice(0, 8).map((h, idx) => {
+                      {history.map((h, idx) => {
                         const isCurrent = idx === 0;
-                        const isOpen = diffVersion === h.version;
-                        // The version is int64 epoch ns: past 2^53 as a JS number, so its
-                        // digits are not the stored ones. Number the loaded versions instead.
-                        const label = `v${history.length - idx}`;
+                        const rowId = historyRowId(h);
+                        const isOpen = diffVersion === rowId;
+                        const label = versionLabel(h, isCurrent);
                         const writtenAt = relativeTime(h.written_at || h.created_at);
                         const changed = historyChange(h, previousVersion(history, idx));
+                        // A delete holds no text, so it has no period.
+                        const period = h.tombstoned_at ? null : holdsLine(h);
+                        const amended = !h.tombstoned_at && h.amend === true;
+                        const redaction = redactionLine(h.redaction_reason);
                         return (
-                          <div key={h.version} className="rounded-md bg-surface-2 overflow-hidden">
+                          <div key={rowId} className="rounded-md bg-surface-2 overflow-hidden">
                             {h.version_text && (
-                              <div className="px-2 pt-1.5">
+                              // The space under the 16 px box keeps the row's button out of its
+                              // 24 px target.
+                              <div className="px-2 pt-1.5 pb-1">
                                 <Checkbox
-                                  label={`Compare ${label}`}
+                                  label={compareLabel(label)}
                                   checked={ticked.includes(h.version_text)}
                                   onCheckedChange={() => tick(h.version_text ?? "")}
                                 />
@@ -1992,7 +2110,8 @@ export function MemoryInspector({
                             )}
                             <button
                               type="button"
-                              onClick={() => (isCurrent ? undefined : setDiffVersion(isOpen ? null : h.version))}
+                              data-history-row={rowId}
+                              onClick={() => (isCurrent ? undefined : setDiffVersion(isOpen ? null : rowId))}
                               disabled={isCurrent}
                               aria-expanded={isCurrent ? undefined : isOpen}
                               className={`w-full px-2 py-1.5 text-left transition-colors ${
@@ -2008,8 +2127,7 @@ export function MemoryInspector({
                                       aria-hidden="true"
                                     />
                                   )}
-                                  <span className="font-mono">{label}</span>
-                                  {isCurrent && <span className="text-success font-medium ml-1">· current</span>}
+                                  <span className={isCurrent ? "text-success font-medium" : undefined}>{label}</span>
                                 </span>
                                 <span>{writtenAt}</span>
                               </div>
@@ -2027,6 +2145,35 @@ export function MemoryInspector({
                                 </div>
                               )}
                             </button>
+                            {/* Lines under the button, so its name does not grow with them. */}
+                            {h.withheld && (
+                              <p data-testid="history-withheld" className="px-2 pb-1.5 text-xs text-text-muted">
+                                {WITHHELD_WORDS}
+                              </p>
+                            )}
+                            {(amended || period) && (
+                              <div
+                                data-testid="history-period"
+                                className="px-2 pb-1.5 flex flex-wrap items-center gap-1.5 text-xs text-text-muted"
+                              >
+                                {amended && <Chip label={AMENDED_PERIOD} />}
+                                {period && <span>{period}</span>}
+                              </div>
+                            )}
+                            {/* A person's own words: text, with its line breaks kept. */}
+                            {redaction && (
+                              <p
+                                data-testid="history-redaction-reason"
+                                className="px-2 pb-1.5 text-xs text-text-muted whitespace-pre-wrap [overflow-wrap:anywhere]"
+                              >
+                                {redaction}
+                              </p>
+                            )}
+                            {h.retired_at && (
+                              <p data-testid="history-retired" className="px-2 pb-1.5 text-xs text-text-muted">
+                                {retiredLine(h.retired_at)}
+                              </p>
+                            )}
                             {/* A reviewer's own words: text, with its line breaks kept. */}
                             {h.rejection_reason && (
                               <p
@@ -2042,7 +2189,7 @@ export function MemoryInspector({
                                   prev={formatValue(h.value)}
                                   next={formatValue(history[0].value)}
                                   prevLabel={`${label} (${writtenAt})`}
-                                  nextLabel={`v${history.length} (current)`}
+                                  nextLabel={CURRENT_LABEL}
                                 />
                                 {/* A scrubbed value has nothing to bring back, and the text the
                                     row holds now is already current. */}
@@ -2058,7 +2205,7 @@ export function MemoryInspector({
                                         className="mt-2 mr-2"
                                         onClick={() => setBringingBack({ entry: h, label })}
                                       >
-                                        Restore this version
+                                        {RESTORE_TITLE}
                                       </Button>
                                     </Unavailable>
                                   )}
@@ -2070,7 +2217,7 @@ export function MemoryInspector({
                                       className="mt-2"
                                       onClick={() => setRedacting({ entry: h, label })}
                                     >
-                                      Redact {label}
+                                      {REDACT_TITLE}
                                     </Button>
                                   </Unavailable>
                                 )}
@@ -2079,6 +2226,22 @@ export function MemoryInspector({
                           </div>
                         );
                       })}
+                      {historyCursor !== null && (
+                        <div className="pt-1 space-y-2">
+                          {older.error && (
+                            <Alert role="alert" state="danger" size="small" text={`${OLDER_FAILED} ${older.error}`} />
+                          )}
+                          <div className="flex flex-wrap items-center gap-2">
+                            <BusyButton type="secondary" htmlType="button" busy={older.busy} onClick={showOlder}>
+                              {older.failed ? RETRY_OLDER : SHOW_OLDER}
+                            </BusyButton>
+                            {/* Mounted with the first page, so the count a later page changes is announced. */}
+                            <span role="status" className="text-xs text-text-muted">
+                              {newestShown(history.length)}
+                            </span>
+                          </div>
+                        </div>
+                      )}
                     </div>
                   )}
                 </Disclosure>
@@ -2247,15 +2410,15 @@ export function MemoryInspector({
           {redacting && (
             <RedactVersionDialog
               memoryKey={memoryKey}
-              label={redacting.label}
+              label={versionPhrase(redacting.label)}
               onSubmit={(reason) => redact(redacting.entry, redacting.label, reason)}
               onClose={() => setRedacting(null)}
             />
           )}
           {bringingBack && (
             <RestoreVersionDialog
-              title={`Restore ${bringingBack.label}`}
-              description={`This text becomes the current value of ${memoryKey}. A new version is written with it; nothing is deleted.`}
+              title={RESTORE_TITLE}
+              description={restoreDescription(versionPhrase(bringingBack.label), memoryKey)}
               text={formatValue(bringingBack.entry.value)}
               onSubmit={() => bringBack(bringingBack.entry, bringingBack.label)}
               onClose={() => setBringingBack(null)}

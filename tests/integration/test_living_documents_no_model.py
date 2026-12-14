@@ -10,16 +10,18 @@ rule).
 
 from __future__ import annotations
 
+import time
 import uuid
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
 
+from tests.integration import _in_process
 from tests.integration._anchored_repo import Anchored, anchored_repo
-from tests.integration._eventually import wait_until
+from tests.integration._eventually import registry_change_adopted, wait_until
 from tests.integration._resources import past_rate_limit_sync, unique_org
 
 ORG = unique_org("knomodel")
@@ -28,13 +30,52 @@ CHARGE = "def charge(card, amount):\n    return amount + 1\n"
 TEXT = "# Guide\n\n## Billing\n\n<!-- loom:covers src/billing.py#charge -->\n\nCall `charge`.\n"
 
 
-def test_browse_and_grep_call_no_model(
-    control_plane_url: str, mint_test_token: Any, ch_client: Any
+@pytest.fixture
+def repository() -> Iterator[tuple[str, str]]:
+    """(org, repo id) of a repository of a fresh org, registered at an indexed head with no
+    file once every server process has read the registry again; its row is deleted
+    afterwards."""
+    from server.code.app.index import repo_registry
+    from server.code.domain.index.remote import repo_tag
+    from server.code.store.index import CodeRepo
+    from server.core.ch import get_client
+
+    tag = uuid.uuid4().hex[:8]
+    org, code_ns, name = unique_org("docs-no-model"), f"code-no-model-{tag}", f"acme/no-model-{tag}"
+
+    async def register() -> None:
+        await repo_registry.insert_entry(
+            org=org,
+            namespace=code_ns,
+            repo=name,
+            branch="main",
+            classification="standard",
+            join_policy="open",
+            github_token="",
+            path_prefixes=[],
+            exclude=[],
+            created_by="no-model-suite",
+        )
+        await CodeRepo().set_state(org, code_ns, "git_head", "c" * 40)
+
+    async def unregister() -> None:
+        await get_client().execute(
+            "DELETE FROM loom.code_repos WHERE org = {org:String}", params={"org": org}
+        )
+
+    _in_process.run(register)
+    registry_change_adopted(time.monotonic())
+    yield org, repo_tag(repo_registry.remote_for(name)).removeprefix("repo:")
+    _in_process.run(unregister)
+
+
+def test_browse_grep_covering_and_the_file_hook_call_no_model(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, repository: tuple[str, str]
 ) -> None:
-    """A folder listing, a line range and a grep each record a request row with no model,
-    no completion and no embedded or generated token. Fails when one of them reaches an
-    LLM or an embedder."""
-    org = unique_org("docs-no-model")
+    """A folder listing, a line range, a grep, a coverage lookup and a file read with its
+    documents each record a request row with no model, no completion and no embedded or
+    generated token. Fails when one of them reaches an LLM or an embedder."""
+    org, rid = repository
     ns = f"kb-{uuid.uuid4().hex[:8]}"
     token = mint_test_token(org=org, namespaces=["*"], roles=["writer"], subject="no-model")
 
@@ -58,8 +99,18 @@ def test_browse_and_grep_call_no_model(
             "knowledge.get", source_uri="docs/adr/0001.md", lines={"start": 1, "end": 2}
         ),
         "knowledge.grep": post("knowledge.grep", pattern="token", mode="regex", ignore_case=True),
+        "knowledge.covering": post("knowledge.covering", repo=rid, path="src/a.py"),
+        "memory.for_file": post(
+            "memory.for_file", path="src/a.py", include_documents=True, tags=[f"repo:{rid}"]
+        ),
     }
     assert reads["knowledge.grep"].json()["lines"], reads["knowledge.grep"].text
+    assert reads["knowledge.covering"].json()["code_namespace"], reads["knowledge.covering"].text
+    # the documents leg ran: it answered the repository's documents notice, or its deadline
+    # cut it (a leg that failed is noted with its error instead)
+    hook = reads["memory.for_file"].json()
+    cut = "memory.for_file: documents_dropped (TimeoutError)" in hook.get("degraded", [])
+    assert "repository_documents" in hook or cut, hook
 
     def recorded() -> dict[str, tuple] | None:
         rows = ch_client.query(
@@ -74,7 +125,7 @@ def test_browse_and_grep_call_no_model(
         ).result_rows
         return {row[0]: tuple(row[1:]) for row in rows} if len(rows) == len(reads) else None
 
-    spent = wait_until(recorded, description="the event rows of the three reads")
+    spent = wait_until(recorded, description="the event rows of the five reads")
     assert spent == dict.fromkeys(reads, ("", 0, 0, 0, 0)), spent
 
 

@@ -619,6 +619,61 @@ fn memory_for_file() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "memory.for_file:namespaces_skipped"
     );
+    assert_eq!(
+        encoded["documents"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.for_file:documents"
+    );
+    assert_eq!(
+        encoded["documents_header"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.for_file:documents_header"
+    );
+    assert_eq!(
+        encoded["documents_rendered"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.for_file:documents_rendered"
+    );
+    assert_eq!(
+        encoded["documents_more"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.for_file:documents_more"
+    );
+    assert_eq!(
+        encoded["documents_tokens_estimate"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "memory.for_file:documents_tokens_estimate"
+    );
+    assert_eq!(
+        encoded["document_marks"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.for_file:document_marks"
+    );
+    assert_eq!(
+        encoded["document_marks_header"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.for_file:document_marks_header"
+    );
+    assert_eq!(
+        encoded["document_marks_more"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "memory.for_file:document_marks_more"
+    );
+    assert_eq!(
+        encoded["anchored_symbols"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.for_file:anchored_symbols"
+    );
+    assert_eq!(
+        encoded["anchored_more"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.for_file:anchored_more"
+    );
+    assert_eq!(
+        encoded["repository_documents"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.for_file:repository_documents"
+    );
 }
 #[test]
 fn memory_instructions_sync() {
@@ -3928,6 +3983,16 @@ fn knowledge_add() {
         "knowledge.add:current"
     );
     assert_eq!(
+        encoded["marks_cleared"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.add:marks_cleared"
+    );
+    assert_eq!(
+        encoded["marks_open"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.add:marks_open"
+    );
+    assert_eq!(
         encoded["note"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.add:note"
@@ -4001,6 +4066,16 @@ fn knowledge_upsert() {
         encoded["current"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.upsert:current"
+    );
+    assert_eq!(
+        encoded["marks_cleared"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.upsert:marks_cleared"
+    );
+    assert_eq!(
+        encoded["marks_open"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.upsert:marks_open"
     );
     assert_eq!(
         encoded["note"],
@@ -4099,6 +4174,11 @@ fn knowledge_search() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.search:coverage"
     );
+    assert_eq!(
+        encoded["code_note"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.search:code_note"
+    );
 }
 #[test]
 fn knowledge_delete() {
@@ -4136,6 +4216,16 @@ fn knowledge_delete() {
         encoded["current"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.delete:current"
+    );
+    assert_eq!(
+        encoded["marks_cleared"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.delete:marks_cleared"
+    );
+    assert_eq!(
+        encoded["marks_open"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.delete:marks_open"
     );
 }
 #[test]
@@ -4234,6 +4324,16 @@ fn knowledge_update_metadata() {
         "knowledge.update_metadata:current"
     );
     assert_eq!(
+        encoded["marks_cleared"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.update_metadata:marks_cleared"
+    );
+    assert_eq!(
+        encoded["marks_open"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.update_metadata:marks_open"
+    );
+    assert_eq!(
         encoded["title"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.update_metadata:title"
@@ -4257,6 +4357,16 @@ fn knowledge_update_metadata() {
         encoded["chunks_reindexed"],
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "knowledge.update_metadata:chunks_reindexed"
+    );
+    assert_eq!(
+        encoded["confirm_results"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.update_metadata:confirm_results"
+    );
+    assert_eq!(
+        encoded["note"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.update_metadata:note"
     );
 }
 #[test]
@@ -4378,6 +4488,21 @@ fn knowledge_get() {
         "knowledge.get:properties"
     );
     assert_eq!(
+        encoded["text_owner"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:text_owner"
+    );
+    assert_eq!(
+        encoded["write_note"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:write_note"
+    );
+    assert_eq!(
+        encoded["stale_sections"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "knowledge.get:stale_sections"
+    );
+    assert_eq!(
         encoded["as_recorded"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.get:as_recorded"
@@ -4464,6 +4589,11 @@ fn knowledge_outline() {
         encoded["document_anchors"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "knowledge.outline:document_anchors"
+    );
+    assert_eq!(
+        encoded["document_marks"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.outline:document_marks"
     );
     assert_eq!(
         encoded["anchor_warnings"],
@@ -11153,6 +11283,21 @@ fn run_get() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "run.get:over_budget"
     );
+    assert_eq!(
+        encoded["summary"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "run.get:summary"
+    );
+    assert_eq!(
+        encoded["requirements"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "run.get:requirements"
+    );
+    assert_eq!(
+        encoded["decisions"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "run.get:decisions"
+    );
 }
 #[test]
 fn run_reliance() {
@@ -17542,6 +17687,17 @@ fn knowledge_grep() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.grep:next_cursor"
     );
+}
+#[test]
+fn knowledge_covering() {
+    let value: clickhouse_loom::KnowledgeCoveringInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"repo\":\"sample\"}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::KnowledgeCoveringOutput = serde_json::from_str("{\"repo\":\"sample\",\"code_namespace\":\"sample\",\"rows\":[],\"total\":1,\"checked\":{\"repo\":\"sample\",\"state\":\"checked\"}}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
 }
 #[test]
 fn memory_user_corrections_list() {

@@ -15,6 +15,7 @@ from __future__ import annotations
 import difflib
 import posixpath
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -67,10 +68,14 @@ CLAUDE_FILES = ("CLAUDE.md", ".claude/CLAUDE.md")
 AGENTS_FILES = ("AGENTS.md", ".claude/AGENTS.md")
 CODEX_OVERRIDE = "AGENTS.override.md"
 
-# A file Claude Code or Codex loads from the repository by itself.
-_LOADED = re.compile(
-    r"^(?:(?:[^/]+/)*(?:AGENTS|CLAUDE|AGENTS\.override)\.md|\.claude/rules/.+\.md)$"
-)
+# The repository files each coding-agent client loads by itself
+# (tests/fixtures/host_loaded_paths.json holds the cases the plugins' copy also passes).
+HOST_LOADED: Mapping[str, re.Pattern[str]] = {
+    "claude-code": re.compile(
+        r"^(?:(?:[^/]+/)*(?:CLAUDE|CLAUDE\.local)\.md|\.claude/rules/.+\.md)$"
+    ),
+    "codex": re.compile(r"^(?:[^/]+/)*(?:AGENTS|AGENTS\.override)\.md$"),
+}
 MARKER_RE = re.compile(r"<!-- loom:([0-9a-f]{12})\.([0-9a-f]{8}) -->")
 _MARKER_AT_END = re.compile(r"<!-- loom:([0-9a-f]{12})\.([0-9a-f]{8}) -->\s*$")
 _FENCE = re.compile(r"^(`{3,}|~{3,})")
@@ -105,13 +110,23 @@ def parse_marker(marker: str) -> tuple[str, str]:
     return id_part, sha_part
 
 
+def host_loads(client: str, path: str) -> bool:
+    """Whether `client` (`claude-code`, `codex`) loads `path`, a path from the repository
+    root, by itself; for any other value (an unknown client) whether either does.
+    `claude-code` loads CLAUDE.md and CLAUDE.local.md at any depth (.claude/CLAUDE.md
+    included) and .claude/rules/**/*.md; `codex` loads AGENTS.md and AGENTS.override.md
+    at any depth."""
+    known = HOST_LOADED.get(client)
+    patterns = [known] if known is not None else list(HOST_LOADED.values())
+    return any(p.match(path) for p in patterns)
+
+
 def loaded_path(path: str) -> bool:
-    """A file Claude Code or Codex loads from the repository by itself: AGENTS.md, CLAUDE.md
-    or AGENTS.override.md at any depth (.claude/CLAUDE.md included), and .claude/rules/**/*.md.
-    A reviewer may move a line into any of them and tracking follows the marker. Which client
-    loads the file is the marker's `loaded_by`, which only the plugin can work out from the
-    tree."""
-    return bool(_LOADED.match(path))
+    """A file Claude Code or Codex loads from the repository by itself (`host_loads` of an
+    unknown client). A reviewer may move a line into any of them and tracking follows the
+    marker. Which client loads the file is the marker's `loaded_by`, which only the plugin
+    can work out from the tree."""
+    return host_loads("", path)
 
 
 # ---- the document

@@ -21,13 +21,14 @@ opened it and how long ago it last changed. `--state` and `--plan-state` repeat;
 last line names the `--cursor` that lists the next page.
 
 `show` prints one correction as `knowledge.corrections.get` reads it: its state, result
-and reason, who opened it and which attempt it is, its limits, each input with its kind,
-reference and the revision read (an input you cannot read prints as its kind and "not
-readable by you"), one line a stage, who cancelled it, for a rejected plan who rejected
-it and the reason, and each review call with whether you may make it now or the reason
-you may not. A stage's line holds its position and name, its outcome, how many
-references it read and how many are gaps (missing or not readable), how many external
-sources it names, its cost with who measured it (`$0.42 reported`), and its reason.
+and reason, who opened it and which attempt it is, its cost (the sum of its stages'),
+its limits, each input with its kind, reference and the revision read (an input you
+cannot read prints as its kind and "not readable by you"), one line a stage, who
+cancelled it, for a rejected plan who rejected it and the reason, and each review call
+with whether you may make it now or the reason you may not. A stage's line holds its
+position and name, its outcome, how many references it read and how many are gaps
+(missing or not readable), how many external sources it names, its cost with who
+measured it (`$0.42 reported`), and its reason.
 
 For a correction that ends in a change plan, `show` then prints each change: its name,
 its action, the key and version it changes and who reads that row; a unified diff of the
@@ -35,10 +36,12 @@ row's content now and the proposed content (a string as it is, any other value a
 with sorted keys); one line a citation, `<key>@<revision>  <verdict>` with the reason in
 brackets, as your token checks it now ("a document not named to you" where the
 document is withheld); the citations by verdict; the supporting and conflicting
-references and the reports the change resolves. After the changes, one line a report
-an accept reached: `report <id>: resolved on revision <n>`, `report <id>: dismissed` or
-`report <id>: open (<reason>)`, with the item the reason names (`open (item_refused,
-item <name>)`). A change to a definition also prints
+references and the reports the change resolves. After the changes, under `outcomes`,
+one line an item an accept reached, as `accept --apply` prints it: `applied` with what
+it published, `refused` with the write's code, or `stale` with the reason. Then one line
+a report an accept reached: `report <id>: resolved on revision <n>`, `report <id>:
+dismissed` or `report <id>: open (<reason>)`, with the item the reason names (`open
+(item_refused, item <name>)`). A change to a definition also prints
 "served to every reader of the namespace after promotion". A change to a procedure
 prints its key, the digest of the graph it was written against and a unified diff of
 the steps the procedure serves now and the steps of the proposed graph. The plan's state
@@ -240,6 +243,15 @@ def _input_line(entry: Mapping[str, Any]) -> str:
     return f"    {kind:<10}  {_line(entry['ref'])}  revision {_line(revision)}"
 
 
+def _usd(amount: Any) -> str:
+    """An amount in dollars with two decimals: `$0.00` for none, `$?` for a value that
+    is not a number."""
+    try:
+        return f"${float(amount or 0):.2f}"
+    except (TypeError, ValueError):
+        return "$?"
+
+
 def _stage_line(position: int, stage: Mapping[str, Any]) -> str:
     """One stage: its position and name, its outcome, the references it read and the
     gaps among them, its external sources, its cost with who measured it, its reason."""
@@ -247,16 +259,12 @@ def _stage_line(position: int, stage: Mapping[str, Any]) -> str:
     read = sum(1 for i in inspected if i.get("state") == "read")
     stated = stage.get("cost")
     cost: Mapping[str, Any] = stated if isinstance(stated, Mapping) else {}
-    try:
-        usd = f"${float(cost.get('usd') or 0):.2f}"
-    except (TypeError, ValueError):
-        usd = "$?"
     cells = [
         f"{position}. {_line(stage.get('stage') or '-')}",
         _line(stage.get("outcome") or "-"),
         f"{read} read, {len(inspected) - read} gaps",
         f"{len(stage.get('external') or [])} external",
-        f"{usd} {_line(cost.get('source') or '-')}",
+        f"{_usd(cost.get('usd'))} {_line(cost.get('source') or '-')}",
     ]
     if stage.get("reason"):
         cells.append(_line(stage["reason"]))
@@ -376,9 +384,9 @@ def _report_lines(lines: Any) -> list[str]:
 
 
 def render_show(correction: Mapping[str, Any]) -> str:
-    """One correction: its state, result and reason, its opener and attempt, its limits,
-    each input, each stage, each change of its plan and each report an accept reached,
-    with the plan's state and hash, who
+    """One correction: its state, result and reason, its opener and attempt, its cost
+    and limits, each input, each stage, each change of its plan, what an accept did with
+    each item and each report it reached, with the plan's state and hash, who
     cancelled it, accepted or rejected its plan, the reason a plan was rejected with, and
     each review call with whether it is offered."""
     limits = correction.get("limits") or {}
@@ -391,6 +399,7 @@ def render_show(correction: Mapping[str, Any]) -> str:
         f" (attempt {_line(correction.get('attempt', '-'))})",
         f"  last write      {_line(correction.get('updated_at'))}"
         f" ({_age(correction.get('updated_at'))} ago)",
+        f"  cost            {_usd(correction.get('cost_usd'))}",
         f"  limits          {_line(limits.get('max_stages', '-'))} stages,"
         f" {_line(limits.get('max_refs', '-'))} references,"
         f" {_line(limits.get('max_usd', '-'))} USD,"
@@ -407,6 +416,10 @@ def render_show(correction: Mapping[str, Any]) -> str:
         lines.append("  plan")
         for item in changes:
             lines += _item_lines(item)
+        outcomes = _outcome_lines(correction, correction.get("outcomes"))
+        if outcomes:
+            lines.append("  outcomes")
+            lines += [f"    {line}" for line in outcomes]
         lines += [f"    {line}" for line in _report_lines(correction.get("reports"))]
         lines.append(f"  plan state      {_plan(correction)}")
         lines.append(f"  Plan hash: {_line(correction.get('plan_sha256') or '-')}")
@@ -529,18 +542,17 @@ def _applied(key: Any, outcome: Mapping[str, Any]) -> str:
     return f"{_line(key or '-')} at version {_line(outcome.get('version_text'))}"
 
 
-def render_accepted(answer: Mapping[str, Any]) -> str:
-    """One line an item the accept reached, `applied` with what it published or
-    `refused` with the write's code, one line a report the plan resolves, then the
-    plan's state with its counts."""
-    correction = _mapping(answer.get("correction"))
+def _outcome_lines(correction: Mapping[str, Any], outcomes: Any) -> list[str]:
+    """One line an item an accept reached, in the order served: its name, its state and
+    what it published for an applied one, else the write's code with the reason in
+    brackets. The key of an applied row is its plan item's."""
     keys = {
         item.get("item"): _mapping(item.get("target")).get("memory_key")
         for item in correction.get("plan") or []
         if isinstance(item, Mapping)
     }
     lines = []
-    for outcome in answer.get("outcomes") or []:
+    for outcome in outcomes or []:
         if not isinstance(outcome, Mapping):
             continue
         name = outcome.get("item")
@@ -550,6 +562,15 @@ def render_accepted(answer: Mapping[str, Any]) -> str:
             reason = f" ({_line(outcome.get('reason'))})" if outcome.get("reason") else ""
             detail = f"{_line(outcome.get('code') or '-')}{reason}"
         lines.append(f"{_line(name)}  {_line(outcome.get('state'))}  {detail}")
+    return lines
+
+
+def render_accepted(answer: Mapping[str, Any]) -> str:
+    """One line an item the accept reached, `applied` with what it published or
+    `refused` with the write's code, one line a report the plan resolves, then the
+    plan's state with its counts."""
+    correction = _mapping(answer.get("correction"))
+    lines = _outcome_lines(correction, answer.get("outcomes"))
     lines += _report_lines(answer.get("reports"))
     lines.append(f"plan state: {_plan(correction)}")
     return "\n".join(lines)

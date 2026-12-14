@@ -303,3 +303,25 @@ async def test_a_block_that_names_no_version_sends_no_field(agent: Agent) -> Non
     assert t.payload("/v1/run.complete")["used_versions"] == [str(V), "0"]
     await agent.run.complete("r1", memories_used=["a"])
     assert "used_versions" not in t.payload("/v1/run.complete")
+
+
+async def test_the_scope_sends_its_requirements_and_the_summary_the_block_set(
+    agent: Agent,
+) -> None:
+    t: Any = agent.transport
+    requirements = [{"id": "R1", "text": "CI is green"}]
+    async with agent.run_scope(goal="fix CI", requirements=requirements) as run:
+        run.summary = {"done": "pinned the image", "dropped": ["a retry loop"]}
+    assert t.payload("/v1/run.begin")["requirements"] == requirements
+    assert t.payload("/v1/run.complete")["summary"] == {
+        "done": "pinned the image",
+        "dropped": ["a retry loop"],
+    }
+
+
+async def test_a_scope_without_them_sends_neither_field(agent: Agent) -> None:
+    t: Any = agent.transport
+    async with agent.run_scope(goal="fix CI"):
+        pass
+    assert "requirements" not in t.payload("/v1/run.begin")
+    assert "summary" not in t.payload("/v1/run.complete")

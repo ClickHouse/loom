@@ -1284,7 +1284,7 @@ test.describe("docs screenshots", () => {
     await expect(drawer.getByText("Conflicts with 1 other memory")).toBeVisible();
     await drawer.getByRole("button", { name: /History/ }).click();
     await drawer.getByRole("button", { name: /Provenance/ }).click();
-    const older = drawer.getByRole("button", { name: /^v1\b/ });
+    const older = drawer.locator("[data-history-row]").last();
     await older.click();
     await older.evaluate((el) => el.scrollIntoView({ block: "center" }));
     await capture(page, "dashboard-memory-detail");

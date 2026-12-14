@@ -5101,8 +5101,9 @@ settings:
   # search keeps its input order and says so in `degraded`. [live]
   # memory_search_rerank_timeout_s: 8.0
 
-  # Places a search hit moves down within the served results when its linked code
-  # changed, was not found again or is gone (0 moves nothing). [live]
+  # Places a memory or knowledge search hit moves down within the served results when
+  # its linked code (or a knowledge hit's section's described code) changed, was not
+  # found again or is gone (0 moves nothing). [live]
   # memory_search_code_changed_places: 3
 
   # Key-embedding axis on the fact leg: "on" scores least(value_dist, key_dist) and
@@ -5297,8 +5298,23 @@ settings:
   # memory_search_private_first_stop_similarity: 0.3
 
   # An org's requests scanning memory vectors past which a new one answers 429, across
-  # the deployment (each process takes its share). 0 = no cap. [live]
+  # the deployment (each process takes its share). Under the Postgres authority, the
+  # org's own scan slots, counted across the cell, which every statement of its searches
+  # holds (server/core/scan_slots.py). 0 = no cap. [live]
   # memory_search_org_vector_slots: 128
+
+  # Under the Postgres authority, the cell's pool of scan slots that an org claims once
+  # its own are all held. 0 = no pool. [live]
+  # memory_search_cell_pool_slots: 0
+
+  # Under the Postgres authority, milliseconds a request keeps its scan slot after its
+  # last statement ends, so a statement that starts meanwhile sends no claim. 0 = none.
+  # [live]
+  # memory_search_slot_linger_ms: 25
+
+  # Under the Postgres authority, statements of one request that run at once under its
+  # scan slot. 0 = no limit. [live]
+  # memory_search_slot_statements: 0
 
   # Tier waterfall stop: a per-tier best similarity at or above this stops the search
   # before lower-priority tiers. A control cutoff, not a return filter
@@ -5432,10 +5448,10 @@ settings:
   # on a quarter of queries). [live]
   # memory_search_fact_codes_fetch_multiplier: 3.0
 
-  # `max_threads` pin on the main fact statement; 0 = no pin (threads follow the marks);
-  # 4 bounds each statement to four threads. Unpinned costs more CPU and peak memory per
-  # statement. [live]
-  # memory_search_fact_leg_max_threads: 0
+  # `max_threads` of the main fact statement and, under the Postgres authority, of every
+  # statement under a scan slot. 0 = no pin (threads follow the marks); unpinned costs
+  # more CPU and peak memory per statement. [live]
+  # memory_search_scan_max_threads: 0
 
   # --- timeouts, budgets and caches ---
 
@@ -5949,6 +5965,12 @@ settings:
   # RATE_LIMITED. 0 = no cap. [live]
   # tenant_max_concurrent_held: 256
 
+  # Share of each per-process pool (request and held slots, body bytes, uploads,
+  # ClickHouse slots) that only orgs holding at most an eighth of that share may take; a
+  # Postgres web process adds 2 such connections beside pg_pool_max_size. 0 = none.
+  # [live]
+  # tenant_pool_reserve: 0.0
+
   # ===== Process shape, deployment, event stream and cost budgets =====
 
   # Deployed git commit, stamped at image build (ARG LOOM_BUILD_COMMIT) and shown in
@@ -6406,17 +6428,18 @@ settings:
   # ClickHouse send, an intake check, a shared-row write, the digest) or a
   # `memory.redact` waits for any one lock before answering a retryable 503, so a long
   # knowledge erasure, a forget or a slow commit does not hold every pooled connection
-  # it blocks. A memory write does not wait for its organization's or namespace's
-  # refusal lock: an erasure holding one answers it 503 at once. It is also how long a
-  # read that judges a head once it settles (a write whose commit answer was lost, a
-  # sensitivity relabel's close of its owed facts, by the sweep or the projection
-  # repair) waits on each head's lock. [restart]
+  # it blocks. A memory write does not wait for its namespace's refusal lock or its
+  # user's erasure lock: an erasure holding one answers it 503 at once. It is also how
+  # long a read that judges a head once it settles (a write whose commit answer was
+  # lost, a sensitivity relabel's close of its owed facts, by the sweep or the
+  # projection repair) waits on each head's lock. [restart]
   # pg_commit_lock_timeout_ms: 2000
 
   # Milliseconds a memory.set or memory.bulk_set keeps re-reaching its verdict while
   # writes commit in its namespace (each round adds only those writes) before answering
   # 503 ADMISSION_CONTENDED: the bound on how far a namespace's admissions may queue.
-  # [restart]
+  # Its wait to measure the gap on ClickHouse's copy ends there too (503
+  # PROJECTION_BEHIND). [restart]
   # pg_admission_deadline_ms: 3000
 
   # Revisions committed in a write's namespace during its check that its commit reads to
@@ -6436,9 +6459,10 @@ settings:
   # publishing them; the delivery worker publishes the rest. [restart]
   # pg_admission_help_rows: 20
 
-  # Milliseconds an admission waits for earlier commits in its scope to reach search
-  # before answering 503 PROJECTION_BEHIND; a diagnostic report waits as long, then
-  # reads on and names `projection` in `skipped`. [restart]
+  # Milliseconds a read or a check waits for earlier commits in its scope to reach
+  # search before answering 503 PROJECTION_BEHIND; a diagnostic report waits as long,
+  # then reads on and names `projection` in `skipped`. A write's wait to measure its gap
+  # on ClickHouse's copy ends at LOOM_PG_ADMISSION_DEADLINE_MS instead. [restart]
   # pg_projection_wait_ms: 2000
 
   # The most deliveries one backlog reading counts per source (`loom.pg.backlog`,
@@ -6526,11 +6550,11 @@ settings:
   # pg_erasure_evidence_page_rows: 10000
 
   # Heads and revisions one transaction of an erasure's Postgres step removes. Each page
-  # holds the scope's refusal locks, and a user erasure the organization's, so a page
-  # should end well inside pg_commit_lock_timeout_ms, which a commit queued behind a
-  # migration's ALTER waits. A memory with more revisions is a page of its own, and a
-  # user page also scans the consolidated heads of the namespaces it removes rows from.
-  # [live]
+  # holds the scope's refusal locks, and a user page those of the namespaces it removes
+  # rows from, so a page should end well inside pg_commit_lock_timeout_ms, which a
+  # commit queued behind a migration's ALTER waits. A memory with more revisions is a
+  # page of its own, and a user page also scans the consolidated heads of those
+  # namespaces. [live]
   # pg_erasure_page_rows: 2000
 
   # --- timeouts, budgets and caches ---
