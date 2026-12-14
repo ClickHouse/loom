@@ -337,6 +337,120 @@ def test_a_clickhouse_restore_holds_then_erases_then_publishes_then_redacts(
     ]
 
 
+def _erasure_order(monkeypatch: pytest.MonkeyPatch, order: list[str]) -> None:
+    """One completed and one open user erasure, each step adding its name to `order`."""
+    from server.memory.app import restore_reconcile
+
+    completed = {"id": "e1", "org": "o", "scope_type": "user_id", "scope_value": "u"}
+    still_open = {"id": "e2", "org": "o", "scope_type": "namespace", "scope_value": "n"}
+
+    def adding(name: str, answer: Any) -> Any:
+        async def step(*a: Any, **k: Any) -> Any:
+            order.append(name)
+            return answer
+
+        return step
+
+    async def copy(entries: list[dict[str, Any]]) -> int:
+        assert entries == [completed, still_open]
+        order.append("copy")
+        return 3
+
+    monkeypatch.setattr(replay, "completed_since", adding("list", [completed]))
+    monkeypatch.setattr(replay, "still_open", adding("list", [still_open]))
+    monkeypatch.setattr(replay, "copy_refusals", copy)
+    monkeypatch.setattr(replay, "replay", adding("erase", "completed"))
+    monkeypatch.setattr(replay, "requeue", adding("requeue", None))
+    monkeypatch.setattr(restore_reconcile, "redactions_lost_by", adding("list", []))
+    monkeypatch.setattr(restore_reconcile, "hold", adding("hold", 0))
+    monkeypatch.setattr(restore_reconcile, "hold_heads_behind", adding("hold", 0))
+    monkeypatch.setattr(restore_reconcile, "publish_held", adding("publish", 0))
+    monkeypatch.setattr(knowledge_reconcile, "hold", _zero_knowledge)
+    monkeypatch.setattr(knowledge_reconcile, "hold_documents_behind", _zero_knowledge)
+    monkeypatch.setattr(knowledge_reconcile, "publish_held", _zero_knowledge)
+
+
+@pytest.mark.parametrize("restored", ["postgres", "clickhouse"])
+def test_a_postgres_restore_copies_the_refusals_back_before_any_erasure_runs_again(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], restored: str
+) -> None:
+    """Fails when a replayed or requeued erasure runs before the refusals the restore undid
+    are back: a capture run again reads only what ClickHouse still holds, and a replay
+    runs none. A ClickHouse restore leaves Postgres's refusals as they are."""
+    order: list[str] = []
+    _erasure_order(monkeypatch, order)
+    rc = asyncio.run(
+        cli_restore.reconcile(restored, _now(), apply=True, live=True, ch=_CH(), steps=[])
+    )
+    assert rc == 0
+    ran = [name for name in order if name not in ("list", "hold", "publish")]
+    if restored == "postgres":
+        assert ran == ["copy", "erase", "requeue"]
+        assert "refusal rows in ClickHouse's twin: 3" in capsys.readouterr().out
+    else:
+        assert ran == ["erase", "requeue"]
+
+
+def test_refusals_not_copied_back_run_no_erasure(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the reconcile runs an erasure again, or ends as done, without the
+    refusals the restore undid."""
+    order: list[str] = []
+    _erasure_order(monkeypatch, order)
+
+    async def unreachable(entries: list[dict[str, Any]]) -> int:
+        raise ConnectionError("clickhouse unreachable")
+
+    monkeypatch.setattr(replay, "copy_refusals", unreachable)
+    steps: list[cli_restore.StepTime] = []
+    rc = asyncio.run(
+        cli_restore.reconcile("postgres", _now(), apply=True, live=True, ch=_CH(), steps=steps)
+    )
+    assert rc == 1
+    assert "erase" not in order and "requeue" not in order
+    assert [step.step for step in steps] == ["list", "source_cleanup", "refusals"]
+    assert "refusals not copied back; run again" in capsys.readouterr().err
+
+
+def test_each_erasure_copies_back_the_scopes_its_captures_recorded(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A user's scope, and each namespace of a namespace scope with its mirrors, as the
+    saga's captures ran over them; a session erasure captures nothing."""
+    from server.erasure.store import refusals
+
+    copied: list[tuple[str, str, str]] = []
+
+    async def copy_twin(org: str, kind: str, value: str) -> int:
+        copied.append((org, kind, value))
+        return 1
+
+    async def mirrors_of(org: str, names: list[str], **_: Any) -> dict[str, str]:
+        return {f"{ns}-mirror": ns for ns in names if ns == "b"}
+
+    monkeypatch.setattr(refusals, "copy_twin", copy_twin)
+    monkeypatch.setattr("server.knowledge.app.mirrors.mirrors_of", mirrors_of)
+    entries = [
+        {"org": "o", "scope_type": "user_id", "scope_value": "u"},
+        {"org": "o", "scope_type": "namespace", "scope_value": "n"},
+        {"org": "p", "scope_type": "namespace_list", "scope_value": '["b", "a", "b"]'},
+        {
+            "org": "o",
+            "scope_type": "session",
+            "scope_value": '{"namespace": "n", "session_id": "s"}',
+        },
+    ]
+    assert asyncio.run(replay.copy_refusals(entries)) == 5
+    assert copied == [
+        ("o", "user_id", "u"),
+        ("o", "namespace", "n"),
+        ("p", "namespace", "a"),
+        ("p", "namespace", "b"),
+        ("p", "namespace", "b-mirror"),
+    ]
+
+
 def test_a_dry_run_writes_nothing(
     monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -387,6 +501,7 @@ def _timed_steps(monkeypatch: pytest.MonkeyPatch, clock: ManualClock) -> None:
     monkeypatch.setattr(restore_reconcile, "hold_heads_behind", taking(0, 0))
     monkeypatch.setattr(knowledge_reconcile, "hold_documents_behind", taking(0, 0))
     monkeypatch.setattr(cli_restore, "_restore_private_sources", taking(3, None))
+    monkeypatch.setattr(replay, "copy_refusals", taking(8, 12))
     monkeypatch.setattr(replay, "replay", taking(4, "completed"))
     monkeypatch.setattr(replay, "requeue", taking(5, None))
     monkeypatch.setattr(restore_reconcile, "publish_held", taking(6, 2))
@@ -431,7 +546,11 @@ def test_a_step_time_keeps_its_width_on_a_whole_second(monkeypatch: pytest.Monke
 @pytest.mark.parametrize(
     "restored, apply, names",
     [
-        ("postgres", True, ["list", "source_cleanup", "erasures", "open_erasures", "redactions"]),
+        (
+            "postgres",
+            True,
+            ["list", "source_cleanup", "refusals", "erasures", "open_erasures", "redactions"],
+        ),
         ("clickhouse", False, ["list", "source_cleanup"]),
         ("postgres", False, ["list", "source_cleanup"]),
     ],

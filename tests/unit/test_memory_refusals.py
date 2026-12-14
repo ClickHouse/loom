@@ -50,11 +50,14 @@ async def test_the_delivered_capture_reads_only_the_delivered_tables_under_its_o
 def test_each_capture_source_pages_on_its_tables_sort_key():
     """A page starts after the last row's sort key, bound as each column's declared type,
     a range the primary index finds: a key that is not the table's would reread the scope
-    on every page."""
+    on every page. So does a page of the refusal twin a restore copies back."""
     from server.erasure.store import refusals
 
     schema = (Path(__file__).parents[2] / "schemas" / "schema.sql").read_text()
-    for table in {table for table, _ in refusals._sources()}:
+    assert {table for table, _ in refusals._sources()} | {refusals._TWIN} == set(
+        refusals._SORT_KEYS
+    )
+    for table in refusals._SORT_KEYS:
         body = schema.split(f"CREATE TABLE IF NOT EXISTS {table}\n", 1)[1]
         body, order = body.split("ORDER BY (", 1)
         keys = refusals._SORT_KEYS[table]
@@ -385,6 +388,150 @@ async def test_a_user_capture_binds_the_summaries_it_reads_once(monkeypatch, tmp
         assert canonical == sorted(json.dumps(r, sort_keys=True) for r in unpaged), table
         pages = [sql for sql in reads if "page_key" in sql]
         assert len(pages) > 4 and all(sql.count("SELECT") == 1 for sql in pages), table
+
+
+@pytest.mark.parametrize("twin_fails", [False, True])
+async def test_a_postgres_capture_page_reaches_the_twin_after_its_commit(monkeypatch, twin_fails):
+    """Under Postgres each page's refusal rows go to ClickHouse's `loom.memory_refusals`
+    once their transaction has committed, and before the next page, so the step ends (and
+    its checkpoint follows) only once every page's rows are in both stores. A twin insert
+    that fails fails the step, which runs again."""
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+
+    from server.core import pg
+    from server.erasure.store import refusals
+
+    events: list[tuple[str, list[str]]] = []
+    pages = [[{"value": "a", "page_key": ("n", "k1")}], [{"value": "b", "page_key": ("n", "k2")}]]
+
+    class CH:
+        async def query_all(self, sql, params=None, *, settings=None):
+            return pages.pop(0) if pages else []
+
+    @asynccontextmanager
+    async def transaction():
+        events.append(("begin", []))
+        yield "conn"
+        events.append(("commit", []))
+
+    async def record_postgres(conn, rows, *, scope_kind, scope_value):
+        assert conn == "conn" and (scope_kind, scope_value) == ("namespace", "n")
+        events.append(("postgres", [r["value"] for r in rows]))
+        return [{"digest": r["value"]} for r in rows]
+
+    async def insert_clickhouse(ch, policy):
+        events.append(("twin", [r["digest"] for r in policy]))
+        if twin_fails:
+            raise ConnectionError("clickhouse unreachable")
+
+    policy = SimpleNamespace(record_postgres=record_postgres, insert_clickhouse=insert_clickhouse)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "transaction", transaction)
+    monkeypatch.setattr(refusals, "current_policy", lambda: policy)
+    monkeypatch.setattr(refusals, "_PAGE", 1)
+    capture = refusals._capture_source(
+        CH(), "loom.memory_evidence", "value", "o", "namespace", "n", tag="t"
+    )
+    if twin_fails:
+        with pytest.raises(ConnectionError):
+            await capture
+        assert events == [("begin", []), ("postgres", ["a"]), ("commit", []), ("twin", ["a"])]
+        return
+    assert await capture == 2
+    assert events == [
+        ("begin", []),
+        ("postgres", ["a"]),
+        ("commit", []),
+        ("twin", ["a"]),
+        ("begin", []),
+        ("postgres", ["b"]),
+        ("commit", []),
+        ("twin", ["b"]),
+    ]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("page", [1, 1000])
+async def test_a_copy_back_reads_every_twin_row_of_its_scope_and_no_other(
+    monkeypatch, tmp_path, page
+):
+    """A user erasure's copy reads each row its captures recorded: those under the user's
+    scope and, for a row of another identity, its `erased_identity` row. Another erasure's
+    rows stay where they are. Each reaches Postgres as it was recorded, its digest as text
+    and its time as aware UTC."""
+    from contextlib import asynccontextmanager
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+
+    from server.core import pg
+    from server.erasure.store import refusals
+    from server.memory.store import refusals as policy_rows
+
+    def captured(kind, value, *rows):
+        """The refusal rows a capture records from `rows` (namespace, user, value)."""
+        sources = [
+            {
+                "org": "o",
+                "namespace": ns,
+                "agent": "a",
+                "user_id": uid,
+                "session_id": "s",
+                "value": f'"{text}"',
+            }
+            for ns, uid, text in rows
+        ]
+        recorded = policy_rows._recording_policy(sources, scope_kind=kind, scope_value=value)
+        for row in recorded:
+            row["created_at"] = datetime(2026, 1, 1, 12, 0, 0)
+        return recorded
+
+    monkeypatch.setattr(policy_rows, "_writer", lambda: "process:erasure")
+    mine = captured("user_id", "u", ("n", "u", "the vault code"), ("m", "v", "a summary of u"))
+    others = [
+        *captured("user_id", "w", ("n", "v", "a summary of w"), ("n", "w", "w wrote this")),
+        *captured("namespace", "n", ("n", "x", "a namespace fact")),
+    ]
+    assert {r["scope_kind"] for r in mine} == {"user_id", "erased_identity"}
+    ch = KeptCH(tmp_path, ddl("memory_refusals"))
+    await policy_rows.insert_clickhouse(ch, [*mine, *others])
+    query_all, reads = ch.query_all, []
+
+    async def driver(sql, params=None, *, settings=None):
+        """The answer as clickhouse-connect gives it: a FixedString as bytes."""
+        reads.append(sql)
+        assert len(reads) < 200, "the cursor does not move on"
+        rows = await query_all(sql, params, settings=settings)
+        for row in rows:
+            row["digest"] = row["digest"].encode()
+            *key, digest = row["page_key"]  # the sort key ends in the digest
+            row["page_key"] = (*key, digest.encode())
+        return rows
+
+    copied: list[dict] = []
+
+    @asynccontextmanager
+    async def transaction():
+        yield "conn"
+
+    async def insert_postgres(conn, rows):
+        copied.extend(rows)
+
+    ch.query_all = driver
+    monkeypatch.setattr(refusals, "_default_client", lambda: ch)
+    monkeypatch.setattr(pg, "transaction", transaction)
+    monkeypatch.setattr(
+        refusals, "current_policy", lambda: SimpleNamespace(insert_postgres=insert_postgres)
+    )
+    monkeypatch.setattr(refusals, "_PAGE", page)
+    assert await refusals.copy_twin("o", "user_id", "u") == len(mine) == len(copied)
+    expected = [{**r, "created_at": r["created_at"].replace(tzinfo=UTC)} for r in mine]
+
+    def key(row):
+        return tuple(str(row[c]) for c in sorted(row))
+
+    assert sorted(copied, key=key) == sorted(expected, key=key)
+    assert all(isinstance(r["digest"], str) for r in copied)
 
 
 @pytest.mark.parametrize("user_id", [None, "alice"])

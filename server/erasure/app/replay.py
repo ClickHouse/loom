@@ -30,6 +30,11 @@ Postgres in `loom.erasure_ledger`, ClickHouse in `loom.erasure_requests`.
   completed or abandoned, the ledger row is marked so instead); after a Postgres
   restore its ledger row, and its checkpoint with the Postgres steps the restore undid
   and both refusal captures reopened.
+- After a Postgres restore, before either runs, the refusal rows the captures of each
+  erasure the other store lists recorded are copied back from ClickHouse's
+  `loom.memory_refusals`, where each capture page also writes them once Postgres has
+  committed them (`copy_refusals`): a capture run again reads only what ClickHouse still
+  holds, and a replay runs none.
 - An abandoned erasure (out of attempts) is not run: the operator's `loom
   erasure-re-verify` owns it.
 
@@ -39,7 +44,7 @@ idempotent, so a reconcile cut off is run again whole.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any, Literal
 
@@ -65,9 +70,11 @@ from server.erasure.app.saga_steps import (
     erased_scope,
 )
 from server.erasure.domain.failure_reason import REPLAY_PENDING_REASON
-from server.erasure.domain.scopes import parse_session_scope, shown_scope
+from server.erasure.domain.scopes import parse_namespace_list, parse_session_scope, shown_scope
 from server.erasure.store import ledger as erasure_ledger
 from server.erasure.store import pg_ledger
+from server.erasure.store import refusals as refusal_steps
+from server.erasure.store.mutations import namespaces_of
 from server.erasure.store.rows import RequestRow
 from server.observability import audit
 
@@ -99,6 +106,25 @@ PG_STEPS = PG_ONLY_STEPS | {"idempotency.delete"}
 # transaction a page, so a Postgres restore can undo some while ClickHouse's checkpoint
 # still lists the step.
 _CAPTURES = frozenset({"memory.refusals", "memory.refusals.delivered"})
+
+
+async def copy_refusals(entries: Sequence[Mapping[str, Any]]) -> int:
+    """Copy back into Postgres, from their ClickHouse twin, the refusal rows the captures
+    of each erasure in `entries` recorded, before any step runs again: a Postgres restore
+    undid those committed after its point, and no capture can record them again once a
+    later step removed their sources. The rows read."""
+    copied = 0
+    for entry in entries:
+        org, scope_type, value = entry["org"], entry["scope_type"], entry["scope_value"]
+        if scope_type == "user_id":
+            copied += await refusal_steps.copy_twin(org, "user_id", value)
+        elif scope_type in ("namespace", "namespace_list"):
+            # As the captures ran: over each namespace of the saga's scope, its mirrors too.
+            scope = parse_namespace_list(value) if scope_type == "namespace_list" else value
+            async with erased_scope(org, "namespace", scope) as expanded:
+                for ns in sorted(set(namespaces_of(expanded))):
+                    copied += await refusal_steps.copy_twin(org, "namespace", ns)
+    return copied
 
 
 def _saga_steps(scope_type: str) -> tuple[tuple[str, Any], ...]:
@@ -227,7 +253,6 @@ async def _run_steps(
     """`steps` in order over the erasure's scope, as its saga runs them: each under its
     name in the mutation tag, its failure an `ErasureStepError` naming it."""
     from server.core import namespace_write_marks as marks
-    from server.erasure.domain.scopes import parse_namespace_list
     from server.erasure.store import mutations as erasure_mutations
 
     # As `run_saga` sets them.
@@ -276,8 +301,8 @@ async def requeue(entry: Mapping[str, Any], restored: Restored, point: datetime)
         kept = await pg_ledger.pg_steps(input.org, str(entry["id"]))
         done = set(entry.get("steps_completed") or [])
         # The captures run again: the scope's intake is still blocked, so a rerun refuses
-        # no later write. It reads only what ClickHouse still holds, so a refusal the
-        # restore undid whose rows a later step removed stays lost (rule 153).
+        # no later write. A refusal the restore undid whose rows a later step removed is
+        # among those `copy_refusals` copied back before this runs.
         steps = sorted((done - PG_STEPS - _CAPTURES) | kept)
         row["attempts"] = int(entry.get("attempts") or 1)
     else:

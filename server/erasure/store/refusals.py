@@ -8,6 +8,7 @@ from typing import Any
 from server.core import lease_writes, pg
 from server.core.ch import sequential_reads, set_query_tag, write_limit_s
 from server.core.ch_params import chunks
+from server.core.datetimes import as_aware_utc
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.store.consent import current_policy
 from server.erasure.store.predicates import (
@@ -47,6 +48,14 @@ _SORT_KEYS = {
     ),
     "loom.memory_extraction_queue": (*_IDENTITY, ("queue_id", "String")),
     "loom.entity_summaries": (*_IDENTITY[:3], ("entity", "String"), ("embedding_model", "String")),
+    "loom.memory_refusals": (
+        ("scope_kind", "String"),
+        ("scope_value", "String"),
+        ("user_id", "String"),
+        ("kind", "String"),
+        ("units", "UInt32"),
+        ("digest", "FixedString(64)"),
+    ),
 }
 _PAGE = 1000
 
@@ -222,7 +231,12 @@ async def _capture_source(
         async for rows in _pages(ch, table, projection, where, {**params, **bound}, tag):
             if pg.enabled():
                 async with pg.transaction() as conn:
-                    await refusals.record_postgres(conn, rows, scope_kind=kind, scope_value=value)
+                    recorded = await refusals.record_postgres(
+                        conn, rows, scope_kind=kind, scope_value=value
+                    )
+                # The twin, after the page's commit and before the step's checkpoint: a
+                # Postgres restore copies it back (`copy_twin`).
+                await refusals.insert_clickhouse(ch, recorded)
             else:
                 await refusals.record_clickhouse(ch, rows, scope_kind=kind, scope_value=value)
             count += len(rows)
@@ -272,6 +286,59 @@ def _after(keys: Sequence[tuple[str, str]]) -> str:
         column, value = keys[n][0], f"{{after{n}:{keys[n][1]}}}"
         clause = f"({column} > {value} OR ({column} = {value} AND {clause}))"
     return clause
+
+
+_TWIN = "loom.memory_refusals"
+_TWIN_COLUMNS = (
+    "org, namespace, agent, user_id, session_id, scope_kind, scope_value, actor, "
+    "source_class, kind, units, digest, created_at"
+)
+# A user erasure records a row of another identity under the user's scope and again under
+# that identity's namespace (`erased_identity`), with the same fingerprint.
+_THEIRS_IN = (
+    "scope_kind = 'erased_identity' AND (scope_value, user_id, kind, units, digest) "
+    "IN {rows:Array(Tuple(String, String, String, UInt32, FixedString(64)))}"
+)
+
+
+async def copy_twin(org: str, kind: str, value: str) -> int:
+    """Copy into Postgres the refusal rows ClickHouse's twin holds for the erasure scope
+    `kind` = `value` (a user or one namespace), whatever their time: a Postgres restore
+    undid those committed after its point, and a page built before the point may have
+    committed after it. A row Postgres holds is kept. Returns the rows read."""
+    ch = _default_client()
+    tag = "erasure.refusal_twin"
+    params: dict[str, Any] = {"org": org, "kind": kind, "scope": value}
+    scope = "org={org:String} AND scope_kind={kind:String} AND scope_value={scope:String}"
+    theirs = f"org={{org:String}} AND {_THEIRS_IN}"
+    keys: set[tuple[Any, ...]] = set()
+    count = 0
+    with sequential_reads():
+        async for rows in _pages(ch, _TWIN, _TWIN_COLUMNS, scope, params, tag):
+            count += await _copy(rows)
+            if kind == "user_id":
+                keys.update(
+                    (r["namespace"], r["user_id"], r["kind"], r["units"], r["digest"])
+                    for r in rows
+                    if r["user_id"] != value
+                )
+        for part in chunks(sorted(keys)):
+            async for rows in _pages(
+                ch, _TWIN, _TWIN_COLUMNS, theirs, {**params, "rows": part}, tag
+            ):
+                count += await _copy(rows)
+    return count
+
+
+async def _copy(rows: list[dict[str, Any]]) -> int:
+    """Twin rows into Postgres, in one transaction."""
+    for row in rows:
+        digest = row["digest"]
+        row["digest"] = digest.decode() if isinstance(digest, bytes) else digest
+        row["created_at"] = as_aware_utc(row["created_at"])
+    async with pg.transaction() as conn:
+        await current_policy().insert_postgres(conn, rows)
+    return len(rows)
 
 
 async def _by_namespace(

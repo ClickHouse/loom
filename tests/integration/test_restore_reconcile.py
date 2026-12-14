@@ -52,6 +52,7 @@ _PG_TABLES = (
     "knowledge_deliveries",
     "erased_documents",
     "erasure_ledger",
+    "memory_refusals",
 )
 _SECRET = "the vault code is 4417"
 
@@ -315,6 +316,77 @@ async def test_a_postgres_restore_is_reconciled(
     # The replay refused nothing the erased user wrote after the erasure: ClickHouse,
     # which was not restored, still holds it, and it can be written again.
     assert (await o.set("u1", "k4", later))["memory_id"]
+
+
+def _twin_rows(ch_sync: Any, org: str) -> set[tuple[Any, ...]]:
+    """The org's refusal rows in ClickHouse's twin, each by its Postgres key."""
+    rows = ch_sync.query(
+        "SELECT scope_kind, scope_value, user_id, kind, units, toString(digest) "
+        "FROM loom.memory_refusals WHERE org = {o:String}",
+        settings=_SEQUENTIAL,
+        parameters={"o": org},
+    ).result_rows
+    return {tuple(r) for r in rows}
+
+
+async def _pg_refusals(org: str) -> set[tuple[Any, ...]]:
+    from server.core import pg
+
+    rows = await pg.fetch(
+        "SELECT scope_kind, scope_value, user_id, kind, units, digest "
+        "FROM loom.memory_refusals WHERE org = $1 AND kind <> 'unmarked'",
+        org,
+    )
+    return {tuple(r.values()) for r in rows}
+
+
+async def test_a_postgres_restore_takes_an_erasures_refusals_back_from_the_twin(
+    control_plane_url: str, mint_test_token: Any, stores: Any, ch_client: Any
+) -> None:
+    """After a user erasure ClickHouse's `loom.memory_refusals` holds the refusal rows its
+    captures recorded in Postgres. A Postgres restore to a point before the erasure loses
+    them with the memory written after the point, and no step run again can record them:
+    the erasure removed their sources. The reconcile copies them back before it runs the
+    erasure again, so the erased value written again is refused."""
+    from server.cli import restore as cli_restore
+
+    o = _Org(control_plane_url, mint_test_token)
+    await o.set("u2", "k0", "the harbour office opens at nine")
+    await _settled(o.org)
+    tag = await _copy_authority_rows(o.org)
+    point = datetime.now(UTC)
+    await asyncio.sleep(1)
+    erased = f"alpha: {_SECRET}"
+    await o.set("u1", "k1", erased)  # after the point: the restore loses it
+    await _settled(o.org)
+    done = await o.call(
+        "erasure.request",
+        {"scope_type": "user_id", "scope_value": "u1", "purge": True, "requester": "drill"},
+    )
+    assert done["status"] == "completed", done
+    twin = _twin_rows(ch_client, o.org)
+    assert ("user_id", "u1") in {(kind, value) for kind, value, *_ in twin}
+    assert twin <= await _pg_refusals(o.org)
+
+    await _put_back(o.org, tag)
+    assert not await _pg_refusals(o.org)
+
+    rc = await cli_restore.reconcile("postgres", point, apply=True, live=True, ch=stores, steps=[])
+    assert rc == 0
+    assert twin <= await _pg_refusals(o.org)
+    again = await o.post(
+        "memory.set",
+        {
+            "namespace": o.ns,
+            "agent": "a",
+            "user_id": "u1",
+            "memory_key": "k1",
+            "memory_type": "semantic",
+            "value": erased,
+        },
+    )
+    assert again.status_code == 422, again.text
+    assert again.json()["detail"]["reason"] == "forgotten"
 
 
 @dataclass(frozen=True)
