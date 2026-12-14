@@ -8,14 +8,21 @@ A page reads documents in batches: the keys first (Q-G1), then the batch's sizes
 whether each text satisfies the matcher's condition (Q-G2), then the text of the hits, a
 sub-batch at a time (Q-G3), each scanned line by line before the next is fetched. It stops
 at `limit + 1` matching lines, or between documents once its bytes or its time are spent;
-the cursor names that place."""
+the cursor names that place.
+
+Lines are numbered and matched in each document's served text (`hidden_text.served`), as
+knowledge.get numbers them: the passages the original hid are left out unless a person
+asks for them with `include_hidden`. The condition stays over the stored text, so a
+document whose only match is hidden yields no line."""
 
 from __future__ import annotations
 
 import asyncio
 import json
+import re
 import time
 import weakref
+from bisect import bisect_right
 from collections.abc import AsyncIterator, Iterator, Sequence
 from contextlib import asynccontextmanager
 from dataclasses import dataclass, field
@@ -28,11 +35,12 @@ from server.core.cursors import decode_bound_key, encode_bound_key, not_issued
 from server.core.errors import RateLimitedError
 from server.core.slots import LoopSemaphores, loop_semaphore
 from server.knowledge.api.models_grep import GrepLine, KnowledgeGrepInput, KnowledgeGrepOutput
-from server.knowledge.app import copy_freshness
+from server.knowledge.app import copy_freshness, document_rules, hidden_reads
 from server.knowledge.app.copy_freshness import Withheld
 from server.knowledge.app.readable import readable_namespaces
 from server.knowledge.domain import grep_match
 from server.knowledge.domain.grep_match import DocText, Found, GrepMatcher, Scanned
+from server.knowledge.domain.hidden_text import ServedPassage
 from server.knowledge.domain.list_order import PathBound
 from server.knowledge.domain.serving import serves_document
 from server.knowledge.store import document_grep, pg_documents
@@ -54,6 +62,7 @@ GREP_THREAD_BYTES = 64 * 1024  # not a setting: hit text above which a batch is 
 ORG_BUSY = "too many knowledge.grep calls at once for this organization; retry shortly"
 _SLOTS: LoopSemaphores = weakref.WeakKeyDictionary()
 _ORG_SLOTS: dict[str, int] = {}  # org -> calls in flight; a key is deleted when its count is 0
+_LINE_FEED = re.compile("\n")
 
 Position = tuple[str, str, int]  # (namespace, source_uri, line); line 0 = past the document
 
@@ -68,6 +77,7 @@ class GrepRequest:
     limit: int
     after: Position | None
     scope: tuple[str, ...]  # the cursor's scope
+    include_hidden: bool = False  # a person's opt-in to the hidden passages
 
 
 @dataclass
@@ -125,7 +135,10 @@ async def _grep_slot(org: str) -> AsyncIterator[None]:
 
 async def resolve_grep(input: KnowledgeGrepInput) -> GrepRequest:
     """The request's matcher (422 bad_pattern before any read), its readable namespaces
-    (403 for the first refused) and its cursor (422 when not issued for this request)."""
+    (403 for the first refused, and for `include_hidden` from anyone but a person over
+    HTTP) and its cursor (422 when not issued for this request)."""
+    if input.include_hidden:  # before any read
+        document_rules.require_person("include_hidden", reason="include_hidden_person_only")
     matcher = grep_match.build(input.pattern, input.mode, input.ignore_case)
     namespaces = await readable_namespaces(input.org, input.namespace, input.namespaces)
     prefixes = tuple(sorted({p for p in input.uri_prefix if p}))
@@ -138,6 +151,8 @@ async def resolve_grep(input: KnowledgeGrepInput) -> GrepRequest:
         input.pattern,
         json.dumps(prefixes),
         *sorted(namespaces),
+        # Only when set, so a cursor issued without it reads back unchanged.
+        *(("include_hidden",) if input.include_hidden else ()),
     )
     return GrepRequest(
         org=input.org,
@@ -148,6 +163,7 @@ async def resolve_grep(input: KnowledgeGrepInput) -> GrepRequest:
         limit=input.limit,
         after=_position(input.cursor, scope) if input.cursor else None,
         scope=scope,
+        include_hidden=input.include_hidden,
     )
 
 
@@ -204,6 +220,7 @@ def _grep_line(f: Found) -> GrepLine:
         text=f.text,
         context_before=list(f.before),
         context_after=list(f.after),
+        hidden=f.hidden,
     )
 
 
@@ -319,6 +336,7 @@ async def _scan_batch(
     scanned (off the event loop above GREP_THREAD_BYTES) before the next is fetched. After
     the first batch, no text is fetched past the deadline: the batch stops where the scan
     would, before the sub-batch's first hit row."""
+    # served: hidden_text.served
     req = page.req
     deadline = None if first else page.started + GREP_DEADLINE_S
     result = Scanned([], 0, 0, "")
@@ -337,7 +355,7 @@ async def _scan_batch(
             )
         scan = partial(
             grep_match.scan_rows,
-            iter_doc_texts(sub, texts),
+            iter_doc_texts(sub, texts, include_hidden=req.include_hidden),
             req.matcher,
             context=req.context,
             resume=resume,
@@ -382,23 +400,47 @@ async def served(org: str, texts: dict[GrepKey, tuple[int, str]]) -> dict[GrepKe
 
 
 def iter_doc_texts(
-    rows: Sequence[GrepRow], texts: dict[GrepKey, tuple[int, str]]
+    rows: Sequence[GrepRow], texts: dict[GrepKey, tuple[int, str]], *, include_hidden: bool
 ) -> Iterator[DocText]:
     """One DocText per Q-G2 row, in order. Each text is taken out of `texts` as it is
     encoded, and no reference to its `str` outlives the encoding, so the scan holds one
     document's bytes and none of its `str`."""
     for row in rows:
         yield _doc_text(
-            row, texts.pop(GrepKey(row.namespace, row.source_uri), None) if row.hit else None
+            row,
+            texts.pop(GrepKey(row.namespace, row.source_uri), None) if row.hit else None,
+            include_hidden,
         )
 
 
-def _doc_text(row: GrepRow, text: tuple[int, str] | None) -> DocText:
-    """The DocText of one Q-G2 row: a hit row with its served text, encoded once; a hit row
-    whose text was not served (its head moved on, or it was deleted since Q-G2) as a row
-    passed over and not counted; any other row with no text."""
+def _doc_text(row: GrepRow, text: tuple[int, str] | None, include_hidden: bool) -> DocText:
+    """The DocText of one Q-G2 row: a hit row with its served text (`hidden_text.served`
+    over Q-G2's spans), encoded once, and the lines of the hidden passages it lists; a hit
+    row whose text was not served (its head moved on, it was deleted since Q-G2, or Q-G3
+    read another revision than the one Q-G2's spans describe) as a row passed over and not
+    counted; any other row with no text."""
     if not row.hit:
         return DocText(row.namespace, row.source_uri, b"", hit=False)
-    if text is None:
+    if text is None or text[0] != row.revision:
         return DocText(row.namespace, row.source_uri, b"", hit=False, counted=False)
-    return DocText(row.namespace, row.source_uri, text[1].encode(), hit=True)
+    if not row.hidden_json:
+        return DocText(row.namespace, row.source_uri, text[1].encode(), hit=True)
+    s = hidden_reads.served(
+        text[1], row.hidden_json, row.hidden_visible, op="knowledge.grep", include=include_hidden
+    )
+    hidden = _passage_lines(s.text, s.passages)
+    return DocText(row.namespace, row.source_uri, s.text.encode(), hit=True, hidden=hidden)
+
+
+def _passage_lines(
+    text: str, passages: Sequence[ServedPassage]
+) -> tuple[tuple[int, int, str], ...]:
+    """(first line, last line, reason) of each passage of `text`, lines from 1. The line
+    starts are found in one pass, however many passages (a hidden sheet lists one a row)."""
+    if not passages:
+        return ()
+    starts = [0, *(m.end() for m in _LINE_FEED.finditer(text))]
+    return tuple(
+        (bisect_right(starts, p.start), bisect_right(starts, max(p.end - 1, p.start)), p.reason)
+        for p in passages
+    )

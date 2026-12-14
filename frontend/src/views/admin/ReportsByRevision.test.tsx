@@ -284,6 +284,7 @@ describe("the Reports tab by revision", () => {
       kinds: ["missing"],
       targetKey: "refund-window",
       assignedToMe: true,
+      filedByMe: false,
       limit: 200,
     });
     expect(fold).toEqual(Object.fromEntries(Object.entries(list).filter(([, value]) => value !== undefined)));
@@ -292,6 +293,20 @@ describe("the Reports tab by revision", () => {
     await waitFor(() => expect(lastFold()).toMatchObject({ kinds: [] }));
     expect(foldReports).toHaveBeenCalledTimes(2);
     expect(listReports).toHaveBeenCalledTimes(lists);
+  });
+
+  // Fails when the fold counts every report under a chip that says it counts the caller's
+  // own, or keeps the filter after the chip went off.
+  it("the fold is asked under Filed by me", async () => {
+    render(<ReportsPanel />);
+    await listed();
+    await userEvent.click(button("Filed by me"));
+    await waitFor(() => expect(lastList()).toMatchObject({ filedByMe: true }));
+    await userEvent.click(view("By revision"));
+    await folded();
+    expect(lastFold()).toMatchObject({ filedByMe: true, assignedToMe: false });
+    await userEvent.click(button("Filed by me"));
+    await waitFor(() => expect(lastFold()).toMatchObject({ filedByMe: false }));
   });
 
   // Fails when the row does not show the time the version was written, or the list is

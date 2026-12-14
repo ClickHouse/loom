@@ -3,7 +3,10 @@
 A namespace holds a guide revised once (knowledge.upsert twice), a notes page written
 twice with knowledge.add, a page on a web URI, a deleted document, and a document whose
 chunks are under another embedding model; one chunk of the guide carries no vector.
-No wire op writes those last two states, so their rows go in through ClickHouse. Three
+The second add of the notes page replaces the first: a search returns the second
+version's passage alone and the report finds no document with two live versions. The
+first version is then made live again, as an add of a build one release behind leaves
+it. No wire op writes that state or the last two, so their rows go in through ClickHouse. Three
 decided rows cite the guide's sections, one pinned and one tagged source-changed, and a
 proposed one cites it too. The report counts each, cites namespace.audit, and writes
 nothing.
@@ -39,6 +42,7 @@ sys.path.insert(0, str(ROOT))
 
 from server.core.ch import CHClient  # noqa: E402
 from server.core.vectors.index.domain import STATE_CACHE_SECONDS  # noqa: E402
+from server.knowledge.app.document_checks import _not_checked  # noqa: E402
 from server.knowledge.domain import chunk_terms as terms  # noqa: E402
 from server.knowledge.store import chunk_terms as terms_store  # noqa: E402
 from server.knowledge.workers import chunk_terms as terms_worker  # noqa: E402
@@ -77,17 +81,45 @@ async def test_inspect_reports_formats_revisions_chunks_and_decisions(
             "knowledge.upsert",
             {"source_uri": guide, "title": "Guide", "content": "# Intro\nWe ship weekly."},
         )
-        await post("knowledge.add", {"source_uri": "docs/notes.md", "content": "First."})
-        await post("knowledge.add", {"source_uri": "docs/notes.md", "content": "Second."})
-        if (await c.get("/v1/health")).json().get("storage_authority") == "postgres":
-            # There an add again retires the earlier version; two live versions are what an
-            # older build's add again leaves (rolling upgrades, rule 39).
-            ch_client.command(
-                "DELETE FROM loom.chunk_supersessions WHERE org = {org:String} AND "
-                "namespace = {ns:String} AND source_uri = 'docs/notes.md' "
-                "SETTINGS lightweight_deletes_sync = 2",
-                parameters={"org": ORG, "ns": ns},
+
+        def notes_retired() -> int:
+            """The versions of the notes page that are retired."""
+            return int(
+                ch_client.command(
+                    "SELECT uniqExact(doc_version) FROM loom.chunk_supersessions "
+                    "WHERE org = {org:String} AND namespace = {ns:String} "
+                    "AND source_uri = 'docs/notes.md'",
+                    parameters={"org": ORG, "ns": ns},
+                )
             )
+
+        await post("knowledge.add", {"source_uri": "docs/notes.md", "content": "First."})
+        assert notes_retired() == 0  # an add at a new address retires nothing
+        await post("knowledge.add", {"source_uri": "docs/notes.md", "content": "Second."})
+        # The add again replaced the document, under either authority: its first
+        # version is retired, every mode of a search returns the second alone, and the
+        # report finds no document with two live versions.
+        assert notes_retired() == 1
+        for mode in ("lexical", "semantic", "hybrid"):
+            found = await post(
+                "knowledge.search",
+                {"query": "First. Second.", "search_mode": mode, "namespace_scope": "this"},
+                viewer,
+            )
+            notes = [h["content"] for h in found["results"] if h["source_uri"] == "docs/notes.md"]
+            assert notes == ["Second."], (mode, found["results"])
+            assert found["stale_dropped"] == 0, mode
+        replaced = await post("knowledge.inspect", {"sample_limit": 3}, viewer)
+        mixed = next(f for f in replaced["findings"] if f["code"] == "mixed_live_versions")
+        assert (mixed["count"], mixed["samples"]) == (0, [])
+        # Two live versions are what an add of a build one release behind leaves
+        # (rolling upgrades, rule 39): the first version's retirement is taken back.
+        ch_client.command(
+            "DELETE FROM loom.chunk_supersessions WHERE org = {org:String} AND "
+            "namespace = {ns:String} AND source_uri = 'docs/notes.md' "
+            "SETTINGS lightweight_deletes_sync = 2",
+            parameters={"org": ORG, "ns": ns},
+        )
         await post(
             "knowledge.add",
             {"source_uri": "https://wiki.example/pages/plan.html?v=2", "content": "Plan."},
@@ -200,7 +232,13 @@ async def test_inspect_reports_formats_revisions_chunks_and_decisions(
         before = memory_rows(ch_client, ORG)
         out = await post("knowledge.inspect", {"sample_limit": 3}, viewer)
 
-    assert out["skipped"] == [], out["skipped"]
+    # The sheet's row is written here, not by a publish, so it has no parse record: the
+    # checks that read one count it as not checked.
+    unparsed = _not_checked(1)
+    assert out["skipped"] == [
+        f"anchor_invalid: {unparsed}",
+        f"document_link_broken: {unparsed}",
+    ], out["skipped"]
     docs = out["documents"]
     # The sheet's unpublished attempt is a retired chunk version no revision numbers.
     assert (docs["live"], docs["deleted"], docs["retired_versions"]) == (5, 1, 4)
@@ -223,7 +261,12 @@ async def test_inspect_reports_formats_revisions_chunks_and_decisions(
     assert findings["mixed_live_versions"]["samples"] == ["docs/notes.md"]
     assert findings["documents_without_chunks"]["count"] == 0
     assert all(f["ingested"] == 0 for f in out["findings"])
-    assert {f["kind"] for f in out["findings"]} == {"system_state", "usage_heuristic"}
+    # The document check's findings are contract violations.
+    assert {f["kind"] for f in out["findings"]} == {
+        "system_state",
+        "usage_heuristic",
+        "contract_violation",
+    }
 
     # Three of the five live documents, so the listing says it is not all of them.
     assert len(out["listed"]) == 3 and out["listed_complete"] is False

@@ -16,9 +16,13 @@ what it saw. The group has four experimental operations, and the dashboard calls
 The run and the two reads are on every SDK and print whole through `loom call`, as in
 `loom call knowledge.schema_checks.run target_kind=document target_key=<source_uri>`,
 `loom call knowledge.schema_checks.get target_kind=document target_key=<source_uri>`
-and `loom call knowledge.schema_checks.list`. `loom knowledge schema-checks list` prints
-the list one line a check, and `loom knowledge schema-checks run` runs one check or
-every check of a namespace ([scheduling](#scheduling)).
+and `loom call knowledge.schema_checks.list`. `loom knowledge schema-checks` has five
+commands. `list` prints the list one line a check. `run` runs one check or every check
+of a namespace ([scheduling](#scheduling)). `show` prints one check with its declared
+columns, its results and the id of each result. `set` attaches a check from a JSON file
+that holds `source` and `objects`, or replaces the one attached: the command reads the
+hash of the content through `memory.get` or `knowledge.get` and binds the check to it.
+`detach` ends a check. `set` and `detach` are a dry run until `--apply`.
 
 A check is evidence about a source, kept beside the content it was written for. It
 changes no content and no review: no read, rank, expiry, pin, stewardship or
@@ -235,7 +239,9 @@ out once and then reports as not run.
 The command prints one tab-separated line for each target as its answer arrives: the
 word `passed`, `unable`, `drift` or `not_run`, the target's kind, key and agent, and a
 detail, which is the count of objects as declared, the reason, the number of findings or
-the refusal. Under a `drift` or an `unable` line it prints one line for each finding:
+the refusal. The line of a target that ran ends with the id of its result, which a
+report cites as `schema_check:<result id>`. Under a `drift` or an `unable` line it
+prints one line for each finding:
 the finding, the column as `database.table.column`, the declared type and the live
 type. The last line counts the targets listed, passed, unable, not run, drifted and
 unanswered. An answer that stops the loop is printed on the error stream with the
@@ -338,6 +344,9 @@ role, and reads again when the content on screen changes. It shows:
 - the registration's name, and when and by whom the newest result was checked;
 - each declared object that was not as declared, with what was found, and a count of the
   objects that were;
+- what the check declares: the count of its columns, which opens to each column and its
+  declared type, for every role that reads the check;
+- who attached the check and when, for every role that reads the check;
 - **History**: the earlier results, each marked when it is of earlier content or of an
   earlier definition, with **Load older** while the server has an older page.
 
@@ -352,6 +361,10 @@ caller below writer sees it unavailable with the role it needs, and a check in s
 attaches the check to the current content. After a 503 the section shows the server's
 words and counts down the seconds the answer names before the button is available
 again. The section offers no write to the content.
+
+In state `drift` the section offers **Report this result…**, which opens the
+[report dialog](knowledge-reports.md#dashboard) for the item with the newest result as
+its evidence, and which a role below writer sees unavailable with the role it needs.
 
 A namespace admin attaches, changes, keeps and detaches the check from the same section,
 through `knowledge.schema_checks.set`. Each control stays in view for every role: a
@@ -755,7 +768,8 @@ report; nothing is gated (rule 145).
 - `server/knowledge/app/report_refs.py` — the read of a `schema_check:` reference a
   report cites.
 - `server/cli/knowledge_schema_checks.py` — `loom knowledge schema-checks`: the list,
-  the loop over its targets, the waits and the exit code.
+  the loop over its targets, the waits and the exit code, and the commands that read,
+  attach and detach one check.
 - `server/knowledge/app/query_history_sources.py` — the registration and its two forms.
 - `server/memory/app/stewardship.py`, `server/knowledge/app/document_reads.py` — the
   head readers.

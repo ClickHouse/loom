@@ -16,6 +16,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 
 from server.core.principals import USER
+from server.erasure.domain.scopes import ERASED
 from server.memory.domain.curator import REPORT_SOURCE_PREFIX
 from server.memory.domain.definitions import CURATOR_DRAFT_KIND
 from server.memory.domain.trust import HUMAN_PREFIX, PROCESS_PREFIX, fold_principal
@@ -194,17 +195,15 @@ COMMUNITY_ROWS_IN = (
 )
 
 
-# The live predicate of a soft-delete table, and the user-scope predicate of a
-# table with a user_id column.
-LIVE = "tombstoned_at IS NULL"
+# The user-scope predicate of a table with a user_id column.
 UID = "user_id = {uid:String}"
-# The namespaces where a search row of the user is still live at its latest version:
-# their spelling roll-up (`loom.memory_spelling_freq`, no user axis) may still count
-# it. `memory.retire` rebuilds them after the user's search rows are tombstoned, so a
-# census that finds such a row re-opens it with `memory_embeddings.tombstone`.
+# The namespaces where a search row of the user is still live at its latest version: their
+# spelling roll-up (`loom.memory_spelling_freq`, no user axis) may still count it.
+# `memory.retire` rebuilds them after the user's search rows are deleted, and owns both such
+# a row and these counts, so a census that finds one reruns that step alone.
 USER_LIVE_SEARCH_NAMESPACES = (
     "namespace IN (SELECT namespace FROM loom.memory_embeddings FINAL "
-    f"WHERE org = {{org:String}} AND {UID} AND {LIVE})"
+    f"WHERE org = {{org:String}} AND {UID} AND tombstoned_at IS NULL)"
 )
 # A shared row promoted from one of the user's memories: an entry of
 # `promoted_from` (`org/namespace/agent/user_id/session_id/memory_key`) whose
@@ -218,6 +217,14 @@ PROMOTED_FROM_USER_SUMMARY = (
     "hasAny(promoted_from, (SELECT groupUniqArray(concat({org:String}, '/', "
     "toString(namespace), '/', agent, '/', user_id, '/', session_id, '/', memory_key)) "
     f"{SUMMARY_ROWS_FROM}))"
+)
+# A shared copy of the user: promoted from one of their memories or from a summary of them.
+USER_PROMOTED = f"({PROMOTED_FROM_USER} OR {PROMOTED_FROM_USER_SUMMARY})"
+# The search rows of those copies, by the copy's (namespace, key): the read form of what
+# `delete_shared_embeddings_by_user` binds.
+USER_SHARED_COPY_ROWS = (
+    "(scope = 'shared' AND (namespace, memory_key) IN (SELECT namespace, memory_key "
+    f"FROM loom.shared FINAL WHERE org = {{org:String}} AND {USER_PROMOTED}))"
 )
 # A version of a shared copy that a re-verify of a completed erasure counts and deletes
 # from the history of shared copies: one stamped before the second the census finished in
@@ -286,6 +293,15 @@ RECEIPT_NS_BEFORE = f"({NS_EQ} AND ts < {{verified_at:DateTime}})"
 # A usage label the user posted: its principal (`actor`, stamped case-folded) is one of
 # `label_actors(spellings)`. An exact match, so `actor_bloom_idx` serves it.
 LABEL_ACTOR = "actor IN {label_actors:Array(String)}"
+# An identity decision the user revoked: its revoker, stamped case-folded as `actor` is.
+DECISION_REVOKER = "revoked_by IN {label_actors:Array(String)}"
+# What a census counts of the identity decisions in a user scope: those the user made or
+# revoked, and any whose erased principal kept its words. A user erasure rewrites both
+# principals and empties both reasons, so all of them count 0 after it.
+DECISION_PERSON = (
+    f"({LABEL_ACTOR} OR {DECISION_REVOKER} OR (actor = '{ERASED}' AND reason != '')"
+    f" OR (revoked_by = '{ERASED}' AND revoke_reason != ''))"
+)
 # A code call the user made: its row is filed under the user id the request named, or
 # stamped with the principal of the token that made it (`actor`, as a usage label's is).
 CODE_CALLER = f"({UID} OR {LABEL_ACTOR})"

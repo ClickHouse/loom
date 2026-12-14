@@ -712,7 +712,7 @@ def test_erase_namespaces_goes_through_bench_namespaces_and_skips_external_backe
     assert asyncio.run(_common.erase_namespaces(ok, ["b", "a", "a"])) == 2
     op, body = ok.calls[0]
     assert op == "erasure.request" and body["external"] is False and body["org"] == "o"
-    assert json.loads(body["scope_value"]) == {"namespaces": ["a", "b"], "purge": True}
+    assert json.loads(body["scope_value"]) == {"namespaces": ["a", "b"]}
     refused = _FakeClient({"erasure.request": [RuntimeError("AUTH_INSUFFICIENT")]})
     refused.org = "o"
     assert asyncio.run(_common.erase_namespaces(refused, ["a"])) == 0

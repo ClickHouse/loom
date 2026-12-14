@@ -1,5 +1,5 @@
 """`frontmatter.read_frontmatter` and the shape rule it loads YAML under
-(`server.core.yaml_shape`). CH-free."""
+(`server.core.yaml_shape`), and the warning a link entry that is no scalar gets. CH-free."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ from datetime import date
 import pytest
 
 from server.core.yaml_shape import YamlLoadError, YamlShapeError, load_mapping
+from server.knowledge.app import link_targets
 from server.knowledge.domain.frontmatter import (
     NO_FRONTMATTER,
     PROPERTIES_MAX,
@@ -51,6 +52,28 @@ def test_links_are_never_properties() -> None:
     assert dict(fm.properties) == {"owner": "ada"}
 
 
+def test_a_link_key_takes_a_list_or_one_comma_separated_value_and_never_a_bad_entry() -> None:
+    fm = read_frontmatter(_fm("replaces: kb/a.md, kb/b.md ,\nsupersedes: 7"))
+    assert fm.links == (("replaces", "kb/a.md"), ("replaces", "kb/b.md"), ("supersedes", "7"))
+    assert fm.bad_entries == ()
+    empty = read_frontmatter(_fm("replaces:\nsupersedes: []"))
+    assert empty.links == () and empty.bad_entries == ()
+
+
+async def test_a_link_item_that_is_no_scalar_is_an_empty_entry_that_warns_bad_syntax() -> None:
+    mixed = read_frontmatter(_fm("replaces: [{a: 1}, kb/a.md]"))
+    assert mixed.links == (("replaces", ""), ("replaces", "kb/a.md"))
+    fm = read_frontmatter(_fm("replaces:\n  - {a: 1}\nsupersedes: [[x]]"))
+    assert fm.links == (("replaces", ""), ("supersedes", ""))
+    doc = link_targets.Declared(("docs", "kb/new.md"), (), fm.links)
+    got = await link_targets.frontmatter_targets("acme", [doc], {})
+    assert got.resolved[doc.key] == []
+    assert [(w.code, w.key, w.declared, w.detail) for w in got.warnings[doc.key]] == [
+        ("bad_syntax", "replaces", "", "empty"),
+        ("bad_syntax", "supersedes", "", "empty"),
+    ]
+
+
 def test_properties_are_bounded_and_say_what_they_skipped() -> None:
     many = "\n".join(f"k{i}: {i}" for i in range(PROPERTIES_MAX + 1))
     fm = read_frontmatter(
@@ -69,6 +92,32 @@ def test_property_text_forms() -> None:
     assert property_text(date(2026, 1, 2)) == "2026-01-02"
     assert property_text(None) is None
     assert property_text({"a": 1}) is None
+
+
+@pytest.mark.parametrize(
+    ("value", "text"),
+    [
+        (0.1234567, "0.1234567"),
+        (1e-7, "0.0000001"),
+        (3.14159265, "3.14159265"),
+        (1500.0, "1500"),
+        (1e16, "10000000000000000"),
+    ],
+)
+def test_a_float_is_served_in_every_digit_of_its_repr(value: float, text: str) -> None:
+    assert property_text(value) == text
+
+
+def test_an_unquoted_value_is_read_as_yaml_1_1() -> None:
+    """The feature page's examples; a quoted value keeps its text."""
+    fm = read_frontmatter(_fm("n: 1.5e+3\nt: 12:30\nzip: 01234\nok: no\nquoted: '12:30'"))
+    assert dict(fm.properties) == {
+        "n": "1500",
+        "t": "750",
+        "zip": "668",
+        "ok": "false",
+        "quoted": "12:30",
+    }
 
 
 def test_entries_faults() -> None:

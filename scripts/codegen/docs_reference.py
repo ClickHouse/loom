@@ -436,13 +436,6 @@ def _setting_default(name: str | None) -> str:
     return str(getattr(_loaded_defaults(), name))
 
 
-def _module_summary(module: str) -> str:
-    path = ROOT / (module.replace(".", "/") + ".py")
-    if not path.exists():
-        return ""
-    return first_sentence(ast.get_docstring(ast.parse(path.read_text(encoding="utf-8"))))
-
-
 def render_workers() -> str:
     from server.workers import registry
 
@@ -450,6 +443,8 @@ def render_workers() -> str:
         "| Worker | What it does | Switched on by | Default | Cadence setting | Default (s) |",
         "| --- | --- | --- | --- | --- | --- |",
     ]
+    # The sentence `/v1/admin/workers.status` answers as the worker's `description`.
+    described = registry.worker_descriptions()
     for w in sorted(registry._WORKERS, key=lambda w: w.name):
         enabled = f"`LOOM_{w.enabled.upper()}`" if w.enabled else "always on"
         if w.also_requires:
@@ -464,7 +459,7 @@ def render_workers() -> str:
             cadence = "fixed"
             cadence_default = str(w.interval)
         out.append(
-            f"| `{w.name}` | {_cell(_module_summary(w.module))} | {enabled} | "
+            f"| `{w.name}` | {_cell(described[w.name])} | {enabled} | "
             f"{default} | {cadence} | {cadence_default} |"
         )
     return "\n".join(out) + "\n"

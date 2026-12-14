@@ -30,6 +30,11 @@ Postgres in `loom.erasure_ledger`, ClickHouse in `loom.erasure_requests`.
   completed or abandoned, the ledger row is marked so instead); after a Postgres
   restore its ledger row, and its checkpoint with the Postgres steps the restore undid
   and both refusal captures reopened.
+- After a Postgres restore, before either runs, the refusal rows the captures of each
+  erasure the other store lists recorded, or of one it records as abandoned since the
+  point or left pending by a replay, are copied back from ClickHouse's
+  `loom.memory_refusals`, where each capture page also writes them (`copy_refusals`): a
+  capture run again reads only what ClickHouse still holds, and a replay runs none.
 - An abandoned erasure (out of attempts) is not run: the operator's `loom
   erasure-re-verify` owns it.
 
@@ -39,7 +44,7 @@ idempotent, so a reconcile cut off is run again whole.
 
 from __future__ import annotations
 
-from collections.abc import Mapping
+from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any, Literal
 
@@ -65,9 +70,11 @@ from server.erasure.app.saga_steps import (
     erased_scope,
 )
 from server.erasure.domain.failure_reason import REPLAY_PENDING_REASON
-from server.erasure.domain.scopes import parse_session_scope, shown_scope
+from server.erasure.domain.scopes import parse_namespace_list, parse_session_scope, shown_scope
 from server.erasure.store import ledger as erasure_ledger
+from server.erasure.store import mutations as erasure_mutations
 from server.erasure.store import pg_ledger
+from server.erasure.store import refusals as refusal_steps
 from server.erasure.store.rows import RequestRow
 from server.observability import audit
 
@@ -101,6 +108,26 @@ PG_STEPS = PG_ONLY_STEPS | {"idempotency.delete"}
 _CAPTURES = frozenset({"memory.refusals", "memory.refusals.delivered"})
 
 
+async def copy_refusals(entries: Sequence[Mapping[str, Any]], point: datetime) -> int:
+    """Copy back into Postgres, from their ClickHouse twin, the refusal rows the captures
+    of each erasure in `entries` recorded, and of each abandoned since `point` or left
+    pending by a replay (`erasure_ledger.stopped_since`), before any step runs again: a
+    Postgres restore to `point` undid those committed after it, and no capture can record
+    them again once a later step removed their sources. The rows read."""
+    copied = 0
+    for entry in [*entries, *await erasure_ledger.stopped_since(point)]:
+        org, scope_type, value = entry["org"], entry["scope_type"], entry["scope_value"]
+        if scope_type == "user_id":
+            copied += await refusal_steps.copy_twin(org, "user_id", value)
+        elif scope_type in ("namespace", "namespace_list"):
+            # As the captures ran: over each namespace of the saga's scope, its mirrors too.
+            scope = parse_namespace_list(value) if scope_type == "namespace_list" else value
+            async with erased_scope(org, "namespace", scope) as expanded:
+                for ns in sorted(set(erasure_mutations.namespaces_of(expanded))):
+                    copied += await refusal_steps.copy_twin(org, "namespace", ns)
+    return copied
+
+
 def _saga_steps(scope_type: str) -> tuple[tuple[str, Any], ...]:
     """The Loom steps of a scope's saga, in saga order."""
     if scope_type == "user_id":
@@ -130,7 +157,6 @@ def _request(
         scope_value=entry["scope_value"],
         requester=str(entry.get("requester") or REPLAY_ACTOR),
         urgency="urgent" if entry.get("urgency") == "urgent" else "normal",
-        purge=bool(entry.get("purge")),
     )
     row = request_row_template(
         erasure_id=str(entry["id"]),
@@ -228,19 +254,15 @@ async def _run_steps(
     """`steps` in order over the erasure's scope, as its saga runs them: each under its
     name in the mutation tag, its failure an `ErasureStepError` naming it."""
     from server.core import namespace_write_marks as marks
-    from server.erasure.domain.scopes import applied_purge, parse_namespace_list
-    from server.erasure.store import mutations as erasure_mutations
 
     # As `run_saga` sets them.
     scope: str | list[str] = input.scope_value
-    purge = applied_purge(input.scope_type, input.scope_value, bool(input.purge))
     if input.scope_type == "namespace_list":
         scope = parse_namespace_list(input.scope_value)
     if input.scope_type == "user_id":
         await marks.bump(input.org, marks.ORG_WIDE, "erasure")
     with (
         erasure_mutations.saga_scope(erasure_id),
-        erasure_mutations.purge_scope(purge),
         erasure_mutations.recorded_scope(row["requested_at"]),
     ):
         for name, step in steps:
@@ -279,8 +301,8 @@ async def requeue(entry: Mapping[str, Any], restored: Restored, point: datetime)
         kept = await pg_ledger.pg_steps(input.org, str(entry["id"]))
         done = set(entry.get("steps_completed") or [])
         # The captures run again: the scope's intake is still blocked, so a rerun refuses
-        # no later write. It reads only what ClickHouse still holds, so a refusal the
-        # restore undid whose rows a later step removed stays lost (rule 153).
+        # no later write. A refusal the restore undid whose rows a later step removed is
+        # among those `copy_refusals` copied back before this runs.
         steps = sorted((done - PG_STEPS - _CAPTURES) | kept)
         row["attempts"] = int(entry.get("attempts") or 1)
     else:

@@ -160,6 +160,16 @@ def test_is_unchanged_compares_every_field(change: dict[str, Any]) -> None:
     assert write_outcome.is_unchanged(_row(), _proposed(**change)) is False
 
 
+def test_a_class_the_write_decides_is_compared_and_none_keeps_the_live_one() -> None:
+    """Fails when a write that sends `derived_from` with the text a document of another
+    class holds answers `unchanged` (its rows and chunks would keep the old class), or when
+    a write that decides no class compares one."""
+    derived = _row(source_class="derived")
+    assert write_outcome.is_unchanged(derived, _proposed(source_class="derived")) is True
+    assert write_outcome.is_unchanged(derived, _proposed(source_class="asserted")) is False
+    assert write_outcome.is_unchanged(derived, _proposed()) is True
+
+
 def test_is_unchanged_without_an_original_compares_as_sent() -> None:
     """Without bytes or an original to carry, the write stores the content type and file
     name sent."""

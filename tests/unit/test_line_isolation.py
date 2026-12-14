@@ -797,10 +797,10 @@ def _gap_row(key: str, tags: list[str] | None, **over: Any) -> dict[str, Any]:
     return row
 
 
-def test_pg_peer_row_carries_scope_tags() -> None:
-    row = pg_admission._peer_row(_gap_row("k", ["topic", *SESSION]), 0.1)
-    assert row["scope_tags"] == SESSION and row["dist"] == 0.1
-    assert "scope_tags" not in pg_admission._peer_row(_gap_row("k", None), 0.1)
+def test_a_peer_row_carries_scope_tags() -> None:
+    row = conflicts.peer_row(_gap_row("k", ["topic", *SESSION]))
+    assert row["scope_tags"] == SESSION
+    assert "scope_tags" not in conflicts.peer_row(_gap_row("k", None))
 
 
 def test_pg_trim_and_gap_check_one_scope() -> None:

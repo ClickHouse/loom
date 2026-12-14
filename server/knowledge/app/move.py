@@ -18,7 +18,7 @@ from server.auth.context import current_auth
 from server.auth.gateway import personal_namespace
 from server.core import org_quota
 from server.core.ch import own_write_reads
-from server.core.datetimes import naive_utc_now
+from server.core.datetimes import naive_utc_now, naive_utc_now_ms
 from server.core.errors import ValidationError
 from server.core.hashing import sha256_document_text
 from server.core.leases import LeaseUnavailable
@@ -37,10 +37,12 @@ from server.knowledge.api.models_knowledge import (
     _KnowledgeMoveResult,
 )
 from server.knowledge.app import (
+    anchoring,
     chunk_writes,
     document_effects,
     document_gate,
     ingest_jobs,
+    link_effects,
     source_claims,
     writes,
 )
@@ -102,6 +104,7 @@ async def handle_knowledge_move(input: KnowledgeMoveInput) -> KnowledgeMoveOutpu
     caller cannot write answers found=False, never a 403 that says it exists. It never
     answers PUBLICATION_PENDING: a row committed under the Postgres authority counts as
     written."""
+    # not served: a move copies rows; it serves no text
     from server.auth.authz import Role, row_in_scope
 
     named = present(input.to_namespace)
@@ -211,6 +214,7 @@ async def _move(
     is found where it goes; the checks, its chunks, tables and row, and its delete where it
     was run under the source's claim in both namespaces, taken in one order so two moves
     between the same places do not each hold one and give up on the other."""
+    # not served: a move copies rows; it serves no text
     if doc is None:
         return "not_found"
     org, src, uri = doc.org, doc.namespace, doc.source_uri
@@ -279,6 +283,7 @@ async def _claimed(
 ) -> MoveReason:
     """The move under the claims, of `doc` over `there`, both as read before them; with
     `copying` false, `there` is an earlier move's whole copy and only the delete is left."""
+    # not served: a move copies rows; it serves no text
     org, src, uri = doc.org, doc.namespace, doc.source_uri
     # Written since they were read: the originals or the copy found may be others.
     now_doc = await documents_repo.get_one(org, src, uri)
@@ -386,6 +391,7 @@ async def _copy(
     move's incomplete copy, or none): its chunks and table rows copied inside ClickHouse,
     then its catalog rows and its document row built and inserted. Anything that does not
     land whole is taken back before the error answers."""
+    # not served: a move copies rows; it serves no text
     if _live(there) and await _serves(there) > await _serves(doc):
         raise _ServesMore
     over = documents_repo.version_of(there)
@@ -485,6 +491,7 @@ def _tables_of(catalogs: list[dict[str, Any]], dst: str, version: int) -> list[d
 async def _head_is(doc: DocumentRow) -> bool:
     """Whether the source's head is still `doc`: an older build's text write takes no
     claim, and `over` is not checked under the ClickHouse authority."""
+    # not served: a move copies rows; it serves no text
     head = await documents_repo.get_one(
         doc.org, doc.namespace, doc.source_uri, include_superseded=True
     )
@@ -510,6 +517,15 @@ async def _delete_source(doc: DocumentRow) -> bool:
     return True
 
 
+async def _carry(doc: DocumentRow, dst: DocumentRow) -> None:
+    """`doc`'s code state and edges, carried to `dst` where it moved."""
+    at = naive_utc_now_ms()
+    edges, ids = await link_effects.carry_on_move(doc, dst, actor=writer_actor(), at=at)
+    await anchoring.carry_code_state(
+        doc, dst, actor=writer_actor(), at=at, edges=edges, edge_ids=ids
+    )
+
+
 async def _delete_and_record(
     doc: DocumentRow, moved: set[str], copy: _Copy | None, arrival: WriteContext | None
 ) -> None:
@@ -522,6 +538,13 @@ async def _delete_and_record(
             await _remove_copy(copy)
         raise
     moved.add(doc.source_uri)
+    if deleted and arrival is not None and arrival.row is not None:
+        # the code state and the sources go with the text: the arrival's parse then finds
+        # its anchors and open marks, and the source's tombstone none left to close
+        if await document_effects.guarded(_carry(doc, arrival.row), arrival):
+            # the carry ended the edges a deleted document left there: the live ones are
+            # its own
+            arrival = replace(arrival, inert_edges="ended")
     ctxs = [arrival] if arrival is not None else []
     if deleted:
         ctxs.append(WriteContext.deleted(doc, route=_ROUTE, actor=writer_actor()))

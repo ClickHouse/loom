@@ -5,7 +5,6 @@ row budget, at its deadline, across identical rows and after a failed write."""
 from __future__ import annotations
 
 import json
-import time
 from datetime import UTC, datetime
 from typing import Any
 
@@ -19,9 +18,9 @@ from server.settings import settings
 from server.workers import pass_context
 
 L = 3600
-NOW = time.time()
-# The last window closed under the default grace.
-LAST = int(NOW - 600) - int(NOW - 600) % L - L
+# The last window closes after one hour and the verifier's default grace.
+LAST = 48 * L
+NOW = LAST + L + 600
 
 
 def _row(
@@ -98,7 +97,7 @@ class _Log:
         if event_type in self.fail_writes:
             raise RuntimeError("insert refused")
         h = f"h{len(self.system)}"
-        self.system.append((event_type, time.time(), h, json.dumps(kw["subject"])))
+        self.system.append((event_type, NOW, h, json.dumps(kw["subject"])))
         return h
 
     def progress(self) -> v.Progress | None:
@@ -129,12 +128,12 @@ def log(monkeypatch: pytest.MonkeyPatch) -> _Log:
 
 async def _pass(cfg: mod.AuditVerifierConfig | None = None) -> tuple[Any, pass_context.PassContext]:
     with pass_context.ensure_pass("audit_verifier") as ctx:
-        res = await mod.run_pass(cfg or mod.AuditVerifierConfig())
+        res = await mod.run_pass(cfg or mod.AuditVerifierConfig(), now=NOW)
     return res, ctx
 
 
 def _seed(log: _Log, p: v.Progress) -> None:
-    log.system.append((v.PROGRESS_EVENT, time.time() - 1, "seed", json.dumps(v.encode(p))))
+    log.system.append((v.PROGRESS_EVENT, NOW - 1, "seed", json.dumps(v.encode(p))))
 
 
 @pytest.mark.asyncio
@@ -176,7 +175,7 @@ async def test_every_org_is_walked_once_across_passes_past_the_budget(
         + [_row(i, org="big-a") for i in range(30)]
         + [_row(i, org="big-b") for i in range(30)]
     )
-    _seed(log, v.Progress(through=LAST, checkpoints_at=time.time()))
+    _seed(log, v.Progress(through=LAST, checkpoints_at=NOW))
     seen: list[tuple[str, str]] = []
     real = log.verify_page
 
@@ -201,7 +200,7 @@ async def test_every_org_is_walked_once_across_passes_past_the_budget(
 @pytest.mark.asyncio
 async def test_a_late_pass_walks_the_missed_windows_in_one_span(log: _Log) -> None:
     log.rows = [_row(i, at=LAST - k * L) for k in range(3) for i in range(k + 1)]
-    _seed(log, v.Progress(through=LAST - 2 * L, checkpoints_at=time.time()))
+    _seed(log, v.Progress(through=LAST - 2 * L, checkpoints_at=NOW))
     res, _ = await _pass()
     assert [span for span, _ in log.pages] == [(LAST - 2 * L, LAST + L)]
     p = log.progress()
@@ -228,7 +227,7 @@ async def test_audit_verify_span_windows_caps_the_windows_one_span_walks(
 async def test_a_progress_row_that_does_not_decode_starts_afresh_and_is_partial(
     log: _Log,
 ) -> None:
-    log.system.append((v.PROGRESS_EVENT, time.time(), "x", '{"no": "through"}'))
+    log.system.append((v.PROGRESS_EVENT, NOW, "x", '{"no": "through"}'))
     log.rows = [_row(1)]
     res, ctx = await _pass()
     assert ctx.count == 1 and ctx.first()[0] == "audit progress decode"
@@ -251,7 +250,7 @@ async def test_a_pass_past_half_its_deadline_writes_where_it_stopped(
 
     monkeypatch.setattr(registry, "pass_deadline_seconds", lambda name: 0.0)
     log.rows = [_row(1)]
-    _seed(log, v.Progress(through=LAST, checkpoints_at=time.time()))
+    _seed(log, v.Progress(through=LAST, checkpoints_at=NOW))
     res, ctx = await _pass()
     assert res.rows_checked == 0 and ctx.behind
     p = log.progress()
@@ -264,7 +263,7 @@ async def test_a_stopped_pass_writes_no_progress_row(log: _Log) -> None:
     with pytest.raises(pass_context.PassStopped):
         with pass_context.ensure_pass("audit_verifier") as ctx:
             ctx.stopped.set()
-            await mod.run_pass(mod.AuditVerifierConfig())
+            await mod.run_pass(mod.AuditVerifierConfig(), now=NOW)
     assert log.progress() is None
 
 
@@ -280,7 +279,7 @@ async def test_the_hold_keeps_owed_windows_open(log: _Log, monkeypatch) -> None:
 
     monkeypatch.setattr(pg_delivery, "oldest_owed_audit_ts", _oldest)
     log.rows = [_row(1, at=LAST - 2 * L), _row(1, at=LAST - L), _row(1)]
-    _seed(log, v.Progress(through=LAST - 2 * L, checkpoints_at=time.time()))
+    _seed(log, v.Progress(through=LAST - 2 * L, checkpoints_at=NOW))
     res, _ = await _pass()
     assert res.rows_checked == 1 and log.progress().through == LAST - L  # type: ignore[union-attr]
 
@@ -321,7 +320,7 @@ async def test_a_break_names_its_org_and_is_reported_once(log: _Log) -> None:
     assert brk["org"] == "org-b"
     assert mod.break_key(brk) == f"row:{brk['ts']}:r1:{1:064d}"
     # Re-scanned (a requeue), the same break is not reported again.
-    log.system.append((v.REQUEUE_EVENT, time.time(), "q", json.dumps({"starts": [LAST]})))
+    log.system.append((v.REQUEUE_EVENT, NOW, "q", json.dumps({"starts": [LAST]})))
     again, _ = await _pass()
     assert len(again.breaks) == 1 and again.new_breaks == 0 and len(log.tamper()) == 1
     assert log.tamper()[0]["first_breaks"][0]["org"] == "org-b"
@@ -330,7 +329,7 @@ async def test_a_break_names_its_org_and_is_reported_once(log: _Log) -> None:
 @pytest.mark.asyncio
 async def test_a_failed_tamper_write_keeps_the_watermark_and_the_break(log: _Log) -> None:
     log.rows = [_row(1, bad=True)]
-    _seed(log, v.Progress(through=LAST, checkpoints_at=time.time()))
+    _seed(log, v.Progress(through=LAST, checkpoints_at=NOW))
     log.fail_writes = {"audit.tamper_detected"}
     _, ctx = await _pass()
     assert ctx.first()[0] == "audit tamper write" and log.progress().through == LAST  # type: ignore[union-attr]
@@ -347,7 +346,7 @@ async def test_breaks_past_one_tamper_row_are_reported_by_the_next_pass(log: _Lo
     n = mod.MAX_BREAK_KEYS + 5
     log.rows = [_row(i, org="a-decoy", bad=True) for i in range(n)]
     log.rows.append(_row(1, org="z-victim", bad=True, rid="victim"))
-    _seed(log, v.Progress(through=LAST, checkpoints_at=time.time()))
+    _seed(log, v.Progress(through=LAST, checkpoints_at=NOW))
     first, ctx = await _pass()
     assert first.new_breaks == mod.MAX_BREAK_KEYS and ctx.behind
     second, ctx = await _pass()
@@ -365,7 +364,7 @@ async def test_a_walk_cut_at_the_break_cap_keeps_the_rows_identical_to_its_last(
     monkeypatch.setattr(mod, "MAX_BREAK_KEYS", 2)
     same = _row(5, rid="dup", row_hash="d" * 64, bad=True)
     log.rows = [_row(1, bad=True), *[dict(same) for _ in range(3)], _row(9)]
-    _seed(log, v.Progress(through=LAST, checkpoints_at=time.time()))
+    _seed(log, v.Progress(through=LAST, checkpoints_at=NOW))
     first, _ = await _pass()
     assert first.rows_checked == 4 and log.progress().at[4] == "dup"  # type: ignore[union-attr]
     second, _ = await _pass()
@@ -375,8 +374,8 @@ async def test_a_walk_cut_at_the_break_cap_keeps_the_rows_identical_to_its_last(
 @pytest.mark.asyncio
 async def test_a_requeued_window_is_verified_again_once(log: _Log) -> None:
     log.rows = [_row(1, at=LAST - 30 * L), _row(1)]
-    _seed(log, v.Progress(through=LAST + L, checkpoints_at=time.time()))
-    log.system.append((v.REQUEUE_EVENT, time.time(), "q", json.dumps({"starts": [LAST - 30 * L]})))
+    _seed(log, v.Progress(through=LAST + L, checkpoints_at=NOW))
+    log.system.append((v.REQUEUE_EVENT, NOW, "q", json.dumps({"starts": [LAST - 30 * L]})))
     res, _ = await _pass()
     assert res.rows_checked == 1 and log.progress().pending == []  # type: ignore[union-attr]
     res, _ = await _pass()

@@ -130,6 +130,10 @@ class HealthState:
     # link pass may take (`server.memory.app.code_link_lag.behind`): None = not read
     # here, or linking is off.
     memory_links_behind: int | None = None
+    document_anchors_behind: int | None = None
+    # `<setting> (<formats>)` of each extractor route that takes a checked format and does
+    # not detect hidden text (`extractors.hidden_text_missing`). None = not read here.
+    extractor_hidden_text_missing: tuple[str, ...] | None = None
     # Why out-of-date checks do not run for the repositories whose memories name a PR or
     # issue, one row per cause (`server.memory.app.event_coverage_gaps.gaps`): cause, word,
     # reason (with `{host}` unfilled), hosts, setting, action, names. None = not read here.
@@ -137,6 +141,9 @@ class HealthState:
     # Whether the `out_of_date_checks_*` problems name the repositories and forge hosts and
     # give the operator's own fix (`loom doctor`), or carry counts only (`/v1/health`).
     out_of_date_names: bool = False
+    # Rows of this process's fail-open audit writes that raised, by event type
+    # (`audit.stats()["by_event_type"]`); None = not a server process.
+    audit_dropped: Mapping[str, int] | None = None
     env: Mapping[str, str] = field(default_factory=lambda: os.environ)
     # Saved keys take precedence over the environment, including explicit empty keys.
     saved_keys: Mapping[str, bool] = field(default_factory=saved_key_presence)
@@ -1187,7 +1194,54 @@ def _memory_link_problems(st: HealthState) -> list[Problem]:
     ]
 
 
-# How many repositories and forge hosts the doctor's `out_of_date_checks_*` problem names.
+def _document_anchor_problems(st: HealthState) -> list[Problem]:
+    """One `document_anchors_behind` warning for the repositories whose document anchors
+    trail their indexed head: a count, since `/v1/health` answers anyone."""
+    count = st.document_anchors_behind
+    if not count:
+        return []
+    noun = "repository" if count == 1 else "repositories"
+    return [
+        Problem(
+            "document_anchors_behind",
+            "warn",
+            f"The document anchors of {count} {noun} have trailed the indexed code for longer "
+            "than an anchor pass may take: sections there may be stale and not yet marked.",
+            "Read the code_doc_anchors worker's last passes in /v1/admin/workers.status: a "
+            "failed repository names its error, `skipped` names one whose git mirror is not "
+            "on the worker's host, and `gate: documents` one whose repository documents are "
+            "not written yet. When repositories trail with none of these, raise "
+            "LOOM_CODE_DOC_ANCHORS_FOLLOW_CONCURRENCY; if they still trail, the deployment "
+            "follows more repositories than its one worker process can parse.",
+            source="workers",
+        )
+    ]
+
+
+def _hidden_text_problems(st: HealthState) -> list[Problem]:
+    """One `extractor_hidden_text_missing` warning naming the extractor routes (by
+    setting, never URL) whose service extracts a checked format without detecting hidden
+    text."""
+    routes = st.extractor_hidden_text_missing
+    if not routes:
+        return []
+    return [
+        Problem(
+            "extractor_hidden_text_missing",
+            "warn",
+            f"The configured extractor does not detect hidden text: {', '.join(routes)}. "
+            "Documents it extracts count as not checked, and text hidden in them reaches "
+            "agents.",
+            "Deploy an extractor that declares hidden_text in GET /v1/capabilities (the "
+            "reference extractor does), then run `loom docs recheck-hidden --org <org> --apply` to "
+            "check the documents it extracted.",
+            source="settings",
+        )
+    ]
+
+
+# How many repositories and forge hosts the doctor's `out_of_date_checks_*` problem names,
+# and how many event types the `audit_writes_dropped` problem names.
 _OUT_OF_DATE_NAMED = 5
 
 
@@ -1232,6 +1286,33 @@ def _out_of_date_problems(st: HealthState) -> list[Problem]:
     return problems
 
 
+def _audit_problems(st: HealthState) -> list[Problem]:
+    """One `audit_writes_dropped` warning while this process counts a fail-open audit
+    write that raised: the total and the event types with the most rows, which the server
+    names itself, and no tenant, since `/v1/health` answers anyone. A `warn`: the
+    operations succeeded, and an `error` would fail every health gate over a past loss."""
+    dropped = st.audit_dropped or {}
+    total = sum(dropped.values())
+    if not total:
+        return []
+    by_rows = sorted(dropped.items(), key=lambda item: (-item[1], item[0]))
+    types = _first_few(tuple(f"{event_type} {rows}" for event_type, rows in by_rows))
+    noun = "audit row" if total == 1 else "audit rows"
+    return [
+        Problem(
+            "audit_writes_dropped",
+            "warn",
+            f"This process could not write {total} {noun} since it started ({types}): each "
+            "operation succeeded and its row may be missing from the audit log.",
+            "Read this process's log for the `audit.emit` failure lines, which name the "
+            "event type and the error, and ClickHouse's system.asynchronous_insert_log for "
+            "rows that failed after ClickHouse queued them, which this count leaves out. "
+            "The count returns to 0 when the process restarts.",
+            source="runtime",
+        )
+    ]
+
+
 # Problems about the data a deployment holds, not the deployment: they are listed, and
 # never make `status` degraded (a repository's failing code-index tier would otherwise
 # fail `loom up`, `helm test` and every health gate over a missing token).
@@ -1263,7 +1344,10 @@ def collect_problems(settings: Any, state: HealthState | None = None) -> list[Pr
         + _participant_problems(st)
         + _code_tier_problems(st)
         + _memory_link_problems(st)
+        + _document_anchor_problems(st)
+        + _hidden_text_problems(st)
         + _out_of_date_problems(st)
+        + _audit_problems(st)
     )
     # within a severity, the deployment's own problems first
     return sorted(

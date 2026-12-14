@@ -465,7 +465,9 @@ def _register_process_gauges(meter: Any) -> None:
         name="loom.admission.refused_total",
         callbacks=[_admission_cb("refused_total", "reason")],
         description="Requests this process refused with 429 SERVER_BUSY, by the pool that "
-        "was full, or with 413 for a body larger than its pool (too_large); cumulative",
+        "was full or tenant_reserve when the pool's tenant reserve refused the org, or with "
+        "413 for a body larger than its pool less the tenant reserve (too_large); "
+        "cumulative",
         unit="1",
     )
 
@@ -503,6 +505,7 @@ def _register_process_gauges(meter: Any) -> None:
     # Under the ClickHouse authority too: an erasure reaches a pre-copy's Postgres.
     if _settings.pg_dsn:
         _register_pg_pool_gauges(meter)
+        _register_scan_pool_gauges(meter)
 
 
 def _register_pg_pool_gauges(meter: Any) -> None:
@@ -557,6 +560,13 @@ def _register_pg_pool_gauges(meter: Any) -> None:
         description="Most Postgres sessions this process opens outside the pool, by class",
         unit="1",
     )
+    meter.create_observable_gauge(
+        name="loom.pg.dedicated.idle_locks",
+        callbacks=[_dedicated_cb("idle_locks")],
+        description="Idle source lock sessions this process keeps for the next source "
+        "write, counted in loom.pg.dedicated.in_use, by class",
+        unit="1",
+    )
 
     def _overloaded_cb(_options: Any) -> Any:
         from opentelemetry.metrics import Observation
@@ -574,6 +584,37 @@ def _register_pg_pool_gauges(meter: Any) -> None:
         description="Waits for a pooled Postgres connection or a dedicated session that ran "
         "out, by kind (cumulative): a request's wait answers 503 OVERLOADED; proof counts "
         "retirement proofs that waited past their deadline",
+        unit="1",
+    )
+
+
+def _register_scan_pool_gauges(meter: Any) -> None:
+    """The cell's pool of search scan slots (server/core/scan_slots.py): each process
+    exports the pool rows it holds, so their sum over the processes is the cell's."""
+
+    def _pool_held_cb(_options: Any) -> Any:
+        from opentelemetry.metrics import Observation
+
+        from server.core.scan_slots import pool_held
+
+        return [Observation(pool_held())]
+
+    def _pool_size_cb(_options: Any) -> Any:
+        from opentelemetry.metrics import Observation
+
+        return [Observation(int(_settings.memory_search_cell_pool_slots))]
+
+    meter.create_observable_gauge(
+        name="loom.search.pool_slots_held",
+        callbacks=[_pool_held_cb],
+        description="Rows of the cell's pool of search scan slots this process holds",
+        unit="1",
+    )
+    meter.create_observable_gauge(
+        name="loom.search.pool_slots",
+        callbacks=[_pool_size_cb],
+        description="Rows in the cell's pool of search scan slots "
+        "(LOOM_MEMORY_SEARCH_CELL_POOL_SLOTS)",
         unit="1",
     )
 
@@ -1018,6 +1059,45 @@ def _register_code_tier_gauges(meter: Any) -> None:
             "repositories holding a live link"
         ),
         unit="{repository}",
+    )
+
+    def _anchors(which: int) -> Callable[[Any], Any]:
+        def _cb(_options: Any) -> Any:
+            from opentelemetry.metrics import Observation
+
+            try:
+                from server.observability.state_inputs import state_inputs
+
+                value = state_inputs().doc_anchor_counts()[which]
+            except Exception:  # noqa: BLE001 — a gauge reading must not fail export
+                return []
+            return [Observation(value)] if value is not None else []
+
+        return _cb
+
+    meter.create_observable_gauge(
+        name="loom.knowledge.anchor_repos_behind",
+        callbacks=[_anchors(0)],
+        description=(
+            "Repositories whose document anchors have trailed their indexed head for longer "
+            "than an anchor pass may take (the `document_anchors_behind` health problem's count)"
+        ),
+        unit="{repository}",
+    )
+    meter.create_observable_gauge(
+        name="loom.knowledge.anchor_repos_failing",
+        callbacks=[_anchors(1)],
+        description="Repositories whose last document anchor pass failed",
+        unit="{repository}",
+    )
+    meter.create_observable_gauge(
+        name="loom.knowledge.anchor_mark_lag_p95_seconds",
+        callbacks=[_anchors(2)],
+        description=(
+            "95th percentile of the seconds from the index reaching a commit to the marks "
+            "it raised, over this process's last 512"
+        ),
+        unit="s",
     )
 
 

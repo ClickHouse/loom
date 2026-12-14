@@ -50,11 +50,14 @@ async def test_the_delivered_capture_reads_only_the_delivered_tables_under_its_o
 def test_each_capture_source_pages_on_its_tables_sort_key():
     """A page starts after the last row's sort key, bound as each column's declared type,
     a range the primary index finds: a key that is not the table's would reread the scope
-    on every page."""
+    on every page. So does a page of the refusal twin a restore copies back."""
     from server.erasure.store import refusals
 
     schema = (Path(__file__).parents[2] / "schemas" / "schema.sql").read_text()
-    for table in {table for table, _ in refusals._sources()}:
+    assert {table for table, _ in refusals._sources()} | {refusals._TWIN} == set(
+        refusals._SORT_KEYS
+    )
+    for table in refusals._SORT_KEYS:
         body = schema.split(f"CREATE TABLE IF NOT EXISTS {table}\n", 1)[1]
         body, order = body.split("ORDER BY (", 1)
         keys = refusals._SORT_KEYS[table]
@@ -149,7 +152,8 @@ async def test_a_paged_capture_records_each_row_of_one_unpaged_read_once(
     """Paged one or two rows at a time, each source records the rows one unpaged read
     returns: both `scope` values, evidence sharing an `observed_at`, the arrayJoin rows
     of one chunk or summary, which share a key, and chunks that differ only in hash. So
-    does a native erasure's capture of chunks and search documents by parent key."""
+    does a native erasure's capture of chunks and search documents by parent key, which
+    writes each page's refusal rows to the twin too."""
     import json
     from types import SimpleNamespace
 
@@ -257,13 +261,20 @@ async def test_a_paged_capture_records_each_row_of_one_unpaged_read_once(
         return rows
 
     recorded: list[dict] = []
+    twinned: list[dict] = []
 
     async def record(ch, rows, **kwargs):
         recorded.extend(rows)
+        return list(rows)
+
+    async def twin(ch, rows):
+        twinned.extend(rows)
 
     ch.query_all = driver
     monkeypatch.setattr(pg, "enabled", lambda: False)
-    policy = SimpleNamespace(record_clickhouse=record, record_postgres=record)
+    policy = SimpleNamespace(
+        record_clickhouse=record, record_postgres=record, insert_clickhouse=twin
+    )
     monkeypatch.setattr(refusals, "current_policy", lambda: policy)
     monkeypatch.setattr(refusals, "_PAGE", page)
     for table, projection in refusals._sources():
@@ -288,6 +299,7 @@ async def test_a_paged_capture_records_each_row_of_one_unpaged_read_once(
         ("loom.memory_embeddings", "memory_key"),
     ):
         recorded.clear()
+        twinned.clear()
         reads.clear()
         await refusals._capture_native_dependents(
             None, "o", "u", identities, [("n", "k")], table, parent, ch
@@ -298,7 +310,7 @@ async def test_a_paged_capture_records_each_row_of_one_unpaged_read_once(
             f"OR (user_id = '-' AND (namespace, {parent}) IN [('n', 'k')])) AND value != '\"\"'"
         )
         canonical = sorted(json.dumps(r, sort_keys=True) for r in recorded)
-        assert len(reads) > 1 and len(unpaged) > page, table
+        assert len(reads) > 1 and len(unpaged) > page and twinned == recorded, table
         assert canonical == sorted(json.dumps(r, sort_keys=True) for r in unpaged), table
 
 
@@ -387,37 +399,260 @@ async def test_a_user_capture_binds_the_summaries_it_reads_once(monkeypatch, tmp
         assert len(pages) > 4 and all(sql.count("SELECT") == 1 for sql in pages), table
 
 
+@pytest.mark.parametrize("twin_fails", [False, True])
+async def test_a_postgres_capture_page_reaches_the_twin_after_its_commit(monkeypatch, twin_fails):
+    """Under Postgres each page's refusal rows go to ClickHouse's `loom.memory_refusals`
+    once their transaction has committed, and before the next page, so the step ends (and
+    its checkpoint follows) only once every page's rows are in both stores. A twin insert
+    that fails fails the step, which runs again."""
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+
+    from server.core import pg
+    from server.erasure.store import refusals
+
+    events: list[tuple[str, list[str]]] = []
+    pages = [[{"value": "a", "page_key": ("n", "k1")}], [{"value": "b", "page_key": ("n", "k2")}]]
+
+    class CH:
+        async def query_all(self, sql, params=None, *, settings=None):
+            return pages.pop(0) if pages else []
+
+    @asynccontextmanager
+    async def transaction():
+        events.append(("begin", []))
+        yield "conn"
+        events.append(("commit", []))
+
+    async def record_postgres(conn, rows, *, scope_kind, scope_value):
+        assert conn == "conn" and (scope_kind, scope_value) == ("namespace", "n")
+        events.append(("postgres", [r["value"] for r in rows]))
+        return [{"digest": r["value"]} for r in rows]
+
+    async def insert_clickhouse(ch, policy):
+        events.append(("twin", [r["digest"] for r in policy]))
+        if twin_fails:
+            raise ConnectionError("clickhouse unreachable")
+
+    policy = SimpleNamespace(record_postgres=record_postgres, insert_clickhouse=insert_clickhouse)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "transaction", transaction)
+    monkeypatch.setattr(refusals, "current_policy", lambda: policy)
+    monkeypatch.setattr(refusals, "_PAGE", 1)
+    capture = refusals._capture_source(
+        CH(), "loom.memory_evidence", "value", "o", "namespace", "n", tag="t"
+    )
+    if twin_fails:
+        with pytest.raises(ConnectionError):
+            await capture
+        assert events == [("begin", []), ("postgres", ["a"]), ("commit", []), ("twin", ["a"])]
+        return
+    assert await capture == 2
+    assert events == [
+        ("begin", []),
+        ("postgres", ["a"]),
+        ("commit", []),
+        ("twin", ["a"]),
+        ("begin", []),
+        ("postgres", ["b"]),
+        ("commit", []),
+        ("twin", ["b"]),
+    ]
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+@pytest.mark.parametrize("page", [1, 1000])
+async def test_a_copy_back_reads_every_twin_row_of_its_scope_and_no_other(
+    monkeypatch, tmp_path, page
+):
+    """A user erasure's copy reads each row its captures recorded: those under the user's
+    scope and, for a row of another identity, its `erased_identity` row. Another erasure's
+    rows stay where they are. Each reaches Postgres as it was recorded, its digest as text
+    and its time as aware UTC."""
+    from contextlib import asynccontextmanager
+    from datetime import UTC, datetime
+    from types import SimpleNamespace
+
+    from server.core import pg
+    from server.erasure.store import refusals
+    from server.memory.store import refusals as policy_rows
+
+    def captured(kind, value, *rows):
+        """The refusal rows a capture records from `rows` (namespace, user, value)."""
+        sources = [
+            {
+                "org": "o",
+                "namespace": ns,
+                "agent": "a",
+                "user_id": uid,
+                "session_id": "s",
+                "value": f'"{text}"',
+            }
+            for ns, uid, text in rows
+        ]
+        recorded = policy_rows._recording_policy(sources, scope_kind=kind, scope_value=value)
+        for row in recorded:
+            row["created_at"] = datetime(2026, 1, 1, 12, 0, 0)
+        return recorded
+
+    monkeypatch.setattr(policy_rows, "_writer", lambda: "process:erasure")
+    mine = captured("user_id", "u", ("n", "u", "the vault code"), ("m", "v", "a summary of u"))
+    others = [
+        *captured("user_id", "w", ("n", "v", "a summary of w"), ("n", "w", "w wrote this")),
+        *captured("namespace", "n", ("n", "x", "a namespace fact")),
+    ]
+    assert {r["scope_kind"] for r in mine} == {"user_id", "erased_identity"}
+    ch = KeptCH(tmp_path, ddl("memory_refusals"))
+    await policy_rows.insert_clickhouse(ch, [*mine, *others])
+    query_all, reads = ch.query_all, []
+
+    async def driver(sql, params=None, *, settings=None):
+        """The answer as clickhouse-connect gives it: a FixedString as bytes."""
+        reads.append(sql)
+        assert len(reads) < 200, "the cursor does not move on"
+        rows = await query_all(sql, params, settings=settings)
+        for row in rows:
+            row["digest"] = row["digest"].encode()
+            *key, digest = row["page_key"]  # the sort key ends in the digest
+            row["page_key"] = (*key, digest.encode())
+        return rows
+
+    copied: list[dict] = []
+
+    @asynccontextmanager
+    async def transaction():
+        yield "conn"
+
+    async def insert_postgres(conn, rows):
+        copied.extend(rows)
+
+    ch.query_all = driver
+    monkeypatch.setattr(refusals, "_default_client", lambda: ch)
+    monkeypatch.setattr(pg, "transaction", transaction)
+    monkeypatch.setattr(
+        refusals, "current_policy", lambda: SimpleNamespace(insert_postgres=insert_postgres)
+    )
+    monkeypatch.setattr(refusals, "_PAGE", page)
+    assert await refusals.copy_twin("o", "user_id", "u") == len(mine) == len(copied)
+    expected = [{**r, "created_at": r["created_at"].replace(tzinfo=UTC)} for r in mine]
+
+    def key(row):
+        return tuple(str(row[c]) for c in sorted(row))
+
+    assert sorted(copied, key=key) == sorted(expected, key=key)
+    assert all(isinstance(r["digest"], str) for r in copied)
+
+
+@pytest.mark.parametrize("twin_fails", [False, True])
+async def test_a_delete_page_writes_its_twin_rows_before_it_commits(monkeypatch, twin_fails):
+    """A page of `pg_memory.delete` commits the removal of the history its refusals come
+    from, so their twin rows go in before the commit, after their Postgres rows: a twin
+    insert that fails rolls the page back and the step's rerun captures it again. Written
+    after the commit, such a page's rows could never be written again."""
+    from contextlib import asynccontextmanager
+    from types import SimpleNamespace
+
+    from server.erasure.store import refusals, steps_pg
+
+    events: list[str] = []
+    head = {
+        "org": "o",
+        "namespace": "n",
+        "agent": "a",
+        "user_id": "u",
+        "session_id": "s",
+        "memory_key": "k",
+        "memory_id": "m",
+        "version": 2,
+        "content_sha256": "c",
+        "content_key": None,
+    }
+
+    class Connection:
+        async def cursor(self, sql, *args):
+            if "loom.memory_revisions" in sql:
+                yield {**head, "row": {"value": '"the old fact"'}}
+            else:
+                yield {**head, "row": {"value": '"the current fact"'}}
+
+        @asynccontextmanager
+        async def transaction(self):
+            events.append("begin")
+            try:
+                yield
+            except ConnectionError:
+                events.append("rollback")
+                raise
+            events.append("commit")
+
+    async def record(conn, rows, **kwargs):
+        events.append(f"postgres {len(rows)}")
+        return [{"digest": row["value"]} for row in rows]
+
+    async def twin(ch, rows):
+        events.append(f"twin {len(rows)}")
+        if twin_fails:
+            raise ConnectionError("clickhouse unreachable")
+
+    policy = SimpleNamespace(record_postgres=record, insert_clickhouse=twin)
+    monkeypatch.setattr(refusals, "current_policy", lambda: policy)
+    monkeypatch.setattr(refusals, "_default_client", lambda: None)
+    conn = Connection()
+
+    async def page():
+        async with conn.transaction():
+            await steps_pg._capture_history(conn, "r.org=$1", "org=$1", ["o"], None)
+
+    if twin_fails:
+        with pytest.raises(ConnectionError):
+            await page()
+        assert events == ["begin", "postgres 2", "twin 2", "rollback"]
+    else:
+        await page()
+        assert events == ["begin", "postgres 2", "twin 2", "commit"]
+
+
 @pytest.mark.parametrize("user_id", [None, "alice"])
 async def test_native_erasure_keeps_cleared_revision_identity_without_fingerprinting_null(
     monkeypatch, user_id
 ):
     from types import SimpleNamespace
 
-    from server.erasure.store import consent, refusals, steps_pg
+    from server.erasure.store import refusals, steps_pg
 
     identity = {"org": "o", "namespace": "n", "agent": "a", "user_id": "alice", "memory_key": "k"}
-    payload = {**identity, "value": '"current fact"', "value_json": "{}"}
+    # A head's identity is in its typed columns, whether or not its row repeats it.
+    head = {**identity, "session_id": "s", "memory_id": "m", "version": 3, "content_sha256": "c"}
+    payload = {"value": '"current fact"', "value_json": "{}"}
     recorded, dependents = [], []
 
     class Connection:
         async def cursor(self, sql, *args):
-            assert "coalesce(r.memory_key, r.row->>'memory_key'" in sql
-            yield {**identity, "row": None}
-            yield {**identity, "row": payload}
+            if "loom.memory_revisions" in sql:
+                assert "coalesce(r.memory_key, r.row->>'memory_key'" in sql
+                yield {**identity, "row": None, "content_key": None}
+            else:
+                yield {**head, "row": payload, "content_key": None}
 
     async def record(conn, rows, **kwargs):
         assert all(isinstance(row, dict) for row in rows)
         recorded.extend(rows)
+        return []
+
+    async def twin(ch, rows):
+        pass
 
     async def capture(conn, rows, uid):
         assert uid == "alice"
         dependents.extend(rows)
 
-    monkeypatch.setattr(consent, "current_policy", lambda: SimpleNamespace(record_postgres=record))
+    policy = SimpleNamespace(record_postgres=record, insert_clickhouse=twin)
+    monkeypatch.setattr(refusals, "current_policy", lambda: policy)
+    monkeypatch.setattr(refusals, "_default_client", lambda: None)
     monkeypatch.setattr(refusals, "capture_native_chunks", capture)
     await steps_pg._capture_history(Connection(), "r.org=$1", "org=$1", ["o"], user_id)
-    assert recorded == [payload]
-    assert dependents == ([identity, identity] if user_id else [])
+    assert recorded == [{**payload, **head}]
+    assert dependents == ([identity, head] if user_id else [])
 
 
 @pytest.mark.parametrize("value", [None, "", 0, False, {"b": 2, "a": 1}, [1, 2]])
@@ -745,6 +980,40 @@ def test_every_extraction_field_has_an_explicit_content_classification():
     )
 
 
+# One value per content field, holding the probe where a caller's text goes.
+_PROBE = "retired copper lark"
+_CONTENT_PROBES = {
+    "messages": [{"role": "user", "content": _PROBE}],
+    "last_messages": [{"role": "user", "content": _PROBE}],
+    "session_values": [_PROBE],
+    "changed_files": [{"path": _PROBE, "modified_at": "2025-01-01T12:00:00Z"}],
+    "extra_tags": [_PROBE],
+    "served_keys": [_PROBE],
+    "extraction_instructions": _PROBE,
+    "record_schema": {"choice": [_PROBE]},
+    "pipeline_steps": [{"step": "custom", "note": _PROBE}],
+    "observation_date": _PROBE,
+    "memory_key": _PROBE,
+}
+
+
+def test_the_refusal_scan_reads_every_content_field():
+    """Fails when a field classified as content is not read by `transcript_content`, the
+    scan of the intake check, a queue transition and an erasure's payload capture."""
+    from server.memory.domain.refusals import (
+        EXTRACTION_CONTENT_FIELDS,
+        payload_fingerprints,
+        transcript_content,
+    )
+
+    assert set(_CONTENT_PROBES) == EXTRACTION_CONTENT_FIELDS
+    patterns = set(fingerprint(_PROBE))
+    for field, value in _CONTENT_PROBES.items():
+        payload = {field: value}
+        assert matches(transcript_content(payload), patterns), field
+        assert patterns <= payload_fingerprints(payload), field
+
+
 @pytest.mark.parametrize(
     "field,value",
     [
@@ -769,6 +1038,7 @@ def test_every_extraction_field_has_an_explicit_content_classification():
             ],
         ),
         ("extra_tags", ["retired copper lark"]),
+        ("served_keys", ["retired copper lark"]),
         ("record_schema", {"choice": ["retired copper lark"]}),
         ("pipeline_steps", [{"step": "custom", "note": "retired copper lark"}]),
         ("observation_date", "retired copper lark"),
@@ -983,6 +1253,8 @@ class _Policy:
 
     def __init__(self, *values: str) -> None:
         self.rows = {p for value in values for p in fingerprint(value)}
+        # Each statement the Postgres check sent.
+        self.sent: list[str] = []
 
     def _lengths(self, longest: int) -> list[dict]:
         from server.memory.domain.refusals import ANCHOR
@@ -996,6 +1268,16 @@ class _Policy:
         if any(kind == "anchor" and u <= longest for kind, u, _ in self.rows):
             sizes.add(0)
         return [{"units": u} for u in sorted(sizes)]
+
+    def _scope(self, longest: int) -> list[dict]:
+        """What the Postgres policy read finds: these refusals lie in the namespace's
+        own scope, which holds a row, its literal lengths and an anchor (size 0)."""
+        scope = {"held_kind": "namespace", "holder": ""}
+        rows = [{**scope, "kind": "value", "units": 0}] if self.rows else []
+        for r in self._lengths(longest):
+            kind = "anchor" if r["units"] == 0 else "literal"
+            rows.append({**scope, "kind": kind, "units": r["units"]})
+        return rows
 
     def _hits(self, anchors: list[str], longest: int) -> list[dict]:
         return [
@@ -1012,12 +1294,25 @@ class _Policy:
         return [{"found": 1}] if self.rows.intersection(params["candidates"]) else []
 
     async def fetch(self, sql, *args):
-        if "units::bigint" in sql:
-            return self._lengths(args[3])
-        return self._hits(args[4], args[3])
+        self.sent.append(sql)
+        if "loom.erasure_ledger" in sql:
+            return self._scope(args[3])
+        if "AS found" not in sql:
+            return []
+        # The namespace's legs of `_PG_PROBE` bind every fingerprint and every anchor.
+        kinds, units, digests, longest = args[11:15]
+        hits = [
+            {"found": False, "units": [hit["units"]], "digest": hit["anchor"]}
+            for hit in self._hits(args[20], longest)
+        ]
+        if self.rows.intersection(zip(kinds, units, digests, strict=True)):
+            hits.append({"found": True, "units": None, "digest": None})
+        return hits
 
     async def fetchval(self, sql, *args):
-        return 1 if self.rows.intersection(zip(args[3], args[4], args[5], strict=True)) else None
+        """No check sends one; a check that did still counts it."""
+        self.sent.append(sql)
+        return None
 
 
 @pytest.mark.parametrize("native", [False, True])
@@ -1042,6 +1337,30 @@ async def test_a_write_holding_no_deleted_value_passes_whatever_was_deleted(
     await check(store, [row(written)])
     with pytest.raises(ValidationError, match="refused"):
         await check(store, [row(f"{written} {values[-1]}")])
+
+
+async def test_the_postgres_check_reads_anchors_with_its_candidates():
+    """Inside the commit's lock hold the candidates statement also returns the anchors
+    the scope holds: after the policy read, a write that holds none of a long deleted
+    value sends one statement, and one that holds it sends that statement and its
+    passage probe."""
+    from server.core.errors import ValidationError
+    from server.memory.store import refusals as policy
+
+    deleted = _words(60, "d")
+    store = _Policy(deleted)
+
+    def row(text: str) -> dict:
+        return policy.content_policy_row({"org": "o", "namespace": "n"}, text)
+
+    written = " ".join(f"w{i % 977}" for i in range(3_000))
+    await policy.check_postgres(store, [row(written)])
+    assert len(store.sent) == 2
+    store.sent.clear()
+    # The deleted literal carries its mark, so only its anchor finds it.
+    with pytest.raises(ValidationError, match="refused"):
+        await policy.check_postgres(store, [row(f"{written} {deleted} {written}")])
+    assert len(store.sent) == 3
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")

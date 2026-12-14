@@ -12,7 +12,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 import server.memory.store as memory_repo
-from server.core import usage_counters
+from server.core import scan_slots, usage_counters
 from server.core.ch import get_client
 from server.core.diagnostics import private_work
 from server.identity.app.request_scope import request_scope
@@ -20,12 +20,14 @@ from server.identity.domain.read_scope import scope_and
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.app.source_search_proofs import SearchProofs
 from server.memory.api.models_lifecycle import MemoryStackInput, MemoryStackOutput, _StackEntry
+from server.memory.api.models_upstream import UpstreamFlag
 from server.memory.app.code_link_reads import guidance_code_states
 from server.memory.app.event_ref_reads import guidance_event_flags
 from server.memory.app.for_file import current_file_rows
 from server.memory.app.read_receipts import document_item, note_document, note_selected
 from server.memory.app.serve_line import current_serve_line, line_scope_label
 from server.memory.app.stack_knowledge import StackKnowledge
+from server.memory.app.upstream import row_flags
 from server.memory.app.use_guidance import guidance_source_states, procedure_status_for_row
 from server.memory.domain import fact_scope, memory_stage, served_label
 from server.memory.domain.event_refs import EventFlag
@@ -71,21 +73,28 @@ async def recall_guidance_for_rows(
     org: str, rows: list[dict[str, Any]], *, procedure_statuses: list[str] | None = None
 ) -> list[UseGuidance]:
     """Project guidance from the authorized revisions whose bodies supply recall. Reads
-    no event: for procedures, which are never out of date by one."""
-    guidance, _ = await _recall_guidance(org, rows, procedure_statuses, _no_event_flags(rows))
+    no event and no upstream note: for procedures, which are never out of date by one."""
+    guidance, _, _ = await _recall_guidance(org, rows, procedure_statuses, _none(rows), _none(rows))
     return guidance
 
 
 async def recall_guidance_with_events(
     org: str, rows: list[dict[str, Any]]
-) -> tuple[list[UseGuidance], list[EventFlag | None]]:
-    """`recall_guidance_for_rows`, and the event flag of each row that is out of date
-    (`guidance_event_flags`), aligned with `rows`."""
-    return await _recall_guidance(org, rows, None, guidance_event_flags(org, rows))
+) -> tuple[list[UseGuidance], list[EventFlag | None], list[UpstreamFlag | None]]:
+    """`recall_guidance_for_rows`, the event flag of each row that is out of date
+    (`guidance_event_flags`) and the newest change of each row a memory it rests on
+    changed (`upstream.row_flags`), aligned with `rows`."""
+    return await _recall_guidance(
+        org,
+        rows,
+        None,
+        guidance_event_flags(org, rows),
+        row_flags(org, rows, op="memory.stack"),
+    )
 
 
-async def _no_event_flags(rows: list[dict[str, Any]]) -> list[EventFlag | None]:
-    """The event flags of a read that asks for none."""
+async def _none(rows: list[dict[str, Any]]) -> list[Any]:
+    """The event flags or upstream notes of a read that asks for none."""
     return [None] * len(rows)
 
 
@@ -94,15 +103,20 @@ async def _recall_guidance(
     rows: list[dict[str, Any]],
     procedure_statuses: list[str] | None,
     event_read: Awaitable[list[EventFlag | None]],
-) -> tuple[list[UseGuidance], list[EventFlag | None]]:
-    code_states, source_states, flags = await asyncio.gather(
-        guidance_code_states(org, rows), guidance_source_states(org, rows), event_read
+    upstream_read: Awaitable[list[tuple[str, UpstreamFlag | None]] | list[None]],
+) -> tuple[list[UseGuidance], list[EventFlag | None], list[UpstreamFlag | None]]:
+    code_states, source_states, flags, upstream = await asyncio.gather(
+        guidance_code_states(org, rows),
+        guidance_source_states(org, rows),
+        event_read,
+        upstream_read,
     )
     statuses = (
         procedure_statuses
         if procedure_statuses is not None
         else [procedure_status_for_row(row) for row in rows]
     )
+    notes = [u or ("not_applicable", None) for u in upstream]
     guidance = [
         guidance_for_row(
             row,
@@ -110,12 +124,13 @@ async def _recall_guidance(
             source_state=source,
             procedure_status=status,
             event_state="closed" if flag else "not_applicable",
+            upstream_state=note[0],
         )
-        for row, code, source, status, flag in zip(
-            rows, code_states, source_states, statuses, flags, strict=True
+        for row, code, source, status, flag, note in zip(
+            rows, code_states, source_states, statuses, flags, notes, strict=True
         )
     ]
-    return guidance, flags
+    return guidance, flags, [note[1] for note in notes]
 
 
 @dataclass
@@ -234,8 +249,8 @@ async def _stack_pinned(ch: Any, input: MemoryStackInput, fill: _StackFill) -> N
     pinned_rows, dropped = await current_file_rows(input.org, pinned_rows)
     fill.stale_dropped += dropped
     note_selected(input.namespace, pinned_rows)  # past the head filter: the rows served
-    guidance, flags = await recall_guidance_with_events(input.org, pinned_rows)
-    for r, use_guidance, flag in zip(pinned_rows, guidance, flags, strict=True):
+    guidance, flags, upstream = await recall_guidance_with_events(input.org, pinned_rows)
+    for r, use_guidance, flag, changed in zip(pinned_rows, guidance, flags, upstream, strict=True):
         # A pin decides an undecided row: its idea prints the option alone.
         val = _served_value(r.get("value"))
         cost = _est_tokens(val)
@@ -255,6 +270,7 @@ async def _stack_pinned(ch: Any, input: MemoryStackInput, fill: _StackFill) -> N
             event=flag,
         )
         entry._scope_label = line_scope_label(r.get("tags") or ())
+        entry._upstream_change = changed
         fill.add(entry)
 
 
@@ -318,8 +334,8 @@ async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> s
     recent_rows, dropped = await current_file_rows(input.org, recent_rows)
     fill.stale_dropped += dropped
     note_selected(input.namespace, recent_rows)  # past the head filter: the rows served
-    guidance, flags = await recall_guidance_with_events(input.org, recent_rows)
-    for r, use_guidance, flag in zip(recent_rows, guidance, flags, strict=True):
+    guidance, flags, upstream = await recall_guidance_with_events(input.org, recent_rows)
+    for r, use_guidance, flag, changed in zip(recent_rows, guidance, flags, upstream, strict=True):
         if r["memory_key"] in pinned_keys:
             continue
         val = _served_value(r.get("value"))
@@ -341,6 +357,7 @@ async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> s
             event=flag,
         )
         entry._scope_label = line_scope_label(r.get("tags") or ())
+        entry._upstream_change = changed
         fill.add(entry)
     return most_recent_excerpt
 
@@ -348,7 +365,10 @@ async def _stack_recent(ch: Any, input: MemoryStackInput, fill: _StackFill) -> s
 async def _stack_procedures(input: MemoryStackInput, fill: _StackFill) -> None:
     """Section 4 (optional): matched procedures via procedure.match. Only when
     seed_query is set — the recall-excerpt fallback is too vague for
-    procedural matching to be worth the embed + cosine."""
+    procedural matching to be worth the embed + cosine — and `procedure_limit` is
+    above 0."""
+    if not (input.seed_query and input.procedure_limit > 0):
+        return
     try:
         from server.memory.api.models_procedure import ProcedureMatchInput
         from server.memory.app.procedure import handle_procedure_match, own_procedures
@@ -390,8 +410,33 @@ async def _stack_procedures(input: MemoryStackInput, fill: _StackFill) -> None:
         log.warning("memory.stack: procedure.match fan-out failed (non-fatal): %s", e)
 
 
-def _render(fill: _StackFill, hits: list[Any]) -> MemoryStackOutput:
+async def _stack_knowledge(
+    input: MemoryStackInput, seed: str, plan: ReadPlan
+) -> StackKnowledge | None:
+    """Section 5 (optional): the knowledge passages closest to `seed`, with the source
+    state of each that may be a worker's copy. None when the request asks for none, has
+    no seed, or the section failed."""
+    if not (input.include_knowledge and input.knowledge_top_k > 0 and seed):
+        return None
+    from server.memory.app import stack_knowledge
+
+    try:
+        return await stack_knowledge.collect(
+            input.org, input.namespace, input.agent, seed, int(input.knowledge_top_k), plan
+        )
+    except Exception as e:  # noqa: BLE001 — a failed knowledge section must not fail the stack
+        degradations.partial("memory.stack", "knowledge_dropped", e)
+        log.warning("memory.stack: knowledge fan-out failed (non-fatal): %s", e)
+        return None
+
+
+def _render(
+    fill: _StackFill, hits: list[Any], source_states: dict[tuple[str, str], str] | None = None
+) -> MemoryStackOutput:
+    """`source_states` says whether the source of a hit that is a worker's copy is
+    syncing, by the `(namespace, source_uri)` that stores the hit's document."""
     fill = replace(fill, entries=list(fill.entries), section_counts=dict(fill.section_counts))
+    states = source_states or {}
     for hit in hits:
         value = str(getattr(hit, "content", "") or "")
         if not value:
@@ -399,14 +444,17 @@ def _render(fill: _StackFill, hits: list[Any]) -> MemoryStackOutput:
         cost = _est_tokens(value)
         if not fill.fits(cost):
             break
+        address = str(getattr(hit, "source_uri", "") or "")
+        stored = getattr(hit, "stored_at", None) or (str(getattr(hit, "namespace", "")), address)
         entry = _StackEntry(
             section="knowledge",
-            memory_key=str(getattr(hit, "source_uri", "") or ""),
+            memory_key=address,
             memory_type="knowledge",
             value=value,
             tokens=cost,
-            # No sync state is read for the stack: a worker's copy reads `unknown`.
-            use_guidance=document_guidance(str(getattr(hit, "source_class", "") or "")),
+            use_guidance=document_guidance(
+                str(getattr(hit, "source_class", "") or ""), states.get(stored, "")
+            ),
         )
         # The stack's hits come from its own search, which notes nothing: the entry is
         # where a hit is known to be shown, so its receipt and its revision start here.
@@ -444,7 +492,12 @@ class CheckedStack:
 
     @property
     def output(self) -> MemoryStackOutput:
-        output = _render(self._prefix, self._knowledge.hits if self._knowledge else [])
+        knowledge = self._knowledge
+        output = _render(
+            self._prefix,
+            knowledge.hits if knowledge is not None else [],
+            knowledge.source_states if knowledge is not None else None,
+        )
         self._knowledge_used = output != _render(self._prefix, [])
         return output
 
@@ -485,24 +538,14 @@ async def run_checked_stack(input: MemoryStackInput, plan: ReadPlan) -> CheckedS
             await _stack_pinned(ch, input, fill)
             most_recent_excerpt = await _stack_recent(ch, input, fill)
             seed = (input.seed_query or "").strip() or most_recent_excerpt
-            if input.seed_query and input.procedure_limit > 0:
-                await _stack_procedures(input, fill)
-            knowledge = None
-            if input.include_knowledge and input.knowledge_top_k > 0 and seed:
-                from server.memory.app import stack_knowledge
-
-                try:
-                    knowledge = await stack_knowledge.collect(
-                        input.org,
-                        input.namespace,
-                        input.agent,
-                        seed,
-                        int(input.knowledge_top_k),
-                        plan,
-                    )
-                except Exception as e:  # noqa: BLE001 — a failed knowledge section must not fail the stack
-                    degradations.partial("memory.stack", "knowledge_dropped", e)
-                    log.warning("memory.stack: knowledge fan-out failed (non-fatal): %s", e)
+            # The procedures fill the stack and the knowledge is rendered after them; the
+            # two read nothing of each other, so they are collected together. Both search:
+            # under the Postgres authority their reads share one claim on the org's scan
+            # slots, in a pack the pack's.
+            with scan_slots.counting(input.org):
+                _, knowledge = await asyncio.gather(
+                    _stack_procedures(input, fill), _stack_knowledge(input, seed, plan)
+                )
         # held as it stands, with its groups and `unkeepable` mark
         return CheckedStack(fill, knowledge, plan.marked, degradations.hold(noted))
 

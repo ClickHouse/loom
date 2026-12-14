@@ -4,15 +4,25 @@ mirror leg."""
 
 from __future__ import annotations
 
+import json
 from datetime import datetime
 from typing import Any
+from unittest.mock import ANY
 
 import pytest
 
+from server.core.cursors import encode_bound_cursor
 from server.core.errors import CursorOrderChangedError, ValidationError
 from server.knowledge.api.models_knowledge import KnowledgeListInput
-from server.knowledge.app import copy_freshness, document_reads, list_directory, source_access
+from server.knowledge.app import (
+    copy_freshness,
+    document_reads,
+    list_directory,
+    list_living,
+    source_access,
+)
 from server.knowledge.app.copy_freshness import Withheld
+from server.knowledge.store import document_parses
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.documents import DirectoryEntry
 from server.observability.budget_shape import current_budget_shape
@@ -29,6 +39,8 @@ def _row(namespace: str, uri: str) -> dict[str, Any]:
         "ingested_at": AT,
         "chunk_count": 2,
         "superseded_at": None,
+        "version": 1,
+        "content_sha256": f"h-{uri}",
     }
 
 
@@ -63,12 +75,19 @@ def _input(**fields: Any) -> KnowledgeListInput:
     return KnowledgeListInput(org="acme", namespace="team", delimiter="/", **fields)
 
 
-async def test_a_time_ordered_cursor_with_delimiter_is_another_order(
+async def test_a_cursor_of_the_namespaces_list_with_delimiter_is_another_order(
     store: dict[str, Any],
 ) -> None:
+    """Fails when the cursor of a list of the same namespaces, by time or `stale_since`,
+    sent with `delimiter` answers as one nobody issued rather than CURSOR_ORDER_CHANGED."""
     row = {"ingested_at": AT, "dated_at": AT, "namespace": "team", "source_uri": "docs/a.md"}
-    for order in ("ingested", "recent"):
-        cursor = document_reads._list_cursor(row, "acme", ["team"], order)  # type: ignore[arg-type]
+    by_time = [
+        document_reads._list_cursor(row, "acme", ["team"], order)  # type: ignore[arg-type]
+        for order in ("ingested", "recent")
+    ]
+    stale_scope = document_reads._cursor_scope("acme", ["team"], list_living.STALE_SINCE)
+    by_staleness = encode_bound_cursor(stale_scope, AT, json.dumps([0, "team", "docs/a.md"]))
+    for cursor in (*by_time, by_staleness):
         with pytest.raises(CursorOrderChangedError):
             await document_reads.handle_knowledge_list(_input(cursor=cursor))
     assert store["asked"] == []
@@ -146,8 +165,32 @@ async def test_fields_projection_applies_to_folder_rows(store: dict[str, Any]) -
     store["entries"] = [DirectoryEntry("team", "a.md", False, 1)]
     store["rows"] = {("team", "a.md"): _row("team", "a.md")}
     out = await document_reads.handle_knowledge_list(_input(fields=["title"]))
+    (row,) = out.model_dump(mode="json")["rows"]
+    # Where the text is changed rides whatever `fields` names.
+    assert row == {"namespace": "team", "source_uri": "a.md", "title": "A.MD", "text_owner": ANY}
+    assert row["text_owner"]["kind"] == "loom"
+
+
+async def test_folder_rows_carry_their_records_properties_whatever_fields_name(
+    store: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a folder row leaves out the properties of its current parse record, or
+    the listing asks for a record by anything but the row's hash and version."""
+    store["entries"] = [DirectoryEntry("team", u, False, 1) for u in ("a.md", "b.md")]
+    store["rows"] = {("team", u): _row("team", u) for u in ("a.md", "b.md")}
+    asked: list[dict[tuple[str, str], tuple[str, int]]] = []
+
+    async def page_parses(org: str, heads: Any, *, warnings: bool) -> document_parses.PageParses:
+        asked.append(dict(heads))
+        return document_parses.PageParses(properties={("team", "a.md"): {"status": "draft"}})
+
+    monkeypatch.setattr(document_parses, "page_parses", page_parses)
+    out = await document_reads.handle_knowledge_list(_input(fields=["title"]))
+    assert asked == [{("team", "a.md"): ("h-a.md", 1), ("team", "b.md"): ("h-b.md", 1)}]
+    titled = {"namespace": "team", "source_uri": "a.md", "title": "A.MD", "text_owner": ANY}
     assert out.model_dump(mode="json")["rows"] == [
-        {"namespace": "team", "source_uri": "a.md", "title": "A.MD"}
+        {**titled, "properties": {"status": "draft"}},
+        {**titled, "source_uri": "b.md", "title": "B.MD"},
     ]
 
 

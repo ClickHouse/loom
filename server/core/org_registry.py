@@ -21,6 +21,7 @@ import logging
 import math
 import time
 from collections.abc import Callable, Collection, Iterable, Iterator
+from datetime import datetime, timedelta
 from typing import Any
 
 from server.core import ch_params, org_names, pg
@@ -68,7 +69,11 @@ _ROW = (
     "(SELECT state FROM loom.orgs WHERE org = $1 AND state <> 'deleted') AS state"
 )
 _REFUSED = "SELECT org FROM loom.orgs WHERE state <> 'deleted' AND state <> 'active' ORDER BY org"
+_CHANGED = "SELECT org FROM loom.orgs WHERE change_seq > $1"
 _LOCAL_STATES = "SELECT org, state FROM loom.org_directory FINAL WHERE state != 'active'"
+_LOCAL_CHANGED = (
+    "SELECT DISTINCT org FROM loom.org_directory WHERE updated_at >= {at:DateTime64(3)}"
+)
 _SWEEP_READERS = (
     f"DELETE FROM loom.cell_readers WHERE read_at < now() - interval '{READER_ROW_DAYS} day'"
 )
@@ -316,8 +321,6 @@ def org_host_org(org: str) -> bool:
 async def work_refused() -> list[str] | None:
     """The sorted orgs a pass's picks leave out: suspended or deleting, never deleted
     (`takes_work` refuses those); None while this process may pick nothing."""
-    from server.core import cell
-
     if not settings.cell:
         if not gates_locally():
             return []
@@ -327,7 +330,7 @@ async def work_refused() -> list[str] | None:
             return None
         return sorted(org for org, state in states.items() if state != org_names.DELETED)
     if _holds:
-        if cell.gate_reason():
+        if gate_shut():
             return None
         return sorted(org for org, state in _orgs.items() if state != "active")
     try:
@@ -353,7 +356,6 @@ def retired(org: str) -> bool:
 
 def takes_work(org: str, refused: Collection[str] | None) -> bool:
     """Whether a pass may act on an item of `org` now; never while `refused` is None."""
-    from server.core import cell
     from server.core.cell import ORG_FREE
 
     if refused is None:
@@ -364,12 +366,44 @@ def takes_work(org: str, refused: Collection[str] | None) -> bool:
         return org not in refused and not retired(org)  # the list leaves out a deleted org
     if not _holds:
         return org not in refused
-    if cell.gate_reason():
+    if gate_shut():
         return False
     answer = RegistryAnswer(_orgs.get(org), _required)
     if answer.missing:
         _warn_missing(org)
     return answer.admits
+
+
+def gate_shut() -> bool:
+    """Whether `takes_work` refuses orgs now because the cell gate is shut, not for their
+    state: a pass that walks a cursor holds it rather than step past them."""
+    from server.core import cell
+
+    return bool(settings.cell and _holds and cell.gate_reason())
+
+
+def work_seq() -> int:
+    """The `change_seq` of the rows a pass here judges orgs by (`takes_work`): on a cell,
+    that of this process's map, which only grows; 0 elsewhere, which every row is past."""
+    return _cursor if settings.cell and _holds else 0
+
+
+async def changed_since(seq: int, at: datetime) -> list[str]:
+    """The orgs whose row may have changed since a pass judged orgs at `seq` (`work_seq`)
+    and at `at`: on a cell, the rows written past `seq`; with no router, the directory rows
+    written since `at` less the stale bound of the copy a pass judges by (`local_states`);
+    none elsewhere, where no org is refused."""
+    if settings.cell:
+        return [r["org"] for r in await pg.fetch(_CHANGED, seq)]
+    if not gates_locally():
+        return []
+    from server.core.ch import get_client, sequential_reads
+
+    stale = timedelta(seconds=settings.jwt_revocation_max_stale_seconds)
+    # A change made on another replica a moment ago is read here.
+    with sequential_reads():
+        rows = await get_client().query_all(_LOCAL_CHANGED, params={"at": at - stale})
+    return [str(r["org"]) for r in rows]
 
 
 def taken[T](

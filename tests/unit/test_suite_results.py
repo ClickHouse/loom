@@ -705,8 +705,8 @@ async def test_for_documents_reads_the_address_selection(monkeypatch: pytest.Mon
         ]
         return [row for row in stored if row["memory_key"] in keys]
 
-    monkeypatch.setattr(suite_checks.suites_repo, "selections", _selections)
-    monkeypatch.setattr(suite_checks.suite_results, "newest_counts", _counts)
+    monkeypatch.setattr(suite_checks.suite_stores.suites_repo, "selections", _selections)
+    monkeypatch.setattr(suite_checks.suite_stores.suite_results, "newest_counts", _counts)
     leave = policies + "leave"
     asked = [
         (ADDRESS, SHA),

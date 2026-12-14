@@ -246,8 +246,15 @@ it; naming one you cannot read returns an empty page, not a 403. With no `namesp
 admin whose token claims `*` reads the org except the restricted namespaces and collections
 it cannot read, and a platform admin reads the org except the restricted namespaces it
 cannot read, whatever its claim (a dashboard session names only the person's own
-namespaces). Any other caller, an org admin whose token lists namespaces included, reads
-the namespaces its token or grants reach.
+namespaces). Any other caller, an org admin whose token lists namespaces included, reads the
+namespaces its token or grants reach. A token scoped to namespaces (a bot's, or one minted
+with `--namespace-role`) never reads the org as a whole. With no `namespace` it reads the
+namespaces its token names that the gate admits at viewer, and its subject's grants add
+none. Naming a namespace its token does not name returns the empty page, except a
+repository, which it reads as any read of a repository does: one the org reads, or one its
+subject holds a viewer grant on. An event that belongs to no namespace, such as
+`auth.machine_token`, is filed under `-`, which is no namespace a token names: a token
+scoped to namespaces reads no such row, and a call that names `-` names no namespace.
 
 ```bash
 curl -s "$LOOM_BASE_URL/v1/audit.list" \
@@ -325,7 +332,11 @@ All settings are in the [configuration reference](../../reference/configuration.
   fail-open writes whose insert raised since it started, in total and by event type:
   `GET /v1/health?include=events` reports them under `events.audit` (`dropped`,
   `by_event_type`), and the `loom.audit.dropped` counter carries the same numbers by
-  `event_type` ([telemetry](./telemetry.md#backlogs-and-process-state)). The count is the
+  `event_type` ([telemetry](./telemetry.md#backlogs-and-process-state)). While the count
+  is above 0 the process lists the problem `audit_writes_dropped` (`warn`) in the
+  `problems` of `/v1/health`, with the total and up to five event types, so the dashboard
+  banner and `loom doctor --client` show it
+  ([problem codes](../../operations/monitoring.md#v1health)). The count is the
   answering process's own, starts at 0 on a restart and names no org, namespace or actor.
   The verifier cannot report a row that was not inserted: no hash and no sealed count
   disagrees. The count is an upper bound on the rows missing from `loom.audit_log`, but for

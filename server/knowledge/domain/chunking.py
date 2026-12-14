@@ -8,6 +8,10 @@ headings above it, and only then windowed *inside* each section with the
 configured size and stride. A document with no headings is windowed over its
 whole text.
 
+Passages the original file hid (`apart`) are chunked on their own and never
+read for headings, so a chunk is wholly hidden or wholly visible and hidden
+text titles no section.
+
 Each chunk records its section path, depth and ordinal in `meta`, which the
 ingest path stores as `chunk_metadata`. Its breadcrumb, with the document title
 and description, is the chunk's context (`chunk_context`): stored as the
@@ -19,10 +23,17 @@ Pure and I/O-free.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import TypedDict
 
-from server.knowledge.domain.section_split import SEPARATOR, blank_markers, detect_sections
+from server.knowledge.domain.hidden_text import blank_ranges
+from server.knowledge.domain.section_split import (
+    SEPARATOR,
+    Section,
+    blank_markers,
+    detect_sections,
+)
 
 
 @dataclass(frozen=True)
@@ -83,42 +94,74 @@ def window(text: str, *, size: int, stride: int, base: int = 0) -> list[tuple[in
     return out
 
 
+def _segments(
+    text: str, start: int, end: int, apart: Sequence[tuple[int, int]]
+) -> list[tuple[int, str]]:
+    """(offset, text) of the pieces of `text[start:end]` cut at the `apart` boundaries,
+    each without its blank padding, the blank ones left out. With no `apart` span inside,
+    the whole slice."""
+    cuts = sorted({b for s, e in apart for b in (s, e) if start < b < end})
+    if not cuts:
+        return [(start, text[start:end])]
+    out: list[tuple[int, str]] = []
+    for a, b in zip([start, *cuts], [*cuts, end], strict=True):
+        piece = text[a:b]
+        lead = len(piece) - len(piece.lstrip("\n"))
+        piece = piece.strip("\n")
+        if piece.strip():
+            out.append((a + lead, piece))
+    return out
+
+
 def chunk_document(
     content: str,
     *,
     size: int,
     stride: int,
+    apart: Sequence[tuple[int, int]] = (),
 ) -> list[Chunk]:
     """Chunk a document: split on headings, then window inside each section.
     A document without headings is windowed over its whole text. Loom marker
     lines are blanked first, offsets kept: they are instructions, not text.
-    Chunk indices are dense and in document order."""
+    `apart`: spans (sorted, apart) the original hid, each chunked on its own and
+    never read for headings (`hidden_text.blank_ranges`): a chunk is wholly inside
+    one or wholly outside all. Chunk indices are dense and in document order."""
     text = blank_markers(content)
-    sections = detect_sections(text)
+    shape = blank_ranges(text, apart)
+    sections = detect_sections(shape)
     if not sections:
-        return [
-            Chunk(idx=i, text=t, char_start=s)
-            for i, (s, t) in enumerate(window(text, size=size, stride=stride))
+        pieces = [
+            w
+            for base, seg in _segments(text, 0, len(text), apart)
+            for w in window(seg, size=size, stride=stride, base=base)
         ]
+        return [Chunk(idx=i, text=t, char_start=s) for i, (s, t) in enumerate(pieces)]
+    if apart and sections[0].path:
+        # A preamble the original wholly hid reads blank, so the split kept no section
+        # for it: the text before the first heading's line is chunked with no path.
+        head = shape.rfind("\n", 0, len(shape) - len(shape.lstrip())) + 1
+        sections.insert(0, Section(path=(), depth=0, start=0, end=head))
     chunks: list[Chunk] = []
     for sec in sections:
-        body = "\n".join(sec.lines)
+        body = text[sec.start : min(sec.end, len(text))]
         # Strip the blank padding around a section body but keep offsets honest.
         lead = len(body) - len(body.lstrip("\n"))
         body = body.strip("\n")
         if not body.strip():
             continue
-        for start, piece in window(body, size=size, stride=stride, base=sec.start + lead):
-            chunks.append(
-                Chunk(
-                    idx=len(chunks),
-                    text=piece,
-                    section_path=sec.path,
-                    section_depth=sec.depth,
-                    section_idx=sec.idx,
-                    char_start=start,
+        start = sec.start + lead
+        for base, seg in _segments(text, start, start + len(body), apart):
+            for at, piece in window(seg, size=size, stride=stride, base=base):
+                chunks.append(
+                    Chunk(
+                        idx=len(chunks),
+                        text=piece,
+                        section_path=sec.path,
+                        section_depth=sec.depth,
+                        section_idx=sec.idx,
+                        char_start=at,
+                    )
                 )
-            )
     if not chunks:  # headings only, no body anywhere: keep the document as one chunk
         return [Chunk(idx=0, text=text)]
     return chunks

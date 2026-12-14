@@ -355,10 +355,10 @@ With `LOOM_STORAGE_AUTHORITY=postgres`, live memory, its revision journal, the
 knowledge heads, the ingestion jobs and the dataset catalog are in Postgres ([storage authority](../architecture/storage-authority.md)),
 and a deployment has two stores to back up: Postgres and ClickHouse.
 
-| Store      | Holds alone                                                                                                                                                | RPO                                                                                                                                                                                                                                                                                                                                                                                                  | Backed up by                                                   |
-| ---------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
-| Postgres   | every memory head and revision, knowledge heads, ingestion jobs, the dataset catalog, idempotency answers                                                  | 0 for acknowledged writes across a failover to the synchronous standby; a point-in-time restore loses what followed its point                                                                                                                                                                                                                                                                        | the HA manager's or the service's base backups and WAL archive |
-| ClickHouse | search documents and vectors, the chunks of knowledge documents and of long memory values, history past what Postgres keeps, analytics, traces, audit rows | the time since its last backup, for what only it holds; memory revisions and knowledge documents Postgres holds are published again, but not their chunks nor their datasets' rows: `loom reconcile` names each knowledge source to re-chunk, or past 20 its namespace (`loom rechunk`), and each source to ingest again, and a long memory value is searchable by its excerpt until it is set again | the methods above                                              |
+| Store      | Holds alone                                                                                                                                                                                                   | RPO                                                                                                                                                                                                                                                                                                                                                                                                  | Backed up by                                                   |
+| ---------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------- |
+| Postgres   | every memory head and revision, knowledge heads, ingestion jobs, the dataset catalog, idempotency answers                                                                                                     | 0 for acknowledged writes across a failover to the synchronous standby; a point-in-time restore loses what followed its point                                                                                                                                                                                                                                                                        | the HA manager's or the service's base backups and WAL archive |
+| ClickHouse | search documents and vectors, the chunks of knowledge documents and of long memory values, history past what Postgres keeps, analytics, traces, audit rows, the marks of document sections whose code changed | the time since its last backup, for what only it holds; memory revisions and knowledge documents Postgres holds are published again, but not their chunks nor their datasets' rows: `loom reconcile` names each knowledge source to re-chunk, or past 20 its namespace (`loom rechunk`), and each source to ingest again, and a long memory value is searchable by its excerpt until it is set again | the methods above                                              |
 
 The recovery time of a restore is the store's own restore time plus `loom reconcile`,
 which runs again what the restored store lost of the other's record. For Postgres, the
@@ -397,7 +397,10 @@ says. Once a clearing pass has run, run step 4's `loom reconcile` with a build t
    before publication can instead be discarded by
    `loom migrate --discard-failed-model-change`.
 4. Run `loom reconcile --restored clickhouse --point <time>` (or `--restored postgres`),
-   which prints what it would run again; then the same with `--apply`.
+   which prints what it would run again; then the same with `--apply`. After a Postgres
+   restore, `--apply` first empties `loom.leases`, since no process holds a lease across the
+   restore, and moves its token sequence above every token drawn before it
+   ([leases](../architecture/storage-layout.md#leases)).
 5. Start the deployment. For a cell step 3 closed, reopen it with
    `loom cell limit --cell <cell> --open` with the router operator credential, after attach
    for a cell that is still attaching
@@ -533,6 +536,17 @@ On the Helm chart ([Kubernetes](kubernetes.md)), with release `loom`:
   ([above](#connected-account-authority-after-a-restore));
 - after a Postgres restore, in the cleanup step: deletes again the worker accounts,
   enrollment challenges and reader links of each owner the identity provider deleted;
+- after a Postgres restore, before any erasure runs again: copies back into Postgres the
+  refusal rows the captures of each erasure it lists recorded, and of each abandoned since
+  the point or left pending by a replay, from ClickHouse's `loom.memory_refusals`, where
+  each capture page writes them. It reads every row of the erasure's scope, whatever its
+  time, and keeps a row Postgres holds. A capture run again reads only what ClickHouse still
+  holds, so without these rows the value of a memory written after the point and then erased
+  could be written again. If the copy fails, nothing else runs, and the reconcile exits 1. A
+  ClickHouse restore loses the twin rows written after its point, and nothing writes them
+  again: a memory written and erased after that point keeps its refusals in Postgres alone,
+  which a later Postgres restore to a point between the write and the erasure loses
+  ([rolling-upgrade rule 265](../architecture/rolling-upgrades.md#the-rules));
 - after a Postgres restore: runs the erasures' Postgres steps and the replay answers'
   on the restored copy, and every redaction ClickHouse records after the point; a
   redacted version that is the copy's live head again (the write that replaced it was
@@ -576,19 +590,21 @@ completes.
 
 ## What is and is not recoverable
 
-| Situation                                                  | Recoverable?                       | How                                                                                                                                                                                                |
-| ---------------------------------------------------------- | ---------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A memory tombstoned by `memory.delete` or `memory.clear`   | no, while the refusal remains      | `memory.restore`, `namespace.restore` and a reimport of the value stay refused. A backup from before the delete restores the value ([below](#a-backup-from-before-a-delete))                       |
-| A memory overwritten by a later version                    | yes                                | `memory.history` shows the versions; `namespace.rollback` reinstates one                                                                                                                           |
-| An erasure with `purge: true`, or a purged bench namespace | no, while the ledger row remains   | purge removes stored content; the refusal blocks `memory.restore` and `namespace.restore`. A backup from before it is [below](#a-backup-from-before-a-delete)                                      |
-| An erasure that tombstoned (no `purge`)                    | final while the ledger row remains | the saga's census verified the scope is gone from every read path; the refusal blocks `memory.restore` and `namespace.restore`. A backup from before it is [below](#a-backup-from-before-a-delete) |
-| A newer build's schema, after rolling back the image       | not needed                         | migrations are additive; the previous build reads the newer schema ([upgrades](./upgrades.md#rollback))                                                                                            |
-| An earlier schema                                          | from a backup                      | there are no down-migrations; restore a backup taken before the upgrade                                                                                                                            |
-| A single-node ClickHouse OSS server's disk                 | from a backup                      | no replication and no point-in-time recovery: the node is durable only to its own disk                                                                                                             |
-| Code index tables                                          | rebuildable                        | `loom code backfill` re-derives them from the git mirror ([code index operations](./code-index-operations.md#first-index))                                                                         |
-| Rows removed by an opt-in retention TTL                    | no                                 | TTL deletes are final; only a backup taken before them                                                                                                                                             |
-| An org `org.delete` deleted, on a cell                     | no                                 | the router keeps its name retired, and `loom reconcile` erases again the rows a restore brought back ([cells](../architecture/cells.md#restoring-a-cell))                                          |
-| An org `org.delete` deleted, with no router                | from a backup                      | a restore from before the deletion rewinds the org's directory row with its rows; delete it again                                                                                                  |
+| Situation                                                | Recoverable?                     | How                                                                                                                                                                                      |
+| -------------------------------------------------------- | -------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| A memory tombstoned by `memory.delete` or `memory.clear` | no, while the refusal remains    | `memory.restore`, `namespace.restore` and a reimport of the value stay refused. A backup from before the delete restores the value ([below](#a-backup-from-before-a-delete))             |
+| A memory overwritten by a later version                  | yes                              | `memory.history` shows the versions; `namespace.rollback` reinstates one                                                                                                                 |
+| An erasure, or an erased bench namespace                 | no, while the ledger row remains | the erasure deleted the stored content; the refusal blocks `memory.restore` and `namespace.restore`. A backup from before it is [below](#a-backup-from-before-a-delete)                  |
+| A newer build's schema, after rolling back the image     | not needed                       | migrations are additive; the previous build reads the newer schema ([upgrades](./upgrades.md#rollback))                                                                                  |
+| An earlier schema                                        | from a backup                    | there are no down-migrations; restore a backup taken before the upgrade                                                                                                                  |
+| A single-node ClickHouse OSS server's disk               | from a backup                    | no replication and no point-in-time recovery: the node is durable only to its own disk                                                                                                   |
+| Code index tables                                        | rebuildable                      | `loom code backfill` re-derives them from the git mirror ([code index operations](./code-index-operations.md#first-index))                                                               |
+| Document parse records and anchors                       | rebuildable                      | the `code_doc_anchors_reconcile` worker parses every document again whose record is missing or behind its text                                                                           |
+| Marks of document sections whose code changed            | from a backup                    | `loom.document_open_marks`, `document_marks` and `document_mark_events` record what code did while nobody looked and who handled it; a re-parse raises no mark, so nothing rebuilds them |
+| The documents a page was built from                      | from a backup                    | `loom.document_links` records each page's sources and the revisions it used, which no text holds; `document_link_targets` comes back with it                                             |
+| Rows removed by an opt-in retention TTL                  | no                               | TTL deletes are final; only a backup taken before them                                                                                                                                   |
+| An org `org.delete` deleted, on a cell                   | no                               | the router keeps its name retired, and `loom reconcile` erases again the rows a restore brought back ([cells](../architecture/cells.md#restoring-a-cell))                                |
+| An org `org.delete` deleted, with no router              | from a backup                    | a restore from before the deletion rewinds the org's directory row with its rows; delete it again                                                                                        |
 
 On a single self-managed OSS node, schedule `BACKUP DATABASE` (or `clickhouse-backup`)
 to storage off the host. ClickHouse Cloud replicates and backs up the service itself, so
@@ -617,9 +633,9 @@ same way as that step
 
 An erasure's ledger row and its refusal sit in the stores the erasure wrote. Under the
 Postgres authority `loom reconcile` runs again an erasure the other store records as
-completed after the point. On a ClickHouse-only server and on Lite, a backup from
-before the erasure brings the scope back until `erasure.request` is sent again with the
-same scope.
+completed after the point, and after a Postgres restore copies its refusals back from
+ClickHouse first. On a ClickHouse-only server and on Lite, a backup from before the erasure
+brings the scope back until `erasure.request` is sent again with the same scope.
 
 ## The Postgres journal and a ClickHouse restore
 

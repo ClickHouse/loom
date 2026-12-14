@@ -13,13 +13,24 @@ export interface AuditEntry {
   /** JSON text of the operation's input (`AuditListRow.subject`); parse before reading. */
   subject: string;
   request_id: string;
+  /** The namespace the row was written in; an org-wide read spans several. */
+  namespace?: string;
   row_hash?: string;
 }
 
 export async function listAuditLog(
   id: Pick<Identity, "org"> & { namespace?: string },
-  opts: { limit?: number; event_type?: string; since?: string; fields?: string[]; cursor?: string } & RequestOpts = {},
-): Promise<{ rows: AuditEntry[]; next_cursor?: string | null }> {
+  opts: {
+    limit?: number;
+    event_type?: string;
+    /** Only rows whose actor is exactly one of these, at most 20, sent as given. */
+    actor?: string[];
+    since?: string;
+    fields?: string[];
+    cursor?: string;
+  } & RequestOpts = {},
+  // `ignored_args`: the inputs the server did not know and so did not apply.
+): Promise<{ rows: AuditEntry[]; next_cursor?: string | null; ignored_args?: string[] }> {
   const body: Record<string, unknown> = {
     org: id.org,
     limit: opts.limit ?? 100,
@@ -33,6 +44,8 @@ export async function listAuditLog(
   // all, regular users to their accessible namespaces).
   if (id.namespace) body["namespace"] = id.namespace;
   if (opts.event_type) body["event_type"] = opts.event_type;
+  // The op refuses an empty list: no actor filter is no field.
+  if (opts.actor && opts.actor.length > 0) body["actor"] = opts.actor;
   // The previous page's `next_cursor`: the next, older page.
   if (opts.cursor) body["cursor"] = opts.cursor;
   return post("/v1/audit.list", body, opts.signal);
@@ -40,12 +53,14 @@ export async function listAuditLog(
 
 // ===== automatic retirements =====
 
-/** Why Loom retired a memory on its own (`server/memory/app/auto_resolution.py`). */
+/** Why Loom retired a memory (`server/memory/app/auto_resolution.py`): on its own, or because
+ *  a person kept a session memory in review that replaces it (`kept_in_review`). */
 export type AutoResolveReason =
   | "conflict_resolver"
   | "same_key_newest_wins"
   | "newest_wins_contradiction"
-  | "value_update";
+  | "value_update"
+  | "kept_in_review";
 
 /** One retired row of a `memory.auto_supersede` audit row: ids, keys and identity, no value. */
 export interface AutoResolvedRow {
@@ -141,9 +156,10 @@ export async function listAutoResolved(
 }
 
 /** Whether the Auto-resolved tab has a row to show, from the 50 newest retirement records
- *  in one call. A token narrowed to one user sees only that user's rows of them, so older
- *  rows in its scope do not show the entry. The sidebar shows the Review queue for it when
- *  there is no open conflict. */
+ *  in one call. A token narrowed to a session, or to its own user without a pin, is
+ *  refused; any other token pinned to one user (`read_user_id`) sees only that user's rows
+ *  of them, so older rows in its scope do not show the entry. The sidebar shows the Review
+ *  queue for it when there is no open conflict. */
 export async function hasAutoResolved(
   id: Pick<Identity, "org" | "namespace">,
   opts: RequestOpts = {},

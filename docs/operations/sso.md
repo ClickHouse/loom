@@ -15,6 +15,10 @@ it prints a URL and a code, the user opens the URL on any browser, signs in
 with their Loom password and approves. Nothing here needs configuring. See
 [tokens and grants](../guides/tokens-and-grants.md#sign-in-from-a-terminal-or-a-notebook).
 
+A password sign-in reads the accounts of one org: the org host's
+(`<org>.<LOOM_ORG_HOST_SUFFIX>`), else the org the sign-in page or
+`/v1/auth/login` names in `org`, else `LOOM_SELF_SIGNUP_ORG`.
+
 ## Okta setup
 
 1. In the Okta admin console, **Applications → Create App Integration →
@@ -1090,6 +1094,31 @@ the previous build's, and they keep the session (a refresh says retry) or keep
 polling (a device sign-in). A proxy that strips the header only loses this. Roll
 the upgrade quickly so few sign-ins span it: with the Helm chart, a surge of
 the whole replica count at once.
+
+## An org's own identity provider
+
+Under the [Postgres memory authority](postgres.md), with org hosts on
+(`LOOM_ORG_HOST_SUFFIX`), an org's admin can sign the org's people in through the
+org's own OIDC provider, apart from the deployment's:
+
+1. At the provider, register a web application whose redirect URI is
+   `https://<org>.<LOOM_ORG_HOST_SUFFIX>/oauth/callback`, with the `openid`, `email` and
+   `profile` scopes, and the `groups` claim, which carries the admin group.
+2. Call `org.sso.set` with the org, the provider's issuer URL, the client id and secret, and
+   the group whose members sign in as the org's admin, which an enabled connection needs:
+   the org's other ways in close, so its admins sign in through it. Optionally name the
+   email domains a first sign-in must be at and the role a sign-in carries (`writer` by
+   default, or `viewer`). The answer's `connection_id` names the connection; a later
+   `org.sso.set` with that id changes only the fields it names. `org.sso.get` shows whether
+   it serves, and why not.
+
+From then on the org host offers only that provider, and the org's passwords,
+self-signup, set-password links, agent claims and password invites are refused. A
+change reaches every replica within `LOOM_ORG_IDENTITY_CACHE_S`. Disabling or deleting
+the connection ends its sessions at their next refresh and reopens the org's other ways
+in. On a cell that requires SCIM provisioning for every person, connections do not
+serve. The rules are in
+[security](../architecture/security.md#an-orgs-own-sign-in-connection).
 
 ## Turning SSO off
 

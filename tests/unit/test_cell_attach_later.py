@@ -21,6 +21,7 @@ FIELDS = {
     **cell.DEFAULTS,
     "deployment_id": "dep-2",
     "configured_orgs": ["jit-org", "code-org"],
+    # What the build before this one listed; this one places none of it.
     "end_user_orgs": ["partner", "tenant-*", "jit-org"],
 }
 CURRENT = cell.as_value(FIELDS)
@@ -196,9 +197,8 @@ class _Steps:
 async def test_a_later_cell_places_its_pair_then_holds_its_configured_orgs_then_serves(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Both values' configured orgs and the end-user issuers' exact orgs go to the router;
-    a pattern does not. The tenancy rows, of the configured orgs alone, follow the
-    placements: an end-user org's row is written at its first sign-in."""
+    """Both values' configured orgs go to the router, and no end-user org: an end-user
+    org is placed at its first sign-in. The tenancy rows follow the placements."""
     run = _run(dict(_LATER))
     steps = _Steps(run)
     steps.patch(monkeypatch, run)
@@ -209,7 +209,7 @@ async def test_a_later_cell_places_its_pair_then_holds_its_configured_orgs_then_
         "begin",
         "triggers",
         "lock",
-        ("/attach/place", ["code-org", "jit-org", "partner", "tracker-org"]),
+        ("/attach/place", configured),
         ("tenancy", configured),
         "checks",
         "last reads",
@@ -258,7 +258,7 @@ async def test_a_later_dry_run_names_the_orgs_and_writes_nothing(
     assert await run.attach_later() == 0
     assert steps.calls == []
     assert run.report["configured_orgs"] == ["code-org", "jit-org", "tracker-org"]
-    assert run.report["end_user_orgs"] == ["partner"]
+    assert "end_user_orgs" not in run.report
 
 
 @pytest.mark.asyncio

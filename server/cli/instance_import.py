@@ -76,7 +76,7 @@ from server.identity.domain.instance_map import MapFile
 from server.memory.domain.grounding import CITED
 from server.memory.domain.memory_types import is_namespace_definition
 from server.memory.domain.provenance import cli_actor
-from server.memory.domain.trust import subject_of
+from server.memory.domain.trust import fold_principal, subject_of
 from server.memory.store.rows import KeyInNamespace, key_in_namespace, parse_memory_value
 
 if TYPE_CHECKING:
@@ -230,10 +230,10 @@ def build_plan(
         for col in ("verified_by", "locked_by"):  # they land under the mapped subject (`_row`)
             if who := subject_of(str(m.get(col) or "")):
                 add(m, "actor", who)
-    for table, (_, by, _) in _CARRIED.items():  # so do the settings' writers (`_carry`)
-        if by:
-            for r in bundle.records(table):
-                if who := subject_of(str(r.get(by) or "")):
+    for table, c in _CARRIED.items():  # so do the settings' writers (`_carry`)
+        for r in bundle.records(table):
+            for col in c.writers:
+                if who := subject_of(str(r.get(col) or "")):
                     add(r, "actor", who)
     # An end user's deletion refusals follow their decision too, which an erased user may
     # have nothing else left of: a user erasure's reach the whole org, so they are named
@@ -851,40 +851,49 @@ def _replanned(
     return change
 
 
-# A created namespace's own rows, each table with the key the target is checked by, the
-# column naming who wrote a row, mapped as the plan maps its subject (`_actor`), and
-# whether any row the target holds leaves the namespace's rows out: a guide's highest
-# revision is the guide.
+class _Carried(NamedTuple):
+    """How `_carry` lands one table of a created namespace's own rows."""
+
+    key: str  # what the target is checked by
+    writers: tuple[str, ...] = ()  # who wrote a row, mapped as the plan maps it (`_actor`)
+    # any row the target holds leaves the namespace's rows out: a guide's highest revision
+    # is the guide
+    whole: bool = False
+    folded: bool = False  # writers stored case-folded, as a user erasure matches them
+
+
 _CARRIED = {
-    "namespace_types": ("memory_type", None, False),
-    "namespace_policies": ("policy_id", "created_by", False),
-    "namespace_guides": ("revision", "updated_by", True),
+    "namespace_types": _Carried("memory_type"),
+    "namespace_policies": _Carried("policy_id", ("created_by",)),
+    "namespace_guides": _Carried("revision", ("updated_by",), whole=True),
+    "entity_decisions": _Carried("decision_id", ("actor", "revoked_by"), folded=True),
 }
 
 
 async def _carry(run: _Run, d: NsDecision) -> None:
-    """A created namespace's per-type settings, policies and guide revisions: a merged one
-    keeps the target's. A row the target holds under the same key, in any state, is left
-    as it is, and a namespace that holds any guide revision takes none: a run writes them
-    all in one insert, so one held is that insert's or its owners' guide. A resumed run
-    never writes back what they changed."""
-    for table, (key, by, whole) in _CARRIED.items():
+    """A created namespace's per-type settings, policies, guide revisions and identity
+    decisions: a merged one keeps the target's. A row the target holds under the same key,
+    in any state, is left as it is, and a namespace that holds any guide revision takes
+    none: a run writes them all in one insert, so one held is that insert's or its owners'
+    guide. A resumed run never writes back what they changed."""
+    for table, c in _CARRIED.items():
         have = await run.ch.query_all(
-            f"SELECT DISTINCT toString({key}) AS k FROM loom.{table} "
+            f"SELECT DISTINCT toString({c.key}) AS k FROM loom.{table} "
             "WHERE org = {org:String} AND namespace = {ns:String}",
             params={"org": d.target_org, "ns": d.target},
         )
         held = {str(r["k"]) for r in have}
-        if held and whole:
+        if held and c.whole:
             continue
         rows = [
             {**t, "org": d.target_org, "namespace": d.target}
             for t in run.bundle.records(table)
-            if (t["org"], t["namespace"]) == (d.source_org, d.source) and str(t[key]) not in held
+            if (t["org"], t["namespace"]) == (d.source_org, d.source) and str(t[c.key]) not in held
         ]
-        if by:
-            for r in rows:
-                r[by] = _actor(run, d.source_org, r[by])
+        for r in rows:
+            for col in c.writers:
+                actor = _actor(run, d.source_org, r[col])
+                r[col] = fold_principal(actor) if c.folded else actor
         if rows:
             await run.ch.insert(
                 f"loom.{table}",
@@ -1057,6 +1066,7 @@ async def _held_uri(ch: Any, org: str, namespace: str, uri: str) -> bool:
     """Whether the namespace holds or has held `uri`, deleted too, under the Postgres
     authority its heads as well: one committed since its last publication to ClickHouse
     is there only."""
+    # not served: the head's version alone
     from server.core import pg
     from server.knowledge.store import pg_documents
 
@@ -1235,6 +1245,7 @@ async def _batched(
 
 async def _write_memories(run: _Run, d: NsDecision, kept: list[Any]) -> None:
     from server.memory.app import snapshot_rows as snap
+    from server.memory.app.entity_resolution import resolve_entities_for_write
     from server.memory.domain import review_policy
 
     # The rows were served in the instance they came from: the target's review rule,
@@ -1266,6 +1277,14 @@ async def _write_memories(run: _Run, d: NsDecision, kept: list[Any]) -> None:
         run.version += len(rows)
         if rows := await _not_forgotten(run, d, rows, rows):
             await snap.insert_version_rows(rows, ch=run.ch)
+            # The alias map is the source's resolution, which the bundle leaves behind:
+            # built again from the names the rows carry, as their writes built it.
+            await resolve_entities_for_write(
+                run.ch,
+                org=d.target_org,
+                namespace=d.target,
+                entity_texts=[e for r in rows for e in r.get("entities") or ()],
+            )
         run.count(d, "memories", len(rows))
 
 
@@ -1556,16 +1575,18 @@ async def _write_refusals(run: _Run, rows: list[dict[str, Any]]) -> None:
 
 
 async def _documents(run: _Run) -> None:
-    """Each document through `knowledge.upsert`, with its original: chunked and embedded
-    by the target's embedder. A source_uri the target namespace serves or has served is
-    left as it is, whether an earlier run wrote it or the target's owners did, before the
-    run or during it: each is read just before its write. A document a required
-    regression suite of the target holds is left out and counted
-    `documents_checks_required`, and the import goes on."""
+    """Each document through `knowledge.upsert`, with its original and the passages the
+    original hid (none in a bundle of a build before them): chunked and embedded by the
+    target's embedder, each hidden passage apart and left out of agent reads. A
+    source_uri the target namespace serves or has served is left as it is, whether an
+    earlier run wrote it or the target's owners did, before the run or during it: each
+    is read just before its write. A document a required regression suite of the target
+    holds is left out and counted `documents_checks_required`, and the import goes on."""
     from server.core.errors import ChecksRequiredError
     from server.core.pg_lease import PublicationPending
     from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
     from server.knowledge.app.writes import handle_knowledge_upsert
+    from server.knowledge.domain import hidden_text
 
     written: dict[tuple[str, str], set[str]] = {}
     async for doc in run.bundle.arecords("documents"):
@@ -1598,10 +1619,15 @@ async def _documents(run: _Run) -> None:
             session_id="" if doc.get("session_id") in (None, "-") else doc["session_id"],
             source_class="imported",
         )
+        hidden = hidden_text.stored(
+            doc["content"], doc.get("hidden_json") or "", doc.get("hidden_checked") or 0
+        )
         try:
             # PublicationPending: committed, and the delivery worker publishes it.
             with _for(d), contextlib.suppress(PublicationPending):
-                await handle_knowledge_upsert(request)
+                await handle_knowledge_upsert(
+                    request, review_route="instance.import", hidden=hidden
+                )
         except ChecksRequiredError:
             # Held by a required regression suite of the target until it has passing
             # results: nothing of it was stored, so the address is free for a later copy.

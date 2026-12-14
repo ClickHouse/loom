@@ -69,6 +69,7 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "code.path_guards",
             "code.pr_check",
             "code.read",
+            "code.rename_plan",
             "code.review_brief",
             "code.setting_facts",
             "code.symbol_history",
@@ -114,7 +115,6 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "knowledge.corrections.open",
             # the Library searches its documents with knowledge.search
             "knowledge.grep",
-            "knowledge.outline",
             "knowledge.query",
             # an agent files a draft case; the suite's page lists it under Draft cases
             "knowledge.suites.add_draft",
@@ -205,17 +205,22 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         ),
         CLIENT_CALL,
     ),
-    # ---- a platform's own administration
-    dict.fromkeys(
-        ("org.create", "org.delete", "org.get", "org.list", "org.update"),
-        "a platform admin onboards orgs from the API or an SDK, on a deployment with a "
-        "router; a self-hosted dashboard has no org directory to show",
-    ),
+    # ---- an org's default retention
     dict.fromkeys(
         ("org.retention", "org.set_retention"),
         "an org admin sets the org's default retention from the API or an SDK; the "
         "Namespaces page shows each namespace's own retention, and the value the org "
         "default gives is in namespace.get's effective retention",
+    ),
+    dict.fromkeys(
+        ("org.sso.delete", "org.sso.get", "org.sso.set"),
+        "an org admin sets up the org's own sign-in connection once, from the API or an SDK, "
+        "with values from their identity provider's console",
+    ),
+    dict.fromkeys(
+        ("org.issuers.delete", "org.issuers.get", "org.issuers.set"),
+        "an org admin registers the org's own end-user token issuer once, from the API or an "
+        "SDK, with the issuer and key URL of the service that signs its users' tokens",
     ),
     # ---- a chat client's own feature
     dict.fromkeys(
@@ -287,10 +292,6 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "insights.query": (
             "the assistant agent's SQL tool; no dashboard page calls it until the Assistant "
             "page's chat"
-        ),
-        "knowledge.source.exclude": (
-            "read and changed through the API, the command line and the SDKs; the Sources "
-            "page lists each source and its documents and has no exclusion control"
         ),
         "knowledge.source.live": (
             "Requires a protected live result view; the dashboard reads stored copies"

@@ -36,23 +36,29 @@ from __future__ import annotations
 import argparse
 import asyncio
 import json
-import re
 import statistics
 import sys
 import urllib.parse
 import urllib.request
 from collections.abc import Callable, Collection, Mapping, Sequence
-from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, NamedTuple, cast
 
 if (_ROOT := str(Path(__file__).resolve().parents[2])) not in sys.path:  # run as a file
     sys.path.insert(0, _ROOT)
 
+from scripts.gates.cell_reads import (
+    EXIT,
+    FAIL,
+    PASS,
+    RECORDED,
+    UNMEASURED,
+    Check,
+    ClusterReads,
+    worst,
+)
 from server.core import org_registry
-from server.core.ch_errors import error_code
 from server.core.ch_names import split_table
-from server.core.schema.preflight import CLUSTER_DOESNT_EXIST
 from server.core.vectors.index import domain as vi
 from server.core.vectors.index import state as index_state
 from server.core.vectors.index.build import MAX_PASS_SECONDS, PASS_INTERVAL_SECONDS
@@ -60,12 +66,6 @@ from server.core.vectors.index.domain import IndexSpec, IndexState
 from server.knowledge.domain.vector_index import DOCUMENT_INDEX
 from server.memory.domain.vector_index import MEMORY_INDEX
 from server.settings import settings
-
-PASS = "PASS"
-FAIL = "FAIL"
-UNMEASURED = "NOT MEASURED"
-RECORDED = "RECORDED"
-EXIT = {PASS: 0, RECORDED: 0, FAIL: 1, UNMEASURED: 2}
 
 FRESHNESS = "(a) ready indexes a build pass covers"
 MERGES = "(b) merge cost"
@@ -203,13 +203,6 @@ STATEMENTS = (
     PASSES,
 )
 
-_SYSTEM_TABLE = re.compile(r"\bsystem\.\w+")
-
-
-def on_every_replica(sql: str, cluster: str) -> str:
-    """`sql` with each system table read on every replica of `cluster`."""
-    return _SYSTEM_TABLE.sub(lambda m: f"clusterAllReplicas('{cluster}', {m.group(0)})", sql)
-
 
 def mib(n: int) -> str:
     return f"{n / 2**20:,.1f} MiB"
@@ -217,16 +210,6 @@ def mib(n: int) -> str:
 
 def named(state: IndexState) -> str:
     return f"{state.org}/{state.namespace}"
-
-
-@dataclass(frozen=True)
-class Check:
-    name: str
-    verdict: str
-    lines: list[str]
-
-    def render(self) -> str:
-        return "\n".join([f"{self.name}: {self.verdict}", *(f"  {line}" for line in self.lines)])
 
 
 class Merge(NamedTuple):
@@ -582,43 +565,17 @@ def refused_orgs() -> list[str] | None:
         return None
 
 
-class Cell:
+class Cell(ClusterReads):
     """The statements, over a raw client; a read two checks share is sent once."""
 
     def __init__(
         self, ch: Any, *, hours: int, cluster: str, prometheus: str = "", job: str = ""
     ) -> None:
-        self.ch, self.hours, self.cluster = ch, hours, cluster
+        super().__init__(ch, cluster=cluster, tag=TAG)
+        self.hours = hours
         self.prometheus, self.job = prometheus, job
         self.db, _ = split_table(MEMORY_INDEX.index_table)
         self._memo: dict[object, Any] = {}
-
-    def rows(self, sql: str, params: Mapping[str, Any] | None = None) -> list[dict[str, Any]]:
-        """The rows of one statement, each system table read on every replica."""
-        if self.cluster and _SYSTEM_TABLE.search(sql):
-            try:
-                # every replica answers, or the read fails: a profile cannot skip one
-                return self._select(
-                    on_every_replica(sql, self.cluster), params, skip_unavailable_shards=0
-                )
-            except Exception as e:
-                if error_code(e) != CLUSTER_DOESNT_EXIST:
-                    raise
-                print(
-                    f"note: this server does not know cluster {self.cluster!r}; its own "
-                    "system tables are read alone",
-                    flush=True,
-                )
-                self.cluster = ""
-        return self._select(sql, params)
-
-    def _select(
-        self, sql: str, params: Mapping[str, Any] | None, **settings_: Any
-    ) -> list[dict[str, Any]]:
-        result = self.ch.query(
-            sql, parameters=dict(params or {}), settings={"log_comment": TAG, **settings_}
-        )
-        return [dict(zip(result.column_names, row, strict=True)) for row in result.result_rows]
 
     def _once[T](self, key: object, read: Callable[[], T]) -> T:
         if key not in self._memo:
@@ -810,9 +767,9 @@ def run(cell: Cell, *, documents: bool) -> int:
             check = Check(name, UNMEASURED, [f"could not read: {type(e).__name__}: {e}"])
         print(check.render(), flush=True)
         verdicts.append(check.verdict)
-    worst = FAIL if FAIL in verdicts else UNMEASURED if UNMEASURED in verdicts else PASS
-    print(f"verdict {worst}", flush=True)
-    return EXIT[worst]
+    verdict = worst(verdicts)
+    print(f"verdict {verdict}", flush=True)
+    return EXIT[verdict]
 
 
 def _hours(value: str) -> int:

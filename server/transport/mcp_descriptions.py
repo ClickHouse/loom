@@ -55,11 +55,18 @@ REVIEW_RULE_WRITES = (
     "stored as a proposal and is not recalled until an admin accepts it."
 )
 
+# What the stale list is and what to do with a row, on every listing's knowledge.list.
+STALE_LIST = (
+    "`stale: true` lists the documents with sections that may be stale, most stale first "
+    'with `order: "stale_since"`; read the section, then fix or confirm it.'
+)
 
 _CALLERS_DIAGRAM = "; code.diagram kind=calls draws them as a Mermaid diagram"
 _IMPACT_DIAGRAM = "; code.diagram kind=change draws a diff's or PR's blast radius in Mermaid"
 # shorter: the compact listing's cut keeps the coding text's `risk` sentence
 _IMPACT_DIAGRAM_CODING = "; code.diagram kind=change draws diffs in Mermaid"
+# Where a `repo_group` value comes from, on the code.search, code.grep and code.symbol texts.
+_GROUP_SOURCE = " from code.repo_group.list"
 # The clauses a tool's text carries that point at another op, by the tool's op: (the op
 # pointed at, the clause as the text spells it). A listing whose client can neither call
 # the op pointed at nor route it through `loom_op` (a listing of code tools alone) serves
@@ -67,6 +74,9 @@ _IMPACT_DIAGRAM_CODING = "; code.diagram kind=change draws diffs in Mermaid"
 OP_POINTERS: dict[str, tuple[tuple[str, str], ...]] = {
     "code.callers": (("code.diagram", _CALLERS_DIAGRAM),),
     "code.impact": (("code.diagram", _IMPACT_DIAGRAM), ("code.diagram", _IMPACT_DIAGRAM_CODING)),
+    "code.search": (("code.repo_group.list", _GROUP_SOURCE),),
+    "code.grep": (("code.repo_group.list", _GROUP_SOURCE),),
+    "code.symbol": (("code.repo_group.list", _GROUP_SOURCE),),
 }
 
 
@@ -254,7 +264,18 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "fits), one sentence of `explanation`, the concrete `evidence` "
         "behind it and your `confidence` in the relationship. from_key is "
         "the subject. `contradicts` between two memories also opens a "
-        "conflict for review. Pass `tombstone=True` to rescind a prior link."
+        "conflict for review. Pass `tombstone=True` to rescind a prior link. "
+        "`depends_on` and `derived_from` are watched (watches_upstream): when "
+        "the memory at to_key changes, reads of the from_key memory say so; "
+        "`from` is not a synonym. Writing an edge again whose upstream changed "
+        "(`reaffirm: true` keeps its stored fields; add `successor_key` from "
+        "upstream_changes to move it to what replaced the upstream), re-pointing "
+        "it or removing it settles its note; do that only on the user's answer. "
+        "If a reply's notes_settled is not empty and the user did not ask you to "
+        "settle, tell the user which upstream changes it cleared, so they can "
+        "re-check them. A key in upstream_not_live was replaced or removed: rest "
+        "on its successor_key instead. upstream_unknown: no memory has that key "
+        "yet; check it for a typo."
     ),
     "knowledge.add": (
         "WHAT: Ingest a document into the knowledge base for later "
@@ -317,7 +338,11 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "ARGS: Same as knowledge.add. `source_uri` is the dedup key. Send "
         "`expected_revision`: the `revision` your knowledge.get returned (0 creates "
         "only). A document someone changed since answers `outcome: conflict` and stores "
-        "nothing: read it again and redo your edit on it. Read `outcome` in every answer."
+        "nothing: read it again and redo your edit on it. Read `outcome` in every answer. "
+        "For a page built from other documents, send `derived_from`: each source's "
+        "`source_uri` and the `revision` knowledge.synthesize's `cited_chunks` gave, "
+        "and Loom marks the page when one changes. To clear the mark, rebuild naming each "
+        "source's new revision. Omitted keeps the stored list; `[]` clears it."
     ),
     "knowledge.restore": (
         "WHAT: Undo a knowledge.delete or knowledge.bulk_delete: the deleted revision "
@@ -447,15 +472,17 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "this'. Each row has an `is_new` flag — true when someone "
         "granted access and the caller hasn't visited yet; surface "
         "those as newly shared. `in_sessions` says whether the caller "
-        "took the namespace up, which is when its guide and pinned "
-        "memories reach the caller's sessions."
+        "took the namespace up: a memory namespace's guide and pinned "
+        "memories then reach the caller's sessions, and a collection's "
+        "documents the coding plugins' file hook."
     ),
     "namespace.mark_seen": (
         "Record a visit to a namespace, clearing its new mark. The "
-        "visit takes the namespace up: its guide and pinned memories "
-        "then reach the caller's sessions. Call after surfacing rows "
-        "from namespace.list_mine that had is_new=true, so the badge "
-        "clears on the next list."
+        "visit takes the namespace up: a memory namespace's guide and "
+        "pinned memories then reach the caller's sessions, and a "
+        "collection's documents the coding plugins' file hook. Call "
+        "after surfacing rows from namespace.list_mine that had "
+        "is_new=true, so the badge clears on the next list."
     ),
     "namespace.taxonomy": (
         "Inspect the live vocabulary of a namespace — top tags, top "
@@ -613,6 +640,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "prompt-ready block: decisions and constraints whole, the other rows "
         "cut at token_budget. `include_taken_up=true` adds the rules of the "
         "namespaces you took up, each line naming its namespace. "
+        "`include_documents=true` ends `rendered` with the document sections that "
+        "describe the file, nearest first (within document_token_budget). "
         "The Claude Code plugin calls "
         "this from its PreToolUse hook on Edit/Write and injects `rendered` as "
         "additional context; call it yourself before changing a file you have "
@@ -958,10 +987,19 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "choose between options that matter later (a vendor, a design, a "
         "fix, a rollback). Give the category, the scenario as you saw it, "
         "your reasoning, the outcome you chose, the alternatives you "
-        "rejected and your confidence; name the memory_keys that caused or "
-        "influenced it. Loom stores a typed record, a searchable memory and "
-        "causal edges under one key. Re-recording the same category + "
-        "scenario supersedes the earlier decision (history is kept)."
+        "rejected and your confidence. caused_by and influenced_by name what "
+        "prompted or shaped it and are never flagged; depends_on names facts "
+        "that must stay true for it to hold, and when one changes the decision "
+        "is flagged. Loom stores a typed record, a searchable memory and "
+        "the edges under one key. Re-recording the same category + "
+        "scenario supersedes the earlier decision (history is kept). Naming a "
+        "depends_on key again, or recording a flagged decision again with new "
+        "text, settles its note; do that only on the user's answer. If a reply's "
+        "notes_settled is not empty and the user did not ask you to settle, tell "
+        "the user which upstream changes it cleared, so they can re-check them. "
+        "A key in upstream_not_live was replaced or removed: rest on its "
+        "successor_key instead. A key in depends_on_unknown was never written: "
+        "check it for a typo."
     ),
     "decision.precedents": (
         "BEFORE deciding, ask what was decided in similar situations: "
@@ -971,9 +1009,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "precedents whose outcome was later recorded."
     ),
     "decision.chain": (
-        "Trace a decision's causal chain: upstream (what caused or influenced "
-        "it) and/or downstream (what it went on to cause), up to 4 hops over "
-        "the authored graph. Nodes that are decisions come with their record."
+        "Trace a decision's chain: upstream (what caused or influenced it, and "
+        "what it depends_on or is derived_from) and/or downstream (what it went "
+        "on to cause, and what rests on it), up to 4 hops over the authored "
+        "graph. Nodes that are decisions come with their record."
     ),
     "decision.outcome": (
         "Close the loop on a decision once reality has answered: record what "
@@ -1264,7 +1303,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "questions; for semantic recall use loom_search. "
         'With one `uri_prefix` and `delimiter: "/"` it lists that folder: its documents '
         "and, in `prefixes`, its subfolders with their document counts, in path order; "
-        "copies a source admits per reader are not in a folder."
+        "copies a source admits per reader are not in a folder. " + STALE_LIST
     ),
     "knowledge.grep": (
         "Every line of the namespace's documents that holds `pattern` (a literal string, or "
@@ -1275,6 +1314,12 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "a hit with knowledge.get (`lines`). When `truncated` is true, send `next_cursor` as "
         "`cursor` to go on: an empty page can still be truncated. Copies of private sources "
         "are searched by loom_search only."
+    ),
+    "knowledge.covering": (
+        "Which document sections describe a file or a symbol of a repository, nearest first "
+        "(symbol anchors, file anchors, then globs), each with its stale mark. Not "
+        "code.coverage, which reports what the code index holds. Name exactly one of path "
+        "and symbol."
     ),
     "knowledge.source.live": (
         "Read one exact selected document from an approved source worker in a protected "
@@ -1454,7 +1499,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     ),
     "memory.backlinks": (
         "What points at one memory: its version chain, the digests whose lineage "
-        "names it, typed links in and out, how many evidence turns support it, and "
+        "names it, typed links in and out, how many links of a live memory rest on it "
+        "(`dependents_total`), how many evidence turns support it, and "
         "the memories that share its entities. The inverse read; use it before "
         "superseding or deleting a key."
     ),
@@ -1656,8 +1702,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "`mode: 'presence'` checks `namespaces`. "
         "Check coverage. Use code.files for paths and local tools for uncommitted source."
     ),
+    # One paragraph: the compact and plugin profiles keep the first paragraph alone, and
+    # the bundle is how a session reads a directory.
     "code.read": (
-        "Read indexed lines. Ranges take path:start-end or path + [[start,end]].\n\n"
+        "Read indexed lines. Ranges take path:start-end or path + [[start,end]]. "
         "`prefix` reads a directory as one bundle within `token_budget`: whole files when "
         "they fit, else every file's outline plus the most-called bodies; `count_only` "
         "sizes it first."
@@ -1702,7 +1750,7 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "Use local tools on request, for uncommitted or unindexed code, or if the index "
         "is unavailable or abstains. For synthesized answers use code.ask. "
         "`expand: true` adds a model call for vocabulary. "
-        "`namespaces` or a `repo_group` searches several indexes. "
+        f"`namespaces` or a `repo_group`{_GROUP_SOURCE} searches several indexes. "
         "`deadline_ms` can return a partial page."
     ),
     "code.ask": (
@@ -1950,6 +1998,14 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "consume the touched symbols through an HTTP route, IDL type or published package "
         "(a lower bound)."
     ),
+    "code.rename_plan": (
+        "Rename a symbol: a git-apply diff of every reference the index binds, plus what it "
+        "could not bind.\n\n"
+        "`verdict` `complete`: the diff holds every code reference; `review_unresolved`: "
+        "apply, then fix each `unresolved` site per `next_steps`; else `capped` or a refusal. "
+        "Apply with `patch_command`; if it fails, pipe each page's `diff` to `apply`, paging "
+        "by `next_offset`. Run `local_check` after."
+    ),
     "code.outcome": (
         "Tell loom what you did with a code answer, by its trace_run_id: "
         "'used_in_answer', 'opened_file' (targets = the paths), "
@@ -2080,6 +2136,15 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "(symbol_stats_rows/at, unit_risk_rows/at; 0 = not written yet). "
         "Use to check freshness before trusting results, or to see whether "
         "this project's repo is indexed at all."
+    ),
+    "code.coverage": (
+        "What the index holds per language and how far it reads each: a language's `tier` "
+        "is `compiler`, `fast` or `text_search_only`. Read it before trusting callers or "
+        "impact for a language. `text_languages` lists the source languages searched only "
+        "as text: code.search and code.grep find them, no symbol or caller does. A name "
+        'ending in "(not re-read yet)" is a language this build parses whose files are '
+        "still text, and its `next_step` is the operator command that re-reads them. "
+        "`gaps` says what the index does not know."
     ),
     # The task inbox plane: one durable queue per agent, listed on the
     # `tasks` toolset. Agents push their writes and pull their work; nothing
@@ -2244,6 +2309,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "a file the extractor rejected (contract_violation) and an extraction that lost "
         "structure (usage_heuristic), each with source samples and their job ids (a source a "
         "later write or delete replaced is judged by none); "
+        "document checks (broken and unusable anchors, broken Markdown links to Loom "
+        "documents, built-from sources gone, repositories whose marks were mostly confirmed), "
+        "each naming documents and `sections`; `finding` with `sample_cursor` pages one "
+        "finding's every place; "
         "namespace.audit's document-shaped memory findings. `skipped` names sections not "
         "read; their fields are null or empty, not zero."
     ),
@@ -2257,7 +2326,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
     "namespace.worklist": (
         "What waits for a person's decision in a namespace, read-only, by kind, in a fixed "
         "order: conflicts, disputed definitions, facts whose cited document changed or is "
-        "gone, open problem reports (listed to an admin), rows whose verification went "
+        "gone, memories resting on a memory that changed since, open problem reports "
+        "(listed to an admin), rows whose verification went "
         "stale, reviews that need a person, proposals, the curator's drafted answers (to "
         "an admin), skill drafts, then corrections that stopped or whose plan waits (a "
         "writer's own; all to an admin). A kind gives its total, why its "
@@ -2269,7 +2339,9 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "changed (`source_changed`) or is gone (`source_gone`); `entries` are waiting "
         "things that are not memory rows: a review names the item under stewardship and its "
         "state, a report its id (`ref`), kind and state, a correction its id (`ref`) and "
-        "state. `not_listed` names a kind that was not read, "
+        "state, an upstream change the resting memory, its writer and the change "
+        "(`upstream`), grouped by upstream key, newest change first, with `groups_total` "
+        "keys; `upstream_key` lists one key's. `not_listed` names a kind that was not read, "
         "by role or by a failed read, with no total. `served_recorded: false`: the namespace "
         "recorded no served read, so the order is by last write. "
         "An item names its steward and who should act, and the runs its key was served to: "
@@ -2584,7 +2656,7 @@ CODING_TOOL_DESCRIPTIONS: dict[str, str] = {
         "tests and changing PRs lead, then source and links. "
         "For an edit, use code.edit_context. `include_examples: false` omits examples. "
         "Check freshness and source elision.\n\n"
-        "`presence: true` also takes `repo_group`."
+        f"`presence: true` also takes a `repo_group`{_GROUP_SOURCE}."
     ),
     "code.grep": (
         "Batch exact code and test literals with path_globs. Keep default bodies for edits; "
@@ -2597,7 +2669,7 @@ CODING_TOOL_DESCRIPTIONS: dict[str, str] = {
         "Use code.search for behavior, code.edit_context for a known definition. "
         "Prefixes and misses can return related source. "
         "`definitions_partial` flags missing source. Check coverage. "
-        "`mode: 'presence'` takes `repo_group`."
+        f"`mode: 'presence'` takes a `repo_group`{_GROUP_SOURCE}."
     ),
     # The coding tier lists blast radius with the sentences a coding session
     # acts on; the paging / overlay detail stays on `tracker` / `all`.
@@ -2607,7 +2679,8 @@ CODING_TOOL_DESCRIPTIONS: dict[str, str] = {
         "`epistemic` distinguishes exact and lower-bound results. "
         "Grep before deleting or renaming when `risk` is 'unknown'. Empty results carry a "
         "`verdict` and `paths_seen` classifies touched paths. Pass `pr_number` for an open PR. "
-        "`repo_group` adds `cross_repo`, the group's repositories that consume it."
+        "`repo_group` adds `cross_repo`, the group's repositories that consume it. "
+        "For a rename, call code.rename_plan."
     ),
     # Every save / don't-save / revision / TTL sentence is the core text; the
     # chat confirmation habit goes: the coding client shows the tool result
@@ -2687,7 +2760,8 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
     "namespace.worklist": (
         "What waits for a person's decision in a namespace, read-only, by kind, in a fixed "
         "order: conflicts, disputed definitions, facts whose cited document changed or is "
-        "gone, open problem reports (listed to an admin), rows whose verification went "
+        "gone, memories resting on a memory that changed since, open problem reports "
+        "(listed to an admin), rows whose verification went "
         "stale, reviews that need a person, proposals, the curator's drafted answers (to "
         "an admin), skill drafts, then corrections that stopped or whose plan waits (a "
         "writer's own; all to an admin). A call lists one kind at most: "
@@ -2700,8 +2774,9 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
         "whether the cited document changed or is gone. "
         "`entries` are waiting things that are not memory rows: a review names the "
         "item under stewardship and its state, a report its id "
-        "(`ref`), kind and state, a correction its id (`ref`) and state. `not_listed` names "
-        "a kind that was not read, by role or by a failed read; it has no total. "
+        "(`ref`), kind and state, a correction its id (`ref`) and state, an upstream "
+        "change the resting memory, its writer and the change (`upstream`). `not_listed` "
+        "names a kind that was not read, by role or by a failed read; it has no total. "
         "`served_recorded: false`: the namespace recorded no served read, so the order is "
         "by last write; it does not say that nothing was read. "
         "An item names its steward and who should act, and the runs its key was served to: "
@@ -2774,7 +2849,8 @@ ASSISTANT_TOOL_DESCRIPTIONS: dict[str, str] = {
         'time, or by the document\'s date with `order: "recent"`. For content search '
         "them with knowledge.search. "
         'With one `uri_prefix` and `delimiter: "/"` it lists that folder: its documents '
-        "and, in `prefixes`, its subfolders with their document counts, in path order."
+        "and, in `prefixes`, its subfolders with their document counts, in path order. "
+        + STALE_LIST
     ),
     "knowledge.grep": (
         "Every line of the namespace's documents that holds an exact string or an RE2 regex "

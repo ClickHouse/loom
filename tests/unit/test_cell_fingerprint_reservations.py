@@ -23,9 +23,6 @@ def _value(**fields: Any) -> dict[str, Any]:
             {"oidc_issuer": "https://login", "oidc_client_id": "client"},
             "OIDC",
         ),
-        ({"end_user_orgs": ["team-*"]}, {"end_user_orgs": ["team-one*"]}, "pattern"),
-        ({"end_user_orgs": ["team-*"]}, {"configured_orgs": ["team-one"]}, "configured"),
-        ({"configured_orgs": ["team-one"]}, {"end_user_orgs": ["team-*"]}, "configured"),
         ({"configured_orgs": ["same"]}, {"configured_orgs": ["same"]}, "configured"),
     ],
 )
@@ -48,10 +45,6 @@ def test_configured_orgs_are_literal_and_empty_oidc_pair_is_unreserved() -> None
         )
         == ""
     )
-    assert (
-        reservation_refusal([_value(configured_orgs=["team*"])], [_value(end_user_orgs=["teams*"])])
-        == ""
-    )
     assert reservation_refusal([_value(oidc_issuer="issuer")], [_value(oidc_issuer="issuer")]) == ""
     assert (
         reservation_refusal([_value(oidc_client_id="client")], [_value(oidc_client_id="client")])
@@ -70,7 +63,6 @@ def test_configured_orgs_are_literal_and_empty_oidc_pair_is_unreserved() -> None
         {"v": 1, "fields": {"configured_orgs": ["-"]}},
         {"v": 1, "fields": {"configured_orgs": [""]}},
         {"v": 1, "fields": {"configured_orgs": ["x" * (cell.ORG_MAX_BYTES + 1)]}},
-        {"v": 1, "fields": {"end_user_orgs": ["*"]}},
         {"v": 1, "fields": {"public_host": "bad\0host"}},
         {"v": 1, "fields": {"future": {"nested": "\ud800"}}},
         {"v": 1, "fields": {"future": float("nan")}},
@@ -83,6 +75,33 @@ def test_unreadable_reservations_refuse_on_either_side(value: Any) -> None:
 
     assert "unreadable" in reservation_refusal([_value()], [value])
     assert "unreadable" in reservation_refusal([value], [_value()])
+
+
+def test_cells_that_accept_one_end_user_issuer_reserve_nothing_of_it() -> None:
+    """A fingerprint lists no end-user issuer and no end-user org: one platform issuer may
+    serve orgs on every cell. A value of the build before this one listed both, and stays
+    readable here; its end-user orgs reserve nothing, its bearer issuers still do."""
+    from server.router.fingerprints import readable, reservation_refusal
+
+    config = cell.settings.model_copy(
+        update={
+            "jwt_issuer": "https://cell-a.example",
+            "jwt_trusted_issuers": "",
+            "jwt_end_user_issuers_json": '{"chat-app": {"orgs": ["acme*"], "keys": {"k": "p"}}}',
+        }
+    )
+    fields = cell.fingerprint_for(config, "", set())
+    assert fields["bearer_issuers"] == ["https://cell-a.example"]
+    assert "end_user_orgs" not in fields and "end_user_orgs" not in cell.DEFAULTS
+    a, b = _value(bearer_issuers=["https://cell-a"]), _value(bearer_issuers=["https://cell-b"])
+    assert reservation_refusal([a], [b]) == ""
+    earlier_a = _value(bearer_issuers=["https://cell-a", "chat-app"], end_user_orgs=["acme*"])
+    earlier_b = _value(bearer_issuers=["https://cell-b", "chat-app"], end_user_orgs=["acme-2"])
+    assert readable(earlier_a) and readable(_value(end_user_orgs=["*"]))
+    assert "bearer" in reservation_refusal([earlier_a, a], [earlier_b, b])
+    assert reservation_refusal([a], [earlier_b, b]) == ""
+    patterns = [_value(end_user_orgs=["acme*"])], [_value(end_user_orgs=["acme"])]
+    assert reservation_refusal(*patterns) == ""
 
 
 def test_known_defaults_and_unknown_fields_survive_validation() -> None:

@@ -388,8 +388,25 @@ describe("LibraryPassages live sources", () => {
     await find(user);
     await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("Searching live sources"));
     answer({ results: [], live: live([outcome("wiki", "searched")]) });
-    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("No passage answers that."));
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("No passage matches."));
     expect(outcomes()).toEqual(["wiki in docs: searched, 0 hits"]);
+  });
+
+  // Fails when a search that names live sources cannot be reported: its wrapper is given no
+  // callback for the response's request id, so the panel holds nothing to name.
+  it("a search of live sources hears its request id and offers the report", async () => {
+    sourcesIn({ docs: [source("wiki")] });
+    vi.mocked(searchKnowledgeLive).mockImplementation(async (_id, _query, _topK, opts) => {
+      opts.onRequestId?.("req-live-1");
+      return { results: [], live: live([outcome("wiki", "searched")]) };
+    });
+    const { user } = open();
+    await user.click(await box("wiki in docs"));
+    expect(screen.queryByRole("button", { name: "Report missing knowledge…" })).toBeNull();
+    await find(user);
+    await waitFor(() => expect(screen.getByRole("status")).toHaveTextContent("No passage matches."));
+    expect(searchKnowledge).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Report missing knowledge…" })).toBeInTheDocument();
   });
 
   // Fails when a search parked until its places are read keeps the line of the live

@@ -19,8 +19,9 @@ import re
 import signal
 import struct
 import tempfile
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Collection, Sequence
 from dataclasses import dataclass
+from itertools import batched
 from pathlib import Path
 from typing import TypedDict
 
@@ -1221,22 +1222,85 @@ async def commit_time(git_dir: str, sha: str) -> int:
     return int((await _git(git_dir, "log", "-1", "--format=%ct", _rev(sha))).strip())
 
 
-async def last_commit_time(git_dir: str, sha: str, path: str) -> int | None:
-    """Committer time, as unix seconds, of the newest commit reachable from `sha` that
-    changed `path`, named literally; None when none did."""
+@dataclass(frozen=True)
+class CommitRef:
+    """A commit that changed a file: its sha, author name and committer time."""
+
+    sha: str
+    author: str  # %an
+    time: int  # %ct, unix seconds
+    rank: int = 0  # its position in a range's first-parent log, 0 = newest
+
+
+_COMMIT_FORMAT = "%H%x1f%an%x1f%ct"
+# not a setting: paths one `git log` names, well under any argument limit
+_LOG_PATHS = 500
+
+
+def _commit_ref(line: str, rank: int = 0) -> CommitRef | None:
+    sha, _, rest = line.partition("\x1f")
+    author, _, when = rest.partition("\x1f")
+    when = when.strip()
+    return CommitRef(sha, author, int(when), rank) if sha and when.isdigit() else None
+
+
+async def last_commit(git_dir: str, sha: str, path: str) -> CommitRef | None:
+    """The newest commit reachable from `sha` that changed `path`, named literally; None
+    when none did."""
     out = await _git(
         git_dir,
         "--literal-pathspecs",
         "log",
         "-1",
-        "--format=%ct",
+        f"--format={_COMMIT_FORMAT}",
         "--end-of-options",
         _rev(sha),
         "--",
         path,
     )
-    text = out.strip()
-    return int(text) if text.isdigit() else None
+    return _commit_ref(out.strip())
+
+
+async def last_commits(
+    git_dir: str, base: str, head: str, paths: Sequence[str]
+) -> dict[str, CommitRef]:
+    """path -> the newest first-parent commit of `base..head` that changed it, its rank
+    the number of first-parent steps back from `head`. A rename counts as its old and its
+    new path (`--no-renames`), so a moved and a deleted file both find their commit."""
+    wanted = sorted(set(paths))
+    out: dict[str, CommitRef] = {}
+    if not wanted:
+        return out
+    rng = f"{_object_id(base)}..{_object_id(head)}" if base else _object_id(head)
+    ranks = {
+        h: i for i, h in enumerate((await run(git_dir, "rev-list", "--first-parent", rng)).split())
+    }
+    for part in batched(wanted, _LOG_PATHS):
+        text = await _git(
+            git_dir,
+            "--literal-pathspecs",
+            "log",
+            "--first-parent",
+            "--diff-merges=first-parent",
+            "--no-renames",
+            f"--format=%x1e{_COMMIT_FORMAT}",
+            "--name-only",
+            "-z",
+            rng,
+            "--",
+            *part,
+        )
+        # each block: the commit line, a NUL, a newline, then each name NUL-terminated
+        for block in text.split("\x1e"):
+            head_line, _, names = block.partition("\0")
+            ref = _commit_ref(head_line.strip())
+            if ref is None:
+                continue
+            ranked = CommitRef(ref.sha, ref.author, ref.time, ranks.get(ref.sha, 0))
+            for name in names.removeprefix("\n").split("\0"):
+                if name and name not in out:
+                    out[name] = ranked
+    return out
 
 
 async def first_parent_times(git_dir: str, sha: str, limit: int) -> list[tuple[str, int]]:
@@ -1587,20 +1651,25 @@ async def blob_paths_at(git_dir: str, sha: str, paths: set[str]) -> set[str]:
     return set((await blob_ids_at(git_dir, (sha,), paths))[sha])
 
 
+def _batch_paths(paths: Collection[str]) -> list[str]:
+    """`paths` a `cat-file` batch line can name, sorted: not one with a line break, nor
+    one git reads as relative to its working directory (`./`, `../`), which a bare
+    mirror refuses and which no tree holds."""
+    return sorted(
+        path
+        for path in set(paths)
+        if "\n" not in path and "\r" not in path and path.split("/", 1)[0] not in (".", "..")
+    )
+
+
 async def blob_ids_at(
     git_dir: str, shas: Sequence[str], paths: set[str]
 ) -> dict[str, dict[str, str]]:
     """Revision -> {path: blob id} for the exact paths of `paths` that hold a blob at each
     of `shas`: one `cat-file --batch-check` for every pair, no blob read. A path that
     holds none at a revision (absent, a directory, a submodule) is left out of its map,
-    as is one the batch input cannot name: a path with a line break, or one git reads as
-    relative to its working directory (`./`, `../`), which a bare mirror refuses and
-    which no tree holds."""
-    wanted = sorted(
-        path
-        for path in paths
-        if "\n" not in path and "\r" not in path and path.split("/", 1)[0] not in (".", "..")
-    )
+    as is one the batch input cannot name (`_batch_paths`)."""
+    wanted = _batch_paths(paths)
     revisions = [_rev(sha) for sha in dict.fromkeys(shas)]
     pairs = [(revision, path) for revision in revisions for path in wanted]
     found: dict[str, dict[str, str]] = {revision: {} for revision in revisions}
@@ -1619,6 +1688,34 @@ async def blob_ids_at(
         kind, _, oid = line.partition(" ")
         if kind == "blob" and oid:
             found[revision][path] = oid
+    return found
+
+
+async def blob_meta_at(
+    git_dir: str, rev: str, paths: Collection[str]
+) -> dict[str, tuple[str, int]]:
+    """path -> (blob id, size) at `rev` for each of `paths` that holds a blob there: one
+    `cat-file --batch-check`, no blob read. A path that holds none (absent, a directory,
+    a submodule) or that a batch line cannot name (`_batch_paths`) is left out."""
+    wanted = _batch_paths(paths)
+    if not wanted:
+        return {}
+    revision = _rev(rev)
+    payload = "".join(f"{revision}:{path}\n" for path in wanted).encode()
+    out = await _git(
+        git_dir,
+        "cat-file",
+        "--batch-check=%(objecttype) %(objectname) %(objectsize)",
+        stdin=payload,
+    )
+    lines = out.split("\n")[:-1]  # `<name> missing` holds the path: split on the newline
+    if len(lines) != len(wanted):
+        raise GitError(f"git cat-file --batch-check answered {len(lines)} of {len(wanted)} names")
+    found: dict[str, tuple[str, int]] = {}
+    for path, line in zip(wanted, lines, strict=True):
+        kind, oid, size = (line.split(" ", 2) + ["", ""])[:3]
+        if kind == "blob" and oid and size.isdigit():
+            found[path] = (oid, int(size))
     return found
 
 

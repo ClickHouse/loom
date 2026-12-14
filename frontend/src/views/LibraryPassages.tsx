@@ -4,10 +4,14 @@
  * sits (lines, a key, pages or slides, a sheet's rows). A hit opens its document, and
  * one whose document names a link at its source has that link beside it. Each hit offers
  * "Report a problem…", which files a report of the revision cited in the place that holds
- * the document. With connected sources picked ("Live sources"), the same call searches
- * them now: their hits and one line per source show under the passages, and nothing of
- * them is stored, on the server or in the browser. One filter row narrows and orders the
- * search (LibraryPassageFilters.tsx); a change to it searches again from the first page.
+ * the document. Beside the count, an answer whose response carried a request id offers
+ * "Report missing knowledge…", with passages or with none: the report names that response
+ * and the documents it served, in the one place searched. An answer that left something
+ * out lists the server's notes under the count and never reads as matching nothing. With
+ * connected sources picked ("Live sources"), the same call searches them now: their hits
+ * and one line per source show under the passages, and nothing of them is stored, on the
+ * server or in the browser. One filter row narrows and orders the search
+ * (LibraryPassageFilters.tsx); a change to it searches again from the first page.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
@@ -25,13 +29,15 @@ import {
   searchKnowledge,
   searchKnowledgeLive,
 } from "../api";
+import { type NewReportSearch, searchReference } from "../api/reports";
 import { NOT_ANSWERED, SINCE } from "../lib/pastTimeWords";
 import { Alert } from "../components/ui/Alert";
 import { BusyButton } from "../components/ui/BusyButton";
+import { DegradedNotes } from "../components/ui/DegradedNotes";
 import { ExternalLink } from "../components/ui/ExternalLink";
 import { ListRow } from "../components/ui/ListRow";
 import { ListTime } from "../components/ui/ListTime";
-import { ReportProblemButton } from "../flows/ReportProblemButton";
+import { ReportMissingButton, ReportProblemButton } from "../flows/ReportProblemButton";
 import { displayLink } from "../lib/displayLink";
 import { andList, relativeTime, truncate } from "../lib/format";
 import { parseChTime } from "../lib/chTime";
@@ -43,6 +49,7 @@ import {
   refusedSearchControl,
 } from "../lib/errorWords";
 import { citation } from "../lib/locator";
+import { NO_MATCH, SEVERAL_PLACES, TIE_LINE } from "../lib/passageWords";
 import { useLastPageFocus } from "../lib/useLastPageFocus";
 import { useRowNav } from "../lib/useRowNav";
 import { MAYBE_DELETED } from "./DocumentAtTime";
@@ -84,11 +91,13 @@ interface Asked {
 }
 
 /** The status line: what the hits on screen are. While more may be behind them (a read
- *  that asked for more has not come back with none new), they are the best so far. */
-function countText(hits: KnowledgeHit[] | null, asked: Asked): string {
+ *  that asked for more has not come back with none new), they are the best so far. An
+ *  answer that left something out (`partial`) and lists nothing is a count of none, never
+ *  a claim that nothing matches. */
+function countText(hits: KnowledgeHit[] | null, asked: Asked, partial: boolean): string {
   if (hits === null) return "";
-  if (hits.length === 0) return asked.filtered ? NO_MATCH_FILTERED : "No passage answers that.";
   const passages = `${hits.length} passage${hits.length === 1 ? "" : "s"}`;
+  if (hits.length === 0) return partial ? passages : asked.filtered ? NO_MATCH_FILTERED : NO_MATCH;
   if (asked.recent) return `${passages}, newest first`;
   if (!asked.done) return hits.length === 1 ? "The best passage" : `The best ${hits.length} passages`;
   return passages;
@@ -122,7 +131,9 @@ const LEXICAL_LABELS = [
 
 /** What ranked the vector leg of the search on screen, and why any indexed namespace was
  *  scanned (in a search of several places, with the place), then what ranked its lexical
- *  leg; "" for a search with neither leg and for a server that does not say. */
+ *  leg, then that the lexical leg's last score was a tie cut by meaning; "" for a search
+ *  with neither leg and for a server that does not say. A leg a later server names as tied
+ *  adds no sentence. */
 function methodText(found: KnowledgeSearchResult, placeLabel?: (namespace: string) => string): string {
   const ranked = found.vector_methods ?? [];
   const methods = METHOD_LABELS.filter(([method]) => ranked.includes(method)).map(([, label]) => label);
@@ -136,6 +147,7 @@ function methodText(found: KnowledgeSearchResult, placeLabel?: (namespace: strin
   return [
     methods.length ? `Vector search method: ${andList(methods)}${why.length ? ` (${why.join(", ")})` : ""}.` : "",
     lexical.length ? `Lexical search method: ${andList(lexical)}.` : "",
+    found.tie_shortlisted_legs?.includes("lexical") ? TIE_LINE : "",
   ]
     .filter(Boolean)
     .join(" ");
@@ -245,6 +257,9 @@ export function LibraryPassages({
   // sources it named answered (null: it named some and holds no live section).
   const [answer, setAnswer] = useState<(KnowledgeSearchResult & { live?: KnowledgeLive | null }) | null>(null);
   const hits = answer?.results ?? null;
+  // What a report of missing knowledge says of the last response; null when that response
+  // cannot be reported (none yet, it failed, it carried no request id, a record time).
+  const [unfound, setUnfound] = useState<NewReportSearch | null>(null);
   // What the hits on screen answer: the query searched, how many were asked for, and
   // whether asking for more found none (the op keeps one hit per section, so a short
   // answer is no sign that nothing is left).
@@ -296,6 +311,7 @@ export function LibraryPassages({
   const rowNav = useRowNav({ enabled: navEnabled && shown });
   const listEl = useRef<HTMLOListElement | null>(null);
   const fieldEl = useRef<HTMLInputElement | null>(null);
+  const entryEl = useRef<HTMLSpanElement | null>(null);
   // Opened from the toolbar, which stays at the top as the list scrolls: the field takes
   // the focus, which brings the panel into view wherever the list was.
   useEffect(() => {
@@ -325,6 +341,11 @@ export function LibraryPassages({
     identity.namespace,
     ...namespaces,
   ].join("\n");
+  // The entry leaves with its reference: a focus on it goes to the query.
+  const dropUnfound = () => {
+    if (entryEl.current?.contains(document.activeElement)) fieldEl.current?.focus();
+    setUnfound(null);
+  };
   // `cursor` reads the page after the hits on screen, for the same query and filters.
   const search = async (q: string, topK: number, cursor?: string) => {
     if (!q) return;
@@ -340,19 +361,27 @@ export function LibraryPassages({
     setRefused(null);
     if (parked.current) {
       setAnswer(null);
+      dropUnfound();
       onCoverage?.(null);
       return;
     }
     // Hits of other places do not stand for these: a failure here keeps only these places'.
-    // Their coverage goes with them: it describes the answer that left the screen.
+    // Their coverage goes with them: it describes the answer that left the screen. So does
+    // the reference to their search, which a report would file in the place now shown.
     if (searchedFor.current !== placesKey) {
       setAnswer(null);
+      dropUnfound();
       onCoverage?.(null);
     }
     searchedFor.current = placesKey;
     const ctrl = new AbortController();
     searching.current = ctrl;
     const sending = cursor ? { ...sent, cursor } : sent;
+    // The `X-Request-Id` of this search's response, which a report of it names.
+    let requestId = "";
+    const onRequestId = (id: string) => {
+      requestId = id;
+    };
     try {
       const found = live.length
         ? await searchKnowledgeLive(identity, q, topK, {
@@ -361,11 +390,13 @@ export function LibraryPassages({
             namespaces,
             liveSources: live,
             filters: sending,
+            onRequestId,
           })
         : await searchKnowledge(identity, q, topK, {
             signal: ctrl.signal,
             namespaces,
             filters: sending,
+            onRequestId,
             ...(knownAsOf ? { knownAsOf } : {}),
           });
       // No block: today's passages from a server that did not read the time.
@@ -378,7 +409,20 @@ export function LibraryPassages({
         const stale = (found.ignored_args ?? []).some((name) => name in fields);
         const before = new Set(q === asked.query ? (hits ?? []).map(hitKey) : []);
         const added = found.results.some((h) => !before.has(hitKey(h)));
-        setAnswer(cursor && !stale ? { ...found, results: [...(hits ?? []), ...found.results] } : found);
+        // A page added by cursor keeps the notes of the pages before it: the list on screen
+        // is theirs too.
+        setAnswer(
+          cursor && !stale
+            ? {
+                ...found,
+                results: [...(hits ?? []), ...found.results],
+                degraded: [...(answer?.degraded ?? []), ...(found.degraded ?? [])],
+              }
+            : found,
+        );
+        // The last response alone: after a page by cursor, that page's id, notes and hits.
+        if (requestId && !knownAsOf) setUnfound(searchReference(requestId, "knowledge.search", found));
+        else dropUnfound();
         setAsked({
           query: q,
           topK,
@@ -395,6 +439,8 @@ export function LibraryPassages({
         void search(q, TOP_K);
         return;
       }
+      // A report names a response, and the last one failed.
+      dropUnfound();
       // The hits it would have replaced stay (a failed Show more, say).
       const control = refusedSearchControl(e);
       if (control) setRefused({ control, text: errorLine(e, { read: true }) });
@@ -446,8 +492,11 @@ export function LibraryPassages({
       ]),
     fallback: () => fieldEl.current,
   });
-  const count = countText(hits, asked);
-  const noMatchFiltered = hits?.length === 0 && asked.filtered;
+  // The answer carries a note: part of it is missing.
+  const partial = (answer?.degraded ?? []).length > 0;
+  const count = countText(hits, asked, partial);
+  // A partial answer with no hit blames no filter.
+  const noMatchFiltered = hits?.length === 0 && asked.filtered && !partial;
   // Beside the count of the hits it ranked; a search that found none says only that.
   const method = shown && answer ? methodText(answer, placeLabel) : "";
 
@@ -633,7 +682,20 @@ export function LibraryPassages({
               Clear filters
             </Button>
           )}
+          {/* One entry for an answer with hits and for one with none: this row is the
+              panel's empty state. A report belongs to one place, so under a search of
+              several the entry is unavailable and says why. */}
+          {unfound && (
+            <span ref={entryEl} className="ml-auto">
+              <ReportMissingButton
+                place={{ org, namespace: home }}
+                search={unfound}
+                unavailable={namespaces.length > 0 ? SEVERAL_PLACES : null}
+              />
+            </span>
+          )}
         </div>
+        <DegradedNotes notes={answer?.degraded ?? []} />
         {shown && list}
         {more && hits && (
           <BusyButton

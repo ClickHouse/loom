@@ -27,6 +27,7 @@ async def test_content_identity_and_pending_head_are_exact() -> None:
     ch = get_client()
     set_query_tag("test.checked_document_content")
     row = documents.build_document_row(
+        prior=None,
         org=org,
         namespace=mirror,
         source_uri=uri,
@@ -157,6 +158,7 @@ async def test_list_projection_and_count_stay_in_one_live_copy(content: str) -> 
     ch = get_client()
     set_query_tag("test.checked_list_projection")
     row = documents.build_document_row(
+        prior=None,
         org=org,
         namespace=mirror,
         source_uri=uri,
@@ -227,12 +229,17 @@ async def test_list_projection_and_count_stay_in_one_live_copy(content: str) -> 
                 "blob_size",
                 "blob_content_type",
                 "original_filename",
+                "actor",
+                "format",
+                "ingestion_id",
             )
         } | {
             "content_preview": content.encode("utf-8")[:220].decode("utf-8", "replace"),
-            # The row's metadata holds no source link and no source date.
+            # The row's metadata holds no source link, date, name or repository path.
             "source_link": "",
             "source_modified_at": "",
+            "source_name": "",
+            "repo_path": "",
         }
         assert await source_documents.list_chunk_count(org, mirror, uri, 0, serving) == 2
         assert (
@@ -290,6 +297,7 @@ async def test_list_discovery_pages_all_families_and_shadows_ordinary_rows(monke
 
     def document(namespace, uri, tags):
         return documents.build_document_row(
+            prior=None,
             org=org,
             namespace=namespace,
             source_uri=uri,

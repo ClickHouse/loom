@@ -286,6 +286,26 @@ Q: What is the boiling point of water at the top of Mount Everest?
 all checks passed
 ```
 
+## built_from_page.py
+
+Build a summary page from two documents, see it marked when one of them changes, and rebuild it.
+
+```bash
+LOOM_BASE_URL=https://loom.example LOOM_API_KEY=… LOOM_ORG=acme python built_from_page.py
+```
+
+It needs a model provider on the server: without one `knowledge.synthesize` abstains and the script stops with exit 1.
+
+1. `namespace.register` — the throwaway namespace; a refusal because it already exists is ignored.
+2. `knowledge.add` ×2 — the two source documents.
+3. `knowledge.synthesize`, then `knowledge.upsert` of the page with `derived_from` (each source and the revision the summary read, from `cited_chunks`; `knowledge.get` gives the revision of a source whose chunk reads 0) and `expected_revision: 0`, which stores the page only when nothing is live at its address.
+4. `knowledge.upsert` of one source with new text — the page is marked at once.
+5. `knowledge.get` of the page — its `stale_sections` hold the source mark, and `derived_from` reads the source `revised`, with the revision the page used and the one it is at now.
+6. The page rebuilt as in step 3, over the revision step 5 read, naming the new source revision — the answer's `marks_cleared` names the mark, and every source reads `live` again.
+7. `knowledge.bulk_delete` — in a `finally`, so the three documents are gone even when a step fails.
+
+A page whose text still holds is confirmed instead of rebuilt: `knowledge.update_metadata` with `confirm: [{"section": "", "seen_source": {"source_uri": …, "revision": …}}]`, the revision `derived_from` reads as `revision_now`. `tests/unit/test_built_from_example.py` runs the script against an offline HTTP double; no live result is attached. See [living documents](../../../docs/features/living-documents.md#built-from).
+
 ## support_agent_memory.py
 
 Per-user memory for a support agent: two customers kept apart, a fact revised, and one customer erased on request and checked gone.

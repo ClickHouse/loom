@@ -16,6 +16,9 @@ export interface CodeRepoSummary {
   org: string;
   namespace: string;
   repo: string;
+  /** The repository with its host (`github.com/owner/name`); "" on a row the caller may not
+   *  read. */
+  repo_key?: string;
   branch: string;
   provider?: string;
   profile?: "generic" | "clickhouse";
@@ -92,6 +95,21 @@ export interface CodeRepoDocuments {
   count: number;
   head: string;
   left_out: number;
+  // Living documents; a server without them sends none, and the form shows only the above.
+  /** Whether names written as code in the documents the repository scopes become anchors. */
+  auto_anchors?: boolean;
+  /** The globs of the documents whose names written as code never become anchors. */
+  auto_anchor_exclude?: string[];
+  /** How a body-only change of the code marks a section. */
+  body_marks?: "demote" | "label";
+  /** The id in the documents' addresses; "" when the remote names no host, owner and name,
+   *  and then the documents cannot be turned on. */
+  repo_id?: string;
+  /** Whether `code.repo.set_documents` admits the caller on the trunk: admin there by a grant
+   *  or the token's roles, or any caller of a server with auth off. */
+  can_enable?: boolean;
+  /** What turning the documents on does, worded by the server. */
+  enable_effects?: string;
 }
 
 export interface CodeRepoAddResult {
@@ -236,19 +254,29 @@ export async function setCodeRepoSource(
 
 /** The option as stored: the server trims the globs, and stores its default glob (every
  *  `.md` file) when none is sent. */
-export interface CodeRepoSetDocumentsResult {
+export interface CodeRepoSetDocumentsResult extends CodeRepoAnchorOptions {
   org: string;
   namespace: string;
   enabled: boolean;
   paths: string[];
   link_template: string;
+  /** The fields the server did not read: a build a release behind names the anchor options. */
+  ignored_args?: string[];
+}
+
+/** The repository's anchor options; each is sent only when set, and an unset one keeps the
+ *  stored value. A server without them answers none. */
+export interface CodeRepoAnchorOptions {
+  auto_anchors?: boolean;
+  auto_anchor_exclude?: string[];
+  body_marks?: "demote" | "label";
 }
 /** A maintainer turns the repository's Markdown files into documents, or off, on its trunk
  *  code namespace; the ingest pass brings the files over, or retires the documents it wrote. */
 export async function setCodeRepoDocuments(
   org: string,
   namespace: string,
-  option: { enabled: boolean; paths: string[]; link_template: string },
+  option: { enabled: boolean; paths: string[]; link_template: string } & CodeRepoAnchorOptions,
 ): Promise<CodeRepoSetDocumentsResult> {
   return post<CodeRepoSetDocumentsResult>("/v1/code.repo.set_documents", { org, namespace, ...option });
 }
@@ -467,6 +495,9 @@ export async function codeMap(
 
 export interface CodeLanguageCoverage {
   lang: string;
+  // compiler | fast | text_search_only; "" for the chunks outside the indexed files. A server a
+  // release behind sends none.
+  tier?: string;
   files: number;
   files_errored: number;
   files_first_at: string;
@@ -481,11 +512,24 @@ export interface CodeLanguageCoverage {
   symbols_scip_last_at: string;
 }
 
+/** A source language the index holds only as text: search and grep find it, no symbol or caller does. */
+export interface CodeTextLanguage {
+  // "Dart", or "C# (not re-read yet)" for the rows a language the server now parses still holds as text.
+  name: string;
+  extensions: string[];
+  files: number;
+  tier: string;
+  // The operator command that re-reads a language not re-read yet; "" otherwise.
+  next_step: string;
+}
+
 export interface CodeCoverage {
   org: string;
   namespace: string;
   as_of_commit: string;
   languages: CodeLanguageCoverage[];
+  // Most files first. A server a release behind sends none.
+  text_languages?: CodeTextLanguage[];
   tiers: Array<{ tier: string; edges: number; edges_last_at: string }>;
   gaps?: {
     functions_scanned: number;

@@ -170,7 +170,8 @@
           "actor",
           "since",
           "limit",
-          "cursor"
+          "cursor",
+          "fields"
         ]
       }
     },
@@ -1030,6 +1031,10 @@
               "options"
             ],
             "corrections_open": [
+              "body",
+              "options"
+            ],
+            "covering": [
               "body",
               "options"
             ],
@@ -1965,6 +1970,18 @@
               "body",
               "options"
             ],
+            "issuers_delete": [
+              "body",
+              "options"
+            ],
+            "issuers_get": [
+              "body",
+              "options"
+            ],
+            "issuers_set": [
+              "body",
+              "options"
+            ],
             "list": [
               "body",
               "options"
@@ -1982,6 +1999,18 @@
               "options"
             ],
             "set_retention": [
+              "body",
+              "options"
+            ],
+            "sso_delete": [
+              "body",
+              "options"
+            ],
+            "sso_get": [
+              "body",
+              "options"
+            ],
+            "sso_set": [
               "body",
               "options"
             ],
@@ -2508,6 +2537,7 @@
           "include_ambiguous",
           "candidate_min_confidence",
           "pr_number",
+          "repo_group",
           "include_lessons"
         ],
         "context_pack": [
@@ -2582,6 +2612,7 @@
           "exclude_globs",
           "langs",
           "namespaces",
+          "repo_group",
           "lead",
           "at_commit"
         ],
@@ -2601,6 +2632,7 @@
           "diff",
           "exclude_authors",
           "pr_number",
+          "repo_group",
           "include_lessons"
         ],
         "index_status": [
@@ -2655,7 +2687,8 @@
           "sections",
           "token_budget",
           "store",
-          "open"
+          "open",
+          "order"
         ],
         "search": [
           "query",
@@ -2671,6 +2704,7 @@
           "exclude_globs",
           "langs",
           "namespaces",
+          "repo_group",
           "include_lessons"
         ],
         "symbol": [
@@ -2688,6 +2722,7 @@
           "near_paths",
           "pr_number",
           "namespaces",
+          "repo_group",
           "presence",
           "lead",
           "at_commit"
@@ -2740,7 +2775,9 @@
           "decision",
           "peer_id",
           "reason",
-          "resolved_by"
+          "resolved_by",
+          "approved_sha256",
+          "peer_approved_sha256"
         ]
       }
     },
@@ -2816,11 +2853,15 @@
         ],
         "delete": [
           "thread_id",
+          "ref",
           "confirm_thread_id",
           "agent_id"
         ],
         "get": [
           "thread_id",
+          "ref",
+          "window",
+          "max_chars",
           "include_messages",
           "limit",
           "offset",
@@ -2836,6 +2877,14 @@
         ],
         "search": [
           "query",
+          "phrase",
+          "search_mode",
+          "order",
+          "since",
+          "until",
+          "repo",
+          "mine",
+          "namespace_scope",
           "thread_id",
           "role",
           "run_id",
@@ -2894,6 +2943,7 @@
           "decision_maker",
           "caused_by",
           "influenced_by",
+          "depends_on",
           "tags",
           "run_id",
           "session_id",
@@ -2911,7 +2961,9 @@
         "discard_models": [
           "config_id"
         ],
-        "health": [],
+        "health": [
+          "include"
+        ],
         "models": [],
         "release_claim": [
           "org",
@@ -3225,11 +3277,14 @@
           "content",
           "source_uri",
           "title",
+          "description",
           "tags",
           "metadata",
           "source_link",
           "source_modified_at",
-          "expected_revision"
+          "expected_revision",
+          "derived_from",
+          "replaces"
         ],
         "bulk_add": [
           "entries",
@@ -3259,7 +3314,10 @@
         "get": [
           "source_uri",
           "include_superseded",
-          "lines"
+          "lines",
+          "known_as_of",
+          "revision",
+          "include_hidden"
         ],
         "grep": [
           "pattern",
@@ -3269,7 +3327,8 @@
           "ignore_case",
           "context",
           "limit",
-          "cursor"
+          "cursor",
+          "include_hidden"
         ],
         "ingest": [
           "upload_id",
@@ -3280,7 +3339,10 @@
           "metadata",
           "expected_revision",
           "allow_partial",
-          "options"
+          "options",
+          "source_link",
+          "source_modified_at",
+          "source_class"
         ],
         "ingest_cancel": [
           "ingestion_id"
@@ -3307,7 +3369,14 @@
           "since",
           "until",
           "order",
-          "delimiter"
+          "delimiter",
+          "tags_none",
+          "stale",
+          "repo",
+          "mine",
+          "holds_hidden_text",
+          "hidden_not_checked",
+          "exclude_replaced"
         ],
         "outline": [
           "source_uri",
@@ -3331,6 +3400,7 @@
           "cursor",
           "match",
           "contains",
+          "include_hidden",
           "extra"
         ],
         "search_page": [
@@ -3346,6 +3416,7 @@
           "cursor",
           "match",
           "contains",
+          "include_hidden",
           "extra"
         ],
         "synthesize": [
@@ -3366,11 +3437,14 @@
           "content",
           "source_uri",
           "title",
+          "description",
           "tags",
           "metadata",
           "source_link",
           "source_modified_at",
-          "expected_revision"
+          "expected_revision",
+          "derived_from",
+          "replaces"
         ],
         "wait_for_ingest": [
           "ingestion_id",
@@ -3586,7 +3660,9 @@
           "confidence",
           "run_id",
           "weight",
-          "tombstone"
+          "tombstone",
+          "reaffirm",
+          "successor_key"
         ],
         "list": [
           "prefix",
@@ -3657,7 +3733,9 @@
           "valid_to",
           "char_limit",
           "relations",
-          "dry_run"
+          "dry_run",
+          "proposed",
+          "citations"
         ],
         "promote": [
           "memory_key",
@@ -3799,7 +3877,9 @@
           "valid_to",
           "char_limit",
           "relations",
-          "dry_run"
+          "dry_run",
+          "proposed",
+          "citations"
         ],
         "set_from_messages": [
           "messages",
@@ -3985,7 +4065,13 @@
           "classify_prompt_template",
           "default_conflict_policy",
           "tag_registry",
-          "retrieval_defaults"
+          "retrieval_defaults",
+          "review_policy",
+          "curator_mode",
+          "reminder_inbox",
+          "proposal_policy",
+          "user_corrections",
+          "coverage_sweep"
         ],
         "register_category": [
           "name",
@@ -4181,7 +4267,8 @@
           "role",
           "metadata",
           "budget_usd",
-          "budget_seconds"
+          "budget_seconds",
+          "requirements"
         ],
         "compare_revisions": [
           "key",
@@ -4207,7 +4294,8 @@
           "metadata",
           "reflection",
           "retain",
-          "used_versions"
+          "used_versions",
+          "summary"
         ],
         "get": [
           "run_id"
@@ -4599,6 +4687,7 @@
     "INVALID_RESPONSE_CODE",
     "IdempotentConflict",
     "LOOM_TOOL_SPECS",
+    "Locked",
     "LoomError",
     "NETWORK_ERROR_CODE",
     "NotAppliedError",

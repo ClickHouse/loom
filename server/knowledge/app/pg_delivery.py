@@ -11,6 +11,7 @@ itself.
 from __future__ import annotations
 
 import logging
+from collections import defaultdict
 
 from server.core import ch_errors, org_registry, pg_lease
 from server.core.error_summary import error_summary
@@ -40,6 +41,7 @@ async def publish_due(limit: int) -> tuple[int, int, int]:
         return 0, 0, 0
     claims, deadline = await pg_documents.claim_due(limit, refused=refused)
     published = failed = 0
+    delivered: dict[str, list[tuple[str, str]]] = defaultdict(list)
     for i, d in enumerate(claims):
         if not org_registry.takes_work(d.org, refused):
             continue
@@ -60,8 +62,22 @@ async def publish_due(limit: int) -> tuple[int, int, int]:
             await _count_failure(d, cause)
             continue
         await pg_documents.complete(d.org, d.namespace, d.source_uri, d.version, token=d.token)
+        delivered[d.org].append((d.namespace, d.source_uri))
         published += 1
+    await _focus_anchors(delivered)
     return len(claims), published, failed
+
+
+async def _focus_anchors(delivered: dict[str, list[tuple[str, str]]]) -> None:
+    """Ask the anchor reconcile to parse what was delivered: a document a request did not
+    publish ran none of its write's effects, so its anchors and marks are behind it."""
+    from server.knowledge.app import anchor_reconcile
+
+    for org, docs in delivered.items():
+        try:
+            await anchor_reconcile.focus(org, documents=docs)
+        except Exception as e:  # noqa: BLE001 — the reconcile's own paging reaches them later
+            log.warning("knowledge_pg_delivery: anchor focus not written (%s)", error_summary(e))
 
 
 async def _count_failure(d: pg_documents.Delivery, cause: BaseException) -> None:

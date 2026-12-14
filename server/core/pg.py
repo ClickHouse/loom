@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import contextvars
+import functools
 import json
 import logging
 import os
@@ -32,9 +33,17 @@ from contextlib import AbstractAsyncContextManager, asynccontextmanager, context
 from typing import Any, Literal
 from uuid import UUID
 
-from server.core import provider_process, request_work, retirement, write_deadline, write_stamps
+from server.core import (
+    provider_process,
+    request_work,
+    retirement,
+    tenant_pool,
+    write_deadline,
+    write_stamps,
+)
 from server.core.error_summary import error_summary
 from server.core.errors import LoomServerError, OverloadedError
+from server.core.tenant_pool import TenantPool, no_reserve
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -52,7 +61,12 @@ _state_pid = os.getpid()
 def _check_process() -> None:
     global _state_pid
     if _state_pid != os.getpid():
-        if _pools or any(lock.locked() for lock in _opening.values()) or _closing:
+        if (
+            _pools
+            or any(lock.locked() for lock in _opening.values())
+            or _closing
+            or any(_idle_locks_by_loop.values())
+        ):
             raise retirement.ProcessStopping("Inherited Postgres ownership cannot be reused")
         _state_pid = os.getpid()
 
@@ -75,9 +89,15 @@ def _opening_scope() -> Iterator[retirement.RetirementGate]:
 
 
 def authority_state_present() -> bool:
-    """Cached or unfinished authority ownership, never evidence of remote absence."""
+    """Cached or unfinished authority ownership, never evidence of remote absence: an idle
+    lock session (`lock_session`) counts too."""
     _check_process()
-    return bool(_pools or any(lock.locked() for lock in _opening.values()) or _closing)
+    return bool(
+        _pools
+        or any(lock.locked() for lock in _opening.values())
+        or _closing
+        or any(_idle_locks_by_loop.values())
+    )
 
 
 class PostgresUnavailableError(LoomServerError):
@@ -102,6 +122,8 @@ class PostgresRefusedError(LoomServerError):
 
     def __init__(self, e: BaseException) -> None:
         self.sqlstate: str | None = getattr(e, "sqlstate", None) or None
+        # For a caller that answers a broken unique key by which key it is.
+        self.constraint: str = getattr(e, "constraint_name", None) or ""
         named = [
             f"{part} {value}"
             for part in ("constraint", "table", "column")
@@ -123,38 +145,35 @@ class PgSessionBusyError(OverloadedError):
     stayed open for as long as the task may wait (`acquire_wait_s`)."""
 
 
-class _Places:
-    """One place per connection a pool or a session class may open, with counts of those
-    in use and of the tasks waiting."""
-
-    def __init__(self, size: int) -> None:
-        self.in_use = 0
-        self.waiters = 0
-        self._free = asyncio.Semaphore(size)
-
-    async def enter(self, timeout_s: float | None) -> bool:
-        """Take a place within `timeout_s` seconds (None: however long it takes)."""
-        self.waiters += 1
-        try:
-            async with asyncio.timeout(timeout_s):
-                await self._free.acquire()
-        except TimeoutError:
-            return False
-        finally:
-            self.waiters -= 1
-        self.in_use += 1
-        return True
-
-    def leave(self) -> None:
-        self.in_use -= 1
-        self._free.release()
+# not a setting: the connections a web process opens beside pg_pool_max_size for the pool's
+# tenant reserve (`server.core.tenant_pool`), two since one request holds two at once
+RESERVED_CONNECTIONS = 2
 
 
-# Per event loop, as the pools are: the pool's places, and each session class's.
-_pool_places_by_loop: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, _Places] = (
+def _reserved_now() -> int:
+    """The pool's reserved connections in force: none while LOOM_TENANT_POOL_RESERVE is 0,
+    and none in the workers child or a command, where no request runs."""
+    return RESERVED_CONNECTIONS if tenant_pool.reserve_fraction() > 0 else 0
+
+
+def _pool_size() -> int:
+    """The pool's places: pg_pool_max_size, and the reserved ones beside it."""
+    return settings.pg_pool_max_size + _reserved_now()
+
+
+# Per event loop, as the pools are: the pool's places, one per connection it may open, and
+# each session class's. The pool's are keyed by the request's org and keep the reserved
+# connections for light orgs (a floor of two); the session classes keep no reserve, so
+# theirs count no key.
+_pool_places_by_loop: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, TenantPool] = (
     weakref.WeakKeyDictionary()
 )
-_class_places_by_loop: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, dict[str, _Places]] = (
+_class_places_by_loop: weakref.WeakKeyDictionary[
+    asyncio.AbstractEventLoop, dict[str, TenantPool]
+] = weakref.WeakKeyDictionary()
+# Per event loop, the lock sessions kept idle for the next source write (`lock_session`),
+# oldest first; each keeps the short place it opened on.
+_idle_locks_by_loop: weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, list[_IdleLock]] = (
     weakref.WeakKeyDictionary()
 )
 # Refusals by kind (pool, short, long, proof) since the process started.
@@ -172,7 +191,7 @@ class _Reservation:
     """A saga's long session place (`reserve_long`), which its steps open in turn. The
     place is given back once the saga lets go of it and no step's session is open."""
 
-    def __init__(self, places: _Places) -> None:
+    def __init__(self, places: TenantPool) -> None:
         self.places = places
         self.held = True
         self.open = False
@@ -180,12 +199,12 @@ class _Reservation:
     def let_go(self) -> None:
         self.held = False
         if not self.open:
-            self.places.leave()
+            self.places.give()
 
     def session_closed(self) -> None:
         self.open = False
         if not self.held:
-            self.places.leave()
+            self.places.give()
 
 
 _reserved: contextvars.ContextVar[_Reservation | None] = contextvars.ContextVar(
@@ -229,11 +248,13 @@ def acquire_wait_s() -> float:
     return settings.pg_statement_timeout_ms / 1000
 
 
-def _pool_places() -> _Places:
+def _pool_places() -> TenantPool:
     loop = asyncio.get_running_loop()
     places = _pool_places_by_loop.get(loop)
     if places is None:
-        places = _pool_places_by_loop[loop] = _Places(settings.pg_pool_max_size)
+        places = _pool_places_by_loop[loop] = TenantPool(
+            _pool_size, reserve=lambda _size: _reserved_now(), floor=2
+        )
     return places
 
 
@@ -246,32 +267,43 @@ def _class_caps() -> dict[str, int]:
     }
 
 
-def _class_places(session_class: str) -> _Places:
+def _class_cap(session_class: str) -> int:
+    return _class_caps()[session_class]
+
+
+def _class_places(session_class: str) -> TenantPool:
     loop = asyncio.get_running_loop()
     classes = _class_places_by_loop.get(loop)
     if classes is None:
         classes = _class_places_by_loop[loop] = {
-            name: _Places(cap) for name, cap in _class_caps().items()
+            name: TenantPool(functools.partial(_class_cap, name), reserve=no_reserve)
+            for name in _class_caps()
         }
     return classes[session_class]
 
 
 def pool_reading() -> dict[str, Any]:
-    """This process's pooled connections (`in_use`, `idle`, `size`, `max`, `waiters`),
-    its dedicated sessions by class (`dedicated`: `{class: {"in_use": n, "max": cap}}`)
-    and its refusals by kind (`overloaded_total`): a snapshot, no store touched."""
+    """This process's pooled connections (`in_use`, `idle`, `size`, `max`, `waiters`), its
+    dedicated sessions by class (`dedicated`: each class's `in_use`, `max` and `idle_locks`,
+    the idle lock sessions inside `in_use`, short only) and its refusals by kind
+    (`overloaded_total`): a snapshot, no store touched."""
     pools = list(_pools.values())
     pooled = list(_pool_places_by_loop.values())
     classes = list(_class_places_by_loop.values())
     caps = _class_caps()
+    idle_locks = sum(len(stack) for stack in _idle_locks_by_loop.values())
     return {
         "in_use": sum(p.in_use for p in pooled),
         "waiters": sum(p.waiters for p in pooled),
         "idle": sum(p.get_idle_size() for p in pools),
         "size": sum(p.get_size() for p in pools),
-        "max": settings.pg_pool_max_size,
+        "max": _pool_size(),
         "dedicated": {
-            name: {"in_use": sum(c[name].in_use for c in classes), "max": cap}
+            name: {
+                "in_use": sum(c[name].in_use for c in classes),
+                "max": cap,
+                "idle_locks": idle_locks if name == "short" else 0,
+            }
             for name, cap in caps.items()
         },
         "overloaded_total": dict(_overloaded),
@@ -431,7 +463,10 @@ async def _pool_for_loop() -> Any:
                 pool = await asyncpg.create_pool(
                     settings.pg_dsn,
                     min_size=settings.pg_pool_min_size,
-                    max_size=settings.pg_pool_max_size,
+                    # A server process can open the 2 reserved connections; its places use
+                    # them only while LOOM_TENANT_POOL_RESERVE is above 0.
+                    max_size=settings.pg_pool_max_size
+                    + (RESERVED_CONNECTIONS if tenant_pool.serving() else 0),
                     connect=_pool_connect,
                     server_settings={
                         **_session_settings(settings.pg_statement_timeout_ms),
@@ -467,8 +502,9 @@ async def _acquire(pool: Any) -> AsyncIterator[Any]:
     its failure is an outage."""
     _check_process()
     places = _pool_places()
+    key = tenant_pool.current_key()
     started = time.monotonic()
-    if not await places.enter(acquire_wait_s()):
+    if not await places.enter(acquire_wait_s(), key):
         # A wait that got no connection counts too: it is what an exhausted pool costs.
         request_work.note_pg_wait((time.monotonic() - started) * 1000)
         _overloaded["pool"] += 1
@@ -489,16 +525,16 @@ async def _acquire(pool: Any) -> AsyncIterator[Any]:
                 with suppress(BaseException):
                     _terminate(conn)
                 with suppress(BaseException):
-                    await _release(pool, conn, places)  # gives the place back
+                    await _release(pool, conn, places, key)  # gives the place back
                 raise
     except BaseException:
         if conn is None:
-            places.leave()
+            places.give(key)
         raise
     try:
         yield conn
     finally:
-        await _release(pool, conn, places)
+        await _release(pool, conn, places, key)
 
 
 # Postgres ends a session whose client vanished within about a minute, idle or
@@ -519,6 +555,10 @@ def _session_settings(statement_timeout_ms: int) -> dict[str, str]:
         "default_transaction_isolation": "read committed",
         "statement_timeout": str(statement_timeout_ms),
         "idle_in_transaction_session_timeout": idle_timeout_ms(),
+        # Loom's statements are index lookups that run in milliseconds. One that binds a
+        # few hundred tuples is estimated past `jit_above_cost`, and compiling it would
+        # take longer than running it, on every execution.
+        "jit": "off",
         **DEAD_CLIENT_CHECKS,
     }
 
@@ -530,25 +570,38 @@ def idle_timeout_ms() -> str:
 
 
 def idle_across_ch_read_ms() -> int:
-    """How long a transaction may sit idle while one ClickHouse read runs: every attempt
-    the client makes of it (`ch_replica_bound_retries` more after the first, each up to
-    the read timeout) and 10 s for its reconnects, never below the pool's own limit; 0
-    (none) when reads are unbounded. A process that stops mid-transaction then releases
-    its locks within that time."""
+    """`idle_across_ch_ms` for one ClickHouse read."""
+    return idle_across_ch_ms(reads=1)
+
+
+def idle_across_ch_ms(*, reads: int = 0, writes: int = 0) -> int:
+    """How long a transaction may sit idle while `reads` ClickHouse reads and `writes`
+    inserts run one after another: every attempt the client makes of each
+    (`ch_replica_bound_retries` more after the first, each up to its class's timeout) and
+    10 s for its reconnects, never below the pool's own limit; 0 (none) when a class they
+    use is unbounded. A process that stops mid-transaction then releases its locks within
+    that time."""
     from server.core.ch import class_timeout_s
 
-    read_s = class_timeout_s("read")
-    if read_s <= 0:
-        return 0
     attempts = 1 + settings.ch_replica_bound_retries
-    return max(int(idle_timeout_ms()), int((read_s * attempts + 10) * 1000))
+    total_s = 0.0
+    for cls, calls in (("read", reads), ("write", writes)):
+        if not calls:
+            continue
+        timeout_s = class_timeout_s(cls)
+        if timeout_s <= 0:
+            return 0
+        total_s += calls * (timeout_s * attempts + 10)
+    return max(int(idle_timeout_ms()), int(total_s * 1000))
 
 
 def _pool_close_task() -> tuple[Any, asyncio.Task[Any]] | None:
     _check_process()
     loop = asyncio.get_running_loop()
-    if any(owner is not loop for owner in (*_pools, *_closing)) or any(
-        owner is not loop and lock.locked() for owner, lock in _opening.items()
+    if (
+        any(owner is not loop for owner in (*_pools, *_closing))
+        or any(owner is not loop and lock.locked() for owner, lock in _opening.items())
+        or any(owner is not loop and stack for owner, stack in _idle_locks_by_loop.items())
     ):
         raise retirement.ProcessStopping("Another event loop still owns Postgres state")
     pool = _pools.get(loop)
@@ -567,6 +620,7 @@ def _pool_close_task() -> tuple[Any, asyncio.Task[Any]] | None:
 
 
 def _forget_pool() -> None:
+    _drop_idle_locks()
     loop = asyncio.get_running_loop()
     _pools.pop(loop, None)
     _pool_places_by_loop.pop(loop, None)
@@ -575,7 +629,10 @@ def _forget_pool() -> None:
 
 
 async def close_pool() -> None:
-    """Reversible close; retain an unfinished or failed close for its next owner."""
+    """Reversible close; retain an unfinished or failed close for its next owner. This
+    loop's idle lock sessions end first, on a loop with no pool too."""
+    _check_process()
+    _drop_idle_locks()
     owned = _pool_close_task()
     if owned is not None:
         pool, task = owned
@@ -595,7 +652,10 @@ async def close_pool() -> None:
 
 
 async def close_pool_until(*, end: float) -> bool:
-    """The terminal owner keeps one close child through its actual completion."""
+    """The terminal owner keeps one close child through its actual completion. This loop's
+    idle lock sessions end first, on a loop with no pool too."""
+    _check_process()
+    _drop_idle_locks()
     owned = _pool_close_task()
     if owned is None:
         return True
@@ -735,11 +795,14 @@ async def connection() -> AsyncIterator[Any]:
         try:
             yield conn
         except BaseException as e:
+            # A failover: no idle lock session from before it is reused either.
             if _read_only(e):
                 _terminate(conn)
+                _drop_idle_locks()
                 await pool.expire_connections()
             elif _connection_lost(e):
                 _terminate(conn)
+                _drop_idle_locks()
             raise
 
 
@@ -752,6 +815,14 @@ def _lost(conn: Any) -> bool:
         return bool(conn.is_closed())
     except asyncpg.InterfaceError:
         return True
+
+
+def raise_if_unavailable_on(conn: Any, e: Exception, *, committing: bool = False) -> None:
+    """`transaction`'s answer for `e`, raised in a transaction the caller runs itself on
+    `conn` (a dedicated session's): 503 POSTGRES_UNAVAILABLE for an error a retry may
+    clear or a lost connection, `outcome_unknown` when `committing`; otherwise the
+    caller re-raises `e`."""
+    _raise_if_unavailable(e, lost=_lost(conn), outcome_unknown=committing)
 
 
 def _terminate(conn: Any) -> None:
@@ -840,11 +911,11 @@ async def close_owned(conn: Any, *, end: float) -> None:
     await _wait_owned(closing, end=end, abort=lambda: _terminate(conn))
 
 
-async def _release(pool: Any, conn: Any, places: _Places) -> None:
+async def _release(pool: Any, conn: Any, places: TenantPool, key: str) -> None:
     """Back to the pool within a bound (a statement in flight is cancelled and an open
     transaction rolled back, or asyncpg closes the connection), never changing the block's
-    outcome; the pool's place is given back once the release ends, after a cancel too."""
-    await _finish(_return(pool, conn), places.leave)
+    outcome; `key`'s place is given back once the release ends, after a cancel too."""
+    await _finish(_return(pool, conn), functools.partial(places.give, key))
 
 
 async def _return(pool: Any, conn: Any) -> None:
@@ -1012,7 +1083,7 @@ async def retirement_settled(
             return error
 
     task = asyncio.create_task(verify())
-    task.add_done_callback(lambda _: proof.leave())
+    task.add_done_callback(lambda _: proof.give())
     try:
         return (
             await _wait_owned(
@@ -1035,7 +1106,7 @@ def dedicated(
     """A connection of its own, outside the pool, with no client timeout and no server
     statement timeout unless `statement_timeout_ms` asks for one: for work that runs as
     long as it takes (migrations, an erasure's deletes), and for a session the pool must
-    not hold (a source write's advisory lock).
+    not hold (a recount's advisory lock; a source write's is on `lock_session`).
     A CLI process's first one checks the deployment (`expect_deployment`).
     `statement_timeout_ms` bounds its statements as a startup value (a RESET ALL keeps
     it); `marked` False leaves the tenancy marker out (`loom doctor` reads a session
@@ -1050,8 +1121,10 @@ def dedicated(
 
 
 def migration_session() -> AbstractAsyncContextManager[Any]:
-    """The boot migration's session: a `long` place it waits for however long it takes,
-    since a booting process serves nothing yet and holds no other long place."""
+    """A booting process's session for its migrations and its copy of the regression
+    suites (`server/knowledge/app/suites_boot.py`): a `long` place it waits for however
+    long it takes, since a booting process serves nothing yet and holds no other long
+    place."""
     return _session(statement_timeout_ms=0, marked=True, session_class="long", timeout_s=None)
 
 
@@ -1073,12 +1146,14 @@ async def _session(
         give_back: Callable[[], None] = reservation.session_closed
     else:
         places = _class_places(session_class)
+        if session_class == "short":
+            _make_room(places)
         if not await places.enter(timeout_s):
             _overloaded[session_class] += 1
             raise PgSessionBusyError(
                 f"every {session_class} Postgres session of this process is open"
             )
-        give_back = places.leave
+        give_back = places.give
     try:
         conn = await connect_dedicated(statement_timeout_ms=statement_timeout_ms, marked=marked)
     except BaseException:
@@ -1105,6 +1180,171 @@ async def _close(conn: Any) -> None:
         await conn.close(timeout=_RELEASE_TIMEOUT_S)
     except (OSError, asyncpg.PostgresError, asyncpg.InterfaceError) as e:
         log.warning("Postgres connection not closed cleanly (%s); aborted", error_summary(e))
+
+
+# not a setting: an idle lock session lives as long as an idle pooled connection does
+_LOCK_IDLE_LIFETIME_S = 300.0
+# not a setting: one round trip on a live backend, so it trips only on a dead reused session
+_LOCK_FIRST_STATEMENT_TIMEOUT_S = 1.0
+
+
+class LockSession:
+    """A session for a source write's advisory lock (`lock_session`). `first_timeout_s`
+    bounds its first statement. The caller sets `dirty` while its own lock statements run: a
+    session cut off in them may hold a lock, so its release terminates it."""
+
+    def __init__(self, conn: Any, *, reused: bool) -> None:
+        self.conn = conn
+        self.reused = reused
+        self.first_timeout_s = (
+            _LOCK_FIRST_STATEMENT_TIMEOUT_S if reused else settings.pg_statement_timeout_ms / 1000
+        )
+        self.dirty = False
+        self.stacked = False
+
+    def stale(self, e: BaseException) -> bool:
+        """Whether `e`, raised by a reused session's first statement, says the session is
+        gone. A timeout counts: a failover can leave an idle socket with no reset."""
+        return self.reused and (isinstance(e, TimeoutError) or _connection_lost(e))
+
+
+class _IdleLock:
+    """A lock session kept idle on its short place, until a take, its lifetime, the server
+    ending it, a task that needs its place or a failover signal (`_drop_idle`)."""
+
+    def __init__(self, conn: Any, places: TenantPool, stack: list[_IdleLock]) -> None:
+        self.conn, self.places, self.stack = conn, places, stack
+        self.timer: asyncio.TimerHandle | None = None
+
+    def ended(self, _conn: Any) -> None:
+        _drop_idle(self, end=True)
+
+
+def _drop_idle(entry: _IdleLock, *, end: bool) -> None:
+    """Take `entry` off its idle stack if it is still there; with `end`, terminate its
+    session and give its place back. An idle session holds no lock (its release unlocked it
+    first), so it needs no graceful close and no wait."""
+    if entry not in entry.stack:
+        return
+    entry.stack.remove(entry)
+    if entry.timer is not None:
+        entry.timer.cancel()
+    entry.conn.remove_termination_listener(entry.ended)
+    if end:
+        _terminate(entry.conn)
+        entry.places.give()
+
+
+def _drop_idle_locks() -> None:
+    """End every idle lock session of this loop: on a failover signal, and when the loop's
+    Postgres state is closed or forgotten."""
+    for entry in list(_idle_locks_by_loop.get(asyncio.get_running_loop(), ())):
+        _drop_idle(entry, end=True)
+
+
+def _make_room(places: TenantPool) -> None:
+    """End the oldest idle lock session when every short place is taken, so a task that
+    needs one never waits behind a session doing nothing."""
+    stack = _idle_locks_by_loop.get(asyncio.get_running_loop())
+    if stack and places.full():
+        _drop_idle(stack[0], end=True)
+
+
+def _take_idle() -> _IdleLock | None:
+    """The idle lock session this loop used last, off the stack; one the server ended is
+    dropped on the way, since its termination listener runs only on a later loop turn."""
+    stack = _idle_locks_by_loop.get(asyncio.get_running_loop(), [])
+    while stack:
+        entry = stack[-1]
+        lost = _lost(entry.conn)
+        _drop_idle(entry, end=lost)
+        if not lost:
+            return entry
+    return None
+
+
+def _keep_idle(conn: Any, places: TenantPool) -> None:
+    loop = asyncio.get_running_loop()
+    stack = _idle_locks_by_loop.setdefault(loop, [])
+    entry = _IdleLock(conn, places, stack)
+    entry.timer = loop.call_later(
+        _LOCK_IDLE_LIFETIME_S, functools.partial(_drop_idle, entry, end=True)
+    )
+    conn.add_termination_listener(entry.ended)
+    stack.append(entry)
+
+
+@asynccontextmanager
+async def lock_session(*, fresh: bool = False) -> AsyncIterator[LockSession]:
+    """A session outside the pool for a source write's advisory lock: the idle one this loop
+    used last, or a new one on a short place, opened and refused as `dedicated` opens one.
+    Its release, after a cancel too, ends every advisory lock on it with
+    pg_advisory_unlock_all and keeps it idle on its place for the next write, for
+    `_LOCK_IDLE_LIFETIME_S` at most. It closes the session instead when a task waits for a
+    short place, and terminates it when it is `dirty` or the unlock fails. `fresh`, after a
+    reused session went stale, ends every idle session too, as one from before the same
+    failover, and opens a new one."""
+    _check_process()
+    _check_unsealed(retirement.get_gate())
+    if fresh:
+        _drop_idle_locks()
+    entry = None if fresh else _take_idle()
+    if entry is not None:
+        session, places = LockSession(entry.conn, reused=True), entry.places
+    else:
+        places = _class_places("short")
+        if not await places.enter(acquire_wait_s()):
+            _overloaded["short"] += 1
+            raise PgSessionBusyError("every short Postgres session of this process is open")
+        try:
+            conn = await connect_dedicated()
+        except BaseException as e:
+            places.give()
+            if isinstance(e, Exception):
+                _drop_idle_locks()  # a failed connect is a failover signal too
+            raise
+        session = LockSession(conn, reused=False)
+
+    def ended() -> None:
+        if not session.stacked:
+            places.give()
+
+    try:
+        yield session
+    finally:
+        await _finish(_release_lock(session, places), ended)
+
+
+async def _release_lock(session: LockSession, places: TenantPool) -> None:
+    """Unlock, then keep the session idle, or close it when a task waits for its place. The
+    unlock and the close are steps of one task, so a close never runs under the unlock; a
+    session that may still hold a lock is terminated."""
+    import asyncpg
+
+    conn = session.conn
+    if session.dirty or retirement.get_gate().pg_sealed:
+        _terminate(conn)
+        return
+    try:
+        await conn.execute("SELECT pg_advisory_unlock_all()", timeout=_RELEASE_TIMEOUT_S)
+    except (
+        OSError,
+        asyncpg.PostgresError,
+        asyncpg.InterfaceError,
+        asyncpg.exceptions.InternalClientError,
+    ) as e:
+        log.warning("Postgres lock session not unlocked (%s); terminated", error_summary(e))
+        _terminate(conn)
+        return
+    except BaseException:
+        _terminate(conn)
+        raise
+    # Read again: retirement may have sealed the gate and dropped the stack under the unlock.
+    if _lost(conn) or retirement.get_gate().pg_sealed or places.waiters:
+        await _close(conn)
+        return
+    _keep_idle(conn, places)
+    session.stacked = True
 
 
 @asynccontextmanager
@@ -1416,6 +1656,32 @@ KNOWLEDGE_LOCK_KEY = "hashtextextended('loom.knowledge/' || $1::text || '/' || $
 # a source write holds it for the length of `sources_lease`, and a live source frame
 # holds it shared, so no source change commits while a frame is handed off.
 SOURCES_LOCK_KEY = "hashtextextended('loom.sources/' || $1::text || '/' || $2::text, 0)"
+
+
+async def lock_suites(
+    conn: Any,
+    org: str,
+    namespaces: list[str],
+    *,
+    exclusive: bool,
+    client_s: float | None = None,
+) -> None:
+    """The advisory lock of each of `namespaces`' regression suites, to the end of the
+    transaction. A result or draft write and a page of the boot's copy hold it shared, so
+    they do not wait for each other; a publish and an erasure hold it exclusive, so no
+    write of the namespace commits beside them. One per distinct key, in ascending key
+    order, so two holders of several never wait in a cycle."""
+    fn = "pg_advisory_xact_lock" if exclusive else "pg_advisory_xact_lock_shared"
+    keys = await conn.fetch(
+        "SELECT DISTINCT hashtextextended('loom.suites/' || $1::text || '/' || n, 0) AS k "
+        "FROM unnest($2::text[]) AS n ORDER BY k",
+        org,
+        namespaces,
+        timeout=client_s,
+    )
+    for row in keys:
+        await conn.execute(f"SELECT {fn}($1::bigint)", row["k"], timeout=client_s)
+
 
 # The advisory lock of a policy scope (`k.org`, `k.scope`), one key per scope.
 POLICY_LOCK_KEY = "hashtextextended('loom.policy/' || k.org || '/' || k.scope, 0)"

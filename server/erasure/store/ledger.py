@@ -13,6 +13,7 @@ from server.core.naming import reserved_name_sql
 from server.core.repo_base import _CHClient, _default_client
 from server.erasure.domain.failure_reason import ABANDONED_REASON_PREFIX, REPLAY_PENDING_REASON
 from server.erasure.domain.ledger_sql import (
+    LIVE_LEDGER_DAYS,
     LIVE_SESSION_ROWS,
     UNFINISHED_REACHING,
     UNFINISHED_SINCE,
@@ -36,7 +37,7 @@ from server.erasure.store.rows import (
 # refuse source adds. Its session bound keeps the recovery worker from resuming a straggler
 # `in_progress` checkpoint of a completed session saga, which would purge turns written to
 # the session after the delete.
-LIVE_LEDGER = "requested_at > now() - INTERVAL 89 DAY AND " + LIVE_SESSION_ROWS
+LIVE_LEDGER = f"requested_at > now() - INTERVAL {LIVE_LEDGER_DAYS} DAY AND {LIVE_SESSION_ROWS}"
 
 # A saga that will still run: queued, in progress, or failed and awaiting the recovery
 # worker (not abandoned, not waiting for a replay). Takes `abandoned` and `pending`.
@@ -340,13 +341,13 @@ async def unfinished_reaching(
     """The erasures unfinished since `since_s` that may reach a row of `namespace`: its own,
     the user scopes of `user_id` (of every user when None), and every other scope, which
     the caller parses (namespace lists). `skip_abandoned` leaves out a saga the recovery
-    worker gave up on; resumed, it is `in_progress` again. Each row has `scope_type`,
-    `scope_value` and `purge`."""
+    worker gave up on; resumed, it is `in_progress` again. Each row has `scope_type` and
+    `scope_value`."""
     ch = ch or _default_client()
     with sequential_reads():
         return await ch.query_all(
             f"""
-            SELECT scope_type, scope_value, purge
+            SELECT scope_type, scope_value
             FROM loom.erasure_requests FINAL
             WHERE {UNFINISHED_REACHING}
             """,
@@ -373,6 +374,25 @@ async def open_namespace_erasures(org: str, *, ch: _CHClient | None = None) -> l
                 "pending": REPLAY_PENDING_REASON,
             },
         )
+
+
+async def open_user_erasures(org: str, *, ch: _CHClient | None = None) -> list[str]:
+    """The users of the org whose erasure will still run (`WILL_RUN`). Read with
+    sequential consistency: a step that judges what another user's rows hold must see an
+    erasure another replica just registered."""
+    ch = ch or _default_client()
+    with sequential_reads():
+        rows = await ch.query_all(
+            "SELECT DISTINCT scope_value AS user_id FROM loom.erasure_requests FINAL "
+            "WHERE org = {org:String} AND " + LIVE_LEDGER + " "
+            "AND scope_type = 'user_id' AND " + WILL_RUN,
+            params={
+                "org": org,
+                "abandoned": ABANDONED_REASON_PREFIX,
+                "pending": REPLAY_PENDING_REASON,
+            },
+        )
+    return [str(r["user_id"]) for r in rows]
 
 
 async def open_session_sagas(
@@ -458,6 +478,28 @@ async def completed_since(point: datetime, *, ch: _CHClient | None = None) -> li
         + " "
         "ORDER BY requested_at, org, id",
         params={"point": point.replace(microsecond=0)},
+    )
+    return [dict(r) for r in rows]
+
+
+async def stopped_since(point: datetime, *, ch: _CHClient | None = None) -> list[dict[str, Any]]:
+    """The erasures a Postgres restore's reconcile neither runs again nor requeues whose
+    captures may have recorded refusals after `point`: those abandoned (out of attempts)
+    since the point, and every one a replay left pending (REPLAY_PENDING_REASON), whose
+    row is written before the steps it runs. Oldest first."""
+    ch = ch or _default_client()
+    stopped = (
+        "status = 'failed' AND (failure_reason = {pending:String} OR "
+        "(startsWith(failure_reason, {abandoned:String}) "
+        "AND last_checkpoint_at >= {point:DateTime}))"
+    )
+    rows = await ch.query_all(
+        f"{_LEDGER_ROW}WHERE {stopped} AND {LIVE_LEDGER} ORDER BY requested_at, org, id",
+        params={
+            "point": point.replace(microsecond=0),
+            "abandoned": ABANDONED_REASON_PREFIX,
+            "pending": REPLAY_PENDING_REASON,
+        },
     )
     return [dict(r) for r in rows]
 

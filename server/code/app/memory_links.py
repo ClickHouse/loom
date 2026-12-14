@@ -12,8 +12,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Sequence
-from dataclasses import dataclass
+from collections.abc import Iterable, Mapping, Sequence
+from dataclasses import dataclass, replace
 from itertools import batched
 from typing import Any
 
@@ -38,6 +38,7 @@ from server.code.domain.index.repos import (
     repo_for_namespace,
     repo_members,
 )
+from server.code.domain.index.state import StateEntry
 from server.code.store.index import CodeRepo
 from server.code.store.index.files import GLOB_PREFIXES_MAX
 from server.settings import settings
@@ -324,14 +325,43 @@ async def candidates(
     names: list[str] | None = None,
     qualified_names: list[str] | None = None,
 ) -> list[Definition]:
-    """Indexed tree-sitter definitions by bare name or qualified name, with their lines
-    and kind: where to look, to be confirmed with `parsed`."""
+    """Indexed tree-sitter definitions by bare name or qualified name, with their kind
+    and the lines of every overload of a name in a file (the first start, the last end):
+    where to look, to be confirmed with `parsed`."""
     rows = await CodeRepo().parser_definitions(
         org, namespace, names=names, qualified_names=qualified_names
     )
-    unique = {(str(r["path"]), str(r["qualified_name"])): r for r in rows}
-    return [
-        Definition(
+    return _definitions(rows)
+
+
+async def symbol_definitions(
+    org: str, namespace: str, mention: str, *, file: str, limit: int
+) -> tuple[list[Definition], bool]:
+    """The definitions `mention` names (`anchor.names_symbol`), of `file` unless it is ''
+    (`anchor.path_matches`), in (path, qualified_name) order from a read of at most
+    `limit` rows, and whether the read held more: a definition that names it was not
+    read."""
+    rows, cut = await CodeRepo().symbol_definitions(org, namespace, mention, file=file, limit=limit)
+    return _definitions(rows), cut
+
+
+async def file_candidates(
+    org: str, namespace: str, path: str, *, names: list[str], qualified_names: list[str]
+) -> list[Definition]:
+    """`candidates` defined in `path`, read from that file's rows alone: a bare name the
+    whole repository defines costs what its definitions in `path` cost."""
+    rows = await CodeRepo().file_parser_definitions(
+        org, namespace, path, names=names, qualified_names=qualified_names
+    )
+    return _definitions(rows)
+
+
+def _definitions(rows: Iterable[Mapping[str, Any]]) -> list[Definition]:
+    """One definition per (path, qualified_name) of `rows`, in their order, spanning its
+    overloads."""
+    unique: dict[tuple[str, str], Definition] = {}
+    for r in rows:
+        d = Definition(
             path=str(r["path"]),
             qualified_name=str(r["qualified_name"]),
             name=str(r.get("name") or ""),
@@ -340,8 +370,29 @@ async def candidates(
             end_line=int(r.get("end_line") or 0),
             kind=str(r.get("kind") or ""),
         )
-        for r in unique.values()
-    ]
+        held = unique.get((d.path, d.qualified_name))
+        if held is not None:
+            d = replace(
+                d,
+                start_line=min(held.start_line, d.start_line),
+                end_line=max(held.end_line, d.end_line),
+            )
+        unique[(d.path, d.qualified_name)] = d
+    return list(unique.values())
+
+
+@dataclass(frozen=True)
+class IndexedFile:
+    """A file as the index holds it: its blob and the commit it was parsed at."""
+
+    blob_sha: str
+    indexed_commit: str
+
+
+async def indexed_files(org: str, namespace: str, paths: list[str]) -> dict[str, IndexedFile]:
+    """Each live indexed file of `paths`; a file the index does not hold is absent."""
+    rows = await CodeRepo().file_rows_for_paths(org, namespace, paths)
+    return {p: IndexedFile(str(r["blob_sha"]), str(r["indexed_commit"])) for p, r in rows.items()}
 
 
 class ParseFailed(Exception):
@@ -560,6 +611,21 @@ async def set_checked_head(
     await CodeRepo().set_state(org, namespace, mark, head)
 
 
+def followed_trunks() -> set[tuple[str, str]]:
+    """(org, trunk namespace) of every configured repository this deployment indexes: a
+    trunk another Loom instance indexes has no mirror here, so no pass follows it."""
+    # One snapshot of the entries for the pass: deriving them costs a parse and a stat
+    # of every entry, and this runs on the event loop.
+    members: dict[tuple[str, str], list[RepoConfig]] = {}
+    for cfg in configured_repos():
+        members.setdefault((cfg.org, cfg.repo), []).append(cfg)
+    return {
+        (org, trunk.namespace)
+        for (org, repo), group in members.items()
+        if not externally_indexed(trunk := repo_members(org, repo, group)[0])
+    }
+
+
 async def unchecked_heads(
     ch: Any | None = None, *, mark: str = MEMORY_CHECKED
 ) -> dict[tuple[str, str], str]:
@@ -570,16 +636,7 @@ async def unchecked_heads(
     anchors, since this deployment keeps no mirror of it."""
     marks = await CodeRepo(ch).state_values_for_keys(["git_head", mark])
     checked = marks[mark]
-    # One snapshot of the entries for the pass: deriving them costs a parse and a stat
-    # of every entry, and this runs on the event loop.
-    members: dict[tuple[str, str], list[RepoConfig]] = {}
-    for cfg in configured_repos():
-        members.setdefault((cfg.org, cfg.repo), []).append(cfg)
-    trunks = {
-        (org, trunk.namespace)
-        for (org, repo), group in members.items()
-        if not externally_indexed(trunk := repo_members(org, repo, group)[0])
-    }
+    trunks = followed_trunks()
     return {
         entry: checked.get(entry, "")
         for entry, head in marks["git_head"].items()
@@ -618,3 +675,60 @@ async def link_cursor(name: str, *, namespace: str) -> str:
 
 async def set_link_cursor(name: str, value: str, *, namespace: str) -> None:
     await CodeRepo().set_state("", namespace, name, value)
+
+
+async def last_commits(
+    org: str, namespace: str, base: str, head: str, paths: Sequence[str]
+) -> dict[str, gitrepo.CommitRef]:
+    """path -> the newest first-parent commit of `base..head` that changed it (`base` ''
+    reads `head`'s history); {} without a mirror or when git cannot tell."""
+    cfg = repo_for_namespace(org, namespace)
+    if cfg is None or not head or not paths:
+        return {}
+    try:
+        return await gitrepo.last_commits(cfg.git_dir, base, head, paths)
+    except gitrepo.GitError as e:
+        log.warning(
+            "document anchors: commits of %s..%s in %s unread: %s", base, head, namespace, e
+        )
+        return {}
+
+
+async def index_states(
+    pairs: Sequence[tuple[str, str]], keys: Sequence[str]
+) -> dict[tuple[str, str], dict[str, StateEntry]]:
+    """(org, code namespace) -> its state rows of `keys`, for every pair, in one read."""
+    found = await CodeRepo().all_state_many(list(pairs))
+    wanted = set(keys)
+    return {pair: {k: v for k, v in state.items() if k in wanted} for pair, state in found.items()}
+
+
+async def state_rows_for_keys(
+    keys: Sequence[str],
+    ch: Any | None = None,
+    *,
+    pairs: Sequence[tuple[str, str]] | None = None,
+) -> tuple[dict[str, dict[tuple[str, str], StateEntry]], int]:
+    """key -> (org, code namespace) -> the `keys` rows of every trunk (value, detail and
+    version), or of the (org, code namespace) `pairs` only, and ClickHouse's clock in ns,
+    in one read."""
+    return await CodeRepo(ch).state_rows_for_keys(
+        list(keys), None if pairs is None else list(pairs)
+    )
+
+
+async def write_states(key: str, rows: Mapping[tuple[str, str], tuple[str, str]]) -> None:
+    """(org, code namespace) -> (value, detail): one state insert for many trunks."""
+    await CodeRepo().write_key_rows(key, dict(rows))
+
+
+async def worker_cursors(prefix: str, *, namespace: str) -> dict[str, str]:
+    """name -> value of a worker's non-empty cursors under `namespace` whose name starts
+    with `prefix`."""
+    return await CodeRepo().state_with_prefix("", namespace, prefix)
+
+
+async def delete_worker_cursors(names: Sequence[str], *, namespace: str) -> None:
+    """Every version of those cursors."""
+    if names:
+        await CodeRepo().delete_state_keys("", namespace, list(names))

@@ -683,6 +683,19 @@ def start_tracker_sources_refresher(ch: Any) -> asyncio.Task[None]:
     return asyncio.create_task(_loop(), name="loom-tracker-sources-refresh")
 
 
+async def probe_providers(ch: Any) -> None:
+    """The providers' boot checks, once the process is ready to serve: the provider
+    report, the vector capabilities and the similarity gates; none while the model work
+    gate is closed."""
+    from server.core.model_work_gate import get_model_work_gate
+
+    if get_model_work_gate().closed:
+        return
+    await provider_report()
+    await probe_vector_capabilities(ch)
+    await calibrate_similarity_gates()
+
+
 async def provider_report() -> None:
     """What the two providers resolved to, said once at boot.
 
@@ -851,9 +864,9 @@ def start_probe_listener() -> Listener | None:
 
 async def start_token_state() -> list[asyncio.Task[None]]:
     """Every process that verifies tokens loads the revocation snapshot, the
-    signing keyring, the end-user issuers' JWKS and the grant watermark at boot
-    and re-reads them on their cadence."""
-    from server.auth import end_user_keys, keyring, revocation
+    signing keyring and the grant watermark at boot and re-reads them on their cadence.
+    An issuer's keys are fetched at their first use (`server.auth.issuer_keys`)."""
+    from server.auth import keyring, revocation
     from server.core import grant_cache
     from server.core.ch import query_tag
 
@@ -863,11 +876,9 @@ async def start_token_state() -> list[asyncio.Task[None]]:
         await keyring.refresh()
     with query_tag("grant_cache.poll"):
         await grant_cache.poll()
-    await end_user_keys.refresh()
     return [
         revocation.start_refresh_loop(settings.jwt_revocation_cache_ttl_seconds),
         keyring.start_refresh_loop(),
-        end_user_keys.start_refresh_loop(),
         grant_cache.start_poll_loop(settings.acl_watermark_poll_seconds),
     ]
 

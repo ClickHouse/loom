@@ -31,6 +31,7 @@ export const VIEW_LOADERS = {
   "admin:usage": () => import("./admin/Spending"),
   "admin:agents": () => import("./admin/Agents"),
   "admin:users": () => import("./admin/Users"),
+  "admin:orgs": () => import("./admin/Orgs"),
   "admin:settings": () => import("./admin/DeploymentSettings"),
   "admin:transfers": () => import("./admin/Transfers"),
 } satisfies Record<View, () => Promise<unknown>>;

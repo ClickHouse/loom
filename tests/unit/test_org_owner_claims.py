@@ -702,14 +702,16 @@ class _Accounts:
             and (r["sso"] or (r["org"], r["namespace"]) in self.linked)
         ]
 
-    async def resolve(self, email: str) -> login.Identity | None:
-        rows = self._reached(email)
+    async def resolve(self, email: str, *, org: str = "") -> login.Identity | None:
+        rows = [r for r in self._reached(email) if not org or r["org"] == org]
         if not rows or len({r["org"] for r in rows}) > 1 or len({r["owner"] for r in rows}) > 1:
             return None
         return rows[0]["owner"], rows[0]["org"], sorted(r["namespace"] for r in rows), ["writer"]
 
-    async def reaching(self, email: str) -> list[tuple[str, str]]:
-        return [(r["org"], r["namespace"]) for r in self._reached(email)]
+    async def reaching(self, email: str, *, org: str = "") -> list[tuple[str, str]]:
+        return [
+            (r["org"], r["namespace"]) for r in self._reached(email) if not org or r["org"] == org
+        ]
 
     async def registry_row(self, org: str, namespace: str) -> dict[str, Any] | None:
         for r in self.rows:
@@ -739,7 +741,7 @@ def identities(monkeypatch: pytest.MonkeyPatch, names: _Names, cell_writes: _Cel
             kw["org"], kw["namespace"], kw["contact_email"], password=bool(kw["password_hash"])
         )
 
-    async def _revoke(token: str) -> None:
+    async def _revoke(token: str, **kw: Any) -> None:
         return None
 
     monkeypatch.setattr(self_signup, "provision_account", _provision)
@@ -832,7 +834,7 @@ async def test_an_idp_bind_whose_grant_fails_says_the_claim_is_spent_and_revokes
     async def _grant(org: str, subject: str) -> None:
         raise RuntimeError("Postgres is away")
 
-    async def _revoke(org: str, subject: str) -> None:
+    async def _revoke(org: str, subject: str, **kw: Any) -> None:
         revoked.append((org, subject))
 
     monkeypatch.setattr(org_admins, "grant", _grant)
@@ -1491,7 +1493,7 @@ def test_a_verified_link_creates_the_org_once_and_its_replay_counts_nothing(
     assert counted.rows == counts and created == [1]
     # No directory column holds the email or a hash of it.
     row = directory.rows["acme"]
-    assert "ann" not in str(row).lower()
+    assert all("ann" not in value.lower() for value in row.values() if isinstance(value, str))
     assert hashlib.sha256(b"ann@x.com").digest() not in row.values()
     found = asyncio.run(directory.claimable("acme"))
     assert found is not None and found.admits(claim, "ann@x.com")

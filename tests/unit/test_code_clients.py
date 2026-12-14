@@ -35,7 +35,7 @@ def test_the_hook_clients_are_the_first_six_ids():
         assert client.id == cid
         assert client.label == clients.CLIENT_LABELS[cid]
         assert client.judged_tools, cid
-        assert client.mcp_attributed in {"session", "client", "none"}
+        assert client.mcp_attributed in {"session", "client", "header", "none"}
     assert not clients.HOOK_CLIENTS["claude-code"].experimental
     assert not clients.HOOK_CLIENTS["codex"].experimental
     assert all(clients.HOOK_CLIENTS[c].experimental for c in clients.CLIENT_IDS[2:6])
@@ -43,9 +43,9 @@ def test_the_hook_clients_are_the_first_six_ids():
 
 def test_only_the_verified_clients_claim_a_refusal_reaches_the_model():
     verified = {c.id for c in clients.HOOK_CLIENTS.values() if c.refusal_verified}
-    assert verified == {"claude-code", "codex"}
+    assert verified == {"claude-code", "codex", "gemini", "opencode"}
     followed = {c.id for c in clients.HOOK_CLIENTS.values() if c.tool_follow_verified}
-    assert followed == {"claude-code"}
+    assert followed == {"claude-code", "gemini", "opencode"}
 
 
 def test_the_checked_versions():
@@ -66,7 +66,39 @@ def test_the_id_rule_is_the_declared_value_rule():
 def test_the_plugin_clients_get_their_hook_from_the_plugin():
     assert clients.PLUGIN_HOOK_CLIENTS == {"claude-code", "codex"}
     assert "Loom plugin" in clients.HOOK_CLIENTS["codex"].install_hint
-    assert clients.HOOK_CLIENTS["cursor"].install_hint == "loom install --client cursor"
+    assert clients.HOOK_CLIENTS["gemini"].install_hint == "loom install --client gemini"
+    # `loom install --client cursor` writes no code hook while its allow output waits.
+    assert clients.HOOK_CLIENTS["cursor"].install_hint == clients.ALLOW_UNVERIFIED
+
+
+def _unverified_allow_clients(source: str) -> set[str]:
+    """The clients whose allow literal in lib/allow-output.mjs follows a comment that
+    says it is unverified: an exported constant's comment covers every ALLOW_BY_CLIENT
+    key set to that constant, a key's own comment that key."""
+    found: set[str] = set()
+    for comment, line in re.findall(r"((?:^ *//.*\n)+)(.*)", source, re.M):
+        if "Unverified" not in comment:
+            continue
+        constant = re.match(r"export const (\w+) =", line)
+        if constant:
+            found |= set(re.findall(rf'^ *"?([\w-]+)"?: {constant[1]},', source, re.M))
+        elif key := re.match(r' *"?([\w-]+)"?:', line):
+            found.add(key[1])
+    return found
+
+
+def test_loom_install_installs_the_hook_of_the_clients_without_a_plugin():
+    assert clients.HOOK_INSTALL_CLIENTS == ("cursor", "copilot", "gemini", "opencode")
+    # `loom install` writes no code hook entry for a client whose allow literal waits on a
+    # recorded session.
+    root = Path(__file__).resolve().parents[2]
+    allow = (root / "integrations/claude-code-plugin/lib/allow-output.mjs").read_text()
+    waiting = {c.id for c in clients.HOOK_CLIENTS.values() if not c.allow_verified}
+    assert waiting == _unverified_allow_clients(allow)
+    assert _unverified_allow_clients(
+        '// Unverified.\nexport const A_ALLOW = "{}";\nconst X = {\n  a: A_ALLOW,\n'
+        '  // Unverified too.\n  "b-c": "{}",\n  d: "",\n};\n'
+    ) == {"a", "b-c"}
 
 
 def test_the_client_table_has_one_aligned_row_per_hook_client():
@@ -91,6 +123,12 @@ def test_the_client_table_has_one_aligned_row_per_hook_client():
     # Copilot CLI's view, grep and rg arguments are undocumented: those calls are only observed.
     assert by_label["GitHub Copilot CLI"][2:4] == ["`bash`", "`view`, `grep`, `rg`"]
     assert by_label["Codex"][5] == "0.177.3"
+    # Only the plugin's MCP entries send X-Loom-Client; another client's entry may not.
+    assert by_label["Codex"][4] == "client; session not attributed"
+    for label in ("Cursor (Grok Build)", "GitHub Copilot CLI"):
+        assert by_label[label][4] == (
+            "client if the MCP entry sends `X-Loom-Client`; session not attributed"
+        )
     assert text == clients.render_client_table(clients.HOOK_CLIENTS), "the render is deterministic"
     only = clients.render_client_table({"codex"}).splitlines()
     assert len(only) == 3 and only[2].startswith("| Codex "), "only the clients named"

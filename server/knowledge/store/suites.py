@@ -19,7 +19,10 @@ selection in force at the revision it reads, which is the pair of arrays of the 
 revision at or below it that states one (`documents_stated`,
 schemas/migrations/189_knowledge_suite_documents.sql). No read serves a revision's own
 arrays: a revision that states no selection holds two empty ones and keeps the
-selection as it was, and a suite no revision states one for selects no document."""
+selection as it was, and a suite no revision states one for selects no document.
+
+Under the Postgres authority the suites live in Postgres alone
+(`server/knowledge/app/suite_stores.py`)."""
 
 from __future__ import annotations
 
@@ -50,12 +53,12 @@ def _head_select(columns: tuple[str, ...], where: str, having: str = "") -> str:
     )
 
 
-async def insert_row(row: dict[str, Any], *, ch: _CHClient | None = None) -> None:
-    """Write one revision, committed before it returns (the next read must see it)."""
+async def insert_rows(rows: list[dict[str, Any]], *, ch: _CHClient | None = None) -> None:
+    """Write revisions, committed before it returns (the next read must see them)."""
     ch = ch or _default_client()
     await ch.insert(
         "loom.knowledge_suites",
-        [row],
+        rows,
         settings={"async_insert": 0, "wait_for_async_insert": 1},
     )
 

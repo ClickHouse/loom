@@ -109,7 +109,7 @@ def test_every_sealing_purpose_is_resealed() -> None:
     import ast
     from pathlib import Path
 
-    from server.cli.secrets import SEALED
+    from server.cli.secrets import PG_SEALED, SEALED
 
     found: set[str] = set()
     for path in Path("server").rglob("*.py"):
@@ -128,7 +128,83 @@ def test_every_sealing_purpose_is_resealed() -> None:
                     found.add(a.value)
                 elif isinstance(a, ast.Name) and a.id in consts:
                     found.add(consts[a.id])
-    assert found and found <= {purpose for *_, purpose, _ in SEALED} | set(SHORT_LIVED), found
+    listed = {purpose for *_, purpose, _ in SEALED} | {purpose for *_, purpose in PG_SEALED}
+    assert found and found <= listed | set(SHORT_LIVED), found
+
+
+def test_every_sealed_postgres_column_is_resealed() -> None:
+    """A Postgres column named `*_sealed` holds a sealed value: `loom secrets reseal`
+    lists it, or a rotation leaves it opening only with the previous root."""
+    import re
+    from pathlib import Path
+
+    from server.cli.secrets import PG_SEALED
+
+    found = set()
+    for path in Path("schemas/pg_migrations").glob("*.sql"):
+        sql = path.read_text(encoding="utf-8")
+        for table, body in re.findall(
+            r"CREATE (?:UNLOGGED )?TABLE IF NOT EXISTS (\S+)\s*\((.*?)\n\);", sql, re.S
+        ):
+            found |= {(table, c) for c in re.findall(r"^\s+(\w+_sealed)\s", body, re.M)}
+        for table, column in re.findall(
+            r"ALTER TABLE (\S+)\s+ADD COLUMN (?:IF NOT EXISTS )?(\w+_sealed)\b", sql
+        ):
+            found.add((table, column))
+    assert found == {(table, column) for table, _, column, _ in PG_SEALED}
+
+
+async def test_a_postgres_secret_is_resealed_only_where_it_still_holds_the_value_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import contextlib
+    from typing import Any
+
+    from server.cli import secrets
+    from server.core import pg
+
+    purpose = "org_oidc_connections.client_secret"
+    old_root = seal(purpose, "kept")
+    lost = "gAAAA-not-a-token"
+    rows = [
+        {"org": "acme", "connection_id": "c-1", "client_secret_sealed": old_root},
+        {"org": "beta", "connection_id": "c-2", "client_secret_sealed": lost},
+    ]
+    monkeypatch.setattr(settings, "jwt_secret_previous", settings.jwt_secret)
+    monkeypatch.setattr(settings, "jwt_secret", "replacement-root-sealing-secret-long-enough")
+    current = {"org": "gamma", "connection_id": "c-3", "client_secret_sealed": seal(purpose, "x")}
+    rows.append(current)
+    written: list[list[tuple[str, ...]]] = []
+
+    class _Conn:
+        async def executemany(self, sql: str, args: list[tuple[str, ...]]) -> None:
+            assert sql.endswith("AND client_secret_sealed = $4")
+            written.append(list(args))
+
+    @contextlib.asynccontextmanager
+    async def transaction() -> Any:
+        yield _Conn()
+
+    async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
+        assert "FROM loom.org_oidc_connections" in sql
+        return rows
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg, "fetch", fetch)
+    monkeypatch.setattr(pg, "transaction", transaction)
+    key = "loom.org_oidc_connections.client_secret_sealed"
+    assert await secrets.reseal_postgres(dry_run=True) == ({key: 1}, {key: ["beta/c-2"]})
+    assert written == []
+    counts, unopened = await secrets.reseal_postgres(dry_run=False)
+    assert counts == {key: 1} and unopened == {key: ["beta/c-2"]}
+    ((change,),) = written
+    org, connection_id, new, read = change
+    assert (org, connection_id, read) == ("acme", "c-1", old_root)
+    monkeypatch.setattr(settings, "jwt_secret_previous", "")
+    assert unseal(purpose, new, warn=False) == "kept"
+    # With ClickHouse alone there is no table to read.
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    assert await secrets.reseal_postgres(dry_run=False) == ({}, {})
 
 
 # Purposes sealed only into values that expire well within a rotation (a cookie,

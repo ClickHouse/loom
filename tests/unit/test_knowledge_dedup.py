@@ -1078,10 +1078,9 @@ async def test_an_upsert_retires_older_chunks_even_when_its_count_saw_none(
 async def test_an_add_and_a_bulk_add_commit_the_chunks_their_head_serves(
     monkeypatch: pytest.MonkeyPatch, stub_writes: dict[str, Any], postgres: bool, again: bool
 ) -> None:
-    """Both insert chunks at their row's version, which the head serves from then on.
-    Under the Postgres authority they retire the older versions, which search no longer
-    serves (a first write's too: a failed write may have left chunks); under the
-    ClickHouse one an add again keeps them, both served."""
+    """Both insert chunks at their row's version, which the head serves from then on,
+    and retire the older versions under either authority, so an address serves one
+    document (a first write's too: a failed write may have left chunks)."""
     from server.core import pg
     from server.knowledge.api.models_knowledge import KnowledgeAddInput, KnowledgeBulkAddInput
     from server.knowledge.app import writes
@@ -1125,5 +1124,4 @@ async def test_an_add_and_a_bulk_add_commit_the_chunks_their_head_serves(
             org="o", namespace="n", entries=[{"source_uri": "a.md", "content": "New."}]
         )
     )
-    retired = {"a.md"} if postgres else set()
-    assert [(s["chunked"], s["retire_older"]) for s in seen] == [(True, retired)] * 2
+    assert [(s["chunked"], s["retire_older"]) for s in seen] == [(True, {"a.md"})] * 2

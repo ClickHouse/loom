@@ -182,6 +182,11 @@ def test_recording_on_reads_every_session(team: _Team) -> None:
     assert team.threads_found(team.ben, mine=True) == {ben}
     assert team.listed(team.ben) == {ana, ben}
     assert team.messages(team.ben, ana) == 1
+    # A thread read names each turn's writer as the hit does.
+    for thread in (ana, ben):
+        body = {"agent": "*", "thread_id": thread, "include_messages": True}
+        read = team.ok(team.ben, "conversation.get", body)
+        assert [m["by"] for m in read["messages"]] == [named[thread]]
     window = team.around(team.ben, ana)
     assert window["found"] is True and window["turns"][0]["by"] == named[ana]
     assert team.recalled(team.ben) == {ana, ben}

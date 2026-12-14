@@ -6,6 +6,7 @@ import base64
 import hashlib
 import json
 import time
+from typing import Any
 
 import pytest
 from fastapi.testclient import TestClient
@@ -31,11 +32,11 @@ def session(people, monkeypatch):
         minted.append((args, kwargs))
         return "unit-session-access"
 
-    async def rotate(grant, refresh):
+    async def rotate(grant, refresh, provider):
         rotated.append(grant["upstream_refresh"])
         return oidc.Refreshed("unit-upstream-next", "", "")
 
-    async def revoke(value):
+    async def revoke(value, **kw: Any):
         revoked.append(value)
         return True
 
@@ -85,7 +86,7 @@ def grant(**changes):
 
 
 async def test_callback_requires_provisioning_before_jit_writes(people, session, monkeypatch):
-    async def read_identity(email):
+    async def read_identity(email, **kw: Any):
         return None
 
     async def no_jit(*args, **kwargs):
@@ -174,7 +175,7 @@ async def test_local_outage_puts_back_identical_refresh_before_upstream_rotation
 async def test_later_outage_keeps_an_already_rotated_upstream_credential(
     people, session, monkeypatch
 ):
-    async def rotated_then_unavailable(current, refresh):
+    async def rotated_then_unavailable(current, refresh, provider):
         session["rotated"].append(current["upstream_refresh"])
         authz.forget_ended("identity", "alice")
         people.unavailable = True

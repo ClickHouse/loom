@@ -2666,6 +2666,7 @@ describe("ReviewQueue", () => {
           ts: "2026-09-30T10:00:00Z",
           unconfirmed: true,
         }),
+        retired("test_runner", { reason: "kept_in_review", superseded_by_key: "test_runner" }),
       ]),
     );
     vi.mocked(restoreMemory).mockResolvedValue({ restored: true, from_status: "superseded" });
@@ -2677,6 +2678,9 @@ describe("ReviewQueue", () => {
     expect(screen.getByText("Replaced by a later statement of the same attribute")).toBeTruthy();
     expect(screen.getByText("user_city_current")).toBeTruthy();
     expect(screen.getByText("Replaced by an updated value")).toBeTruthy();
+    // A keep in review is named, not read as a retirement Loom chose.
+    expect(screen.getByText("Replaced by a session memory kept in review")).toBeTruthy();
+    expect(screen.queryByText("Retired automatically")).toBeNull();
     // No key for the row it retired behind: its id.
     expect(screen.getByText("abc123")).toBeTruthy();
     // A retirement the re-read could not confirm says so.
@@ -3064,6 +3068,17 @@ describe("ReviewQueue", () => {
     render(<ReviewQueue />);
     await screen.findByText("No conflicts", {}, WAIT);
     await waitFor(() => expect(listAutoResolved).toHaveBeenCalled(), WAIT);
+    expect(screen.queryByRole("tab", { name: /Auto-resolved/ })).toBeNull();
+  });
+  // Fails when a refused or failed check leaves the tab held: the address keeps `tab=auto`.
+  it("hands the address back to Conflicts when the Auto-resolved check fails", async () => {
+    vi.mocked(listConflicts).mockResolvedValue({ rows: [], next_before_version: null });
+    vi.mocked(hasAutoResolved).mockRejectedValue(new Error("refused"));
+    window.history.replaceState(null, "", `${QUEUE}?tab=auto`);
+    seed("ns-a", "writer");
+    render(<ReviewQueue />);
+    await waitFor(() => expect(address()).toBe(QUEUE), WAIT);
+    selected(/Conflicts/);
     expect(screen.queryByRole("tab", { name: /Auto-resolved/ })).toBeNull();
   });
   it("announces an Undo's outcome in one live region for the panel", async () => {

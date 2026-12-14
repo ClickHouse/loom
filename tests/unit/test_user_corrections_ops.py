@@ -12,6 +12,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from fastapi import HTTPException
 
 from server.core.errors import PreconditionFailedError
 from server.core.hashing import served_content_sha256
@@ -185,7 +186,8 @@ def test_open_offers_needs_two_sessions_no_accept_and_a_correction_after_the_dec
     decline an undecline rewrote is dismissed: the newest one's version is `reopened`."""
     sql = inspect.getsource(store.open_offers)
     assert "maxIf(version, kind = 'decline' AND dismissed = 1) AS reopened" in sql
-    assert "HAVING n >= 2 AND accepted = 0 AND last_correction > last_decline" in sql
+    assert "HAVING {_OPEN_OFFERS_HAVING}" in sql
+    assert store._OPEN_OFFERS_HAVING == "n >= 2 AND accepted = 0 AND last_correction > last_decline"
     assert "uniqExactIf(session_id, {live})" in sql and "dismissed = 0" in sql
     assert "author = {{author:String}}" in sql
 
@@ -627,6 +629,37 @@ async def test_team_accept_refuses_held_key(
     assert writes.sets == [] and table.inserted == []
 
 
+async def test_the_team_key_is_read_inside_the_barrier(
+    monkeypatch: pytest.MonkeyPatch, table: _Store, writes: _Writes
+) -> None:
+    """Under the Postgres authority the team key's rows are read once ClickHouse holds
+    every revision the namespace committed, sequentially while a write is recent: the
+    store's read asks for no sequential consistency of its own there."""
+    from contextlib import asynccontextmanager
+
+    from server.memory.app.search import pg_validation
+
+    events: list[str] = []
+
+    @asynccontextmanager
+    async def published_reads(org: str, namespaces: list[str], *a: Any, **k: Any) -> Any:
+        events.append(f"barrier {org} {namespaces}")
+        yield
+        events.append("barrier ends")
+
+    async def rows_at_keys(org: str, namespace: str, keys: list[str]) -> list[dict[str, Any]]:
+        events.append(f"read {keys}")
+        return writes.held
+
+    monkeypatch.setattr(pg_validation, "published_reads", published_reads)
+    monkeypatch.setattr(ops.reads, "rows_at_keys", rows_at_keys)
+    _caller(monkeypatch)
+    table.groups[DANA] = [_group()]
+    writes.held = [_held("f" * 64)]
+    assert (await _accept("team")).reason == "team_key_held"
+    assert events == ["barrier o ['n']", f"read {[uc.team_key(GROUP)]}", "barrier ends"]
+
+
 @pytest.mark.parametrize("status", ["rejected", "superseded"])
 async def test_team_accept_refuses_a_key_holding_this_text_in_a_row_that_serves_nothing(
     monkeypatch: pytest.MonkeyPatch, table: _Store, writes: _Writes, status: str
@@ -758,24 +791,48 @@ async def test_accept_team_under_review_rule(
     )
 
 
+@pytest.mark.parametrize(
+    "refusal, reason",
+    [
+        (PreconditionFailedError("held by m-1"), "PRECONDITION_FAILED"),
+        (
+            HTTPException(409, detail={"code": "PINNED_CONFLICT", "message": "pinned by m-1"}),
+            "PINNED_CONFLICT",
+        ),
+        (HTTPException(409, detail="held by m-1"), "CONFLICT"),
+    ],
+    ids=["loom_error", "coded_detail", "no_code"],
+)
 async def test_accept_stated_key_holds_fact(
-    monkeypatch: pytest.MonkeyPatch, table: _Store, writes: _Writes
+    monkeypatch: pytest.MonkeyPatch,
+    table: _Store,
+    writes: _Writes,
+    refusal: Exception,
+    reason: str,
 ) -> None:
+    """A refused write is answered with the code the wire names the refusal by, and with
+    none of its message."""
     _caller(monkeypatch)
     _stated(table, writes, _row("package manager", []))
-    writes.refusal = PreconditionFailedError("held")
+    writes.refusal = refusal
     out = await _accept("team")
-    assert (out.reason, out.memory_key) == ("PRECONDITION_FAILED", "")
+    assert (out.reason, out.memory_key) == (reason, "")
+    assert "m-1" not in out.model_dump_json()
     assert table.inserted == [], "a refused write records no accept: the offer stays open"
 
 
+@pytest.mark.parametrize(
+    "failure",
+    [RuntimeError("store away"), HTTPException(503, detail={"code": "BACKEND_UNAVAILABLE"})],
+    ids=["unexpected", "not_now"],
+)
 async def test_accept_raises_a_server_failure(
-    monkeypatch: pytest.MonkeyPatch, table: _Store, writes: _Writes
+    monkeypatch: pytest.MonkeyPatch, table: _Store, writes: _Writes, failure: Exception
 ) -> None:
     _caller(monkeypatch)
     table.groups[DANA] = [_group()]
-    writes.refusal = RuntimeError("store away")
-    with pytest.raises(RuntimeError):
+    writes.refusal = failure
+    with pytest.raises(type(failure)):
         await _accept()
     assert table.inserted == []
 

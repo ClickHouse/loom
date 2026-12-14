@@ -1,5 +1,5 @@
 // Helpers for the loom-session-memory hook (unit-tested; `changedFiles`,
-// `changeCommit` and `gitBeside` ask git and the file system, the rest do no I/O).
+// `changeCommit`, `gitBeside` and `gitExitBeside` ask git and the file system, the rest do no I/O).
 //
 // A Claude Code session ends and nothing had asked loom to remember it: the
 // conversation hook appends turns to the conversation plane, which a
@@ -49,9 +49,11 @@ const ASK_FIELDS = new Set([
 
 /** Real {role, content, timestamp} turns from transcript JSONL objects:
  *  user prompts (string content, or an array when an image was pasted — it
- *  becomes a "[image: …]" placeholder; tool results are skipped unless a tool
- *  returned an image, which leaves one `tool` placeholder turn; system-injected
- *  turns start with "<"), assistant text blocks joined. Sidechains skipped, and
+ *  becomes a "[image: …]" placeholder), each read without the client blocks
+ *  that open it, such as an IDE's open-file block (`userRowText`); tool
+ *  results are skipped unless a tool returned an image, which leaves one
+ *  `tool` placeholder turn; a row whose text still starts with "<" is the
+ *  client's and skipped. Assistant text blocks joined. Sidechains skipped, and
  *  a hook's feedback (a row the client wrote itself, `isMeta`, that starts
  *  "<event> hook feedback:"), which the user did not say. Another `isMeta` row
  *  is kept: the body of a slash command or a skill the user invoked is one,
@@ -72,6 +74,7 @@ import {
   redactSecrets,
   resolveToken,
   toolImageTurn,
+  userRowText,
 } from "./loom-client.mjs";
 import { lineTags } from "./line-of-work.mjs";
 import { sessionRunId } from "./run-hook.mjs";
@@ -208,13 +211,32 @@ export function changedFiles(cwd, since, edited = []) {
   return out;
 }
 
+/** A full commit id (SHA-1 or SHA-256), the one form of a server-sent commit
+ *  passed to git: any other text could read as an option. */
+export const COMMIT_ID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
+
 /** One git call's stdout, asked without holding the process: the event's
  *  other scripts run in it, and one of them closes the run within a second.
- *  null when git fails or does not answer within `timeoutMs`. */
-export const gitBeside = (args, cwd, timeoutMs = 1000) =>
+ *  null when git fails, does not answer within `timeoutMs` or writes more
+ *  than `maxBuffer` bytes. */
+export const gitBeside = (args, cwd, { timeoutMs = 1000, maxBuffer = 1024 * 1024 } = {}) =>
   new Promise((done) => {
-    const opts = { cwd, encoding: "utf8", timeout: timeoutMs, windowsHide: true };
+    const opts = { cwd, encoding: "utf8", timeout: timeoutMs, maxBuffer, windowsHide: true };
     execFile("git", args, opts, (failed, stdout) => done(failed ? null : stdout));
+  });
+
+/** One git call's exit code and stdout, asked as gitBeside asks: {code: 0,
+ *  stdout} when it succeeds, the exit code and "" when git exits non-zero,
+ *  and code null when it does not start, does not finish within `timeoutMs`
+ *  or writes more than `maxBuffer` bytes. */
+export const gitExitBeside = (args, cwd, { timeoutMs = 1000, maxBuffer = 1024 * 1024 } = {}) =>
+  new Promise((done) => {
+    const opts = { cwd, encoding: "utf8", timeout: timeoutMs, maxBuffer, windowsHide: true };
+    execFile("git", args, opts, (failed, stdout) => {
+      if (!failed) return done({ code: 0, stdout });
+      const exited = typeof failed.code === "number" && !failed.killed;
+      done({ code: exited ? failed.code : null, stdout: "" });
+    });
   });
 
 /** The commit that holds what the session changed, when the checkout at `cwd`
@@ -275,7 +297,7 @@ export function transcriptTurns(objs) {
         if (img) out.push({ ...img, timestamp: ts, ...id });
         continue;
       }
-      const content = contentText(msg.content).trim();
+      const content = userRowText(o);
       if (!content || content.startsWith("<")) continue;
       if (o.isMeta && HOOK_FEEDBACK_RE.test(content)) continue;
       out.push({ role: "user", content, timestamp: ts, ...id });

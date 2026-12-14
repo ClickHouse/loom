@@ -1530,6 +1530,18 @@ async def _session_runs(ch: RecordingCH, c: dict[str, Any]) -> None:
     await runs.request_rows(ch, ORG, [NS], 1_700_000_000, 5)
 
 
+async def _run_story_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The run reads no handler drive here reaches: a run's row with its version (the
+    summary fill of a session brief), the heads of several runs in one read, and the keys
+    of the decisions each of several runs recorded."""
+    from server.memory.store import records
+    from server.tasks.store import runs
+
+    await runs.fetch_run(ch, ORG, NS, "r1", versioned=True)
+    await runs.run_heads(ch, ORG, [(NS, "r1"), ("team", "r2")])
+    await records.decision_keys_for_runs(ORG, NS, ["r1", "r2"], per_run=50, ch=ch)
+
+
 async def _runs_without_passes(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads that leave a curator pass's row out and that no other drive reaches:
     run.list's ungraded page and its count (a filled input takes the first value of
@@ -2472,15 +2484,18 @@ async def _recent_search_leg(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 def _ranked_lexical_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-    """The ranking's answer: a full window of one score, so the leg also orders the
-    tie group and reads the page's rows."""
+    """The ranking's answer, for the lexical leg and for the exact-key leg: a full
+    window of one score, so the leg also orders the tie group and reads the page's
+    rows."""
     key = {"namespace": NS, "source_uri": "policies/refunds.md", "doc_version": 2}
     if "lexical_bits" in sql:
         return [
             {**key, "chunk_idx": i, "lexical": 1.0, "lexical_bits": 7}
             for i in range(params["window"])
         ]
-    if "{bits:UInt64}" in sql:
+    if "AS matched_n" in sql:
+        return [{**key, "chunk_idx": i, "matched_n": 1} for i in range(params["window"])]
+    if "{bits:UInt64}" in sql or "{matched_n:UInt32}" in sql:
         return [{**key, "chunk_idx": 0, "distance": 0.5}]
     return []
 
@@ -2489,9 +2504,16 @@ async def _ranked_lexical_leg(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The three statements of knowledge.search's ranked lexical leg (the ranking, the
     one that orders a tie group at the page's cut and the row read at the page's keys),
     bare and narrowed by every tag, by the time Loom wrote the chunk and by the
-    document's date."""
-    from server.knowledge.app import lexical_leg
-    from server.knowledge.app.search import HybridSearchQuery
+    document's date. Then a fused search's reads at keys: which ranked keys the scope
+    holds, the distances of hits that share a score, and the rows of the page's hits,
+    one of them with the distance a tie gave it. Last, the same three statements of
+    the exact-key leg."""
+    import math
+    from dataclasses import replace
+
+    from server.knowledge.app import lexical_leg, search
+    from server.knowledge.app.search import ChunkHit, HybridSearchQuery
+    from server.knowledge.store import source_candidates
 
     at = _DT.replace(tzinfo=None)
     f = c["filtered"]
@@ -2510,6 +2532,16 @@ async def _ranked_lexical_leg(ch: RecordingCH, c: dict[str, Any]) -> None:
         avgdl=10.0,
     )
     await lexical_leg.rank(query, ch=ch)
+    hits = [
+        ChunkHit(NS, "policies/refunds.md", i, "", [], math.inf, doc_version=2, unread=True)
+        for i in range(2)
+    ]
+    where, params = await search._where(query, ch)
+    held = {name: value for name, value in params.items() if name not in ("q", "top_k")}
+    await source_candidates.chunks_at([search.key_of(hit) for hit in hits], "", where, held, ch=ch)
+    await lexical_leg.distances(query, hits, ch=ch)
+    await lexical_leg.read(query, [hits[0], replace(hits[1], distance=0.5)], ch=ch)
+    await lexical_leg.keys_page(replace(query, keys=["refund"]), ch=ch)
 
 
 async def _matched_search_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -2605,6 +2637,24 @@ async def _suite_drafts(ch: RecordingCH, c: dict[str, Any]) -> None:
     await suite_drafts.pending_counts(ORG, NS, ch=ch)
     await suite_drafts.pending_counts(ORG, NS, "billing", ch=ch)
     await suite_drafts.pending_ids(ORG, NS, "billing", ids, ch=ch)
+
+
+async def _suite_copies(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The reads of the boot's copy of a ClickHouse-only deployment's suite rows into
+    Postgres: the namespaces that hold one, and a page of a namespace's rows."""
+    from server.knowledge.store import suite_copies
+
+    await suite_copies.namespaces(("", ""), ch=ch)
+    await suite_copies.namespaces((ORG, NS), ch=ch)
+    at = _dt.datetime(2026, 1, 1)
+    after = {
+        "loom.knowledge_suites": ("billing", 3),
+        "loom.knowledge_suite_results": ("billing/refunds", "billing", at),
+        "loom.knowledge_suite_drafts": ("billing", "draft-0123456789ab", at),
+    }
+    for table in suite_copies.TABLES:
+        await suite_copies.page(table, ORG, NS, None, ch=ch)
+        await suite_copies.page(table, ORG, NS, after[table], ch=ch)
 
 
 def cases() -> list[Case]:
@@ -2732,6 +2782,7 @@ def cases() -> list[Case]:
         )
     )
     out.append(Case("session_runs.ledger", "server.tasks.store.runs", _session_runs, {}))
+    out.append(Case("runs.story_reads", "server.tasks.store.runs", _run_story_reads, {}))
     out.append(
         Case(
             "user_corrections.reads",
@@ -3061,6 +3112,7 @@ def cases() -> list[Case]:
         Case("regression_suites", "server.knowledge.store.suites", _regression_suites, {}),
         Case("suite_results", "server.knowledge.store.suite_results", _suite_results, {}),
         Case("suite_drafts", "server.knowledge.store.suite_drafts", _suite_drafts, {}),
+        Case("suite_copies", "server.knowledge.store.suite_copies", _suite_copies, {}),
         Case("ledger_repos", "server.insights.store.audit", _ledgers, {"filters": (False, True)}),
         Case(
             "plane_services",

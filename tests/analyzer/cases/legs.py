@@ -108,7 +108,8 @@ async def _anchor_pool(ch: RecordingCH, c: dict[str, Any]) -> None:
     if not preds:
         return
     await ch.query_all(
-        anchor_pool_sql(" AND ".join(where) + " AND (" + " OR ".join(preds) + ")"), params
+        anchor_pool_sql(" AND ".join(where) + " AND (" + " OR ".join(preds) + ")", params["limit"]),
+        params,
     )
 
 
@@ -368,6 +369,38 @@ async def _past_time_search(ch: RecordingCH, scope: Any, record_ns: int, *, narr
         score = _lexical_score_expr(words, score_params)
         sql, params = past_time_search.words_leg(as_of, score, 60)
         await past_time_search.candidates(sql, params | score_params, "score", ch=ch)
+
+
+async def _upstream_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The statements of upstream notes: the watched edges out of keys and into them, the
+    namespace's edge windows, the versions of keys without their text and their changes
+    since a time, and the keys moved rows went to."""
+    from datetime import UTC, datetime
+
+    from server.identity.domain.read_scope import ReadFilters
+    from server.memory.store import operator_edges, upstream_reads
+
+    scope = (
+        ReadFilters(scope="own_session", user_id="u1", session_id="s1")
+        if c["narrowed"]
+        else WHOLE_NAMESPACE
+    )
+    await operator_edges.counted_edges(ORG, NS, ["k1", "k2"], ch=ch)
+    # Every stored column of the watched edges out of one key, for an edge write to copy.
+    await operator_edges.watched_edge_rows(ORG, NS, "k1", ch=ch)
+    await upstream_reads.ladder_versions(ORG, NS, ["k1", "k2"], scope=scope, ch=ch)
+    await operator_edges.edges_into(ORG, NS, ["k1"], ch=ch)
+    await operator_edges.window_end(ORG, NS, after="", rows=100_000, ch=ch)
+    await operator_edges.counted_edge_window(ORG, NS, after="", end="k9", ch=ch)
+    await operator_edges.counted_edge_window(ORG, NS, after="k9", end=None, ch=ch)
+    await operator_edges.any_counted_edge(ORG, NS, ch=ch)
+    since = datetime(2026, 1, 1, tzinfo=UTC)
+    await upstream_reads.changed_upstreams(
+        ORG, NS, {"k1": since, "k2": since}, scope=scope, limit=2_000, ch=ch
+    )
+    # The keys the rows a move retired went to.
+    moved = "00000000-0000-0000-0000-000000000001"
+    await upstream_reads.keys_of_ids(ORG, NS, [moved], scope=scope, ch=ch)
 
 
 async def _past_time_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -1070,6 +1103,8 @@ def cases() -> list[Case]:
                 "agent": (False, True),
                 "run_id": (False, True),
                 "tags": (False, True),
+                # codes first, and the exact statement with its one sort
+                "vector_search_quantized_codes": (True, False),
             },
         ),
         Case(
@@ -1107,6 +1142,7 @@ def cases() -> list[Case]:
             },
         ),
         Case("memory_repo.past_time", MR, _past_time_reads, {"narrowed": (False, True)}),
+        Case("memory_repo.upstream", MR, _upstream_reads, {"narrowed": (False, True)}),
         Case(
             "memory_repo.finders",
             MR,

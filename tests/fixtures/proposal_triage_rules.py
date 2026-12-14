@@ -63,7 +63,7 @@ def _source_unavailable(proposal: Mapping[str, Any], _: Mapping[str, Any], __: d
 RULES: dict[str, Rule] = {
     "policy_ready": _policy_ready,
     "policy_reject": _policy_reject,
-    "contradicts_fact": lambda proposal, _, __: bool(proposal["conflict_with"]),
+    "contradicts_fact": lambda proposal, _, __: proposal["flagged_total"] > 0,
     "harm_reported": lambda proposal, _, __: proposal["harm_count"] > 0,
     "usage_unread": _usage_unread,
     "sensitive": lambda proposal, _, __: proposal["sensitivity"] == "high",

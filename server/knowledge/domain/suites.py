@@ -39,6 +39,13 @@ _SELECTION_COLUMNS = {
     "memory": ("memory_keys", "memory_key_prefixes"),
     "document": ("source_uris", "source_uri_prefixes"),
 }
+# Each ClickHouse table of the suites and the Postgres table that holds its rows under the
+# Postgres authority (schemas/pg_migrations/037_suites.sql).
+PG_TABLES = {
+    "loom.knowledge_suites": "loom.suite_revisions",
+    "loom.knowledge_suite_results": "loom.suite_result_sets",
+    "loom.knowledge_suite_drafts": "loom.suite_drafts",
+}
 
 
 def selection(values: Iterable[str]) -> list[str]:

@@ -390,6 +390,11 @@ module ClickHouse
       CODE = "DEFINITION_PROMOTION_REFUSED"
     end
 
+    # `DEPENDS_ON_NOT_LINKED`: HTTP 500. 500, or the failed write's own server status (503 when ClickHouse did not answer or timed out) — `decision.record` recorded the decision, and the edges to some of its `depends_on` keys were not…
+    class DependsOnNotLinked < Error
+      CODE = "DEPENDS_ON_NOT_LINKED"
+    end
+
     # `DIRECTORY_RECONCILING`: HTTP 409. 409 — the cell an org is placed on has not read the router's org directory to its end since its last control claim or a directory restore, so the directory writes no row of its orgs yet; the message…
     class DirectoryReconciling < Error
       CODE = "DIRECTORY_RECONCILING"
@@ -555,7 +560,7 @@ module ClickHouse
       CODE = "KNOWN_AS_OF_IN_FUTURE"
     end
 
-    # `LOCKED`: Server code
+    # `LOCKED`: HTTP 423. 423 — nothing was stored because what the call changes is locked: a memory under a lock (only its user unlocks it), or a document mirrored from a repository file (edit that file and commit).
     class Locked < Error
       CODE = "LOCKED"
     end
@@ -820,7 +825,7 @@ module ClickHouse
       CODE = "PAST_TIME_UNSUPPORTED"
     end
 
-    # `PAYLOAD_TOO_LARGE`: HTTP 413. 413 — the request body needs more memory than this server process admits for all bodies at once (`limit_bytes`); no retry would admit it.
+    # `PAYLOAD_TOO_LARGE`: HTTP 413. 413 — the request body needs more memory than this server process admits for one body (`limit_bytes`: its body pool less the tenant reserve); no retry would admit it.
     class PayloadTooLarge < Error
       CODE = "PAYLOAD_TOO_LARGE"
     end
@@ -1309,6 +1314,7 @@ module ClickHouse
       "DEFINITION_CEILING" => DefinitionCeiling,
       "DEFINITION_NAME_TAKEN" => DefinitionNameTaken,
       "DEFINITION_PROMOTION_REFUSED" => DefinitionPromotionRefused,
+      "DEPENDS_ON_NOT_LINKED" => DependsOnNotLinked,
       "DIRECTORY_RECONCILING" => DirectoryReconciling,
       "DUPLICATE_FIELD" => DuplicateField,
       "EMAIL_IN_USE" => EmailInUse,

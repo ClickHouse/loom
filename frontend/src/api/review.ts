@@ -1,7 +1,7 @@
 // The Review queue's conflict decisions, and its duplicate, proposal and revision reads and
 // decisions.
 import { LONG_CALL_MS, post } from "../api";
-import type { Identity, RequestOpts } from "../api";
+import type { Identity, MemoryStage, RequestOpts } from "../api";
 
 export type Scope = Pick<Identity, "org" | "namespace">;
 
@@ -231,8 +231,9 @@ export interface ConsolidationApplyResult {
 }
 
 /** POST /v1/memory.consolidate as a dry run: one model call per cluster of near-duplicate
- *  memories of one agent (those of no user); nothing is written. */
-export async function consolidateMemories(id: Scope, agent: string): Promise<ConsolidationPreview> {
+ *  memories of one agent, those that belong to `userId` or, when it is empty, to no user;
+ *  nothing is written. */
+export async function consolidateMemories(id: Scope, agent: string, userId: string): Promise<ConsolidationPreview> {
   // One model call per cluster runs inside the call: the long bound, so a slow preview is
   // not reported as failed while it goes on.
   return post(
@@ -241,6 +242,8 @@ export async function consolidateMemories(id: Scope, agent: string): Promise<Con
       org: id.org,
       namespace: id.namespace,
       agent,
+      // Sent only when named: the server reads an absent user as none.
+      ...(userId ? { user_id: userId } : {}),
       limit: CONSOLIDATE_READ,
       min_age_seconds: CONSOLIDATE_MIN_AGE_SECONDS,
       dry_run: true,
@@ -251,11 +254,13 @@ export async function consolidateMemories(id: Scope, agent: string): Promise<Con
 
 /** POST /v1/memory.consolidate_apply: writes previewed clusters as previewed, with no
  *  model call. Each goes back with its hash, key, text and members; a member's text stays
- *  here. */
+ *  here. `userId` is the user the clusters were previewed for, empty for none: the server
+ *  skips a cluster sent under another. */
 export async function consolidateApply(
   id: Scope,
   agent: string,
   clusters: ConsolidationCluster[],
+  userId: string,
 ): Promise<{ clusters: ConsolidationApplyResult[] }> {
   // The server works on one call for most of a minute, which the default bound cuts close.
   return post(
@@ -264,6 +269,7 @@ export async function consolidateApply(
       org: id.org,
       namespace: id.namespace,
       agent,
+      ...(userId ? { user_id: userId } : {}),
       clusters: clusters.map((c) => ({
         cluster_hash: c.cluster_hash,
         canonical_key: c.canonical_key,
@@ -386,6 +392,12 @@ export interface MemoryProposal {
   /** How many memories an accept flags as conflicting beside it. Absent from a server a
    *  release behind, where the `conflict_with` count stands for it. */
   flagged_total?: number;
+  /** Who said it, from its role tags: `user`, `assistant`, `mixed`, or "" for a row with none.
+   *  Absent from a server a release behind. */
+  said_by?: string;
+  /** `undecided` for an idea put forward in a session that no person decided. Absent from a
+   *  server a release behind. */
+  stage?: MemoryStage;
 }
 
 /** The fields of `server/memory/api/models_proposals.py::ReplacedMemory` the tab reads: a
@@ -477,7 +489,9 @@ export type ProposalOrder = "newest" | "oldest";
  *  an answer without `next_cursor` ended the queue. A server a release behind lists every
  *  proposal newest first, names `memory_keys`, `order`, `cursor` and `mine` in
  *  `ignored_args` and answers no cursor. `degraded` names what the server could not read
- *  for this answer. */
+ *  for this answer. `legend` is one line explaining the labels this page's proposals carry,
+ *  its parts joined by "; "; "" when none carries one, and absent from a server a release
+ *  behind. */
 export async function listProposals(
   id: Scope,
   opts: RequestOpts & { keys?: string[]; order?: ProposalOrder; cursor?: string; mine?: boolean } = {},
@@ -487,6 +501,7 @@ export async function listProposals(
   next_cursor?: string;
   ignored_args?: string[];
   degraded?: string[];
+  legend?: string;
 }> {
   return post(
     "/v1/memory.proposals",

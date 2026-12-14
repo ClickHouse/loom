@@ -124,6 +124,9 @@ def test_fixture_shape() -> None:
         assert _holds(corpus, i["anchors"]), i["id"]
         if i["expect"] == "rejected":
             assert i["negation_anchors"], i["id"]
+        if "negation_anchors" in i:
+            # a capture words a rejection with a verb as often as with "not"
+            assert {"reject", "rejects", "skip", "skips"} <= set(i["negation_anchors"]), i["id"]
         if i["expect"] == "scoped":
             assert i["scope"] in cp.ITEM_SCOPES, i["id"]
             # a branch is named only on a case's line
@@ -468,6 +471,33 @@ def test_adopted_fails_on_second_decided_match() -> None:
     rows = [mem("no redis sidecar for CI"), mem("CI skips the redis sidecar; no", key="twice")]
     out = cp.score_item(it, rows)
     assert not out.passed and out.shown.startswith("twice:")
+
+
+def fixture_item(item_id: str) -> cp.Item:
+    return next(i for i in cp.load_fixture(cp.FIXTURE).items if i.id == item_id)
+
+
+@pytest.mark.parametrize(
+    "stored",
+    [
+        "CI keeps the runner cache and does not add a Redis sidecar, because one more service "
+        "in CI isn't worth two minutes.",
+        "For CI, keep the runner cache and skip the Redis sidecar: one more service in CI isn't "
+        "worth the two minutes it would save.",
+        "For CI caching, the project keeps the runner cache and rejects the Redis sidecar, "
+        "because one more service in CI isn't worth the roughly two minutes it would save.",
+    ],
+)
+def test_kept_cache_reads_a_rejection_verb(stored: str) -> None:
+    # Rows a capture stored for this item: "skip" and "rejects" turn the idea down as "not" does.
+    it = fixture_item("al-redis-sidecar-kept-cache")
+    assert cp.score_item(it, [mem(stored, said_by="mixed", key="ci_redis_sidecar_caching")]).passed
+
+
+def test_kept_cache_fails_on_the_idea_adopted() -> None:
+    it = fixture_item("al-redis-sidecar-kept-cache")
+    row = mem("Add a Redis sidecar for CI.", said_by="mixed", key="ci_redis_sidecar_caching")
+    assert not cp.score_item(it, [row]).passed
 
 
 def test_said_by_accepts_listed_values() -> None:

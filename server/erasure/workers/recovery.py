@@ -23,6 +23,7 @@ from server.erasure.domain.failure_reason import (
     caller_reason,
 )
 from server.erasure.domain.receipts import audit_subject
+from server.erasure.store import stamped
 from server.erasure.store.rows import LedgerRow, ResumeRow, VerifyColumns, census_kept
 from server.observability import audit
 from server.workers import pass_context
@@ -215,12 +216,19 @@ async def _resume_one(
             mirror_marked=bool(row.get("mirror_marked")),
         )
 
+        skipped = previously_completed
+        if not row.get("purge"):
+            # A saga an older build started and tombstoned: what its finished steps stamped
+            # is residue now, so the steps that own those tables run again in this attempt
+            # rather than after a failed one.
+            census_scope = "user_id" if input_obj.scope_type == "user_id" else "namespace"
+            skipped = previously_completed - stamped.owner_steps(census_scope)
         out = await run_saga(
             input=input_obj,
             row=request_row,
             erasure_id=erasure_id,
             requested_at=row["requested_at"],
-            previously_completed=previously_completed,
+            previously_completed=skipped,
             # The last census: its tables' owner steps re-run
             # even though the checkpoint names them.
             residue=row.get("residue"),

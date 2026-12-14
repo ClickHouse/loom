@@ -39,6 +39,12 @@ CONTRADICTED_PART: Final = (
     "authors of the corrections or an admin of the namespace dismiss them with "
     "memory.user_corrections.dismiss {memory_key}"
 )
+# How an upstream label starts (`upstream_label`); a line with it prints no code note.
+UPSTREAM_MARK: Final = "(upstream changed:"
+UPSTREAM_PART: Final = (
+    "upstream changed: rests on a memory that changed after this one was written or last "
+    "confirmed, so read that memory first and ask the user before keeping or changing this one"
+)
 # Only a server with sign-in tells one writer from another: without it every row is the
 # one user's, though a line still prints `by=unknown` or a pipeline actor.
 OTHERS_CLAUSE: Final = " (a line with by= is a teammate's: tell the user, never change it)"
@@ -62,21 +68,31 @@ LEGEND_PARTS: Final[tuple[LegendPart, ...]] = (
     LegendPart("(undecided", RULE_PART),
     LegendPart("(out of date:", OUT_OF_DATE_PART, OTHERS_CLAUSE, sign_in_only=True),
     LegendPart("(contradicted", CONTRADICTED_PART),
+    LegendPart(UPSTREAM_MARK, UPSTREAM_PART, OTHERS_CLAUSE, sign_in_only=True),
 )
 
 
 def label(
-    stage: str, said_by: str, *, out_of_date: str = "", contradicted_on: str = "", scope: str = ""
+    stage: str,
+    said_by: str,
+    *,
+    out_of_date: str = "",
+    contradicted_on: str = "",
+    upstream: str = "",
+    scope: str = "",
 ) -> str:
     """The one parenthetical a line carries, or "". An out-of-date phrase wins, then the
-    day a user contradicted the row (`contradicted_on`). Else an undecided row's label
-    carries the row's scope label (`scope_label`) after its own words, `(undecided, this
-    session only)`, so the legend still tells the reader to ask before acting on it; a
-    decided row's is its scope label alone."""
+    day a user contradicted the row (`contradicted_on`), then an upstream change
+    (`upstream`, from `upstream_label`). Else an undecided row's label carries the row's
+    scope label (`scope_label`) after its own words, `(undecided, this session only)`, so
+    the legend still tells the reader to ask before acting on it; a decided row's is its
+    scope label alone."""
     if out_of_date:
         return f"(out of date: {out_of_date})"
     if contradicted_on:
         return f"(contradicted by the user on {contradicted_on}; confirm first)"
+    if upstream:
+        return upstream
     if stage != "undecided":
         return scope
     undecided = "(undecided, said=assistant" if said_by == "assistant" else "(undecided"
@@ -89,17 +105,55 @@ def line_label(
     event: EventFlag | Mapping[str, Any] | None,
     *,
     contradicted_on: str = "",
+    upstream: Any = None,
     scope: str = "",
 ) -> str:
     """The one parenthetical a line serving a memory prints: the out-of-date label when an
     event makes the memory out of date (`event`, a flag or its dump), else the label of the
-    day a user contradicted it, of its stage and of its scope (`label`)."""
+    day a user contradicted it, of a changed upstream (`upstream`, a search hit's
+    `upstream_change` or its dump), of its stage and of its scope (`label`)."""
     return label(
         stage,
         said_by,
         out_of_date=phrase(event) if event else "",
         contradicted_on=contradicted_on,
+        upstream=upstream_label_of(upstream),
         scope=scope,
+    )
+
+
+# The longest upstream key a label prints; a longer one ends in `…`.
+UPSTREAM_KEY_CHARS: Final = 60
+
+
+def upstream_label(key: str, change: str, at: datetime | None, more: int = 0) -> str:
+    """`(upstream changed: <key> <change> <d Mon>[, +N more])`: the key cleaned and cut to
+    `UPSTREAM_KEY_CHARS` (ending in `…` when cut, so the reader takes the whole key from
+    `upstream_changes`), and how many other upstreams changed."""
+    shown = label_text(key, UPSTREAM_KEY_CHARS)
+    if len(label_text(key, UPSTREAM_KEY_CHARS + 1)) > UPSTREAM_KEY_CHARS:
+        shown += "…"
+    words = " ".join(w for w in (shown, change, written_day(at)) if w)
+    return f"{UPSTREAM_MARK} {words}{f', +{more} more' if more > 0 else ''})"
+
+
+def upstream_label_of(flag: Any) -> str:
+    """The upstream label of a search hit's `upstream_change` (a model or its dump), or ""
+    for none."""
+    if not flag:
+        return ""
+    fields = flag if isinstance(flag, Mapping) else vars(flag)
+    at = fields.get("changed_at")
+    if isinstance(at, str):
+        try:
+            at = datetime.fromisoformat(at)
+        except ValueError:
+            at = None
+    return upstream_label(
+        str(fields.get("key") or ""),
+        str(fields.get("change") or ""),
+        at if isinstance(at, datetime) else None,
+        int(fields.get("more") or 0),
     )
 
 
@@ -210,16 +264,19 @@ def served_json(stored: str, serve: Callable[[str], str]) -> str:
 def legend(labels: Iterable[str], *, writer_shown: bool = False) -> str:
     """One line explaining the labels in `labels` (the printed ones), or "". Parts are
     joined with "; " in `LEGEND_PARTS` order. When a labelled line names its writer
-    (`writer_shown`), a part adds its writer clause: the said part says whose session
-    saved a line, and the out-of-date part, on a server with sign-in, that a line with
-    `by=` is a teammate's."""
+    (`writer_shown`), the first part that carries a writer clause adds it, once per line:
+    the said part says whose session saved a line, and the out-of-date or upstream part,
+    on a server with sign-in, that a line with `by=` is a teammate's."""
     shown = [x for x in labels if x]
     signed_in = settings.auth_actually_required()
-    parts = [
-        p.sentence + (p.writer_clause if writer_shown and (signed_in or not p.sign_in_only) else "")
-        for p in LEGEND_PARTS
-        if any(p.marker in x for x in shown)
-    ]
+    parts: list[str] = []
+    said: set[str] = set()
+    for p in LEGEND_PARTS:
+        if not any(p.marker in x for x in shown):
+            continue
+        clause = p.writer_clause if writer_shown and (signed_in or not p.sign_in_only) else ""
+        parts.append(p.sentence + ("" if clause in said else clause))
+        said.add(clause)
     return f"{'; '.join(parts)}." if parts else ""
 
 

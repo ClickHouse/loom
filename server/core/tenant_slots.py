@@ -8,8 +8,11 @@ own. A slot is of the kind the request holds in the process pools (`server.core.
 a held call (a stream route, an assistant answer, a long-poll moved by `hold_long_poll`)
 counts against the held cap, so agents waiting on their inboxes never take their org's
 request slots. An org's own request cap, a `tenant.inflight` runtime override
-(/v1/admin/tenant_inflight.set), replaces the formula for that org on every process; its
-held cap stays the formula's.
+(/v1/admin/tenant_inflight.set), replaces the formula for that org on every process, held
+to the request pool less its tenant reserve (`server.core.tenant_pool`); its held cap stays
+the formula's. Holding a slot makes the org the request's tenant key: what the request
+holds in the process pools counts as the org's (`admission.identify`), and so do its
+ClickHouse statements and Postgres connections.
 
 Each org's requests scanning memory vectors in this process, capped the same way at its
 share of LOOM_MEMORY_SEARCH_ORG_VECTOR_SLOTS (`vector_scan`). A request holds one slot while
@@ -24,7 +27,13 @@ nested request (an assistant's tool call) shares the admission of the request it
 inside: it takes no in-flight slot, so an answer admitted once is not refused at a later
 tool call, and takes its own scan slot while it scans. One caller holds a slot across a
 whole search: `code.ask`'s memory enrichment, on the asking org, as the bound org's scans in
-it run uncounted."""
+it run uncounted.
+
+Under the Postgres authority an org's search statements are counted across the cell instead
+(`server.core.scan_slots`): `vector_scan` and `check_vector_scan` count and refuse nothing,
+and `admit_vector_scans` only marks the request admitted, so a later claim of its scans
+waits for a slot rather than answering 429. A search outside a request is counted there too,
+and its claims wait for a slot in the same way (`admitted`)."""
 
 from __future__ import annotations
 
@@ -34,7 +43,7 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from typing import Any
 
-from server.core import admission
+from server.core import admission, pg, tenant_pool
 from server.core import runtime_overrides as ro
 from server.core.errors import RateLimitedError
 from server.settings import settings
@@ -112,13 +121,15 @@ def clear_inflight_cap(org: str) -> None:
 
 
 def inflight_cap(org: str) -> int:
-    """`org`'s own request cap when an override sets one. Else this process's share of
-    LOOM_TENANT_MAX_CONCURRENT_REQUESTS, at least LOOM_TENANT_MIN_IN_FLIGHT_PER_PROCESS;
-    0 = no cap. The floor bounds only how many run at once: the org and subject rate tiers
-    bound their rate across the deployment."""
+    """`org`'s own request cap when an override sets one, at most the request pool less
+    its tenant reserve, so no override lets one org into the reserve. Else this process's
+    share of LOOM_TENANT_MAX_CONCURRENT_REQUESTS, at least
+    LOOM_TENANT_MIN_IN_FLIGHT_PER_PROCESS; 0 = no cap. The floor bounds only how many run
+    at once: the org and subject rate tiers bound their rate across the deployment."""
     own = _inflight_overrides.get(org)
     if own is not None:
-        return own
+        most = admission.unreserved(admission.REQUESTS)
+        return min(own, most) if most else own
     share = _share(int(settings.tenant_max_concurrent_requests))
     return max(int(settings.tenant_min_in_flight_per_process), share) if share else 0
 
@@ -187,7 +198,8 @@ def hold(org: str | None) -> Iterator[None]:
     (`admission.HELD`) takes a held slot, any other request an in-flight one. A request
     nested in an admitted one or with no org takes none, and a share whose cap is 0 counts
     none. The request's vector-scan count starts in every case. RateLimitedError (429
-    RATE_LIMITED) when that share is all in use."""
+    RATE_LIMITED) when that share is all in use; ServerBusyError (429 SERVER_BUSY) when a
+    process pool's tenant reserve refuses the org what the request holds there."""
     # Set back by value, not by token: a streamed answer may end the block in another
     # context than the one it started in.
     outer = _REQUEST_SCANS.get()
@@ -215,14 +227,19 @@ def hold(org: str | None) -> Iterator[None]:
             _refuse_when_full(
                 counted, org, cap, "held calls running" if held else "requests running"
             )
+        if inside is not None:
+            inside.identify(org)
+        if counted is not None:
             _take(counted, org)
         slot = _Slot(org, counted)
         outer_slot = _SLOT.get()
         _SLOT.set(slot)
+        outer_key = tenant_pool.set_key(org)
         try:
             yield
         finally:
             _SLOT.set(outer_slot)
+            tenant_pool.set_key(outer_key)
             slot.move(None)
     finally:
         # A task the request started and did not join keeps this object, as does the
@@ -235,16 +252,21 @@ def hold(org: str | None) -> Iterator[None]:
 def hold_until_answered(org: str | None) -> None:
     """Hold one of `org`'s held slots until the running request's answer has been sent
     (its admission's release in `server.transport.body_limit`), for a route that returns
-    its stream before streaming it (task.watch, knowledge.download). RateLimitedError (429
-    RATE_LIMITED) when the org's held share is all in use. Outside an admitted request
-    nothing is counted."""
+    its stream before streaming it (task.watch, knowledge.download), and make the org the
+    request's tenant key. RateLimitedError (429 RATE_LIMITED) when the org's held share is
+    all in use, ServerBusyError (429 SERVER_BUSY) when the held pool's tenant reserve
+    refuses it. Outside an admitted request nothing is counted."""
     running = admission.current()
-    cap = held_cap()
-    if not org or cap <= 0 or running is None or running.nested:
+    if not org or running is None or running.nested:
         return
-    _refuse_when_full(_HELD, org, cap, "held calls running")
-    _take(_HELD, org)
-    running.on_release(lambda: _give_back(_HELD, org))
+    cap = held_cap()
+    if cap > 0:
+        _refuse_when_full(_HELD, org, cap, "held calls running")
+    running.identify(org)
+    tenant_pool.set_key(org)
+    if cap > 0:
+        _take(_HELD, org)
+        running.on_release(lambda: _give_back(_HELD, org))
 
 
 def to_held() -> bool:
@@ -311,7 +333,7 @@ def check_vector_scan(org: str) -> None:
     model call (query enrichment, HyDE, the query embedding) on a request its scan then
     turns away. Takes no slot."""
     scans = _request_scans()
-    if scans is None or not org or org in scans.admitted:
+    if scans is None or not org or org in scans.admitted or pg.enabled():
         return
     _refuse_when_full(_VECTOR_SCANS, org, vector_scan_cap(), _SCANNING)
 
@@ -327,15 +349,24 @@ def admit_vector_scans(org: str) -> None:
         scans.admitted.add(org)
 
 
+def admitted(org: str) -> bool:
+    """Whether a claim of `org`'s scan slots (`server.core.scan_slots`) waits for a slot
+    rather than answer 429: the running request's scans of `org` were admitted, or no request
+    runs (a worker's search, which has no caller to answer)."""
+    scans = _request_scans()
+    return scans is None or org in scans.admitted
+
+
 @contextmanager
 def vector_scan(org: str) -> Iterator[None]:
     """Run one memory vector scan on the request's slot: the first of the request's scans
     running takes one of `org`'s slots, the last to end gives it back. A scan outside a
     request (a worker's, or after the request ended) runs uncapped; inside an outer request
     it counts on the outer one. RateLimitedError (429 RATE_LIMITED) when it is the request's
-    first scan of the org and the org's share is all in use."""
+    first scan of the org and the org's share is all in use. Under the Postgres authority
+    nothing is counted here (`server.core.scan_slots` counts the search's statements)."""
     scans = _request_scans()
-    if scans is None or not org:
+    if scans is None or not org or pg.enabled():
         yield
         return
     if not scans.active.get(org):

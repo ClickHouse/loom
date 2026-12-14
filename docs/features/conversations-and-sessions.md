@@ -233,8 +233,9 @@ when it is not the caller), `match`, and an excerpt of
 match. `namespace` is set only on a hit outside the addressed namespace. No hit returns
 text that reads as high: each turn is checked whole. Read the turns around any hit with
 `conversation.get {ref}` (below), and a whole recorded thread with `conversation.get` or
-`conversation.list`. A kept turn (`source: "evidence"`) belongs to no recorded thread: read
-around it by its `ref`.
+`conversation.list`, each of whose messages carries `by` (who wrote the turn when it is not
+the caller), labelled as a hit's. A kept turn (`source: "evidence"`) belongs to no recorded
+thread: read around it by its `ref`.
 
 #### Reading around a hit
 
@@ -311,8 +312,10 @@ session (**Assistant (ben@example.com)**), so a teammate's words never read as y
 opens the ten turns on each side of it (`conversation.get` with its `ref`), its own turn
 ringed, and the page's address carries the hit (`?ref=`), so a reload or a copied link opens
 the same turns. A recorded session's hit also offers **Open the whole thread**, and **Delete
-my session** shows where you may delete the session. A search that finds nothing prints the
-answer's `empty_note`, and one whose older matches were left out says so.
+my session** shows where you may delete the session. A whole thread's replay names each
+user turn the same way, whether it opens from a hit, the recent threads or a memory's source
+conversation. A search that finds nothing prints the answer's `empty_note`, and one whose
+older matches were left out says so.
 
 ### Compacting and deleting
 
@@ -366,9 +369,8 @@ Tombstoned turns are filtered from every read but `erasure.export`, which return
 unless asked with `include_tombstoned: false`. They are removed from disk only if the
 operator set a table TTL (`LOOM_RETENTION_CONVERSATIONS_DAYS`, 0 = keep forever). That
 TTL covers `loom.conversations` only: a turn's embedding row, which keeps up to 2,048
-characters of its text, has no TTL. Once its message has expired, an erasure request
-tombstones it, and a `session` erasure (what `conversation.delete` runs) or a
-`namespace_list` erasure with `purge` removes it.
+characters of its text, has no TTL. Once its message has expired, an erasure deletes
+it, the `session` erasure that `conversation.delete` runs included.
 `erasure.export` does not return embedding rows, so the excerpt of a turn the TTL
 expired is erased with the subject but is not in their export.
 
@@ -400,7 +402,11 @@ same command imports a Claude or ChatGPT `.zip` export, and the sessions Claude 
 Codex, Gemini CLI, opencode, GitHub Copilot (VS Code chat and Copilot CLI) and Cursor (the
 IDE and cursor-agent) keep on this machine with the times they recorded, leaving out the
 turns a person kept off the record. A session import lists what it would send unless
-given `--apply`, and `--undo <batch>` removes what one run wrote.
+given `--apply`, and `--undo <batch>` removes what one run wrote. It skips a Claude Code
+or Codex session the plugin already recorded in the namespace. With `--extract` it also
+queues extraction of Claude Code, Codex and Cursor sessions in the plugins' windows, the
+memories stored with `source_class` `imported`, on a server with
+`LOOM_MEMORY_EXTRACT_DECLARED_SOURCE_CLASS` on.
 Logging has to be on or the turns are not stored. The steps, the re-run that skips
 stored turns, and the 30-day thread list are in
 [import chat history](../guides/import-chat-history.md).
@@ -461,6 +467,12 @@ the same way; decisions, dead ends and done items accumulate. Every revision is 
 `loom.session_brief_revisions`; `revision=N` on `brief_get` reads one. A save that
 repeats the previous save's session and `event_cursor` is a retry and writes nothing;
 `if_revision` refuses a save (409) when the stored revision is another one.
+
+**A run's summary.** A save that names a `run_id` adds the done items and dead ends it
+added to the brief to that run's change summary, unless `run.complete` sent the summary
+([change summary and requirements](runs.md#change-summary-and-requirements)). Over MCP
+the session's own run is never stamped into a save, so a save that names no run fills
+none.
 
 **Restoring is the person's choice.** The coding plugins save briefs at compaction and
 session end with zero model tokens on the client, and the session-start primer names

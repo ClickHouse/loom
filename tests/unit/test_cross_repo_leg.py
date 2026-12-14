@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 from collections import Counter
+from dataclasses import asdict
 from datetime import datetime
 from typing import Any
 from unittest.mock import patch
@@ -21,6 +22,8 @@ import pytest
 from server.code.api.models_repo_groups import CrossRepoBlock, CrossRepoRow
 from server.code.api.models_symbol import CodeCallersInput
 from server.code.app import cross_repo, groups, repos
+from server.code.app.index.ingest_chunks import _chunks_for
+from server.code.app.index.ingest_parse import parse_for_ingest
 from server.code.app.symbol import graph as graph_mod
 from server.code.app.symbol.diff import _parse_unified_diff_full
 from server.code.domain import contracts
@@ -338,6 +341,194 @@ async def test_a_registration_keys_the_handler_it_passes_not_its_verb_or_its_pat
         repo, ORG, API, [{**handler, **target}], registration=True
     )
     assert ("^GET /v1/orders" in keys) is keyed
+
+
+async def test_a_registration_keys_a_method_it_passes_as_a_word_after_its_class() -> None:
+    repo = _Repo(
+        route_sites=[{"path": "src/routes.ts", "line": 1, "name": "GET /v1/orders"}],
+        chunks=[_chunk("src/routes.ts", 1, ["router.get('/v1/orders', OrdersController.list);"])],
+    )
+    target = {
+        "qualified_name": "src.orders::OrdersController::list",
+        "name": "list",
+        "kind": "method",
+        "path": "src/orders.ts",
+        "start_line": 3,
+        "end_line": 9,
+    }
+    keys, _ = await cross_repo.target_keys(repo, ORG, API, [target], registration=True)
+    assert "^GET /v1/orders" in keys
+
+
+ORDER_SHOW = {
+    "qualified_name": "app.Http.Controllers.OrderController::OrderController::show",
+    "name": "show",
+    "kind": "function",
+    "path": "app/Http/Controllers/OrderController.php",
+    "start_line": 6,
+    "end_line": 9,
+}
+# a function of the same name: no Laravel action names it, having no class
+HELPER_SHOW = {**ORDER_SHOW, "qualified_name": "app.helpers::show", "path": "app/helpers.php"}
+
+
+@pytest.mark.parametrize(
+    ("target", "line", "keyed"),
+    [
+        (ORDER_SHOW, "Route::get('/orders/{id}', [OrderController::class, 'show']);", True),
+        (ORDER_SHOW, "Route::get('/orders/{id}', 'OrderController@show');", True),
+        # the class under its namespace, in either quotes
+        (
+            ORDER_SHOW,
+            r"Route::get('/orders/{id}', [\App\Http\Controllers\OrderController::class, 'show']);",
+            True,
+        ),
+        (ORDER_SHOW, r'Route::get("/orders/{id}", "App\\Http\\OrderController@show");', True),
+        (ORDER_SHOW, "$router->get('/orders/{id}', ['uses' => 'OrderController@show']);", True),
+        # another class's method of the same name
+        (ORDER_SHOW, "Route::get('/orders/{id}', [ShowController::class, 'show']);", False),
+        (ORDER_SHOW, "Route::get('/orders/{id}', 'MyOrderController@show');", False),
+        (ORDER_SHOW, "Route::get('/orders/{id}', 'OrderController@showAll');", False),
+        # a quoted word in a string that names no class: a view's name
+        (ORDER_SHOW, "Route::view('/orders/{id}', 'show');", False),
+        (HELPER_SHOW, "Route::get('/orders/{id}', 'OrderController@show');", False),
+    ],
+)
+async def test_a_laravel_registration_keys_the_method_it_names_after_its_class(
+    target: dict[str, Any], line: str, keyed: bool
+) -> None:
+    repo = _Repo(
+        route_sites=[{"path": "routes/web.php", "line": 2, "name": "GET /orders/{id}"}],
+        chunks=[_chunk("routes/web.php", 1, ["<?php", line])],
+    )
+    keys, _ = await cross_repo.target_keys(repo, ORG, API, [target], registration=True)
+    assert ("GET /orders/{}" in keys) is keyed
+
+
+async def test_controllers_sharing_a_method_name_each_key_the_route_naming_their_class() -> None:
+    """The two `show` targets share one read of the route lines."""
+    user_show = {
+        **ORDER_SHOW,
+        "qualified_name": "app.Http.Controllers.UserController::UserController::show",
+        "path": "app/Http/Controllers/UserController.php",
+    }
+    repo = _Repo(
+        route_sites=[
+            {"path": "routes/web.php", "line": 2, "name": "GET /orders/{id}"},
+            {"path": "routes/web.php", "line": 3, "name": "GET /users/{id}"},
+        ],
+        chunks=[
+            _chunk(
+                "routes/web.php",
+                1,
+                [
+                    "<?php",
+                    "Route::get('/orders/{id}', [OrderController::class, 'show']);",
+                    "Route::get('/users/{id}', 'UserController@show');",
+                ],
+            )
+        ],
+    )
+    keys, _ = await cross_repo.target_keys(
+        repo, ORG, API, [ORDER_SHOW, user_show], registration=True
+    )
+    assert "GET /orders/{}" in keys and "GET /users/{}" in keys
+    ((_, name, _),) = repo.called("lines_naming")
+    assert name == "show"
+
+
+def _indexed(
+    path: str, src: bytes
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], list[dict[str, Any]]]:
+    """One file as the index stores it: its definitions, its `http_route` facets and its
+    chunks."""
+    pf, err = parse_for_ingest(path, src)
+    assert pf is not None and not err
+    chunks, _, facets = _chunks_for(pf, path, src, 6000)
+    routes = [_route(path, f.line, f.name) for f in facets if f.kind == contracts.HTTP_ROUTE]
+    return [asdict(s) for s in pf.symbols], routes, [asdict(c) for c in chunks]
+
+
+ORDER_CONTROLLER = b"""<?php
+namespace App\\Http\\Controllers;
+
+class OrderController extends Controller
+{
+    public function show(string $id)
+    {
+        return Order::findOrFail($id);
+    }
+}
+"""
+LARAVEL_ROUTES = b"""<?php
+use App\\Http\\Controllers\\OrderController;
+
+Route::get('/orders/{id}', [OrderController::class, 'show']);
+Route::get('/legacy/orders/{id}', 'OrderController@show');
+Route::get('/shows/{id}', [ShowController::class, 'show']);
+Route::view('/show', 'show');
+Route::resource('photos', OrderController::class);
+"""
+
+
+async def test_a_laravel_route_file_keys_the_controller_method_each_line_names() -> None:
+    """Over the PHP lane's own rows: the route facets on the registration lines, and the
+    method's class from its qualified name. Another class's `show`, a view named `show` and
+    a resource route, which names no method, are not linked."""
+    pytest.importorskip("tree_sitter_php")
+    defs, _, _ = _indexed(ORDER_SHOW["path"], ORDER_CONTROLLER)
+    _, routes, chunks = _indexed("routes/web.php", LARAVEL_ROUTES)
+    (show,) = [d for d in defs if d["name"] == "show"]
+    repo = _Repo(route_sites=routes, chunks=chunks)
+    keys, _ = await cross_repo.target_keys(repo, ORG, API, [show], registration=True)
+    assert {k for k in keys if k.startswith("GET ")} == {"GET /orders/{}", "GET /legacy/orders/{}"}
+
+
+SYMFONY_CONTROLLER = b"""<?php
+namespace App\\Controller;
+
+use Symfony\\Component\\Routing\\Attribute\\Route;
+
+class CartController
+{
+    #[Route('/carts/{id}', methods: ['GET'])]
+    public function show(string $id)
+    {
+        return null;
+    }
+}
+"""
+ASPNET_CONTROLLER = b"""using Microsoft.AspNetCore.Mvc;
+
+namespace Shop.Api;
+
+[ApiController]
+[Route("carts")]
+public class CartsController : ControllerBase
+{
+    [HttpGet("{id}")]
+    public IActionResult Show(int id) => Ok();
+}
+"""
+
+
+@pytest.mark.parametrize(
+    ("grammar", "path", "src"),
+    [
+        ("tree_sitter_php", "src/Controller/CartController.php", SYMFONY_CONTROLLER),
+        ("tree_sitter_c_sharp", "src/Api/CartsController.cs", ASPNET_CONTROLLER),
+    ],
+)
+async def test_an_attribute_route_keys_its_method_with_no_registration_read(
+    grammar: str, path: str, src: bytes
+) -> None:
+    """A Symfony or ASP.NET Core route attribute is inside its method's span."""
+    pytest.importorskip(grammar)
+    defs, facets, _ = _indexed(path, src)
+    (show,) = [d for d in defs if d["name"].lower() == "show"]
+    repo = _Repo(facets=facets)
+    keys, _ = await cross_repo.target_keys(repo, ORG, API, [show], registration=True)
+    assert "GET /carts/{}" in keys and not repo.called("route_sites")
 
 
 async def test_a_name_too_short_for_the_ngram_index_reads_no_registration() -> None:

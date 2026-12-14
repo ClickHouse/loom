@@ -114,10 +114,10 @@ An explicit `LOOM_MCP_ALWAYS_LOAD_TOOLS` list controls loading on every profile.
 It marks tools the listing carries and adds none: on the listing of code tools
 alone, a named tool outside the code tools is not listed.
 
-The entries of `loom_code_read` and `loom_op` set `_meta["anthropic/maxResultSizeChars"]`
-to 100,000, on every listing that carries them: a client that saves a long text
-result to a file and hands the model its path (Claude Code past 50,000 characters)
-shows a long reply of these tools inline.
+The entries of `loom_code_read`, `loom_code_rename_plan` and `loom_op` set
+`_meta["anthropic/maxResultSizeChars"]` to 100,000, on every listing that carries
+them: a client that saves a long text result to a file and hands the model its path
+(Claude Code past 50,000 characters) shows a long reply of these tools inline.
 
 Compact coding connections list grep's main inputs for reading enclosing
 definitions. Use `mode: "files"` to list matching paths. Where `loom_op` is
@@ -355,7 +355,8 @@ What a client gets with and without a plugin is in
   caller's default namespace; writes carry its `run_id` (except `run.*`, which
   names its own run, `code.*`, which acts as the deployment's code identity,
   `working_memory.*` and `conversation.update`, where `run_id` scopes or binds the
-  row, and `knowledge.reports.submit` in a namespace other than the run's, which
+  row, `session.brief_save`, where it names the run whose summary the save fills, and
+  `knowledge.reports.submit` in a namespace other than the run's, which
   [checks its run there](../features/runs.md#mcp-sessions)), and reads are
   labelled with it but not filtered, the reads that write a read receipt and take no `run_id` included (`search.query`, `knowledge.get`,
   `memory.get_by_id`, `memory.for_file`, `procedure.match`). A run opened with `run.begin` has an id
@@ -503,7 +504,7 @@ routes read ops only.
 | Toolset     | Lists                                                                                                                                                                                                                                                                                                                                                                                                                                              | For                                            |
 | ----------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------- |
 | `core`      | The memory loop: `memory.set/update/delete/pin/get/history/apply/lock`, `blacklist.add`, `context.pack`. Every other op runs through `loom_op`; no tool listed on `core` logs conversation turns. The code tools join with `LOOM_MCP_CODE_TOOLS=true`.                                                                                                                                                                                             | chat clients (the default)                     |
-| `coding`    | `memory.set/update/get/delete`, `working_memory.set`, `context.pack`, the code tools (`code.search`, `grep`, `enclosing`, `ask`, `symbol`, `outline`, `callers`, `context_pack`), `tracker.duplicate_check`, `code.bisect_candidates`, `code.pr_check`, `code.impact`.                                                                                                                                                                             | coding agents                                  |
+| `coding`    | `memory.set/update/get/delete`, `working_memory.set`, `context.pack`, the code tools (`code.search`, `grep`, `enclosing`, `ask`, `symbol`, `outline`, `callers`, `context_pack`), `tracker.duplicate_check`, `code.bisect_candidates`, `code.pr_check`, `code.impact`, `code.read`, `code.edit_context`, `code.rename_plan`.                                                                                                                       | coding agents                                  |
 | `tracker`   | `tracker.answer`, `binding`, `component`, `duplicate_check`, `flaky`, `item`, `links`, `release`, `similar`, `test_signal`, plus `code.bisect_candidates`, `code.pr_check`, `code.impact`.                                                                                                                                                                                                                                                         | sessions working a failing test, crash or PR   |
 | `tasks`     | `task.pull/create/complete/fail/wont_do/defer/heartbeat/updates/list/get`, `inbox.list`.                                                                                                                                                                                                                                                                                                                                                           | a session acting as an agent with a task inbox |
 | `atomic`    | `memory.set/get/delete/ask`, `working_memory.set/append`, `run.begin/complete`.                                                                                                                                                                                                                                                                                                                                                                    | minimal, policy-shaped agents                  |

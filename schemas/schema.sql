@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 238 tables + 6 views + 25 materialized views.
+-- Counts: 245 tables + 6 views + 26 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (238)
+-- Tables (245)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -214,6 +214,8 @@ CREATE TABLE IF NOT EXISTS loom.agent_runs
     `budget_seconds` UInt32 DEFAULT 0,
     `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9))),
     `used_versions` Array(UInt64) DEFAULT [],
+    `summary` String DEFAULT '' CODEC(ZSTD(3)),
+    `requirements` String DEFAULT '[]' CODEC(ZSTD(3)),
     INDEX run_id_bloom_idx run_id TYPE bloom_filter(0.01) GRANULARITY 1,
     INDEX session_id_bloom_idx session_id TYPE bloom_filter(0.01) GRANULARITY 1
 )
@@ -501,7 +503,8 @@ CREATE TABLE IF NOT EXISTS loom.chunk_terms
     `shared` UInt8,
     `source_uri` String DEFAULT '',
     `doc_version` UInt64 DEFAULT 0,
-    `user_id` String DEFAULT ''
+    `user_id` String DEFAULT '',
+    `hidden` UInt8 DEFAULT 0
 )
 ENGINE = ReplacingMergeTree
 PARTITION BY cityHash64(org, namespace) % 16
@@ -579,6 +582,9 @@ CREATE TABLE IF NOT EXISTS loom.chunks
     `retention_days` UInt16 DEFAULT 0,
     `org_retention_days` UInt16 DEFAULT 0,
     `warm_days` UInt16 DEFAULT 0,
+    `hidden_reason` LowCardinality(String) DEFAULT '',
+    `hidden_passage` String DEFAULT '',
+    `hidden` UInt8 DEFAULT 0,
     INDEX tags_bloom tags TYPE bloom_filter() GRANULARITY 1,
     INDEX content_text content_lc TYPE text(tokenizer = 'splitByNonAlpha') GRANULARITY 100000000,
     INDEX context_text context_lc TYPE text(tokenizer = 'splitByNonAlpha') GRANULARITY 100000000,
@@ -2005,6 +2011,163 @@ ENGINE = ReplacingMergeTree(created_at)
 ORDER BY (org, namespace, sha256)
 SETTINGS index_granularity = 128, non_replicated_deduplication_window = 1000;
 
+-- loom.document_link_targets
+CREATE TABLE IF NOT EXISTS loom.document_link_targets
+(
+    `org` LowCardinality(String),
+    `target_namespace` LowCardinality(String),
+    `target_key` UInt64,
+    `kind` Enum8('derived_from' = 1, 'replaces' = 2),
+    `namespace` LowCardinality(String),
+    `source_uri` String,
+    `edge_id` UUID,
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `actor` String DEFAULT '',
+    `target_user_id` String DEFAULT '',
+    `tombstoned_at` Nullable(DateTime64(3)) DEFAULT NULL,
+    `version` UInt64
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, target_namespace, target_key, kind, namespace, source_uri, edge_id)
+SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;
+
+-- loom.document_links
+CREATE TABLE IF NOT EXISTS loom.document_links
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `source_uri` String,
+    `kind` Enum8('derived_from' = 1, 'replaces' = 2),
+    `edge_id` UUID,
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `actor` String DEFAULT '',
+    `declared_by` Enum8('field' = 1, 'frontmatter' = 2),
+    `target_namespace` LowCardinality(String) DEFAULT '',
+    `target_uri` String DEFAULT '',
+    `target_key` UInt64 DEFAULT 0,
+    `target_user_id` String DEFAULT '',
+    `target_revision` UInt64 DEFAULT 0,
+    `target_sha256` String DEFAULT '',
+    `state` Enum8('live' = 1, 'revised' = 2, 'deleted' = 3, 'gone' = 4),
+    `target_revision_now` UInt64 DEFAULT 0,
+    `checked_at` DateTime64(3) DEFAULT now64(3),
+    `tombstoned_at` Nullable(DateTime64(3)) DEFAULT NULL,
+    `version` UInt64
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, namespace, source_uri, kind, edge_id)
+SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;
+
+-- loom.document_mark_events
+CREATE TABLE IF NOT EXISTS loom.document_mark_events
+(
+    `org` LowCardinality(String),
+    `repo_id` String DEFAULT '',
+    `day` Date,
+    `namespace` LowCardinality(String),
+    `source_uri` String,
+    `mark_id` UUID,
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `actor` String DEFAULT '',
+    `at` DateTime64(3),
+    `cause` Enum8('code' = 1, 'source' = 2),
+    `event` Enum8('opened' = 1, 'closed' = 2, 'part_closed' = 3),
+    `code_namespace` LowCardinality(String) DEFAULT '',
+    `opened_at` DateTime64(3),
+    `channel` LowCardinality(String) DEFAULT '',
+    `kind` LowCardinality(String) DEFAULT '',
+    `def_kind` LowCardinality(String) DEFAULT '',
+    `state` LowCardinality(String) DEFAULT '',
+    `change_kind` LowCardinality(String) DEFAULT '',
+    `how` LowCardinality(String) DEFAULT '',
+    `closer` LowCardinality(String) DEFAULT '',
+    `expected_revision_predates_mark` UInt8 DEFAULT 0,
+    `format_only` UInt8 DEFAULT 0
+)
+ENGINE = MergeTree
+PARTITION BY toYYYYMM(day)
+ORDER BY (org, repo_id, day, namespace, source_uri, mark_id)
+TTL day + toIntervalDay(400)
+SETTINGS index_granularity = 8192, ttl_only_drop_parts = 1, non_replicated_deduplication_window = 1000;
+
+-- loom.document_marks
+CREATE TABLE IF NOT EXISTS loom.document_marks
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `source_uri` String,
+    `section_key` String,
+    `cause` Enum8('code' = 1, 'source' = 2),
+    `mark_id` UUID,
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `actor` String DEFAULT '',
+    `section_path` Array(String) DEFAULT [],
+    `repo_ids` Array(String) DEFAULT [],
+    `code_namespaces` Array(String) DEFAULT [],
+    `open` UInt8,
+    `worst_state` Enum8('moved' = 1, 'changed' = 2, 'unresolved' = 3, 'missing' = 4, 'revised' = 5, 'deleted' = 6, 'gone' = 7, 'returned' = 8),
+    `demotes` UInt8 DEFAULT 0,
+    `sorts_last` UInt8 DEFAULT 0,
+    `first_commit` String DEFAULT '',
+    `latest_commit` String DEFAULT '',
+    `latest_commit_author` String DEFAULT '',
+    `section_sha256` String DEFAULT '',
+    `parts` String DEFAULT '[]',
+    `opened_at` DateTime64(3),
+    `changed_at` DateTime64(3),
+    `closed_at` Nullable(DateTime64(3)) DEFAULT NULL,
+    `closed_how` LowCardinality(String) DEFAULT '',
+    `closed_by` String DEFAULT '',
+    `closed_channel` LowCardinality(String) DEFAULT '',
+    `version` UInt64
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, namespace, source_uri, cause, mark_id)
+SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;
+
+-- loom.document_open_marks
+CREATE TABLE IF NOT EXISTS loom.document_open_marks
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `source_uri` String,
+    `section_key` String,
+    `cause` Enum8('code' = 1, 'source' = 2),
+    `mark_id` UUID,
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `actor` String DEFAULT '',
+    `section_path` Array(String) DEFAULT [],
+    `repo_ids` Array(String) DEFAULT [],
+    `code_namespaces` Array(String) DEFAULT [],
+    `worst_state` Enum8('moved' = 1, 'changed' = 2, 'unresolved' = 3, 'missing' = 4, 'revised' = 5, 'deleted' = 6, 'gone' = 7, 'returned' = 8),
+    `demotes` UInt8 DEFAULT 0,
+    `sorts_last` UInt8 DEFAULT 0,
+    `returned_only` UInt8 DEFAULT 0,
+    `first_commit` String DEFAULT '',
+    `latest_commit` String DEFAULT '',
+    `latest_commit_author` String DEFAULT '',
+    `section_sha256` String DEFAULT '',
+    `parts` String DEFAULT '[]',
+    `opened_at` DateTime64(3),
+    `oldest_alarm_at` Nullable(DateTime64(3)) DEFAULT NULL,
+    `changed_at` DateTime64(3),
+    `tombstoned_at` Nullable(DateTime64(3)) DEFAULT NULL,
+    `version` UInt64
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, namespace, source_uri, section_key, cause)
+SETTINGS index_granularity = 256, non_replicated_deduplication_window = 1000;
+
 -- loom.document_parses
 CREATE TABLE IF NOT EXISTS loom.document_parses
 (
@@ -2048,11 +2211,41 @@ CREATE TABLE IF NOT EXISTS loom.document_parses
     `explicit_anchors` UInt16 DEFAULT 0,
     `parsed_at` DateTime64(3) DEFAULT now64(3),
     `tombstoned_at` Nullable(DateTime64(3)) DEFAULT NULL,
-    `version` UInt64
+    `version` UInt64,
+    `md_links` Array(Tuple(
+        section_key String,
+        line UInt32,
+        raw String,
+        target_namespace String,
+        target_uri String,
+        alt_uri String)) DEFAULT [],
+    `md_links_cut` UInt8 DEFAULT 0
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, source_uri)
 SETTINGS index_granularity = 64, non_replicated_deduplication_window = 1000;
+
+-- loom.document_rules
+CREATE TABLE IF NOT EXISTS loom.document_rules
+(
+    `org` LowCardinality(String),
+    `namespace` String,
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `document_repo` String DEFAULT '',
+    `document_repo_ref` String DEFAULT '',
+    `document_auto_anchors` UInt8 DEFAULT 1,
+    `auto_anchors_set_by` String DEFAULT '',
+    `auto_anchors_set_at` Nullable(DateTime64(3)) DEFAULT NULL,
+    `auto_anchors_channel` LowCardinality(String) DEFAULT '',
+    `updated_by` String DEFAULT '',
+    `updated_at` DateTime64(3) DEFAULT now64(3),
+    `version` UInt64
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, namespace)
+SETTINGS index_granularity = 256, non_replicated_deduplication_window = 1000;
 
 -- loom.documents
 CREATE TABLE IF NOT EXISTS loom.documents
@@ -2094,6 +2287,13 @@ CREATE TABLE IF NOT EXISTS loom.documents
     `retention_days` UInt16 DEFAULT 0,
     `org_retention_days` UInt16 DEFAULT 0,
     `warm_days` UInt16 DEFAULT 0,
+    `auto_anchors_off` UInt8 DEFAULT 0,
+    `hidden_checked` UInt8 DEFAULT 0,
+    `hidden_json` String DEFAULT '',
+    `hidden_visible` Array(String) DEFAULT [],
+    `hidden_visible_by` String DEFAULT '',
+    `hidden_visible_at` Nullable(DateTime64(3)) DEFAULT NULL,
+    `hidden_reviewed` Array(String) DEFAULT [],
     INDEX tags_bloom tags TYPE bloom_filter() GRANULARITY 1,
     INDEX access_keys_bloom access_keys TYPE bloom_filter(0.01) GRANULARITY 4
 )
@@ -2145,12 +2345,27 @@ CREATE TABLE IF NOT EXISTS loom.entity_canonical_map
     `updated_at` DateTime DEFAULT now(),
     `tombstoned_at` Nullable(DateTime),
     `version` UInt64 DEFAULT toUInt64(toUnixTimestamp64Nano(now64(9))),
-    INDEX idx_canonical_text canonical_text TYPE bloom_filter GRANULARITY 4
+    INDEX idx_canonical_text canonical_text TYPE bloom_filter GRANULARITY 4,
+    PROJECTION by_canonical
+    (
+        SELECT
+            org,
+            namespace,
+            canonical_text,
+            mention_text,
+            tombstoned_at,
+            version
+        ORDER BY
+            org,
+            namespace,
+            canonical_text,
+            mention_text
+    )
 )
 ENGINE = ReplacingMergeTree(version)
 PARTITION BY org
 ORDER BY (org, namespace, mention_text)
-SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000;
+SETTINGS index_granularity = 8192, non_replicated_deduplication_window = 1000, deduplicate_merge_projection_mode = 'rebuild', lightweight_mutation_projection_mode = 'rebuild';
 
 -- loom.entity_communities
 CREATE TABLE IF NOT EXISTS loom.entity_communities
@@ -2168,6 +2383,34 @@ CREATE TABLE IF NOT EXISTS loom.entity_communities
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, level, entity)
+SETTINGS index_granularity = 256, non_replicated_deduplication_window = 1000;
+
+-- loom.entity_decisions
+CREATE TABLE IF NOT EXISTS loom.entity_decisions
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `name` String,
+    `decision_id` UUID,
+    `kind` Enum8('same' = 1, 'different' = 2, 'not_entity' = 3, 'upgrade_separated' = 4, 'pass_summary' = 5),
+    `entity` String,
+    `other` String DEFAULT '',
+    `keep` String DEFAULT '',
+    `reason` String DEFAULT '',
+    `gate_reason` LowCardinality(String) DEFAULT '',
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `actor` String DEFAULT '',
+    `source_class` LowCardinality(String) DEFAULT '',
+    `decided_at` DateTime64(3),
+    `revoked_at` Nullable(DateTime64(3)) DEFAULT NULL,
+    `revoked_by` String DEFAULT '',
+    `revoke_reason` String DEFAULT '',
+    `version` UInt64
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, namespace, name, decision_id)
 SETTINGS index_granularity = 256, non_replicated_deduplication_window = 1000;
 
 -- loom.entity_degree
@@ -2907,7 +3150,8 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_suite_drafts
     `case_id` String,
     `content` String,
     `drafted_by` String,
-    `drafted_at` DateTime64(3, 'UTC')
+    `drafted_at` DateTime64(3, 'UTC'),
+    `id` String DEFAULT ''
 )
 ENGINE = MergeTree
 ORDER BY (org, namespace, suite, case_id, drafted_at)
@@ -2928,7 +3172,8 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_suite_results
     `config` Map(LowCardinality(String), String),
     `runner` String,
     `recorded_at` DateTime64(3, 'UTC'),
-    `target_kind` LowCardinality(String) DEFAULT 'memory'
+    `target_kind` LowCardinality(String) DEFAULT 'memory',
+    `id` String DEFAULT ''
 )
 ENGINE = MergeTree
 ORDER BY (org, namespace, memory_key, suite, recorded_at)
@@ -2951,7 +3196,8 @@ CREATE TABLE IF NOT EXISTS loom.knowledge_suites
     `required` Int8 DEFAULT -1,
     `source_uris` Array(String) DEFAULT [],
     `source_uri_prefixes` Array(String) DEFAULT [],
-    `documents_stated` Int8 DEFAULT -1
+    `documents_stated` Int8 DEFAULT -1,
+    `id` String DEFAULT ''
 )
 ENGINE = MergeTree
 ORDER BY (org, namespace, suite, revision)
@@ -4506,7 +4752,9 @@ CREATE TABLE IF NOT EXISTS loom.oauth_state
     `family` String DEFAULT '',
     `upstream_refresh` String DEFAULT '',
     `generation` UInt32 DEFAULT 0,
-    `verified_email` String DEFAULT ''
+    `verified_email` String DEFAULT '',
+    `connection_id` String DEFAULT '',
+    `connection_issuer` String DEFAULT ''
 )
 ENGINE = ReplacingMergeTree(version)
 PARTITION BY record_type
@@ -6608,7 +6856,7 @@ GROUP BY
     kind;
 
 -- ======================================================================
--- Materialized views (25)
+-- Materialized views (26)
 -- ======================================================================
 
 -- loom.agent_cost_rollup_refresh
@@ -6967,6 +7215,7 @@ CREATE MATERIALIZED VIEW IF NOT EXISTS loom.chunk_terms_mv TO loom.chunk_terms
     `term_count` UInt32,
     `doc_len` UInt32,
     `shared` UInt8,
+    `hidden` UInt8,
     `source_uri` String,
     `doc_version` UInt64,
     `user_id` String
@@ -6980,6 +7229,7 @@ AS SELECT
     posting.2 AS term_count,
     doc_len,
     shared,
+    hidden,
     if(term = '', of_source_uri, '') AS source_uri,
     if(term = '', of_doc_version, 0) AS doc_version,
     if(term = '', of_user_id, '') AS user_id
@@ -6996,6 +7246,7 @@ FROM
         user_id AS of_user_id,
         toUInt32(length(words)) AS doc_len,
         toUInt8(user_id = '-') AS shared,
+        hidden,
         arrayPushBack(arrayMap(w -> (w.1, toUInt32(w.2)), arrayFilter(w -> (((w.3) = 1) AND ((length(w.1) >= 3) AND (length(w.1) <= 128))), arrayZip(words, arrayEnumerateUniq(words), arrayReverse(arrayEnumerateUniq(arrayReverse(words)))))), ('', toUInt32(0))) AS postings
     FROM loom.chunks
     WHERE (content != '') AND (embedding_dim > 0) AND (doc_superseded_at IS NULL) AND (NOT match(namespace, '^acl-[0-9a-f]{24}$'))
@@ -7292,6 +7543,42 @@ GROUP BY
     namespace,
     month,
     term_hash;
+
+-- loom.document_link_targets_mv
+CREATE MATERIALIZED VIEW IF NOT EXISTS loom.document_link_targets_mv TO loom.document_link_targets
+(
+    `org` LowCardinality(String),
+    `target_namespace` LowCardinality(String),
+    `target_key` UInt64,
+    `kind` Enum8('derived_from' = 1, 'replaces' = 2),
+    `namespace` LowCardinality(String),
+    `source_uri` String,
+    `edge_id` UUID,
+    `agent` LowCardinality(String),
+    `user_id` String,
+    `session_id` String,
+    `actor` String,
+    `target_user_id` String,
+    `tombstoned_at` Nullable(DateTime64(3)),
+    `version` UInt64
+)
+AS SELECT
+    org,
+    target_namespace,
+    target_key,
+    kind,
+    namespace,
+    source_uri,
+    edge_id,
+    agent,
+    user_id,
+    session_id,
+    actor,
+    target_user_id,
+    tombstoned_at,
+    version
+FROM loom.document_links
+WHERE target_key != 0;
 
 -- loom.entity_degree_mv
 CREATE MATERIALIZED VIEW IF NOT EXISTS loom.entity_degree_mv TO loom.entity_degree

@@ -191,7 +191,7 @@ shared host, released on its own and supporting cells of build N-1 and N. It hol
 directory in its own Postgres database:
 
 - `cells`: cell, public host, the bearer-token issuers it alone accepts (its own
-  `LOOM_JWT_ISSUER`, its `LOOM_JWT_TRUSTED_ISSUERS`, its end-user issuers), its stores (its
+  `LOOM_JWT_ISSUER` and its `LOOM_JWT_TRUSTED_ISSUERS`, no end-user issuer), its stores (its
   deployment id and the bucket name and prefix), its state (`attaching`, `serving`), when
   attach started (`attach_started_at`, which attach writes under the directory's lock only
   after all its refusals have passed, before it writes any row in the cell other than its
@@ -236,24 +236,30 @@ included, to `attaching` and `serving` cells alike, in order:
    own host ([Org hosts](#org-hosts)).
 2. **SCIM** goes by host, as rule 1 does: each cell's identity provider application
    provisions it at its own host (below); SCIM on the shared host is the first cell's,
-   except a `/scim/v2/Groups` request carrying a JWT, which goes by its issuer as rule 3
-   does. The Groups routes are tenancy-checked (they write the org's
+   except a `/scim/v2/Groups` request carrying a JWT, which goes by its token as rule 3
+   says. The Groups routes are tenancy-checked (they write the org's
    `loom.principal_groups`).
-3. **By issuer.** A token-bearing request to the shared host goes to the one cell that
-   accepts its `iss` claim, read unverified; the cell verifies. An issuer no cell
-   accepts answers 401. Until the first cell is `serving`, rules 2 to 4 send every
-   request on the shared host to rule 4's cell, which verifies it, so the deployment
-   behind the router serves the orgs it holds as before through prepare, the `LOOM_CELL`
-   rollout and attach; from the rollout until `serving`, a new org also needs the
-   directory at every process with `LOOM_CELL` set (it answers 503 there while the
-   directory is unreadable). This covers MCP and every op, whatever org a body names,
-   and the federated and end-user issuers' tokens of integrations.
+3. **By token.** A token-bearing request to the shared host goes to the one cell that
+   accepts its `iss` claim, read unverified; the cell verifies. A token whose issuer no cell
+   accepts, as an end user's is (a platform end-user issuer's or an org's own), goes by its
+   `org` claim, read unverified, to the cell the org is placed in ([Org hosts](#org-hosts)),
+   and for an org placed nowhere to rule 4's cell, which places it at its first sign-in; one
+   that names no org answers 401. So a platform end-user issuer
+   (`LOOM_JWT_END_USER_ISSUERS_JSON`) has the same value on every cell, the first included:
+   the first cell verifies the first token of each new org it admits and places the org on
+   itself. Until the first cell is `serving`, rules 2 to 4 send every request on the shared
+   host to rule 4's cell, which verifies it, so the deployment behind the router serves the
+   orgs it holds as before through prepare, the `LOOM_CELL` rollout and attach; from the
+   rollout until `serving`, a new org also needs the directory at every process with
+   `LOOM_CELL` set (it answers 503 there while the directory is unreadable). This covers MCP
+   and every op, whatever org a body names, and the federated and end-user issuers' tokens
+   of integrations.
 4. **Everything else on the shared host goes to the first cell**: its OAuth and device
-   flows, refreshes, callbacks, password and self-signup requests, health probes, and
-   the sign-in page; a token revocation (`/oauth/revoke`) of a JWT goes by its issuer,
-   as rule 3 does, and of an opaque refresh token to the first cell, since only the
-   first cell's clients use the shared host (`loom logout` revokes at the host it signed
-   in at). The shared host's discovery documents are the first cell's.
+   flows, refreshes, callbacks, password and self-signup requests, health probes, and the
+   sign-in page; a token revocation (`/oauth/revoke`) of a JWT goes by that token, as rule 3
+   says, and of an opaque refresh token to the first cell, since only the first cell's
+   clients use the shared host (`loom logout` revokes at the host it signed in at). The
+   shared host's discovery documents are the first cell's.
 
 The router reaches a cell at the `upstream_url` its directory row records, an address inside
 the deployment's network (the first cell's is `LOOM_ROUTER_UPSTREAM_URL`, written by
@@ -381,17 +387,14 @@ later cell attaches beside the serving first cell, which never stops serving:
   quota, one insert of the batch that skips an org placed already, one read refusing the
   batch (rolled back, naming the org) when an org is placed in another cell, one count, and
   one audit row per org it placed and one for the call. A later cell's batch names only
-  orgs its pair reserves: its configured orgs, placed past the closed mark and quota (its
-  `loom cell update` refuses while one is not held), and its end-user issuers' exact orgs,
-  placed as a serving cell's configuration update places them, while the cell is open and
-  has quota for them, the others at their first sign-in. A placed org of the batch, or
-  another spelling of a configured one, held by another cell refuses the batch, naming it
-  and the cell, and writes nothing; an end-user org another spelling of which is placed is
-  skipped. The same transaction writes a directory row (origin `config`) for each org of
-  the batch the cell holds. A live placement of the same org runs beside it once it may
-  place; it waits on the org's name lock, reads the winner again once it holds it, and
-  every insert skips an org placed already and counts only what it wrote, so the org is
-  placed and counted once.
+  orgs its pair reserves, its configured orgs, placed past the closed mark and quota (its
+  `loom cell update` refuses while one is not held). A placed org of the batch, or another
+  spelling of one, held by another cell refuses the batch, naming it and the cell, and
+  writes nothing. The same transaction writes a directory row (origin `config`) for each org
+  of the batch the cell holds. A live placement of the same org runs beside it once it may
+  place; it waits on the org's name lock, reads the winner again once it holds it, and every
+  insert skips an org placed already and counts only what it wrote, so the org is placed and
+  counted once.
 - `attach/enforced` records the directory mode `enforced`, after which the first cell places
   new orgs live; it is idempotent.
 - `attach/serving` runs the probe and the upstream check again, then, under the locks,
@@ -422,11 +425,14 @@ org placed nowhere, a legacy name, a deleted org and an org with a placement and
 directory row. A cell host's first label keeps only new orgs from its name: no cell host
 sits under the suffix, so an org of that name placed before the cell registered keeps its
 org host, whenever its directory row is written. The `Host` header is forwarded as sent,
-and a token goes by its issuer as before: tokens do not depend on the host they were minted
-on.
+and a token on the shared host goes as rule 3 says: tokens do not depend on the host they
+were minted on.
 
-Each router process holds every routable org and its cell in memory, so a host names an org
-at the cost of one dictionary lookup and a request for a random label reads no directory. It
+Each router process holds every placed org and its cell in memory, whether
+`LOOM_ORG_HOST_SUFFIX` is set or not, so an org host, and an end-user token's `org` claim
+(rule 3), finds the org's cell at the cost of one dictionary lookup, and a request for a
+random label or org reads no directory. A token reaches the cell of every placed org, those
+without an org host included (a legacy name, a deleted org, a placement with no row). It
 loads the set from the org feed at seq 0 in pages of 10,000, joined to the placements and
 the directory rows of every cell, and is not ready until it has; it then reads the feed past
 its cursor with each routing refresh (`LOOM_ROUTER_DIRECTORY_CACHE_S`). The feed is in
@@ -474,7 +480,10 @@ org host the same way (`server/auth/org_host.py`):
   client, whose callback is registered at `LOOM_OAUTH_ISSUER`, those endpoints answer 404
   naming the own host's issuer, `GET /oauth/sso` answers 303 to the own host, and the
   protected-resource metadata names the org host's resource with the own host's issuer, so
-  an MCP client given the org host's URL signs in at the own host. `/oauth/token` and
+  an MCP client given the org host's URL signs in at the own host. An org with its own
+  serving sign-in connection is the exception: its provider calls back on the org host,
+  which is then its issuer whatever the deployment's sign-in
+  ([security](security.md#an-orgs-own-sign-in-connection)). `/oauth/token` and
   `/oauth/revoke` answer on every org host either way: grants carry no host and tokens keep
   `iss` = `LOOM_JWT_ISSUER`, so a session refreshes where it signed in, and a bot's key
   signs for the token endpoint of the issuer the 404 names. Flows whose callback and
@@ -784,8 +793,8 @@ unknown.
 **Checked continuously, not only at attach.** Each process computes its configuration
 fingerprint: named fields under a schema version (the hosts of its
 `LOOM_PUBLIC_BASE_URL` and resolved `LOOM_OAUTH_ISSUER`, its OIDC issuer and client id,
-whether SCIM is on, the bearer issuers it accepts (`trusted_issuers()` and its end-user
-issuers), its configured orgs, the `orgs` of its `jwt_end_user_issuers_json`, the
+whether SCIM is on, the bearer issuers it accepts (`trusted_issuers()`, never an end-user
+issuer, whose tokens go by their `org` claim to the org's cell), its configured orgs, the
 deployment id it verified at boot, and the bucket name and prefix). Its Postgres and
 ClickHouse both carry the deployment id (the pairing check a single deployment already
 runs). The bucket, when one is set, is identified by its name and prefix (a cell without
@@ -856,11 +865,10 @@ prepare rerun's 64 KiB body can always carry it. Update bounds only its own cell
 the fleet's current and next values together can pass the 4 MiB total; smaller cell
 configurations, or removing an attaching cell that holds no placement, bring it back.
 
-A later registration refuses a pair whose configured orgs or end-user issuers' exact orgs
-name an org placed in another cell, or whose configured orgs spell a placed org another
-way, as its attach does. A configured org placed nowhere stays a reservation, and a
-reservation does not hold the org: an org placed in another cell afterwards makes the
-later cell's `loom cell update` refuse, naming it. Recovery:
+A later registration refuses a pair whose configured orgs name an org placed in another
+cell, or spell a placed org another way, as its attach does. A configured org placed nowhere
+stays a reservation, and a reservation does not hold the org: an org placed in another cell
+afterwards makes the later cell's `loom cell update` refuse, naming it. Recovery:
 [fenced state cleanup](../operations/cell-control.md#clear-a-registered-unattached-cells-state),
 then `loom cell remove --cell <cell>`, then a fresh `loom cell prepare` without that org.
 
@@ -1250,13 +1258,15 @@ read-only scope, lists any tenancy row the directory does not place.
   a process with `LOOM_CELL` set sends it as a startup parameter (so the cell refresh's
   `RESET ALL` keeps it), and the migration session sets it after taking the migration
   lock, since a migration's data steps only copy or rewrite rows already stored. On each
-  ordinary table of the authority with an `org` column (not `loom.tenancy` itself, nor
+  table of the authority with an `org` column (not `loom.tenancy` itself, nor
   `loom.idempotency` and `loom.idempotency_fences`, keyed by the caller's token org, nor
   the org registry's replica `loom.orgs`, copied from the router directory) a
   row-level `AFTER INSERT` and `AFTER UPDATE` trigger, enabled as origin triggers, skips a
   marked session in its `WHEN` (the update one also skips an update that leaves the row's
   org alone, so an `ON CONFLICT DO UPDATE` that hits an existing row is not refused) and
-  calls one function (migration 011). The function follows the state rule (above): it
+  calls one function (migration 011). On a partitioned table (`loom.memory_journal`) the
+  triggers go on the parent, and Postgres gives each partition, one created or attached
+  later included, a clone of them. The function follows the state rule (above): it
   passes every row while the state is open or a first cell is recording, and in every
   other state refuses, SQLSTATE `LT001` (503 `TENANCY_REFUSED` to a caller), a row for an
   org with no tenancy row (never `''`, `'-'` or `'*'`); it reads the state once the row is
@@ -1275,8 +1285,8 @@ read-only scope, lists any tenancy row the directory does not place.
   The cell goes `serving` only once `cell_triggers.missing` names no defect. A later cell is `enforced` from prepare
   and gets them at its first migrating boot after prepare, which its attach requires the
   same way. `loom doctor` names a disabled or altered one in any state, a missing one on
-  an `enforced` cell, and a partitioned table with an `org` column as unsupported, since
-  it gets no trigger. Origin triggers do not fire for logical replication's apply or under
+  an `enforced` cell, and a disabled clone on a partition, which the boot enables through
+  its parent. Origin triggers do not fire for logical replication's apply or under
   `session_replication_role = replica`, which a cell's scripts do not use. The marker is
   no privilege boundary: a writer that sets it on purpose passes; the triggers stop
   writers that do not know it, an older CLI, a pod downgraded past the check, or a script,
@@ -1495,7 +1505,10 @@ suspended is refused ([with no router](#with-no-router)).
   `server/workers/registry.py`. Deletion work is not checked: a sweep by age, a delete or
   an erasure its writer asked for runs for a suspended org too. Workers that walk a cursor
   step past a refused org's rows rather than hold the cursor for it, and hold the cursor
-  when their gate is shut.
+  when their gate is shut. A worker that reads only what was written since its last sweep
+  (`graph_relink`) reads every row of an org whose registry row changed since then
+  (`org_registry.changed_since`): what the org wrote before a suspension is older than that
+  once it is active again.
 - **Calls too.** A call admitted before a stop may still run. Its writes start only before
   its write deadline, 600 s after the check that admitted it, and land within the insert
   bound; its reads go on, and an erasure it runs stops before the deadline and is left to
@@ -1533,14 +1546,14 @@ Postgres deployment with no router has none, and its org ops answer 503
   configuration commit add the first labels of the cells' hosts and of the shared host.
   `org.create` and sign-up refuse a name outside the label rule, and sign-up also refuses a
   reserved name; a platform admin's `org.create` may take one. The configuration commit
-  refuses either for a new configured org, except an end-user issuer's exact org, which it
-  places. A name in the built-in list or `LOOM_ORG_RESERVED_NAMES` has no org host. A
-  placement reads no reserved names: an org placed before the rule, one `place` takes at a
-  first sign-in or through `loom cell place`, or one the commit places keeps its name, and
-  its row is marked `legacy_name` when the name breaks the label rule or is in the built-in
-  list. The mark leaves out `LOOM_ORG_RESERVED_NAMES`, which routing checks on every
-  refresh, and the cells' and the shared host's labels, which keep only new orgs from a
-  name, so an org's mark does not depend on when its row is written.
+  refuses either for a new configured org. A name in the built-in list or
+  `LOOM_ORG_RESERVED_NAMES` has no org host. A placement reads no reserved names: an org
+  placed before the rule, one `place` takes at a first sign-in or through `loom cell place`,
+  or one the commit places keeps its name, and its row is marked `legacy_name` when the name
+  breaks the label rule or is in the built-in list. The mark leaves out
+  `LOOM_ORG_RESERVED_NAMES`, which routing checks on every refresh, and the cells' and the
+  shared host's labels, which keep only new orgs from a name, so an org's mark does not
+  depend on when its row is written.
 - **The name lock.** `place`, the configuration commit, `org.create`, backfill and the carry
   take `pg_advisory_xact_lock(_NAME_LOCK, hashtext(lower(org COLLATE "C")))` for each name,
   in key order, before any other lock. Every `lower()` of a name, in a lock key or a read,
@@ -1580,16 +1593,23 @@ Postgres deployment with no router has none, and its org ops answer 503
   has no fencing token) therefore never move a row back. An entry for a placement with no
   directory row writes nothing. A created org serves on its cell within one sync interval
   and one cell-state read.
-- **Configured orgs.** The configuration commit places each configured org, as before, and
-  each exact org of the cell's end-user issuers once the cell serves and takes them all (it
-  is open and its quota holds them), and writes a row (origin `config`, `legacy_name` for a
-  name outside the label rule or in the built-in list) for each of them placed on the cell
-  that has none. An end-user org that a placed org or another new name spells another way
-  stays unplaced, and `place` answers for it at its first sign-in. So JIT sign-in, tracker
-  writes and end-user sign-in serve on a fresh deployment before anyone calls
-  `org.create`. A trailing-star end-user pattern's orgs are created with `org.create`; with
-  `LOOM_ORG_REGISTRY_REQUIRED` on, boot refuses a pattern whose literal prefix cannot begin
-  a name the rule accepts.
+- **Configured orgs.** The configuration commit places each configured org and writes a row
+  (origin `config`, `legacy_name` for a name outside the label rule or in the built-in list)
+  for each of them placed on the cell that has none, so JIT sign-in and tracker writes serve
+  on a fresh deployment before anyone calls `org.create`. An end user's org is placed at its
+  first sign-in, on the first cell (rule 3); with `LOOM_ORG_REGISTRY_REQUIRED` on it is
+  created with `org.create` first, and boot refuses an end-user issuer's `prefix*` pattern
+  whose literal prefix cannot begin a name the rule accepts.
+
+A platform admin runs the org ops from the API, an SDK, `loom call` or the dashboard's
+**Orgs** page (`/admin/orgs`), which lists the directory, creates orgs, changes one at its
+row's version (its display name, a new owner claim, a suspension or a reactivation) and
+deletes a suspended one. The page and its entry show only to a token that wields
+`platform_admin` on a deployment that requires sign-in, since with auth off no org op runs
+([the admin drawer](../features/dashboard.md#the-admin-drawer)). A Postgres deployment with
+no router, and a router cell other than the first, answer the page's org ops 503
+`ORG_REGISTRY_UNAVAILABLE`, so there the page says it has no org directory and offers no
+action.
 
 ### Where new orgs go
 
@@ -1976,10 +1996,11 @@ and refuses on any failure, naming it:
 - attach's Postgres role can read every backend's transaction state (`pg_read_all_stats`)
   and the cell's Postgres allows no prepared transactions (`max_prepared_transactions = 0`),
   so step 4 sees every open transaction;
-- its keys are its own: no issuer it accepts for bearer tokens is accepted by another
-  cell, and its root-secret fingerprint (`keys_fp`) matches no other cell's. Upstream
-  identity providers and workload issuers may be shared, since a cell mints its own
-  token from them; a gateway (`LOOM_IDENTITY_PROVIDER=gateway`) mints for one cell, so a
+- its keys are its own: no issuer it accepts for bearer tokens (`trusted_issuers()`) is
+  accepted by another cell, and its root-secret fingerprint (`keys_fp`) matches no other
+  cell's. Upstream identity providers and workload issuers may be shared, since a cell mints
+  its own token from them, and so may an end-user issuer, since its tokens go by their org
+  as rule 3 says; a gateway (`LOOM_IDENTITY_PROVIDER=gateway`) mints for one cell, so a
   deployment runs one gateway per cell;
 - no live process of any other cell reports a fingerprint matching neither value of its
   directory row, and every live process of the cell being attached matches its
@@ -1998,10 +2019,7 @@ and refuses on any failure, naming it:
   owned by a cell, an alias belonging to the first cell) enforces, written in the same
   transaction as each check, and from which rule 1 routes; `LOOM_JWT_ISSUER` is an
   opaque string, needing only to be unique; prepare checks the same;
-- its configured orgs collide with no org placed in another cell, and no org pattern it
-  trusts (its end-user issuers' `orgs`) overlaps another cell's patterns or configured
-  orgs, nor does another cell's pattern match its configured orgs, by the overlap rule a
-  single deployment applies to its own end-user issuers;
+- its configured orgs collide with no org placed in another cell or configured on one;
 - its stores are not another cell's: a probe key written to a reserved name of its
   `loom._migration_lock` KeeperMap is visible to no other cell and every other cell's
   probe is invisible to it (a ClickHouse without a Keeper refuses); its bucket prefix is
@@ -2218,17 +2236,16 @@ the triggers, its pair's orgs in `attach/place` batches, the tenancy rows of its
 orgs, the cheap checks with the heartbeats, the root-secret fingerprint `begin` wrote, the
 directory's fingerprints against `loom.cell_self`, the mode, and `attach/serving`. It places
 the configured orgs of both values of its pair (`oidc_jit_org`, the `self_signup_org` of a
-cell with signup on, its code and tracker orgs) and its end-user issuers' exact orgs; a
-trailing-star pattern's orgs cannot be listed and are placed at their first sign-in. The
-tenancy rows follow the placements, so a refused batch leaves no org held on the cell that
-another cell holds. A configured or end-user org another cell took between registration and
-attach refuses the attach, naming the org and the cell; the recovery is the one a
-reservation names ([the cell's own row](#the-cells-own-row)). A rerun finds the placements
-held and places nothing. Once it is serving, `loom cell update` finds every configured org
-held, a create of one of them answers 409 `ORG_EXISTS`, and its JIT, self-signup and workers
-serve its configured orgs (the cell's `org_directory_sync` applies their directory rows
-within its interval). A later cell serves the orgs it places itself, as a single deployment
-does, and takes created orgs (`org.create`, self-service sign-up) by
+cell with signup on, its code and tracker orgs); an end user's org is placed at its first
+sign-in (rule 3). The tenancy rows follow the placements, so a refused batch leaves no org
+held on the cell that another cell holds. A configured org another cell took between
+registration and attach refuses the attach, naming the org and the cell; the recovery is the
+one a reservation names ([the cell's own row](#the-cells-own-row)). A rerun finds the
+placements held and places nothing. Once it is serving, `loom cell update` finds every
+configured org held, a create of one of them answers 409 `ORG_EXISTS`, and its JIT,
+self-signup and workers serve its configured orgs (the cell's `org_directory_sync` applies
+their directory rows within its interval). A later cell serves the orgs it places itself, as
+a single deployment does, and takes created orgs (`org.create`, self-service sign-up) by
 [where new orgs go](#where-new-orgs-go).
 
 This changes nothing in a ClickHouse-only deployment: it runs no router and no cells, and
@@ -2254,7 +2271,11 @@ leases, health and readiness (a pod's readiness is its cell's), erasure and its 
 audit checkpoints, backups and restores. A cell's restore is a single deployment's
 ([backup and recovery](../operations/backup-and-recovery.md)), with the same limits:
 what the backup holds (its keys, revocations, sessions, bots and SCIM rows) comes back
-as it was. A cell adds one step after the store restore and before anything else that
+as it was. The ClickHouse backup must carry the marks of document sections
+(`document_open_marks`, `document_marks`, `document_mark_events`) and the documents' links
+(`document_links`, `document_link_targets`) with the documents: they are user state under
+either authority, and a re-parse does not raise or rebuild them. A cell
+adds one step after the store restore and before anything else that
 page runs: `loom cell restore`, with the cell stopped, run where the operator runs
 `loom cell place` and attach, with the router's operator credential, which no cell's
 configuration holds (a CLI command declared org-free: it writes the cell's own rows),
@@ -3029,10 +3050,9 @@ An integration test with two cells and a router in CI's Postgres job:
   prepare, the `LOOM_CELL` rollout and attach;
 - a later cell attaches beside the serving first cell
   (`tests/unit/test_cell_attach_later.py`, `tests/unit/test_router_attach.py`,
-  `tests/integration/test_cell_update_directory.py`): its configured orgs and its end-user
-  issuers' exact orgs are placed with their directory rows, the configured ones past a
-  closed mark and quota and their tenancy rows after the placements; a configured or
-  end-user org another cell holds, or another spelling of a configured one, refuses the
+  `tests/integration/test_cell_update_directory.py`): its configured orgs are placed with
+  their directory rows, past a closed mark and quota, and their tenancy rows after the
+  placements; a configured org another cell holds, or another spelling of one, refuses the
   batch and writes nothing; a batch naming an org its pair does not reserve is refused; its
   batch runs beside a live placement and a configuration update with no deadlock; once
   serving, its `loom cell update` passes and a create of its JIT org answers 409

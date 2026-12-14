@@ -10,7 +10,7 @@ import asyncio
 import json
 import logging
 import time
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Collection, Sequence
 from datetime import datetime
 from itertools import groupby
 from typing import Any, NamedTuple
@@ -28,14 +28,13 @@ from server.core.schema.preflight import ACCESS_DENIED, lacks
 from server.core.vectors.index.state import fill_wait_sql
 from server.erasure.domain.scopes import ERASED
 from server.erasure.domain.step_claims import StepClaimBusy, step_holder
+from server.erasure.store.ledger import open_user_erasures
 from server.erasure.store.mutations import (
     count_then_mutate,
     current_saga,
     delete_scoped,
     namespaces_of,
     ns_list_predicate,
-    purge_mode,
-    purge_scope,
     run_lightweight_delete,
     tombstone_scoped,
 )
@@ -51,6 +50,7 @@ from server.erasure.store.predicates import (
     SHARED_VERSION_BEFORE,
     SUMMARY_CHUNKS_IN,
     UID,
+    USER_SUMMARY_IDS,
     session_pred,
 )
 from server.erasure.store.scope_reads import (
@@ -65,6 +65,7 @@ from server.knowledge.domain.ingest_states import OPEN_STATES
 from server.knowledge.domain.owed_originals import NEEDS_ORIGINAL, OPEN_JOB, OWED_SHAS
 from server.memory.domain import spelling_rollup_sql
 from server.memory.domain.code_link_keys import IDENTITY, LINK_KEY, REF_KEY
+from server.memory.domain.entity_identity import PERSON_KINDS
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -81,12 +82,10 @@ async def purge_code_index_by_namespace(
     """The repository index of a code namespace leaves with the namespace.
     Every `loom.code_*` table keyed by (org, namespace) — `code_tables` reads
     them from the live schema, so a newly added table is purged without a code
-    change — through the saga's count-then-mutate: DELETE in every mode (the
-    rows are the repository's index, not a subject's memory; there is no
-    tombstone to keep), lightweight on the two wide content tables, a plain
-    mutation on the rest, each awaited by its tag. A memory namespace pays
-    one keyed count() per table and issues nothing. When rows went,
-    `refresh_views` rebuilds the tables a refreshable view derives from them.
+    change — through the saga's count-then-mutate: a lightweight delete on the two
+    wide content tables, a plain mutation on the rest, each awaited by its tag. A
+    memory namespace pays one keyed count() per table and issues nothing. When rows
+    went, `refresh_views` rebuilds the tables a refreshable view derives from them.
     Returns rows removed."""
     ch = ch or _default_client()
     total = 0
@@ -98,7 +97,6 @@ async def purge_code_index_by_namespace(
             mutation_where=ORG_NS,
             params={"org": org, "ns": namespace},
             final=False,
-            lightweight=True,
             ch=ch,
         )
     # the tables a refreshable view rebuilds from the ones purged above
@@ -113,36 +111,44 @@ async def tombstone_memory_by_user(
     *,
     ch: _CHClient | None = None,
 ) -> int:
-    """A tombstone even in a purge: the steps after this one find what the user's
-    memories fed by their keys, read from these rows. `memory.retire` purges them
-    after those steps, and counts them then."""
-    purge = purge_mode()
-    with purge_scope(False):
-        n = await tombstone_scoped(
-            "loom.memory", org=org, scope_where=UID, params={"uid": user_id}, ch=ch
-        )
-    return 0 if purge else n
+    """A tombstone, not a delete: the steps after this one find what the user's memories
+    fed by their keys, read from these rows. `memory.retire` deletes them after those
+    steps, and counts them then."""
+    await tombstone_scoped("loom.memory", org=org, scope_where=UID, params={"uid": user_id}, ch=ch)
+    return 0
 
 
-async def tombstone_embeddings_by_user(
+async def delete_embeddings_by_user(
     org: str,
     user_id: str,
     *,
+    tombstoned_by: datetime | None = None,
     ch: _CHClient | None = None,
 ) -> int:
-    return await tombstone_scoped(
-        "loom.memory_embeddings", org=org, scope_where=UID, params={"uid": user_id}, ch=ch
+    return await delete_scoped(
+        "loom.memory_embeddings",
+        org=org,
+        scope_where=UID,
+        params={"uid": user_id},
+        tombstoned_by=tombstoned_by,
+        ch=ch,
     )
 
 
-async def tombstone_working_memory_by_user(
+async def delete_working_memory_by_user(
     org: str,
     user_id: str,
     *,
+    tombstoned_by: datetime | None = None,
     ch: _CHClient | None = None,
 ) -> int:
-    return await tombstone_scoped(
-        "loom.working_memory", org=org, scope_where=UID, params={"uid": user_id}, ch=ch
+    return await delete_scoped(
+        "loom.working_memory",
+        org=org,
+        scope_where=UID,
+        params={"uid": user_id},
+        tombstoned_by=tombstoned_by,
+        ch=ch,
     )
 
 
@@ -220,13 +226,10 @@ class RefreshGrantMissing(Exception):
     """The ClickHouse user lost SYSTEM REFRESH VIEW after boot."""
 
 
-async def _wait_refresh(ch: _CHClient, view: str, *, start: bool = False) -> None:
+async def _wait_refresh(ch: _CHClient, view: str) -> None:
     """Wait until `view`'s running refresh, if any, has finished: a pass that read rows
-    before the step's scope left them has committed by then. With `start`, start a
-    pass first and wait for it."""
+    before the step's scope left them has committed by then."""
     try:
-        if start:
-            await ch.execute(f"SYSTEM REFRESH VIEW {view}")
         await ch.execute(f"SYSTEM WAIT VIEW {view}")
     except DatabaseError as e:
         if error_code(e) == ACCESS_DENIED:
@@ -289,26 +292,35 @@ async def _promoted_slices(org: str, user_id: str, *, ch: _CHClient) -> list[dic
     return [{"uid": user_id, "sources": part} for part in slices_or_one_empty(summaries)]
 
 
-async def tombstone_shared_by_user(
+async def delete_shared_by_user(
     org: str,
     user_id: str,
     *,
+    tombstoned_by: datetime | None = None,
     ch: _CHClient | None = None,
 ) -> int:
-    """Tombstone loom.shared rows whose `promoted_from` includes a
+    """Delete loom.shared rows whose `promoted_from` includes a
     source-tuple repr matching this user_id.
 
     The repr format is `org/namespace/agent/user_id/session_id/memory_key`,
     so position 4 of the slash-split is the user_id. If ANY entry names the
-    erased user, the shared row is tombstoned — partial-source erasure still
+    erased user, the shared row is deleted — partial-source erasure still
     requires full removal because the value may carry that user's contribution. So is
     one promoted from a summary of the user's memories.
+
+    The copies' search rows go first, as they are found through the copies: a resumed
+    saga whose checkpoint names a step that missed them still deletes them here.
     """
     ch = ch or _default_client()
-    total = 0
+    total = await delete_shared_embeddings_by_user(org, user_id, tombstoned_by=tombstoned_by, ch=ch)
     for params in await _promoted_slices(org, user_id, ch=ch):
-        total += await tombstone_scoped(
-            "loom.shared", org=org, scope_where=_PROMOTED_FROM, params=params, ch=ch
+        total += await delete_scoped(
+            "loom.shared",
+            org=org,
+            scope_where=_PROMOTED_FROM,
+            params=params,
+            tombstoned_by=tombstoned_by,
+            ch=ch,
         )
     return total
 
@@ -346,13 +358,14 @@ async def delete_shared_versions_by_user(
     return total
 
 
-async def tombstone_shared_embeddings_by_user(
+async def delete_shared_embeddings_by_user(
     org: str,
     user_id: str,
     *,
+    tombstoned_by: datetime | None = None,
     ch: _CHClient | None = None,
 ) -> int:
-    """Tombstone the scope='shared' embedding rows that back any shared
+    """Delete the scope='shared' embedding rows that back any shared
     memory whose source includes this user_id, or a summary of the user's memories.
 
     Shared embeddings don't directly carry user_id (sentinel
@@ -372,39 +385,40 @@ async def tombstone_shared_embeddings_by_user(
     pairs = sorted(found)
     total = 0
     for part in chunks(pairs):
-        total += await tombstone_scoped(
+        total += await delete_scoped(
             "loom.memory_embeddings",
             org=org,
             scope_where=f"scope = 'shared' AND {PARENT_KEYS_IN}",
             params={"keys": part},
+            tombstoned_by=tombstoned_by,
             ch=ch,
         )
     return total
 
 
-async def tombstone_memory_by_namespace(
+async def delete_memory_by_namespace(
     org: str,
     namespace: str | Sequence[str],
     *,
     ch: _CHClient | None = None,
 ) -> int:
-    return await tombstone_scoped(
+    return await delete_scoped(
         "loom.memory", org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
     )
 
 
-async def tombstone_embeddings_by_namespace(
+async def delete_embeddings_by_namespace(
     org: str,
     namespace: str | Sequence[str],
     *,
     ch: _CHClient | None = None,
 ) -> int:
-    return await tombstone_scoped(
+    return await delete_scoped(
         "loom.memory_embeddings", org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
     )
 
 
-async def tombstone_shared_by_namespace(
+async def delete_shared_by_namespace(
     org: str,
     namespace: str | Sequence[str],
     *,
@@ -412,7 +426,7 @@ async def tombstone_shared_by_namespace(
 ) -> int:
     """Every promoted row of the namespace; its `scope = 'shared'` search rows go in
     `memory_embeddings.tombstone`."""
-    return await tombstone_scoped(
+    return await delete_scoped(
         "loom.shared", org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
     )
 
@@ -473,89 +487,224 @@ async def count_shared_versions_before(
     return total
 
 
-async def tombstone_working_memory_by_namespace(
+async def delete_working_memory_by_namespace(
     org: str,
     namespace: str | Sequence[str],
     *,
     ch: _CHClient | None = None,
 ) -> int:
-    return await tombstone_scoped(
+    return await delete_scoped(
         "loom.working_memory", org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
     )
 
 
-async def tombstone_entity_canonical_map_by_namespace(
+_MAP = "loom.entity_canonical_map"
+_DECISIONS = "loom.entity_decisions"
+
+
+async def delete_entity_canonical_map_by_namespace(
     org: str,
     namespace: str | Sequence[str],
     *,
     ch: _CHClient | None = None,
 ) -> int:
-    return await tombstone_scoped(
-        "loom.entity_canonical_map", org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
-    )
+    return await delete_scoped(_MAP, org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch)
 
 
-# The chunks an erasure stamps: every one not stamped yet, a retired one too, since the
-# stamp is what tells knowledge.restore an erasure reached the rows a delete retired.
-_UNSUPERSEDED = "doc_superseded_at IS NULL"
-
-
-async def supersede_chunks_by_namespace(
+async def delete_entity_decisions_by_namespace(
     org: str,
     namespace: str | Sequence[str],
     *,
     ch: _CHClient | None = None,
 ) -> int:
-    # A purge deletes every chunk of the scope, superseded ones included: the
-    # supersede below keeps the text in the parts, and the purge census counts
-    # every row.
-    if purge_mode():
-        return await count_then_mutate(
-            "loom.chunks",
-            count_where=ORG_NS,
-            mutation="DELETE",
-            mutation_where=ORG_NS,
-            params={"org": org, "ns": namespace},
-            final=False,
-            ch=ch,
-        )
-    return await count_then_mutate(
-        "loom.chunks",
-        count_where=ORG_NS + " AND " + _UNSUPERSEDED,
-        mutation="UPDATE doc_superseded_at = {now:DateTime}",
-        mutation_where=ORG_NS + " AND " + _UNSUPERSEDED,
-        params={"org": org, "ns": namespace},
-        final=False,
-        ch=ch,
+    """Every identity decision of the namespace, every version, the one-time pass's rows
+    too."""
+    return await delete_scoped(
+        _DECISIONS, org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
     )
 
 
-async def supersede_chunks_by_user(
+# ---------------------------------------------------------------------------
+# entity_names.prune: the alias map rows, and the one-time pass's entries, of the names
+# only the user's rows held. The alias map holds names taken from memory text, so a user
+# erasure removes the names whose only source was the user's memories, read from the
+# user's rows while they still exist: the step runs before `graph_links.delete` and
+# `memory.retire`. Every other name, and so another writer's join, stays.
+# ---------------------------------------------------------------------------
+# A row the user wrote, or a summary of the user's memories wrote, in a table that
+# carries the writer and `(namespace, memory_id)`: the graph link tables and loom.memory.
+_USER_ROWS = f"({UID} OR {USER_SUMMARY_IDS})"
+# A row that holds a name for someone else: not the user's, and not written by a user
+# whose erasure will still run (`erasing`, the user among them). Two users erased at once
+# would otherwise each count the other's rows, and keep a name only they held for good.
+_OTHERS_ROWS = f"NOT (user_id IN {{erasing:Array(String)}} OR {USER_SUMMARY_IDS})"
+# Every name the user's rows hold, per namespace: every version, no FINAL.
+_USER_NAMES = f"""
+    SELECT toString(namespace) AS ns, toString(name) AS name FROM (
+        SELECT namespace, entity_a AS name FROM loom.entity_edge_rows
+        WHERE org = {{org:String}} AND {_USER_ROWS}
+        UNION ALL SELECT namespace, entity_b FROM loom.entity_edge_rows
+        WHERE org = {{org:String}} AND {_USER_ROWS}
+        UNION ALL SELECT namespace, subject FROM loom.entity_triple_rows
+        WHERE org = {{org:String}} AND {_USER_ROWS}
+        UNION ALL SELECT namespace, object FROM loom.entity_triple_rows
+        WHERE org = {{org:String}} AND {_USER_ROWS}
+        UNION ALL SELECT namespace, entity FROM loom.entity_type_rows
+        WHERE org = {{org:String}} AND {_USER_ROWS}
+        UNION ALL SELECT namespace, arrayJoin(entities) FROM loom.memory
+        WHERE org = {{org:String}} AND {_USER_ROWS})
+    WHERE name != ''
+    GROUP BY ns, name
+    """
+_CANDIDATES = "{cands:Array(Tuple(String, String))}"
+# Of the candidates, those another holder names: a person decision (in force or revoked),
+# or another's link or type row (`_OTHERS_ROWS`). Each read is bounded by the candidates,
+# through the sort key or a projection or skip index on the name column.
+_HELD_BY_LINKS = f"""
+    SELECT toString(namespace) AS ns, toString(name) AS name FROM (
+        SELECT namespace, name FROM {_DECISIONS}
+        WHERE org = {{org:String}} AND (namespace, name) IN {_CANDIDATES}
+          AND kind IN {{kinds:Array(String)}}
+        UNION ALL SELECT namespace, entity FROM loom.entity_type_rows
+        WHERE org = {{org:String}} AND (namespace, entity) IN {_CANDIDATES} AND {_OTHERS_ROWS}
+        UNION ALL SELECT namespace, entity_a FROM loom.entity_edge_rows
+        WHERE org = {{org:String}} AND (namespace, entity_a) IN {_CANDIDATES} AND {_OTHERS_ROWS}
+        UNION ALL SELECT namespace, entity_b FROM loom.entity_edge_rows
+        WHERE org = {{org:String}} AND (namespace, entity_b) IN {_CANDIDATES} AND {_OTHERS_ROWS}
+        UNION ALL SELECT namespace, subject FROM loom.entity_triple_rows
+        WHERE org = {{org:String}} AND (namespace, subject) IN {_CANDIDATES} AND {_OTHERS_ROWS}
+        UNION ALL SELECT namespace, object FROM loom.entity_triple_rows
+        WHERE org = {{org:String}} AND (namespace, object) IN {_CANDIDATES} AND {_OTHERS_ROWS})
+    GROUP BY ns, name
+    """
+# Last, of the candidates no cheaper holder names, those another's memory row holds, any
+# version, read in the candidates' namespaces. `arrayExists` tests a set, where `hasAny`
+# costs time linear in the list for every row and the `entities` bloom index prunes
+# nothing at this size.
+_HELD_BY_MEMORY = f"""
+    SELECT ns, name FROM (
+        SELECT toString(namespace) AS ns, arrayJoin(entities) AS name FROM loom.memory
+        WHERE org = {{org:String}} AND namespace IN {{nss:Array(String)}}
+          AND arrayExists(e -> (namespace, e) IN {_CANDIDATES}, entities) AND {_OTHERS_ROWS})
+    WHERE (ns, name) IN {_CANDIDATES}
+    GROUP BY ns, name
+    """
+_GONE = "{gone:Array(Tuple(String, String))}"
+# A mention whose newest row points at a gone name, and that is not gone itself, keeps a
+# map row of its own: the delete below takes every row naming a gone name, and the
+# mention, which another row holds, is mapped as itself. Its members are found through
+# `by_canonical` and confirmed by their own newest row. A rerun finds them mapped already.
+_KEEP_MEMBERS = f"""
+    INSERT INTO {_MAP} (org, namespace, mention_text, canonical_text, confidence, strategy,
+                        evidence_count, created_at, updated_at)
+    SELECT org, namespace, mention_text, mention_text AS own, 1, 'self', 1, created_at, now()
+    FROM {_MAP} FINAL
+    WHERE org = {{org:String}} AND namespace = {{ns:String}}
+      AND mention_text IN (
+          SELECT mention_text FROM {_MAP}
+          WHERE org = {{org:String}} AND namespace = {{ns:String}}
+            AND canonical_text IN {{names:Array(String)}} AND mention_text != canonical_text)
+      AND canonical_text IN {{names:Array(String)}} AND mention_text NOT IN {{names:Array(String)}}
+      AND tombstoned_at IS NULL
+    """
+# The rows naming a gone name, every version: map rows by either side, and the one-time
+# pass's entries by either name (both rows of an entry hold both names).
+_GONE_MAP_ROWS = f"((namespace, mention_text) IN {_GONE} OR (namespace, canonical_text) IN {_GONE})"
+_GONE_ENTRIES = (
+    "kind = 'upgrade_separated'"
+    f" AND ((namespace, entity) IN {_GONE} OR (namespace, other) IN {_GONE})"
+)
+
+
+class EntityNamesLeft(RuntimeError):
+    """Rows still name a gone name after `entity_names.prune` deleted them: the step
+    fails before the user's rows go, so a resumed saga can attribute the names again."""
+
+
+async def prune_entity_names_by_user(org: str, user_id: str, *, ch: _CHClient | None = None) -> int:
+    """The names the user's rows hold that no other row holds and no person decision
+    names (`G`), removed from the alias map and from the one-time pass's entries: a
+    mention pointing at one of them is mapped as itself first, then every row naming one
+    is deleted, every version, and counted again raw. Bounded by the user's names, so a
+    name another writer's row holds, and that writer's joins, stay; a row of a user whose
+    erasure will still run holds no name. Returns the rows deleted."""
+    ch = ch or _default_client()
+    user: dict[str, Any] = {"org": org, "uid": user_id}
+    holders = {
+        **user,
+        "erasing": sorted({user_id, *await open_user_erasures(org, ch=ch)}),
+        "kinds": list(PERSON_KINDS),
+    }
+    # Names are compared to every row of the org: the DDL class's deadline, as a delete's.
+    with statement_timeout(class_timeout_s("ddl")):
+        rows = await ch.query_all(_USER_NAMES, params=user)
+        gone = sorted(await _not_held(ch, holders, {(r["ns"], r["name"]) for r in rows}))
+    for ns, group in groupby(gone, key=lambda g: g[0]):
+        for names in chunks([n for _, n in group]):
+            await ch.execute(_KEEP_MEMBERS, params={"org": org, "ns": ns, "names": names})
+    deleted = 0
+    for part in chunks(gone):
+        for table, where in ((_MAP, _GONE_MAP_ROWS), (_DECISIONS, _GONE_ENTRIES)):
+            deleted += await delete_scoped(
+                table, org=org, scope_where=where, params={"gone": part}, ch=ch
+            )
+    if left := await _gone_rows_left(ch, org, gone):
+        raise EntityNamesLeft(f"{left} alias map rows or upgrade entries still name an erased name")
+    return deleted
+
+
+async def _not_held(
+    ch: _CHClient, params: dict[str, Any], candidates: set[tuple[str, str]]
+) -> set[tuple[str, str]]:
+    """The candidates no other holder names: the cheap holders first, then `loom.memory`
+    for the rest, each one statement per chunk of candidates."""
+    left = set(candidates)
+    for part in chunks(sorted(left)):
+        rows = await ch.query_all(_HELD_BY_LINKS, params={**params, "cands": part})
+        left -= {(str(r["ns"]), str(r["name"])) for r in rows}
+    for part in chunks(sorted(left)):
+        nss = sorted({ns for ns, _ in part})
+        rows = await ch.query_all(_HELD_BY_MEMORY, params={**params, "cands": part, "nss": nss})
+        left -= {(str(r["ns"]), str(r["name"])) for r in rows}
+    return left
+
+
+async def _gone_rows_left(ch: _CHClient, org: str, pairs: list[tuple[str, str]]) -> int:
+    """The map rows and entries still naming a gone name, counted raw after the deletes."""
+    left = 0
+    with statement_timeout(class_timeout_s("ddl")):
+        for part in chunks(pairs):
+            for table, where in ((_MAP, _GONE_MAP_ROWS), (_DECISIONS, _GONE_ENTRIES)):
+                row = await ch.query_one(
+                    f"SELECT count() AS n FROM {table} WHERE org = {{org:String}} AND {where}",
+                    params={"org": org, "gone": part},
+                )
+                left += int((row or {}).get("n") or 0)
+    return left
+
+
+async def delete_chunks_by_namespace(
+    org: str,
+    namespace: str | Sequence[str],
+    *,
+    ch: _CHClient | None = None,
+) -> int:
+    """Every chunk of the scope, a retired one too."""
+    return await delete_scoped(
+        "loom.chunks", org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
+    )
+
+
+async def delete_chunks_by_user(
     org: str,
     user_id: str,
     *,
     ch: _CHClient | None = None,
 ) -> int:
-    """The chunks of every document the user wrote, in any namespace of the
-    org: superseded, or deleted, every version, under a purge."""
-    if purge_mode():
-        return await count_then_mutate(
-            "loom.chunks",
-            count_where=ORG_UID,
-            mutation="DELETE",
-            mutation_where=ORG_UID,
-            params={"org": org, "uid": user_id},
-            final=False,
-            ch=ch,
-        )
-    return await count_then_mutate(
-        "loom.chunks",
-        count_where=ORG_UID + " AND " + _UNSUPERSEDED,
-        mutation="UPDATE doc_superseded_at = {now:DateTime}",
-        mutation_where=ORG_UID + " AND " + _UNSUPERSEDED,
-        params={"org": org, "uid": user_id},
-        final=False,
-        ch=ch,
+    """Every version of the chunks of every document the user wrote, in any namespace of
+    the org."""
+    return await delete_scoped(
+        "loom.chunks", org=org, scope_where=UID, params={"uid": user_id}, ch=ch
     )
 
 
@@ -621,7 +770,7 @@ async def delete_chunk_terms_by_namespace(
 ) -> int:
     """Delete the namespace's postings: the term rows, then every row left once no term
     row of the namespace is stored (`_term_rows_left`). It reads no row of loom.chunks,
-    so it runs after a purge and any number of times. Returns the rows deleted."""
+    so it runs after their delete and any number of times. Returns the rows deleted."""
     rows, _every = await delete_namespace_chunk_terms(org, namespace, ch=ch)
     return rows
 
@@ -641,7 +790,6 @@ async def delete_namespace_chunk_terms(
         org=org,
         scope_where=f"{NS_EQ} AND {TERM_ROWS}",
         params={"ns": namespace},
-        lightweight=True,
         ch=ch,
     )
     left = await _term_rows_left(
@@ -656,7 +804,6 @@ async def delete_namespace_chunk_terms(
         org=org,
         scope_where=NS_EQ,
         params={"ns": namespace},
-        lightweight=True,
         ch=ch,
     )
     return term_rows + every, True
@@ -686,7 +833,7 @@ async def delete_chunk_terms_by_user(
     The chunk rows name them: read a page at a time in key order, then deleted per
     namespace by the chunks' ids, the term rows first and every row left of those chunks
     once no term row of them is stored (`_term_rows_left`). It reads no row of
-    loom.chunks, so it runs after a purge and any number of times; a run that stopped
+    loom.chunks, so it runs after their delete and any number of times; a run that stopped
     between the two deletes, or whose term rows stayed, finds the chunk rows again.
     Returns the chunks whose postings were deleted."""
     ch = ch or _default_client()
@@ -853,20 +1000,6 @@ TERM_AGGREGATE_TABLES: tuple[str, ...] = (
 )
 
 
-# The newest version of the search rows of some namespaces.
-_NEWEST_SEARCH_VERSION = (
-    "SELECT max(version) AS v FROM loom.memory_embeddings WHERE org = {org:String} AND " + NS_IN
-)
-# How long a step waits for the spelling refresh to fold past the erased rows, starting
-# a pass each second: two of the view's one-minute periods (migration 217), so a
-# scheduled pass also runs within it.
-_SPELLING_FOLD_WAIT_S = 120.0  # not a setting: follows the view's schedule
-
-
-class SpellingFoldBehind(Exception):
-    """The spelling refresh did not fold past the erased rows within the wait."""
-
-
 class SpellingClaimBusy(StepClaimBusy):
     """A namespace's spelling rebuild claim stayed taken past the step's wait."""
 
@@ -879,36 +1012,11 @@ class SpellingClaimBusy(StepClaimBusy):
         )
 
 
-async def _fold_spellings_past(ch: _CHClient, org: str, namespaces: list[str]) -> None:
-    """Return once the spelling refresh has folded every search row the namespaces
-    hold. A pass reads rows by version, without FINAL, once they are 10 s old. The
-    erasure's tombstone stamps every version of a live key, but a key deleted just
-    before it keeps its older live version unstamped: its newest version is already
-    tombstoned, so the step finds nothing live to stamp. A pass that has not reached
-    that version yet would fold it, and so could one that was running when the
-    tombstone landed. Past the newest version, no pass reads those rows again."""
-    params = {"org": org, "ns": namespaces}
-    # The rows may have been written, and the pass committed, on another replica.
-    with sequential_reads():
-        row = await ch.query_one(_NEWEST_SEARCH_VERSION, params=params)
-    newest = int((row or {}).get("v") or 0)
-    deadline = time.monotonic() + _SPELLING_FOLD_WAIT_S
-    while True:
-        await _wait_refresh(ch, spelling_rollup_sql.VIEW, start=True)
-        with sequential_reads():
-            row = await ch.query_one(spelling_rollup_sql.FOLDED_UP_TO_SQL)
-        if int((row or {}).get("v") or 0) >= newest:
-            return
-        if time.monotonic() > deadline:
-            raise SpellingFoldBehind(f"no spelling refresh folded past {newest}")
-        await asyncio.sleep(1.0)
-
-
 async def _wait_out_rebuilds(ch: _CHClient, org: str, namespaces: list[str]) -> None:
     """Return once no rebuild holds the spelling claim of any of the namespaces
     (`spelling_rollup_sql.rebuild_claim`): one that read their rows before the erasure
-    tombstoned them has landed its fold, and one that starts after finds none of them
-    live. SpellingClaimBusy when one still holds it after the wait."""
+    deleted them has landed its fold, and one that starts after finds none of them.
+    SpellingClaimBusy when one still holds it after the wait."""
     claims = {spelling_rollup_sql.rebuild_claim(org, ns): ns for ns in namespaces}
     deadline = time.monotonic() + spelling_rollup_sql.CLAIM_WAIT_S
     while True:
@@ -931,13 +1039,14 @@ async def delete_term_aggregates_by_namespace(
     *,
     ch: _CHClient | None = None,
 ) -> int:
-    """Hard-delete a namespace's rows from every term-frequency / doc-stats
-    aggregate and the spelling counts, once the spelling refresh has folded past
-    the namespace's search rows and no rebuild of the spelling counts that may have
-    read them is still running. Returns the total rows deleted across the tables."""
+    """Hard-delete a namespace's rows from every term-frequency / doc-stats aggregate and
+    the spelling counts, once no refresh pass or rebuild of the spelling counts that may
+    have read the namespace's search rows before their delete is still running. Returns the
+    total rows deleted across the tables."""
     ch = ch or _default_client()
     namespaces = [namespace] if isinstance(namespace, str) else list(namespace)
-    await _fold_spellings_past(ch, org, namespaces)
+    # a pass started since the search rows' delete reads none of them
+    await _wait_refresh(ch, spelling_rollup_sql.VIEW)
     await _wait_out_rebuilds(ch, org, namespaces)
     total = 0
     for table in TERM_AGGREGATE_TABLES:
@@ -953,35 +1062,49 @@ async def delete_term_aggregates_by_namespace(
     return total
 
 
-# Every namespace that holds a row of the user, deleted ones included: a summary or a
-# shared copy built from the user's memories is a search row of another identity in
-# the namespace of those memories.
+# Every namespace that holds a row of the user, deleted ones included, or a shared copy
+# promoted from one. A summary or a copy built from the user's memories is a search row
+# of another identity in the namespace of those memories; once the user's rows are
+# deleted, a copy promoted since may be all that names that namespace. A copy of a
+# summary needs no read of its own: the census finds one through the user's rows, which
+# name its namespace.
 _USER_NAMESPACES = (
     f"SELECT DISTINCT namespace FROM loom.memory WHERE {ORG_UID} "
-    f"UNION DISTINCT SELECT DISTINCT namespace FROM loom.memory_embeddings WHERE {ORG_UID}"
+    f"UNION DISTINCT SELECT DISTINCT namespace FROM loom.memory_embeddings WHERE {ORG_UID} "
+    "UNION DISTINCT SELECT DISTINCT namespace FROM loom.shared "
+    f"WHERE org = {{org:String}} AND {PROMOTED_FROM_USER}"
 )
+
+
+async def user_namespaces(org: str, user_id: str, *, ch: _CHClient) -> set[str]:
+    """Each namespace that holds a row of the user or a copy of one (`_USER_NAMESPACES`)."""
+    # A row the census counted may have been written on another replica.
+    with sequential_reads():
+        rows = await ch.query_all(_USER_NAMESPACES, params={"org": org, "uid": user_id})
+    return {str(r["namespace"]) for r in rows}
 
 
 async def rebuild_spellings_by_user(
     org: str,
     user_id: str,
     *,
+    deleted_from: Collection[str],
     ch: _CHClient | None = None,
 ) -> int:
-    """Rebuild the spelling counts of every namespace that holds a row of the user from
-    its live rows, so no spelling only the user wrote stays counted. Runs after the
-    steps that tombstone the user's search rows and those built from them, once the
-    refresh has folded past those rows: no later pass folds them again. The delete and
-    the fold, one range of a namespace's keys a statement, run under each namespace's
-    claim, which every rebuild holds, so no other rebuild's fold that read the user's
-    rows lands after the delete. Returns the roll-up rows deleted; SpellingClaimBusy
-    when a claim stays taken past the wait."""
+    """Rebuild the spelling counts from the live rows of every namespace that holds a row of
+    the user or a copy of one, and of `deleted_from`, those that held one before the caller
+    deleted them, so no spelling only the user wrote stays counted. Runs after the steps
+    that delete the user's search rows and those built from them, once a refresh pass
+    that was running when they were deleted has committed: a pass that starts later reads
+    none of them. The delete and the fold, one range of a namespace's keys a statement, run
+    under each namespace's claim, which every rebuild holds, so no other rebuild's fold that
+    read the user's rows lands after the delete. Returns the roll-up rows deleted;
+    SpellingClaimBusy when a claim stays taken past the wait."""
     ch = ch or _default_client()
-    rows = await ch.query_all(_USER_NAMESPACES, params={"org": org, "uid": user_id})
-    namespaces = sorted(str(r["namespace"]) for r in rows)
+    namespaces = sorted(await user_namespaces(org, user_id, ch=ch) | set(deleted_from))
     if not namespaces:
         return 0
-    await _fold_spellings_past(ch, org, namespaces)
+    await _wait_refresh(ch, spelling_rollup_sql.VIEW)
     params = {"org": org, "ns": namespaces}
     saga, _ = current_saga()
     claims = {spelling_rollup_sql.rebuild_claim(org, ns): ns for ns in namespaces}
@@ -1092,13 +1215,14 @@ async def delete_raw_evidence_by_session(
     return total
 
 
-async def tombstone_memory_chunks_by_user(
+async def delete_memory_chunks_by_user(
     org: str,
     user_id: str,
     *,
+    tombstoned_by: datetime | None = None,
     ch: _CHClient | None = None,
 ) -> int:
-    """Tombstone the verbatim chunks of a user: the chunks stamped with the
+    """Delete the verbatim chunks of a user: the chunks stamped with the
     user, and the no-user ('-') chunks whose parent (namespace, key) pairs are
     the user's, read from loom.memory (tombstoned rows included — the memory
     step runs first and the chunks must follow it, not escape it). Another
@@ -1107,35 +1231,37 @@ async def tombstone_memory_chunks_by_user(
     ch = ch or _default_client()
     total = 0
     for part in slices_or_one_empty(await user_key_pairs(org, user_id, ch=ch)):
-        total += await tombstone_scoped(
+        total += await delete_scoped(
             "loom.memory_chunks",
             org=org,
             scope_where=CHUNK_KEYS_IN,
             params={"uid": user_id, "keys": part},
+            tombstoned_by=tombstoned_by,
             ch=ch,
         )
     identities = (await user_summary_rows(org, user_id, ch=ch)).identities
     # a legacy '-' chunk of the summary too, as the write path retires it as its own
     legacy = {(ns, agent, "-", key) for ns, agent, _, key in identities}
     for rows in chunks(sorted(set(identities) | legacy)):
-        total += await tombstone_scoped(
+        total += await delete_scoped(
             "loom.memory_chunks",
             org=org,
             scope_where=SUMMARY_CHUNKS_IN,
             params={"rows": rows},
+            tombstoned_by=tombstoned_by,
             ch=ch,
         )
     return total
 
 
-async def tombstone_memory_chunks_by_namespace(
+async def delete_memory_chunks_by_namespace(
     org: str,
     namespace: str | Sequence[str],
     *,
     ch: _CHClient | None = None,
 ) -> int:
-    """Tombstone every verbatim memory chunk in a namespace."""
-    return await tombstone_scoped(
+    """Delete every verbatim memory chunk in a namespace."""
+    return await delete_scoped(
         "loom.memory_chunks", org=org, scope_where=NS_EQ, params={"ns": namespace}, ch=ch
     )
 
@@ -1378,17 +1504,13 @@ async def delete_memory_reinforcement_by_user(
     )
 
 
-async def tombstone_documents_by_namespace(
+async def delete_documents_by_namespace(
     org: str,
     namespace: str | Sequence[str],
     *,
     ch: _CHClient | None = None,
 ) -> int:
-    """Supersede the namespace's whole-document rows through the read-filtered
-    `superseded_at` column; a purge deletes them instead. The `IS NULL` guard
-    makes a re-run a no-op."""
-    if not purge_mode():
-        return await _supersede_documents(ORG_NS + " AND superseded_at IS NULL", org, namespace, ch)
+    """Delete the namespace's whole-document rows, every version."""
     return await count_then_mutate(
         "loom.documents",
         count_where=ORG_NS,
@@ -1413,44 +1535,46 @@ _REPLACED_BY_USER = (
 )
 
 
-async def tombstone_documents_by_user(
+async def supersede_replaced_by_user(
+    org: str, user_id: str, *, stamped_before: datetime | None = None, ch: _CHClient
+) -> None:
+    """Supersede another writer's versions that one of the user's replaced, so none reads
+    as live again once the user's rows are deleted. With `stamped_before`, only where the
+    user's version was superseded by then (`stamped.delete_stamped`)."""
+    newest = _USERS_DOCUMENTS
+    params: dict[str, Any] = {"org": org, "uid": user_id}
+    if stamped_before is not None:
+        newest += " AND superseded_at <= {cut:DateTime}"
+        params["cut"] = stamped_before
+    for part in chunks(hashes(await ch.query_all(newest, params=params))):
+        await count_then_mutate(
+            "loom.documents",
+            count_where=_REPLACED_BY_USER,
+            mutation="UPDATE superseded_at = {now:DateTime}",
+            mutation_where=_REPLACED_BY_USER,
+            params={"org": org, "uid": user_id, "docs": part},
+            final=False,  # those versions are hidden under FINAL until the delete
+            ch=ch,
+        )
+
+
+async def delete_documents_by_user(
     org: str,
     user_id: str,
     *,
     ch: _CHClient | None = None,
 ) -> int:
-    """Supersede the documents the user wrote, in any namespace of the org; a
-    purge deletes every version of theirs instead, after superseding another
-    writer's versions that one of theirs replaced, so none reads as live again."""
+    """Delete every version of the documents the user wrote, in any namespace of the org,
+    after superseding another writer's versions that one of theirs replaced."""
     ch = ch or _default_client()
-    if purge_mode():
-        rows = await ch.query_all(_USERS_DOCUMENTS, params={"org": org, "uid": user_id})
-        for part in chunks(hashes(rows)):
-            await count_then_mutate(
-                "loom.documents",
-                count_where=_REPLACED_BY_USER,
-                mutation="UPDATE superseded_at = {now:DateTime}",
-                mutation_where=_REPLACED_BY_USER,
-                params={"org": org, "uid": user_id, "docs": part},
-                final=False,  # those versions are hidden under FINAL until the delete
-                ch=ch,
-            )
-        return await count_then_mutate(
-            "loom.documents",
-            count_where=ORG_UID,
-            mutation="DELETE",
-            mutation_where=ORG_UID,
-            params={"org": org, "uid": user_id},
-            final=False,  # every version the user wrote, the replaced ones too
-            ch=ch,
-        )
-    where = ORG_UID + " AND superseded_at IS NULL"
+    await supersede_replaced_by_user(org, user_id, ch=ch)
     return await count_then_mutate(
         "loom.documents",
-        count_where=where,
-        mutation="UPDATE superseded_at = {now:DateTime}",
-        mutation_where=where,
+        count_where=ORG_UID,
+        mutation="DELETE",
+        mutation_where=ORG_UID,
         params={"org": org, "uid": user_id},
+        final=False,  # every version the user wrote, the replaced ones too
         ch=ch,
     )
 
@@ -1822,19 +1946,6 @@ async def _erase_user_originals_by_batch(org: str, user_id: str, ch: _CHClient) 
             gone += await _clear_unnamed_user_objects(org, user_id, batch, bucket, ch)
             n += await _delete_rows_naming(org, batch, gone, ch)
     return n
-
-
-async def _supersede_documents(
-    where: str, org: str, namespace: str | Sequence[str], ch: _CHClient | None
-) -> int:
-    return await count_then_mutate(
-        "loom.documents",
-        count_where=where,
-        mutation="UPDATE superseded_at = {now:DateTime}",
-        mutation_where=where,
-        params={"org": org, "ns": namespace},
-        ch=ch,
-    )
 
 
 # The documents of the scope whose original has not been erased yet. One

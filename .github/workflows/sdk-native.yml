@@ -33,7 +33,9 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2
-          sparse-checkout: sdk/go
+          sparse-checkout: |
+            sdk/go
+            sdk/testdata
       - name: Install Go
         uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
@@ -72,6 +74,8 @@ jobs:
           passed = sum(row.get("Action") == "pass" and bool(row.get("Test")) for row in rows)
           assert passed > 0, "The Go suite executed no passing test"
           assert not any(row.get("Action") == "fail" for row in rows)
+          vectors = any(row.get("Action") == "pass" and row.get("Test") == "TestSessionProtectionVectors" for row in rows)
+          assert vectors, "The shared session protection vectors did not run"
           with open(os.environ["GITHUB_STEP_SUMMARY"], "a") as output:
               output.write(f"Go: build and vet passed; {passed} tests passed with the race detector.\n")
           PY
@@ -302,7 +306,9 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2
-          sparse-checkout: sdk/ruby
+          sparse-checkout: |
+            sdk/ruby
+            sdk/testdata
       - name: Install Ruby
         uses: ruby/setup-ruby@13841a643d859a0b8166ebb0211afbf488121be4 # v1.346.0
         with:

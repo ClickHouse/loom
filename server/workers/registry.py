@@ -32,11 +32,16 @@ are not checked: a deletion leaves nothing behind. Every worker is in `ORG_PICKS
 
 from __future__ import annotations
 
+import ast
+import functools
 import importlib
+import re
+from collections import Counter
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from typing import Literal, TypedDict, cast
 
+from server.core.paths import REPO_ROOT
 from server.settings import settings
 from server.workers.first_pass import OwnedTable, Scope, due_hook
 
@@ -369,6 +374,16 @@ _WORKERS: tuple[_Worker, ...] = (
         "pg_payload_clear_interval_seconds",
         runs_under="postgres",
     ),
+    # Always on under the Postgres authority: the memory journal's hourly partitions, 48 h
+    # ahead, and the drop of empty past ones. Every 10 s, which is how soon a partition whose
+    # lock was refused is tried again.
+    _Worker(
+        "pg_journal_partitions",
+        "server.memory.workers.pg_journal_partitions",
+        None,
+        10,
+        runs_under="postgres",
+    ),
     _Worker(
         "usage_fold",
         "server.memory.workers.usage_fold",
@@ -526,6 +541,22 @@ _WORKERS: tuple[_Worker, ...] = (
         "memory_code_links_interval_seconds",
         # a recheck of a big range writes as it goes and resumes; this bounds one pass
         max_pass_setting="memory_code_links_max_pass_seconds",
+    ),
+    _Worker(
+        "code_doc_anchors",
+        "server.knowledge.workers.doc_anchors",
+        "code_doc_anchors_enabled",
+        "code_doc_anchors_interval_seconds",
+        # a follow of a big range writes as it goes and resumes from its cursors
+        max_pass_setting="code_doc_anchors_max_pass_seconds",
+    ),
+    _Worker(
+        "code_doc_anchors_reconcile",
+        "server.knowledge.workers.doc_anchors",
+        "code_doc_anchors_enabled",
+        "code_doc_anchors_interval_seconds",
+        pass_attr="run_reconcile_pass",
+        max_pass_attr="RECONCILE_PASS_S",
     ),
     _Worker(
         "memory_expiry_sweep",
@@ -947,6 +978,59 @@ def worker_meta() -> dict[str, WorkerMeta]:
     }
 
 
+def worker_descriptions() -> dict[str, str]:
+    """What every worker does, in one sentence: the first of its module's docstring, or of
+    its pass function's for a row that runs a module another row runs under another
+    function than `run_pass`. "" for a worker whose source states none. It reads the
+    source files and imports no worker; `docs/reference/workers.md` prints the same
+    sentences."""
+    shared = {m for m, n in Counter(row.module for row in _WORKERS).items() if n > 1}
+    return {
+        row.name: _docstring_sentence(
+            row.module,
+            row.pass_attr if row.module in shared and row.pass_attr != "run_pass" else None,
+        )
+        for row in _WORKERS
+    }
+
+
+@functools.cache
+def _docstring_sentence(module: str, function: str | None) -> str:
+    """The first sentence of `module`'s docstring, or of its top-level `function`'s; ""
+    when the file cannot be read or parsed, or states none."""
+    path = REPO_ROOT / (module.replace(".", "/") + ".py")
+    try:
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+    except (OSError, SyntaxError, ValueError):
+        return ""
+    if function is None:
+        return _first_sentence(ast.get_docstring(tree))
+    for node in tree.body:
+        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef) and node.name == function:
+            return _first_sentence(ast.get_docstring(node))
+    return ""
+
+
+def _first_sentence(text: str | None) -> str:
+    """The first sentence of a docstring's first paragraph, on one line and at most 200
+    characters. The rule is the documentation generator's
+    (`scripts/codegen/page_summary.py`, which the server cannot import);
+    tests/unit/test_worker_registry_rows.py holds the two together."""
+    if not text:
+        return ""
+    para = " ".join(text.strip().split("\n\n")[0].split())
+    # Not after "e.g." or "i.e.", which never end a sentence.
+    end = re.search(r"(?<!\.\.)(?<![eE]\.g\.)(?<![iI]\.e\.)(?<=[.!?])\s+(?=[A-Z`*(])", para)
+    sentence = (para[: end.start()] if end else para).replace("**", "")
+    limit = 200
+    if len(sentence) <= limit:
+        return sentence
+    head = sentence[: limit - 1]
+    if sentence[limit - 1] not in " ,;:":  # the cut falls inside a word: drop that word
+        head = head.rsplit(" ", 1)[0]
+    return head.rstrip(",;:—-/ ") + "…"
+
+
 @dataclass(frozen=True)
 class OrgPicks:
     """The dotted names of a worker's pick reads, each taking `refused` or `exclude_orgs`
@@ -966,7 +1050,7 @@ def _picks(reads: str | tuple[str, ...], checks: str | tuple[str, ...] = ()) -> 
 
 # Each worker that takes no org's item, and why.
 ORG_FREE_WORKERS: dict[str, str] = {
-    "keeper_sweep": "deletes KeeperMap keys a dead process held",
+    "keeper_sweep": "deletes the KeeperMap keys and lease rows a dead process held",
     "adoption_telemetry": "sends the deployment's adoption counts; writes no org's rows",
     "recalibration": "probes the embedder for one deployment-wide row",
     "audit_verifier": "checks the audit log's hashes; its alarm rows are its own findings",
@@ -980,12 +1064,16 @@ ORG_FREE_WORKERS: dict[str, str] = {
     "pg_retention_sweep": "deletes rows past their retention, by age",
     "knowledge_pg_retention_sweep": "deletes rows past their retention, by age",
     "pg_payload_clear": "drops payloads ClickHouse's history holds: a deletion",
+    "pg_journal_partitions": "adds and drops the journal's empty hourly partitions; no org's rows",
     "orphan_vector_reconcile": "tombstones vectors whose memory is gone: a deletion",
     "delete_version_check": "finishes deletes their writers asked for",
     "erasure_recovery": "resumes erasures their writers asked for: a deletion",
     "knowledge_source_retire": "finishes queued source deletions",
     "worker_account_link_sweep": "undoes account links that did not complete: a deletion",
-    "knowledge_retired_purge": "deletes replaced versions of imported-class documents, by age",
+    "knowledge_retired_purge": (
+        "deletes replaced versions of imported-class documents and old tombstones of what"
+        " documents derive, by age"
+    ),
     "oauth_signin_state_sweep": "deletes expired sign-in keys",
     "org_directory_sync": "writes the org registry itself, from the router's directory",
     "org_backfill": "registers the cell's orgs in the router's directory",
@@ -1084,6 +1172,17 @@ ORG_PICKS: dict[str, OrgPicks] = {
             "server.memory.app.code_link_recheck.recheck_all",
         )
     ),
+    "code_doc_anchors": _picks(("server.knowledge.app.anchor_pass.follow_all",)),
+    "code_doc_anchors_reconcile": _picks(
+        (
+            "server.knowledge.app.anchor_reconcile.reconcile",
+            "server.knowledge.app.link_pass.verify_links",
+        ),
+        (
+            "server.knowledge.app.anchor_reconcile.reconcile",
+            "server.knowledge.app.link_pass._step",
+        ),
+    ),
     "memory_expiry_sweep": _picks(
         "server.memory.store.sweeps.find_expired_candidates", "server.memory.app.expiry.run_pass"
     ),
@@ -1144,6 +1243,10 @@ ORG_PICKS: dict[str, OrgPicks] = {
 # is no pick: a new Postgres claim cannot go unlisted.
 NOT_PICKS: dict[str, str] = {
     "server.core.idempotency.sweep_expired": "deletes expired keys",
+    "server.core.jobs._SWEEP_ENQUEUED": "deletes jobs enqueued before their retention",
+    "server.core.jobs._SWEEP_FINISHED": "deletes jobs finished before their retention",
+    "server.core.jobs._TAKE": "takes by id what `jobs.claim` picked past the refused orgs",
+    "server.core.scan_slots.CLAIM_SQL": "takes a scan slot for a search, no queued work",
     "server.erasure.store.pg_ledger.sweep": "deletes ledger rows by age",
     "server.knowledge.store.pg_documents.sweep_erasure_evidence": "deletes old evidence",
     "server.knowledge.store.pg_documents.sweep_settled": "deletes settled deliveries",

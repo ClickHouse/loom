@@ -172,6 +172,20 @@ async def admin_schema_status() -> SchemaStatusOutput:
     )
 
 
+async def _add_anchor_repositories(merged: dict[str, dict[str, Any]]) -> None:
+    """`repositories` under the document anchor worker's entry: each trunk's last pass,
+    failing first, then by lag. Absent when it cannot be read."""
+    from server.knowledge.app import anchor_pass
+
+    entry = merged.get("code_doc_anchors")
+    if entry is None:
+        return
+    try:
+        entry["repositories"] = await anchor_pass.repository_rows()
+    except Exception as e:  # noqa: BLE001 — the status answers without the repositories
+        log.warning("workers.status: anchor repositories not read (%s)", type(e).__name__)
+
+
 async def _add_public_counts(
     merged: dict[str, dict[str, Any]], store_rows: list[dict[str, Any]]
 ) -> None:
@@ -203,7 +217,9 @@ async def _add_public_counts(
 
 @admin_router.get("/v1/admin/workers.status")
 async def admin_workers_status() -> WorkersStatusOutput:
-    """Snapshot of each background worker's config + most recent run summary.
+    """Each background worker's configuration, state and most recent pass.
+    `outside_mode` names the mode a disabled worker runs under when this process is not
+    in it.
 
     The union of this process's registry and the latest `loom.worker_status` row per worker
     from ClickHouse, freshest report first — under blue/green the web tier runs no worker, so
@@ -211,13 +227,23 @@ async def admin_workers_status() -> WorkersStatusOutput:
     `store` says what the table contributed. A worker whose passes declare counts
     carries the newest stored pass's in `counts`, and the retirement of source copies
     its 28-day reading in `counts_28d`.
+
+    Every row carries `state`, one of `status_store.WORKER_STATES` as `worker_state` reads
+    the merged row at this answer's time, and `description`, the sentence
+    `registry.worker_descriptions` gives the worker (null for a worker this build has no
+    sentence for). A row whose fresher report is a stored pass carries that pass's six
+    counts: `items_planned`, `items_done`, `rows_written`, `llm_calls`, `spent_usd` and
+    `partial_failures`.
     """
+    from server.core.datetimes import utc_now
     from server.workers import status_store
-    from server.workers.registry import RUNS_UNDER_TEXT, worker_meta
+    from server.workers.registry import RUNS_UNDER_TEXT, worker_descriptions, worker_meta
     from server.workers.status import get_registry
 
     snapshot = get_registry().snapshot()
     store_rows = await status_store.latest_rows()
+    # The first read of a process parses every worker's source file.
+    descriptions = await asyncio.to_thread(worker_descriptions)
 
     # Decorate every known worker with its config even if it has never run, so
     # callers can distinguish "disabled" from "enabled but hasn't fired yet."
@@ -240,10 +266,17 @@ async def admin_workers_status() -> WorkersStatusOutput:
             "idle_interval_seconds": m["idle_interval_seconds"],
             "disabled_reason": reason,
             "disabled_detail": detail,
+            "outside_mode": mode,
+            "description": descriptions.get(name) or None,
         }
         out[name] = {**base, **snapshot.get(name, {})}
     merged = status_store.merge_status(out, store_rows)
     await _add_public_counts(merged, store_rows)
+    await _add_anchor_repositories(merged)
+    # One clock read for the whole answer, so two rows are never judged at two times.
+    now = utc_now()
+    for row in merged.values():
+        row["state"] = status_store.worker_state(row, now)
     return WorkersStatusOutput.model_validate(
         {
             "workers": merged,
@@ -763,8 +796,11 @@ async def admin_tenant_inflight_set(
 
     Body shapes:
       {org, per_process}   — install: at most `per_process` of the org's requests run at
-                             once on each process
+                             once on each process, held to the request pool less its
+                             tenant reserve
       {org, clear: true}   — remove: the deployment's formula applies again
+
+    `applied` is the cap the answering process applies to the org now.
     """
     from server.core import runtime_overrides as ro
     from server.core import tenant_slots
@@ -781,7 +817,11 @@ async def admin_tenant_inflight_set(
         await ro.put(ro.TENANT_INFLIGHT, (input.org,), {"per_process": input.per_process})
         tenant_slots.set_inflight_cap(input.org, input.per_process)
     return TenantInflightSetOutput(
-        ok=True, org=input.org, per_process=input.per_process, previous=previous
+        ok=True,
+        org=input.org,
+        per_process=input.per_process,
+        previous=previous,
+        applied=tenant_slots.inflight_cap(input.org),
     )
 
 

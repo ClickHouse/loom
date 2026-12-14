@@ -95,6 +95,58 @@ Start the deletion of a suspended org: it moves to `deleting`, and the org_delet
 | `deleting_at` | `str \| None` | When org.delete started the org's deletion (ISO 8601); null before. |
 | `deleted_at` | `str \| None` | When nothing of the org was left and it became `deleted` (ISO 8601); null before. |
 
+## `org.issuers.delete`
+
+Remove one of the org's own end-user token issuers.
+
+`POST /v1/org.issuers.delete` · MCP `loom_org_issuers_delete` · role `org_admin` · idempotent · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The org whose issuers these are: the caller's own. |
+| `issuer` | `str` | required | The `iss` its tokens carry (printable ASCII, no spaces), compared exactly. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `deleted` | `bool` | Whether the issuer was there. |
+| `takes_effect_within_s` | `float` | Seconds within which every process stops accepting its tokens. |
+
+## `org.issuers.get`
+
+List the org's own end-user token issuers, enabled or not.
+
+`POST /v1/org.issuers.get` · MCP `loom_org_issuers_get` · role `org_admin` · idempotent · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The org whose issuers these are: the caller's own. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `org` | `str` | The org the issuers belong to. |
+| `issuers` | `list[OrgIssuer]` | The org's issuers. |
+| `takes_effect_within_s` | `float` | Seconds within which a change reaches every process. |
+
+## `org.issuers.set`
+
+Register or change one of the org's own end-user token issuers.
+
+`POST /v1/org.issuers.set` · MCP `loom_org_issuers_set` · role `org_admin` · idempotent · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The org whose issuers these are: the caller's own. |
+| `issuer` | `str` | required | The `iss` its tokens carry (printable ASCII, no spaces), compared exactly. |
+| `jwks_url` | `str \| None` | `None` | Where its signing keys are published (an https JWKS URL at a public host); required to create. |
+| `audiences` | `list[str] \| None` | `None` | The `aud` values its tokens may carry; empty takes the deployment's audience, the default. |
+| `enabled` | `bool \| None` | `None` | Whether its tokens are accepted; default true. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `org` | `str` | The org the issuers belong to. |
+| `issuers` | `list[OrgIssuer]` | The org's issuers. |
+| `takes_effect_within_s` | `float` | Seconds within which a change reaches every process. |
+
 ## `org.list`
 
 `POST /v1/org.list` · not served over MCP · role `platform_admin` · idempotent
@@ -192,6 +244,59 @@ Set the org's default retention.
 | `updated_by` | `str` | Who made the last change; "" when it was never set. |
 | `retention_changed_at` | `datetime \| None` | When the value last changed (UTC), None when it was never set. |
 | `retention_applies_by` | `datetime \| None` | When a change of the value reaches the rows written before it, as an estimate (UTC): a lengthening holds them at the next reconcile pass, a lowering deletes them after their restamp and the TTL merge it schedules. |
+
+## `org.sso.delete`
+
+`POST /v1/org.sso.delete` · MCP `loom_org_sso_delete` · role `org_admin` · idempotent · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The org whose connections these are: the caller's own. |
+| `connection_id` | `str` | required | The connection's id, as org.sso.set answered it. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `deleted` | `bool` | Whether the connection was there. |
+| `takes_effect_within_s` | `float` | Seconds within which every process stops using it. |
+
+## `org.sso.get`
+
+`POST /v1/org.sso.get` · MCP `loom_org_sso_get` · role `org_admin` · idempotent · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The org whose connections these are: the caller's own. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `org` | `str` | The org the connections belong to. |
+| `connections` | `list[OrgSsoConnection]` | The org's connections. |
+| `takes_effect_within_s` | `float` | Seconds within which a change reaches every process. |
+
+## `org.sso.set`
+
+A field left out keeps its stored value on a change, or takes its default on a create.
+
+`POST /v1/org.sso.set` · MCP `loom_org_sso_set` · role `org_admin` · idempotent · audited · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The org whose connections these are: the caller's own. |
+| `connection_id` | `str` | `''` | The connection to change; empty creates one. |
+| `issuer` | `str \| None` | `None` | The identity provider's issuer URL (https, at a public host), whose /.well-known/openid-configuration must name the same issuer; required to create. |
+| `client_id` | `str \| None` | `None` | The client id registered at the provider; required to create. |
+| `client_secret` | `str` | `''` | The client's secret; required to create, empty keeps the stored one. |
+| `email_domains` | `list[str] \| None` | `None` | Domains a first sign-in's verified email must be at to get an account; empty admits every domain, the default. |
+| `jit_role` | `Literal['viewer', 'writer'] \| None` | `None` | The role a sign-in through the connection carries; default writer. |
+| `admin_group` | `str \| None` | `None` | The provider group (an exact `groups` entry) whose members sign in as the org's admin; an enabled connection needs one. |
+| `enabled` | `bool \| None` | `None` | Whether the connection signs the org's people in; default true, at most one is enabled. |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `org` | `str` | The org the connections belong to. |
+| `connections` | `list[OrgSsoConnection]` | The org's connections. |
+| `takes_effect_within_s` | `float` | Seconds within which a change reaches every process. |
+| `connection_id` | `str` | The connection this call created or changed. |
 
 ## `org.update`
 

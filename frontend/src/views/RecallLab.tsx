@@ -18,14 +18,17 @@ import {
   type SearchTraceLogRow,
 } from "../api";
 import { type NewReportSearch, searchReference } from "../api/reports";
+import { PageLink } from "../components/PageLink";
 import { PastTimeControl, usePastTime } from "../components/PastTimeControl";
 import { NOT_ANSWERED, SINCE, WITHHELD_WORDS } from "../lib/pastTimeWords";
+import { REQUEST, REQUEST_LINK } from "../lib/runsWords";
 import { useStore, useIdentity } from "../lib/state";
 import { PageContainer } from "../layout/PageContainer";
 import { MemoryTabs } from "../components/MemoryTabs";
 import { EmptyState } from "../components/EmptyState";
 import { ScopeBadge } from "../components/ScopeBadge";
 import { Alert, Chip, ListTime, Loading, PageHeader, SectionHeading, TabTrigger, TipTarget } from "../components/ui";
+import { DegradedNotes } from "../components/ui/DegradedNotes";
 import { ListState } from "../components/ui/ListState";
 import { ListToolbar } from "../components/ui/ListToolbar";
 import { displayAgent, previewValue, SENSITIVE_LABEL } from "../lib/format";
@@ -504,11 +507,14 @@ interface TakenUp {
   everywhere: boolean;
 }
 
-/** Whether `rows` shows that the caller took up no namespace other than `namespace`. A
- *  list that states `in_sessions` for no row says nothing, so the server decides. */
+/** Whether `rows` shows that the caller took up no memory namespace other than `namespace`.
+ *  Only memory rows count: a taken-up collection says nothing of what a context pack reads.
+ *  A list that states `in_sessions` for no memory row says nothing, so the server decides. */
 function tookUpNoOther(rows: MyNamespaceEntry[], namespace: string): boolean {
+  const memory = rows.filter((r) => !r.kind || r.kind === "memory");
   return (
-    rows.some((r) => r.in_sessions != null) && !rows.some((r) => r.namespace !== namespace && r.in_sessions === true)
+    memory.some((r) => r.in_sessions != null) &&
+    !memory.some((r) => r.namespace !== namespace && r.in_sessions === true)
   );
 }
 
@@ -587,17 +593,7 @@ function TakenUpHits({ answer, scoresShown }: { answer: TakenUp; scoresShown: bo
             : "The search reads the first three namespaces you took up; switch to one to search it."}
         </p>
       )}
-      {/* A note names an operation, so each is a mono item under the line, never part of it. */}
-      {answer.degraded.length > 0 && (
-        <div className="mt-2 text-xs text-text-muted">
-          <p>Part of this answer is missing:</p>
-          <ul className="break-all font-mono">
-            {answer.degraded.map((note, i) => (
-              <li key={`${i}:${note}`}>{note}</li>
-            ))}
-          </ul>
-        </div>
-      )}
+      <DegradedNotes notes={answer.degraded} className="mt-2" />
     </section>
   );
 }
@@ -907,7 +903,7 @@ export function RecallLab() {
         void Promise.all(Array.from({ length: LOOKUPS_IN_FLIGHT }, lookup));
         // Keyword matches are real matches: the list hedges only when there are none.
         setAbstain(Boolean(r?.abstain) && keyword.size === 0);
-        setUnfound(r && requestId ? searchReference(requestId, r) : null);
+        setUnfound(r && requestId ? searchReference(requestId, "memory.search", r) : null);
         setModel(r?.embedding_model ?? "");
         setRankedError(failure);
         setLoading(false);
@@ -1090,6 +1086,22 @@ export function RecallLab() {
                 </div>
               )}
               {scoresTable}
+              {/* The request's line stands under the rows: an abstained search holds both back. */}
+              {unfound && scoresTable && (
+                <p className="mt-2 flex flex-wrap items-baseline gap-x-2 text-xs text-text-muted">
+                  <span>
+                    {REQUEST} <span className="break-all font-mono">{unfound.request_id}</span>
+                  </span>
+                  <PageLink
+                    view="runs"
+                    query={{ request: unfound.request_id }}
+                    namespace={identity.namespace}
+                    mono={false}
+                  >
+                    {REQUEST_LINK}
+                  </PageLink>
+                </p>
+              )}
             </>
           )}
           {scope === "taken_up" && takenUp && rows != null && !loading && error == null && (

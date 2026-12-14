@@ -394,8 +394,8 @@ async def test_required_only_reads_no_counts_for_a_key_no_required_suite_covers(
         counted.append(sorted(keys))
         return []
 
-    monkeypatch.setattr(suite_checks.suites_repo, "selections", _selections)
-    monkeypatch.setattr(suite_checks.suite_results, "newest_counts", _counts)
+    monkeypatch.setattr(suite_checks.suite_stores.suites_repo, "selections", _selections)
+    monkeypatch.setattr(suite_checks.suite_stores.suite_results, "newest_counts", _counts)
     sha = "a" * 64
     uncovered = [("notes/style", sha), ("free", sha)]
     assert await suite_checks.for_keys("o", "ns", uncovered, required_only=True) == {}
@@ -495,7 +495,11 @@ async def test_a_move_of_a_high_row_names_no_hash(monkeypatch: pytest.MonkeyPatc
     async def _set(_input: Any) -> Any:
         raise ChecksRequiredError([_held("moved", high=True)]).mark_value_carried()
 
+    async def _no_edges(*_: Any) -> Any:
+        return mv._EdgeMove()
+
     monkeypatch.setattr(mv, "_load_source", _load)
+    monkeypatch.setattr(mv, "_edge_move", _no_edges)
     monkeypatch.setattr(mv.write_mod, "handle_memory_set", _set)
     with pytest.raises(ChecksRequiredError) as refused:
         await mv.handle_memory_move(

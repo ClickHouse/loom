@@ -28,7 +28,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal, TypeVar
 
-from loom.ops import EventFlag, UseGuidance
+from loom.ops import Citation, EventFlag, UseGuidance
 
 if TYPE_CHECKING:
     from loom.agent import Agent
@@ -533,7 +533,9 @@ class MemorySearchHit:
     session_id: str = ""
     speaker: str = ""
     about_other: bool = False
-    # The source roles in the content and whether the row records a decision.
+    # Who said it (`user`, `assistant`, `mixed`, or "" from the source_role tags), and its
+    # stage: `undecided` for an idea put forward and never decided, `decided` for any other
+    # coding capture or decision, "" otherwise.
     said_by: str = field(default="", kw_only=True)
     stage: str = field(default="", kw_only=True)
     # The day (YYYY-MM-DD) of the newest user correction that says this revision is wrong,
@@ -630,6 +632,12 @@ class MemorySearchResult(list[MemorySearchHit]):
         hits of the namespaces the caller took up, highest similarity first,
         each with its ``namespace`` and ``author``. They are apart from the
         list itself, which holds the addressed namespace's hits. Empty otherwise.
+      • ``namespaces_searched`` — the namespaces in the search's scope, the
+        addressed one first.
+      • ``namespaces_skipped`` — the caller's namespaces the search did not
+        read; address one by name to search it.
+      • ``next_page`` — the handle to send back as ``page`` for the next slice;
+        "" when the search asked for no paging or nothing more remained.
     """
 
     def __init__(
@@ -647,6 +655,9 @@ class MemorySearchResult(list[MemorySearchHit]):
         degraded: tuple[str, ...] = (),
         next: str = "",
         coverage: dict[str, Any] | None = None,
+        namespaces_searched: tuple[str, ...] = (),
+        namespaces_skipped: tuple[str, ...] = (),
+        next_page: str = "",
     ) -> None:
         super().__init__(hits)
         self.taken_up_results = taken_up_results
@@ -660,6 +671,9 @@ class MemorySearchResult(list[MemorySearchHit]):
         self.pending_extraction = pending_extraction
         self.degraded = degraded
         self.next = next
+        self.namespaces_searched = namespaces_searched
+        self.namespaces_skipped = namespaces_skipped
+        self.next_page = next_page
 
 
 # memory.search knobs where 0, False or "" is a value the server must see.
@@ -834,6 +848,9 @@ def _search_result(result: dict[str, Any]) -> MemorySearchResult:
         degraded=tuple(str(x) for x in (result.get("degraded") or ())),
         next=str(result.get("next") or ""),
         coverage=result.get("coverage"),
+        namespaces_searched=tuple(str(x) for x in (result.get("namespaces_searched") or ())),
+        namespaces_skipped=tuple(str(x) for x in (result.get("namespaces_skipped") or ())),
+        next_page=str(result.get("next_page") or ""),
     )
 
 
@@ -1002,6 +1019,8 @@ class MemoryClient:
         char_limit: int | None = None,
         relations: list[tuple[str, str, str]] | None = None,
         dry_run: bool = False,
+        proposed: bool = False,
+        citations: list[Citation] | None = None,
     ) -> dict[str, Any]:
         """Write a memory entry.
 
@@ -1078,6 +1097,17 @@ class MemoryClient:
         `dry_run=True` runs the check and returns the verdict, peers and
         `next` without writing anything — no row, no embedding, no audit
         hash; `version` is 0 and `noop` is true.
+
+        `proposed=True` stores the fact as a proposal (`status: "proposed"`):
+        not served by default, served to a read that passes `include_proposed`,
+        live once a human administrator who is not its proposer accepts it
+        (`memory.proposal_decide`); a key that holds an accepted fact raises a
+        `LoomError` with code `KEY_HOLDS_FACT` (409). `citations` go only with
+        `proposed` (422 otherwise), at most 10, each `{"ref": {"key": <a
+        knowledge hit's source_uri>, "version": <its revision>}, "quote": "<the
+        words>"}`: read the revision from `page.raw["results"][i]["revision"]`
+        of `knowledge.search_page` or from `knowledge.get(source_uri)`. Such a
+        set is sent alone, never coalesced.
         """
         payload = self._set_payload(
             memory_key,
@@ -1102,6 +1132,8 @@ class MemoryClient:
             char_limit=char_limit,
             relations=[list(f) for f in relations or []],
             dry_run=dry_run,
+            proposed=proposed,
+            citations=citations,
         )
         if files is not None:
             payload["files"] = list(files)  # [] explicitly clears prior references
@@ -1230,6 +1262,8 @@ class MemoryClient:
         char_limit: int | None = None,
         relations: list[tuple[str, str, str]] | None = None,
         dry_run: bool = False,
+        proposed: bool = False,
+        citations: list[Citation] | None = None,
     ) -> dict[str, Any]:
         """Reinforce: `set` with `pinned=True`, taking the same arguments. A
         later write close to a pinned row is refused (409 PINNED_CONFLICT)
@@ -1261,6 +1295,8 @@ class MemoryClient:
             char_limit=char_limit,
             relations=[list(f) for f in relations or []],
             dry_run=dry_run,
+            proposed=proposed,
+            citations=citations,
         )
         return await self._agent.transport.post("/v1/memory.pin", payload)
 
@@ -1957,10 +1993,18 @@ class MemoryClient:
 
         At least one of `query` / `since` / `until` / `thread` is required
         (server refuses an unscoped read with 400 RECALL_REQUIRES_FILTER).
-        `match="all"` needs every query token in a turn; `"any"` admits a
-        turn carrying any of them, ranked by how many. `order="auto"` is
-        relevance with a query and newest-first without one; newest-first
-        pages by `cursor`, relevance by `offset`.
+        The query is matched as lowercased words of 3 or more characters,
+        stop words dropped, so a query of short words alone is unscoped too.
+        `match="all"` needs every query word in a turn; `"any"` admits a
+        turn carrying any of them. Relevance is BM25 over the kept turns.
+        `order="auto"` is relevance with a query and newest-first without
+        one; newest-first pages by `cursor`, relevance by `offset`.
+
+        A turn several extraction windows kept is one row. Only turns inside
+        the namespace's retention window are read, and in a namespace that
+        is not the caller's own and does not record conversations, only the
+        caller's own sessions. Agents on MCP read the same turns through
+        `conversation.search` or `loom_search`; this op is not on MCP.
 
         Returns `{"turns": [...], "total_matched": int, "has_more": bool,
         "next_cursor": str, "next_offset": int, ...}`.
@@ -2756,7 +2800,9 @@ class MemoryClient:
 
         Returns a `MemorySearchResult`: the hits plus the response envelope.
         Check `abstain` before answering from weak hits, and branch on
-        `abstain_code`, not the free-text `abstain_reason`.
+        `abstain_code`, not the free-text `abstain_reason`. `paging=True`
+        (through `**extra`) asks for a handle, which the result's `next_page`
+        holds; `page=<handle>` serves the next slice with no retrieval.
         """
         payload = _search_payload(
             org=self._agent.org,
@@ -2906,6 +2952,8 @@ class MemoryClient:
         run_id: str = "",
         weight: float = 1.0,
         tombstone: bool = False,
+        reaffirm: bool = False,
+        successor_key: str | None = None,
     ) -> dict[str, Any]:
         """Author an explicit edge between two memories (or entities).
 
@@ -2921,21 +2969,50 @@ class MemoryClient:
         `evidence` behind it, and `confidence` in the relationship itself.
         `contradicts` between two live memories also opens a conflict
         (`conflict_opened` in the response). Pass `tombstone=True` to
-        rescind a prior link.
+        rescind a prior link. `from` is its own verb, not a synonym of
+        `derived_from`.
+
+        A `depends_on` or `derived_from` edge raises a note on reads of the
+        `from_key` memory when the memory at `to_key` changes. Writing such an
+        edge again settles its note for every row at `from_key`, and the
+        response lists what it settled in `notes_settled`. The response's
+        `upstream_not_live` names a `to_key` with memory history and no live
+        row, with the `successor_key` that replaced it where there is one: rest
+        on that instead. `upstream_unknown` is true when no memory was ever
+        written at `to_key`: check it for a typo. `reaffirm=True` writes the
+        live edge again with its stored fields and author (only the keys,
+        `relation`, `reaffirm` and `successor_key` are sent; it does not take
+        `tombstone`); `successor_key`, from an `upstream_changes` entry's
+        `successor.key`, moves the edge to the memory that replaced the
+        upstream.
         """
+        if reaffirm and tombstone:
+            raise ValueError(
+                "reaffirm writes a live edge again; pass tombstone without reaffirm to remove it"
+            )
         payload: dict[str, Any] = {
             "org": self._agent.org,
             "namespace": self._agent.namespace,
             "from_key": from_key,
             "to_key": to_key,
             "relation": relation,
+        }
+        if reaffirm:
+            payload["reaffirm"] = True
+            if successor_key:
+                payload["successor_key"] = successor_key
+            return await self._agent.transport.post("/v1/memory.link", payload)
+        payload |= {
             "label": label,
             "explanation": explanation,
             "evidence": list(evidence or []),
             "confidence": float(confidence),
             "weight": float(weight),
-            "tombstone": bool(tombstone),
         }
+        if tombstone:
+            payload["tombstone"] = True
+        if successor_key:
+            payload["successor_key"] = successor_key
         if run_id or current_run_id():
             payload["run_id"] = run_id or current_run_id()
         return await self._agent.transport.post("/v1/memory.link", payload)

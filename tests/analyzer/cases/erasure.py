@@ -1,8 +1,7 @@
 """The erasure saga (server/erasure/store/): every step's
 count + mutation under the user and namespace scopes, as a single namespace and a
-namespace list, and under the session scope, tombstone vs purge (DELETE), lightweight
-vs part-rewrite; the census (the Substrate registry), the exports, the request ledger
-reads."""
+namespace list, and under the session scope, lightweight vs part-rewrite; the census (the
+Substrate registry), the exports, the request ledger reads."""
 
 from __future__ import annotations
 
@@ -21,7 +20,7 @@ STEP_MODULES = (
     "server.erasure.store.steps_ledgers",
     "server.erasure.store.steps_index_vectors",
 )
-# A partition drop is one statement, under a purge or not, inside a saga or not.
+# A partition drop is one statement, inside a saga or not.
 ONE_FORM_MODULES = ("server.erasure.store.steps_index_vectors",)
 # The modules with a session saga's steps (`saga_steps.SESSION_STEPS`).
 SESSION_STEP_MODULES = ("server.erasure.store.steps_memory", "server.erasure.store.steps_ledgers")
@@ -49,6 +48,10 @@ _ROWS = rows_by_substring(
         # The postings step's count after its delete of term rows finds none left, so its
         # delete of chunk rows renders. Before "count()", which it also holds.
         "count() AS term_rows": [{"term_rows": 0}],
+        # The entity name prune finds one name of the user's that no one else holds, so its
+        # re-point, deletes and check render. The holders' read first, which holds both.
+        "{cands:Array(Tuple(String, String))}": [],
+        "AS ns, toString(name) AS name FROM (": [{"ns": "n", "name": "x"}],
         "count()": [{"n": 1}],
         # A user-scope step's scope reads find one row each, so its bound mutation renders.
         " AS keys": [{"keys": ["k"]}],
@@ -105,7 +108,8 @@ def _steps(module: str, suffix: str) -> list[Any]:
         for name, f in inspect.getmembers(mod, inspect.isfunction)
         if f.__module__ == mod.__name__
         and name.endswith(suffix)
-        and name.split("_")[0] in ("tombstone", "delete", "supersede", "scrub", "retire", "drop")
+        and name.split("_")[0]
+        in ("tombstone", "delete", "supersede", "scrub", "retire", "drop", "prune")
     ]
 
 
@@ -115,7 +119,7 @@ async def _run_steps(
     from server.erasure.store import mutations as erasure_mutations
 
     saga = "erasure-corpus" if c["saga"] else ""
-    with erasure_mutations.purge_scope(c["purge"]), erasure_mutations.saga_scope(saga):
+    with erasure_mutations.saga_scope(saga):
         for fn in _steps(module, suffix):
             params = inspect.signature(fn).parameters
             # A user step keyed by the user id and the user's spellings (the code traces)
@@ -147,14 +151,11 @@ async def _by_session(module: str, ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _session_census_and_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The session census, purging as its saga does or counting live rows, and the
-    ledger read a session delete reuses and caps by."""
+    """The session census, and the ledger read a session delete reuses and caps by."""
     from server.erasure.store import census as erasure_census
     from server.erasure.store import ledger as erasure_ledger
-    from server.erasure.store import mutations as erasure_mutations
 
-    with erasure_mutations.purge_scope(c["purge"]):
-        await erasure_census.residue_census(ORG, "session", _SESSION_SCOPE, ch=ch)
+    await erasure_census.residue_census(ORG, "session", _SESSION_SCOPE, ch=ch)
     await erasure_ledger.open_session_sagas(ORG, "n", "s", requester="human:alice", ch=ch)
 
 
@@ -163,7 +164,7 @@ async def _census_and_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.erasure.store import health as erasure_health
     from server.erasure.store import ledger as erasure_ledger
     from server.erasure.store import mutations as erasure_mutations
-    from server.erasure.store import steps_graph, steps_ledgers
+    from server.erasure.store import stamped, steps_graph, steps_ledgers
 
     scope_value: Any = (
         ["n", "n2"]
@@ -173,6 +174,10 @@ async def _census_and_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     scope_type = "user_id" if c["scope"] == "user_id" else "namespace"
     spellings = ["alice"] if scope_type == "user_id" else None
     await erasure_census.residue_census(ORG, scope_type, scope_value, ch=ch, spellings=spellings)
+    cut = datetime(2026, 1, 1)
+    # what an older build's saga stamped, which `loom erasure-re-verify --purge` deletes
+    await stamped.count_stamped(ORG, scope_type, scope_value, before=cut, ch=ch)
+    await stamped.delete_stamped(ORG, scope_type, scope_value, before=cut, ch=ch)
     from server.erasure.store import steps_pg
 
     names = scope_value if isinstance(scope_value, list) else [scope_value]
@@ -181,7 +186,6 @@ async def _census_and_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         ORG, None if by_user else names, "alice" if by_user else None, ch=ch
     ):
         pass
-    cut = datetime(2026, 1, 1)
     await steps_graph.count_orphan_row_links(ORG, scope_type, scope_value, verified_at=cut, ch=ch)
     await steps_graph.delete_orphan_row_links(ORG, scope_type, scope_value, verified_at=cut, ch=ch)
     # The receipt step as a re-verify of a completed erasure bounds it, and its count.
@@ -296,21 +300,14 @@ def cases() -> list[Case]:
                 f"erasure.{leaf}_by_namespace",
                 module,
                 functools.partial(_by_namespace, module),
-                {
-                    "namespaces": ("one", "list"),
-                    "purge": forms,
-                    "saga": forms,
-                },
+                {"namespaces": ("one", "list"), "saga": forms},
                 rows=_ROWS,
             ),
             Case(
                 f"erasure.{leaf}_by_user",
                 module,
                 functools.partial(_by_user, module),
-                {
-                    "purge": forms,
-                    "saga": forms,
-                },
+                {"saga": forms},
                 rows=_ROWS,
             ),
         ]
@@ -319,7 +316,7 @@ def cases() -> list[Case]:
             f"erasure.{module.rsplit('.', 1)[1]}_by_session",
             module,
             functools.partial(_by_session, module),
-            {"purge": (False, True), "saga": (False, True)},
+            {"saga": (False, True)},
             rows=_ROWS,
         )
         for module in SESSION_STEP_MODULES
@@ -330,7 +327,7 @@ def cases() -> list[Case]:
             "erasure.session_census_and_ledger",
             CENSUS_MODULE,
             _session_census_and_reads,
-            {"purge": (False, True)},
+            {},
             rows=_ROWS,
         ),
         Case(

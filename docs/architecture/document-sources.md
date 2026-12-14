@@ -1816,8 +1816,8 @@ listing or usage view; a deleted name keeps its mirror and counts as in use
 holds) until a namespace erasure, or the mirror-erase command, writes its
 `loom.knowledge_mirrors` row `deleted`. A namespace erasure does that last, after the
 mirror's rows (the row holds names only), so an erased name can be registered again and
-gets a new mirror. A name that has ever had a mirror is always erased as a purge, a new
-owner's erasure included, since the registry keeps every mirror it had. The migration
+gets a new mirror. An erasure of a name that has ever had a mirror covers every mirror
+it had, a new owner's erasure included, since the registry keeps them. The migration
 that enables the refusal first looks for namespaces of the reserved form, registered or
 holding rows, and refuses to run, naming them, if it finds any.
 
@@ -1914,12 +1914,19 @@ the public fallback. No reranking provider receives the provisional pools.
     data is cleared.
   - The `loom` commands of the SDK (`loom call` and the others that call the server)
     follow the same rule as the server package's, and a command that declares holds a
-    capsule in a private temporary directory until it ends.
+    capsule in a private temporary directory until it ends. `loom call --list` sends no
+    declaration: it reads the public operation list.
   - The Python and TypeScript SDKs declare when the app passes the option
     (`declare_session_protection`, `declareSessionProtection`) with the capsule that
     stops automatic capture once an answer is flagged; the option without a capsule is
-    refused when the client is built, and a capsule alone sends no declaration. The Go,
-    Ruby, Rust, Java and .NET clients send no declaration.
+    refused when the client is built, and a capsule alone sends no declaration. The Go
+    client declares when the application sets `Config.DeclareSessionProtection` with a
+    `Config.SessionProtection` store; a store alone sends no declaration, and the
+    declaration without a store is refused before any request. The Ruby client declares
+    when the application passes `declare_session_protection: true` to `Client.new` with a
+    `session_protection:` store; a store alone sends no declaration, and the option
+    without a store raises `ArgumentError` when the client is built. The Rust, Java and
+    .NET clients send no declaration.
   - The plugins' hooks send no declaration.
   - The assistant's answer token declares the flag only when its caller's request did: a
     caller that does not declare gets no mirrored text through the assistant, and the
@@ -2800,13 +2807,12 @@ statements and census keys against these, and its tests pin each one:
   retire the namespace's sources first, clearing their credentials, so no turn writes
   back what the erasure took. A `namespace` or `namespace_list` erasure covers each
   named namespace's mirrors as more names of the same erasure: a scope that holds a
-  mirror is erased as a purge, in one pass over the named namespaces and their mirrors,
-  since no token reads or restores an `acl-` name, and the census counts it the same
-  way. After the Loom steps that erase the mirrors' rows, `knowledge_mirrors.forget`
-  writes the mirrors `deleted`, so the name registered again gets a new mirror; the
-  registry keeps them, so a resume or a replay after a restore still reaches them. A
-  `user_id` erasure touches no mirror row (the sync writes them as `-`), and its census
-  and export name none.
+  mirror is erased in one pass over the named namespaces and their mirrors, and the
+  census counts it the same way. After the Loom steps that erase the mirrors' rows,
+  `knowledge_mirrors.forget` writes the mirrors `deleted`, so the name registered again
+  gets a new mirror; the registry keeps them, so a resume or a replay after a restore
+  still reaches them. A `user_id` erasure touches no mirror row (the sync writes them
+  as `-`), and its census and export name none.
 - A source's record of held writes lives and dies with its sync state row: it is served
   by no op once the source is removed, reset when a source of the name is registered
   again, and deleted with the namespace's other rows of the table by the namespace's

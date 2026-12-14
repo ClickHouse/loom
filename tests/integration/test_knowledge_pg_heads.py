@@ -769,6 +769,7 @@ async def test_a_delivery_its_request_left_is_published_by_the_worker(
 
     uri = "docs/stranded.md"
     row = documents_repo.build_document_row(
+        prior=None,
         org=org,
         namespace=ns,
         source_uri=uri,
@@ -820,6 +821,7 @@ async def test_unpublished_commit_is_seen(call: Any, pg_conn: Any, org: str, ns:
     uri = "docs/unpublished.md"
     text = "Only Postgres holds this sentence so far, and the check reads it there."
     row = documents_repo.build_document_row(
+        prior=None,
         org=org,
         namespace=ns,
         source_uri=uri,
@@ -938,7 +940,12 @@ async def test_of_two_first_commits_of_a_source_one_is_refused(
     uri = "docs/first.md"
     rows = [
         documents_repo.build_document_row(
-            org=org, namespace=ns, source_uri=uri, content=f"Writer {i}.", version=time.time_ns()
+            prior=None,
+            org=org,
+            namespace=ns,
+            source_uri=uri,
+            content=f"Writer {i}.",
+            version=time.time_ns(),
         )
         for i in range(2)
     ]
@@ -965,7 +972,12 @@ async def test_an_erasure_over_a_parked_delivery_completes(
 
     uri = "docs/parked.md"
     row = documents_repo.build_document_row(
-        org=org, namespace=ns, source_uri=uri, content="Never published.", version=time.time_ns()
+        prior=None,
+        org=org,
+        namespace=ns,
+        source_uri=uri,
+        content="Never published.",
+        version=time.time_ns(),
     )
     await pg_documents.commit([row], over={}, targets={uri: pg_documents.DOCUMENT_ROW})
     await pg_conn.execute(  # parked an hour ago: its last send cannot land any more
@@ -1100,6 +1112,7 @@ async def test_a_user_erasure_removes_that_users_documents_only(
         (ns, "c.md", "bob"),
     ):
         row = documents_repo.build_document_row(
+            prior=None,
             org=org,
             namespace=namespace,
             source_uri=uri,
@@ -1145,7 +1158,12 @@ async def test_an_upsert_built_from_a_live_read_before_its_erasure_is_refused(
     )
     assert out["status"] == "completed", out
     fresh = documents_repo.build_document_row(
-        org=org, namespace=ns, source_uri=uri, content="New text.", version=time.time_ns()
+        prior=None,
+        org=org,
+        namespace=ns,
+        source_uri=uri,
+        content="New text.",
+        version=time.time_ns(),
     )
     with pytest.raises(pg_documents.DocumentErased):
         await documents_repo.insert_one(
@@ -1167,6 +1185,7 @@ async def test_a_head_an_older_builds_user_purge_deleted_is_not_served_over_an_o
 
     uri = "docs/two-writers.md"
     first = documents_repo.build_document_row(
+        prior=None,
         org=org,
         namespace=ns,
         source_uri=uri,
@@ -1176,6 +1195,7 @@ async def test_a_head_an_older_builds_user_purge_deleted_is_not_served_over_an_o
     )
     await documents_repo.insert_one(first, admission=admitting(first), over=0)
     second = documents_repo.build_document_row(
+        prior=None,
         org=org,
         namespace=ns,
         source_uri=uri,
@@ -1213,7 +1233,12 @@ async def test_an_erasure_waits_for_the_send_that_parked_a_delivery(
 
     uri = "docs/parked-now.md"
     row = documents_repo.build_document_row(
-        org=org, namespace=ns, source_uri=uri, content="Parked just now.", version=time.time_ns()
+        prior=None,
+        org=org,
+        namespace=ns,
+        source_uri=uri,
+        content="Parked just now.",
+        version=time.time_ns(),
     )
     await pg_documents.commit([row], over={}, targets={uri: pg_documents.DOCUMENT_ROW})
     # Parked under the commit's own token while its request lease still runs: no
@@ -1258,6 +1283,7 @@ async def test_a_user_erasure_waits_for_that_users_publication_another_write_rep
     uri = "docs/shared.md"
     first = await _publish_by(pg_conn, org, ns, uri, "alice", taken_over=True)
     bobs = documents_repo.build_document_row(
+        prior=None,
         org=org,
         namespace=ns,
         source_uri=uri,
@@ -1280,6 +1306,7 @@ async def _publish_by(
     from server.knowledge.store import pg_documents
 
     row = documents_repo.build_document_row(
+        prior=None,
         org=org,
         namespace=ns,
         source_uri=uri,
@@ -1357,6 +1384,7 @@ async def test_a_write_built_from_a_read_older_than_the_erased_head_is_refused(
     uri = "docs/raced-erasure.md"
     earlier = datetime(2025, 1, 15)  # another partition than version 2's
     v1 = documents_repo.build_document_row(
+        prior=None,
         org=org,
         namespace=ns,
         source_uri=uri,
@@ -1398,6 +1426,7 @@ async def test_a_write_after_an_erasure_of_a_head_never_published_commits(
     first = await documents_repo.get_one(org, ns, uri)
     assert first is not None
     owed = documents_repo.build_document_row(
+        prior=None,
         org=org,
         namespace=ns,
         source_uri=uri,
@@ -1479,6 +1508,7 @@ async def test_an_unpublished_commit_keeps_its_original_from_the_sweep(
     uri = "docs/owed-original.md"
     sha = await blobs.put(org, ns, f"owed {uuid.uuid4()}".encode())
     row = documents_repo.build_document_row(
+        prior=None,
         org=org,
         namespace=ns,
         source_uri=uri,
@@ -1535,6 +1565,7 @@ async def test_a_settled_delivery_and_an_artifact_alone_are_read_as_the_fragment
     uri = "docs/artifact-only.md"
     artifact = "e" * 64
     row = documents_repo.build_document_row(
+        prior=None,
         org=org,
         namespace=ns,
         source_uri=uri,
@@ -1709,8 +1740,8 @@ async def test_chunks_of_a_write_that_did_not_commit_are_not_served(
     assert head is not None
     embedder = get_embedder()
     chunks = writes.chunk_text("quokka pending text")
-    contexts = writes._contexts(chunks, "", "")
-    vectors = await writes._embed_inline_batch(embedder, writes._embedding_texts(chunks, contexts))
+    contexts = writes.chunk_contexts(chunks, "", "")
+    vectors = await writes._embed_inline_batch(embedder, writes.embedding_texts(chunks, contexts))
     version = head["version"] + 1000
     await knowledge_repo.insert_chunks(
         knowledge_repo.build_chunk_rows(

@@ -152,9 +152,17 @@ describe("writing the address", () => {
     expect(address()).toBe("/admin/review_queue?namespace=other&tab=corrections");
   });
 
-  // Fails if a suite opened in one namespace is read by name in the next one.
+  // Fails if a list of corrections stays filtered to another namespace's report.
+  it("a switch drops the report filter", () => {
+    at("/admin/review_queue?namespace=team&tab=corrections&for_report=0123456789abcdef0123456789abcdef");
+    useStore.getState().setIdentity({ ...team, namespace: "other" });
+    expect(address()).toBe("/admin/review_queue?namespace=other&tab=corrections");
+  });
+
+  // Fails if a suite opened in one namespace is read by name in the next one, or one
+  // namespace's revision number is read in the next.
   it("a switch drops the open regression suite", () => {
-    at("/admin/suites?namespace=team&suite=finance");
+    at("/admin/suites?namespace=team&suite=finance&revision=2");
     useStore.getState().setIdentity({ ...team, namespace: "other" });
     expect(address()).toBe("/admin/suites?namespace=other");
   });

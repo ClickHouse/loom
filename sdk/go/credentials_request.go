@@ -3,6 +3,7 @@ package loom
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"strconv"
@@ -63,6 +64,9 @@ func requestError(err error, op, requestID string) error {
 func (c *clientTransport) sendAuthenticated(
 	req *http.Request, op string, requestID *string, redirects *redirectState,
 ) (*http.Response, error) {
+	if c.protectionErr != nil {
+		return nil, fmt.Errorf("%s: %w", op, c.protectionErr)
+	}
 	if c.authErr != nil {
 		return nil, authenticationError(c.authErr, op, *requestID)
 	}
@@ -84,6 +88,9 @@ func (c *clientTransport) sendAuthenticated(
 			attempts.resent = true
 		}
 		attempts.sent++
+		if err := c.automaticAllowed(ctx, op); err != nil {
+			return nil, err
+		}
 		resp, err := c.http.Do(req)
 		if err != nil {
 			var authentication *Error
@@ -104,6 +111,9 @@ func (c *clientTransport) sendAuthenticated(
 		if attempts.resent {
 			raw, readErr := io.ReadAll(io.LimitReader(resp.Body, credentialResponseLimit))
 			_ = resp.Body.Close()
+			if refused := c.observe(op, raw, readErr, resp.StatusCode); refused != nil {
+				return nil, refused
+			}
 			failure := errorFromResponse(op, resp.StatusCode, raw, *requestID, resp.Header.Get("Retry-After"))
 			failure.authTerminal, failure.Retryable, failure.cause = true, false, readErr
 			return nil, failure

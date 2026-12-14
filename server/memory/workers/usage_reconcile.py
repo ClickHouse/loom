@@ -3,9 +3,9 @@ usage fold passed short of their totals.
 
 The fold reads a usage total once, from a watermark that trails its reads by
 `usage_fold_visibility_lag_seconds`. A totals row a ClickHouse replica shows later than
-that is behind the watermark when it appears, and memory.get and memory.bulk_get serve
-its memory's counter row short until the memory's next event. The walk repairs those
-rows (docs/architecture/memory-architecture.md, "Repair walks").
+that is behind the watermark when it appears, and memory.get, memory.bulk_get and
+memory.list by score serve its memory's counter row short until the memory's next event.
+The walk repairs those rows (docs/architecture/memory-architecture.md, "Repair walks").
 
 It walks `loom.memory_usage_totals` one org and one slice of its keys `(namespace,
 memory_id)` a step, and checks the memories whose newest totals row was stamped in

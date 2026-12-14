@@ -9,6 +9,7 @@ from typing import Any, Literal
 from server.core.errors import caller_text
 from server.core.paths import SCHEMA_SQL
 from server.insights.api.models_ops import (
+    ExtractorRoute,
     OpCapability,
     OpsCapabilitiesInput,
     OpsCapabilitiesOutput,
@@ -425,12 +426,12 @@ SESSION_BUILD_COMMANDS = (
 )
 
 
-async def _session_search_checks(ch: Any) -> list[OpsHealthCheck]:
+async def session_search_checks(ch: Any) -> list[OpsHealthCheck]:
     """The gaps in past-session search, a `warn` check named `session_search` each: the
     extraction worker is off (it writes the turns a client sends with `defer`, the only
     ones a namespace keeps with recording off; a fake LLM still writes them), no embedder
     (no search by meaning), or old parts without the text indexes (word search reads them
-    whole). One `ok` check when there is none."""
+    whole). One `ok` check when there is none. `ops.health` and `loom doctor` print them."""
     from server.embedding.embedder import embedder_is_fake
     from server.settings import settings
 
@@ -562,7 +563,7 @@ async def handle_ops_health(input: OpsHealthInput) -> OpsHealthOutput:
         )
 
     checks.append(await _clickhouse_parts_check(ch))
-    checks.extend(await _session_search_checks(ch))
+    checks.extend(await session_search_checks(ch))
 
     try:
         from server.insights.app import op_mix as _op_mix
@@ -782,11 +783,13 @@ async def handle_projection_failures_retry(
 
 
 async def handle_ops_capabilities(input: OpsCapabilitiesInput) -> OpsCapabilitiesOutput:
+    from server.knowledge.app import extractors
     from server.observability.budgets import held_budget_ms
     from server.observability.consumer import current_consumer
     from server.operations.capabilities import capability_snapshot
 
     snap = capability_snapshot()
+    routes = extractors.hidden_text_routes() or ()
     # the consumer this request resolves to (token claim, else the body's `consumer`, else
     # the subject class), as enforcement resolves it for every request
     consumer = current_consumer()
@@ -807,4 +810,11 @@ async def handle_ops_capabilities(input: OpsCapabilitiesInput) -> OpsCapabilitie
             OpCapability(name=name, **spec, **held(name, spec))
             for name, spec in snap["ops"].items()
         ],
+        extractors=[
+            ExtractorRoute(setting=r.setting, formats=list(r.formats), hidden_text=r.hidden_text)
+            for r in routes
+        ],
+        hidden_text_unchecked=sorted(
+            {f for r in routes if r.hidden_text is False for f in r.formats}
+        ),
     )

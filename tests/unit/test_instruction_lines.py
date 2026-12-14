@@ -60,6 +60,7 @@ def test_uuid_prefix_form() -> None:
         ("AGENTS.md", True),
         ("CLAUDE.md", True),
         ("AGENTS.override.md", True),
+        ("CLAUDE.local.md", True),
         ("sub/dir/AGENTS.md", True),
         (".claude/CLAUDE.md", True),
         (".claude/rules/sql.md", True),

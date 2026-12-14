@@ -18,12 +18,12 @@ from server.core.ch import class_timeout_s
 from server.core.ch_writes import mirrored_insert_settings
 from server.erasure.app.saga_steps import NAMESPACE_STEPS, USER_STEPS
 from server.erasure.store import census, mutations, steps_memory
-from server.erasure.store.mutations import LIGHTWEIGHT_PURGE_TABLES, purge_scope
+from server.erasure.store.mutations import LIGHTWEIGHT_PURGE_TABLES
 from server.knowledge.store import chunks as chunks_repo
 from server.settings import settings
 from tests.unit import clickhouse_local
 from tests.unit.erasure_saga_stub import _TraceCH, saga_runner
-from tests.unit.test_chunk_terms_view import _chunk, _chunks_table, _statements
+from tests.unit.test_chunk_terms_view import _chunk, _chunks_table, postings_schema
 
 ROOT = Path(__file__).resolve().parents[2]
 VIEW_SETTING = "deduplicate_blocks_in_dependent_materialized_views"
@@ -196,7 +196,7 @@ class _WrittenAgain(clickhouse_local.KeptCH):
 
 _INSERT_CHUNKS = (
     "INSERT INTO loom.chunks (org, namespace, source_uri, chunk_idx, content, context, "
-    "embedding_model, embedding_dim, doc_version, user_id, doc_superseded_at) VALUES "
+    "embedding_model, embedding_dim, doc_version, user_id, doc_superseded_at, hidden) VALUES "
 )
 
 
@@ -204,12 +204,10 @@ def _kept(
     tmp_path: Any, *chunks: str, client: type[clickhouse_local.KeptCH] = clickhouse_local.KeptCH
 ) -> Any:
     """The chunk table, the postings table and its view, holding `chunks`."""
-    parts = _statements()
     return client(
         tmp_path,
         _chunks_table(),
-        parts["table"],
-        parts["view"],
+        *postings_schema(),
         _INSERT_CHUNKS + ", ".join(chunks),
     )
 
@@ -277,7 +275,7 @@ def test_the_erase_step_follows_the_chunk_step_in_both_scopes() -> None:
     """Fails when the postings step runs before the chunks are stamped or deleted (a
     write between the two would leave postings the step never revisits unless the census
     reopens it), when a scope lacks the step, when the census does not count the table
-    in a scope, or when a purge's reclaim would skip the table."""
+    in a scope, or when the reclaim worker would skip the table."""
     for steps in (USER_STEPS, NAMESPACE_STEPS):
         names = [name for name, _ in steps]
         assert names.index("chunk_terms.erase") == names.index("chunks.supersede") + 1
@@ -287,17 +285,16 @@ def test_the_erase_step_follows_the_chunk_step_in_both_scopes() -> None:
     assert "loom.chunk_terms" in LIGHTWEIGHT_PURGE_TABLES
 
 
-@pytest.mark.parametrize("purge", [False, True])
 @pytest.mark.parametrize("scope", [("user_id", "alice"), ("namespace", "n")])
 async def test_the_erase_step_deletes_term_rows_then_chunk_rows(
-    monkeypatch: pytest.MonkeyPatch, scope: tuple[str, str], purge: bool
+    monkeypatch: pytest.MonkeyPatch, scope: tuple[str, str]
 ) -> None:
-    """Fails when the step, in either scope or mode, issues anything but two lightweight
-    deletes of loom.chunk_terms, the term rows first and then every row of the same
-    chunks, or reads loom.chunks, whose rows a purge has deleted by then. The stub
-    answers the count between the two as a delete that applied does: no term row left."""
+    """Fails when the step, in either scope, issues anything but two lightweight deletes
+    of loom.chunk_terms, the term rows first and then every row of the same chunks, or
+    reads loom.chunks, whose rows the step before has deleted. The stub answers the count
+    between the two as a delete that applied does: no term row left."""
     run = saga_runner(monkeypatch)
-    trace = dict(await run(*scope, purge=purge))
+    trace = dict(await run(*scope))
     assert trace["chunk_terms.erase"] == (("LIGHTWEIGHT", "loom.chunk_terms"),) * 2
     deletes = [" ".join(sql.split()) for sql in run.ch.executed if "loom.chunk_terms" in sql]
     assert ["term != ''" in sql for sql in deletes] == [True, False]
@@ -365,7 +362,7 @@ async def test_a_user_s_postings_are_erased_page_by_page_in_every_namespace(
     stops after its first page, deletes another user's postings of the same namespace,
     or cannot run again once the rows are gone, and when the census counts anything but
     the user's chunk rows. The page holds two chunk rows, so the three chunks take two
-    reads; the purge census counts the same rows."""
+    reads."""
     monkeypatch.setattr(steps_memory, "_CHUNK_TERMS_PAGE", 2)
     _only_postings(monkeypatch)
     ch = _kept(
@@ -390,8 +387,6 @@ async def test_a_user_s_postings_are_erased_page_by_page_in_every_namespace(
         return found["loom.chunk_terms"]
 
     assert await residue() == 3
-    with purge_scope(True):
-        assert await residue() == 3
     assert await steps_memory.delete_chunk_terms_by_user("o", "alice", ch=ch) == 3  # type: ignore[arg-type]
     assert await _postings(ch) == kept
     assert await steps_memory.delete_chunk_terms_by_user("o", "alice", ch=ch) == 0  # type: ignore[arg-type]
@@ -404,7 +399,7 @@ async def test_a_namespace_s_postings_are_erased_and_no_other_s(
 ) -> None:
     """Fails when the namespace step leaves a posting of a listed namespace, reaches a
     namespace it was not given, or cannot run again once the rows are gone, and when the
-    census counts term rows outside a purge or misses them inside one."""
+    census misses a term row."""
     _only_postings(monkeypatch)
     ch = _kept(
         tmp_path,
@@ -417,9 +412,7 @@ async def test_a_namespace_s_postings_are_erased_and_no_other_s(
         found = await census.table_residue("o", "namespace", ["n", "second"], ch=ch)  # type: ignore[arg-type]
         return found["loom.chunk_terms"]
 
-    assert await residue() == 2  # the chunk rows
-    with purge_scope(True):
-        assert await residue() == 6  # every row
+    assert await residue() == 6  # every row
     step = steps_memory.delete_chunk_terms_by_namespace
     assert await step("o", ["n", "second"], ch=ch) == 6  # type: ignore[arg-type]
     assert await _postings(ch) == {
@@ -428,8 +421,7 @@ async def test_a_namespace_s_postings_are_erased_and_no_other_s(
         ("kept", "d3", 7, "words"),
     }
     assert await step("o", ["n", "second"], ch=ch) == 0  # type: ignore[arg-type]
-    with purge_scope(True):
-        assert await residue() == 0
+    assert await residue() == 0
 
 
 @needs_clickhouse
@@ -441,8 +433,8 @@ async def test_a_user_s_chunk_rows_stay_while_a_term_row_of_their_chunks_does(
     with those gone no later run and no census reaches the user's words. The delete of
     one namespace's term rows never shows up in system.mutations here, which the wait
     takes for a mutation that finished: the step deletes the other namespace's postings,
-    keeps this one's chunk rows, and the census counts them, in a purge too. Once the
-    delete applies, the next run removes both kinds and the census reads zero."""
+    keeps this one's chunk rows, and the census counts them. Once the delete applies, the
+    next run removes both kinds and the census reads zero."""
     monkeypatch.setattr(mutations, "_MUTATION_FIRST_SEEN_GRACE_S", 0.0)
     _only_postings(monkeypatch)
     ch = _kept(
@@ -455,25 +447,18 @@ async def test_a_user_s_chunk_rows_stay_while_a_term_row_of_their_chunks_does(
     bob = {("n", "b1", 7, ""), ("n", "b1", 7, "beta"), ("n", "b1", 7, "one")}
     left = {("other", "a2", 7, ""), ("other", "a2", 7, "alpha"), ("other", "a2", 7, "three")}
 
-    async def residue() -> tuple[int, int]:
-        """The user census, outside a purge and in one."""
-        counts = []
-        for purge in (False, True):
-            with purge_scope(purge):
-                found = await census.table_residue(
-                    "o", "user_id", "alice", ch=ch, spellings=["alice"]
-                )
-            counts.append(found["loom.chunk_terms"])
-        return counts[0], counts[1]
+    async def residue() -> int:
+        found = await census.table_residue("o", "user_id", "alice", ch=ch, spellings=["alice"])
+        return found["loom.chunk_terms"]
 
     ch.lost = frozenset({"other"})
     assert await steps_memory.delete_chunk_terms_by_user("o", "alice", ch=ch) == 1
     assert await _postings(ch) == bob | left
-    assert await residue() == (1, 1)
+    assert await residue() == 1
     ch.lost = frozenset()
     assert await steps_memory.delete_chunk_terms_by_user("o", "alice", ch=ch) == 1
     assert await _postings(ch) == bob
-    assert await residue() == (0, 0)
+    assert await residue() == 0
 
 
 @needs_clickhouse
@@ -481,10 +466,9 @@ async def test_a_namespace_s_chunk_rows_stay_while_a_term_row_of_it_does(
     tmp_path: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """Fails when the namespace step deletes the chunk rows of a namespace whose term
-    rows its delete left: outside a purge the census counts chunk rows, so it would read
-    zero with the namespace's words stored. The term rows' delete never shows up here;
-    the step keeps the chunk rows and the census counts them. Once the delete applies,
-    the next run removes both kinds and the census reads zero."""
+    rows its delete left. The term rows' delete never shows up here; the step keeps the
+    chunk rows and the census counts every row left. Once the delete applies, the next
+    run removes both kinds and the census reads zero."""
     monkeypatch.setattr(mutations, "_MUTATION_FIRST_SEEN_GRACE_S", 0.0)
     _only_postings(monkeypatch)
     ch = _kept(
@@ -495,23 +479,18 @@ async def test_a_namespace_s_chunk_rows_stay_while_a_term_row_of_it_does(
     )
     stored = await _postings(ch)
 
-    async def residue() -> tuple[int, int]:
-        """The namespace census, outside a purge and in one."""
-        counts = []
-        for purge in (False, True):
-            with purge_scope(purge):
-                found = await census.table_residue("o", "namespace", "n", ch=ch)
-            counts.append(found["loom.chunk_terms"])
-        return counts[0], counts[1]
+    async def residue() -> int:
+        found = await census.table_residue("o", "namespace", "n", ch=ch)
+        return found["loom.chunk_terms"]
 
     ch.lost = frozenset({"n"})
     assert await steps_memory.delete_chunk_terms_by_namespace("o", "n", ch=ch) == 0
     assert await _postings(ch) == stored
-    assert await residue() == (1, 3)
+    assert await residue() == 3
     ch.lost = frozenset()
     assert await steps_memory.delete_chunk_terms_by_namespace("o", "n", ch=ch) == 3
     assert await _postings(ch) == {t for t in stored if t[0] == "kept"}
-    assert await residue() == (0, 0)
+    assert await residue() == 0
 
 
 @needs_clickhouse
@@ -521,10 +500,10 @@ async def test_a_chunk_written_between_the_count_and_the_second_delete_leaves_no
 ) -> None:
     """Fails when the second delete of a path removes chunk rows alone. A chunk written
     after the count of term rows and before that delete has its chunk row deleted by it
-    and its term rows by neither, so its words stay with no chunk row: the census of a
-    user and, outside a purge, of a namespace read zero over them. Here the user's chunk
-    is written again at that point of the user step, the namespace step or the delete of
-    its version. No posting of the scope is left and each census reads zero."""
+    and its term rows by neither, so its words stay with no chunk row: the census of its
+    writer reads zero over them. Here the user's chunk is written again at that point of
+    the user step, the namespace step or the delete of its version. No posting of the
+    scope is left and each census reads zero."""
     _only_postings(monkeypatch)
     ch = _kept(
         tmp_path,
@@ -545,7 +524,5 @@ async def test_a_chunk_written_between_the_count_and_the_second_delete_leaves_no
 
     assert await _postings(ch) == kept
     for scope, value in (("user_id", "alice"), ("namespace", "n")):
-        for purge in (False, True):
-            with purge_scope(purge):
-                found = await census.table_residue("o", scope, value, ch=ch, spellings=[value])
-            assert found["loom.chunk_terms"] == 0, (scope, purge)
+        found = await census.table_residue("o", scope, value, ch=ch, spellings=[value])
+        assert found["loom.chunk_terms"] == 0, scope

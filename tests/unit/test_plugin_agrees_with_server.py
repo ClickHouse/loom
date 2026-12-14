@@ -54,8 +54,9 @@ REPORT_TITLE = "Reporting a problem with knowledge that is not yours to change"
 # and the pointer to it that ends the `SKILL.md` bullet on that write.
 GUARD_TITLE = "Changing a document someone else may change"
 GUARD_POINTER = f'"{GUARD_TITLE}" in `reference.md`'
-# What that write sends from its read: an upsert replaces the title, tags and metadata.
-GUARD_FIELDS = {"expected_revision", "title", "tags", "metadata"}
+# What that write sends from its read: an upsert replaces the title, description, tags
+# and metadata.
+GUARD_FIELDS = {"expected_revision", "title", "description", "tags", "metadata"}
 INSTRUCTIONS_PAGE = ROOT / "docs" / "features" / "integrations" / "agent-instructions.md"
 # The copies of the memory skill's reference: the Codex plugin's, the one a client
 # installs without a plugin, and the one the MCP transport serves.
@@ -361,6 +362,36 @@ def test_the_report_section_has_one_title_in_every_copy() -> None:
     assert f'"{REPORT_TITLE}" in `reference.md`' in skill
 
 
+def test_the_report_bullet_names_what_the_op_takes() -> None:
+    """Fails when the memory skill's bullet on a fact that is not yours to change does
+    not name the report op and the fields that point it at a memory, or names an
+    argument `knowledge.reports.submit` does not take, a `kind` or `target_kind`
+    outside its literal, or a read field `memory.get` does not answer. Agents act on
+    this bullet without opening the reference, so what it names is the call they send."""
+    from server.transport import mcp_op
+
+    sent = OPERATIONS_BY_NAME[REPORT_OP].input_model.model_fields
+    values = {
+        name: {str(v) for v in get_args(sent[name].annotation)} for name in ("kind", "target_kind")
+    }
+    known = set(sent) | values["kind"] | {mcp_op.LOOM_OP_TOOL_NAME, "version_text"}
+    skill = (SKILL / "SKILL.md").read_text(encoding="utf-8")
+    found = re.search(
+        r"^- A fact or passage that is wrong.*?(?=^- )", skill, re.DOTALL | re.MULTILINE
+    )
+    assert found, "the memory skill has no bullet on a fact that is not yours to change"
+    tokens = re.findall(r"`([^`]+)`", found.group(0))
+    for token in tokens:
+        if pair := _FIELD_VALUE.fullmatch(token):
+            name, value = pair.groups()
+            assert value in values.get(name, set()), f"`{token}` is no value {REPORT_OP} takes"
+        elif _WORD.fullmatch(token):
+            assert token in known, f"`{token}` is no argument or kind of {REPORT_OP}"
+    needed = {REPORT_OP, "memory.get", 'target_kind: "memory"', "target_key", "target_version"}
+    assert not needed - set(tokens), f"the bullet does not name {sorted(needed - set(tokens))}"
+    assert "version_text" in tokens and "version_text" in MemoryGetOutput.model_fields
+
+
 def _guard_passages() -> dict[str, str]:
     """Each copy's passages on writing a document over the revision read: the
     `SKILL.md` bullet, on one line and without its pointer to the reference section,
@@ -380,11 +411,12 @@ def _guard_passages() -> dict[str, str]:
 
 def test_memory_skill_names_the_document_guard() -> None:
     """Fails when a copy of the memory skill does not tell an agent to send
-    `expected_revision` with the title, tags and metadata it read, or names a field
-    the document write and read ops do not have, an op the registry lacks, or an
-    `outcome` value no write answers: an agent that follows it sends a guard the
-    server ignores or waits for an answer that never comes, and overwrites what
-    someone wrote since its read, or clears the title, tags and metadata."""
+    `expected_revision` with the title, description, tags and metadata it read, or
+    names a field the document write and read ops do not have, an op the registry
+    lacks, or an `outcome` value no write answers: an agent that follows it sends a
+    guard the server ignores or waits for an answer that never comes, and overwrites
+    what someone wrote since its read, or clears the title, description, tags and
+    metadata."""
     fields = (
         set(KnowledgeUpsertInput.model_fields)
         | set(KnowledgeUpsertOutput.model_fields)
@@ -469,7 +501,7 @@ def test_every_legend_part_names_a_label_prompt_recall_keeps_it_for() -> None:
     from server.memory.domain import served_label
 
     source = (PLUGIN / "lib" / "prompt-recall.mjs").read_text(encoding="utf-8")
-    words = re.search(r"const EXPLAINED_WORDS = /(.+)/g;", source)
+    words = re.search(r"const EXPLAINED_WORDS =\s+/(.+)/g;", source)
     assert words, "lib/prompt-recall.mjs no longer defines EXPLAINED_WORDS"
     sentences = [part.sentence for part in served_label.LEGEND_PARTS]
 

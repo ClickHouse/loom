@@ -1,6 +1,6 @@
 # @clickhouse/loom — TypeScript SDK
 
-Typed client for [ClickHouse Loom](https://loom.clickhouse.com/docs/), memory for coding agents, linked to your code. The server is self-hosted and stores shared long-term memory, documents and a code index. Every wire operation the server declares is a typed method here; the types are generated from the server's operation registry, so what the deployment serves is what the SDK types.
+Typed client for [ClickHouse Loom](https://loom.clickhouse.com/docs/), memory for coding agents, linked to your code. The server is self-hosted and stores shared memory, a code index, document search, decision records, and run history. Every wire operation the server declares is a typed method here; the types are generated from the server's operation registry, so what the deployment serves is what the SDK types.
 
 ```bash
 npm install @clickhouse/loom
@@ -166,6 +166,7 @@ Server and network failures use `LoomError`, with `status`, `code` (the server's
 | `AuthError`                                             | 401 / 403 — no or insufficient authorization for the op or namespace                                                                                                                                                                                 |
 | `NotFound`                                              | 404                                                                                                                                                                                                                                                  |
 | `PreconditionFailed`, `IdempotentConflict`, `WrongCell` | 409 / 412 — a version, lifecycle or idempotency precondition; `WrongCell` (code `WRONG_CELL`): the org lives in another cell, named in `cell` when known                                                                                             |
+| `Locked`                                                | 423 — nothing was stored (code `LOCKED`); `reason`, `repo` and `repoPath` name a mirrored document's file to edit and commit, `refusedAction` a locked memory's act                                                                                  |
 | `RateLimited`                                           | 429 past the pacing budget; `retryAfterS` is the server's hint                                                                                                                                                                                       |
 | `BackendUnavailable`                                    | 5xx after the retries, or a connection that never got a response — then the message reads `cannot reach <baseUrl>: …` (or `no response from <baseUrl>: …`, or `response from <baseUrl> cut off: …`) and `code` is `NETWORK_ERROR_CODE` (`"NETWORK"`) |
 | `TimeoutError`                                          | the per-call timeout elapsed; retried only for idempotent non-read-only ops (`retryTimeouts`), since the server may still be processing                                                                                                              |
@@ -389,7 +390,7 @@ await session.note(blob.pointer); // the next turn's pack carries the pointer, n
 await session.close(); // flush → extraction
 ```
 
-If the namespace has conversation logging off (the default; an admin enables it with `conversation.set_logging`), the session warns once, sets `transcriptStored = false` and keeps extracting.
+If the namespace has conversation logging off (the default; an admin of the namespace, or a writer in a namespace of their own, turns it on with `conversation.set_logging`), the session warns once, sets `transcriptStored = false` and keeps extracting.
 
 `bot.tools(scope)` gives a model six loom verbs — `loom_remember`, `loom_recall`, `loom_ask`, `loom_offload`, `loom_fetch`, `loom_note` — as tool definitions in the shape each provider expects, and one dispatcher:
 

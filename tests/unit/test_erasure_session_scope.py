@@ -26,7 +26,6 @@ from server.erasure.domain.failure_reason import ABANDONED_REASON_PREFIX
 from server.erasure.domain.ledger_sql import UNFINISHED_REACHING, unfinished_reaching_params
 from server.erasure.domain.scopes import (
     SESSION_TABLES,
-    applied_purge,
     census_scope_type,
     may_cover,
     may_cover_intake,
@@ -154,16 +153,14 @@ def test_session_input_round_trips_from_ledger_row() -> None:
         hygiene._re_verify_input(row, skip_external=False),
     ]
     for input in rebuilt:
-        assert (input.scope_type, input.scope_value, input.requester, input.purge) == (
+        assert (input.scope_type, input.scope_value, input.requester) == (
             "session",
             _scope(),
             "human:alice",
-            True,
         )
 
 
-def test_a_session_scope_is_always_purged_and_counted_as_itself() -> None:
-    assert applied_purge("session", _scope(), False)
+def test_a_session_scope_is_counted_as_itself() -> None:
     assert census_scope_type("session") == "session"
     assert census_scope_type("user_id") == "user_id"
     assert census_scope_type("namespace_list") == "namespace"
@@ -279,9 +276,6 @@ class _PgLedger:
         # Only a session's value is read as JSON, inside its own CASE branch.
         assert "WHEN 'session' THEN scope_value::jsonb->>'namespace' = $2" in sql
         return [{"units": -1, "erasure_type": t, "erasure_value": v} for t, v in self.erasures]
-
-    async def fetchval(self, sql: str, *args: Any) -> None:
-        return None
 
 
 async def test_the_postgres_ledger_read_waits_for_the_session_s_own_rows_only() -> None:
@@ -419,11 +413,11 @@ def _recorded_steps(monkeypatch: pytest.MonkeyPatch, fail: str = "") -> list[str
     return ran
 
 
-async def test_a_session_saga_purges_its_session(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_a_session_saga_deletes_its_session(monkeypatch: pytest.MonkeyPatch) -> None:
     run = saga_runner(monkeypatch)
     trace = dict(await run("session", _scope()))
     assert list(trace) == [*STEP_NAMES, "verify.residue"]
-    # Purged, never tombstoned: every session table is deleted from, none updated.
+    # Deleted, never tombstoned: every session table is deleted from, none updated.
     statements = [s for name in STEP_NAMES for s in trace[name]]
     assert {table for kind, table in statements if kind in ("DELETE", "LIGHTWEIGHT")} >= set(
         SESSION_TABLES
@@ -462,7 +456,7 @@ async def test_failed_step_resumes(monkeypatch: pytest.MonkeyPatch) -> None:
     recovery worker runs the rest and the census."""
     saga_runner(monkeypatch)
     ran = _recorded_steps(monkeypatch, fail="raw_evidence.delete")
-    input = _request(_scope(), purge=True)
+    input = _request(_scope())
     input, row, erasure_id, now = await saga.begin_erasure(input)
     out = await saga.run_saga(
         input=input, row=row, erasure_id=erasure_id, requested_at=now, previously_completed=set()

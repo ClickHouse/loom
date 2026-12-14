@@ -4,16 +4,20 @@ report a failed call."""
 
 from __future__ import annotations
 
+import argparse
 import base64
 import http.client
 import json
 import os
 import sys
+import threading
 import urllib.error
 import urllib.request
 from collections.abc import Mapping
+from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, TextIO
+from types import ModuleType
+from typing import Any, NoReturn, TextIO
 
 DEFAULT_BASE_URL = "http://localhost:7777"
 # Where the local token lives, as help text prints it.
@@ -22,6 +26,10 @@ TOKEN_FILE = "~/.loom/token"
 CONFIG_SOURCE = "~/.loom/config.json"
 # The source label of an agent's (no) token: see `resolve_token`.
 AGENT_SOURCE = "agent mode"
+# The source label of a token `connect` took from a `loom login` session.
+SESSION_SOURCE = "loom login"
+# What a command says when it found no token, or after a 401 to a call it sent without one.
+NOT_SIGNED_IN = "not signed in; run `loom login`"
 # What a command that needs a token tells an agent instead of "save one".
 AGENT_NO_TOKEN = (
     "agent mode (LOOM_CLIENT_ID with a workload token): this command uses no saved token. "
@@ -39,11 +47,12 @@ def refused_for_agent(source: str) -> bool:
     return True
 
 
-# Every command resolves the server URL and the token in the base-URL order of
-# Codex's and hand-wired hooks (`resolveServerUrl` / `resolveToken` in the
-# plugin's loom-client.mjs), so `loom <cmd>` and those hooks on one machine
-# reach the same server as the same principal. Claude Code's plugin hooks follow
-# their installed MCP endpoint instead. `home` and `env` default to the process's.
+# `init`, `install`, `doctor` and `demo` resolve the server URL and the token in the
+# base-URL order of Codex's and hand-wired hooks (`resolveServerUrl` / `resolveToken` in
+# the plugin's loom-client.mjs), so those commands and the hooks on one machine reach the
+# same server as the same principal. Claude Code's plugin hooks follow their installed MCP
+# endpoint instead. The commands a person runs against a server (`connect`'s callers) put
+# the `loom login` session into both orders. `home` and `env` default to the process's.
 
 
 def _env(env: Mapping[str, str] | None) -> Mapping[str, str]:
@@ -142,25 +151,270 @@ def resolve_token(
     exchanged at, so these commands neither borrow the plugin's copy nor take
     a person's saved one; `loom call` (the SDK's `Agent`) exchanges the
     workload token itself."""
+    return _given_token(explicit, env) or _named_file_token(env) or _saved_token(home, env)
+
+
+def _given_token(explicit: str | None, env: Mapping[str, str] | None) -> tuple[str, str] | None:
+    """The flag, `LOOM_API_KEY`, or for an agent nothing; None when a saved token is next."""
     if explicit and explicit.strip():
         return explicit.strip(), "--token"
-    environ = _env(env)
-    from_env = environ.get("LOOM_API_KEY", "").strip()
+    from_env = _env(env).get("LOOM_API_KEY", "").strip()
     if from_env:
         return from_env, "LOOM_API_KEY"
     if agent_mode(env):
         return "", AGENT_SOURCE
-    override = environ.get("LOOM_API_KEY_FILE")
-    p = Path(override) if override else (home or Path.home()) / ".loom" / "token"
+    return None
+
+
+def _file_token(p: Path) -> str:
     try:
-        saved = p.read_text(encoding="utf-8").strip()
+        return p.read_text(encoding="utf-8").strip()
     except OSError:
-        saved = ""
+        return ""
+
+
+def _named_file_token(env: Mapping[str, str] | None) -> tuple[str, str] | None:
+    """The token in the file `LOOM_API_KEY_FILE` names, when it holds one: a file named
+    by environment outranks a saved token, like `LOOM_API_KEY`."""
+    override = _env(env).get("LOOM_API_KEY_FILE")
+    saved = _file_token(Path(override)) if override else ""
+    return (saved, str(Path(override))) if override and saved else None
+
+
+def _saved_token(home: Path | None, env: Mapping[str, str] | None) -> tuple[str, str]:
+    """The config file's `token`, with `LOOM_API_KEY_FILE` unset `~/.loom/token`, else
+    ('', 'none')."""
     cfg = str(loom_config(home, env).get("token") or "").strip()
-    # A file named by environment outranks a saved token, like `LOOM_API_KEY`.
-    if cfg and not (override and saved):
+    if cfg:
         return cfg, CONFIG_SOURCE
+    if _env(env).get("LOOM_API_KEY_FILE"):
+        return "", "none"
+    p = (home or Path.home()) / ".loom" / "token"
+    saved = _file_token(p)
     return (saved, str(p)) if saved else ("", "none")
+
+
+# ---- the `loom login` session ---------------------------------------------------
+# `connect` is how a client command of the server package finds its server and its
+# token: the hooks' two orders with the session `loom login` stored put in, so these
+# commands and the SDK's (`loom call`, `loom docs`) reach one server as one principal.
+# A session's token goes only to the server it signed in to, and an agent takes nothing
+# from a person's sign-in.
+
+
+def add_client_options(parser: argparse.ArgumentParser) -> None:
+    """`--server-url` (also `--server`), `--token` and `--profile`, which `connect` reads."""
+    parser.add_argument(
+        "--server-url",
+        "--server",
+        dest="server_url",
+        default=None,
+        metavar="URL",
+        help="Server URL (default: $LOOM_BASE_URL, the server `loom login` signed in to, "
+        f"~/.loom/config.json url, {DEFAULT_BASE_URL})",
+    )
+    parser.add_argument(
+        "--token",
+        default=None,
+        help="JWT (default: $LOOM_API_KEY, the file $LOOM_API_KEY_FILE names, the `loom login` "
+        "session, ~/.loom/config.json token, ~/.loom/token; an agent, LOOM_CLIENT_ID with a "
+        "workload token, takes only this flag or $LOOM_API_KEY)",
+    )
+    parser.add_argument(
+        "--profile",
+        default=None,
+        metavar="NAME",
+        help="The `loom login` profile whose session signs the call, on the server it signed "
+        "in to (default: $LOOM_PROFILE, else default)",
+    )
+
+
+@dataclass
+class _Session:
+    """The `loom login` session this process took a token from."""
+
+    profile: str
+    server: str  # as the credentials file holds it
+    base: str  # the URL `connect` resolved: the session's tokens go nowhere else
+    current: str
+    given: set[str]  # every token of it a `connect` or a refresh handed out
+
+
+# One command runs with one session, so one slot: `connect` sets it and `renewed` reads
+# it, each holding the lock.
+_session: _Session | None = None
+_session_lock = threading.Lock()
+
+
+def _sessions() -> ModuleType | None:
+    """The SDK's `loom.credentials`, which owns the stored sessions; None without the SDK."""
+    try:
+        import loom.credentials as credentials
+    except ImportError:
+        return None
+    return credentials
+
+
+def _session_errors() -> tuple[type[BaseException], ...]:
+    """What a session that cannot give a token raises: the SDK's own errors (a refresh
+    that did not reach the server is its `BackendUnavailable`), an HTTP failure, and a
+    credentials file or lock that cannot be used."""
+    import httpx
+    from loom.errors import LoomError
+
+    return (LoomError, httpx.HTTPError, OSError)
+
+
+def _refuse(line: str) -> NoReturn:
+    print(line, file=sys.stderr)
+    raise SystemExit(2)
+
+
+def connect(args: argparse.Namespace) -> tuple[str, str]:
+    """(token, source) as `resolve_token` answers them, and `args.server_url` set to the
+    server the call goes to, without a trailing slash. A second call on one namespace
+    answers what the first did.
+
+    With `--profile`, that session and its server, ahead of the environment and of saved
+    tokens. Otherwise the server is, first found: the flag, `LOOM_BASE_URL`, the server
+    the profile `LOOM_PROFILE` (else `default`) signed in to, the config file's `url`,
+    the default. The token: the flag, `LOOM_API_KEY`, for an agent nothing, the file
+    `LOOM_API_KEY_FILE` names, that profile's session when it signed in to the resolved
+    server (`SESSION_SOURCE`), the config file's `token`, `~/.loom/token`.
+
+    Exits 2 on a `--profile` that cannot be used, and 1 when a stored session cannot give
+    a token: no saved token stands in for a session that ended. An agent and an install
+    without the SDK read no session."""
+    url, token = getattr(args, "server_url", None), getattr(args, "token", None)
+    profile = getattr(args, "profile", None)
+    if profile:
+        args.server_url, session_token = _profile_session(str(profile), url, token)
+        return session_token, SESSION_SOURCE
+    sessions = None if agent_mode() else _sessions()
+    args.server_url = server = _server(url, sessions)
+    found = _given_token(token, None) or _named_file_token(None)
+    if found is None and sessions is not None:
+        found = _session_token(sessions, server)
+    return found or _saved_token(None, None)
+
+
+def _server(explicit: str | None, sessions: ModuleType | None) -> str:
+    """`resolve_server_url` with the session's server ahead of the config file's."""
+    url, source = resolve_server_url(explicit)
+    if sessions is None or source in ("--server-url", "LOOM_BASE_URL"):
+        return url
+    signed_in = sessions.signed_in_server()
+    return str(signed_in).rstrip("/") if signed_in else url
+
+
+def _same_server(sessions: ModuleType, a: str, b: str) -> bool:
+    """The SDK's `same_server`; a URL it cannot parse is no session's server."""
+    import httpx
+
+    try:
+        return bool(sessions.same_server(a, b))
+    except (httpx.InvalidURL, ValueError):
+        return False
+
+
+def _session_token(sessions: ModuleType, server: str) -> tuple[str, str] | None:
+    """The token of the session `LOOM_PROFILE` (else `default`) holds for `server`; None
+    when it holds none there, so a session for another server is never sent."""
+    import httpx
+
+    try:
+        login = sessions.stored_login(server)
+    except (httpx.InvalidURL, ValueError):
+        return None
+    if login is None:
+        return None
+    return _take(sessions, login.profile, login.server, server), SESSION_SOURCE
+
+
+def _profile_session(profile: str, url: str | None, token: str | None) -> tuple[str, str]:
+    """(server, token) of the session `--profile` names, or exit 2 with the reason."""
+    sessions = _sessions()
+    if sessions is None:
+        _refuse("--profile needs the Python SDK: pip install clickhouse-loom")
+    if token and token.strip():
+        _refuse("pass --profile or --token, not both")
+    if agent_mode():
+        refused_for_agent(AGENT_SOURCE)
+        raise SystemExit(2)
+    stored = sessions.signed_in_server(profile)
+    if stored is None:
+        _refuse(f"not signed in (profile {profile!r}); run `loom login --profile {profile}`")
+    if url and not _same_server(sessions, url, stored):
+        # The flag's value is not echoed: it can be a URL that carries a credential.
+        _refuse(
+            f"profile {profile!r} is a session for {stored}; "
+            "pass --profile or --server-url, not both"
+        )
+    server = str(url or stored).rstrip("/")
+    return server, _take(sessions, profile, str(stored), server)
+
+
+def _take(sessions: ModuleType, profile: str, stored: str, base: str) -> str:
+    """The session's access token, remembered for `renewed`. A session that cannot give
+    one ends the command with the SDK's reason and exit 1."""
+    global _session
+    try:
+        token = str(sessions.access_token(profile, server=stored))
+    except _session_errors() as e:
+        print(e, file=sys.stderr)
+        raise SystemExit(1) from e
+    with _session_lock:
+        held = _session
+        if held is not None and (held.profile, held.server, held.base) == (profile, stored, base):
+            # A token an earlier call handed out stays known: its 401 gets the current one.
+            held.current = token
+            held.given.add(token)
+        else:
+            _session = _Session(profile, stored, base, token, {token})
+    return token
+
+
+def _held(sent: str, url: str) -> _Session | None:
+    """The remembered session when `sent` is one of its tokens and `url` is on the
+    server `connect` resolved for it. Called with the lock held."""
+    held = _session
+    if held is None or sent not in held.given or not url.startswith(held.base + "/"):
+        return None
+    return held
+
+
+def _current(sent: str, url: str) -> str:
+    """The session's current token for an earlier one of it bound for its server; any
+    other token as it is."""
+    with _session_lock:
+        held = _held(sent, url)
+        return sent if held is None else held.current
+
+
+def renewed(sent: str, url: str) -> str:
+    """The token to send a request to `url` once more with after a 401 to `sent`; ''
+    when the 401 stands: `sent` is no token of the remembered session, `url` is not on
+    its server, or the refresh failed. A failed refresh prints its reason once and
+    forgets the session, so no later call is resent and no other credential is tried.
+    Two threads refused with one token refresh once."""
+    global _session
+    with _session_lock:
+        held = _held(sent, url)
+        if held is None:
+            return ""
+        if sent != held.current:
+            return held.current
+        import loom.credentials as sessions  # the module the session was taken through
+
+        try:
+            token = str(sessions.access_token(held.profile, refused=sent, server=held.server))
+        except _session_errors() as e:
+            print(e, file=sys.stderr)
+            _session = None
+            return ""
+        held.current = token
+        held.given.add(token)
+        return token
 
 
 def jwt_claims(token: str) -> dict[str, Any]:
@@ -233,7 +487,27 @@ def _read_error(e: urllib.error.HTTPError) -> dict[str, Any]:
     return parsed if isinstance(parsed, dict) else {"detail": str(parsed)[:400]}
 
 
+def _bearer(req: urllib.request.Request) -> str:
+    scheme, _, token = (req.get_header("Authorization") or "").partition(" ")
+    return token if scheme == "Bearer" else ""
+
+
 def _send(req: urllib.request.Request, timeout: float) -> tuple[int, dict[str, Any]]:
+    """Send `req`. A request signed by the `loom login` session goes out with the
+    session's current token, and a 401 to it is answered by one refresh and one resend;
+    the second answer stands. Any other request is sent once, as it is."""
+    sent = _bearer(req)
+    if sent and (current := _current(sent, req.full_url)) != sent:
+        sent = current
+        req.add_header("Authorization", f"Bearer {sent}")
+    status, out = _send_once(req, timeout)
+    if status == 401 and sent and (token := renewed(sent, req.full_url)):
+        req.add_header("Authorization", f"Bearer {token}")
+        status, out = _send_once(req, timeout)
+    return status, out
+
+
+def _send_once(req: urllib.request.Request, timeout: float) -> tuple[int, dict[str, Any]]:
     try:
         with urllib.request.urlopen(req, timeout=timeout) as r:
             status, raw = r.status, r.read()

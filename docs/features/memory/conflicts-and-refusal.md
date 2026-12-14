@@ -479,9 +479,10 @@ architecture](../../architecture/memory-architecture.md#the-conflict-resolver).
 ### The Review queue
 
 The dashboard's Review queue (`<server>/admin/review_queue`, `g r`) lists conflicted pairs and
-applies `conflicts.resolve`. Three more tabs appear when they have content: **Learnings**
-([learnings](./procedures-and-learnings.md#learnings-review-queue)), **Auto-resolved**
-(below) and **Exceptions** (the allowlist). See [the dashboard](../dashboard.md).
+applies `conflicts.resolve`. Its tabs include **Learnings**
+([learnings](./procedures-and-learnings.md#learnings-review-queue)), **Auto-resolved** (below)
+and **Exceptions** (the allowlist); [the dashboard](../dashboard.md#the-review-queue) says when
+each is shown.
 
 The queue summary and `mentor.brief` report **conflicted rows**, grouped by whether a resolver
 judgement is owed, the resolver judged but left the conflict open, or only cosine similarity
@@ -597,15 +598,18 @@ owed the same way.
 [`memory.auto_retirements`](../../reference/operations/memory.md#memoryauto_retirements)
 lists the records of the last 30 days (or since `since`), one row per retired memory,
 newest record first: its ids, keys and identity, the reason, `unconfirmed` and the
-conflict resolver's `judge_*` fields. A caller whose read is narrowed to one user or
-session gets only that user's or session's rows. A page holds about `limit` rows (50 by
+conflict resolver's `judge_*` fields. A token narrowed to one session, or to its own user
+without a pin, is refused, since the op takes no `user_id` or `session_id`; any other token
+pinned to one user (`read_user_id`) gets only that user's rows. A page holds about `limit` rows (50 by
 default): a record is never split across pages, and one whose rows the read scope leaves
 out still moves `next_cursor`. `memory.statuses` reads which retirements still stand.
 
 #### The Auto-resolved tab
 
 The Review queue's **Auto-resolved** tab lists the last 30 days through
-`memory.auto_retirements`, 50 retired memories a page. A row the re-read could not
+`memory.auto_retirements`, 50 retired memories a page. Each row says why in words: a row a
+keep in review retired reads "Replaced by a session memory kept in review", and the Audit
+log's line for its record says the same. A row the re-read could not
 confirm is marked "may not have taken effect". To mark rows already restored, the tab
 reads up to 2,500 `memory.unsupersede` records (5 pages of 500) back to the oldest
 retirement it shows. Past that, an older row still offers Undo: undoing a row an Undo
@@ -806,7 +810,10 @@ curl -sX POST http://localhost:7777/v1/blacklist.add \
 bumps a one-row version watermark (`loom.blacklist_version`); replicas poll it every
 `LOOM_BLACKLIST_VERSION_CHECK_INTERVAL_SECONDS` (2 s), with a hard cache TTL
 (`LOOM_BLACKLIST_CACHE_TTL_SECONDS`, 300 s). For up to one interval, another replica can
-still accept a newly refused value.
+still accept a newly refused value. Under the Postgres authority a write that captures
+policy generations learns of a change from them, and its commit refuses one that moved
+since ([storage authority](../../architecture/storage-authority.md)). It reads no
+watermark, so a change whose generation bump failed reaches it within the cache TTL.
 
 The dashboard's Guardrails page (`<server>/admin/guardrails`) and the **Never save**
 section of Settings (`<server>/settings?tab=memory`) manage patterns. The add form's

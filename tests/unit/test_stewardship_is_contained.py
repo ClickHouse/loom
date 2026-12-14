@@ -22,8 +22,10 @@ _NAMES_THE_TABLE = {
 # worklist, which lists the items whose review waits for a person and serves no
 # content, and the schema-check handler and its rules, which read a target's head
 # through the head readers (the rules name the `Head` type alone) and never a
-# stewardship state.
+# stewardship state, and knowledge.list, whose `mine` filter and steward columns read
+# who should act, never a state.
 _IMPORTS_STEWARDSHIP = {
+    "knowledge/app/list_living.py",
     "knowledge/app/schema_checks.py",
     "knowledge/domain/schema_checks.py",
     "memory/api/models_stewardship.py",

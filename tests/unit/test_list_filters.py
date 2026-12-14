@@ -28,6 +28,7 @@ _COMBINES = frozenset(
         "until",
         "uri_prefix",
         "include_superseded",
+        "exclude_replaced",
         "limit",
         "cursor",
         "fields",
@@ -35,7 +36,15 @@ _COMBINES = frozenset(
     }
 )
 # A value other than the default of each field of DELIMITER_EXCLUSIVE.
-_NON_DEFAULT: dict[str, Any] = {"order": "recent"}
+_NON_DEFAULT: dict[str, Any] = {
+    "order": "recent",
+    "property_equals": {"status": "accepted"},
+    "stale": True,
+    "mine": True,
+    "repo": "widgets",
+    "holds_hidden_text": True,
+    "hidden_not_checked": True,
+}
 LISTED = KnowledgeListOutput(rows=[])
 
 

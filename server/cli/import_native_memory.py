@@ -26,17 +26,17 @@ from typing import Any, Final
 from server.cli import _client, native_memory
 from server.cli._apply import add_apply_flags
 from server.cli._client import (
-    DEFAULT_BASE_URL,
+    add_client_options,
     agent_mode,
-    default_base_url,
+    connect,
     jwt_claims,
     loom_config,
     refused_for_agent,
-    resolve_token,
 )
 from server.cli._ingest_http import ledger_reader
 from server.cli._ingest_off_record import LedgerMark, OffView, ledger_scope, off_view
 from server.cli._ingest_sessions import BATCH_RE, NO_TOKEN, StatusLine, new_batch_id
+from server.cli._proposed import stored_as_proposal
 from server.cli._transcript_exports import redact_secrets
 from server.cli._transcripts import checkout_root
 from server.cli.client_state import SessionRecord, Unreadable, ever_off_records, turn_ms
@@ -478,9 +478,7 @@ def _written(p: Planned, status: int, out: dict[str, Any]) -> bool:
     if out.get("status") == "duplicate":
         p.status, p.detail = "in Loom", DUPLICATE
     else:
-        advice = [str(a) for a in out.get("advisories") or []]
-        review = any(a.startswith("review_required:") for a in advice)
-        p.proposed = out.get("status") == "proposed" or review
+        p.proposed = stored_as_proposal(out)
     return True
 
 
@@ -544,13 +542,18 @@ class _Target:
     agent: str
     client: str
     me: str  # the token's subject
+    profile: str = ""  # the `--profile` the import was given
 
     def undo_command(self, batch: str) -> str:
         """The undo of `batch` as any shell runs it: the flags that name where its rows
-        are, the server and org only when they are not the defaults."""
+        are. The server is always named, since a shell given none resolves its own, from
+        its `LOOM_BASE_URL`, its `loom login` session or its config file. The org is
+        named when it is not the token's, and the `--profile` when the import was given
+        one, so the undo signs with that session on its server."""
         argv = ["loom", "import-native-memory", "--client", self.client]
-        if self.base != DEFAULT_BASE_URL:
-            argv += ["--server-url", self.base]
+        argv += ["--server-url", self.base]
+        if self.profile:
+            argv += ["--profile", self.profile]
         if self.org != str(jwt_claims(self.token).get("org") or "default"):
             argv += ["--org", self.org]
         argv += ["--namespace", self.namespace, "--agent", self.agent]
@@ -578,6 +581,7 @@ def _target(args: argparse.Namespace, token: str) -> _Target:
         agent=agent or args.client,
         client=args.client,
         me=str(claims.get("sub") or ""),
+        profile=str(getattr(args, "profile", None) or ""),
     )
 
 
@@ -587,17 +591,6 @@ def _hooks_namespace(args: argparse.Namespace, home: Path, claims: dict[str, Any
     plugin's half of the ledger scope is read, so its target is left empty."""
     hooks = ledger_scope("", home=home, env=os.environ, claims=claims)
     return hooks.plugin_for(str(_project(args))) or "default"
-
-
-def _remote(project: Path) -> str:
-    """The plugin's `resolveRemote` without its index cache: `LOOM_REPO_REMOTE`, the
-    `upstream` remote, `origin`, else the first remote with a URL."""
-    if override := os.environ.get("LOOM_REPO_REMOTE", "").strip():
-        return override
-    for name in ("upstream", "origin", *(_git(["remote"], project) or "").split()):
-        if url := _git(["config", "--get", f"remote.{name}.url"], project):
-            return url
-    return ""
 
 
 def project_scope(project: Path, me: str) -> tuple[str, str]:
@@ -611,7 +604,7 @@ def project_scope(project: Path, me: str) -> tuple[str, str]:
     root = os.path.realpath(native_memory.main_root(project).path)
     digest = sha256_text(f"{me}\0{root}")[:8]
     scope = f"{slug(Path(root).name or 'default')}-{digest}"
-    if tag := repo_tag(_remote(project)):
+    if tag := repo_tag(native_memory.checkout_remote(project, os.environ)):
         return scope, tag
     override = os.environ.get("LOOM_PROJECT_NAME", "").strip()
     return scope, f"project:{override or project.name or 'default'}"
@@ -1066,7 +1059,7 @@ def cmd_import_native_memory(args: argparse.Namespace) -> int:
         if args.undo and not BATCH_RE.match(args.undo):
             print("ERROR: --undo takes a batch id like imp_0123456789abcdef", file=sys.stderr)
             return 2
-        token, source = resolve_token(args.token)
+        token, source = connect(args)
         if refused_for_agent(source):
             return 2
         if not token:
@@ -1130,15 +1123,6 @@ def _add_native_import_parser(sub: Any) -> None:
         default="",
         help="default: LOOM_AGENT, ~/.loom/config.json agent, else the client id",
     )
-    p.add_argument(
-        "--server-url",
-        default=default_base_url(),
-        help=f"Loom server URL (default LOOM_BASE_URL, else {DEFAULT_BASE_URL}).",
-    )
-    p.add_argument(
-        "--token",
-        default=None,
-        help="JWT to authenticate with. Defaults to LOOM_API_KEY, then ~/.loom/token.",
-    )
+    add_client_options(p)
     add_apply_flags(p, writes="write the entries, or with --undo remove the import's rows")
     p.set_defaults(func=cmd_import_native_memory)

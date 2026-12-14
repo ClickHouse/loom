@@ -29,6 +29,7 @@ def wire() -> None:
     from server.erasure.store.consent import ConsentPolicy, use_policy
     from server.identity.app import retention_stamp
     from server.identity.app.directory import IdentityDirectory
+    from server.knowledge.app import anchor_lag
     from server.knowledge.domain.live_chunks import live_chunk_sql
     from server.memory.app import (
         blacklist_guard,
@@ -72,11 +73,14 @@ def wire() -> None:
     )
     use_policy(
         ConsentPolicy(
-            fence_names=lambda org, kind, value: refusals.erasure_fence_names(org, kind, value),
+            fence=lambda org, kind, value: refusals.erasure_fence(org, kind, value),
             lease_client=lambda ch: refusals._lease_client(ch),
-            lock_postgres=lambda *args, **kwargs: refusals.lock_postgres(*args, **kwargs),
+            lock_erasure=lambda *args, **kwargs: refusals.lock_erasure(*args, **kwargs),
+            lock_namespaces=lambda *args, **kwargs: refusals.lock_namespaces(*args, **kwargs),
             record_clickhouse=lambda *args, **kwargs: refusals.record_clickhouse(*args, **kwargs),
             record_postgres=lambda *args, **kwargs: refusals.record_postgres(*args, **kwargs),
+            insert_clickhouse=lambda *args, **kwargs: refusals.insert_clickhouse(*args, **kwargs),
+            insert_postgres=lambda *args, **kwargs: refusals.insert_postgres(*args, **kwargs),
         )
     )
     use_state_inputs(
@@ -102,5 +106,10 @@ def wire() -> None:
             ),
             code_tier_counts=lambda: tier_health.fleet_counts(),
             code_link_counts=lambda: (code_link_lag.behind(), code_link_lag.followed()),
+            doc_anchor_counts=lambda: (
+                anchor_lag.behind(),
+                anchor_lag.failing(),
+                anchor_lag.mark_lag_p95(),
+            ),
         )
     )

@@ -92,6 +92,14 @@ class HybridSearchQuery:
     # A search at a past record time: the stamp bound the legs read the chunks live at,
     # in the one namespace of `namespaces`. None reads the chunks live now.
     record_ns: int | None = None
+    # The lexical leg ranks without reading rows: its hits are keys and scores
+    # (`ChunkHit.unread`), and the rows of the fused page are read once it is known
+    # (`search_legs.LegPools.read`). Set in process, by a fused search; no operation
+    # carries it.
+    rows_after_fusion: bool = False
+    # Also chunks whose text the original hid; a person's read only. Default reads
+    # leave them out in the scope every leg reads (`_common_where`).
+    include_hidden: bool = False
 
 
 @dataclass(frozen=True)
@@ -135,6 +143,11 @@ class ChunkHit:
     stored_at: tuple[str, str] | None = None
     # The document's date (`dated_at`), on a hit of a search ordered by date; else None.
     dated_at: datetime | None = None
+    # A lexical hit of a fused search whose row is not read: it holds its key and its
+    # scores, no text, and an infinite distance unless a tie needed the exact one.
+    unread: bool = False
+    # Why the original hid the chunk's text (`hidden_text.REASONS`); '' for none.
+    hidden: str = ""
 
     @property
     def section(self) -> str:
@@ -144,6 +157,16 @@ class ChunkHit:
 RRF_K = 60.0
 
 
+def key_of(hit: ChunkHit) -> source_candidates.VersionKey:
+    """A hit's chunk key, its address and version: the key its row is read at."""
+    return (hit.namespace, hit.source_uri, hit.chunk_idx, hit.doc_version)
+
+
+def fused_order(hit: ChunkHit) -> tuple[float, float, str, str, int, int]:
+    """The order of a fused list: score descending, then distance, then the chunk key."""
+    return (-hit.score, hit.distance, *key_of(hit))
+
+
 def fuse_rrf(
     semantic: list[ChunkHit],
     lexical: list[ChunkHit],
@@ -151,29 +174,26 @@ def fuse_rrf(
     top_k: int,
     w_lex: float = 1.0,
     keyed: list[ChunkHit] | None = None,
-    by_version: bool = False,
 ) -> list[ChunkHit]:
     """Reciprocal-rank fusion of the legs: score = 1/(k + rank_sem) +
     w_lex/(k + rank_lex) + 1/(k + rank_key), k = 60, over the union of candidates.
     A hit present in one leg only takes that leg's term. Ties break on distance,
-    then on the chunk key, so the order is a function of the inputs. `by_version` keys
-    a chunk by its version too, so two versions read as live stay two candidates for a
-    check that keeps one (`pg_serving`), not one merged from both."""
+    then on the chunk key, so the order is a function of the inputs. A chunk is keyed
+    by its version too, so two versions read as live stay two candidates for the check
+    that keeps one (`pg_serving`), not one merged from both. A lexical hit ranked
+    without its row (`ChunkHit.unread`) that another leg returns takes that leg's row;
+    one no other leg returns stays unread, after the read hits of its score."""
     keyed = keyed or []
-
-    def chunk_key(h: ChunkHit) -> tuple[str, str, int, int]:
-        return (h.namespace, h.source_uri, h.chunk_idx, h.doc_version if by_version else 0)
-
-    by_key: dict[tuple[str, str, int, int], ChunkHit] = {}
+    by_key: dict[source_candidates.VersionKey, ChunkHit] = {}
     for h in [*semantic, *lexical, *keyed]:
-        key = chunk_key(h)
+        key = key_of(h)
         prev = by_key.get(key)
         if prev is None:
             by_key[key] = h
         else:
             # Merge: keep the smaller distance and the larger leg scores.
             by_key[key] = dataclasses.replace(
-                h,
+                prev if h.unread else h,
                 distance=min(prev.distance, h.distance),
                 section_path=prev.section_path or h.section_path,
                 lexical_score=max(prev.lexical_score, h.lexical_score),
@@ -181,8 +201,8 @@ def fuse_rrf(
                 keys_matched=prev.keys_matched or h.keys_matched,
             )
 
-    def rank(leg: list[ChunkHit]) -> dict[tuple[str, str, int, int], int]:
-        return {chunk_key(h): r + 1 for r, h in enumerate(leg)}
+    def rank(leg: list[ChunkHit]) -> dict[source_candidates.VersionKey, int]:
+        return {key_of(h): r + 1 for r, h in enumerate(leg)}
 
     sem_rank, lex_rank, key_rank = rank(semantic), rank(lexical), rank(keyed)
     fused: list[ChunkHit] = []
@@ -195,13 +215,14 @@ def fuse_rrf(
         if key in key_rank:
             score += 1.0 / (RRF_K + key_rank[key])
         fused.append(dataclasses.replace(h, score=score))
-    fused.sort(key=lambda h: (-h.score, h.distance, *chunk_key(h)))
+    fused.sort(key=fused_order)
     return fused[:top_k]
 
 
-def _structure(chunk_metadata: object) -> dict[str, Any]:
-    """The ChunkHit fields a chunk's metadata records (`read_structure`)."""
-    meta = read_structure(chunk_metadata)
+def _structure(row: dict[str, Any]) -> dict[str, Any]:
+    """The ChunkHit fields of a chunk row beyond its key and provenance: what its
+    metadata records (`read_structure`) and why the original hid its text."""
+    meta = read_structure(row.get("chunk_metadata"))
     return {
         "section_path": meta.section_path,
         "revision": meta.revision,
@@ -209,6 +230,7 @@ def _structure(chunk_metadata: object) -> dict[str, Any]:
         "block_type": meta.block_type,
         "locator": meta.locator,
         "noise": meta.noise,
+        "hidden": str(row.get("hidden_reason") or ""),
     }
 
 
@@ -263,14 +285,7 @@ async def _scan(q: HybridSearchQuery, ch: _CHClient) -> list[ChunkHit]:
             source_uri,
             chunk_idx,
             doc_version,
-            content,
-            context,
-            tags,
-            chunk_metadata,
-            ingested_at,
-            agent,
-            session_id,
-            toString(source_class) AS source_class,
+            {source_candidates.HIT_FIELDS},
             cosineDistance(embedding, {{q:Array(Float32)}}) AS distance
         FROM loom.chunks
         WHERE {" AND ".join(where)}
@@ -293,7 +308,7 @@ def vector_hit(row: dict[str, Any], distance: float) -> ChunkHit:
         context=row["context"],
         tags=list(row["tags"] or []),
         distance=distance,
-        **_structure(row.get("chunk_metadata")),
+        **_structure(row),
         score=1.0 - distance,
         ingested_at=row.get("ingested_at"),
         **_provenance(row),
@@ -359,6 +374,9 @@ def _common_where(
         "embedding_dim > 0",
         live,
     ]
+    # Scope, not a filter: a vector index holds no hidden chunk, so it still serves.
+    if not q.include_hidden:
+        where.append("hidden = 0")
     filters, bound = _filters(q)
     return where + filters, params | bound
 
@@ -438,8 +456,10 @@ async def lexical_search(
     document length both counted in the words of the chunk's context and text) among
     the chunks in which a query token has a positive count, top-K by BM25 descending,
     then by distance, then by key (`lexical_leg.rank`). Each hit also carries its
-    cosine distance so fusion has both legs for every candidate. Returns [] when the
-    query has no tokens or the corpus statistics are cold (no avgdl yet)."""
+    cosine distance so fusion has both legs for every candidate; with
+    `q.rows_after_fusion` the hits are keys and scores in that order, and no row is
+    read. Returns [] when the query has no tokens or the corpus statistics are cold
+    (no avgdl yet)."""
     if not q.tokens or not q.idfs or len(q.idfs) != len(q.tokens) or q.avgdl <= 0:
         return []
     # Imported here: the leg's module reads this one's query, hit and filters.
@@ -504,7 +524,7 @@ async def recent_page(q: HybridSearchQuery, *, ch: _CHClient | None = None) -> R
             context=columns[key]["context"],
             tags=list(columns[key]["tags"] or []),
             distance=1.0,
-            **_structure(columns[key].get("chunk_metadata")),
+            **_structure(columns[key]),
             ingested_at=columns[key].get("ingested_at"),
             dated_at=parse_iso_dt(ordered["dated_at"]),
             **_provenance(columns[key]),
@@ -553,51 +573,13 @@ async def keys_search(
 ) -> list[ChunkHit]:
     """The exact-key leg: chunks whose `keys` (what their blocks define or read: a
     SQL statement's objects, a TOML key path) include one of the query's candidate
-    keys, the most keys matched first, then by cosine distance. The `keys` bloom
-    index skips the parts with none. Returns [] when the query names no key."""
+    keys, the most keys matched first, then by cosine distance, then by key
+    (`lexical_leg.keys_page`). The ranking reads no vector, and the rows and exact
+    distances are read at the page's keys. The `keys` bloom index skips the granules
+    with none. Returns [] when the query names no key, before any statement."""
     if not q.keys:
         return []
-    ch = ch or _default_client()
-    where, params = await _where(q, ch)
-    params["keys"] = list(q.keys)
-    where.append("hasAny(keys, {keys:Array(String)})")
-    sql = f"""
-        SELECT
-            namespace,
-            source_uri,
-            chunk_idx,
-            doc_version,
-            content,
-            context,
-            tags,
-            chunk_metadata,
-            ingested_at,
-            agent,
-            session_id,
-            toString(source_class) AS source_class,
-            cosineDistance(embedding, {{q:Array(Float32)}}) AS distance,
-            arrayIntersect(keys, {{keys:Array(String)}}) AS matched
-        FROM loom.chunks
-        WHERE {" AND ".join(where)}
-        ORDER BY length(matched) DESC, distance ASC
-        LIMIT {{top_k:UInt32}}
-    """
-    rows = await ch.query_all(sql, params=params, **lexical.text_index_settings(where))
-    return [
-        ChunkHit(
-            namespace=r["namespace"],
-            source_uri=r["source_uri"],
-            chunk_idx=int(r["chunk_idx"]),
-            doc_version=int(r["doc_version"]),
-            content=r["content"],
-            context=r["context"],
-            tags=list(r["tags"] or []),
-            distance=float(r["distance"]),
-            ingested_at=r.get("ingested_at"),
-            score=1.0 - float(r["distance"]),
-            keys_matched=tuple(str(k) for k in (r.get("matched") or [])),
-            **_structure(r.get("chunk_metadata")),
-            **_provenance(r),
-        )
-        for r in rows
-    ]
+    # Imported here: the leg's module reads this one's query, hit and filters.
+    from server.knowledge.app import lexical_leg
+
+    return (await lexical_leg.keys_page(q, ch=ch)).hits

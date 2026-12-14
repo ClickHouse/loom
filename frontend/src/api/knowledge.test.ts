@@ -1,17 +1,21 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
+  addKnowledge,
   checkQuote,
+  deleteKnowledge,
   downloadKnowledge,
   fetchKnowledgePreview,
   ingestKnowledge,
   knowledgeFormats,
   listKnowledge,
+  liveRevision,
   MOVE_MAX,
   moveKnowledge,
   PREVIEW_TEXT_BYTES,
   previewKind,
   searchKnowledge,
   searchKnowledgeLive,
+  updateKnowledgeMetadata,
   uploadKnowledgeFile,
   vectorSearchSet,
   vectorSearchStatus,
@@ -280,6 +284,42 @@ describe("uploading a file", () => {
   });
 });
 
+describe("guarded writes", () => {
+  it("name expected_revision only when it is set, 0 included", async () => {
+    const fetchMock = stubFetch(200, '{"outcome":"published"}');
+    await addKnowledge(id, { source_uri: "a", content: "x" });
+    await addKnowledge(id, { source_uri: "a", content: "x", expected_revision: 0 });
+    await updateKnowledgeMetadata(id, "a", { title: "A", expected_revision: 4 });
+    await deleteKnowledge(id, "a");
+    await deleteKnowledge(id, "a", { expected_revision: 4 });
+    const sent = fetchMock.mock.calls.map(([, init]) => JSON.parse(String(init?.body)).expected_revision);
+    expect(sent).toEqual([undefined, 0, 4, undefined, 4]);
+  });
+
+  it("reads the live revision, its write time, title and tags with one line of the text, null when nothing is live", async () => {
+    const fetchMock = stubFetch(
+      200,
+      '{"found":true,"source_uri":"a","title":"A","tags":["x"],"revision":6,"ingested_at":"2026-12-12T10:04:00","content":"# A"}',
+    );
+    await expect(liveRevision(id, "a")).resolves.toEqual({
+      revision: 6,
+      ingested_at: "2026-12-12T10:04:00",
+      title: "A",
+      tags: ["x"],
+    });
+    // As the dashboard: no agent read is counted.
+    expect(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).toEqual({
+      consumer: "loom-ui",
+      org: "dev",
+      namespace: "team",
+      source_uri: "a",
+      lines: { start: 1, end: 1 },
+    });
+    stubFetch(200, '{"found":false,"source_uri":"a"}');
+    await expect(liveRevision(id, "a")).resolves.toBeNull();
+  });
+});
+
 describe("searchKnowledge", () => {
   it("searches the namespace shown alone, for the hits asked, and answers its results", async () => {
     const hit = { source_uri: "docs/a.md", chunk_idx: 0, content: "x", section: "", score: 1 };
@@ -334,6 +374,7 @@ describe("searchKnowledge", () => {
         recent: true,
         allWords: true,
         contains: "ERR-4012",
+        folder: "docs/guides/",
         cursor: "c-1",
       },
     });
@@ -347,10 +388,21 @@ describe("searchKnowledge", () => {
       order: "recent",
       match: "all",
       contains: "ERR-4012",
+      // One prefix: the folder typed.
+      uri_prefix: ["docs/guides/"],
       cursor: "c-1",
     });
     await searchKnowledge({ org: "acme", namespace: "team" }, "retention", 10, {
-      filters: { since: "", until: "", tagsEvery: [], words: false, recent: false, allWords: false, contains: "" },
+      filters: {
+        since: "",
+        until: "",
+        tagsEvery: [],
+        words: false,
+        recent: false,
+        allWords: false,
+        contains: "",
+        folder: "",
+      },
     });
     expect(Object.keys(JSON.parse(String(fetchMock.mock.calls[1][1]?.body))).sort()).toEqual([
       "consumer",
@@ -360,6 +412,28 @@ describe("searchKnowledge", () => {
       "query",
       "top_k",
     ]);
+  });
+
+  // Fails when the wrapper drops the callback (a report of the search could then name no
+  // response), or sends it in the body.
+  it("hears the response's request id", async () => {
+    const heard: string[] = [];
+    const onRequestId = (requestId: string) => heard.push(requestId);
+    const fetchMock = stubFetch(200, JSON.stringify({ results: [] }), { "X-Request-Id": "req-9" });
+    await searchKnowledge({ org: "acme", namespace: "team" }, "retention", 10, { onRequestId });
+    expect(heard).toEqual(["req-9"]);
+    expect(Object.keys(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).sort()).toEqual([
+      "consumer",
+      "namespace",
+      "namespace_scope",
+      "org",
+      "query",
+      "top_k",
+    ]);
+    // A response without the header is heard as "".
+    stubFetch(200, JSON.stringify({ results: [] }));
+    await searchKnowledge({ org: "acme", namespace: "team" }, "retention", 10, { onRequestId });
+    expect(heard).toEqual(["req-9", ""]);
   });
 });
 
@@ -403,6 +477,34 @@ describe("searchKnowledgeLive", () => {
       liveSources: picked.slice(0, 1),
     });
     expect(found.live).toBeNull();
+  });
+
+  // Fails when a search with live sources picked cannot be reported: its wrapper drops the
+  // callback, or sends it in the body.
+  it("hears the response's request id", async () => {
+    const heard: string[] = [];
+    const onRequestId = (requestId: string) => heard.push(requestId);
+    const fetchMock = stubFetch(200, JSON.stringify({ results: [] }), { "X-Request-Id": "req-9" });
+    await searchKnowledgeLive({ org: "acme", namespace: "team" }, "retention", 10, {
+      liveSources: picked.slice(0, 1),
+      onRequestId,
+    });
+    expect(heard).toEqual(["req-9"]);
+    expect(Object.keys(JSON.parse(String(fetchMock.mock.calls[0][1]?.body))).sort()).toEqual([
+      "consumer",
+      "live_sources",
+      "namespace",
+      "namespace_scope",
+      "org",
+      "query",
+      "top_k",
+    ]);
+    stubFetch(200, JSON.stringify({ results: [] }));
+    await searchKnowledgeLive({ org: "acme", namespace: "team" }, "retention", 10, {
+      liveSources: picked.slice(0, 1),
+      onRequestId,
+    });
+    expect(heard).toEqual(["req-9", ""]);
   });
 });
 

@@ -11,7 +11,6 @@ from typing import Any
 import pytest
 
 from server.core import leases
-from server.core.ch import sequential_reads_active
 from server.core.errors import BackendUnavailableError, OverloadedError
 from server.knowledge.app import source_claims
 from server.knowledge.store import documents as documents_repo
@@ -167,13 +166,16 @@ async def test_heads_under_claim_reads_text_only_when_moved(
 ) -> None:
     """Fails when the head read under the claim reads every source's text, misses a head
     another write moved (a metadata edit moves the version, not the revision), or is
-    not sequentially consistent."""
+    not read as an own write (sequentially consistent under the ClickHouse authority, from
+    the head under Postgres)."""
     stored = {"a": _row("a", 5), "b": _row("b", 9, revision=3), "c": _row("c", 2)}
     heads_read: list[list[str]] = []
     rows_read: list[list[str]] = []
 
-    async def document_heads(org: str, ns: str, uris: list[str], *, deleted: bool) -> Any:
-        assert deleted and sequential_reads_active()
+    async def document_heads(
+        org: str, ns: str, uris: list[str], *, deleted: bool, own_write: bool
+    ) -> Any:
+        assert deleted and own_write
         heads_read.append(uris)
         return {
             u: documents_repo.DocumentHead(stored[u].version, "", "-", 0)
@@ -182,7 +184,7 @@ async def test_heads_under_claim_reads_text_only_when_moved(
         }
 
     async def get_many_by_uris(org: str, ns: str, uris: list[str], **kw: Any) -> Any:
-        assert kw == {"include_superseded": True} and sequential_reads_active()
+        assert kw == {"include_superseded": True, "own_write": True}
         if uris:  # the store reads nothing for no source
             rows_read.append(uris)
         return [stored[u] for u in uris if u in stored]

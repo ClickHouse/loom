@@ -16,6 +16,7 @@ import types
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from datetime import date
+from decimal import Decimal
 from typing import Any
 
 from server.core.yaml_shape import (
@@ -32,6 +33,7 @@ LOOM_KEYS: tuple[str, ...] = ("loom-repo", "loom-auto-anchors", "loom-check")
 PROPERTIES_MAX = 32  # not a setting: a property filter reads a bounded map
 PROPERTY_KEY_CHARS_MAX = 64  # not a setting: a property filter reads a bounded map
 PROPERTY_VALUE_CHARS_MAX = 256  # not a setting: a property filter reads a bounded map
+PROPERTY_FILTERS_MAX = 4  # not a setting: the pairs one list matches, each a map lookup
 TOO_LARGE = f"the frontmatter is over {FRONTMATTER_BYTES_MAX:,} bytes"
 
 
@@ -40,7 +42,8 @@ class Frontmatter:
     found: bool
     body_offset: int  # where the body starts in the stored text
     anchors: tuple[tuple[str, tuple[str, ...]], ...] = ()  # (key, entries), in YAML order
-    links: tuple[tuple[str, str], ...] = ()  # ("replaces" | "supersedes", address)
+    # ("replaces" | "supersedes", address as written; '' for an entry that is no scalar)
+    links: tuple[tuple[str, str], ...] = ()
     repo: str = ""  # loom-repo; '' unset
     auto_anchors: bool | None = None  # loom-auto-anchors
     check: bool | None = None  # loom-check
@@ -56,8 +59,9 @@ NO_FRONTMATTER = Frontmatter(found=False, body_offset=0)
 
 
 def property_text(value: Any) -> str | None:
-    """A scalar's served text: a str as is, a bool `true`/`false`, a number without an
-    exponent, a date or a time in ISO 8601; None for a list, a mapping or null."""
+    """A scalar's served text: a str as is, a bool `true`/`false`, a number as its
+    shortest repr without an exponent, a date or a datetime in ISO 8601; None for a
+    list, a mapping or null."""
     if isinstance(value, str):
         return value
     if isinstance(value, bool):  # before int: a bool is an int
@@ -65,9 +69,10 @@ def property_text(value: Any) -> str | None:
     if isinstance(value, int):
         return str(value)
     if isinstance(value, float):
-        if math.isnan(value) or math.isinf(value):
+        if not math.isfinite(value):
             return str(value)
-        return format(value, "f").rstrip("0").rstrip(".")
+        # From the shortest repr, not format(value, "f"), which rounds to six decimals.
+        return format(Decimal(repr(value)).normalize(), "f")
     if isinstance(value, date):  # a datetime is a date
         return value.isoformat()
     return None
@@ -102,6 +107,18 @@ def entries(value: Any) -> tuple[tuple[str, ...], str]:
     return (), "not_a_list"
 
 
+def link_entries(value: Any) -> tuple[str, ...]:
+    """A link key's entries: one comma-separated string's parts, or a list's items, each
+    stripped. A scalar item is its served text; any other item is '' (not an address);
+    a key with no value names none."""
+    if value is None:
+        return ()
+    if isinstance(value, str):
+        return tuple(p.strip() for p in _split_commas(value) if p.strip())
+    items = value if isinstance(value, list) else [value]
+    return tuple((property_text(v) or "").strip() for v in items)
+
+
 class _Reading:
     """What `read_frontmatter` gathers while it walks the keys in YAML order."""
 
@@ -121,10 +138,7 @@ class _Reading:
             if fault:
                 self.bad.append((key, fault))
         elif key in LINK_KEYS:
-            found, fault = entries(value)
-            self.links.extend((key, entry) for entry in found)
-            if fault:
-                self.bad.append((key, fault))
+            self.links.extend((key, entry) for entry in link_entries(value))
         elif key == "loom-repo":
             if isinstance(value, str):
                 self.repo = value.strip()

@@ -1061,13 +1061,27 @@ export LOOM_API_KEY=$(loom mint-token --subject bench-raw-vs-extracted --org dev
 
 The run erases each namespace it wrote with an `erasure.request` of its own (scope
 `namespace`), which admin on that namespace may request: that is why the token carries
-`--roles admin`. An erasure of one namespace tombstones its rows instead of purging them.
-Neither the idle collector nor a prefix `loom namespaces-gc` scan sees a tombstoned
-namespace, so the bytes stay until you purge the run's namespaces by name:
-`loom namespaces-gc --org <org> --include-registered --idle-hours 0 --erase --namespace <ns> …`.
-The run's last line prints that command with every namespace it erased. The preflight
-erases its probe namespace the same way before any paid call, and a token that cannot is
-refused with the mint command above.
+`--roles admin`. The preflight erases its probe namespace the same way before any paid
+call, and a token that cannot is refused with the mint command above.
+
+The shipped arms open their MCP sessions on a token of the item's own. MCP drops a
+`namespace` argument on `loom_search`, which searches the token's default namespace, so
+on the bench token it would search the empty namespace before `*`. Before an item's loops
+the run mints a writer token on the item's namespace alone with
+`/v1/me/service_accounts.create` (a lifetime of one day) and revokes it once they end.
+The plugin's hooks run on the same token, as a plugin user's hooks share their MCP
+credential: the bench token reads every item namespace the run registered, so a prompt
+with a history cue would recall other items' turns. The server makes only a memory
+namespace a token's default, so a run with a shipped arm registers its namespaces with
+kind `memory`, not `bench`, and the idle-namespace gc leaves them; the run still erases
+each one. The preflight mints a token for the probe namespace and refuses the run when
+its MCP instructions say it has no default namespace or `loom_search` over MCP does not
+search that namespace.
+
+A `memory.search` that names `as_of` or `known_as_of` is sent without the `legs` the
+harness forces on every other one: the server refuses `legs` beside a time field, and a
+read at another time ranks with its own two legs. A refusal that names a forced field
+counts against the harness in the arm's proof, not against the model.
 
 **The data.** LongMemEval-S reads `bench/datasets/longmemeval_s_cleaned.json`
 ([datasets](#third-party-datasets)). BEAM reads its chats from `<OUT>/beam-data`, so a

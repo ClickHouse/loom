@@ -48,15 +48,6 @@ types are read once per process), then again with a request id of its own. A cac
 that expires by time is read again in some requests and not in others, so the op is
 sent again in another fresh org, with the same content, and a file holds the
 statements every such request issued.
-
-A write takes its lease names in waves, and a wave's statements are a line by its
-size. `memory.bulk_set` takes three names for each refusal stripe its entries hash to
-(`fence_names`), and the hash holds the org, so the same entries in another org take
-another number of names and send other waves. The entries cannot differ from org to
-org: a key is part of the text its entry is embedded from, and the statement that
-reads an entry's peers holds its vector. So the agent is picked for each org
-(`_bulk_agent`): under it every entry of the request that is read is on a stripe of
-its own, the most names its entries can take, and every org sends the same waves.
 """
 
 from __future__ import annotations
@@ -78,7 +69,6 @@ import pytest
 from bench.scale_load import WORDS
 from bench.write_parity import shape_counts, shape_lines
 from server.core.ch_statement_text import statement_shape
-from server.memory.store.refusals import fence_names
 from tests import mode_shapes
 from tests.integration._resources import unique_org
 
@@ -99,6 +89,7 @@ WRITES = [
     "memory.amend",
     "memory.delete",
     "memory.delete_version",
+    "memory.apply.delete",
     "memory.bulk_set",
     "memory.promote",
     "memory.demote",
@@ -111,6 +102,7 @@ WRITES = [
 ]
 # A snapshot named for one case of an op, and the op it sends.
 _WIRE_OP = {
+    "memory.apply.delete": "memory.apply",
     "memory.redact.promoted": "memory.redact",
     "memory.set.if_match": "memory.set",
     "memory.set.proposed": "memory.set",
@@ -120,9 +112,6 @@ READS = ["memory.get", "memory.list", "memory.search", "knowledge.get", "knowled
 _NS = "shapes"
 _KEYS = ["first", "second"]
 _BULK_ITEMS = 20
-# The agents `_bulk_agent` tries before it fails: about one in two thousand puts twenty
-# keys on twenty of the policy's stripes.
-_AGENT_CANDIDATES = 100_000
 _PASSAGES = 20
 # The most fresh orgs an op is sent in before its statements are judged, and when the
 # files are rewritten: a statement of a cache that expired drops out of the common set.
@@ -267,6 +256,18 @@ async def _delete_version(call: Call, ident: dict[str, str]) -> list[dict[str, A
     ]
 
 
+async def _apply_delete(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
+    """A delete of one stored key, then of three: each named at the version its set
+    answered, so a line a row sends shows three times."""
+    keys = ["warm", *_KEYS, "third"]
+    rows = await _stored(call, ident, keys)
+    named = [
+        {"memory_key": key, "version": str(r["version"])} for key, r in zip(keys, rows, strict=True)
+    ]
+    body = {**ident, "action": "delete", "reason": "shapes", "dry_run": False}
+    return [{**body, "target": {"rows": part}} for part in (named[:1], named[1:])]
+
+
 async def _erase_user(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
     """Two users who hold the same keys: each body erases one."""
     for user in _ERASED_USERS:
@@ -302,29 +303,8 @@ def _bulk_entries(c: int) -> list[dict[str, str]]:
     ]
 
 
-def _bulk_agent(ident: dict[str, str], keys: list[str]) -> str:
-    """The first agent `bot-<n>` of the org of `ident` under which no two of `keys`
-    share a lease name of the refusal policy, so each is on a stripe of its own. A
-    stripe is a hash of a row's identity: the agent differs from org to org, and the
-    names a request of these keys takes do not differ in number."""
-    for n in range(_AGENT_CANDIDATES):
-        row = {**ident, "agent": f"bot-{n}", "user_id": "-", "session_id": "-"}
-        taken: set[str] = set()
-        for key in keys:
-            names = set(fence_names([{**row, "memory_key": key}]))
-            if not taken.isdisjoint(names):
-                break
-            taken |= names
-        else:
-            return row["agent"]
-    raise AssertionError(
-        f"none of {_AGENT_CANDIDATES} agents puts {len(keys)} keys on a refusal stripe each"
-    )
-
-
 async def _bulk_set(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
     fills_caches, read = _bulk_entries(0), _bulk_entries(1)
-    ident = {**ident, "agent": _bulk_agent(ident, [e["memory_key"] for e in read])}
     await _stored(call, ident, ["seed"])
     return [{**ident, "entries": entries} for entries in (fills_caches, read)]
 
@@ -415,6 +395,7 @@ _BODIES: dict[str, Bodies] = {
     "memory.amend": _amend,
     "memory.delete": _by_key,
     "memory.delete_version": _delete_version,
+    "memory.apply.delete": _apply_delete,
     "memory.bulk_set": _bulk_set,
     "memory.promote": _by_key,
     "memory.demote": _demote,
@@ -450,8 +431,9 @@ _REFRESH_READS = frozenset(
 )
 # The blacklist's version watermark, read at most once a check interval
 # (`blacklist_version_check_interval_seconds`, 2 s), is a ClickHouse-only step under the
-# Postgres authority, so it is flagged: the test waits out the interval before the
-# request it reads, so every write that checks the blacklist sends it.
+# Postgres authority, so it is flagged: a write there learns of a change from its policy
+# generations, and the test waits out the interval before the request it reads, so a
+# write that read the watermark again would send it.
 _WATERMARK = statement_shape(
     "SELECT count() AS n, sum(version) AS s FROM loom.blacklist_version FORMAT Native"
 )
