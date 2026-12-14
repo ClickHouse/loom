@@ -993,8 +993,8 @@ def test_take_up_records_the_visit(server: _Server, capsys: pytest.CaptureFixtur
     assert (code, err) == (0, "")
     assert out.split("\n") == [
         f"Took up support (visit recorded {SEEN_AT}).",
-        "`loom namespace list` shows whether it is in your sessions: a namespace you hold "
-        "no grant on, or one a token inherits, is not.",
+        "`loom namespace list` shows whether it is in your sessions: a memory namespace you "
+        "hold no grant on, or a namespace a token inherits, is not.",
         "",
     ]
     assert server.calls == [(MARK_SEEN, SUPPORT)]

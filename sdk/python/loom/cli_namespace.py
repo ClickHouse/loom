@@ -26,8 +26,8 @@ settings, and writes nothing. `--out FILE` keeps them with the values they were 
 with. `--from FILE` prints the drafts you choose, and with `--apply` sends their ids,
 never a text, so the server applies only a draft it still proposes.
 
-`take-up` records your visit to a namespace you hold a grant on, which puts it in your
-sessions.
+`take-up` records your visit to a namespace, which puts a namespace you hold a grant on
+in your sessions.
 
 Every action takes `--json`, which prints what the server answered, and `--org`,
 `--server` and `--profile`; `loom namespace <action> --help` describes each action.
@@ -102,9 +102,11 @@ _ASSIST_NOTE = (
     "provider; `loom curator mode --help` lists what is sent."
 )
 _TAKEN_UP_NOTE = (
-    "`loom namespace list` shows whether it is in your sessions: a namespace you hold no "
-    "grant on, or one a token inherits, is not."
+    "`loom namespace list` shows whether it is in your sessions: a memory namespace you "
+    "hold no grant on, or a namespace a token inherits, is not."
 )
+# What `set` prints as the stored value of a field the `namespace.get` answer lacks.
+_NOT_SERVED = "(not served)"
 _GUIDE_UNDO = "undo available"
 _CATEGORY_UNDO = "no undo: corrected by registering it again"
 
@@ -254,14 +256,15 @@ _TAKE_UP_DOC = """Take a namespace up: record your visit to it.
   loom namespace take-up support
   loom namespace take-up support --json
 
-A namespace you hold a grant on is in your sessions once you visited it after the
-grant: a session's context pack then reads a memory namespace's guide and pinned
-memories, and the coding plugins' file hook offers a collection's documents that cover
-the file being edited. The command posts `namespace.mark_seen`, which records the
-caller's visit.
+A namespace is in your sessions once you took it up: a session's context pack then
+reads a memory namespace's guide and pinned memories, and the coding plugins' file hook
+offers a collection's documents that cover the file being edited. The command posts
+`namespace.mark_seen`, which records the caller's visit. A visit takes up a namespace
+you hold a grant on, and a collection you reach through the grant of a collection above
+it, of a group or of the org.
 
-The visit does nothing for a namespace you hold no grant on, and nothing for one a
-client token inherits from the person who made it: that person takes it up.
+The visit does nothing for a memory namespace you hold no grant on, and nothing for a
+namespace a client token inherits from the person who made it: that person takes it up.
 `loom namespace list` shows whether the namespace is in your sessions.
 
 `--json` prints the operation's answer.
@@ -554,10 +557,6 @@ def _refused_setting(given: Mapping[str, Any]) -> None:
             )
 
 
-# What `before` holds for a field the `namespace.get` answer lacks.
-_NOT_SERVED = "(not served)"
-
-
 def _changes(
     stored: Mapping[str, Any], given: Mapping[str, Any]
 ) -> tuple[dict[str, tuple[str, Any]], list[str]]:
@@ -826,9 +825,8 @@ def render_applied(answer: Mapping[str, Any], namespace: str, chosen: Sequence[i
     results = _results(answer)
     index = max((len(str(at)) for at in chosen), default=1)
     target = max((len(_line(r.get("target"))) for r in results), default=0)
-    for place, r in enumerate(results):
-        at = str(chosen[place]) if place < len(chosen) else "-"
-        cells = [f"  {at.rjust(index)}  {_line(r.get('target')).ljust(target)}"]
+    for at, r in zip(chosen, results, strict=False):
+        cells = [f"  {str(at).rjust(index)}  {_line(r.get('target')).ljust(target)}"]
         cells.append(_line(r.get("status")))
         if r.get("revision") is not None:
             cells.append(f"revision {_line(r.get('revision'))}")
