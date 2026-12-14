@@ -1987,11 +1987,10 @@ badge whose read fails is hidden.
 
 ### The Review queue
 
-The Review queue's tabs hold the decisions of a namespace that wait for a person.
 Learnings appears only while a learning waits for review, Exceptions only while the
-namespace holds an exception, and Auto-resolved while it holds a retirement or, with a
-notice saying why, when the dashboard cannot read retirements for the caller. The tabs,
-in tab-bar order:
+namespace holds an exception, and Auto-resolved while it holds a retirement from the
+last 30 days or, with a notice saying why, when the dashboard cannot read retirements
+for the caller. The Review queue's tabs, in tab-bar order:
 
 - **Conflicts**: pairs of memories that disagree, each with a suggested decision on
   request, except a sensitive one.
@@ -2009,9 +2008,9 @@ in tab-bar order:
   the preview is skipped until it is previewed again.
 - **Definitions**: the namespace's definitions. For every role, it lists the names whose
   definitions differ, those that need review before those marked as alternatives or
-  allowed. Each name shows its definitions side by side with the team, product or period
-  each applies to and the reason given, which a writer declares in a dialog, and **Scope
-  not valid** on a definition whose stored scope the read does not accept.
+  allowed. Each name shows its definitions side by side, each with the team, product or
+  period it applies to and the reason given, which a writer declares in a dialog, and
+  **Scope not valid** on a definition whose stored scope the read does not accept.
   `/admin/review_queue?tab=definitions&term=<name>` filters them to the one name, with
   **Clear the name filter** above the list. For an admin, **Allow both** on a name whose
   two definitions disagree records with a reason that both apply; this holds until
