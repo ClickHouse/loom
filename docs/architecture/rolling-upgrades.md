@@ -5108,6 +5108,25 @@ full stop covers it.
      `tests/unit/test_run_writers_carry_columns.py` checks that every writer of N carries
      them; the mixed-version gate does not check this rule.
 
+263. **The stale list and check state**: nothing is gated and nothing stored changes.
+     N-1 does not know `knowledge.list`'s `stale`, `repo` and `mine`: it names them in
+     `ignored_args` and lists every document, so a client reads a stale list only from
+     an answer whose `ignored_args` names none of them. N-1 refuses
+     `order: "stale_since"` with 422 `VALIDATION_FAILED`, and N refuses a `stale_since`
+     cursor sent with another order as `CURSOR_ORDER_CHANGED`; a cursor of either order
+     N-1 made reads on N, and N-1 refuses a `repo` list's cursor, which N binds to the
+     repository. N's list rows carry `text_owner`, `marks`, `tracks_code_in`,
+     `steward` and `responsible`, and its answer `checked` and `mine_note`, whatever
+     `fields` names, so a reader never names them in `fields`, which N-1 refuses. N's
+     `knowledge.inspect` answers `anchors`, `repositories` and each listed document's
+     `anchors` and `marks`, and the stewardship item of each `stewardship.list`,
+     `stewardship.get`, `stewardship.assign` and `stewardship.review` answer carries
+     `open_marks`; N-1 serves none of them, and a client reads an absent field as not
+     served. N-1's `namespace.worklist` names `stale_section` in `unknown_kinds`. A
+     reminder N-1 posts has no `stale_sections` and `stale_sections_oldest_days` keys
+     and is not posted for an old mark alone; the week's create key is the same, so the
+     fleet posts one reminder a week either way. A rollback leaves nothing behind.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

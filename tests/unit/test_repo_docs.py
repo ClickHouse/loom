@@ -289,9 +289,10 @@ async def test_the_orientation_pack_appends_the_docs_and_caches_the_listing(monk
         assert namespaces == ["code-kj"]
         return source_access.ReadPlan(org)
 
-    async def run(request, plan):
+    async def run(request, plan, *, living):
         listed.append(request.input.namespace)
         assert plan.org == ORG and not plan.marked
+        assert not living  # the docs section serves no marks: none are read
         return SimpleNamespace(
             output=SimpleNamespace(
                 rows=[
@@ -400,7 +401,7 @@ async def test_the_repositorys_document_list_leaves_file_documents_out(monkeypat
     async def prepare(org, namespaces):
         return source_access.ReadPlan(org)
 
-    async def run(request, plan):
+    async def run(request, plan, *, living):
         left_out = set(request.input.tags_none)
         asked.append(list(request.input.tags_none))
         rows = [doc for doc in stored if left_out.isdisjoint(doc.tags)]

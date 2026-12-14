@@ -1,9 +1,7 @@
 import {
   forwardRef,
   type HTMLAttributes,
-  type MouseEvent,
   type MouseEventHandler,
-  type ReactNode,
   useEffect,
   useId,
   useMemo,
@@ -15,7 +13,6 @@ import { Button } from "@clickhouse/click-ui/Button";
 import { ButtonGroup } from "@clickhouse/click-ui/ButtonGroup";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { Icon } from "@clickhouse/click-ui/Icon";
-import { Link } from "@clickhouse/click-ui/Link";
 import {
   ApiError,
   compareRevisions,
@@ -30,16 +27,16 @@ import {
   type RevisionRunsResponse,
   type RevisionRunsRevision,
 } from "../api";
+import { PageLink } from "../components/PageLink";
 import { Chip, ExternalLink, ListTime, Loading, SectionHeading, Unavailable } from "../components/ui";
 import { docsUrl } from "../lib/docsLinks";
 import { fmtDuration } from "../lib/duration";
 import { errorLine } from "../lib/errorWords";
 import { useFold } from "../lib/folds";
 import { fmtInt } from "../lib/format";
-import { isModifiedClick } from "../lib/graphLink";
 import { isOpAbsent } from "../lib/opAbsent";
 import { runNamespaces } from "../lib/runNamespaces";
-import { navigationHref, useIdentity, useStore, type View } from "../lib/state";
+import { useIdentity, useStore } from "../lib/state";
 import { useOpReason } from "../lib/useOpReason";
 import { usd } from "../lib/usd";
 
@@ -618,36 +615,6 @@ function RevisionRows({
         </td>
       </tr>
     </>
-  );
-}
-
-/** A link to a page of the dashboard in `namespace`: a plain click moves there, a modified
- *  one (a new tab or window) is the browser's. */
-function PageLink({
-  view,
-  query,
-  namespace,
-  children,
-}: {
-  view: View;
-  query: Record<string, string>;
-  namespace: string;
-  children: ReactNode;
-}) {
-  const navigate = useStore((s) => s.navigate);
-  return (
-    <Link
-      href={navigationHref(view, query, namespace)}
-      size="sm"
-      weight="mono"
-      onClick={(e: MouseEvent) => {
-        if (isModifiedClick(e)) return;
-        e.preventDefault();
-        navigate(view, { query, namespace });
-      }}
-    >
-      {children}
-    </Link>
   );
 }
 

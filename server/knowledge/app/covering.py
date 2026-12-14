@@ -592,22 +592,9 @@ async def covering_rows(
 def _checked_out(answer: CoveringAnswer, ref: str) -> CheckStateOut:
     repo, state = answer.repo, answer.checked
     if repo is None or state is None:
-        unknown = CheckView(
-            repo_label=ref,
-            state="not_checked",
-            reason="unknown",
-            checked_commit="",
-            lag_s=0,
-            error="",
-            documents_off=False,
-            anchored=False,
-            repo_id="",
-            readable=False,
-        )
-        return marks_read.check_out(unknown)
-    view = marks_read.check_view(state, repo.code_namespace, readable=True)
+        return marks_read.check_out(marks_read.unknown_check(ref))
     return marks_read.check_out(
-        view, name=repo.name, code_namespace=repo.code_namespace, indexed_head=state.indexed_head
+        marks_read.check_view(state, repo.code_namespace, readable=True, name=repo.name)
     )
 
 

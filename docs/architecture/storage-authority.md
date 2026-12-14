@@ -529,7 +529,8 @@ sequenceDiagram
     W->>P: read the head (memory_current)
     W->>P: capture generations (published watermark)
     W->>W: embed
-    W->>C: peer rows and verdict
+    W->>C: peer scan (nearest vectors)
+    W->>P: the peers' heads, then the verdict
     W->>P: commit: refusal locks, erasure and refusal checks, generation lock, gap check, head recheck, head + revision + delivery + idempotency
     P-->>W: committed (seq, lease token 1)
     W->>B: rows, audit rows, search document (the write answers)
@@ -550,7 +551,13 @@ sequenceDiagram
    Under this authority `memory.set` fetches its peer rows itself
    (`conflicts.peer_rows`: the writer's peers in `_writer_scope`, its user's rows when it
    names one, and every pinned one)
-   and passes them to `check_on_commit`, so a later round can add to them.
+   and passes them to `check_on_commit`, so a later round can add to them. ClickHouse
+   ranks the namespace's vectors; the rows of the peers in the writer's scope are then
+   read from their heads (`pg_memory.heads_by_keys`), not from `loom.memory`, which
+   trails them. The pinned peers outside that scope are ranked by a statement that
+   joins their `loom.memory` rows to their vectors, and a read that passes 2,048 vectors
+   without enough live peers takes the one-statement join, as under ClickHouse. A head
+   that moved after the capture is a revision of the gap the commit examines (below).
 4. **Commit.** A commit by a writer who is not a person whose rows the whole namespace
    would be served first takes the organisation's policy generations
    (`pg_memory.policy_generations`, unless the write's admission already holds them),

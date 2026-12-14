@@ -27549,6 +27549,30 @@
      ],
      "mutually_exclusive": [],
      "arguments": []
+    },
+    "learnings": {
+     "prog": "loom learnings",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": false,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": []
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": []
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": []
     }
    },
    "aliases_of": {
@@ -27647,7 +27671,8 @@
     "docs": "loom docs",
     "agent-use": "loom agent-use",
     "suites": "loom suites",
-    "definitions": "loom definitions"
+    "definitions": "loom definitions",
+    "learnings": "loom learnings"
    },
    "choices_help": [
     {
@@ -28129,6 +28154,11 @@
      "dest": "definitions",
      "help": "List the names whose definitions in a namespace differ, and record by hash that two both apply or that they disagree, or withdraw that record (`loom definitions --help`).",
      "metavar": "definitions"
+    },
+    {
+     "dest": "learnings",
+     "help": "List the candidates that wait for review in a namespace, read one whole, and accept, reject or rewrite it, a curator's draft by the hash of the text read (`loom learnings --help`).",
+     "metavar": "learnings"
     }
    ]
   }

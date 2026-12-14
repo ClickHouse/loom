@@ -1,13 +1,21 @@
 ---
-title: Self-hosted agent memory on ClickHouse
-description: Evaluate self-hosted agent memory for coding agents. Verify local semantic recall and query decision history and writer provenance with SQL.
+title: "ClickHouse Loom: self-hosted memory for coding agents"
+description: Run ClickHouse Loom on your own infrastructure. Agent memory, documents and the code index stay in ClickHouse, and a SQL reader can see who wrote a decision.
 seo:
-  title: Self-hosted agent memory with SQL
+  title: "ClickHouse Loom: self-hosted memory for coding agents"
 ---
 
-# Self-hosted agent memory on ClickHouse
+# ClickHouse Loom: self-hosted memory for coding agents
 
-Loom runs on your own infrastructure, with Docker or on Kubernetes with its Helm chart, and
+ClickHouse Loom is the memory to run yourself when the memories, documents and code index have to stay on infrastructure you operate, in ClickHouse, and a SQL reader has to see who wrote a row.
+
+## Short answer
+
+Use ClickHouse Loom when you want Docker or Kubernetes, ClickHouse OSS or ClickHouse Cloud, and SQL over the same tables the agents search. One person on one machine, with no Docker, is [Loom Lite](loom-lite.md). That package is not on PyPI yet. A team deployment is this server.
+
+On the measured fixture, after the indexed function changed, the original lesson came back `changed` with the commit that changed it, and a SQL reader retrieved the writer of a correction. [Three setups on one repository](../guides/self-hosted-memory-setups.md#three-setups-on-the-same-repository). That is one repository, not a recall score. Conversational recall numbers are on the [results](../benchmarks/results.md) page and are not a measure of self-hosting.
+
+ClickHouse Loom runs on your own infrastructure, with Docker or on Kubernetes with its Helm chart, and
 stores agent memory, documents, conversations and code indexes as tables in ClickHouse. A
 deployment can choose Postgres at first boot for live memory and knowledge state. Loom's
 stores and model providers are separate deployment choices. What your agents remember

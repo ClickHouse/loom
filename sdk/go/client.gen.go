@@ -38,6 +38,12 @@ type AnalysisColumn = wire.AnalysisColumn
 // AnchorOut is a model used by Loom operations.
 type AnchorOut = wire.AnchorOut
 
+// AnchorStateCount is a model used by Loom operations.
+type AnchorStateCount = wire.AnchorStateCount
+
+// AnchorTotals is a model used by Loom operations.
+type AnchorTotals = wire.AnchorTotals
+
 // AnchorWarningOut is a model used by Loom operations.
 type AnchorWarningOut = wire.AnchorWarningOut
 
@@ -2477,6 +2483,9 @@ type MarkOut = wire.MarkOut
 // MarkRef is a model used by Loom operations.
 type MarkRef = wire.MarkRef
 
+// MarkTrendDay is a model used by Loom operations.
+type MarkTrendDay = wire.MarkTrendDay
+
 // MemoryAgentsListInput is the request to memory.agents_list.
 type MemoryAgentsListInput = wire.MemoryAgentsListInput
 
@@ -3961,6 +3970,9 @@ type RelatedGrepEvidence = wire.RelatedGrepEvidence
 
 // ReplacedMemory is a model used by Loom operations.
 type ReplacedMemory = wire.ReplacedMemory
+
+// RepoAnchorTotals is a model used by Loom operations.
+type RepoAnchorTotals = wire.RepoAnchorTotals
 
 // RepoGroup is a model used by Loom operations.
 type RepoGroup = wire.RepoGroup

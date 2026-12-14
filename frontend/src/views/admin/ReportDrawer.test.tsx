@@ -2,6 +2,7 @@ import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { MyNamespaceEntry, WhoAmI } from "../../api";
+import { listCorrections } from "../../api/corrections";
 import { getReport, listReports, type ReportDetail } from "../../api/reports";
 import { ApiError } from "../../lib/errors";
 import { resetNamespaceRoleCache } from "../../lib/namespaceRole";
@@ -10,6 +11,8 @@ import { ReportDrawer } from "./ReportDrawer";
 import { ReportsPanel } from "./Reports";
 
 vi.mock("../../api/reports", () => ({ listReports: vi.fn(), getReport: vi.fn(), submitReport: vi.fn() }));
+// The opened report lists its corrections: none, unless a case says otherwise.
+vi.mock("../../api/corrections", () => ({ listCorrections: vi.fn() }));
 vi.mock("../../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api")>()),
   listMine: vi.fn(async () => []),
@@ -99,6 +102,8 @@ beforeEach(() => {
   resetNamespaceRoleCache();
   vi.mocked(listReports).mockReset();
   vi.mocked(getReport).mockReset();
+  vi.mocked(listCorrections).mockReset();
+  vi.mocked(listCorrections).mockResolvedValue({ items: [] });
   onClose.mockReset();
   onOpen.mockReset();
   vi.mocked(listReports).mockResolvedValue({ reports: [report("rep-1"), report("rep-2")] });
@@ -445,6 +450,39 @@ describe("one problem report", () => {
     expect(query("report")).toBe("rep-2");
     expect(window.history.length).toBe(entries);
     expect(vi.mocked(getReport).mock.calls.map(([, reportId]) => reportId)).toEqual(["rep-1", "rep-2"]);
+  });
+
+  // Fails when the section is missing, sits elsewhere in the report, is not read for the
+  // report on screen, or asks for more than its 20 rows.
+  it("shows the corrections section between the related reports and the decision", async () => {
+    const dialog = await open({ state: "dismissed", reason: "The window is right.", related: ["rep-2"] });
+    const headings = within(dialog)
+      .getAllByRole("heading", { level: 3 })
+      .map((heading) => heading.textContent);
+    const at = headings.indexOf("Corrections");
+    expect(headings.slice(at - 1, at + 2)).toEqual(["Related reports", "Corrections", "What was decided"]);
+    expect(await within(dialog).findByText("No correction was opened on this report.")).toBeVisible();
+    expect(vi.mocked(listCorrections).mock.calls.map(([scope, opts]) => [scope, opts.ask, opts.limit])).toEqual([
+      [SCOPE, { report_id: "rep-1" }, 20],
+    ]);
+  });
+
+  // Fails when the run or a run reference is text, links elsewhere than the run in this
+  // namespace, or a reference no page opens becomes a link.
+  it("links the run and a run reference to the Runs page", async () => {
+    const dialog = await open({ run_id: "r-7", evidence: ["run:r-9", "gap:g-1", "reflection:r-9"] });
+    const runs = within(dialog)
+      .getAllByRole("link")
+      .map((link) => [link.textContent, new URL(link.getAttribute("href") ?? "", window.location.origin)] as const)
+      .filter(([, to]) => to.searchParams.has("run"));
+    expect(
+      runs.map(([text, to]) => [text, to.pathname, to.searchParams.get("run"), to.searchParams.get("namespace")]),
+    ).toEqual([
+      ["run:r-9", "/runs", "r-9", "team"],
+      ["r-7", "/runs", "r-7", "team"],
+    ]);
+    for (const reference of ["gap:g-1", "reflection:r-9"])
+      expect(within(dialog).getByText(reference).closest("a")).toBeNull();
   });
 
   // Fails when a report that is not there, or not the caller's, opens a dialog or says which
