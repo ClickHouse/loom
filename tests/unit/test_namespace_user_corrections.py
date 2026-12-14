@@ -20,6 +20,7 @@ from server.identity.api.models import (
 from server.identity.app import namespace as h
 from server.identity.app import user_corrections_switch as switch
 from server.identity.app.namespace_autoregister import AUTO_REGISTER_TAG
+from server.knowledge.api.models_anchors import DocumentRulesOut
 from server.memory.domain import user_corrections as uc
 from tests.unit.test_namespace_curator_mode import _Reads, _stored
 from tests.unit.test_namespace_register_preserve import _CH, _existing
@@ -155,7 +156,11 @@ async def test_get_and_list_return_column(monkeypatch: pytest.MonkeyPatch) -> No
     async def _every_collection(org: str) -> tuple[str, dict[str, Any]]:
         return "", {}
 
+    async def _no_rules(org: str, namespace: str) -> DocumentRulesOut:
+        return DocumentRulesOut(namespace=namespace)
+
     monkeypatch.setattr("server.memory.app.namespace_types.list_type_configs", _no_types)
+    monkeypatch.setattr(h.document_rules, "served_of", _no_rules)
     monkeypatch.setattr(h.namespace_guides, "summaries", _no_guide)
     monkeypatch.setattr("server.auth.context.collection_clause", _every_collection)
     for stored, served in ((None, None), (0, False), (1, True)):
