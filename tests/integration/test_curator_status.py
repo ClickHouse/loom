@@ -93,7 +93,7 @@ NO_REPORTS: dict[str, Any] = {
     "not_listed": 0,
     "unavailable": "",
 }
-# The `flagged` section with no finding and a successful read of the corrections.
+# The `flagged` section with no finding, which also carries the open reports.
 NO_FLAGGED: dict[str, Any] = {
     **NO_FINDINGS,
     "reports": NO_REPORTS,
