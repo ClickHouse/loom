@@ -1659,7 +1659,7 @@ export function attributeHook(payload) {
   };
   armSendGate(payload);
   // The status check compares Codex's tool hold with the Loom tool calls that
-  // ran, and its start hook with the prompts that found no session record.
+  // ran, and its start hook with the first prompt of a session with no record.
   noteToolRan(process.argv[2] || "", payload.tool_name, hookClient());
   notePromptUnrecorded(process.argv[2] || "", payload.session_id, hookClient());
   return payload;

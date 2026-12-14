@@ -191,18 +191,20 @@ attention line shown weekly, per server, org and namespace: when it was shown, w
 count or a version. It holds no prompt or memory content
 ([needs attention at session start](#needs-attention-at-session-start)).
 
-The [off-the-record switches](#off-the-record) keep three more kinds of file, none with
+The [off-the-record switches](#off-the-record) keep four more kinds of file, none with
 prompt or memory content, each mode 0600. `~/.loom/state/sessions/<hash>.json`, one per
 session, holds its off spans, its transcript path, the session it continues, the time
 before which its history was copied, a pending `loom: no-recall` and a hash of the text
 typed after each `loom: on-record`. One whose session never went off is removed after 90
 days untouched; one that ever went off stays until you remove it. Under Codex,
-`~/.loom/state/hooks/` holds one empty file per hook script and event, and one for the
-last Loom tool call, whose times tell `loom-status` which hooks Codex has run; they stay
-until you remove them. Where a session's record cannot be written,
-`loom-offhold-<hash>.hold.json` in the system temp directory holds the session ID, the
-transcript path and the off spans. `loom: on-record` removes it; otherwise the
-stale-state sweep removes it once it is a day old and the transcript it names is gone,
+`~/.loom/state/hooks/` holds one empty file per hook script and event, one for the last
+Loom tool call and one for the last session whose first prompt found no record, whose
+times tell `loom-status` which hooks Codex has run; they stay until you remove them. Such
+a session also has an empty `loom-unrecorded-<hash>` file in the system temp directory,
+which the stale-state sweep removes a day after its last prompt. Where a session's record
+cannot be written, `loom-offhold-<hash>.hold.json` in the system temp directory holds the
+session ID, the transcript path and the off spans. `loom: on-record` removes it; otherwise
+the stale-state sweep removes it once it is a day old and the transcript it names is gone,
 and always after 90 days.
 
 In a checkout that configures pytest, one more file in that directory, mode 0600, holds

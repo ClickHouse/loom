@@ -99,47 +99,87 @@ test("a Loom tool call the tool hold did not run before names the hold", (t) => 
   assert.equal(untrustedHooks({ client: "codex", wiring: CODEX_HOOKS, env, now }).grade, "PASS");
 });
 
-test("only a Codex prompt of a session with no record marks it", (t) => {
+test("only a Codex prompt of a session with no record marks it, once a session", (t) => {
   const env = home(t);
-  const now = Date.now();
+  const opts = { env, now: Date.now(), tmp: env.HOME };
   const mark = marker(env, "loom-session-unrecorded");
-  writeDurable(durablePath("sessions", "started", { env }), newRecord({ session_id: "started" }, now, "codex"));
+  writeDurable(durablePath("sessions", "started", { env }), newRecord({ session_id: "started" }, opts.now, "codex"));
   // A record it cannot read is no sign that the start hook did not run.
   fs.writeFileSync(durablePath("sessions", "torn", { env }), "{");
-  notePromptUnrecorded("UserPromptSubmit", "unstarted", "claude-code", { env, now });
-  notePromptUnrecorded("PostToolUse", "unstarted", "codex", { env, now });
-  for (const sid of ["started", "torn", ""]) notePromptUnrecorded("UserPromptSubmit", sid, "codex", { env, now });
+  notePromptUnrecorded("UserPromptSubmit", "unstarted", "claude-code", opts);
+  notePromptUnrecorded("PostToolUse", "unstarted", "codex", opts);
+  for (const sid of ["started", "torn", ""]) notePromptUnrecorded("UserPromptSubmit", sid, "codex", opts);
   assert.equal(fs.existsSync(mark), false);
-  notePromptUnrecorded("UserPromptSubmit", "unstarted", "codex", { env, now });
+  notePromptUnrecorded("UserPromptSubmit", "unstarted", "codex", opts);
   assert.equal(fs.existsSync(mark), true);
+  const old = new Date(opts.now - 2 * HOUR);
+  fs.utimesSync(mark, old, old);
+  notePromptUnrecorded("UserPromptSubmit", "unstarted", "codex", opts);
+  assert.ok(Math.abs(fs.statSync(mark).mtimeMs - old.getTime()) < 2, "a later prompt of the session leaves the mark");
+  notePromptUnrecorded("UserPromptSubmit", "other", "codex", opts);
+  assert.ok(fs.statSync(mark).mtimeMs > old.getTime(), "another session's first prompt moves it");
 });
 
-/** Run the prompt hook Codex starts first for a prompt of session `sid`, under `env`'s home. */
-function promptHook(env, sid) {
-  const script = fileURLToPath(new URL("../hooks/loom-session-switch.mjs", import.meta.url));
-  const run = spawnSync(process.execPath, [script, "UserPromptSubmit", "codex"], {
-    env: hostEnv({ PATH: process.env.PATH, HOME: env.HOME, TMPDIR: env.HOME, LOOM_BASE_URL: "http://127.0.0.1:9" }),
-    input: JSON.stringify({ hook_event_name: "UserPromptSubmit", session_id: sid, prompt: "fix the bug" }),
+test("the start hook is named when it has not run since a session's first prompt with no record", (t) => {
+  const env = home(t);
+  const now = Date.now();
+  const opts = { env, now, tmp: env.HOME };
+  for (const script of PROMPT_SCRIPTS) ranAt(env, script, now - HOUR / 2);
+  const row = () => untrustedHooks({ client: "codex", wiring: CODEX_HOOKS, env, now });
+  notePromptUnrecorded("UserPromptSubmit", "early", "codex", opts);
+  const mark = marker(env, "loom-session-unrecorded");
+  fs.utimesSync(mark, new Date(now - 3 * HOUR), new Date(now - 3 * HOUR));
+  // Trusted once and untrusted by a plugin update: its old marker stays.
+  ranAt(env, "loom-session-start.mjs", now - 5 * HOUR, "SessionStart");
+  assert.equal(
+    row().detail,
+    "Codex has not run 1 Loom hook(s) here: loom-session-start. Trust them in /hooks; until then a loom: switch may not take effect.",
+  );
+  // It ran with that prompt, within the skew: nothing is wrong.
+  ranAt(env, "loom-session-start.mjs", now - 3.5 * HOUR, "SessionStart");
+  assert.equal(row().grade, "PASS");
+  // Trusted since: the session, started before, prompts again with no record.
+  ranAt(env, "loom-session-start.mjs", now - 2 * HOUR, "SessionStart");
+  notePromptUnrecorded("UserPromptSubmit", "early", "codex", opts);
+  assert.equal(row().grade, "PASS");
+});
+
+/** Run hook `script` as Codex starts it for `event`, with `payload`, under
+ *  `env`'s home, with no server. */
+function codexHook(env, script, event, payload) {
+  const file = fileURLToPath(new URL(`../hooks/${script}`, import.meta.url));
+  const run = spawnSync(process.execPath, [file, event, "codex"], {
+    cwd: env.HOME,
+    env: hostEnv({
+      PATH: process.env.PATH,
+      HOME: env.HOME,
+      TMPDIR: env.HOME,
+      LOOM_BASE_URL: "http://127.0.0.1:9",
+      LOOM_INJECT_CONTEXT: "false",
+    }),
+    input: JSON.stringify({ hook_event_name: event, cwd: env.HOME, ...payload }),
     timeout: 20000,
   });
   assert.equal(run.status, 0, String(run.stderr));
 }
 
-test("a prompt whose session has no record names the start hook, which writes it before a session's first prompt", (t) => {
+test("a session's first prompt finds the record its start hook wrote; one with no record names the start hook", (t) => {
   const env = home(t);
   const now = Date.now();
+  const row = () => untrustedHooks({ client: "codex", wiring: CODEX_HOOKS, env });
+  const prompt = (sid) =>
+    codexHook(env, "loom-session-switch.mjs", "UserPromptSubmit", { session_id: sid, prompt: "fix the bug" });
   for (const script of PROMPT_SCRIPTS.slice(1)) ranAt(env, script, now - HOUR / 2);
-  writeDurable(durablePath("sessions", "started", { env }), newRecord({ session_id: "started" }, now, "codex"));
-  promptHook(env, "started");
-  assert.equal(untrustedHooks({ client: "codex", wiring: CODEX_HOOKS, env }).grade, "PASS");
-  promptHook(env, "unstarted");
-  const row = untrustedHooks({ client: "codex", wiring: CODEX_HOOKS, env });
-  assert.equal(row.grade, "WARN");
-  assert.equal(
-    row.detail,
-    "Codex has not run 1 Loom hook(s) here: loom-session-start. Trust them in /hooks; until then a loom: switch may not take effect.",
-  );
-  // The start hook ran with that prompt: nothing is wrong.
-  ranAt(env, "loom-session-start.mjs", Date.now(), "SessionStart");
-  assert.equal(untrustedHooks({ client: "codex", wiring: CODEX_HOOKS, env }).grade, "PASS");
+  codexHook(env, "loom-session-start.mjs", "SessionStart", { session_id: "started", source: "startup" });
+  prompt("started");
+  assert.equal(fs.existsSync(marker(env, "loom-session-unrecorded")), false);
+  assert.equal(row().grade, "PASS");
+  // The start hook last ran two hours ago; this session's start did not run it.
+  const start = marker(env, "loom-session-start.mjs", "SessionStart");
+  fs.utimesSync(start, new Date(now - 2 * HOUR), new Date(now - 2 * HOUR));
+  prompt("unstarted");
+  assert.match(row().detail, /here: loom-session-start\./);
+  // It runs for that session at its resume: nothing is wrong.
+  codexHook(env, "loom-session-start.mjs", "SessionStart", { session_id: "unstarted", source: "resume" });
+  assert.equal(row().grade, "PASS");
 });

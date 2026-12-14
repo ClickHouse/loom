@@ -9,17 +9,21 @@
 // a marker for each, so a session that has not ended yet warns of nothing.
 // The tool hold runs only before a Loom tool call, so a PostToolUse hook
 // that sees one marks it, and the hold is compared with that mark. The
-// start hook runs once a session, before its first prompt, and writes the
-// session's record, so a prompt hook that finds no record marks it, and the
-// start hook is compared with that mark.
+// start hook runs with a session's first prompt and writes the session's
+// record, so a prompt hook that finds no record marks it, and the start hook
+// is compared with that mark. Only the session's first such prompt marks: a
+// session started before the hooks were trusted has no record until it
+// resumes or compacts, and its later prompts say nothing of a start hook
+// that has run since.
 
 import fs from "node:fs";
+import os from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import { durablePath, readDurable } from "./durable-state.mjs";
 import { isLoomTool } from "./mentor-hint.mjs";
-import { touchPrivateFile, writePrivateFile } from "./tmp-state.mjs";
+import { sessionStatePath, touchPrivateFile, writePrivateFile } from "./tmp-state.mjs";
 
 const TOUCH_EVERY_MS = 10 * 60 * 1000;
 const RECENT_MS = 7 * 24 * 3600 * 1000;
@@ -56,12 +60,25 @@ export function noteToolRan(event, toolName, client, opts) {
   if (event === "PostToolUse" && isLoomTool(toolName)) noteHookRan(LOOM_CALL, event, client, opts);
 }
 
-/** Under Codex, mark a prompt whose session has no record: `event` is
- *  UserPromptSubmit and the start hook did not run for `sessionId`. */
-export function notePromptUnrecorded(event, sessionId, client, opts = {}) {
+/** Under Codex, mark the first prompt of a session that has no record:
+ *  `event` is UserPromptSubmit and the start hook did not run for
+ *  `sessionId`. A flag in `tmp` keeps the session's later prompts from
+ *  marking; each of them touches it, so the stale-state sweep leaves it. */
+export function notePromptUnrecorded(
+  event,
+  sessionId,
+  client,
+  { env = process.env, now = Date.now(), tmp = os.tmpdir() } = {},
+) {
   if (client !== "codex" || event !== "UserPromptSubmit" || !sessionId) return;
-  if (readDurable(durablePath("sessions", sessionId, { env: opts.env ?? process.env })).state === "missing") {
-    noteHookRan(NO_RECORD, event, client, opts);
+  if (readDurable(durablePath("sessions", sessionId, { env })).state !== "missing") return;
+  const seen = sessionStatePath("unrecorded", sessionId, { ext: "", tmp });
+  if (touchPrivateFile(seen)) return;
+  noteHookRan(NO_RECORD, event, client, { env, now });
+  try {
+    writePrivateFile(seen, "");
+  } catch {
+    /* no flag: the next prompt marks again, as this one did */
   }
 }
 
@@ -93,7 +110,7 @@ const scriptsOf = (groups) =>
  * The status check's `hooks` row under Codex, from its hooks.json (`wiring`):
  * WARN naming the scripts that have not run since the others of their event
  * did, the tool hold when a Loom tool ran since it last did, or the start
- * hook when a prompt found its session with no record since it last ran, or
+ * hook when a session's first prompt found no record since it last ran, or
  * that no Loom hook ran at all; PASS when every one has; null when the
  * markers are too old to tell or this is not Codex.
  */

@@ -287,9 +287,11 @@ Each Codex hook touches a marker per script and event under `~/.loom/state/hooks
 `loom-status` compares the markers of the scripts one event starts together and warns
 about one that has not run since its neighbours did. The tool hold runs only before a
 Loom tool call, so a PostToolUse hook that sees one marks it, and `loom-status` warns when
-the hold has not run since. The start hook runs before a session's first prompt and
-writes its record, so a prompt hook that finds the session with no record marks it, and
-`loom-status` warns when the start hook has not run since.
+the hold has not run since. The start hook runs with a session's first prompt and writes
+its record, so a prompt hook that finds the session with no record marks that prompt, and
+`loom-status` warns when the start hook has not run since. A later prompt of the session
+leaves the mark: a session started before the hooks were trusted has no record until it
+resumes or compacts.
 
 The agent hears it too: the prompt hook answers every `off-record`, `on-record` and
 `no-recall` switch that reaches the agent with text starting `Loom:` or `Loom could not`
