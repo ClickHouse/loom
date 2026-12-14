@@ -142,6 +142,30 @@ class Note:
     changes: tuple[Change, ...]
 
 
+class KeepArgs(NamedTuple):
+    """The arguments of the `memory.link` re-affirm that keeps a row resting on its
+    upstream, in the row's namespace."""
+
+    namespace: str
+    from_key: str
+    to_key: str
+    relation: str
+    successor_key: str | None
+
+
+def keep_args(namespace: str, note: Note) -> KeepArgs:
+    """The re-affirm that settles `note`'s edge: moved to the successor of the newest of
+    its changed rows that was replaced at another key, if any was."""
+    moved = [
+        c.successor
+        for c in sorted(note.changes, key=lambda c: c.changed_at, reverse=True)
+        if c.successor is not None and c.successor.memory_key != note.edge.to_key
+    ]
+    edge = note.edge
+    successor = moved[0].memory_key if moved else None
+    return KeepArgs(namespace, edge.from_key, edge.to_key, edge.relation, successor)
+
+
 def watches_upstream(relation: str, from_key: str, run_id: str) -> bool:
     """An edge of `relation` from `from_key`, written under `run_id`, raises notes: a
     watched relation, and not the reflection `run.complete` writes for its run."""
@@ -279,6 +303,34 @@ def lineage(
             if v.stamped_at < mark.stamped_at
         ]
         out = before + [replace(mark, moved_from=None), *out[marked + 1 :]]
+    return out
+
+
+def moved_out(states: Sequence[Version]) -> str:
+    """The id of the row a departed row names in `duplicate_of`, where a move retired it
+    for the row it wrote, or a dedup for a canonical; "" for a row still standing."""
+    head = states[-1]
+    return "" if standing(head) else head.duplicate_of
+
+
+def rows_at(
+    key: str, by_key: Mapping[str, Mapping[str, Sequence[Version]]]
+) -> dict[str, list[Version]]:
+    """The rows an edge into `key` rests on, by memory id, each with its history across
+    moves (`lineage`): every row at `key`, a row moved out of the key standing as the row
+    the move wrote, under its new key, through up to `LINEAGE_HOPS` moves. A move is a
+    departed row's `duplicate_of` naming a row whose marker names it back; a dedup's is
+    not, and reads as the row leaving."""
+    by_id = {mid: states for rows in by_key.values() for mid, states in rows.items()}
+    out: dict[str, list[Version]] = {}
+    for states in by_key.get(key, {}).values():
+        row = states
+        for _ in range(LINEAGE_HOPS):
+            dest = by_id.get(moved_out(row), ())
+            if not any(v.moved_from == (row[-1].memory_id, row[-1].memory_key) for v in dest):
+                break
+            row = dest
+        out[row[-1].memory_id] = lineage(row, by_key)
     return out
 
 

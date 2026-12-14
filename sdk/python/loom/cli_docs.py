@@ -10,6 +10,7 @@
   loom docs confirm docs/specs/auth.md --repo widgets --section 'Token validation' \\
       --seen a1b2c3d4e5f6 --note "the change kept the token check"
   loom docs enable --repo widgets
+  loom docs recheck-hidden --namespace team --apply
 
 Every command acts in `--namespace` (default: the first namespace of your token, as
 `loom call` reads it). `--repo` names a repository by its code namespace, owner/name,
@@ -172,9 +173,35 @@ CLI_TEXT: Mapping[str, str] = {
     "cli.confirm_commit_what.body": "changed only bodies",
     "cli.confirm_commit_what.returned": "changed code that is now back as the text describes it",
     "cli.files.ls_stopped": "loom docs ls: stopped after {n} entries; list a deeper prefix",
+    "cli.files.replaced": "loom docs cat: {address}: replaced by {replacer}: read that one instead",
+    "cli.files.replaced_unreadable": (
+        "loom docs cat: {address}: replaced by a document you cannot read"
+    ),
     "cli.files.grep_stopped": (
         "loom docs grep: stopped after {n} lines; narrow the pattern or the prefix, or raise "
         "--limit"
+    ),
+    "cli.hidden.counts": "{namespace}: {n} not checked ({m} with a stored original, {k} without)",
+    "cli.hidden.effect": (
+        "With --apply each document with a stored original is re-extracted from it. One "
+        "whose extracted text differs from its live revision is reported as text_changed and "
+        "left as it is: nothing is published, no mark is raised, no draft is outdated. "
+        "Documents without a stored original stay not checked."
+    ),
+    "cli.hidden.skipped": "{namespace}: skipped ({message})",
+    "cli.hidden.unread": (
+        "{namespace}: the server could not count the documents not checked; run it again"
+    ),
+    "cli.hidden.replaced": (
+        "the last run's progress file is replaced; --resume continues it instead"
+    ),
+    "cli.hidden.progress": (
+        "{namespace}: {done} documents: {checked} checked, {text_changed} text_changed, "
+        "{no_original} no_original, {gone} gone, {conflict} conflict, {failed} failed"
+    ),
+    "cli.hidden.left": (
+        "{namespace}: still not checked: {n} ({k} without a stored original, {t} whose text "
+        "changed: ingest them again to publish the new text)"
     ),
 }
 # The address form that names a document's namespace: namespace names never hold '/'.
@@ -203,7 +230,7 @@ class Stop(Exception):
 
 
 def add_parser(sub: Any) -> None:
-    from loom import cli_docs_covering, cli_docs_files, cli_docs_marks
+    from loom import cli_docs_covering, cli_docs_files, cli_docs_hidden, cli_docs_marks
 
     p = sub.add_parser(
         "docs",
@@ -233,6 +260,7 @@ def add_parser(sub: Any) -> None:
     cli_docs_marks.add_confirm_parser(actions, common)
     cli_docs_covering.add_covering_parser(actions, common)
     _add_enable_parser(actions, common)
+    cli_docs_hidden.add_parser(actions, common)
 
 
 def add_command(
@@ -283,7 +311,7 @@ def positive(text: str) -> int:
 
 def run(args: argparse.Namespace, base_url: str | None) -> int:
     """Run one `loom docs` command; its exit code."""
-    from loom import cli_docs_covering, cli_docs_files, cli_docs_marks
+    from loom import cli_docs_covering, cli_docs_files, cli_docs_hidden, cli_docs_marks
 
     commands: dict[str, tuple[Runner, Done]] = {
         "ls": (cli_docs_files.run_ls, "listed"),
@@ -293,6 +321,7 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
         "confirm": (cli_docs_marks.run_confirm, "changed"),
         "covering": (cli_docs_covering.run_covering, "listed"),
         "enable": (run_enable, "changed"),
+        "recheck-hidden": (cli_docs_hidden.run_recheck, "changed"),
     }
     runner, done = commands[args.action]
 

@@ -1120,6 +1120,7 @@ async def _services(ch: RecordingCH, c: dict[str, Any]) -> None:
     from server.memory.app import entity_communities as EC
     from server.memory.app import entity_resolution as ER
     from server.memory.app import extraction_queue as EQ
+    from server.memory.app import identity as IDN
     from server.memory.app import namespace_retrieval_defaults as RD
     from server.memory.app import procedure_ledger as PL
     from server.memory.app import projection_failures as PF
@@ -1189,7 +1190,10 @@ async def _services(ch: RecordingCH, c: dict[str, Any]) -> None:
     # a tested namespace whose read found no pair: the probe, then the removal
     await EC.has_pass(ch, ORG, NS)
     await EC.retire_passes(ch, ORG, NS)
-    await ER.lookup_canonical_entities(ch, org=ORG, namespaces=[NS], entity_texts=["Nate"])
+    # a name-matching read's identity: the gather's rounds, the far side, a search's names
+    nate = await IDN.resolve(ORG, NS, ["Nate"], op="memory.timeline", ch=ch)
+    await IDN.hidden_among(nate, ["sam"], op="memory.timeline", ch=ch)
+    await IDN.search_names(ORG, [NS, "n2"], ["Nate"], op="memory.search", ch=ch)
     await ER.resolve_entities_for_write(ch, org=ORG, namespace=NS, entity_texts=["Nate"])
     await DC.neighbours(
         ch, org=ORG, namespace=NS, agent=AGENT, user_id="alice", session_id="s1", at=_DT
@@ -1244,7 +1248,7 @@ async def _services(ch: RecordingCH, c: dict[str, Any]) -> None:
     await fetch_timeline(
         org=ORG,
         namespace=NS,
-        entity="nate" if f else "",
+        entities=["nate"] if f else (),
         tags=["ops"] if f else None,
         memory_key_prefix="user_" if f else "",
         since=_DT if f else None,
@@ -1540,6 +1544,18 @@ async def _run_story_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await runs.fetch_run(ch, ORG, NS, "r1", versioned=True)
     await runs.run_heads(ch, ORG, [(NS, "r1"), ("team", "r2")])
     await records.decision_keys_for_runs(ORG, NS, ["r1", "r2"], per_run=50, ch=ch)
+
+
+async def _run_state_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The run's live-state reads: one run's row, as run.progress and run.get read it
+    (their handlers stop at a missing run row), and the rows of several runs, with and
+    without the liveness window."""
+    from server.tasks.store import run_state
+
+    await run_state.fetch_state(ch, ORG, NS, "r1")
+    pairs = [(NS, "r1"), ("team", "r2")]
+    await run_state.states_of(ch, ORG, pairs)
+    await run_state.states_of(ch, ORG, pairs, live_within_s=3600)
 
 
 async def _runs_without_passes(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -2783,6 +2799,7 @@ def cases() -> list[Case]:
     )
     out.append(Case("session_runs.ledger", "server.tasks.store.runs", _session_runs, {}))
     out.append(Case("runs.story_reads", "server.tasks.store.runs", _run_story_reads, {}))
+    out.append(Case("run_state.reads", "server.tasks.store.run_state", _run_state_reads, {}))
     out.append(
         Case(
             "user_corrections.reads",

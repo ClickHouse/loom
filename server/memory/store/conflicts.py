@@ -24,10 +24,12 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, Any
 
+from server.core import pg
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.read_scope import ReadFilters, scope_and, scope_where
 from server.memory.domain.capture_review import CAPTURE_SQL
 from server.memory.domain.delete_marks import carried_trace
+from server.memory.store import pg_memory
 from server.memory.store.rows import CAPTURE_ORIGIN_SQL
 
 if TYPE_CHECKING:
@@ -516,7 +518,9 @@ async def pair_still_held(
 ) -> bool:
     """Whether one writer identity's live rows under the two keys hold the two texts
     with these stored content hashes. A row stored without a content hash matches no
-    text."""
+    text. Under Postgres the heads answer: loom.memory may trail an edit."""
+    if pg.enabled():
+        return await pg_memory.pair_still_held(org, namespace, key_a, sha256_a, key_b, sha256_b)
     ch = ch or _default_client()
     row = await ch.query_one(
         """

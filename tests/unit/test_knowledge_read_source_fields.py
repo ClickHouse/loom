@@ -15,7 +15,6 @@ from server.knowledge.app import document_reads, source_listing
 from server.knowledge.domain import source_fields
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import source_documents
-from server.knowledge.store.document_parses import PageParses
 from tests.unit.ch_fake import RecordingCH
 
 AT = datetime(2026, 5, 17, 12, 0, 0)
@@ -72,7 +71,8 @@ def _listed(link: str, date: str, fields: list[str] | None = None) -> dict[str, 
     request = document_reads.ListRequest(
         KnowledgeListInput(org="acme", namespace="docs", fields=fields), ("docs",), None
     )
-    [row] = document_reads._list_output([_list_row(link, date)], request, PageParses()).rows
+    facts = document_reads.ListFacts()
+    [row] = document_reads._list_output([_list_row(link, date)], request, facts).rows
     return dict(row.model_dump(mode="json"))
 
 

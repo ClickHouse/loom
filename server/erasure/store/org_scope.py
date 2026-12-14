@@ -193,6 +193,11 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
     ),
     Batch("loom.idempotency", (("key_hash", "text"),)),
     Batch("loom.idempotency_fences", ()),
+    # A job's index rows go with it (ON DELETE CASCADE). A run in flight ends within the
+    # stop wait: no claim takes a refused org's jobs.
+    Batch("loom.jobs", (("id", "uuid"),)),
+    Batch("loom.job_users", (("user_id", "text"), ("job_id", "uuid"))),
+    Batch("loom.job_memories", (("namespace", "text"), ("memory_id", "uuid"), ("job_id", "uuid"))),
     # After every table a sealed row lives in.
     Batch("loom.content_keys", (("namespace", "text"), ("key_id", "uuid"))),
     Batch("loom.org_admins", (("subject", "text"),)),
@@ -202,6 +207,7 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
     Batch("loom.graph_inflight", (("namespace", "text"), ("token", "uuid"))),
     Batch("loom.graph_writes", (("namespace", "text"),)),
     Batch("loom.org_scan_slots", (("slot", "integer"),)),
+    Batch("loom.budget_warning_claims", (("day", "date"), ("event_id", "uuid"))),
     Batch(
         "loom.suite_revisions", (("namespace", "text"), ("suite", "text"), ("revision", "integer"))
     ),

@@ -4,10 +4,11 @@ that never stated it untouched.
 
 O states the deploy day; R restates O under another key; U is unrelated. R was flagged
 against O when it was written and an allow settled the pair. O is then replaced by S,
-which R does not restate: R is flagged `conflicted` against the row that replaced O, after
-the replacement answers, the revised row is written by nobody but its writer, U is never
-read as a restater, and a resolve of R decides R alone. Under the Postgres authority, a
-restater an erasure removed there is never flagged.
+which R does not restate, of O's type or of another: R is flagged `conflicted` against
+the row that replaced O, after the replacement answers, the revised row is written by
+nobody but its writer, U is never read as a restater, and a resolve of R decides R alone.
+A replacement that changes O's type also flags a restater of the new type. Under the
+Postgres authority, a restater an erasure removed there is never flagged.
 """
 
 from __future__ import annotations
@@ -97,9 +98,11 @@ def _without(row: dict[str, Any], *columns: str) -> dict[str, Any]:
     return {c: v for c, v in row.items() if c not in columns}
 
 
-async def _indexed(agent: Any, key: str, text: str, **identity: Any) -> None:
+async def _indexed(
+    agent: Any, key: str, text: str, memory_type: str = "semantic", **identity: Any
+) -> None:
     async def found() -> Any:
-        hits = await agent.memory.search(text, memory_type="semantic", top_k=5, **identity)
+        hits = await agent.memory.search(text, memory_type=memory_type, top_k=5, **identity)
         return any(h.memory_key == key for h in hits)
 
     await eventually(found, description=f"{key}'s embedding is readable")
@@ -141,8 +144,10 @@ async def _replace(agent: Any, path: str, o_id: str) -> str:
     if path == "update_by_id":
         assert (await agent.memory.update_by_id(o_id, S_VALUE))["updated"] is True
         return o_id
-    if path == "set":
-        return str((await agent.memory.set(O_KEY, S_VALUE, **SEMANTIC))["memory_id"])
+    if path in ("set", "set_retyped"):
+        # A retype leaves R, of O's type, the restater to flag.
+        typed = {"memory_type": "preference"} if path == "set_retyped" else SEMANTIC
+        return str((await agent.memory.set(O_KEY, S_VALUE, **typed))["memory_id"])
     session = "s2" if path == "bulk_set_other_session" else None
     out = await agent.memory.bulk_set(
         [{"memory_key": O_KEY, "value": S_VALUE, **SEMANTIC}], session_id=session
@@ -168,7 +173,9 @@ async def _settled_restater(agent: Any, ns: str, *, session: str | None) -> tupl
     return o_id, r_id, u_id
 
 
-@pytest.mark.parametrize("path", ["update_by_id", "set", "bulk_set", "bulk_set_other_session"])
+@pytest.mark.parametrize(
+    "path", ["update_by_id", "set", "set_retyped", "bulk_set", "bulk_set_other_session"]
+)
 async def test_a_replaced_value_flags_its_restater_and_not_an_unrelated_row(
     control_plane_url: str, mint_test_token: Any, path: str
 ) -> None:
@@ -231,6 +238,29 @@ async def test_a_replaced_value_flags_its_restater_and_not_an_unrelated_row(
         (pair,) = await a.conflicts.allowlist_list()
         assert {pair["memory_key_a"], pair["memory_key_b"]} == {R_KEY, O_KEY}
         assert pair["bound"] is True
+
+
+async def test_a_retype_flags_a_restater_of_the_new_type(
+    control_plane_url: str, mint_test_token: Any
+) -> None:
+    """P restates O as a `preference`, so neither write compared it with O. A memory.set
+    that replaces O's value and changes its type to `preference` reads the rows of both
+    types and flags P against the row that holds S."""
+    ns = f"restates-{uuid.uuid4().hex[:6]}"
+    async with _agent(control_plane_url, mint_test_token, ns) as a:
+        await a.namespaces.register(owner_email="itest@loom", conflict_threshold=THRESHOLD)
+        o_id = await _write(a, O_KEY, O_VALUE, session=None)
+        await _indexed(a, O_KEY, O_VALUE)
+        p_id = str((await a.memory.set(R_KEY, R_VALUE, memory_type="preference"))["memory_id"])
+        await _indexed(a, R_KEY, R_VALUE, memory_type="preference")
+        before = await _stored(ns, o_id, p_id)
+        assert before[p_id]["status"] == "active", "precondition: P is not compared with O"
+        s_id = await _replace(a, "set_retyped", o_id)
+        (audit,) = await _marked(a)
+        after = await _stored(ns, p_id, s_id)
+        assert (after[p_id]["status"], after[p_id]["conflict_with"]) == ("conflicted", [s_id])
+        assert (after[s_id]["status"], after[s_id]["memory_type"]) == ("active", "preference")
+        assert [i["memory_id"] for i in audit["flagged"]] == [p_id]
 
 
 async def test_contract_on_a_restater_removes_only_it(

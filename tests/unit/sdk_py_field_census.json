@@ -102,6 +102,7 @@
   "knowledge.add::original_bytes_b64": 1,
   "knowledge.add::original_filename": 1,
   "knowledge.add::source_class": 1,
+  "knowledge.ingest::recheck_hidden": 1,
   "knowledge.list::property_equals": 1,
   "knowledge.outline::include_hidden": 1,
   "knowledge.synthesize::include_hidden": 1,

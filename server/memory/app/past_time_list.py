@@ -42,6 +42,7 @@ from server.memory.app.get_output import item_fields
 from server.memory.app.past_time import KeyAnswer, ReadRule
 from server.memory.app.served_superseded import served_flags
 from server.memory.domain import memory_stage, trust
+from server.memory.domain.delete_marks import trace_body
 from server.memory.domain.entity_sentinels import public_entities
 from server.memory.domain.past_time import list_served_statuses
 from server.memory.store.past_time import HeadFilters, KeyId, ScopeQuery
@@ -157,7 +158,7 @@ def _matches(input: MemoryListInput, tag_filter: TagFilter | None, row: MemoryRo
     """The list's content filters on the version an entry serves."""
     if input.memory_type and row.memory_type != input.memory_type:
         return False
-    if input.source_trace and row.source_trace != input.source_trace:
+    if input.source_trace and trace_body(row.source_trace) != input.source_trace:
         return False
     if input.pinned_only and not row.pinned:
         return False
@@ -212,7 +213,7 @@ def _entry(answer: KeyAnswer, row: MemoryRow, preview_chars: int) -> _MemoryList
             "last_recalled_at": row.last_recalled_at,
             "tags": list(row.tags or []),
             "entities": [] if high else public_entities(row.entities),
-            "source_trace": row.source_trace,
+            "source_trace": trace_body(row.source_trace),
             "value": value,
             "value_truncated": cut,
             "content_sha256": "" if high else sha,

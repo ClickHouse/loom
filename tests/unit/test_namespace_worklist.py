@@ -49,7 +49,7 @@ from server.memory.api.models_lifecycle import (
     MemoryDefinitionsDisputesOutput,
 )
 from server.memory.api.models_stewardship import StewardshipItem, StewardshipReview
-from server.memory.app import curator_citing, user_corrections_worklist
+from server.memory.app import curator_citing, upstream_worklist, user_corrections_worklist
 from server.memory.app import definition_disputes as disputes_app
 from server.memory.app import stewardship as stewardship_app
 from server.memory.app import worklist as worklist_app
@@ -150,6 +150,15 @@ def _run(**kw: Any) -> NamespaceWorklistOutput:
     return asyncio.run(namespace_worklist.handle_namespace_worklist(inp))
 
 
+# The entry fields only an `upstream_changed` entry fills.
+NOT_UPSTREAM = {
+    "user_id": None,
+    "session_id": None,
+    "upstream": None,
+    "upstream_changed_rows": None,
+    "upstream_dependents_flagged": None,
+}
+
 # The order every answer keeps: what is served wrong first, then what waits unserved. A
 # kind is added to the table at its place in this list.
 FIXED_ORDER = [
@@ -157,6 +166,7 @@ FIXED_ORDER = [
     "definition_dispute",
     "user_contradicted",
     "evidence_changed",
+    "upstream_changed",
     "stale_section",
     "report",
     "stale_verification",
@@ -654,6 +664,7 @@ def test_a_waiting_item_with_no_time_leaves_the_review_kind_unavailable(
         "definition_dispute",
         "user_contradicted",
         "evidence_changed",
+        "upstream_changed",
         "stale_section",
         "report",
         "stale_verification",
@@ -748,6 +759,7 @@ def test_a_stewardship_read_that_raises_makes_the_review_kind_unavailable(
         ("definition_dispute", 0),
         ("user_contradicted", 0),
         ("evidence_changed", 0),
+        ("upstream_changed", 0),
         ("stale_section", 0),
         ("report", 0),
         ("stale_verification", 0),
@@ -914,6 +926,7 @@ def test_a_dispute_read_that_raises_makes_the_kind_unavailable_and_the_rest_answ
         ("conflict", 4),
         ("user_contradicted", 0),
         ("evidence_changed", 0),
+        ("upstream_changed", 0),
         ("stale_section", 0),
         ("report", 0),
         ("stale_verification", 0),
@@ -1147,7 +1160,11 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
         "skill_draft": ("writer", "skill.decide", "admin", 1),
         # A stale section is every reader's to see and a writer's to fix or confirm.
         "stale_section": ("viewer", "knowledge.update_metadata", "writer", 1),
+        # A memory resting on a changed upstream is every reader's to see and a writer's
+        # to settle by writing its link again.
+        "upstream_changed": ("viewer", "memory.link", "writer", 1),
     }
+    assert worklist_app.LISTERS["upstream_changed"] is upstream_worklist.list_upstream_changed
     assert worklist_app.LISTERS["stale_section"] is knowledge_worklist.stale_sections
     assert worklist_app.LISTERS["skill_draft"] is skill_worklist.waiting_drafts
     assert worklist_app.LISTERS["report"] is knowledge_worklist.open_reports
@@ -1157,8 +1174,13 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
     assert KINDS[-1].kind == "correction"
     assert "correction" not in worklist_app.ANY_CALLER
     # A lister that reads its caller counts a caller below admin only its own, so the
-    # stored count of its kind is shown to an admin alone.
-    assert worklist_rules.OWN_BELOW_ADMIN == set(worklist_app.LISTERS) - worklist_app.ANY_CALLER
+    # stored count of its kind is shown to an admin alone. The upstream kind reads its
+    # caller for an entry's count of other writers' rows alone: its total is the
+    # namespace's whoever reads.
+    assert "upstream_changed" not in worklist_app.ANY_CALLER
+    assert worklist_rules.OWN_BELOW_ADMIN == (
+        set(worklist_app.LISTERS) - worklist_app.ANY_CALLER - {"upstream_changed"}
+    )
 
 
 def test_a_reason_names_the_owning_agent_exactly_while_the_owner_rule_lists_its_settling_op() -> (
@@ -1863,6 +1885,7 @@ def test_an_unknown_kind_name_is_skipped_and_returned(monkeypatch: pytest.Monkey
         ("definition_dispute", 0),
         ("user_contradicted", 0),
         ("evidence_changed", 0),
+        ("upstream_changed", 0),
         ("stale_section", 0),
         ("report", 0),
         ("stale_verification", 0),
@@ -2007,6 +2030,7 @@ def test_sections_follow_the_kind_table_and_a_row_is_listed_once_per_kind(
         "definition_dispute",
         "user_contradicted",
         "evidence_changed",
+        "upstream_changed",
         "stale_section",
         "report",
         "stale_verification",
@@ -3387,6 +3411,7 @@ def test_user_contradicted_kind_lists_two_author_keys(
             "steward": "",
             "responsible": "",
             "steward_problem": "",
+            **NOT_UPSTREAM,
         }
     ]
     contradicted.clear()

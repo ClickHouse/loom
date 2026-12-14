@@ -8,8 +8,8 @@ from types import SimpleNamespace
 
 import pytest
 
-from server.code.app.index.ingest_parse import LANE_UNIT_LANGS, _lane_module
 from server.code.domain.extract.lane_units import (
+    LANE_UNIT_LANGS,
     SiteRule,
     bind_lane_sites,
     bind_sites,
@@ -17,6 +17,7 @@ from server.code.domain.extract.lane_units import (
     lane_file_unit,
     span_chunks,
 )
+from server.code.domain.extract.lane_units import lane_module as _lane_module
 from server.code.domain.extract.treesitter import ParsedFile, Symbol, file_symbol_id
 
 _RULES = {"call": SiteRule("calls", frozenset({"function"}))}

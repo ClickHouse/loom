@@ -191,6 +191,7 @@ _DATA_TABLES = frozenset(
         "loom.query_history_sources",
         "loom.read_receipts",
         "loom.retention_restamps",
+        "loom.run_state",
         "loom.search_misses",
         "loom.search_trace_log",
         "loom.service_accounts",

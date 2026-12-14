@@ -691,7 +691,9 @@ async def _section_text(org: str, v: CoveringRowView) -> str:
     got = await documents.section_slice(org, v.out.namespace, v.out.source_uri, start, end)
     if got is None or body_sha256(got.body) != v.out.section_sha256:
         return ""
-    s = hidden_reads.served_slice(got.body, got.hidden_json, offset=start, op=_HOOK_OP)
+    s = hidden_reads.served_slice(
+        got.body, got.hidden_json, got.hidden_visible, offset=start, op=_HOOK_OP
+    )
     # A stale slice may hold a passage: a record an older build parsed with the passages
     # in can open a section inside one.
     return "" if s.stale else escape_invisible(hook_text(hidden_text.labelled(s)))

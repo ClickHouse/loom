@@ -390,6 +390,11 @@ module ClickHouse
       CODE = "DEFINITION_PROMOTION_REFUSED"
     end
 
+    # `DEPENDS_ON_NOT_LINKED`: HTTP 500. 500, or the failed write's own server status (503 when ClickHouse did not answer or timed out) — `decision.record` recorded the decision, and the edges to some of its `depends_on` keys were not…
+    class DependsOnNotLinked < Error
+      CODE = "DEPENDS_ON_NOT_LINKED"
+    end
+
     # `DIRECTORY_RECONCILING`: HTTP 409. 409 — the cell an org is placed on has not read the router's org directory to its end since its last control claim or a directory restore, so the directory writes no row of its orgs yet; the message…
     class DirectoryReconciling < Error
       CODE = "DIRECTORY_RECONCILING"
@@ -1205,7 +1210,7 @@ module ClickHouse
       CODE = "VALIDATION_FAILED"
     end
 
-    # `VECTOR_INPUT_TOO_LARGE`: HTTP 422. 422 — an entity filter exceeds 64 raw names, or its canonical aliases or summary seeds exceed 256 distinct names.
+    # `VECTOR_INPUT_TOO_LARGE`: HTTP 422. 422 — an entity filter exceeds 64 raw names, or its summary seeds exceed 256 distinct names.
     class VectorInputTooLarge < Error
       CODE = "VECTOR_INPUT_TOO_LARGE"
     end
@@ -1309,6 +1314,7 @@ module ClickHouse
       "DEFINITION_CEILING" => DefinitionCeiling,
       "DEFINITION_NAME_TAKEN" => DefinitionNameTaken,
       "DEFINITION_PROMOTION_REFUSED" => DefinitionPromotionRefused,
+      "DEPENDS_ON_NOT_LINKED" => DependsOnNotLinked,
       "DIRECTORY_RECONCILING" => DirectoryReconciling,
       "DUPLICATE_FIELD" => DuplicateField,
       "EMAIL_IN_USE" => EmailInUse,

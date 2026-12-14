@@ -18,7 +18,9 @@ import pytest
 from server.core.ch_params import FIELD_BYTES, chunks, format_bind_value
 from server.core.repo_base import query_all_sliced
 from server.memory.store import records
+from server.tasks.store import run_state
 from server.tasks.store import runs as runs_store
+from tests.unit.ch_fake import RecordingCH
 
 # 5,000 runs of 128-character ids in one namespace: a fleet read at its scale limit.
 PAIRS = [("team-namespace", f"{i:0128d}") for i in range(5_000)]
@@ -112,3 +114,42 @@ def test_a_failed_slice_raises_its_own_error() -> None:
     ch = _Slow(fail=IDS[-1])
     with pytest.raises(LookupError):
         asyncio.run(query_all_sliced(ch, "SELECT", {"ids": IDS}, "ids", concurrency=4))
+
+
+# 5,000 runs of 128-character ids over 20 namespaces of 64 characters: past what one
+# field carries, so a statement that binds the list whole fails here.
+STATE_PAIRS = [
+    (f"ns{i % 20:02d}".ljust(64, "n"), f"run-{i:05d}".ljust(128, "r")) for i in range(5_000)
+]
+
+
+def _widest_field(ch: RecordingCH) -> int:
+    """The bytes of the longest list parameter any recorded statement bound."""
+    return max(
+        len(format_bind_value(value).encode())
+        for statement in ch.statements()
+        for value in statement.params.values()
+        if isinstance(value, list)
+    )
+
+
+def _answer(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+    return [{"run_id": run_id} for _, run_id in params.get("pairs", [])]
+
+
+@pytest.mark.asyncio
+async def test_states_of_binds_its_pairs_a_slice_at_a_time() -> None:
+    ch = RecordingCH().on("FROM loom.run_state", _answer)
+    rows = await run_state.states_of(ch, "o", STATE_PAIRS, live_within_s=3600)
+    assert len(rows) == len(STATE_PAIRS), "every slice is read whole"
+    assert len(ch.statements()) > 1
+    assert _widest_field(ch) <= FIELD_BYTES
+    assert max(len(s.params["pairs"]) for s in ch.statements()) <= run_state.STATES_LIMIT
+
+
+@pytest.mark.asyncio
+async def test_fetch_state_binds_no_list() -> None:
+    ch = RecordingCH().on("FROM loom.run_state", [])
+    await run_state.fetch_state(ch, "o", "n" * 64, "r" * 128)
+    (statement,) = ch.statements()
+    assert not any(isinstance(v, list) for v in statement.params.values())

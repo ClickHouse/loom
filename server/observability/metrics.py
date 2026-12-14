@@ -77,12 +77,14 @@ _hidden_marked: Any = None
 _hidden_reads: Any = None
 _hidden_spans_stale: Any = None
 _person_only_refusals: Any = None
+_hidden_recheck: Any = None
 _enumeration_shaped: Any = None
 _attribute_tagged: Any = None
 _graph_support_rereads: Any = None
 _policy_decisions: Any = None
 _procedure_runs: Any = None
 _procedure_evolve: Any = None
+_run_progress_parts: Any = None
 _op_cost: Any = None
 _op_tokens: Any = None
 _llm_fallback: Any = None
@@ -148,6 +150,7 @@ def init_domain_metrics(meter: Any) -> None:
         _init_anchor_instruments(meter)
         _init_hidden_text_instruments(meter)
         _init_procedure_instruments(meter)
+        _init_run_instruments(meter)
         _init_build_cost_instruments(meter)
         _init_cost_instruments(meter)
         _init_worker_instruments(meter)
@@ -375,6 +378,7 @@ def _init_anchor_instruments(meter: Any) -> None:
 def _init_hidden_text_instruments(meter: Any) -> None:
     """The instruments of text an original file hid, and of the acts only a person takes."""
     global _hidden_marked, _hidden_reads, _hidden_spans_stale, _person_only_refusals
+    global _hidden_recheck
     _hidden_marked = meter.create_counter(
         name="loom.knowledge.hidden_passages_marked",
         description="Hidden passages document writes stored as an ingest, a source sync or an "
@@ -397,6 +401,13 @@ def _init_hidden_text_instruments(meter: Any) -> None:
         description="Acts only a person may take refused, by act and why: agent or mcp",
         unit="1",
     )
+    _hidden_recheck = meter.create_counter(
+        name="loom.knowledge.hidden_recheck",
+        description="Hidden-text recheck runs of live documents, by outcome: checked, "
+        "reflagged, text_changed, conflict, failed, cancelled, retried (the job runs again) "
+        "or published (the row landed and a later step failed)",
+        unit="1",
+    )
 
 
 def _init_procedure_instruments(meter: Any) -> None:
@@ -414,6 +425,18 @@ def _init_procedure_instruments(meter: Any) -> None:
     _procedure_evolve = meter.create_counter(
         name="loom.procedure.evolve",
         description="procedure.evolve calls by result (changed/stable/template)",
+        unit="1",
+    )
+
+
+def _init_run_instruments(meter: Any) -> None:
+    """The run coordination instruments."""
+    global _run_progress_parts
+    # The parts of each run.progress call (its live state), by whether they were applied:
+    # a rising share not applied means clients report on runs that are closed or not theirs.
+    _run_progress_parts = meter.create_counter(
+        name="loom.run.progress.parts",
+        description="Parts of run.progress calls, by part and whether they were applied",
         unit="1",
     )
 
@@ -1159,6 +1182,16 @@ def record_person_only_refusal(*, act: str, why: str) -> None:
         pass
 
 
+def record_hidden_recheck(*, outcome: str) -> None:
+    """One hidden-text recheck run ended with `outcome`."""
+    if _hidden_recheck is None:
+        return
+    try:
+        _hidden_recheck.add(1, attributes={"outcome": str(outcome)[:16]})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
 @public_only
 def record_attribute_tagged(*, attribute: str) -> None:
     """Count one attribute:<class> label written."""
@@ -1245,6 +1278,19 @@ def record_procedure_run(*, ok: bool) -> None:
         return
     try:
         _procedure_runs.add(1, attributes={"outcome": "ok" if ok else "fail"})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_run_progress(*, part: str, accepted: bool) -> None:
+    """Count one part of a run.progress call (`state`) by whether it was applied."""
+    if _run_progress_parts is None:
+        return
+    try:
+        _run_progress_parts.add(
+            1, attributes={"part": part, "accepted": "true" if accepted else "false"}
+        )
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 

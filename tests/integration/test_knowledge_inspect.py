@@ -42,6 +42,7 @@ sys.path.insert(0, str(ROOT))
 
 from server.core.ch import CHClient  # noqa: E402
 from server.core.vectors.index.domain import STATE_CACHE_SECONDS  # noqa: E402
+from server.knowledge.app.document_checks import _not_checked  # noqa: E402
 from server.knowledge.domain import chunk_terms as terms  # noqa: E402
 from server.knowledge.store import chunk_terms as terms_store  # noqa: E402
 from server.knowledge.workers import chunk_terms as terms_worker  # noqa: E402
@@ -231,7 +232,18 @@ async def test_inspect_reports_formats_revisions_chunks_and_decisions(
         before = memory_rows(ch_client, ORG)
         out = await post("knowledge.inspect", {"sample_limit": 3}, viewer)
 
-    assert out["skipped"] == [], out["skipped"]
+    # The sheet's row is written here, not by a publish, so it has no parse record: the
+    # checks that read one count it as not checked. docs/old.md's live chunks are under
+    # another model, which the near-duplicate check does not compare.
+    unparsed = _not_checked(1)
+    assert out["skipped"] == [
+        f"anchor_invalid: {unparsed}",
+        f"document_link_broken: {unparsed}",
+        "near_duplicate_sections: 1 documents have chunks under another embedding model, "
+        "which were not compared",
+        f"document_over_budget: {unparsed}",
+        f"section_over_budget: {unparsed}",
+    ], out["skipped"]
     docs = out["documents"]
     # The sheet's unpublished attempt is a retired chunk version no revision numbers.
     assert (docs["live"], docs["deleted"], docs["retired_versions"]) == (5, 1, 4)
@@ -254,7 +266,12 @@ async def test_inspect_reports_formats_revisions_chunks_and_decisions(
     assert findings["mixed_live_versions"]["samples"] == ["docs/notes.md"]
     assert findings["documents_without_chunks"]["count"] == 0
     assert all(f["ingested"] == 0 for f in out["findings"])
-    assert {f["kind"] for f in out["findings"]} == {"system_state", "usage_heuristic"}
+    # The document check's findings are contract violations.
+    assert {f["kind"] for f in out["findings"]} == {
+        "system_state",
+        "usage_heuristic",
+        "contract_violation",
+    }
 
     # Three of the five live documents, so the listing says it is not all of them.
     assert len(out["listed"]) == 3 and out["listed_complete"] is False

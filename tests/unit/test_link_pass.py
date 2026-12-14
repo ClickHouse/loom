@@ -5,10 +5,12 @@ row is missing, and rests an hour only after a full cycle that wrote nothing.
 A defect these fail on: a leg that rests after a cycle that still wrote (what it raised
 waits an hour for the next look); one that never rests (every pass reads every edge); an
 org the registry refuses paged anyway; a cursor that restarts the org after a page; a
-page's edges observed for a deleted page; an unchanged edge written again; a source's
-many dependants written in one wave or outside their claims; the dependants a route left
-to the reconcile never marked; a cursor that fails to read or write and takes the
-reconcile leg's turn with it."""
+page's edges observed for a deleted page or one a live document replaces; an unchanged
+edge written again; a source's many dependants written in one wave or outside their
+claims; the dependants a route left to the reconcile never marked; a cursor that fails to
+read or write and takes the reconcile leg's turn with it; a replaces link of a deleted
+document or to a document no longer stored left live; a mark a crash left open on a
+replaced document left open."""
 
 from __future__ import annotations
 
@@ -21,11 +23,18 @@ from server.code.app import memory_links as code
 from server.core import org_registry
 from server.knowledge.app import anchor_reconcile, link_effects, link_pass, link_targets
 from server.knowledge.app.anchor_pass import AnchorPassResult
-from server.knowledge.app.link_effects import EffectsResult, LinkItem, ObserveEdges, ReindexEdges
+from server.knowledge.app.link_effects import (
+    CloseReplaced,
+    EffectsResult,
+    EndReplaces,
+    LinkItem,
+    ObserveEdges,
+    ReindexEdges,
+)
 from server.knowledge.domain import document_links as rules
 from server.knowledge.domain.anchor_check import LINKS_CURSOR
 from server.knowledge.domain.document_links import TargetHead
-from server.knowledge.store import document_links
+from server.knowledge.store import document_links, document_marks
 from server.knowledge.store.document_links import LinkRow
 from server.knowledge.workers import doc_anchors
 from tests.unit.test_link_effects import _doc, _Store
@@ -58,6 +67,7 @@ class _World:
             (NS, "kb/a.md"): TargetHead(3, "h3", "-", False)
         }
         self.dead: set[tuple[str, str]] = set()
+        self.marked: set[tuple[str, str]] = set()  # documents with an open mark
         self.unindexed: set[str] = set()
         self.refused: list[str] | None = []
         self.cursor = ""
@@ -100,6 +110,17 @@ class _World:
         async def document_heads(org: str, docs: Any) -> dict[tuple[str, str], Any]:
             return dict.fromkeys(set(docs) - self.dead)
 
+        async def replaced(org: str, docs: Any) -> set[tuple[str, str]]:
+            named = {
+                (e["target_namespace"], e["target_uri"])
+                for e in self._of(org)
+                if e["kind"] == "replaces"
+            }
+            return named & set(docs)
+
+        async def open_of_documents(org: str, docs: Any) -> dict[Any, list[Any]]:
+            return {d: [object()] for d in docs if d in self.marked}
+
         async def heads(org: str, targets: Any) -> dict[Any, TargetHead]:
             return {t: self.heads[t] for t in targets if t in self.heads}
 
@@ -118,6 +139,8 @@ class _World:
         monkeypatch.setattr(document_links, "page", page)
         monkeypatch.setattr(document_links, "indexed_keys", indexed_keys)
         monkeypatch.setattr(link_targets, "document_heads", document_heads)
+        monkeypatch.setattr(document_links, "replaced", replaced)
+        monkeypatch.setattr(document_marks, "open_of_documents", open_of_documents)
         monkeypatch.setattr(link_targets, "heads", heads)
         monkeypatch.setattr(link_effects, "write_effects", write_effects)
         monkeypatch.setattr(org_registry, "work_refused", work_refused)
@@ -189,7 +212,7 @@ async def test_a_failed_cursor_read_or_write_leaves_the_reconcile_leg_its_turn(
     monkeypatch.setattr(anchor_reconcile, "reconcile", reconcile)
     out = await doc_anchors.run_reconcile_pass()
     assert len(reconciled) == 1 and out["errors"] == 1
-    assert reconciled[0].errors == [f"links -: {broken} failed"]
+    assert reconciled[0].errors == ["links -: RuntimeError"]
 
 
 @pytest.mark.asyncio
@@ -251,8 +274,8 @@ async def test_observe_documents_reads_their_edges_and_the_pages_built_from_them
     world.heads[(NS, "kb/s.md")] = TargetHead(9, "h9", "-", False)
     calls: list[str] = []
 
-    async def of_documents(org: str, docs: Any) -> list[LinkRow]:
-        calls.append("own")
+    async def of_documents(org: str, docs: Any, *, kinds: Any) -> list[LinkRow]:
+        calls.append(f"own {'+'.join(kinds)}")
         return [own]
 
     async def naming_of(org: str, docs: Any, *, kind: str, limit: int) -> list[LinkRow]:
@@ -263,7 +286,11 @@ async def test_observe_documents_reads_their_edges_and_the_pages_built_from_them
     monkeypatch.setattr(document_links, "naming", naming_of)
     result = AnchorPassResult()
     await link_pass.observe_documents("acme", [(NS, "kb/s.md")], result)
-    assert calls == ["own", f"naming derived_from {document_links.NAMING_MAX}"]
+    assert calls == [
+        "own derived_from+replaces",
+        f"naming derived_from {document_links.NAMING_MAX}",
+        f"naming replaces {document_links.NAMING_MAX}",
+    ]
     assert result.links_checked == 2
     ((_, effects),) = world.effects
     assert list(effects) == [(NS, "kb/other.md")]
@@ -330,3 +357,40 @@ async def test_observe_documents_marks_left_over_dependants(store: _Store) -> No
     assert [len(t) for t in store.leases.taken()] == [100, 50]
     assert (result.links_checked, result.links_changed) == (150, 150)
     assert all(store.source_parts(p) for p in pages)
+
+
+def _replaces(org: str, page: str, n: int, target: str, **over: Any) -> LinkRow:
+    fields: dict[str, Any] = {
+        "kind": "replaces",
+        "declared_by": "field",
+        "actor": "human:ada",
+        "target_revision": 0,
+        "target_sha256": "",
+        "target_revision_now": 0,
+    }
+    return _edge(org, page, n, source=target, **(fields | over))
+
+
+@pytest.mark.asyncio
+async def test_replaces_links_end_or_close_their_target_marks(world: _World) -> None:
+    closes = _replaces("acme", "kb/new.md", 1, "kb/a.md")
+    of_dead = _replaces("acme", "kb/dead.md", 2, "kb/a.md")
+    to_erased = _replaces("acme", "kb/new2.md", 3, "kb/erased.md")
+    quiet = _replaces("acme", "kb/new3.md", 4, "kb/b.md")
+    built = _edge("acme", "kb/a.md", 5, source="kb/b.md")
+    world.edges = [closes, of_dead, to_erased, quiet, built]
+    world.heads[(NS, "kb/b.md")] = TargetHead(5, "h5", "-", False)
+    world.dead = {(NS, "kb/dead.md")}
+    world.marked = {(NS, "kb/a.md")}
+    effects = await link_pass._page_effects("acme", world.edges)
+    assert effects[(NS, "kb/dead.md")] == [EndReplaces(frozenset({of_dead["edge_id"]}))]
+    assert effects[(NS, "kb/new2.md")] == [EndReplaces(frozenset({to_erased["edge_id"]}))]
+    (close,) = effects[(NS, "kb/a.md")]
+    assert isinstance(close, CloseReplaced) and close.edge_id == closes["edge_id"]
+    assert (close.close.how, close.close.by, close.close.replaced_edge) == (
+        "replaced",
+        "human:ada",
+        closes["edge_id"],
+    )
+    # kb/a.md is replaced: its own source's change is not observed
+    assert set(effects) == {(NS, "kb/dead.md"), (NS, "kb/new2.md"), (NS, "kb/a.md")}

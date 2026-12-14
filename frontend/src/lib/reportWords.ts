@@ -63,6 +63,9 @@ export const RESOLVE_NOTE_HINT = "Shown to the reporter with the resolution.";
 /** The filter to the reports the caller filed. */
 export const FILED_BY_ME = "Filed by me";
 
+/** What the report dialog says when the report it files cites a schema check result. */
+export const CITES_CHECK_RESULT = "This report cites the schema check result on screen.";
+
 /** A value this build has no words for is shown as the server sends it. */
 export const kindLabel = (kind: string) => (KIND_LABEL as Record<string, string>)[kind] ?? kind;
 export const stateLabel = (state: string) => (STATE_LABEL as Record<string, string>)[state] ?? state;

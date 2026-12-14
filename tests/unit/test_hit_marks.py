@@ -5,8 +5,9 @@ by the memory rule.
 A defect these fail on: a stale hit removed or left above an equally relevant fresh one,
 a moved or labelled body change ranking a hit lower, a stale hit moved below a noise row
 or an exact-key hit or a date-ordered page reordered, a failed marks read serving a hit
-as fresh or not applicable, or hit fields taken from a part other than the worst or from
-a redacted part where a readable one is as bad."""
+as fresh or not applicable, hit fields taken from a part other than the worst or from a
+redacted part where a readable one is as bad, or a replaced document's hit left above its
+fresh peers, with no replacer or with guidance that calls it current."""
 
 from __future__ import annotations
 
@@ -18,6 +19,7 @@ import pytest
 from server.knowledge.api.models_knowledge import _SearchHit
 from server.knowledge.app import hit_marks, marks_read
 from server.knowledge.app.marks_read import ServedDocumentMarks
+from server.knowledge.domain.mark_notes import ServedReplacer
 from server.knowledge.domain.text_owner import LOOM_OWNER
 from server.knowledge.store.documents import PageDocument
 from server.observability import degradations
@@ -175,3 +177,14 @@ def test_a_section_with_another_path_reads_its_document_level_only() -> None:
     hit = _hit("doc://a", section_path=["Other"])
     _apply([hit], _doc("doc://a", mark(), doc_level))
     assert hit.code_state == "missing" and [a.state for a in hit.stale_anchors] == ["missing"]
+
+
+def test_a_replaced_hit_names_its_replacer_ranks_lower_and_says_to_read_that_one() -> None:
+    replacer = ServedReplacer(True, NS, "doc://new", "doc://new", "New")
+    replaced = replace(_doc("doc://old"), replaced_by=replacer)
+    old, fresh = _hit("doc://old"), _hit("doc://fresh")
+    assert _apply([old, fresh], replaced) == ["doc://fresh", "doc://old"]
+    assert old.replaced_by is not None and old.replaced_by.source_uri == "doc://new"
+    assert old.stale_note == " (replaced by [doc://new] New: read that one instead)"
+    assert old.use_guidance is not None and "document_replaced" in old.use_guidance.reasons
+    assert fresh.replaced_by is None and fresh.stale_note == ""

@@ -127,6 +127,7 @@ READS: dict[str, frozenset[str]] = {
             "first_written_s",
             "list_for_doc",
             "live_versions_by_uri",
+            "revision_chunks",
             "vectors_by_input",
         }
     ),
@@ -140,6 +141,8 @@ READS: dict[str, frozenset[str]] = {
             "extraction_by_format",
             "extraction_health",
             "format_unavailable_sources",
+            "hidden_text_by_reason",
+            "hidden_text_health",
             "ingestion_health",
             "longer_document_uris",
             "newest_documents",
@@ -170,10 +173,12 @@ NOT_READS: dict[str, frozenset[str]] = {
             "documents_term",  # a term over the key columns, no statement
             "drop_committed",
             "excluded_sql",
+            "hidden_sql",  # a term over the hidden-text columns, no statement
             "insert_many",
             "insert_one",
             "list_filters_sql",
             "new_source",
+            "not_replaced_sql",
             "path_after_sql",
             "prefixes_sql",
             "property_equals_sql",
@@ -314,17 +319,21 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.document_reads.document_tally": "count",
     "knowledge.app.document_reads.has_shared_document": "count",
     "knowledge.app.grep.served": ("inner", "knowledge.app.grep.run_grep"),
+    "knowledge.app.ingest._recheck": "writer",
     "knowledge.app.ingest.handle_knowledge_ingest": "writer",
     "knowledge.app.ingest_run._finish_published": "writer",
     "knowledge.app.ingest_run._overtaken": "writer",
     "knowledge.app.ingest_run._own_publish": "writer",
     "knowledge.app.ingest_run._publish": "writer",
+    "knowledge.app.ingest_run._rechecked": "writer",
+    "knowledge.app.ingest_run._rechunk_or_reflag": "writer",
     "knowledge.app.ingest_run._refuse_early": "writer",
     "knowledge.app.ingest_run._vectors": "writer",
     "knowledge.app.inspect._Inspect.chunks": "count",
     "knowledge.app.inspect._Inspect.decisions": "count",
     "knowledge.app.inspect._Inspect.documents": "count",
     "knowledge.app.inspect._Inspect.history": ("inner", "knowledge.app.inspect._Inspect.one"),
+    "knowledge.app.inspect._Inspect.hidden_text": "count",
     "knowledge.app.inspect._Inspect.served": ("inner", "knowledge.app.inspect._Inspect.listed"),
     "knowledge.app.inspect._Inspect.unpublished": "count",
     "knowledge.app.inspect_living.document_living": (
@@ -378,6 +387,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.writes._retire_orphans": "writer",
     "knowledge.app.writes._retire_overtaken": "writer",
     "knowledge.app.writes._settled_after_head_moved": "writer",
+    "knowledge.app.writes._shown_plan": "writer",
     "knowledge.app.writes._unchanged": "writer",
     "knowledge.app.writes.handle_knowledge_bulk_add": "writer",
     "knowledge.app.writes.handle_knowledge_update_metadata": "writer",
@@ -445,8 +455,15 @@ TABLE_MODULES: dict[str, str] = {
     # A page's keys and sizes are read under its withhold term, and its text for the
     # keys the sizes' statement returned.
     "server/knowledge/store/document_grep.py": "through: knowledge.app.grep.run_grep",
+    # The document check's statements, the near-duplicate rule's too: a report names no
+    # address the inspection hides, and its counts count every live document.
+    "server/knowledge/store/document_links.py": "through: knowledge.app.inspect._Inspect.hides",
+    "server/knowledge/store/document_parses.py": "count, "
+    "through: knowledge.app.inspect._Inspect.hides",
     "server/knowledge/store/documents.py": "store",
     "server/knowledge/store/inspect.py": "store",
+    "server/knowledge/store/near_duplicates.py": "count, "
+    "through: knowledge.app.inspect._Inspect.hides",
     "server/knowledge/store/lexical.py": "through: knowledge.app.search._where",
     # A document's passages and its ingestions are read for the addresses these gave,
     # and the ingestions under another embedding model under a search's scope;

@@ -284,6 +284,12 @@ adds an extractor capability, such as hidden-text detection (`hidden_text`), upg
 extractor after them, so every server that reads what the extractor writes knows it. The Helm chart rolls both images
 in one upgrade: pin `extractor.image.tag` to the running version for the server rollout, then raise it.
 
+Documents extracted before the extractor checked for hidden text stay not checked until they are checked again from
+their stored originals. Once every server and the extractor run the new release, run
+`loom docs recheck-hidden --org <org>` to count them and add `--apply` to check them
+([hidden text](../features/knowledge.md#hidden-text)); before the rollout ends the server refuses it with 503
+`rollout_incomplete`.
+
 ## Upgrade procedure
 
 Upgrading to the first release after 1.4 does not roll: it is
@@ -740,6 +746,14 @@ Upgrading to the first release after 1.4 does not roll: it is
     step for the three mark tables: step 7's re-verify deletes their rows in each
     erasure's scope with the parse records and anchors
     ([rolling upgrades](../architecture/rolling-upgrades.md), rule 253).
+25. Moving to a build with the content checks (`near_duplicate_sections`,
+    `document_over_budget`, `section_over_budget`; migration
+    `232_document_check_columns.sql`): its reconcile parses every document again to store
+    its sizes, as in step 24, and until then the budget findings count it as not checked.
+    Under the Postgres memory authority, a write the previous build commits during the
+    rollout drops a document's `check: false`: once every process runs the new build, set
+    it again with `knowledge.update_metadata` on the documents that need it
+    ([rolling upgrades](../architecture/rolling-upgrades.md), rule 279).
 
 While a migration applies, the old build keeps serving: every migration is additive.
 The rules that let the two builds serve side by side are in

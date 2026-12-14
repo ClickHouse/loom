@@ -154,6 +154,8 @@ def test_a_row_without_a_stored_hash_is_marked_by_when_it_was_written() -> None:
         "revised after the correction"
     )
     assert uc_mark.contradicted_date("k", "", 0, by_key, DANA) == ""
+    # The column's default, '0', is no stored hash either.
+    assert uc_mark.contradicted_date("k", "0", before, by_key, DANA) == "2026-11-18"
 
 
 async def test_dismiss_clears_mark(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -165,6 +167,32 @@ async def test_dismiss_clears_mark(monkeypatch: pytest.MonkeyPatch) -> None:
     hit = _hit()
     uc_mark.apply_user_contradicted([hit], await uc_mark.read_contradicted(REQ, 1.0), "n")
     assert hit.contradicted_by_user == "" and q8.calls == 2
+
+
+async def test_a_load_that_read_before_a_dismiss_neither_serves_nor_fills_the_cache(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A load still reading when a dismiss drops the map answers only the reads that
+    joined it before: the next read starts its own load, and the earlier load, ending
+    later, never puts back the map it read."""
+    release = asyncio.Event()
+    answers = [[_said(DANA)], [_said(EVE)]]
+
+    async def q8(org: str, namespace: str) -> list[dict[str, Any]]:
+        rows = answers.pop(0)
+        if rows[0]["author"] == DANA:
+            await release.wait()
+        return rows
+
+    monkeypatch.setattr(store, "contradicted", q8)
+    before = uc_mark.launch_contradicted(REQ)
+    await asyncio.sleep(0)
+    uc_mark.forget_namespace("o", "n")
+    after = await uc_mark.read_contradicted(REQ, 0.5)
+    release.set()
+    assert [author for author, _, _ in (await before)["package_manager"]] == [DANA]
+    cached = await uc_mark.read_contradicted(REQ, 0.5)
+    assert after == cached == {"package_manager": [(EVE, SHA, AT)]} and answers == []
 
 
 async def test_narrowed_scope_no_mark(monkeypatch: pytest.MonkeyPatch) -> None:

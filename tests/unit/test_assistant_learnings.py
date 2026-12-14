@@ -7,6 +7,7 @@ import json
 from collections.abc import Iterator
 from datetime import datetime
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -895,6 +896,10 @@ async def test_a_declared_request_files_no_learning(
     monkeypatch.setattr(settings, "memory_extract_agent_learnings", True)
     monkeypatch.setattr(settings, "memory_extract_declared_source_class", True)
     monkeypatch.setattr(handler, "_set_from_messages", fake_inner)
+    monkeypatch.setattr(
+        "server.knowledge.app.conversations.namespace_recording_enabled",
+        AsyncMock(return_value=True),
+    )
     body = _body(agent_learnings=asked, source_class="imported")
     out = await handler.handle_memory_set_from_messages(body)
     assert seen == [(None, False)]

@@ -251,6 +251,9 @@ profile. Codex also cuts each tool's output to the model's default budget, so af
 [mcp_servers.loom.tools.loom_code_read]
 output_token_limit = 25000
 
+[mcp_servers.loom.tools.loom_code_rename_plan]
+output_token_limit = 25000
+
 [mcp_servers.loom.tools.loom_op]
 output_token_limit = 25000
 ```
