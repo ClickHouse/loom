@@ -11,7 +11,7 @@
 // saved stands in for it (lib/plugin-options.mjs).
 
 import { CHANGED_PATHS_CAP, LOCAL_DIFF_CAP } from "./code-contract.mjs";
-import { spoolBacklog } from "./code-events.mjs";
+import { MAX_AGE_MS, spoolBacklog } from "./code-events.mjs";
 import { gitBefore, localChanges, repositoryOff } from "./code-policy.mjs";
 import { localFirstOn } from "./code-shunt.mjs";
 import { installLocalFirst } from "./plugin-options.mjs";
@@ -37,6 +37,8 @@ const LINE_FILES = 5;
 // An event this old waited through every flush and idle sweep
 // (lib/code-events.mjs): something keeps it from the server.
 const STUCK_S = 60 * 60;
+// How long an event waits to be posted before it is dropped.
+const KEPT_DAYS = MAX_AGE_MS / (24 * 60 * 60 * 1000);
 
 /**
  * What the code hook does in the checkout around `cwd`, within `timeoutMs`:
@@ -57,7 +59,8 @@ const STUCK_S = 60 * 60;
  * not asked (no lookup, or mode unknown or capped). `principal` is read from the
  * token, unverified, for display. `off` names each switch that stands the
  * hook down; in memory mode (`off.mode`) nothing is looked up. `reporting`
- * says whether it records (LOOM_SHUNT_REPORT) and what waits to be posted.
+ * says whether it records (LOOM_SHUNT_REPORT), what waits for the current
+ * server and token to post it, and how many events wait for another.
  * Never throws.
  */
 export async function codeCheck({ cwd = process.cwd(), timeoutMs = 6000 } = {}) {
@@ -91,6 +94,7 @@ export async function codeCheck({ cwd = process.cwd(), timeoutMs = 6000 } = {}) 
       on: envSwitch("LOOM_SHUNT_REPORT", true),
       pendingEvents: backlog.events,
       oldestPendingAge_s: backlog.oldestMs ? Math.max(0, Math.floor((Date.now() - backlog.oldestMs) / 1000)) : 0,
+      otherIdentityEvents: backlog.others,
       oldServer: backlog.oldServer,
     },
   };
@@ -298,25 +302,30 @@ export function codeCheckLines(r) {
       `the token from ${tokenSourceName(source)} names no subject: the server refuses it. Fix: the token line.`,
     );
   }
-  const { on, pendingEvents, oldestPendingAge_s, oldServer } = r.reporting;
+  const { on, pendingEvents, oldestPendingAge_s, otherIdentityEvents, oldServer } = r.reporting;
   const waiting = pendingEvents ? `${pendingEvents} event(s) wait to be posted` : "nothing waits to be posted";
+  // Only the server and token that judged an event post it (lib/code-events.mjs
+  // ownedBy): nothing done with this identity moves the others, so they never warn.
+  const others = otherIdentityEvents
+    ? `; ${otherIdentityEvents} event(s) of another server or token wait for it, dropped after ${KEPT_DAYS} days`
+    : "";
   if (!on) {
-    add("reporting", "PASS", `off by LOOM_SHUNT_REPORT: the hook records nothing; ${waiting}`);
+    add("reporting", "PASS", `off by LOOM_SHUNT_REPORT: the hook records nothing; ${waiting}${others}`);
   } else if (pendingEvents && oldServer) {
     add(
       "reporting",
       "WARN",
-      `${waiting}: the server does not serve code.hook_events yet, so they wait (up to 7 days). Fix: upgrade the server.`,
+      `${waiting}: the server does not serve code.hook_events yet, so they wait (up to ${KEPT_DAYS} days)${others}. Fix: upgrade the server.`,
     );
   } else if (pendingEvents && oldestPendingAge_s > STUCK_S) {
     const hours = Math.floor(oldestPendingAge_s / 3600);
     add(
       "reporting",
       "WARN",
-      `${waiting}, the oldest for ${hours} h: the server has not taken them. Fix: the server, auth and namespace lines.`,
+      `${waiting}, the oldest for ${hours} h: the server has not taken them${others}. Fix: the server, auth and namespace lines.`,
     );
   } else {
-    add("reporting", "PASS", `on: ${waiting}`);
+    add("reporting", "PASS", `on: ${waiting}${others}`);
   }
   return lines;
 }

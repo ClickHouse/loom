@@ -354,28 +354,38 @@ export function maybeFlush(spool, { srv, tmp = os.tmpdir(), now = Date.now(), sp
   return taken ? startFlusher([taken], { tmp, spawn }) : false;
 }
 
-/** What waits to be posted, for the status checks (lib/code-check.mjs): the
- *  events in this user's spool, claim and retry files, `oldestMs` the ts_ms
- *  of the oldest of them (0 for none), and whether the current server
- *  answered code.hook_events with 404 in the last hour. Never throws. */
+/** What waits to be posted, for the status checks (lib/code-check.mjs), from
+ *  this user's spool, claim and retry files: `events`, the lines a flush by
+ *  the current server and token would post (ownedBy, not older than
+ *  MAX_AGE_MS), `oldestMs` the ts_ms of the oldest of them (0 for none),
+ *  `others`, the lines of another server or token, which only that identity
+ *  posts, and whether the current server answered code.hook_events with 404
+ *  in the last hour. Never throws. */
 export function spoolBacklog({ tmp = os.tmpdir(), now = Date.now() } = {}) {
+  let current = null;
+  let old = false;
+  try {
+    current = { srv: resolveServerUrl(), tid: tokenId(resolveToken()) };
+    old = oldServer(current.srv, tmp, now);
+  } catch {
+    /* an unresolvable server answers nothing, and no line is this identity's */
+  }
   let events = 0;
+  let others = 0;
   let oldestMs = 0;
   for (const { file } of ownFiles(tmp, SPOOL_RE, CLAIM_RE, RETRY_RE)) {
-    for (const raw of fileLines(file)) {
-      const ts = Number(parsed(raw)?.line.ev.ts_ms);
-      if (!ts) continue;
+    for (const l of fileLines(file).map(parsed)) {
+      if (!l || !postable(l, now)) continue;
+      if (!current || !ownedBy(l.line, current)) {
+        others += 1;
+        continue;
+      }
+      const ts = Number(l.line.ev.ts_ms);
       events += 1;
       oldestMs = oldestMs ? Math.min(oldestMs, ts) : ts;
     }
   }
-  let old = false;
-  try {
-    old = oldServer(resolveServerUrl(), tmp, now);
-  } catch {
-    /* an unresolvable server answered nothing */
-  }
-  return { events, oldestMs, oldServer: old };
+  return { events, oldestMs, others, oldServer: old };
 }
 
 /** Flush every spool of session `sessionId` (Stop, SessionEnd). True when a
@@ -491,6 +501,10 @@ function putBack(taken, file) {
  *  by the identity that judged them. */
 const ownedBy = (head, current) => head.srv === current.srv && head.tid === current.tid;
 
+/** Whether the spool line `l` ({line}) is young enough to post: one older
+ *  than MAX_AGE_MS is dropped. */
+const postable = (l, now) => Number(l.line.ev.ts_ms) >= now - MAX_AGE_MS;
+
 /**
  * Post this user's retry files of the `current` identity, oldest first, each
  * as the one chunk it holds and taken by a rename, so of two flushers only
@@ -523,7 +537,7 @@ async function postRetries(current, opts) {
 function claimGroups(file, now) {
   const groups = new Map();
   for (const l of fileLines(file).map(parsed)) {
-    if (!l || !(Number(l.line.ev.ts_ms) >= now - MAX_AGE_MS)) continue;
+    if (!l || !postable(l, now)) continue;
     const key = JSON.stringify(GROUP.map((f) => l.line[f]));
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(l);

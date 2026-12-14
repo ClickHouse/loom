@@ -338,13 +338,17 @@ test("a checkout with no index to answer from says why", async (t) => {
 });
 
 test("reporting counts what waits to be posted, and warns when the server cannot take it", async (t) => {
+  const ts = Date.now() - 2 * 60 * 60 * 1000;
+  // A spool line as lib/code-events.mjs writes it; TOKEN's jti is j1.
+  const event = (n, head, at = ts + n) =>
+    `${JSON.stringify({ v: 1, tid: "j1", ...head, ev: { event_id: `e${n}`, ts_ms: at } })}\n`;
   await session(t, {}, async ({ tmp, url }) => {
-    const ts = Date.now() - 2 * 60 * 60 * 1000;
-    const line = (n) => `${JSON.stringify({ v: 1, srv: url, ev: { event_id: `e${n}`, ts_ms: ts + n } })}\n`;
+    const line = (n) => event(n, { srv: url });
     writePrivateFile(path.join(tmp, "loom-code-events-0123456789ab.events.jsonl"), line(1) + line(2));
     writePrivateFile(path.join(tmp, "loom-code-events-retry-0123456789abcdef.jsonl"), line(3));
     let r = await codeCheck({ cwd: tmp });
     assert.equal(r.reporting.pendingEvents, 3);
+    assert.equal(r.reporting.otherIdentityEvents, 0);
     assert.ok(r.reporting.oldestPendingAge_s >= 7200);
     assert.deepEqual(lines(r).reporting[0], "WARN");
     assert.match(lines(r).reporting[1], /^3 event\(s\) wait to be posted, the oldest for 2 h/);
@@ -352,6 +356,23 @@ test("reporting counts what waits to be posted, and warns when the server cannot
     r = await codeCheck({ cwd: tmp });
     assert.equal(r.reporting.oldServer, true);
     assert.match(lines(r).reporting[1], /does not serve code\.hook_events yet.*Fix: upgrade the server\.$/);
+  });
+  // Another token's or server's events wait for it, and ones past the 7 days are dropped:
+  // no flush here posts them, so the line names them and passes.
+  await session(t, {}, async ({ tmp, url }) => {
+    const spool = [
+      event(1, { srv: url, tid: "j0" }),
+      event(2, { srv: "https://old.test" }),
+      event(3, { srv: url }, Date.now() - 8 * 24 * 60 * 60 * 1000),
+    ];
+    writePrivateFile(path.join(tmp, "loom-code-events-0123456789ab.events.jsonl"), spool.join(""));
+    const r = await codeCheck({ cwd: tmp });
+    assert.equal(r.reporting.pendingEvents, 0);
+    assert.equal(r.reporting.otherIdentityEvents, 2);
+    assert.deepEqual(lines(r).reporting, [
+      "PASS",
+      "on: nothing waits to be posted; 2 event(s) of another server or token wait for it, dropped after 7 days",
+    ]);
   });
   await session(t, { env: { LOOM_SHUNT_REPORT: "off" } }, async () => {
     const l = lines(await codeCheck({ cwd: os.tmpdir() }));

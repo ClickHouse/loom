@@ -57,6 +57,8 @@ MIN_NODE = (18, 0, 0)
 NODE_TIMEOUT_S = 5
 HOOK_TIMEOUT_S = 5  # not a setting: above the hook's own HOOK_DEADLINE_MS (lib/code-contract.mjs)
 CAPTURE_TIMEOUT_S = 150  # not a setting: above the capture's 120 s LOOM_INGEST_TIMEOUT
+# Windows gets no hook: its entries are shell command lines (chosen_clients).
+HOOK_PLATFORMS = "the code hook supports macOS and Linux in this build"
 
 _SHUNT = "hooks/loom-code-shunt.mjs"
 _WRAPPER = "cursor/loom-session-hook.sh"
@@ -784,7 +786,7 @@ def chosen_clients(
             for client in clients:
                 if client in HOOK_INSTALL_CLIENTS:
                     print(
-                        f"{client}: the code hook supports macOS and Linux in this build"
+                        f"{client}: {HOOK_PLATFORMS}"
                         if HOOK_CLIENTS[client].allow_verified
                         else not_verified_line(client)
                     )
@@ -949,10 +951,9 @@ class HookState:
 
     client: str
     config: Path
-    # The configuration names Loom's hook: an entry, or OpenCode's plugin file.
-    present: bool = False
     # The bundle the hook runs and its version, and the Node that runs it ("" under
-    # OpenCode, which loads the bundle in its own process).
+    # OpenCode, which loads the bundle in its own process). No bundle: the configuration
+    # names no Loom hook (an entry, or OpenCode's plugin file).
     bundle: Path | None = None
     version: str = ""
     node: str = ""
@@ -1016,7 +1017,6 @@ def hook_state(client: str) -> HookState:
     return HookState(
         client,
         config,
-        present=True,
         bundle=script.parents[1],
         version=version.group(1),
         node=node,

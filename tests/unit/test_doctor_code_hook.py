@@ -9,11 +9,9 @@ from __future__ import annotations
 import json
 import os
 import shutil
-import subprocess
 import sys
 import tomllib
 from pathlib import Path
-from typing import Any
 
 import pytest
 
@@ -32,6 +30,7 @@ FAKE_NODE = """#!/bin/sh
 case "$1" in
   --version) echo "${FAKE_NODE_VERSION:-v20.11.1}" ;;
   *)
+    [ -z "${FAKE_SLEEP-}" ] || exec "$FAKE_SLEEP" 30
     printf '%s\\n' "${FAKE_CHECK-}"
     [ -z "${FAKE_STDERR-}" ] || printf '%s\\n\\n' "$FAKE_STDERR" >&2
     ;;
@@ -102,21 +101,21 @@ def test_an_installed_hook_passes_naming_its_files_node_and_checked_versions(hom
     bundle = home / ".loom" / "code-hook" / version
     for client in ("copilot", "gemini", "opencode"):
         state = hooks.hook_state(client)
-        assert state.present and state.version == version and state.bundle == bundle
+        assert state.bundle == bundle and state.version == version
         assert state.node == ("" if client == "opencode" else _node(home))
         assert state.problems == ()
     lines = _checks(home, FAKE_CHECK=json.dumps({"checks": [CHECKOUT]}))
     assert lines["client:code-hook:gemini"] == (
         "PASS",
-        f"{home}/.gemini/settings.json → {bundle} (node v20.11.1 at {_node(home)}; "
-        "experimental, checked with Gemini CLI 0.73.0)",
+        f"~/.gemini/settings.json → ~/.loom/code-hook/{version} (node v20.11.1 at "
+        f"{_node(home)}; experimental, checked with Gemini CLI 0.73.0)",
     )
     assert lines["client:code-hook:copilot"][1].endswith(
         "checked with GitHub Copilot CLI 1.0.125; view, grep and rg are observed, never refused)"
     )
     assert lines["client:code-hook:opencode"][1] == (
-        f"{home}/.config/opencode/plugins/loom-code-hook/server.js → {bundle} (in OpenCode's "
-        "process; experimental, checked with OpenCode 2.5.1)"
+        f"~/.config/opencode/plugins/loom-code-hook/server.js → ~/.loom/code-hook/{version} "
+        "(in OpenCode's process; experimental, checked with OpenCode 2.5.1)"
     )
     assert "client:code-hook:cursor" not in lines
 
@@ -178,6 +177,19 @@ def test_an_mcp_entry_install_wrote_without_its_hook_warns_and_no_entry_says_not
     assert "client:code-hook:gemini" not in lines, "an entry without the header is not ours"
 
 
+def test_on_windows_an_mcp_entry_without_its_hook_passes(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On Windows `loom install` writes the entry and no hook: its fix would change nothing."""
+    monkeypatch.setattr(dc, "WINDOWS", True)
+    _mcp(home / ".copilot" / "mcp-config.json", {"X-Loom-Client": "copilot"})
+    assert _checks(home)["client:code-hook:copilot"] == (
+        "PASS",
+        "not installed; GitHub Copilot CLI agents are not steered to the index (the code hook "
+        "supports macOS and Linux in this build).",
+    )
+
+
 def test_an_opencode_entry_in_jsonc_is_read(home: Path) -> None:
     config = home / ".config" / "opencode" / "opencode.jsonc"
     config.parent.mkdir(parents=True)
@@ -235,13 +247,15 @@ def test_a_check_that_prints_no_json_is_one_warn_naming_its_error(home: Path) ->
 
 
 def test_a_check_that_hangs_is_one_warn(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Only the check hangs: the Node still answers `--version`, so the hook's line passes
+    and the checkout line names the timeout."""
     _install("gemini")
-
-    def hang(*a: Any, **k: Any) -> Any:
-        raise subprocess.TimeoutExpired(cmd="node", timeout=dc.CODE_CHECK_TIMEOUT_S)
-
-    monkeypatch.setattr(dc.subprocess, "run", hang)
-    assert _checks(home)["client:code-hook:checkout"][0] == "WARN"
+    monkeypatch.setattr(dc, "CODE_CHECK_TIMEOUT_S", 0.5)
+    lines = _checks(home, FAKE_SLEEP=shutil.which("sleep") or "sleep")
+    assert lines["client:code-hook:gemini"][0] == "PASS"
+    grade, detail = lines["client:code-hook:checkout"]
+    assert grade == "WARN"
+    assert detail.startswith("could not run ") and detail.endswith("timed out after 0.5 seconds")
 
 
 def test_without_a_hook_or_without_node_the_checkout_is_skipped_once(
@@ -265,6 +279,27 @@ def _install_claude_plugin(home: Path, root: Path) -> None:
     }
     (home / ".claude" / "plugins").mkdir(parents=True)
     (home / ".claude" / "plugins" / "installed_plugins.json").write_text(json.dumps(record))
+
+
+def test_a_plugin_older_than_the_check_is_named_with_its_update(home: Path) -> None:
+    """A plugin that predates `bin/loom-code-check.mjs`, as after `loom` is upgraded
+    before the plugin, is named: the generic skip would send its owner to install what
+    they have."""
+    codex = home / ".codex" / "plugins" / "cache" / "loom" / "loom" / "1.2.300"
+    (codex / "bin").mkdir(parents=True)
+    (home / ".codex" / "config.toml").write_text('[plugins."loom@loom"]\nenabled = true\n')
+    assert _checks(home)["client:code-hook:checkout"] == (
+        "WARN",
+        "skipped: the Loom plugin at ~/.codex/plugins/cache/loom/loom/1.2.300 is older than "
+        "this check. Fix: `codex plugin marketplace upgrade loom`.",
+    )
+    (home / "plugin" / "bin").mkdir(parents=True)
+    _install_claude_plugin(home, home / "plugin")
+    assert _checks(home)["client:code-hook:checkout"] == (
+        "WARN",
+        "skipped: the Loom plugin at ~/plugin is older than this check. "
+        "Fix: `claude plugin update clickhouse-loom@loom`.",
+    )
 
 
 def test_the_claude_code_plugin_runs_the_check_with_the_node_on_path(home: Path) -> None:

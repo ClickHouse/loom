@@ -47,8 +47,10 @@ from server.cli._client import (
     resolve_token,
 )
 from server.cli.install_hooks import (
+    HOOK_PLATFORMS,
     HookInstallError,
     HookState,
+    _tilde,
     bundle_version,
     checked_clause,
     hook_state,
@@ -986,15 +988,6 @@ def codex_plugin_enabled(config: dict[str, Any]) -> bool:
     return _object(_object(config, "plugins"), "loom@loom").get("enabled") is True
 
 
-def _codex_plugin_on(home: Path) -> bool:
-    """Whether ~/.codex/config.toml enables the loom plugin; False for a file tomllib
-    cannot parse (codex_checks reports it)."""
-    try:
-        return codex_plugin_enabled(tomllib.loads(_read(home / ".codex" / "config.toml")))
-    except tomllib.TOMLDecodeError:
-        return False
-
-
 def codex_plugin_mcp_url(home: Path, config: dict[str, Any]) -> str:
     """Codex mounts a plugin's .mcp.json only while that plugin is enabled."""
     if not codex_plugin_enabled(config):
@@ -1513,8 +1506,12 @@ def node_checks(home: Path, env: dict[str, str], project: Path | None = None) ->
 def _codex_plugin_copy(home: Path) -> Path | None:
     """The copy of the enabled Codex plugin the doctor checks: like the header helper,
     the newest copy with a launcher; with none, the newest copy, so a pre-launcher plugin
-    is named. None when the plugin is not enabled or no copy is cached."""
-    if not _codex_plugin_on(home):
+    is named. None when the plugin is not enabled, ~/.codex/config.toml does not parse
+    (codex_checks reports it) or no copy is cached."""
+    try:
+        if not codex_plugin_enabled(tomllib.loads(_read(home / ".codex" / "config.toml"))):
+            return None
+    except tomllib.TOMLDecodeError:
         return None
     cached = [p for p in _codex_plugin_cache(home).glob("*") if p.is_dir()]
     launched = [p for p in cached if (p / "bin" / "loom-node").is_file()]
@@ -1575,16 +1572,11 @@ def _claude_node_check(
             f"{_claude_move(home, project, env, plugin_id)}",
         )
     if not _hooks_run_node(install):
-        fix = (
-            _claude_move(home, project, env, plugin_id)
-            if plugin_id == "loom@loom"
-            else "Fix: `claude plugin update clickhouse-loom@loom`."
-        )
         return (
             name,
             WARN,
             f"the installed plugin at {install} starts its hooks through an older wiring "
-            f"this check does not judge. {fix}",
+            f"this check does not judge. {_claude_update(home, project, env, plugin_id)}",
         )
     settings = _claude_settings_env(home, project, env)
     code, line = _path_node({**env, **settings})
@@ -1612,6 +1604,19 @@ def _claude_node_check(
     return (name, PASS, line)
 
 
+def _claude_update(
+    home: Path, project: Path | None, env: Mapping[str, str] | None, plugin_id: str
+) -> str:
+    """The fix that updates the installed `plugin_id`: `loom@loom` gets no updates, so it
+    is replaced."""
+    if plugin_id == "loom@loom":
+        return _claude_move(home, project, env, plugin_id)
+    return "Fix: `claude plugin update clickhouse-loom@loom`."
+
+
+_CODEX_UPDATE = "Fix: `codex plugin marketplace upgrade loom`."
+
+
 def _codex_node_check(env: dict[str, str], install: Path) -> Check:
     """Codex runs hooks through a login shell, and the MCP header helper
     with only a few variables kept, LOOM_NODE not among them."""
@@ -1622,7 +1627,7 @@ def _codex_node_check(env: dict[str, str], install: Path) -> Check:
             name,
             WARN,
             f"the installed plugin at {install} predates the Node launcher: its hooks need "
-            "`node` on Codex's PATH. Fix: `codex plugin marketplace upgrade loom`.",
+            f"`node` on Codex's PATH. {_CODEX_UPDATE}",
         )
     sh = shutil.which("sh")
     if sh is None:
@@ -1685,6 +1690,10 @@ def flush_check(tmp: Path, now: float) -> Check:
 CODE_CHECK_TIMEOUT_S = 8
 _CODE_CHECK = Path("bin") / "loom-code-check.mjs"
 _CODE_HOOK = "client:code-hook"
+_NO_CODE_CHECK = (
+    "skipped: needs Node 18+ and the code hook (`loom install --client <client>`) or the "
+    "Loom plugin"
+)
 
 
 def code_hook_checks(
@@ -1711,18 +1720,11 @@ def code_hook_checks(
         out.append(line)
         if runner is None and line[1] != FAIL:
             runner = _hook_code_check(state, env)
-    runner = runner or _plugin_code_check(home, env, project)
-    if runner is None:
-        out.append(
-            (
-                f"{_CODE_HOOK}:checkout",
-                WARN,
-                "skipped: needs Node 18+ and the code hook (`loom install --client <client>`) "
-                "or the Loom plugin",
-            )
-        )
+    found = runner or _plugin_code_check(home, env, project)
+    if isinstance(found, str):
+        out.append((f"{_CODE_HOOK}:checkout", WARN, found))
         return out
-    return out + _code_check_lines(*runner, cwd, env)
+    return out + _code_check_lines(*found, cwd, env)
 
 
 def _hook_client_line(state: HookState, shipped: str) -> Check | None:
@@ -1733,13 +1735,15 @@ def _hook_client_line(state: HookState, shipped: str) -> Check | None:
     hook = HOOK_CLIENTS[client]
     label = hook.label
     fix = f"Fix: `loom install --client {client}`"
-    if not state.present:
+    if state.bundle is None:
         if not wrote_mcp_entry(client):
             return None
         missing = f"not installed; {label} agents are not steered to the index"
-        # Where `loom install` puts no hook yet, the person has nothing to fix: it passes.
+        # Where `loom install` puts no hook, the person has nothing to fix: it passes.
         if not hook.allow_verified:
             return (name, PASS, f"{missing} ({hook.install_hint}).")
+        if WINDOWS:
+            return (name, PASS, f"{missing} ({HOOK_PLATFORMS}).")
         return (name, WARN, f"{missing}. {fix}.")
     if state.problems:
         return (name, FAIL, f"{'; '.join(state.problems)}, so {label} runs no code hook. {fix}.")
@@ -1754,7 +1758,7 @@ def _hook_client_line(state: HookState, shipped: str) -> Check | None:
                 f"needs Node 18+. {fix} with Node 18+ on PATH.",
             )
         runs = f"node {version} at {state.node}"
-    detail = f"{state.config} → {state.bundle} ({runs}; {checked_clause(client)})"
+    detail = f"{_tilde(state.config)} → {_tilde(state.bundle)} ({runs}; {checked_clause(client)})"
     if shipped and _plugin_version(state.version) < _plugin_version(shipped):
         return (
             name,
@@ -1778,16 +1782,25 @@ def _hook_code_check(state: HookState, env: dict[str, str]) -> tuple[str, Path] 
 
 def _plugin_code_check(
     home: Path, env: dict[str, str], project: Path | None
-) -> tuple[str, Path] | None:
+) -> tuple[str, Path] | str:
     """(the Node 18+ on PATH, the check script) of the enabled Claude Code plugin, else of
-    the Codex plugin copy `_codex_plugin_copy` picks; None without either or without
-    that Node."""
+    the Codex plugin copy `_codex_plugin_copy` picks; else why the checkout is skipped,
+    naming the update of a plugin on disk that predates the script."""
     claude = _claude_plugin_record(home, project, env)
-    for root in (claude[1] if claude else None, _codex_plugin_copy(home)):
-        if root is not None and (root / _CODE_CHECK).is_file():
+    copies = (claude[1] if claude else None, _codex_plugin_copy(home))
+    roots = [r for r in copies if r is not None and r.is_dir()]
+    for root in roots:
+        if (root / _CODE_CHECK).is_file():
             node = _node_on_path(env)
-            return (node, root / _CODE_CHECK) if node else None
-    return None
+            return (node, root / _CODE_CHECK) if node else _NO_CODE_CHECK
+    if not roots:
+        return _NO_CODE_CHECK
+    fix = (
+        _claude_update(home, project, env, claude[0])
+        if claude and roots[0] == claude[1]
+        else _CODEX_UPDATE
+    )
+    return f"skipped: the Loom plugin at {_tilde(roots[0])} is older than this check. {fix}"
 
 
 def _node_on_path(env: dict[str, str]) -> str | None:
