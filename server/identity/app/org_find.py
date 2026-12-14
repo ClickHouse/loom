@@ -1,8 +1,8 @@
 """Finding one's org from the shared host (docs/architecture/cells.md, "Platform sign-in").
 Under `oidc_jit_org_mode=personal` the first cell serves `/org/find`: a form that takes an
-email and mails it the sign-in link of each org the router's email-to-org index lists for
-it, the accounts no sign-in there verified and the invitations included, since only the
-mailbox owner reads the list.
+email and mails it the sign-in link of each org where the router's email-to-org index lists
+an account for it, the accounts no sign-in there verified included, since only the mailbox
+owner reads the list.
 
 The answer is one page, the same for every address. The gates count every request before
 anything reads the index, and the lookup and the mail run in a task started once the page
@@ -20,7 +20,7 @@ from starlette.background import BackgroundTask
 
 from server.auth import attempts, identity_index, oauth, org_host, platform_signin
 from server.auth.attempts import Attempts, address_key, client_address
-from server.auth.self_signup import human_signups, valid_signup_email
+from server.auth.self_signup import valid_signup_email
 from server.core import cell
 from server.core.ch import set_query_tag
 from server.identity.app import mail
@@ -31,18 +31,20 @@ router = APIRouter()
 
 FIND_PATH = "/org/find"
 _TITLE = "Find your Loom org"
+# Counted apart from sign-ups: a lookup makes nothing, so it must not spend their allowance.
+_addresses = Attempts("signin.find.address", 20, 3600)
 _mails = Attempts("signin.find.mail", 3, 3600)
 _FORM = f"""<h2>{_TITLE}</h2>
-<p>Enter your email. If it has an account or an invitation, we email it a sign-in link
-for each of its orgs.</p>
+<p>Enter your email. If it has an account, we email it a sign-in link for each of its
+orgs.</p>
 <form method="post" action="{FIND_PATH}">
 <input type="email" name="email" aria-label="Email" autocomplete="email" maxlength="254"
 required>
 <button type="submit">Email me my orgs</button>
 </form>"""
 _SENT = (
-    "<h2>Check your email</h2><p>If this email has an account or an invitation, we sent it "
-    "a sign-in link for each of its orgs.</p>"
+    "<h2>Check your email</h2><p>If this email has an account, we sent it a sign-in link "
+    "for each of its orgs.</p>"
 )
 
 
@@ -61,31 +63,29 @@ def _page(body: str, status: int = 200, headers: dict[str, str] | None = None) -
     return oauth.html_page(_TITLE, body, status, headers)
 
 
-def _gate() -> Response | None:
+def _gate() -> None:
+    """404 where the form is not served."""
     if not served():
         raise HTTPException(status_code=404)
-    if cell.is_first() is None:
-        return _page("<h2>Loom is starting</h2><p>Try again in a moment.</p>", 503)
-    return None
 
 
 @router.get(FIND_PATH)
 async def find_form() -> Response:
-    return _gate() or _page(_FORM)
+    _gate()
+    return _page(_FORM)
 
 
 @router.post(FIND_PATH)
 async def find(request: Request) -> Response:
     """The page every address gets, with the lookup and the mail started after it."""
     set_query_tag("auth.org_find")
-    if refused := _gate():
-        return refused
+    _gate()
     email = (await oauth.form_body(request)).get("email", "").strip()
     if not valid_signup_email(email.lower()):
         error = '<p class="error">Enter a valid email address.</p>'
         return _page(error + _FORM, 400)
     gates = [
-        (human_signups, address_key(client_address(request))),
+        (_addresses, address_key(client_address(request))),
         (_mails, mailbox_key(email)),
     ]
     if not await attempts.allow_all(gates):
@@ -101,26 +101,26 @@ async def find(request: Request) -> Response:
 
 
 async def _mail_orgs(email: str) -> None:
-    """The sign-in link of each org the index lists for `email`, mailed to it; nothing
-    for an email with none. A failure is logged, never answered: the page is sent."""
+    """Mail `email` the sign-in link of each org where the index lists an account of it,
+    and nothing when there is none. A failure is only logged, as the page is sent."""
     try:
         rows = await identity_index.lookup(email)
     except Exception as e:  # noqa: BLE001 — the answer is sent; the person asks again
         log.warning("org find: the email-to-org index did not answer: %s", _named(e))
         return
-    if rows:
+    # No invitations: an org's admin can invite any address, and this mail, sent from the
+    # operator's address, would carry that org's name and a link to its own sign-in. The
+    # shared host's chooser lists them once the deployment's IdP has verified the email.
+    accounts = [r for r in rows if r["role"] != "invited"]
+    if accounts:
         await mail.send_org_list(
-            email, [(_label(r), platform_signin.sign_in_link(r)) for r in rows]
+            email, [(r["org"], platform_signin.sign_in_link(r)) for r in accounts]
         )
 
 
 def _named(e: Exception) -> str:
     """An error as a log line names it: its code, never the address it was about."""
     return str(getattr(e, "code", "") or type(e).__name__)
-
-
-def _label(row: dict[str, Any]) -> str:
-    return f"{row['org']} (invitation)" if row["role"] == "invited" else str(row["org"])
 
 
 def attach(app: Any) -> None:

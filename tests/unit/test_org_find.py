@@ -1,7 +1,7 @@
 """Finding one's org from the shared host (docs/architecture/cells.md, "Platform sign-in"):
 `/org/find` answers one page for every address, counts every request before it reads the
-router's email-to-org index, and mails the sign-in link of each org only to an email that
-has one, after the page is sent."""
+router's email-to-org index, and mails the sign-in link of each org only to an email with an
+account in one, after the page is sent."""
 
 from __future__ import annotations
 
@@ -10,17 +10,21 @@ import logging
 import threading
 from email.message import EmailMessage
 from typing import Any
+from unittest.mock import AsyncMock
 from urllib.parse import urlencode
 
 import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
+from starlette.requests import Request
 
-from server.auth import identity_index, org_host
+from server.auth import identity_index, oauth, org_connections, org_host
+from server.auth.attempts import address_key
+from server.auth.self_signup import human_signups
 from server.core import cell
 from server.core.errors import BackendUnavailableError
 from server.core.hashing import index_email
-from server.identity.app import mail, org_find
+from server.identity.app import dashboard_routes, mail, org_find
 from server.main import attach_browser_middleware
 from server.settings import settings
 
@@ -47,8 +51,9 @@ def _row(org: str, **kw: Any) -> dict[str, Any]:
 @pytest.fixture(autouse=True)
 def shared_host(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     """The first cell under `personal`, with mail; the index lists acme, a legacy org on
-    another cell and an invitation for bob@acme.com, and nothing for anyone else. Each
-    lookup and each message sent is recorded in `events`."""
+    another cell and an invitation for bob@acme.com, an account for bob@bücher.de, an
+    invitation alone for ann@acme.com, and nothing for anyone else. Each lookup and each
+    message sent is recorded in `events`."""
     monkeypatch.setattr(settings, "public_base_url", OWN)
     monkeypatch.setattr(settings, "org_host_suffix", SUFFIX)
     monkeypatch.setattr(settings, "auth_required", True)
@@ -67,7 +72,9 @@ def shared_host(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
                 _row("acme"),
                 _row("Old_Org", legacy_name=True, verified=False, host="eu-2.example.test"),
                 _row("beta", role="invited", verified=False),
-            ]
+            ],
+            "bob@bücher.de": [_row("acme")],
+            "ann@acme.com": [_row("beta", role="invited", verified=False)],
         },
     }
 
@@ -176,7 +183,7 @@ async def test_the_answer_is_one_page_sent_before_any_lookup_or_mail(
     assert with_orgs[0] == 200 and b"Check your email" in with_orgs[1]
 
 
-def test_the_mail_goes_to_the_email_and_holds_only_org_names_and_links(
+def test_the_mail_goes_to_the_email_and_holds_only_the_names_and_links_of_its_accounts(
     shared_host: dict[str, Any],
 ) -> None:
     assert _ask(_client(), BOB).status_code == 200
@@ -186,8 +193,23 @@ def test_the_mail_goes_to_the_email_and_holds_only_org_names_and_links(
     assert f"acme: https://acme.{SUFFIX}/\n" in text
     # A legacy org signs in on its cell's host, naming the org.
     assert "Old_Org: https://eu-2.example.test/oauth/sso?org=Old_Org\n" in text
-    assert f"beta (invitation): https://beta.{SUFFIX}/\n" in text
+    # No invitation, which an org's admin can make for any address.
+    assert "beta" not in text
     assert "Display" not in text  # no display name, which an org's admin wrote
+
+
+def test_an_email_with_only_an_invitation_gets_no_mail(shared_host: dict[str, Any]) -> None:
+    r = _ask(_client(), "ann@acme.com")
+    assert r.status_code == 200 and "Check your email" in r.text
+    assert shared_host["events"] == ["lookup"] and shared_host["sent"] == []
+
+
+def test_a_capital_in_a_non_ascii_domain_still_gets_the_mail(
+    shared_host: dict[str, Any],
+) -> None:
+    assert _ask(_client(), "bob@Bücher.de").status_code == 200
+    [msg] = shared_host["sent"]
+    assert msg["To"] == "bob@xn--bcher-kva.de"
 
 
 def test_nothing_is_mailed_to_an_email_with_no_org(shared_host: dict[str, Any]) -> None:
@@ -228,11 +250,15 @@ def test_the_fourth_request_an_hour_for_a_mailbox_is_refused_however_it_is_spell
     assert shared_host["events"].count("lookup") == lookups
 
 
-def test_one_address_is_held_to_the_sign_up_limit(shared_host: dict[str, Any]) -> None:
+async def test_one_address_is_held_to_twenty_an_hour_apart_from_sign_ups(
+    shared_host: dict[str, Any],
+) -> None:
     client = _client()
     for n in range(20):
         assert _ask(client, f"p{n}@example.com").status_code == 200
     assert _ask(client, "p20@example.com").status_code == 429
+    # A lookup makes nothing, so it spends none of the address's sign-ups.
+    assert await human_signups.allow(address_key("testclient"))  # TestClient's address
 
 
 def test_an_address_that_is_not_one_is_refused_before_any_count(
@@ -240,7 +266,7 @@ def test_an_address_that_is_not_one_is_refused_before_any_count(
 ) -> None:
     r = _ask(_client(), "not an address")
     assert r.status_code == 400 and "valid email" in r.text
-    assert shared_host["events"] == []
+    assert auth_attempts.rows == [] and shared_host["events"] == []
 
 
 def test_the_form_posts_an_email_to_the_find_route() -> None:
@@ -273,21 +299,11 @@ def test_only_the_shared_host_serves_the_form(monkeypatch: pytest.MonkeyPatch) -
     monkeypatch.setattr(org_host, "current", lambda: "")
     monkeypatch.setattr(cell, "is_first", lambda: False)  # a later cell's host
     assert _client().get("/org/find").status_code == 404
-    monkeypatch.setattr(cell, "is_first", lambda: None)  # before the cell's state is read
-    starting = _ask(_client(), BOB)
-    assert starting.status_code == 503
 
 
 async def test_the_dashboard_links_to_the_form_where_it_is_served(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any
 ) -> None:
-    from unittest.mock import AsyncMock
-
-    from starlette.requests import Request
-
-    from server.auth import oauth, org_connections
-    from server.identity.app import dashboard_routes
-
     (tmp_path / "index.html").write_text("<html><head></head><body></body></html>")
     monkeypatch.setattr(dashboard_routes, "_FRONTEND_DIST", tmp_path)
     monkeypatch.setattr(oauth, "sso_offered", AsyncMock(return_value=True))

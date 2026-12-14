@@ -37,24 +37,31 @@ def can_send() -> bool:
     return bool(settings.smtp_url and settings.mail_from and link_base())
 
 
-def _headers(to: str, *, lead: str, namespace: str) -> tuple[EmailMessage, str]:
-    """The message's headers, and how its text names the namespace."""
+def _addressed(to: str, subject: str) -> EmailMessage:
+    """A message to `to` under `subject`, with the headers every message carries."""
     msg = EmailMessage()
     msg["From"] = settings.mail_from
     # The domain in IDNA's ASCII form, so a relay without SMTPUTF8 takes the address; only
-    # a non-ASCII local part still needs it.
+    # a non-ASCII local part still needs it. UTS 46 maps it to lower case first, which a
+    # non-ASCII label typed with a capital letter needs.
     local, _, domain = to.rpartition("@")
-    msg["To"] = f"{local}@{idna.encode(domain).decode('ascii')}"
+    msg["To"] = f"{local}@{idna.encode(domain, uts46=True).decode('ascii')}"
+    msg["Subject"] = subject
+    # Required of every message (RFC 5322); a relay passes a client's message on as sent.
+    msg["Date"] = formatdate(usegmt=True)
+    msg["Message-ID"] = make_msgid(domain=parseaddr(settings.mail_from)[1].rpartition("@")[2])
+    return msg
+
+
+def _headers(to: str, *, lead: str, namespace: str) -> tuple[EmailMessage, str]:
+    """The message's headers, and how its text names the namespace."""
     # The email goes out as the operator's address, and any viewer can register a namespace
     # under free text, so it names one only in the shape the server gives names.
     try:
         named = validate_namespace_name(namespace) == namespace
     except ValueError:
         named = False
-    msg["Subject"] = f"{lead} to {namespace if named else 'a namespace'} on Loom"
-    # Required of every message (RFC 5322); a relay passes a client's message on as sent.
-    msg["Date"] = formatdate(usegmt=True)
-    msg["Message-ID"] = make_msgid(domain=parseaddr(settings.mail_from)[1].rpartition("@")[2])
+    msg = _addressed(to, f"{lead} to {namespace if named else 'a namespace'} on Loom")
     return msg, f"the Loom namespace {namespace}" if named else "a Loom namespace"
 
 
@@ -89,18 +96,6 @@ def _request(to: str, *, requester: str, namespace: str, role: str, url: str) ->
     return msg
 
 
-def _addressed(to: str, subject: str) -> EmailMessage:
-    """A message to `to` under `subject`, with the headers every message carries."""
-    msg = EmailMessage()
-    msg["From"] = settings.mail_from
-    local, _, domain = to.rpartition("@")
-    msg["To"] = f"{local}@{idna.encode(domain).decode('ascii')}"
-    msg["Subject"] = subject
-    msg["Date"] = formatdate(usegmt=True)
-    msg["Message-ID"] = make_msgid(domain=parseaddr(settings.mail_from)[1].rpartition("@")[2])
-    return msg
-
-
 def _org_signup(to: str, *, org: str, url: str) -> EmailMessage:
     # The caller checked `org` against the org name rule: a DNS label.
     msg = _addressed(to, f"Confirm the Loom org {org}")
@@ -118,8 +113,8 @@ def _org_list(to: str, orgs: list[tuple[str, str]]) -> EmailMessage:
     msg = _addressed(to, "Your Loom orgs")
     listed = "".join(f"{org}: {url}\n" for org, url in orgs)
     msg.set_content(
-        "Someone asked which Loom orgs this address has an account in or an invitation "
-        f"to. Sign in to each at its link:\n\n{listed}\n"
+        "Someone asked which Loom orgs this address has an account in. Sign in to each at "
+        f"its link:\n\n{listed}\n"
         "If you did not ask, ignore this email.\n"
     )
     return msg

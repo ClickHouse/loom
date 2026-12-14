@@ -264,19 +264,22 @@ def _cell_origin(host: str) -> str:
     return f"{urlsplit(settings.public_base_url).scheme or 'https'}://{host}"
 
 
+def _hosted(row: dict[str, Any]) -> bool:
+    """Whether `row`'s org signs in at an org host of its own, not at its cell's host."""
+    return bool(org_host.suffix()) and not row["legacy_name"]
+
+
 def _org_address(row: dict[str, Any]) -> str:
     """Where `row`'s org signs in: its org host, else its cell's host."""
-    if org_host.suffix() and not row["legacy_name"]:
-        return org_host.origin(row["org"])
-    return _cell_origin(row["host"])
+    return org_host.origin(row["org"]) if _hosted(row) else _cell_origin(row["host"])
 
 
 def sign_in_link(row: dict[str, Any]) -> str:
     """The page a person signs in to `row`'s org from: its org host's dashboard, else its
     cell host's SSO start naming the org."""
-    if org_host.suffix() and not row["legacy_name"]:
-        return f"{org_host.origin(row['org'])}/"
-    return f"{_cell_origin(row['host'])}/oauth/sso?{urlencode({'org': row['org']})}"
+    if _hosted(row):
+        return f"{_org_address(row)}/"
+    return f"{_org_address(row)}/oauth/sso?{urlencode({'org': row['org']})}"
 
 
 async def _land(
@@ -287,7 +290,7 @@ async def _land(
     can); an org with no host of its own signs in on its cell's host. A device or a client's
     sign-in is bound to this host's issuer, so only an org of this cell finishes here."""
     org = row["org"]
-    hosted = bool(org_host.suffix()) and not row["legacy_name"]
+    hosted = _hosted(row)
     here = row["cell"] == settings.cell
     if pending["kind"] == "dashboard" and (hosted or not here):
         await oidc.revoke(upstream)
