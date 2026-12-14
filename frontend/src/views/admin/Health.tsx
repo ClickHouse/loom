@@ -27,8 +27,9 @@ import { ListState } from "../../components/ui/ListState";
 import { ApiError } from "../../lib/errors";
 import { errorLine } from "../../lib/errorWords";
 import * as words from "../../lib/maintenanceWords";
+import * as workerWords from "../../lib/backgroundWorkerWords";
 import { ListTime } from "../../components/ui/ListTime";
-import { parseChTime } from "../../lib/chTime";
+import { TipTarget } from "../../components/ui/TipTarget";
 import { ListToolbar } from "../../components/ui/ListToolbar";
 import { BusyButton } from "../../components/ui/BusyButton";
 import { ScopeBadge } from "../../components/ScopeBadge";
@@ -51,59 +52,26 @@ import { ProjectionFailuresPanel } from "./ProjectionFailures";
 import { RepairsPanel } from "./Repairs";
 import { AssistantHealthRow } from "./AssistantHealthRow";
 
-// The worker whose row carries what its passes counted (`counts`, `counts_28d`).
+// The worker whose counts are drawn in its row (`counts`, `counts_28d`).
 const RETIRE_WORKER = "knowledge_source_retire";
 
-// Friendly label + blurb per worker; unknown workers fall through to
-// a default rendering (raw name + "background worker").
-const WORKER_INFO: Record<string, { label: string; blurb: string }> = {
-  embedding_worker: {
-    label: "Memory indexing",
-    blurb: "Embeds new memories so they show up in search.",
-  },
-  audit_verifier: {
-    label: "Audit integrity",
-    blurb: "Hourly tamper-check on the audit log.",
-  },
-  erasure_recovery: {
-    label: "Erasure retry",
-    blurb: "Re-runs failed data-erasure requests.",
-  },
-  entity_extractor: {
-    label: "Entity extraction",
-    blurb: "Tags people/places/things on new memories.",
-  },
-  dedup_worker: {
-    label: "Memory dedup",
-    blurb: "Merges semantically-near-duplicate memories.",
-  },
-  conflicts_worker: {
-    label: "Conflict detection",
-    blurb: "Flags memories that disagree with each other.",
-  },
-  knowledge_source_requests: {
-    label: "Sync requests",
-    blurb: "Starts a source's sync when someone asks for it.",
-  },
-  copy_rule_runs: {
-    label: "Copy rule schedules",
-    blurb: "Runs each scheduled copy rule when it is due.",
-  },
-  [RETIRE_WORKER]: {
-    label: "Source copy retirement",
-    blurb: "Removes the copies of removed sources and of sources nobody verified.",
-  },
-};
+// What `/v1/admin/workers.status` answers as a worker's `state`.
+const KNOWN_STATES: ReadonlySet<string> = new Set(["healthy", "degraded", "stalled", "disabled", "waiting"]);
 
 interface WorkerRow {
   name: string;
+  // False for a worker the process that answers does not run: the row is off.
   effective: boolean;
+  // The server's verdict on the row; absent when it sent none.
+  state?: string;
+  // The server's sentence on what the worker does.
+  description?: string;
   disabled_reason?: string;
+  // The server's sentence on why the worker is off.
+  disabled_detail?: string;
+  // The mode the worker runs under, when the process that answers is not in it.
+  outside_mode?: string;
   interval_seconds?: number;
-  // The wait after a pass that found no work, when the worker has one.
-  idle_interval_seconds?: number;
-  // How long one pass may run before it reports again.
-  max_pass_seconds?: number;
   // last_run_at: latest tick regardless of outcome (success iff
   // consecutive_failures==0); last_error: set only on a failed tick.
   last_run_at?: string;
@@ -121,6 +89,18 @@ interface WorkerRow {
   // ran ("manual" = an operator ran it).
   namespace?: string;
   trigger?: string;
+  // Where the row's last pass was read: "store" for a stored pass, "registry" for one the
+  // process that answers ran.
+  source?: string;
+  // A stored pass's counts, and its outcome as JSON text.
+  items_planned?: number;
+  items_done?: number;
+  llm_calls?: number;
+  spent_usd?: number;
+  partial_failures?: number;
+  detail?: string;
+  // The outcome of the last pass the process that answers ran.
+  last_outcome?: Record<string, unknown>;
   // What the newest stored pass counted, and the reading of the passes of 28 days; each
   // absent when the server sent none.
   counts?: Record<string, number>;
@@ -141,6 +121,8 @@ interface WorkersStore {
 // entry that is not an object is dropped, so a malformed body renders empty, never throws.
 const num = (v: unknown): number | undefined => (typeof v === "number" && Number.isFinite(v) ? v : undefined);
 const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
+// A string with something in it: an empty one reads as absent.
+const text = (v: unknown): string | undefined => str(v) || undefined;
 const isPassStatus = (v: unknown): v is PassStatus => typeof v === "string" && Object.hasOwn(PASS_PILL, v);
 // The numbers of an object; undefined for anything that is not an object.
 const numbers = (v: unknown): Record<string, number> | undefined =>
@@ -153,10 +135,12 @@ function parseWorkerRow(name: string | undefined, b: unknown): WorkerRow | null 
   return {
     name,
     effective: b.effective === true,
+    state: text(b.state),
+    description: text(b.description),
     disabled_reason: str(b.disabled_reason),
+    disabled_detail: text(b.disabled_detail),
+    outside_mode: text(b.outside_mode),
     interval_seconds: num(b.interval_seconds),
-    idle_interval_seconds: num(b.idle_interval_seconds),
-    max_pass_seconds: num(b.max_pass_seconds),
     last_run_at: str(b.last_run_at),
     last_duration_ms: num(b.last_duration_ms),
     consecutive_failures: num(b.consecutive_failures),
@@ -167,6 +151,14 @@ function parseWorkerRow(name: string | undefined, b: unknown): WorkerRow | null 
     rows_written: num(b.rows_written),
     namespace: str(b.namespace),
     trigger: str(b.trigger),
+    source: text(b.source),
+    items_planned: num(b.items_planned),
+    items_done: num(b.items_done),
+    llm_calls: num(b.llm_calls),
+    spent_usd: num(b.spent_usd),
+    partial_failures: num(b.partial_failures),
+    detail: text(b.detail),
+    last_outcome: isRecord(b.last_outcome) ? b.last_outcome : undefined,
     counts: numbers(b.counts),
     counts_28d: numbers(b.counts_28d),
     first_pass_at: isRecord(b.counts_28d) ? str(b.counts_28d.first_pass_at) : undefined,
@@ -374,30 +366,6 @@ function fmtInterval(seconds: number): string {
   return `${Math.round(seconds / 86400)} d`;
 }
 
-type WorkerStatus = "healthy" | "degraded" | "stalled" | "disabled" | "waiting";
-
-function statusOf(w: WorkerRow): WorkerStatus {
-  if (!w.effective) return "disabled";
-  if ((w.consecutive_failures ?? 0) > 0) return "degraded";
-  // The store's verdict on the last pass counts like a registry failure — a timed-out or
-  // failed pass in the workers colour is an issue here, where the operator looks.
-  if (w.last_pass_status === "failed" || w.last_pass_status === "timeout" || w.last_pass_status === "partial") {
-    return "degraded";
-  }
-  const lastRun = parseChTime(w.last_run_at);
-  if (!lastRun) return "waiting";
-  // Stalled = last tick older than 3× the longer of its waits: the interval, or the idle
-  // interval a worker that runs back to back (interval 0) keeps when it finds no work.
-  // Neither known → healthy. A worker reports when a pass ends, so one whose pass may
-  // outlast two waits is given one wait and one whole pass instead.
-  const cadence = Math.max(w.interval_seconds ?? 0, w.idle_interval_seconds ?? 0);
-  if (cadence > 0) {
-    const ageMs = Date.now() - lastRun.getTime();
-    if (ageMs > Math.max(cadence * 3, cadence + (w.max_pass_seconds ?? 0)) * 1000) return "stalled";
-  }
-  return "healthy";
-}
-
 // Pill per pass verdict. `ok` needs no pill — the dot says it.
 const PASS_PILL: Record<PassStatus, { label: string; state: BadgeState } | null> = {
   ok: null,
@@ -433,6 +401,130 @@ const WORKER_HEADERS = [
   { label: "Last pass" },
   { label: "Every", width: "80px" },
 ];
+
+/** What a row's last pass answered as its outcome: the JSON object a stored pass keeps in
+ *  `detail`, or the outcome of a pass the answering process ran. A stored row also carries
+ *  the `last_outcome` of an older pass of that process, which is not its last pass.
+ *  `asSent` is a stored detail that is no JSON object. */
+function passOutcome(w: WorkerRow): { outcome?: Record<string, unknown>; asSent?: string } {
+  if (w.source === "registry") return { outcome: w.last_outcome };
+  if (w.source !== "store" || !w.detail) return {};
+  try {
+    const parsed: unknown = JSON.parse(w.detail);
+    if (isRecord(parsed)) return { outcome: parsed };
+  } catch {
+    // The server cuts a long detail, which leaves text that is no JSON.
+  }
+  return { asSent: w.detail };
+}
+
+/** The badge of a worker that is off, with the server's sentence on why as its tooltip.
+ *  Neutral: the text of Click UI's `disabled` badge is under 4.5:1 against its fill. */
+function OffBadge({ w }: { w: WorkerRow }) {
+  const badge = (
+    <Badge
+      size="sm"
+      state="neutral"
+      text={
+        w.outside_mode
+          ? workerWords.NOT_RUN_IN_THIS_MODE
+          : w.disabled_reason === "disabled_by_setting"
+            ? "Off in config"
+            : w.disabled_reason || "Disabled"
+      }
+    />
+  );
+  return w.disabled_detail ? <TipTarget tip={w.disabled_detail}>{badge}</TipTarget> : badge;
+}
+
+/**
+ * Behind "Details", what the row's last pass counted: why the worker is off, for one that
+ * is; the pass's counts and its outcome; the counts the server answers for the worker. It
+ * draws nothing for a row with no pass and for a pass with nothing to list.
+ */
+function WorkerDetails({ w }: { w: WorkerRow }) {
+  const [open, setOpen] = useState(false);
+  if (!w.last_run_at) return null;
+  const why = w.effective ? undefined : w.disabled_detail;
+  const { outcome, asSent } = passOutcome(w);
+  // A count the list, a sentence or the row says is not an outcome row as well.
+  const skip = new Set(Object.keys(w.counts ?? {}));
+  for (const key of ["items_planned", "items_done", "rows_written"] as const) {
+    if (w[key] !== undefined) skip.add(key);
+  }
+  const outcomes = outcome ? workerWords.outcomeRows(w.name, outcome, skip) : [];
+  // The retirement worker's counts are in its row.
+  const counts = workerWords.countLines(w.name, w.name === RETIRE_WORKER ? {} : (w.counts ?? {}));
+  const calls = w.llm_calls ?? 0;
+  const spent = w.spent_usd ?? 0;
+  const failures = w.partial_failures ?? 0;
+  const listed =
+    w.items_done !== undefined ||
+    w.rows_written !== undefined ||
+    calls > 0 ||
+    spent > 0 ||
+    failures > 0 ||
+    outcomes.length > 0 ||
+    asSent !== undefined;
+  if (!why && !listed && counts.sentences.length === 0 && counts.pairs.length === 0) return null;
+
+  return (
+    <div className="mt-0.5">
+      <Button
+        type="empty"
+        htmlType="button"
+        iconLeft={open ? "chevron-down" : "chevron-right"}
+        onClick={() => setOpen((v) => !v)}
+        aria-expanded={open}
+      >
+        {workerWords.DETAILS}
+      </Button>
+      {open && (
+        <div className="mt-2 max-w-full p-2 text-xs text-text-muted bg-surface-2 rounded overflow-x-auto leading-relaxed">
+          {why && <div>{why}</div>}
+          {listed && (
+            <MetaList aria-label={workerWords.LAST_PASS} className={why ? "mt-1" : ""}>
+              {w.items_done !== undefined && (
+                <MetaRow label={workerWords.ITEMS}>{workerWords.itemsWords(w.items_done, w.items_planned)}</MetaRow>
+              )}
+              {w.rows_written !== undefined && (
+                <MetaRow label={workerWords.ROWS_WRITTEN}>{w.rows_written.toLocaleString()}</MetaRow>
+              )}
+              {calls > 0 && <MetaRow label={workerWords.MODEL_CALLS}>{calls.toLocaleString()}</MetaRow>}
+              {spent > 0 && <MetaRow label={workerWords.SPEND}>{workerWords.spendWords(spent)}</MetaRow>}
+              {failures > 0 && (
+                <MetaRow label={workerWords.PARTIAL_FAILURES} tone="warn">
+                  {failures.toLocaleString()}
+                </MetaRow>
+              )}
+              {outcomes.map((row) => (
+                // A key this build has no words for is drawn as the key.
+                <MetaRow key={row.key} label={row.label ?? <span className="font-mono">{row.key}</span>}>
+                  {row.text}
+                </MetaRow>
+              ))}
+              {asSent !== undefined && (
+                <MetaRow label={workerWords.DETAIL} mono className="whitespace-pre-wrap">
+                  {asSent}
+                </MetaRow>
+              )}
+            </MetaList>
+          )}
+          {counts.sentences.map((sentence) => (
+            <div key={sentence} className="mt-1">
+              {sentence}
+            </div>
+          ))}
+          {counts.pairs.map(([key, value]) => (
+            <div key={key} className="mt-1">
+              <span className="font-mono">{key}</span>: {value.toLocaleString()}
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
 
 export function WorkersPanel() {
   const [rows, setRows] = useState<WorkerRow[] | null>(null);
@@ -473,18 +565,18 @@ export function WorkersPanel() {
 
   if (!canReadWorkers) return <p className="m-0 text-sm text-text-muted">{NEEDS_PLATFORM_ADMIN}</p>;
 
-  const issues = (rows || []).filter((w) => {
-    const s = statusOf(w);
-    return s === "degraded" || s === "stalled";
-  });
+  // The state is the server's: the page judges no worker by its times or its counts.
+  const issues = (rows || []).filter((w) => w.state === "degraded" || w.state === "stalled");
   const effective = (rows || []).filter((w) => w.effective);
+  // On, with no state this build knows: the page cannot say they are running.
+  const unknown = effective.filter((w) => !w.state || !KNOWN_STATES.has(w.state));
   // "all systems running" needs a report from somewhere — this process's registry or the
   // store — not merely a configured worker list.
   const reporting = effective.filter((w) => !!w.last_run_at);
-  const allHealthy = rows !== null && issues.length === 0 && reporting.length > 0;
+  const allHealthy = rows !== null && issues.length === 0 && unknown.length === 0 && reporting.length > 0;
   const colours = Array.from(new Set((store?.reporters ?? []).filter(Boolean).map(colourOf)));
 
-  // Hide disabled-by-config rows unless "Show all" is on.
+  // Hide the rows off by a setting or by the mode unless "Show all" is on.
   const visible = (rows || []).filter(
     (w) => showAll || w.effective || (w.disabled_reason && w.disabled_reason !== "disabled_by_setting"),
   );
@@ -508,8 +600,15 @@ export function WorkersPanel() {
           rows.length > 0 &&
           (allHealthy ? (
             <Badge text="All systems running" state="success" />
-          ) : issues.length > 0 ? (
-            <Badge text={`${issues.length} ${issues.length === 1 ? "issue" : "issues"}`} state="danger" />
+          ) : issues.length > 0 || unknown.length > 0 ? (
+            <>
+              {issues.length > 0 && (
+                <Badge text={`${issues.length} ${issues.length === 1 ? "issue" : "issues"}`} state="danger" />
+              )}
+              {unknown.length > 0 && (
+                <span className="truncate text-sm text-text-muted">{workerWords.stateUnknownFor(unknown.length)}</span>
+              )}
+            </>
           ) : (
             <span className="truncate text-sm text-text-muted">No workers reporting</span>
           ))}
@@ -552,7 +651,7 @@ export function WorkersPanel() {
           icon="settings"
           title={rows.length === 0 ? "No workers reporting" : "Nothing to show"}
           description={
-            rows.length === 0 ? "No worker status came back for this page." : "All workers are disabled in config."
+            rows.length === 0 ? "No worker status came back for this page." : workerWords.EVERY_WORKER_DISABLED
           }
           action={rows.length > 0 ? { label: "Show all", onClick: () => setShowAll(true) } : undefined}
         />
@@ -578,27 +677,21 @@ export function WorkersPanel() {
             size="sm"
             headers={WORKER_HEADERS}
             rows={visible.map((w) => {
-              const status = statusOf(w);
-              const info = WORKER_INFO[w.name] || {
-                label: w.name.replace(/_/g, " "),
-                blurb: "Background worker.",
-              };
-              const pill = w.last_pass_status ? PASS_PILL[w.last_pass_status] : null;
+              const off = !w.effective;
+              const pill = !off && w.last_pass_status ? PASS_PILL[w.last_pass_status] : null;
+              const streak = w.consecutive_failures ?? 0;
               const from = colourOf(w.reporting_from);
               const written = w.rows_written ?? 0;
               return {
                 id: w.name,
-                isDisabled: status === "disabled",
                 items: [
                   {
                     overflowMode: "wrap",
                     label: (
                       <div className="min-w-0">
-                        <div className="flex items-center gap-2 flex-wrap">
-                          <span className="text-sm font-medium text-text">{info.label}</span>
-                          <span className="text-xs text-text-muted font-mono">{w.name}</span>
-                        </div>
-                        <div className="text-xs text-text-muted mt-0.5">{info.blurb}</div>
+                        <div className="text-sm font-medium text-text font-mono">{w.name}</div>
+                        {/* As the server sent it: no Markdown is rendered. */}
+                        {w.description && <div className="text-xs text-text-muted mt-0.5">{w.description}</div>}
                       </div>
                     ),
                   },
@@ -606,36 +699,36 @@ export function WorkersPanel() {
                     overflowMode: "wrap",
                     label: (
                       <div className="flex items-center gap-1.5 flex-wrap">
-                        {status === "healthy" && !pill && <Badge size="sm" state="success" text="Healthy" />}
-                        {(w.consecutive_failures ?? 0) > 0 && (
+                        {w.state === "healthy" && !pill && <Badge size="sm" state="success" text="Healthy" />}
+                        {streak > 0 && (
                           <Badge
                             size="sm"
                             state="danger"
-                            text={`${w.consecutive_failures} consecutive failure${(w.consecutive_failures ?? 0) === 1 ? "" : "s"}${(w.consecutive_failures ?? 0) >= 3 ? ", degraded" : ""}`}
+                            text={`${streak} consecutive failure${streak === 1 ? "" : "s"}`}
                           />
                         )}
-                        {pill && status !== "disabled" && <Badge size="sm" state={pill.state} text={pill.label} />}
-                        {status === "stalled" && (
+                        {pill && <Badge size="sm" state={pill.state} text={pill.label} />}
+                        {w.state === "degraded" && streak === 0 && !pill && (
+                          <Badge size="sm" state="danger" text={workerWords.DEGRADED} />
+                        )}
+                        {w.state === "stalled" && (
                           <Badge size="sm" state="warning" text="Stalled — overdue for a tick" />
                         )}
-                        {status === "disabled" && (
-                          <Badge
-                            size="sm"
-                            state="disabled"
-                            text={
-                              w.disabled_reason === "disabled_by_setting"
-                                ? "Off in config"
-                                : w.disabled_reason || "Disabled"
-                            }
-                          />
+                        {!w.state && !off && (
+                          <TipTarget tip={workerWords.STATE_UNKNOWN_TIP}>
+                            <Badge size="sm" state="neutral" text={workerWords.STATE_UNKNOWN} />
+                          </TipTarget>
                         )}
+                        {/* A state this build has no badge for, as sent. */}
+                        {w.state && !KNOWN_STATES.has(w.state) && <Badge size="sm" state="neutral" text={w.state} />}
+                        {off && <OffBadge w={w} />}
                       </div>
                     ),
                   },
                   {
                     overflowMode: "wrap",
                     label:
-                      status === "disabled" ? (
+                      off && !w.last_run_at ? (
                         <span className="text-xs text-text-muted">—</span>
                       ) : (
                         <div className="text-xs text-text-muted tabular">
@@ -671,10 +764,11 @@ export function WorkersPanel() {
                           ) : (
                             <>No pass reported yet</>
                           )}
-                          {w.last_error && status !== "healthy" && (
+                          {w.last_error && w.state !== "healthy" && (
                             <span className="block text-danger mt-0.5">Error: {w.last_error.slice(0, 200)}</span>
                           )}
                           {w.name === RETIRE_WORKER && <RetirementCounts w={w} />}
+                          <WorkerDetails w={w} />
                         </div>
                       ),
                   },
@@ -695,12 +789,12 @@ export function WorkersPanel() {
           />
           {hiddenByConfig > 0 && !showAll && (
             <Button type="empty" htmlType="button" fillWidth iconLeft="eye" onClick={() => setShowAll(true)}>
-              {`Show ${hiddenByConfig} worker${hiddenByConfig === 1 ? "" : "s"} disabled in config`}
+              {workerWords.showDisabled(hiddenByConfig)}
             </Button>
           )}
           {showAll && hiddenByConfig === 0 && (
             <Button type="empty" htmlType="button" fillWidth iconLeft="eye-closed" onClick={() => setShowAll(false)}>
-              Hide config-disabled workers
+              {workerWords.HIDE_DISABLED}
             </Button>
           )}
         </div>
