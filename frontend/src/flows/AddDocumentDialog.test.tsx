@@ -355,9 +355,15 @@ describe("AddDocumentDialog", () => {
     });
     const OTHERS = "An administrator of the namespace records passing results for this hash. Then add again.";
 
+    // A first page of `collection.list` that ends before the handbook: more pages follow.
+    const FIRST_PAGE = {
+      collections: [{ ...handbook("admin"), namespace: "col-archive", title: "Archive" }],
+      next_cursor: "col-archive",
+    };
+
     /** The dialog on the collection, on a page that shows the namespace `team`, after a
-     *  suite refused its pasted text. */
-    async function refusedInCollection() {
+     *  suite refused its pasted text. `placeRole` is the row its opener holds, if any. */
+    async function refusedInCollection(placeRole?: Pick<CollectionEntry, "namespace" | "role">) {
       vi.mocked(addKnowledge).mockRejectedValueOnce(refusal);
       useStore.setState({ identity: { org: "o", namespace: "team", agent: "loom-ui" } });
       render(
@@ -365,6 +371,7 @@ describe("AddDocumentDialog", () => {
           open
           onOpenChange={vi.fn()}
           identity={{ org: "o", namespace: "col-handbook" }}
+          placeRole={placeRole}
           onAdded={vi.fn()}
         />,
       );
@@ -419,6 +426,50 @@ describe("AddDocumentDialog", () => {
       expect(within(dialog).getByRole("alert")).toHaveTextContent(OTHERS);
       expect(offered()).toEqual([null, null]);
       expect(readSuiteResults).not.toHaveBeenCalled();
+    });
+
+    // Fails if an administrator of a collection the first page of `collection.list` ends
+    // before reads the sentence for other roles, though the opener holds the collection's row.
+    it("a collection past the first page listed takes the role its opener hands", async () => {
+      useStore.setState({ whoami: { authenticated: true, subject: "ann", org: "o", roles: ["USER"] } });
+      vi.mocked(listCollections).mockResolvedValue(FIRST_PAGE);
+      const { dialog, notice } = await refusedInCollection(handbook("admin"));
+      const link = within(notice).getByRole("link", { name: "Open suite finance" });
+      const href = new URL(link.getAttribute("href") ?? "", window.location.origin);
+      expect(href.searchParams.get("suites_of")).toBe("col-handbook");
+      expect(within(dialog).getByRole("button", { name: "Show the cases of finance" })).toHaveAttribute(
+        "aria-expanded",
+        "false",
+      );
+      // The handed row answers: the dialog asks for no list, and reads no case before a press.
+      expect(listCollections).not.toHaveBeenCalled();
+      expect(readSuiteResults).not.toHaveBeenCalled();
+    });
+
+    // Fails if a handed row is taken for an administrator's whatever role it names.
+    it("a handed role below administrator is offered nothing", async () => {
+      useStore.setState({ whoami: { authenticated: true, subject: "ann", org: "o", roles: ["admin"] } });
+      vi.mocked(listCollections).mockResolvedValue(FIRST_PAGE);
+      const { dialog, notice } = await refusedInCollection(handbook("writer"));
+      expect(notice).toHaveTextContent(OTHERS);
+      expect(within(dialog).queryByRole("link", { name: "Open suite finance" })).toBeNull();
+      expect(within(dialog).queryByRole("button", { name: /^Show the cases/ })).toBeNull();
+    });
+
+    // Fails if the role of another collection than the one the document goes to is used
+    // here, or if such a row keeps the shared list from being read.
+    it("a role handed for another collection is not this one's", async () => {
+      useStore.setState({ whoami: { authenticated: true, subject: "ann", org: "o", roles: ["USER"] } });
+      let listed: (page: { collections: CollectionEntry[]; next_cursor: null }) => void = () => {};
+      vi.mocked(listCollections).mockReturnValue(new Promise((resolve) => (listed = resolve)));
+      const { dialog, notice } = await refusedInCollection({ namespace: "col-archive", role: "admin" });
+      expect(notice).toHaveTextContent(OTHERS);
+      expect(within(dialog).queryByRole("link", { name: "Open suite finance" })).toBeNull();
+      expect(within(dialog).queryByRole("button", { name: /^Show the cases/ })).toBeNull();
+      // The shared list's own row of the collection decides, as with no row handed.
+      await act(async () => listed({ collections: [handbook("admin")], next_cursor: null }));
+      expect(await within(dialog).findByRole("link", { name: "Open suite finance" })).toBeInTheDocument();
+      expect(within(dialog).getByRole("button", { name: "Show the cases of finance" })).toBeInTheDocument();
     });
   });
 
