@@ -5240,9 +5240,11 @@ full stop covers it.
      `loom ingest-transcript --extract` then holds back the turns it was to extract and
      exits with code 4. N-1 refuses nothing: it drops the field it does not know and
      queues the request, whose facts it stores `extracted`, and extracts the turns
-     removed from the session's thread that N leaves out. The import checks
-     `ops.capabilities` before it starts, and holds back every session to extract when
-     N-1 answered it, so this reaches one call only when an N replica answered that
+     removed from the session's thread that N leaves out. `APPLIED_FIELDS` names the
+     field, so the Python and TypeScript SDKs raise `NotAppliedError` on that answer;
+     the import, which posts without the SDK, reads `ignored_args` itself. The import
+     checks `ops.capabilities` before it starts, and holds back every session to extract
+     when N-1 answered it, so this reaches one call only when an N replica answered that
      check and an N-1 replica took the call: the import names that call's queue id,
      whose facts carry its `import-batch:` tag, writes that window's turns, holds back
      the rest as on the refusal, and exits with code 4 even when no window was left to
