@@ -63,7 +63,7 @@ _NO_HIDING = (
     "this terminal cannot hide what is typed, so no password was asked for. Use "
     "--password-env, or pipe the password on standard input."
 )
-_NO_PASSWORD = (
+_NOTHING_READ = (
     "no password was read from standard input. Pipe it, type it at the prompt, or name a "
     "variable with --password-env (a variable set to the empty string gives an empty "
     "password)."
@@ -175,7 +175,7 @@ def _password(args: argparse.Namespace) -> str | None:
         # One trailing line break is the pipe's; other whitespace is the password's.
         text = text[:-2] if text.endswith("\r\n") else text.removesuffix("\n")
     if not text:
-        print(_NO_PASSWORD, file=sys.stderr)
+        print(_NOTHING_READ, file=sys.stderr)
         return None
     return text
 
