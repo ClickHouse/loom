@@ -26,7 +26,7 @@ class TableAnalysisTests(TestCase):
             return github_parse(parser, text, env)
 
         with TemporaryDirectory() as directory:
-            root = Path(directory)
+            root = Path(directory).resolve()  # ROOT is resolved, as translate.py sets it
             path = root / source
             path.parent.mkdir()
             path.write_text(english)

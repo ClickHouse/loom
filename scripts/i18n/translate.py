@@ -37,15 +37,6 @@ REPO_URL = "https://github.com/ClickHouse/loom"
 ROLLOUT_LANGUAGES = ("zh-CN", "ja", "ko", "pt-BR", "es")
 
 
-def symlinked(file: Path) -> bool:
-    """Whether `file`, or a directory between it and ROOT, is a symbolic link. The
-    directories above ROOT are where the checkout lives, not its content: a checkout under
-    a linked directory (macOS `/var` and `/tmp`) holds regular files."""
-    return any(
-        p.is_symlink() for p in (file, *file.parents) if p != ROOT and p.is_relative_to(ROOT)
-    )
-
-
 def sources() -> tuple[str, ...]:
     """Tracked English Markdown that still exists in the working tree."""
     names = subprocess.run(
@@ -62,7 +53,7 @@ def sources() -> tuple[str, ...]:
         if not lifecycle.source_path(name):
             raise SystemExit(f"unsupported English source path: {name!r}")
         file = ROOT / name
-        if symlinked(file):
+        if any(parent.is_symlink() for parent in (file, *file.parents)):
             raise SystemExit(f"English source is not a regular file: {name}")
         if file.exists():
             if not lifecycle.regular(name):

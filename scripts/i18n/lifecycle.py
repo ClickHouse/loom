@@ -54,7 +54,9 @@ def checkpoint_files() -> list[str]:
 def regular(path: str) -> bool:
     file = t.ROOT / path
     return (
-        file.resolve().is_relative_to(t.ROOT.resolve()) and file.is_file() and not t.symlinked(file)
+        file.resolve().is_relative_to(t.ROOT.resolve())
+        and file.is_file()
+        and not any(p.is_symlink() for p in (file, *file.parents))
     )
 
 
@@ -201,7 +203,7 @@ def pending_link_fallbacks(path: str, text: str, proposed: dict[str, str]) -> st
             not target.startswith(prefix)
             or target in proposed
             or file.exists()
-            or t.symlinked(file)
+            or any(p.is_symlink() for p in (file, *file.parents))
         ):
             continue
         source = target.removeprefix(prefix)
@@ -471,7 +473,7 @@ def stage(path: str, text: str) -> None:
     if problems:
         raise t.TranslationDiffers("; ".join(problems))
     destination = t.ROOT / checkpoint_path(publication_path(path))
-    if t.symlinked(destination):
+    if any(parent.is_symlink() for parent in (destination, *destination.parents)):
         raise SystemExit(f"{path}: refusing symlink destination")
     if (
         destination.exists()
@@ -505,7 +507,7 @@ def activate_ready(codes: list[str] | None = None) -> int:
             del ready[path]
     for path, text in ready.items():
         destination = t.ROOT / path
-        if t.symlinked(destination):
+        if any(parent.is_symlink() for parent in (destination, *destination.parents)):
             raise SystemExit(f"{path}: refusing symlink destination")
         destination.parent.mkdir(parents=True, exist_ok=True)
         destination.write_text(text)
@@ -572,7 +574,7 @@ def preserve_deferred(path: str, text: str) -> bool:
         raise SystemExit(
             f"{destination}: cannot replace differing deferred data; pending replacement refused"
         )
-    if t.symlinked(file.parent):
+    if any(parent.is_symlink() for parent in file.parents):
         raise SystemExit(f"{destination}: refusing symlink archive destination")
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_bytes(text.encode())

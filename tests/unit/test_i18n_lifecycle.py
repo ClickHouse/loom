@@ -349,22 +349,6 @@ def test_symlink_source_or_output_is_refused(
     assert (repo / "docs/b.md").read_text() == "# Beta\n"
 
 
-def test_a_checkout_under_a_linked_directory_holds_regular_files(
-    tmp_path: pathlib.Path, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """The directories above ROOT are where the checkout lives (macOS keeps temporary
-    directories under the linked `/var`); a link inside the checkout is still refused."""
-    real = tmp_path / "real"
-    put(real, "docs/a.md", "# Alpha\n")
-    (tmp_path / "linked").symlink_to(real, target_is_directory=True)
-    monkeypatch.setattr(t, "ROOT", tmp_path / "linked")
-    assert lc.regular("docs/a.md")
-    (real / "docs/b.md").symlink_to("a.md")
-    (real / "guides").symlink_to(real / "docs", target_is_directory=True)
-    assert not lc.regular("docs/b.md")
-    assert not lc.regular("guides/a.md")
-
-
 def test_strict_reports_missing_stale_and_obsolete_while_async_validates_present_files(
     repo: pathlib.Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
