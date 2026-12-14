@@ -25,6 +25,7 @@ import {
   redactSecrets,
   redactTail,
   resolveToken,
+  userRowText,
 } from "./loom-client.mjs";
 import { commandText, normalizeToolName } from "./shell-command.mjs";
 import { startsRunner } from "./test-gate.mjs";
@@ -249,7 +250,7 @@ function claudeEvents(o, calls, out) {
       }
       return;
     }
-    const text = contentText(content).trim();
+    const text = userRowText(o);
     if (!text || text.startsWith("<")) return; // injected/system/command rows
     out.push({ kind: "user", text: clip(text), ts, ref });
     return;

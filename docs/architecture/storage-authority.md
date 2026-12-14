@@ -31,6 +31,7 @@ locks; ClickHouse keeps doing what it is good at, scanning vectors and text.
 | Scope generations (admission)                                    | Postgres `loom.scope_generations`                                                     |
 | Knowledge document heads, their delivery jobs, deletion evidence | Postgres `loom.knowledge_heads`, `loom.knowledge_deliveries`, `loom.erased_documents` |
 | Knowledge ingestion jobs                                         | Postgres `loom.knowledge_jobs`                                                        |
+| The jobs of the queues that run under this authority             | Postgres `loom.jobs`, `loom.job_users`, `loom.job_memories`                           |
 | Knowledge dataset catalog: serving snapshots, schema approvals   | Postgres `loom.knowledge_datasets`                                                    |
 | Vectors, lexical and vector search, the searchable memory rows   | ClickHouse `loom.memory_embeddings`, `loom.memory`                                    |
 | Revision history, the audit trail, usage                         | ClickHouse `loom.memory_versions`, `loom.audit_log`, usage tables                     |
@@ -206,6 +207,9 @@ that moves it.
 | `loom.knowledge_deliveries`             | `(org, namespace, source_uri, version)`                    | what a document commit still owes ClickHouse (bits: 1 the document row, always set, 2 the older chunks' retirement; published whole), its row, lease and token                                                                                                                                                                                                                          |
 | `loom.erased_documents`                 | `(org, namespace, doc_id)`                                 | deletion evidence: the `doc_id` of every version of each document an erasure removed, ClickHouse's included, refused at a commit; no content, kept `LOOM_PG_ERASURE_EVIDENCE_HOURS`                                                                                                                                                                                                     |
 | `loom.knowledge_jobs`                   | `(org, namespace, ingestion_id)`                           | each ingestion job: its complete `loom.knowledge_ingestions` row, the queue's columns, the token that fences its run's reads and saves, and when a cancel was asked for ([ingestion jobs](#ingestion-jobs))                                                                                                                                                                             |
+| `loom.jobs`                             | `(org, id)`                                                | each job of a queue that runs under this authority: its kind, state, lease, fencing token and payload ([jobs](#jobs))                                                                                                                                                                                                                                                                   |
+| `loom.job_users`                        | `(org, user_id, job_id)`                                   | the users whose content a job's payload carries, for erasure                                                                                                                                                                                                                                                                                                                            |
+| `loom.job_memories`                     | `(org, namespace, memory_id, job_id)`                      | the memories whose content a job's payload carries and the user of each, for erasure and redaction                                                                                                                                                                                                                                                                                      |
 | `loom.erasure_ledger`                   | `(org, id)`                                                | the erasures requested of the deployment: each one's scope, purge flag, urgency, request time, completion or abandonment time, and the Postgres steps that committed (`pg_steps`, each in its step's transaction), written before its first ClickHouse checkpoint, so a restore of either store runs again what it lost (`loom reconcile`); no content, kept `LOOM_ERASURE_LEDGER_DAYS` |
 | `loom.knowledge_datasets`               | `(org, namespace, source_uri, doc_version, dataset_id)`    | each dataset's catalog row at a document version: the snapshot that serves it, its schema and approval ([datasets](#datasets))                                                                                                                                                                                                                                                          |
 | `loom.mcp_worker_enrollment_challenges` | `(org, nonce)`                                             | an account enrollment challenge: owner (`subject`, the canonical sign-in subject), worker, profile digest, connection, generation, issue and expiry times, whether it was consumed, and provenance; no credential ([source worker boundary](mcp-source-worker-boundary.md))                                                                                                             |
@@ -334,14 +338,15 @@ folded from the memory matches on `row`, which the partial index
 
 Every commit sets a revision's payload; only the payload clearing pass clears it.
 
-Eleven maintenance indexes do not lead with `org`: `memory_deliveries (lease_until)` and
+Fourteen maintenance indexes do not lead with `org`: `memory_deliveries (lease_until)` and
 `knowledge_deliveries (lease_until)` `WHERE NOT settled` (the delivery workers' queues
-across tenants), the same two `WHERE settled`, `audit_outbox (due_at)`,
-`idempotency (expires_at)`, `erased_memories (erased_at)`,
-`erased_documents (erased_at)`, `knowledge_jobs (updated_at)` and
-`erasure_ledger (requested_at)` (the sweeps), and `memory_revisions_payload` (the
-payload clearing pass across tenants). All eleven are local to a Postgres database,
-and a tenant's rows are still found by their primary keys.
+across tenants), the same two `WHERE settled`, `jobs (kind, org, lease_until)` (the claim's
+scan of a kind's orgs), `audit_outbox (due_at)`, `idempotency (expires_at)`,
+`erased_memories (erased_at)`, `erased_documents (erased_at)`,
+`knowledge_jobs (updated_at)`, `jobs (kind, finished_at)`, `jobs (kind, created_at)` and
+`erasure_ledger (requested_at)` (the sweeps), and `memory_revisions_payload` (the payload
+clearing pass across tenants). All fourteen are local to a Postgres database, and a tenant's
+rows are still found by their primary keys.
 
 ### Payload clearing
 
@@ -2277,6 +2282,15 @@ A build that predates the table keeps its catalog rows in ClickHouse alone, so a
 also takes those, the newer version of a dataset winning, and an approval of a dataset
 only ClickHouse holds commits it to Postgres through its approval's commit ([rolling
 upgrades](rolling-upgrades.md#the-rules), rule 42).
+
+## Jobs
+
+`loom.jobs` holds the jobs of the queues that run under this authority, keyed by
+`(org, id)`, and `loom.job_users` and `loom.job_memories` index the users and memories each
+job's payload carries (`schemas/pg_migrations/046_jobs.sql`, `server/core/jobs.py`).
+[Storage layout](storage-layout.md#jobs) states the protocol: claims, fencing, erasure (the
+step `pg_cell_jobs.delete`), redaction and retention. A ClickHouse-only deployment has no
+such table and runs no statement on it.
 
 ## Failure
 

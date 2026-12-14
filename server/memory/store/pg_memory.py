@@ -34,7 +34,7 @@ from datetime import UTC, datetime
 from typing import Any, Literal, NamedTuple
 from uuid import UUID
 
-from server.core import org_quota, org_registry, pg, pg_lease, usage_counts, write_stamps
+from server.core import jobs, org_quota, org_registry, pg, pg_lease, usage_counts, write_stamps
 from server.core.datetimes import to_naive_utc, to_naive_utc_second
 from server.core.error_summary import error_summary
 from server.core.errors import (
@@ -3639,13 +3639,13 @@ async def redact(
     head: tuple[str, int] | None,
 ) -> tuple[list[float], list[int]]:
     """`memory.redact` on the authority: the same rows' text, in the heads, the revision
-    journal and `loom.memory_journal`, and their staged vectors, in one transaction. `key`
-    is the redacted version's key and `head` the (memory_id, version) of its live head the
-    caller checked, None for none: a head written or restored there since answers 503, and
-    the retry checks it again. Returns the seconds left on the leases of the scrubbed
-    revisions' deliveries, whose holders may still be sending the old text
-    (`pg.wait_out`), and the later copies of the version on the key, redacted now or
-    before."""
+    journal and `loom.memory_journal`, their staged vectors, and the memory's content in the
+    jobs that carry it (`jobs.scrub_memory`), in one transaction. `key` is the redacted
+    version's key and `head` the (memory_id, version) of its live head the caller checked,
+    None for none: a head written or restored there since answers 503, and the retry checks
+    it again. Returns the seconds left on the leases of the scrubbed revisions' deliveries
+    and jobs, whose holders may still be sending the old text (`pg.wait_out`), and the later
+    copies of the version on the key, redacted now or before."""
     org, namespace, agent, user_id, session_id, memory_key = key
     mid = UUID(str(memory_id))
     checked = None if head is None else (UUID(str(head[0])), int(head[1]))
@@ -3739,7 +3739,10 @@ async def redact(
             f"SELECT memory_id, version FROM loom.memory_revisions WHERE {_REDACTED_EVER})",
             *redacted_args,
         )
-    return [float(r["left_s"]) for r in leases], copies
+        # The memory's content in the jobs that carry it; their runs may still send the old
+        # text until their leases end.
+        job_leases = await jobs.scrub_memory(conn, org, namespace, mid)
+    return [float(r["left_s"]) for r in leases] + job_leases, copies
 
 
 async def key_versions(key: IdentityKey, memory_ids: Sequence[str]) -> list[Version]:

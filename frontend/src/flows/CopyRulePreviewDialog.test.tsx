@@ -199,6 +199,9 @@ describe("CopyRulePreviewDialog", () => {
     expect(cells("runbooks/later").at(-1)).toBe("Held back for a reason this dashboard does not know");
     // Fewer rows than counted.
     expect(within(box).getByText("Showing the first 6 of 8.")).toBeInTheDocument();
+    // The schedule's form belongs to the consent: a preview has none.
+    expect(within(box).queryByRole("checkbox")).toBeNull();
+    expect(within(box).queryByRole("group", { name: "Every" })).toBeNull();
 
     // A preview with nothing in it says so, and no line of zero.
     cleanup();
@@ -503,13 +506,40 @@ describe("CopyRulePreviewDialog", () => {
   });
 });
 
-// The consent mode: the same preview, whose one primary button stores a daily schedule for
-// the revision previewed and runs nothing.
+// The consent mode: the same preview with the schedule's form under it. Its one primary
+// button stores the interval the form holds for the revision previewed, and runs nothing.
 
 const consent = (rule: CopyRule = RUNBOOKS) =>
   render(<CopyRulePreviewDialog rule={rule} consent onClose={onClose} onRule={onRule} />);
 
-const scheduleButton = () => screen.findByRole("button", { name: "Schedule daily" });
+const scheduleButton = () => screen.findByRole("button", { name: "Save schedule" });
+
+type User = ReturnType<typeof userEvent.setup>;
+
+const UNIT = "Hours or days";
+const RANGE = "Enter 1 hour to 30 days.";
+
+/** The schedule form's controls, once the preview has answered. */
+const scheduleBox = () => screen.findByRole("checkbox", { name: "Run on a schedule" });
+const everyGroup = () => screen.findByRole("group", { name: "Every" });
+const everyField = async () => within(await everyGroup()).getByRole("spinbutton", { name: "Every" });
+const unitSelect = async () => within(await everyGroup()).getByLabelText(UNIT);
+
+/** Pick `option` in the select labelled `label`. */
+async function pick(user: User, label: string, option: string) {
+  const select = await screen.findByLabelText(label);
+  await waitFor(() => expect(select).toBeEnabled());
+  await user.click(select);
+  const options = (await screen.findAllByRole("dialog")).at(-1) as HTMLElement;
+  await user.click(await within(options).findByText(option));
+}
+
+/** Replace what the interval's field holds with `typed`; "" empties it. */
+async function typeEvery(user: User, typed: string) {
+  const field = await everyField();
+  await user.clear(field);
+  if (typed !== "") await user.type(field, typed);
+}
 
 describe("CopyRulePreviewDialog: consent", () => {
   const SCHEDULED: CopyRule = {
@@ -531,8 +561,8 @@ describe("CopyRulePreviewDialog: consent", () => {
   });
 
   // Fails when the consent runs the rule, offers Run beside the schedule, sends another
-  // revision than the preview answered or other conditions than the stored ones, or can be
-  // given before the preview answered.
+  // revision than the preview answered or other conditions than the stored ones, can be
+  // given before the preview answered, or opens on another interval than a day.
   it("in consent mode the button schedules and nothing is run", async () => {
     let answer: (preview: CopyRuleRun) => void = () => undefined;
     vi.mocked(runCopyRule).mockReturnValue(new Promise((resolve) => (answer = resolve)));
@@ -540,11 +570,17 @@ describe("CopyRulePreviewDialog: consent", () => {
     // The page's row is a revision behind the preview's answer: the answer's is sent.
     consent({ ...RUNBOOKS, revision: 2 });
     const box = await dialog();
-    // While the preview loads the button is there, and off.
+    // While the preview loads the button is there, and off, and the form is not.
     expect(await scheduleButton()).toBeDisabled();
+    expect(within(box).queryByRole("checkbox")).toBeNull();
+    expect(within(box).queryByRole("group", { name: "Every" })).toBeNull();
     // A preview with nothing new can be scheduled: a schedule is for what matches later.
     await act(async () => answer({ ...PREVIEW, would_apply: 0 }));
     expect(await within(box).findByText("Nothing new to propose.", { selector: "li" })).toBeInTheDocument();
+    // The form opens on a daily schedule.
+    expect(await scheduleBox()).toBeChecked();
+    expect(await everyField()).toHaveValue(1);
+    expect(await unitSelect()).toHaveTextContent(/^days$/);
     const schedule = await scheduleButton();
     await waitFor(() => expect(schedule).toBeEnabled());
     expect(schedule).not.toHaveAttribute("aria-disabled");
@@ -571,6 +607,169 @@ describe("CopyRulePreviewDialog: consent", () => {
     expect(vi.mocked(runCopyRule).mock.calls[0][1]).toEqual({ ruleId: "runbooks", limit: 200 });
   });
 
+  // Fails when the interval typed is not the one sent, a number of days goes as hours, Enter
+  // in the field saves, the consent names another revision than the previewed one, or the
+  // form can be changed while its save is in flight.
+  it("6 hours sends 6 and 3 days sends 72", async () => {
+    let store: (saved: { rule: CopyRule; revised: boolean }) => void = () => undefined;
+    vi.mocked(setCopyRule).mockReturnValue(new Promise((resolve) => (store = resolve)));
+    const user = userEvent.setup();
+    consent();
+    await typeEvery(user, "6");
+    await pick(user, UNIT, "hours");
+    expect(await unitSelect()).toHaveTextContent(/^hours$/);
+    // The dialog is no form: Enter in the field sends nothing.
+    await user.type(await everyField(), "{Enter}");
+    expect(vi.mocked(setCopyRule)).not.toHaveBeenCalled();
+    await user.click(await scheduleButton());
+    await waitFor(() => expect(vi.mocked(setCopyRule)).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(setCopyRule).mock.calls[0][1]).toEqual({
+      rule_id: "runbooks",
+      from_namespace: "ops",
+      conditions: RUNBOOKS.conditions,
+      enabled: true,
+      schedule_hours: 6,
+      schedule_revision: 3,
+    });
+    // While the save is pending the form takes no change.
+    expect(await scheduleBox()).toBeDisabled();
+    expect(await everyField()).toBeDisabled();
+    expect(await unitSelect()).toBeDisabled();
+    await act(async () => store({ rule: SCHEDULED, revised: false }));
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+
+    // Days are sent as hours.
+    cleanup();
+    vi.mocked(setCopyRule).mockClear();
+    vi.mocked(setCopyRule).mockResolvedValue({ rule: SCHEDULED, revised: false });
+    consent();
+    await typeEvery(user, "3");
+    await user.click(await scheduleButton());
+    await waitFor(() => expect(vi.mocked(setCopyRule)).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(setCopyRule).mock.calls[0][1]).toMatchObject({ schedule_hours: 72, schedule_revision: 3 });
+  });
+
+  // Fails when an interval the server refuses is sent or clamped into range, when the
+  // message is not tied to the field, when a refused press leaves the focus on the button,
+  // or when an empty field is called wrong before the first press.
+  it("an interval out of range is said on the field and nothing is sent", async () => {
+    const user = userEvent.setup();
+    consent();
+    const box = await dialog();
+    await typeEvery(user, "31");
+    const field = await everyField();
+    expect(await within(box).findByText(RANGE)).toBeInTheDocument();
+    expect(field).toHaveAttribute("aria-invalid", "true");
+    expect(field).toHaveAccessibleDescription(RANGE);
+    expect(await unitSelect()).toHaveAccessibleDescription(RANGE);
+    await user.click(await scheduleButton());
+    expect(vi.mocked(setCopyRule)).not.toHaveBeenCalled();
+    expect(field).toHaveFocus();
+    // The unit decides: 31 hours is in range.
+    await pick(user, UNIT, "hours");
+    await waitFor(() => expect(within(box).queryByText(RANGE)).toBeNull());
+    expect(field).not.toHaveAttribute("aria-invalid");
+    expect(await unitSelect()).not.toHaveAttribute("aria-describedby");
+    await typeEvery(user, "721");
+    expect(within(box).getByText(RANGE)).toBeInTheDocument();
+    await typeEvery(user, "720");
+    expect(within(box).queryByText(RANGE)).toBeNull();
+    await typeEvery(user, "0");
+    expect(within(box).getByText(RANGE)).toBeInTheDocument();
+    expect(vi.mocked(setCopyRule)).not.toHaveBeenCalled();
+
+    // An empty field is said from the first press on.
+    cleanup();
+    consent();
+    const again = await dialog();
+    await typeEvery(user, "");
+    expect(within(again).queryByText(RANGE)).toBeNull();
+    await user.click(await scheduleButton());
+    expect(await within(again).findByText(RANGE)).toBeInTheDocument();
+    expect(vi.mocked(setCopyRule)).not.toHaveBeenCalled();
+    expect(await everyField()).toHaveFocus();
+    expect(await everyField()).toHaveAccessibleDescription(RANGE);
+    // Two draws of the dialog and a dozen typed keys, each a redraw of it.
+  }, 15_000);
+
+  // Fails when a schedule turned off in the form is sent with an interval or a revision
+  // (the server refuses a revision sent with zero), or when a server that names the field
+  // it ignored keeps the dialog open over a rule that holds no schedule.
+  it("with the box off the save sends zero and no revision", async () => {
+    vi.mocked(setCopyRule).mockResolvedValue({ rule: RUNBOOKS, revised: false });
+    const user = userEvent.setup();
+    consent();
+    const box = await dialog();
+    await user.click(await scheduleBox());
+    expect(await scheduleBox()).not.toBeChecked();
+    expect(within(box).queryByRole("group", { name: "Every" })).toBeNull();
+    await user.click(await scheduleButton());
+    await waitFor(() => expect(vi.mocked(setCopyRule)).toHaveBeenCalledTimes(1));
+    const body = vi.mocked(setCopyRule).mock.calls[0][1];
+    expect(body).toEqual({
+      rule_id: "runbooks",
+      from_namespace: "ops",
+      conditions: RUNBOOKS.conditions,
+      enabled: true,
+      schedule_hours: 0,
+    });
+    expect(Object.keys(body)).not.toContain("schedule_revision");
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    expect(onRule).toHaveBeenCalledWith(RUNBOOKS);
+
+    // What was typed returns with the box: an unread interval is kept, and not sent.
+    cleanup();
+    vi.clearAllMocks();
+    vi.mocked(setCopyRule).mockResolvedValue({ rule: RUNBOOKS, revised: false, ignored_args: ["schedule_hours"] });
+    consent();
+    const second = await dialog();
+    await typeEvery(user, "31");
+    await user.click(await scheduleBox());
+    expect(within(second).queryByText(RANGE)).toBeNull();
+    await user.click(await scheduleBox());
+    expect(await everyField()).toHaveValue(31);
+    await user.click(await scheduleBox());
+    // A server that stores no schedule holds none to turn off: the dialog closes, with no alert.
+    await user.click(await scheduleButton());
+    await waitFor(() => expect(onClose).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(setCopyRule).mock.calls[0][1]).toMatchObject({ schedule_hours: 0 });
+    expect(within(second).queryByRole("alert")).toBeNull();
+    expect(onRule).toHaveBeenCalledWith(RUNBOOKS);
+  });
+
+  // Fails when the form lives in a part of the dialog that leaves with the preview, so a
+  // rule previewed again after a refusal is scheduled daily in place of what was typed.
+  it("Preview again keeps the interval typed", async () => {
+    vi.mocked(setCopyRule).mockRejectedValue(
+      new ApiError({
+        status: 409,
+        code: "PRECONDITION_FAILED",
+        message: "copy rule 'runbooks' is at revision 4: preview it and consent to that",
+      }),
+    );
+    const user = userEvent.setup();
+    consent();
+    const box = await dialog();
+    await typeEvery(user, "6");
+    await pick(user, UNIT, "hours");
+    await user.click(await scheduleButton());
+    expect(await within(box).findByRole("alert")).toHaveTextContent(/is at revision 4/);
+    // The form stays under the refused consent, and the way on is a new preview.
+    expect(await everyField()).toHaveValue(6);
+    expect(screen.queryByRole("button", { name: "Save schedule" })).toBeNull();
+    vi.mocked(runCopyRule).mockResolvedValue({ ...PREVIEW, revision: 4 });
+    vi.mocked(setCopyRule).mockResolvedValue({ rule: SCHEDULED, revised: false });
+    await user.click(within(box).getByRole("button", { name: "Preview again" }));
+    await waitFor(() => expect(vi.mocked(runCopyRule)).toHaveBeenCalledTimes(2));
+    expect(await everyField()).toHaveValue(6);
+    expect(await unitSelect()).toHaveTextContent(/^hours$/);
+    expect(await scheduleBox()).toBeChecked();
+    // The consent is to the new preview's revision, at the interval typed before it.
+    await user.click(await scheduleButton());
+    await waitFor(() => expect(vi.mocked(setCopyRule)).toHaveBeenCalledTimes(2));
+    expect(vi.mocked(setCopyRule).mock.calls[1][1]).toMatchObject({ schedule_hours: 6, schedule_revision: 4 });
+  });
+
   // Fails when a rule wider than a run covers, or a preview the server refused, can be
   // scheduled.
   it("the schedule button is disabled for a rule that selects too many", async () => {
@@ -594,6 +793,8 @@ describe("CopyRulePreviewDialog: consent", () => {
     expect(await within(await dialog()).findByRole("alert")).toHaveTextContent(/the caller cannot read acme\/ops/);
     expect(await scheduleButton()).toBeDisabled();
     expect(screen.getByRole("button", { name: "Preview again" })).toBeInTheDocument();
+    // No form under a preview that did not answer.
+    expect(screen.queryByRole("checkbox")).toBeNull();
     expect(vi.mocked(setCopyRule)).not.toHaveBeenCalled();
   });
 });

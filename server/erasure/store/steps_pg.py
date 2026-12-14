@@ -44,7 +44,7 @@ from collections.abc import AsyncIterator, Sequence
 from typing import Any
 from uuid import UUID
 
-from server.core import org_quota, pg, usage_counts
+from server.core import jobs, org_quota, pg, usage_counts
 from server.knowledge.domain.suites import PG_TABLES
 from server.memory.domain.content_keys import key_sql, open_row
 from server.memory.domain.head_row import TYPED_HEAD_FIELDS, head_row
@@ -743,6 +743,43 @@ async def delete_pg_knowledge_by_user(org: str, user_id: str) -> int:
     return await _erase_knowledge(org, None, user_id)
 
 
+async def _erase_cell_jobs(org: str, namespaces: list[str] | None, user_id: str | None) -> int:
+    """The scope's jobs out of `loom.jobs` (`server/core/jobs.py`) in two transactions. The
+    first cancels the jobs the step deletes and scrubs the scope's part from the others,
+    raising each token, so no run starts on what the step erases and a run in flight writes
+    nothing more. Once those runs' leases have passed, the second deletes the cancelled jobs
+    and the scrubbed jobs' index rows of what their payloads no longer hold. A run of the
+    step after a crash between the two finds the same jobs and waits again."""
+    async with pg.dedicated(session_class="long") as conn, conn.transaction():
+        if user_id is None:
+            fenced = await jobs.fence_namespaces(conn, org, namespaces or [])
+        else:
+            fenced = await jobs.fence_user(conn, org, user_id)
+    await pg.wait_out(fenced.leases)
+    async with pg.dedicated(session_class="long") as conn, conn.transaction():
+        removed = await jobs.erase_fenced(conn, org, fenced, namespaces=namespaces, user_id=user_id)
+        await _mark_step(conn, org)
+    return removed
+
+
+async def delete_pg_cell_jobs_by_namespace(org: str, namespace: str | Sequence[str]) -> int:
+    names = [
+        n
+        for n in ([namespace] if isinstance(namespace, str) else namespace)
+        if not pg.unstorable(n)
+    ]
+    if pg.unstorable(org) or not names:
+        return 0
+    return await _erase_cell_jobs(org, sorted(set(names)), None)
+
+
+async def delete_pg_cell_jobs_by_user(org: str, user_id: str) -> int:
+    """The jobs carrying the user's content or memories, in any namespace of the org."""
+    if pg.unstorable((org, user_id)):
+        return 0
+    return await _erase_cell_jobs(org, None, user_id)
+
+
 async def delete_pg_idempotency(org: str) -> int:
     """The org's replay answers: as loom.idempotency's step, the scope is the org (no
     column names the namespace or the end user). A claim a request in flight holds is
@@ -797,6 +834,9 @@ PG_CENSUS: dict[str, str] = {
     "pg:loom.mcp_worker_approvals": "pg_knowledge.delete",
     "pg:loom.mcp_worker_source_readers": "pg_knowledge.delete",
     "pg:loom.knowledge_datasets": "pg_knowledge.delete",
+    # A job's payload may hold memory content: counted through the namespace it acts in,
+    # job_memories and job_users (`jobs.NAMESPACE_RESIDUE`, `jobs.USER_RESIDUE`).
+    "pg:loom.jobs": "pg_cell_jobs.delete",
     **{f"pg:{table}": "knowledge_suites.delete" for table in _PG_SUITES},
 }
 # Substrates of PG_CENSUS a user scope holds no row of, so counts only in a namespace's.
@@ -933,14 +973,24 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
         "audit rows on their way to loom.audit_log, which outlives an erasure: keys and "
         "ids, never values; deleted once published, or parked with their last_error."
     ),
+    "loom.job_users": (
+        "the users whose content a job's payload carries, by id; no content; deleted with "
+        "its job (ON DELETE CASCADE) or by the erasure that scrubs the user's part "
+        "(`pg_cell_jobs.delete`)."
+    ),
+    "loom.job_memories": (
+        "the memories whose content a job's payload carries, by namespace, id and user; no "
+        "content; deleted with its job (ON DELETE CASCADE) or by the namespace's or the "
+        "user's erasure that scrubs them (`pg_cell_jobs.delete`)."
+    ),
 }
 
 
-# The Postgres tables a namespace's memory, knowledge documents, ingestion jobs,
-# datasets or source worker metadata live in, which the in-use check reads. A redaction's
-# row is not among them: it would hold the namespace in use for the journal's horizon
-# after its last memory went. Nor is the journal: each of its rows has its revision, and
-# a statement on it plans and locks every hourly partition.
+# The Postgres tables a namespace's memory, knowledge documents, ingestion jobs, datasets,
+# source worker metadata or jobs live in, which the in-use check reads. A redaction's row is
+# not among them: it would hold the namespace in use for the journal's horizon after its
+# last memory went. Nor is the journal: each of its rows has its revision, and a statement
+# on it plans and locks every hourly partition.
 PG_IN_USE_TABLES = (
     "loom.memory_current",
     "loom.memory_revisions",
@@ -951,13 +1001,14 @@ PG_IN_USE_TABLES = (
     *_PG_WORKER_METADATA,
     "loom.knowledge_datasets",
     *_PG_SUITES,
+    "loom.jobs",
 )
 
 
 async def pg_holds_namespace(org: str, namespace: str) -> bool:
     """Whether the Postgres authority holds a memory head, revision or staged vectors, a
-    knowledge document head or delivery, an ingestion job, a dataset catalog row or a
-    source worker enrollment challenge, approval, account or reader row of (org,
+    knowledge document head or delivery, an ingestion job, a dataset catalog row, a
+    source worker enrollment challenge, approval, account or reader row, or a job of (org,
     namespace): one committed but not yet delivered to ClickHouse is in no census table
     there."""
     if not pg.enabled() or pg.unstorable(org) or pg.unstorable(namespace):
@@ -993,14 +1044,16 @@ async def pg_residue(org: str, scope_type: str, scope_value: str | Sequence[str]
     census = pg_census(scope_type)
     async with pg.dedicated(session_class="long") as conn:
         # The journal's and the redactions' rows count though neither holds a namespace in
-        # use.
+        # use. A job has no user column: it is counted below.
         for table in (*PG_IN_USE_TABLES, "loom.memory_journal", "loom.memory_redactions"):
-            if "pg:" + table not in census:
+            if "pg:" + table not in census or table == "loom.jobs":
                 continue
             in_scope = await conn.fetchval(
                 f"SELECT count(*) FROM {table} WHERE org = $1 AND {pred}", org, arg
             )
             out["pg:" + table] = int(in_scope or 0)
+        jobs_residue = jobs.NAMESPACE_RESIDUE if scope_type == "namespace" else jobs.USER_RESIDUE
+        out["pg:loom.jobs"] = int(await conn.fetchval(jobs_residue, org, arg) or 0)
         out["pg:loom.idempotency"] = int(
             await conn.fetchval(
                 # Answers claimed before the step last ran (a takeover restarts

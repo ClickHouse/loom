@@ -385,7 +385,10 @@ export function ReviewQueue() {
         .then((found) => {
           if (live()) setProbedAuto({ found, scope: scopeKey });
         })
-        .catch(() => {});
+        .catch(() => {
+          // A refused or failed check offers no tab, so a held `tab=auto` goes back to Conflicts.
+          if (live()) setProbedAuto({ found: false, scope: scopeKey });
+        });
     },
     [identity.org, identity.namespace, autoReadable],
   );
