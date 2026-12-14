@@ -284,6 +284,7 @@ def test_the_journal_files() -> None:
         "231_hidden_text_review.sql",
         "232_document_check_columns.sql",
         "233_run_state.sql",
+        "234_code_chunk_doc_lines.sql",
     ]
 
 

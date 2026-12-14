@@ -60,6 +60,7 @@ CODE_CHUNK_COLS: dict[str, Any] = {
     "context_source": "structural",
     "lexemes": "",
     "symbol_ids": [],
+    "doc_lines": [],
     "embedding": [],
     "embedding_dim": 0,
     "embed_attempts": 0,

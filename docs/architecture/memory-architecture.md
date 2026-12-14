@@ -373,11 +373,13 @@ memory.set, memory.pin, memory.delete, Undo and erasure requests):
   A pin (`memory.pin`) and an unpin hold the key's lock from their read to their insert,
   as an Undo and a conditional write do, so a pin racing a retirement lands after it,
   and its row and vector are both served. Like an Undo, a pin answers 409 while another
-  write holds the key and 503 while the lease store (Keeper) does not answer; retry it.
-  Under the Postgres authority a `memory.set` with `if_match_sha256`, and a pin that
-  changes the value or adds the pin, also commit only over the very head they read, so
-  one that another write overtook starts over; a pin that restates a pinned row commits
-  over the same value and pin ([storage authority](storage-authority.md#the-write-path)).
+  write holds the key and, under the ClickHouse authority, 503 while the lease store
+  (Keeper) does not answer; retry it. Under the Postgres authority the key's lock is the
+  writer's process's alone, and every write that takes it commits only over the very head
+  it read: a `memory.set` with `if_match_sha256`, and a pin that changes the value or adds
+  the pin, that another write overtook starts over, and a pin that restates a pinned row
+  commits over the same value and pin. The other writers that take it handle a head that
+  moved as [the write path](storage-authority.md#the-write-path) says.
 - Every retirement has a `memory.auto_supersede` record and can be undone.
 - With the default thresholds, nothing is retired below 0.98, flagged below 0.95, or
   cleared below 0.90.
@@ -2055,7 +2057,9 @@ starts over with a version drawn after it ([storage authority](storage-authority
 `memory.delete_version` removes one version a caller read (`memory.get` and the list ops
 return it as `version` and, exact for a JavaScript caller, as the decimal string
 `version_text`) and nothing when the row has moved on; the key lock orders it against
-`if_match_sha256` writes. A plain `memory.set` or `memory.bulk_set` takes no lock, so both
+`if_match_sha256` writes, under the Postgres authority those of its own process, while the
+[commit's head recheck](storage-authority.md#the-write-path) orders another replica's. A
+plain `memory.set` or `memory.bulk_set` takes no lock under either authority, so both
 sides check again after their insert, and a write after the named version stays whichever
 lands first. The delete stamps the version it removed in its tombstone's `source_trace`
 (`memory.delete_version:<v>`). Only that tombstone carries the marker; every other version
