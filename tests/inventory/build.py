@@ -119,6 +119,7 @@ _WORKFLOW_PREFIXES: tuple[tuple[str, str], ...] = (
     *((f"tests/fixtures/code_lanes/{lang}/", f"fixtures-{lang}") for lang in _LANG_WORKFLOWS),
     ("tests/fixtures/code_diagram/", "fixtures"),
     ("tests/fixtures/curator/", "fixtures"),
+    ("tests/fixtures/doc_sections/", "fixtures"),
     ("tests/integration/", "integration"),
     ("tests/snapshots/", "snapshots"),
     ("tests/unit/fixtures/", "unit-fixtures"),
