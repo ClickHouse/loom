@@ -11591,6 +11591,13 @@ export interface MemoryMoveInput {
   dry_run?: boolean;
 }
 
+export interface CarriedEdge {
+  from_key: string;
+  to_key: string;
+  relation: "depends_on" | "derived_from";
+  already_present?: boolean;
+}
+
 export interface MemoryMoveOutput {
   from_key: string;
   to_key: string;
@@ -11603,6 +11610,10 @@ export interface MemoryMoveOutput {
   memory_type?: string;
   value_preview?: string;
   sensitivity?: string;
+  edges_carried?: CarriedEdge[];
+  edges_refreshed?: CarriedEdge[];
+  old_edges_kept?: boolean;
+  rows_sharing_edges?: number;
 }
 
 export interface MemoryOutcomeInput {

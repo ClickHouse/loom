@@ -8,9 +8,9 @@ are one keyed range read, and the same tuple is the keyset cursor. The
 
 The table is partitioned by the month of `created_at`, and `FINAL` merges one
 partition's rows only: an edge written again in a later month keeps a row in each.
-The watched-edge reads (`counted_edges`, `watched_edge_rows`) therefore read the
-tombstones too and keep each edge's newest row, so a re-link or a tombstone in another
-month reads as the last write.
+The watched-edge reads (`counted_edges`, `edges_into`, `watched_edge_rows`) therefore
+read the tombstones too and keep each edge's newest row, so a re-link or a tombstone in
+another month reads as the last write.
 """
 
 from __future__ import annotations
@@ -107,8 +107,35 @@ async def counted_edges(
     return [e for e in map(as_edge, _newest(rows)) if not e.tombstoned]
 
 
+# The watched edges into a key list: `to_key` has a bloom filter index.
+_EDGES_INTO_SQL = """
+        SELECT from_key, to_key, relation, created_at, author, run_id, tombstoned_at
+        FROM loom.operator_edges FINAL
+        WHERE org = {org:String} AND namespace = {ns:String}
+          AND to_key IN {keys:Array(String)}
+          AND relation IN {watched:Array(String)}
+        """
+
+
+async def edges_into(
+    org: str, namespace: str, to_keys: Sequence[str], *, ch: _CHClient | None = None
+) -> list[Edge]:
+    """The live `depends_on` and `derived_from` edges into `to_keys`, each as its newest
+    row; a run reflection's included (`upstream.counted` tells it apart)."""
+    if not to_keys:
+        return []
+    params = {
+        "org": org,
+        "ns": namespace,
+        "keys": sorted(set(to_keys)),
+        "watched": sorted(WATCHED),
+    }
+    rows = await query_all_sliced(ch or _default_client(), _EDGES_INTO_SQL, params, "keys")
+    return [e for e in map(as_edge, _newest(rows)) if not e.tombstoned]
+
+
 # Every stored column of the watched edges out of one key, for an edge write that copies a
-# stored edge (a re-affirm, a re-point).
+# stored edge (a re-affirm, a re-point, a move).
 _WATCHED_EDGE_ROWS_SQL = """
         SELECT from_key, to_key, relation, label, explanation, evidence, confidence, weight,
                author, run_id, created_at, tombstoned_at

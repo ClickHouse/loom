@@ -5372,6 +5372,25 @@ full stop covers it.
      `knowledge.inspect` `hidden_text` are absent from N-1's answers, and a client reads
      an absent field as not served. A rollback leaves the columns, which N-1 ignores.
 
+275. **A move carries its row's watched edges and keeps its notes** (the lineage marker
+     `\nmoved:{...}` at the end of the destination's `source_trace`, `duplicate_of` on the
+     tombstone of a `keep_redirect: false` move, and the move's new answer fields):
+     nothing is gated and no migration runs. N-1 moves a row without the edges out of its
+     old key and without the marker, and its tombstone names no destination. N reads such
+     a move as a departure: the rows resting on the old key read the source as `retired`,
+     naming the destination as its successor when the redirect does, and the moved row
+     rests on nothing until its `keep_call` re-points it. N-1's `caller_trace` does not
+     refuse the marker: while N-1 serves, a caller can store a trace that names another
+     row of its namespace as its source, and N reads that row's history as the forged
+     row's own, which changes only the notes of rows resting on the forged row. N-1 does
+     not cut the marker from a trace: its exact `source_trace` filter of `memory.list` and
+     `memory.apply` does not match a row N moved with the marker, and a redaction N-1
+     serves does not reach a profile row N moved with it; the same redaction run again on
+     N does. N-1 answers none of `edges_carried`, `edges_refreshed`, `old_edges_kept` and
+     `rows_sharing_edges`, and a client reads an absent field as not served. A rollback
+     leaves the copied edges, which N-1 reads as plain edges, and the markers; the
+     mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

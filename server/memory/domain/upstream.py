@@ -306,6 +306,34 @@ def lineage(
     return out
 
 
+def moved_out(states: Sequence[Version]) -> str:
+    """The id of the row a departed row names in `duplicate_of`, where a move retired it
+    for the row it wrote, or a dedup for a canonical; "" for a row still standing."""
+    head = states[-1]
+    return "" if standing(head) else head.duplicate_of
+
+
+def rows_at(
+    key: str, by_key: Mapping[str, Mapping[str, Sequence[Version]]]
+) -> dict[str, list[Version]]:
+    """The rows an edge into `key` rests on, by memory id, each with its history across
+    moves (`lineage`): every row at `key`, a row moved out of the key standing as the row
+    the move wrote, under its new key, through up to `LINEAGE_HOPS` moves. A move is a
+    departed row's `duplicate_of` naming a row whose marker names it back; a dedup's is
+    not, and reads as the row leaving."""
+    by_id = {mid: states for rows in by_key.values() for mid, states in rows.items()}
+    out: dict[str, list[Version]] = {}
+    for states in by_key.get(key, {}).values():
+        row = states
+        for _ in range(LINEAGE_HOPS):
+            dest = by_id.get(moved_out(row), ())
+            if not any(v.moved_from == (row[-1].memory_id, row[-1].memory_key) for v in dest):
+                break
+            row = dest
+        out[row[-1].memory_id] = lineage(row, by_key)
+    return out
+
+
 def content_run(
     states: Sequence[Version], same: SameClaims, *, dependent: bool, cut: bool = False
 ) -> list[Version] | None:

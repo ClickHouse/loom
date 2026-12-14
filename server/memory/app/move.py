@@ -7,12 +7,25 @@ through the real `memory.set` path and the SOURCE row gains a version with
 `status='duplicate'` and `duplicate_of` = the destination's memory_id — exactly the shape a
 hash-collapsed duplicate has (search and list hide it, `memory.get(follow: true)` serves the
 canonical), so every reader that already understands duplicates understands a move.
+
+The upstream notes (`server.memory.app.upstream`) read across a move. The watched edges
+out of the old key, what the moved row rests on, are copied to the new key with their
+write times and declaring authors, and leave the old key only with its last live row. The
+edges into the old key belong to the rows resting on it and stay: the rule follows the
+source's `duplicate_of` to the destination. When either kind of edge exists, or the
+source is itself a marked move's row, the destination's trace ends in the lineage marker
+naming the source row (`delete_marks.move_trace`), so the rule reads the source's history
+as the moved row's own and the move neither raises nor settles a note; a row with none has
+no note to keep.
 """
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
 from fastapi import HTTPException
@@ -25,19 +38,22 @@ from server.core.errors import ChecksRequiredError, LoomServerError
 from server.core.hashing import served_content_sha256
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.api.models_crud import MemorySetInput
-from server.memory.api.models_move import MemoryMoveInput, MemoryMoveOutput
+from server.memory.api.models_move import CarriedEdge, MemoryMoveInput, MemoryMoveOutput
 from server.memory.app import conflicts as _conflicts
 from server.memory.app import handlers as _mem
+from server.memory.app import ops as _ops
 from server.memory.app import set_chunks as _set_chunks
-from server.memory.app import webhooks
+from server.memory.app import upstream, webhooks
 from server.memory.app import write as write_mod
 from server.memory.domain import lock as _lock
 from server.memory.domain import provenance as _prov
 from server.memory.domain import review_policy
-from server.memory.domain.delete_marks import carried_trace
+from server.memory.domain.delete_marks import carried_trace, move_trace, moved_from
 from server.memory.domain.memory_types import is_searchable_type
 from server.memory.domain.resolved_head import stale_hash_refusal
+from server.memory.domain.upstream import Version, alive, counted
 from server.memory.domain.webhook_events import memory_change
+from server.memory.store import operator_edges
 from server.memory.store.rows import version_over
 from server.observability.budget_shape import note_budget_shape
 
@@ -47,6 +63,7 @@ if TYPE_CHECKING:
 log = logging.getLogger(__name__)
 
 _PREVIEW_CHARS = 200
+_SECOND = timedelta(seconds=1)
 
 
 def _refuse(status: int, code: str, message: str, **extra: Any) -> HTTPException:
@@ -131,6 +148,104 @@ def _destination_input(input: MemoryMoveInput, source: MemoryRow) -> Any:
     )
 
 
+@dataclass(frozen=True, slots=True)
+class _EdgeMove:
+    """What a move does with the watched edges of its keys: whether the destination
+    carries the lineage marker, the edge rows written at the new key before the source is
+    retired and the removals written at the old key after it, and the fields of the same
+    names it answers (`MemoryMoveOutput`)."""
+
+    marked: bool = False
+    copies: tuple[dict[str, Any], ...] = ()
+    removals: tuple[dict[str, Any], ...] = ()
+    edges_carried: tuple[CarriedEdge, ...] = ()
+    edges_refreshed: tuple[CarriedEdge, ...] = ()
+    old_edges_kept: bool = False
+    rows_sharing_edges: int = 0
+
+
+async def _edge_move(source: MemoryRow, to_key: str, ch: Any) -> _EdgeMove:
+    """The edges' part of the move, read before the destination is written: the counted
+    edges out of and into the old key, then, with edges out of it, the edges the new key
+    stores and the rows of both keys. With no other live row left at the old key, the
+    edges it carries are removed from it."""
+    org, namespace, from_key = source.org, source.namespace, source.memory_key
+    out_rows, into = await asyncio.gather(
+        operator_edges.watched_edge_rows(org, namespace, from_key, ch=ch),
+        operator_edges.edges_into(org, namespace, [from_key], ch=ch),
+    )
+    # In the column order `ops.edge_row` writes: the stored columns are read in it.
+    head = {"org": org, "namespace": namespace}
+    out = [{**head, **r} for r in out_rows if counted(operator_edges.as_edge(r))]
+    if not out:
+        # A row a marked move wrote keeps the chain: the edges into its first key stay there.
+        chained = moved_from(source.source_trace) is not None
+        return _EdgeMove(marked=chained or any(map(counted, into)))
+    stored, read = await asyncio.gather(
+        operator_edges.watched_edge_rows(org, namespace, to_key, ch=ch),
+        upstream.read_keys(org, namespace, [from_key, to_key], scope=WHOLE_NAMESPACE),
+    )
+    copies, carried, refreshed = _copies(out, stored, to_key)
+    now = datetime.now(UTC)
+    writer = (source.agent, source.user_id, source.session_id)
+    kept = _live_others(read, from_key, writer, now) > 0
+    removed = naive_utc_now()
+    removals = [] if kept else [{**r, "created_at": removed, "tombstoned_at": removed} for r in out]
+    return _EdgeMove(
+        marked=True,
+        copies=copies,
+        removals=tuple(removals),
+        edges_carried=carried,
+        edges_refreshed=refreshed,
+        old_edges_kept=kept,
+        rows_sharing_edges=_live_others(read, to_key, writer, now),
+    )
+
+
+def _copies(
+    out: list[dict[str, Any]], stored: list[dict[str, Any]], to_key: str
+) -> tuple[tuple[dict[str, Any], ...], tuple[CarriedEdge, ...], tuple[CarriedEdge, ...]]:
+    """The old key's edge rows `out` copied to `to_key`, each with its write time and
+    author; every edge as the answer lists it; and the copies written later than their
+    own write time. An edge live at the new key is left as it is. Where the new key
+    stores a newer row of the edge (a removal), the copy is written one second after it,
+    or the removal would outrank it."""
+    at_new = {(str(r["to_key"]), str(r["relation"])): r for r in stored}
+    copies, carried, refreshed = [], [], []
+    for r in out:
+        there = at_new.get((str(r["to_key"]), str(r["relation"])))
+        edge = CarriedEdge(
+            from_key=to_key,
+            to_key=str(r["to_key"]),
+            relation=r["relation"],
+            already_present=there is not None and there["tombstoned_at"] is None,
+        )
+        carried.append(edge)
+        if edge.already_present:
+            continue
+        written = r["created_at"]
+        if there is not None and there["created_at"] >= written:
+            written = there["created_at"] + _SECOND
+            refreshed.append(edge)
+        copies.append({**r, "from_key": to_key, "created_at": written})
+    return tuple(copies), tuple(carried), tuple(refreshed)
+
+
+def _live_others(
+    read: upstream.KeysRead, key: str, writer: tuple[str, str, str], now: datetime
+) -> int:
+    """How many identities other than `writer` hold a live row at `key`. One whose
+    Postgres head the history does not hold yet counts as live, so a move never removes
+    an edge from under it."""
+    heads: dict[tuple[str, str, str, str], Version] = {}
+    for v in read.versions.get(key, []):
+        if v.identity not in heads or v.version > heads[v.identity].version:
+            heads[v.identity] = v
+    live = {i for i, v in heads.items() if alive(v, now)}
+    behind = {i for i in upstream.lagging_ids(read.versions, read.heads) if i[3] == key}
+    return sum(1 for i in live | behind if i[:3] != writer)
+
+
 async def _redirect_source(source: MemoryRow, dest_id: str, ch: Any) -> None:
     """The redirect: a new version of the SOURCE row with `status='duplicate'` and
     `duplicate_of` = the destination, every other column carried forward (the builder + the
@@ -170,11 +285,13 @@ async def _redirect_source(source: MemoryRow, dest_id: str, ch: Any) -> None:
         await _set_chunks.tombstone_row_chunks_fail_open(source, ch=ch)
 
 
-async def _tombstone_source(source: MemoryRow) -> None:
+async def _tombstone_source(source: MemoryRow, dest_id: str) -> None:
     """`keep_redirect: false` — the delete path, which carries the mirror and
-    the chunk tombstones itself."""
+    the chunk tombstones itself. The tombstone names the destination in
+    `duplicate_of`, as the redirect does, so the upstream rule follows the row
+    to its new key."""
     version = version_over(source)
-    await _mem._write_tombstone_row(source, version=version, exact=True)
+    await _mem._write_tombstone_row(source, version=version, exact=True, moved_to=dest_id)
     try:
         await _mem._retire_derived(source, version=version, op="memory.move")
     finally:
@@ -238,6 +355,12 @@ async def handle_memory_move(input: MemoryMoveInput) -> MemoryMoveOutput:
             else _value_text(set_input.value)[:_PREVIEW_CHARS],
             sensitivity=source.sensitivity,
         )
+    ch = get_client()
+    edges = await _edge_move(source, input.to_key, ch)
+    if edges.marked:
+        set_input._trace = move_trace(
+            set_input.source_trace, str(source.memory_id), source.memory_key
+        )
     try:
         # Without a redirect the source is deleted next: the move adds no head, so it
         # is admitted whatever the org holds.
@@ -255,10 +378,16 @@ async def handle_memory_move(input: MemoryMoveInput) -> MemoryMoveOutput:
         e.mark_value_carried(False)
         raise
     dest_id = await _destination_id(set_out, set_input, source)
+    # The copies land before the source is retired and the old key's edges go after it:
+    # a move that fails between them leaves the source live and resting on its edges.
+    if edges.copies:
+        await _ops.link_edge(*edges.copies)
     if input.keep_redirect:
-        await _redirect_source(source, dest_id, get_client())
+        await _redirect_source(source, dest_id, ch)
     else:
-        await _tombstone_source(source)
+        await _tombstone_source(source, dest_id)
+    if edges.removals:
+        await _ops.link_edge(*edges.removals)
     return MemoryMoveOutput(
         from_key=input.from_key,
         to_key=input.to_key,
@@ -268,4 +397,8 @@ async def handle_memory_move(input: MemoryMoveInput) -> MemoryMoveOutput:
         content_sha256=str(getattr(set_out, "content_sha256", "") or ""),
         advisories=list(getattr(set_out, "advisories", []) or []),
         memory_type=str(set_input.memory_type),
+        edges_carried=list(edges.edges_carried),
+        edges_refreshed=list(edges.edges_refreshed),
+        old_edges_kept=edges.old_edges_kept,
+        rows_sharing_edges=edges.rows_sharing_edges,
     )

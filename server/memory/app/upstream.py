@@ -3,11 +3,12 @@
 `notes_for_rows` works per namespace of the rows, and reads each namespace only for its
 own rows: the watched edges out of the rows' keys (one statement; with none the read
 ends there), the versions of the rows' keys and of the upstream keys (one statement),
-under the Postgres authority the heads those versions must hold, and, rarely, the source
-keys of moved rows, the values of versions whose hashes differ and the successors of rows
-that left. Every statement reads plainly, inside a caller's sequential scope too: a note
-can show for the replica lag after a settle, where sequential statements would make every
-read that serves a row wait. The reader's read scope bounds every row counted or named.
+under the Postgres authority the heads those versions must hold, and, rarely, the keys
+moved rows came from or went to, the values of versions whose hashes differ and the
+successors of rows that left. Every statement reads plainly, inside a caller's sequential
+scope too: a note can show for the replica lag after a settle, where sequential statements
+would make every read that serves a row wait. The reader's read scope bounds every row
+counted or named.
 
 It never raises: a read that fails or outruns its slice, a history cut below the
 reference time, or a Postgres head the history does not hold yet answers `unknown`,
@@ -54,7 +55,9 @@ from server.memory.domain.upstream import (
     event_times,
     keep_args,
     lineage,
+    moved_out,
     reference_time,
+    rows_at,
 )
 from server.memory.store import operator_edges, upstream_reads
 from server.memory.store.past_time import KeyId, version_rows
@@ -160,9 +163,9 @@ async def notes_for_rows(
 
 @dataclass(frozen=True, slots=True)
 class KeysRead:
-    """The versions of some keys of one namespace inside a read scope, the moved rows'
-    sources included; the identities whose list of a key was cut; and, under the Postgres
-    authority, the heads the history must hold to be caught up."""
+    """The versions of some keys of one namespace inside a read scope, the keys moved rows
+    came from and went to included; the identities whose list of a key was cut; and, under
+    the Postgres authority, the heads the history must hold to be caught up."""
 
     versions: dict[str, list[Version]]
     cut: set[KeyId]
@@ -173,14 +176,15 @@ async def read_keys(
     org: str, namespace: str, keys: Sequence[str], *, scope: ReadFilters
 ) -> KeysRead:
     """The versions the rule reads for `keys`: one statement, the Postgres heads beside it,
-    and the sources of moved rows."""
+    and the keys of moved rows."""
     keys = sorted(set(keys))
     (versions, cut), heads = await asyncio.gather(
         upstream_reads.ladder_versions(org, namespace, keys, scope=scope),
         upstream_reads.pg_head_versions(org, namespace, keys, scope=scope),
     )
-    await _read_sources(org, namespace, versions, cut, scope)
-    return KeysRead(versions, cut, heads)
+    read = KeysRead(versions, cut, heads)
+    await _read_moves(org, namespace, read, scope)
+    return read
 
 
 async def _namespace_notes(
@@ -281,25 +285,39 @@ async def rows_notes(
     return found
 
 
-async def _read_sources(
-    org: str,
-    namespace: str,
-    versions: dict[str, list[Version]],
-    cut: set[KeyId],
-    scope: ReadFilters,
-) -> None:
-    """Read into `versions` the keys moved rows came from (`Version.moved_from`), their
-    own sources too, up to `LINEAGE_HOPS`."""
+async def _read_moves(org: str, namespace: str, read: KeysRead, scope: ReadFilters) -> None:
+    """Read into `read` the keys moved rows came from (`Version.moved_from`) and the keys
+    departed rows name a row at (`duplicate_of`: where a moved row went), and theirs in
+    turn, up to `LINEAGE_HOPS`. A key a row went to is read with its Postgres heads, as
+    an upstream key is: its rows count for an edge into the key they left."""
+    versions = read.versions
+    located: set[str] = set()
     for _ in range(LINEAGE_HOPS):
-        sources = {v.moved_from[1] for vs in versions.values() for v in vs if v.moved_from}
-        sources -= versions.keys()
-        if not sources:
+        held = {v.memory_id for vs in versions.values() for v in vs}
+        ids = {moved_out(rows) for rows in _rows(versions)} - held - located - {""}
+        located |= ids
+        found = await upstream_reads.keys_of_ids(org, namespace, sorted(ids), scope=scope)
+        went = set(found.values()) - versions.keys()
+        came = {v.moved_from[1] for vs in versions.values() for v in vs if v.moved_from}
+        came -= versions.keys()
+        if not went and not came:
             return
-        more, more_cut = await upstream_reads.ladder_versions(
-            org, namespace, sorted(sources), scope=scope
+        (more, cut), heads = await asyncio.gather(
+            upstream_reads.ladder_versions(org, namespace, sorted(came | went), scope=scope),
+            upstream_reads.pg_head_versions(org, namespace, sorted(went), scope=scope),
         )
         versions.update(more)
-        cut |= more_cut
+        read.cut.update(cut)
+        read.heads.update(heads)
+
+
+def _rows(versions: Mapping[str, list[Version]]) -> list[list[Version]]:
+    """Every row's versions in version order, by memory id."""
+    by_id: dict[str, list[Version]] = {}
+    for vs in versions.values():
+        for v in vs:
+            by_id.setdefault(v.memory_id, []).append(v)
+    return [sorted(vs, key=lambda v: v.version) for vs in by_id.values()]
 
 
 def lagging_ids(
@@ -361,9 +379,9 @@ def _row_notes(
     lagging_keys = {key_id[3] for key_id in lagging}
     notes = []
     for edge in edges:
-        if edge.to_key in lagging_keys:
+        rows = rows_at(edge.to_key, states)
+        if lagging_keys & {edge.to_key, *(vs[-1].memory_key for vs in rows.values())}:
             return _UNKNOWN
-        rows = {mid: lineage(vs, states) for mid, vs in states.get(edge.to_key, {}).items()}
         since = reference_time(edge, run)
         found = changes(
             edge,

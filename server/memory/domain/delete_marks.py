@@ -24,8 +24,11 @@ the trace behind it (`carried_trace`), so a rollback to a correction or a restor
 one writes an ordinary row.
 
 memory.move keeps a moved row's lineage behind its trace: a line `moved:` and a JSON
-object naming the source row's id and key (`MOVE_MARK`). The upstream rule reads the
-source's history through it, so a move neither raises nor settles an upstream note.
+object naming the source row's id and key (`MOVE_MARK`), on the version it writes at the
+new key when the old key has watched edges. The upstream rule reads the source's history
+through it, so a move neither raises nor settles an upstream note. Every other version
+drops the marker (`carried_trace`), so a row moved twice names only its last source, and
+a reader of the whole trace reads it without the marker (`trace_body`).
 
 No caller may write any of the four prefixes, nor the move marker anywhere in a trace.
 """
@@ -55,7 +58,7 @@ def copy_rule_trace(rule_id: str, revision: int | None = None) -> str:
 def copy_rule_of(trace: str | None) -> str:
     """The `<rule_id>@<revision>` a copy rule's run stamped as `trace`; "" for any other
     trace."""
-    trace = trace or ""
+    trace = trace_body(trace)
     return trace.removeprefix(COPY_RULE_TRACE) if trace.startswith(COPY_RULE_TRACE) else ""
 
 
@@ -67,7 +70,7 @@ def correction_trace(correction_id: str, item: str) -> str:
 def correction_of(trace: str | None) -> tuple[str, str] | None:
     """The `(correction_id, item)` an accepted plan stamped as `trace`; None for any
     other trace. A correction id holds no colon and an item's name holds none."""
-    trace = trace or ""
+    trace = trace_body(trace)
     if not trace.startswith(CORRECTION_TRACE):
         return None
     correction_id, _, item = trace.removeprefix(CORRECTION_TRACE).partition(":")
@@ -83,6 +86,18 @@ def amend_trace(trace: str) -> str:
 def is_amend(trace: str | None) -> bool:
     """Whether `trace` is that of a bounded correction memory.amend wrote."""
     return (trace or "").startswith(AMEND_TRACE)
+
+
+def move_trace(trace: str, memory_id: str, memory_key: str) -> str:
+    """`trace` with the marker naming the source row `memory_id` at `memory_key`: the
+    trace memory.move stores on the row it writes at the new key."""
+    source = json.dumps({"id": memory_id, "key": memory_key}, separators=(",", ":"))
+    return f"{trace}{MOVE_MARK}{source}"
+
+
+def trace_body(trace: str | None) -> str:
+    """`trace` without a move marker: what its writer stored before any move."""
+    return (trace or "").partition(MOVE_MARK)[0]
 
 
 def moved_from(trace: str | None) -> tuple[str, str] | None:
@@ -114,12 +129,13 @@ def caller_trace(trace: str) -> str:
 
 def carried_trace(trace: str | None) -> str:
     """A row's `source_trace` as a new version of the row carries it: the marker stays on
-    memory.delete_version's own tombstone, and memory.amend's prefix on its own
-    correction, whose trace behind the prefix is carried."""
+    memory.delete_version's own tombstone, memory.amend's prefix on its own correction,
+    whose trace behind the prefix is carried, and memory.move's marker on the version the
+    move wrote."""
     trace = trace or ""
     if trace.startswith(DELETE_VERSION_TRACE):
         return ""
-    return trace.removeprefix(AMEND_TRACE)
+    return trace_body(trace.removeprefix(AMEND_TRACE))
 
 
 def copied_trace(trace: str | None) -> str:

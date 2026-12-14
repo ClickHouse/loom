@@ -1756,6 +1756,10 @@ Rename `from_key` to `to_key`, leaving the old key answering.
 | `memory_type` | `str` | Dry-run preview of the destination: its type and the first 200 chars. |
 | `value_preview` | `str` | Dry run only: the first 200 chars of the destination value; "" for a high source, whose value is read by key (memory.get). |
 | `sensitivity` | `str` | Dry run only: the source's sensitivity tier ('' \| low \| medium \| high). |
+| `edges_carried` | `list[CarriedEdge]` | The `depends_on` and `derived_from` edges out of the old key, each copied to the new key with its write time and declaring author, or found there already. |
+| `edges_refreshed` | `list[CarriedEdge]` | The carried edges the new key had removed or written again at or after their own write time: each is written one second after that, so it reads as a fresh re-link that settles its notes on every row at the new key. |
+| `old_edges_kept` | `bool` | True when other live rows remain at the old key, which keeps its edges for them; with none left, the carried edges are removed from the old key. |
+| `rows_sharing_edges` | `int` | How many other live rows at the new key rest on the carried edges. |
 
 ## `memory.outcome`
 

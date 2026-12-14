@@ -102,7 +102,7 @@ from server.memory.domain.set_chunk_session import set_chunk_session_id
 from server.memory.domain.vector_index import MEMORY_INDEX
 from server.memory.store import pg_memory
 from server.memory.store.rows import IdentityKey
-from server.memory.store.sql import _SEQUENTIAL
+from server.memory.store.sql import _SEQUENTIAL, TRACE_BODY
 
 # Each rewrite is spelled out per table, so the mutation inventory test sees it.
 _MEMORY_SCRUB = """ALTER TABLE loom.memory UPDATE
@@ -138,13 +138,14 @@ _SHARED_SCRUB = """ALTER TABLE loom.shared UPDATE value = '"[REDACTED]"'"""
 _SHARED_VERSIONS_SCRUB = """ALTER TABLE loom.shared_versions UPDATE value = '"[REDACTED]"'"""
 _MARK_REDACTED = ", redacted_at = {ts:DateTime}, redaction_reason = {rb:String}"
 # The user's profile versions whose trace names the memory among those they were
-# built from (`profile.fold:<label>:<id>,<id>,...`). Redacted versions count too:
-# a retried redact must reach the same profile keys as the call that failed.
-# The builders write only under agent '-', which lets the sort key prune to the user.
-_BUILT_FROM = """namespace = {ns:String} AND agent = '-' AND user_id = {u:String}
+# built from (`profile.fold:<label>:<id>,<id>,...`, a move's marker after it).
+# Redacted versions count too: a retried redact must reach the same profile keys as the
+# call that failed. The builders write only under agent '-', which lets the sort key
+# prune to the user.
+_BUILT_FROM = f"""namespace = {{ns:String}} AND agent = '-' AND user_id = {{u:String}}
   AND memory_type = 'profile'
   AND startsWith(source_trace, 'profile.fold:')
-  AND has(splitByRegexp('[:,]', source_trace), toString({mid:UUID}))"""
+  AND has(splitByRegexp('[:,]', {TRACE_BODY}), toString({{mid:UUID}}))"""
 # A version the scrub has yet to clear: not redacted, or redacted with its rejection
 # reason left, as a build one release behind leaves it.
 _UNSCRUBBED = "(redacted_at IS NULL OR rejection_reason != '')"

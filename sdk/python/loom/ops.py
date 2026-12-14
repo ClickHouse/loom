@@ -23194,6 +23194,19 @@ class MemoryMoveOutput(TypedDict, total=False):
     memory_type: NotRequired[str]
     value_preview: NotRequired[str]
     sensitivity: NotRequired[str]
+    edges_carried: NotRequired[list["CarriedEdge"]]
+    edges_refreshed: NotRequired[list["CarriedEdge"]]
+    old_edges_kept: NotRequired[bool]
+    rows_sharing_edges: NotRequired[int]
+
+
+class CarriedEdge(TypedDict, total=False):
+    "A watched edge of the old key as the new key holds it after the move."
+
+    from_key: Required[str]
+    to_key: Required[str]
+    relation: Required[Literal["depends_on", "derived_from"]]
+    already_present: NotRequired[bool]
 
 
 class MemoryOutcomeInput(TypedDict, total=False):

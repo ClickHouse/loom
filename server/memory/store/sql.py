@@ -1,7 +1,7 @@
 """Statement fragments and the read-your-writes switch shared by the reads
 and writes of the package: the served-value expression, the full-row projection
-over loom.memory FINAL, the sequential-consistency suffix, and the identity-key
-tuple type.
+over loom.memory FINAL, the sequential-consistency suffix, a row's trace without a
+move's marker, and the identity-key tuple type.
 """
 
 from __future__ import annotations
@@ -159,6 +159,9 @@ def attested_sql(alias: str = "") -> str:
 # be fresh, or where a write acts on what it reads. A no-op on single-node
 # MergeTree.
 _SEQUENTIAL = "SETTINGS select_sequential_consistency = 1"
+# A row's `source_trace` as its writer stored it, without a move's marker
+# (`delete_marks.trace_body`).
+TRACE_BODY = "splitByString('\\nmoved:', source_trace)[1]"
 
 
 def read_your_writes_enabled() -> bool:

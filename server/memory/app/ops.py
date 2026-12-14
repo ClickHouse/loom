@@ -638,13 +638,13 @@ async def _open_conflict_for_edge(org: str, namespace: str, from_key: str, to_ke
     return verdict == "conflict"
 
 
-async def link_edge(row: dict[str, Any]) -> None:
-    """Insert one `loom.operator_edges` row: every edge write goes through here (a link, a
-    re-affirm, a re-point, a decision's premise)."""
+async def link_edge(*rows: dict[str, Any]) -> None:
+    """Insert `loom.operator_edges` rows in one insert: every edge write goes through here
+    (a link, a re-affirm, a re-point, a decision's premise, the edges a move carries)."""
     from server.core.ch import get_client
     from server.core.ch_writes import batched_insert_settings
 
-    await get_client().insert("loom.operator_edges", [row], settings=batched_insert_settings())
+    await get_client().insert("loom.operator_edges", list(rows), settings=batched_insert_settings())
 
 
 def edge_author() -> str:

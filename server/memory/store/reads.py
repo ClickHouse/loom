@@ -48,6 +48,7 @@ from server.memory.store.sql import (
     _MEMORY_FINAL_PROJECTION,
     _SEQUENTIAL,
     SERVED_VALUE,
+    TRACE_BODY,
     _is_full_row,
     read_your_writes_enabled,
 )
@@ -1649,7 +1650,7 @@ def _content_where(
         where.append("startsWith(memory_key, {prefix:String})")
         params["prefix"] = key_prefix
     if source_trace is not None:
-        where.append("source_trace = {st:String}")
+        where.append(f"{TRACE_BODY} = {{st:String}}")
         params["st"] = source_trace
     if tag_filter is not None:
         where.append(tag_where(tag_filter, params))
