@@ -371,6 +371,20 @@ SWITCH_CASES = [
     ("loom: fof keep this", ("refused", "")),  # a transposition is one edit
     ("loom: hlep", ("refused", "")),
     ("loom: of-record,keep this", ("refused", "")),
+    ("loom: of the recrd keep this", ("refused", "")),
+    ("loom: no re call why does it fail", ("refused", "")),  # a lead of three words
+    ("loom: no recal, why does it fail?", ("refused", "")),  # two, before punctuation
+    ("loom: offrecord my", ("refused", "")),
+    ("loom: ofrecord keep this", ("refused", "")),  # as near on-record as off-record
+    ("loom: onrecord fix this", None),  # nearer on-record
+    ("loom: ontherecord fix this", None),
+    ("loom: No, recall what we decided", None),
+    ("loom: no. Recall what we decided", None),
+    ("loom: soft record the change", None),
+    ("loom: or record it in the doc", None),
+    ("loom: no record of it in the table", None),
+    ("loom: held up on CI", None),
+    ("loom: I recall we decided to retry", None),
     ("$loom-switch of-record my salary", ("refused", "")),
     ("loom: now recall the retry decision", None),
     ("loom: to recall, we chose Postgres", None),
@@ -415,9 +429,15 @@ def test_switch_word_agrees_with_the_plugin(tmp_path: Path) -> None:
 
 
 def test_near_miss_forms_match_the_plugin() -> None:
-    """Fails when the plugin's `NEAR_FORMS` or `HELD_FORMS` literal and the Python tuple differ."""
+    """Fails when the plugin's `NEAR_FORMS`, `HELD_FORMS` or `ON_FORMS` literal and the Python
+    tuple differ."""
     src = (PLUGIN / "lib" / "session-switches.mjs").read_text()
-    for name, forms in (("NEAR_FORMS", cs._NEAR_FORMS), ("HELD_FORMS", cs._HELD_FORMS)):
+    pairs = (
+        ("NEAR_FORMS", cs._NEAR_FORMS),
+        ("HELD_FORMS", cs._HELD_FORMS),
+        ("ON_FORMS", cs._ON_FORMS),
+    )
+    for name, forms in pairs:
         body = re.search(rf"const {name} = \[(.*?)\];", src)
         assert body is not None, name
         assert tuple(re.findall(r'"([^"]+)"', body.group(1))) == forms, name

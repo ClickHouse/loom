@@ -56,6 +56,8 @@ const CLOSE_SKEW_MS = 120000;
 const NEAR_FORMS = ["offrecord", "offtherecord", "onrecord", "ontherecord", "norecall"];
 // The forms whose near miss holds the text after it on its line (`heldForm`).
 const HELD_FORMS = ["offrecord", "offtherecord"];
+// The on-record forms a held form must be no nearer to: `onrecord fix this` runs.
+const ON_FORMS = ["onrecord", "ontherecord"];
 const SKILL_BODY_MARKER = "<!-- loom-switch skill body -->";
 const SKILL_ECHO_RE = /<command-name>[^<]*loom-switch<\/command-name>/;
 // The blocks a client writes before, around or in place of a typed prompt, the
@@ -268,27 +270,29 @@ function osaDistance(a, b) {
   return d[a.length][b.length];
 }
 
+/** The fewest edits from `word` to one of `forms`, exact up to 2. */
+const nearest = (word, forms) => Math.min(...forms.map((form) => editDistance(word, form, 2)));
+
+/** Words within two edits of a multi-word switch form, spaces removed. */
+const nearForm = (norm) => nearest(norm.replaceAll(" ", ""), NEAR_FORMS) <= 2;
+
 /** A switch word mistyped closely enough that it must not reach the model as text. */
 function nearMiss(norm) {
-  if (norm.split(" ").length <= 3 && norm.length <= 24) {
-    const word = norm.replaceAll(" ", "");
-    if (NEAR_FORMS.some((form) => editDistance(word, form, 2) <= 2)) return true;
-  }
+  if (norm.split(" ").length <= 3 && norm.length <= 24 && nearForm(norm)) return true;
   return /^[a-z]{2,5}$/.test(norm) && norm !== "on" && ["off", "help"].some((form) => osaDistance(norm, form) <= 1);
 }
 
-/** A mistyped off-record form whose first word is `off` or one edit from it, or a
- *  no-recall one edit off whose first word is `no`; either may be typed as one word.
- *  `now recall`, `ok record` and `soft record` are text. */
+/** A mistyped off-record form whose first word is `off` or one edit from it, no nearer
+ *  an on-record form, or a no-recall one edit off whose first word is `no`; either may be
+ *  typed as one word. `now recall`, `ok record`, `soft record` and `onrecord` are text. */
 function heldForm(norm) {
   const parts = norm.split(" ");
   const word = parts.join("");
-  const off = parts.length === 1 || osaDistance(parts[0], "off") <= 1;
+  // One edit from `off` is two to four letters; the length check keeps a long word cheap.
+  const off = parts.length === 1 || (parts[0].length <= 4 && osaDistance(parts[0], "off") <= 1);
   const no = parts.length === 1 || parts[0] === "no";
-  return (
-    (off && HELD_FORMS.some((form) => editDistance(word, form, 2) <= 2)) ||
-    (no && editDistance(word, "norecall", 1) <= 1)
-  );
+  const offBy = off ? nearest(word, HELD_FORMS) : 3;
+  return (offBy <= 2 && offBy <= nearest(word, ON_FORMS)) || (no && editDistance(word, "norecall", 1) <= 1);
 }
 
 /** A near miss whose text after it on its line must not run: running it would keep or
@@ -301,9 +305,9 @@ function heldNearMiss(norm) {
 // What a refusal may quote of a switch argument: no quotes or control characters, at most 40.
 // biome-ignore lint/suspicious/noControlCharactersInRegex: control characters are what it removes
 const quotable = (text) => text.replace(/["'`\u0000-\u001f\u007f]/g, "").slice(0, 40);
-// What separates the words of a switch argument: spaces and the punctuation SWITCH_HEAD
-// accepts after a switch word, so `of-record,keep this` reads `of-record` first.
-const WORD_BREAK = /[\s,:;.!?—–]+/;
+// The punctuation SWITCH_HEAD accepts after a switch word. A mistyped form is read only
+// before the first of them: `of-record,keep this` reads `of-record`, `No, recall …` reads `No`.
+const PUNCTUATION = /[,:;.!?—–]/;
 
 /**
  * The switch a prompt's first non-blank line names:
@@ -312,8 +316,8 @@ const WORD_BREAK = /[\s,:;.!?—–]+/;
  * line after any punctuation, then the lines after it. A one-word form (`off`,
  * `on`, `help`) with text after it on its line is refused, since that line
  * may be ordinary text, and so is a near miss (`nearMiss`), or, with text after
- * it on its line, a held near miss in the first one to three words
- * (`heldNearMiss`). A `loom:` line that names no switch and is no near miss is
+ * it on its line, a held near miss in the first one to three words before any
+ * punctuation (`heldNearMiss`). A `loom:` line that names no switch and is no near miss is
  * null: pasted text such as `loom: Node.js 18+ is required` passes through.
  */
 export function parseSwitch(prompt) {
@@ -349,9 +353,10 @@ export function parseSwitch(prompt) {
     if (text && !form.includes(" ")) return { kind: "refused", typed: `${head[1]} …`, rest: after, skill };
     return { kind: SWITCH_FORMS[form], typed, rest: [text, after].filter(Boolean).join("\n"), skill };
   }
-  // A held near miss in the first one to three words, with text after it on its line,
-  // refuses the line, quoting the shortest lead that is still a mistyped form.
-  const words = arg.split(WORD_BREAK).filter(Boolean);
+  // The words before the first punctuation mark. A held near miss in the first one to
+  // three of them, with text after it on its line, refuses the line.
+  const cut = arg.search(PUNCTUATION);
+  const words = (cut < 0 ? arg : arg.slice(0, cut)).split(/\s+/).filter(Boolean);
   const lead = (n) => words.slice(0, n).join(" ");
   const fold = (n) =>
     lead(n)
@@ -359,7 +364,7 @@ export function parseSwitch(prompt) {
       .replace(/[-\s]+/g, " ")
       .trim();
   let held = 0;
-  for (let n = Math.min(3, words.length - 1); n >= 1 && !held; n -= 1) {
+  for (let n = Math.min(3, words.length - (cut < 0 ? 1 : 0)); n >= 1 && !held; n -= 1) {
     if (heldNearMiss(fold(n))) held = n;
   }
   while (held > 1 && heldForm(fold(held - 1))) held -= 1;
@@ -367,11 +372,15 @@ export function parseSwitch(prompt) {
     .toLowerCase()
     .replace(/[-\s]+/g, " ")
     .trim();
-  if (!skill && nearMiss(norm)) return { kind: "refused", typed, rest: after, skill };
   // A refusal quotes no more than the mistyped words: the text after them may be private.
+  // A near miss quotes its shortest lead still near a form, else its first word.
+  const first = cut < 0 && words.length === 1 ? typed : quotable(`${words[0] ?? ""} …`.trim());
+  if (nearMiss(norm)) {
+    const n = words.findIndex((_, i) => nearForm(fold(i + 1))) + 1;
+    return { kind: "refused", typed: n ? quotable(lead(n)) : first, rest: after, skill };
+  }
   if (held) return { kind: "refused", typed: quotable(lead(held)), rest: after, skill };
-  if (skill)
-    return { kind: "refused", typed: words.length > 1 ? quotable(`${words[0]} …`) : typed, rest: after, skill };
+  if (skill) return { kind: "refused", typed: first, rest: after, skill };
   return none;
 }
 

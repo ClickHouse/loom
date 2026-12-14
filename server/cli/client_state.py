@@ -54,9 +54,10 @@ SKILL_BODY_MARKER: Final = "<!-- loom-switch skill body -->"
 # a near miss is measured against, and those whose near miss holds the text after it.
 _NEAR_FORMS: Final = ("offrecord", "offtherecord", "onrecord", "ontherecord", "norecall")
 _HELD_FORMS: Final = ("offrecord", "offtherecord")
+_ON_FORMS: Final = ("onrecord", "ontherecord")
 _SHORT_WORD = re.compile(r"[a-z]{2,5}")
-# The plugin's WORD_BREAK: spaces and the punctuation a switch word may be followed by.
-_WORD_BREAK = re.compile(r"[\s,:;.!?—–]+")
+# The plugin's PUNCTUATION: a mistyped form is read only before the first of them.
+_PUNCTUATION = re.compile(r"[,:;.!?—–]")
 
 
 @dataclass(frozen=True)
@@ -343,24 +344,30 @@ def _short_typo(norm: str, forms: tuple[str, ...]) -> bool:
     return bool(_SHORT_WORD.fullmatch(norm)) and any(_osa_distance(norm, f) <= 1 for f in forms)
 
 
+def _nearest(word: str, forms: tuple[str, ...]) -> int:
+    """The plugin's `nearest`: the fewest edits from `word` to one of `forms`, exact up to 2."""
+    return min(_edit_distance(word, form, 2) for form in forms)
+
+
 def _near_miss(norm: str) -> bool:
     """The plugin's `nearMiss`: a switch word mistyped closely enough to be refused."""
-    word = norm.replace(" ", "")
     if len(norm.split(" ")) <= 3 and len(norm) <= 24:
-        if any(_edit_distance(word, form, 2) <= 2 for form in _NEAR_FORMS):
+        if _nearest(norm.replace(" ", ""), _NEAR_FORMS) <= 2:
             return True
     return norm != "on" and _short_typo(norm, ("off", "help"))
 
 
 def _held_form(norm: str) -> bool:
     """The plugin's `heldForm`: a mistyped off-record form whose first word is `off` or one
-    edit from it, or a no-recall one edit off whose first word is `no`; either may be one
-    word."""
+    edit from it, no nearer an on-record form, or a no-recall one edit off whose first word
+    is `no`; either may be one word."""
     parts = norm.split(" ")
     word = "".join(parts)
-    off = len(parts) == 1 or _osa_distance(parts[0], "off") <= 1
+    # One edit from `off` is two to four letters; the length check keeps a long word cheap.
+    off = len(parts) == 1 or (len(parts[0]) <= 4 and _osa_distance(parts[0], "off") <= 1)
     no = len(parts) == 1 or parts[0] == "no"
-    return (off and any(_edit_distance(word, form, 2) <= 2 for form in _HELD_FORMS)) or (
+    off_by = _nearest(word, _HELD_FORMS) if off else 3
+    return (off_by <= 2 and off_by <= _nearest(word, _ON_FORMS)) or (
         no and _edit_distance(word, "norecall", 1) <= 1
     )
 
@@ -374,7 +381,8 @@ def switch_word(text: str) -> tuple[str, str] | None:
     `parseSwitch` reads them; None for a prompt with no switch. A line the plugin refuses is
     `refused`, its rest the lines after it: a near miss, a one-word form with text after it
     on its line, the skill with a word that names no switch, or, with text after it on its
-    line, a mistyped off-record or no-recall or a one-edit typo of `off`."""
+    line, a mistyped off-record or no-recall or a one-edit typo of `off` in the words before
+    any punctuation."""
     start = len(text) - len(text.lstrip())
     if start == len(text) or text.startswith("<task-notification>", start):
         return None
@@ -397,8 +405,9 @@ def switch_word(text: str) -> tuple[str, str] | None:
         return SWITCH_FORMS[form], "\n".join(p for p in (rest, after) if p)
     if skill or _near_miss(_fold(arg)):
         return "refused", after
-    words = [w for w in _WORD_BREAK.split(arg) if w]
-    for n in range(min(3, len(words) - 1), 0, -1):
+    cut = _PUNCTUATION.search(arg)
+    words = (arg if cut is None else arg[: cut.start()]).split()
+    for n in range(min(3, len(words) - (cut is None)), 0, -1):
         lead = _fold(" ".join(words[:n]))
         if _held_form(lead) or _short_typo(lead, ("off",)):
             return "refused", after

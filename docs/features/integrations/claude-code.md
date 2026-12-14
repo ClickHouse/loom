@@ -281,21 +281,24 @@ read them, in Claude Code and in Codex:
 | `loom: help`       | says what the switches do and where this session stands                                   |
 
 `/clickhouse-loom:loom-switch <switch>` in Claude Code and `$loom-switch <switch>` in
-Codex do the same. Only the person sets a switch: no op and no tool sets it, and the
-agent cannot. Where memory is on, the primer of every session tells the agent the
-switches, so an agent asked not to save or recall something gives you the line to type.
-A switch typed alone is answered by the plugin (Claude Code blocks the prompt and shows
-the answer; Codex tells the agent to reply with it); with a prompt after it, the prompt
-runs without the switch. In Codex, and with `/clickhouse-loom:loom-switch` in Claude
-Code, the agent starts its reply to such a prompt with the switch's answer; where the
-session is on the record after the switch, Loom's search leaves that reply out as Loom's
-own words. `loom: off`, `loom: on` and `loom: help` followed by more text on their line,
-a near miss such as `loom: offrecrd`, and a mistyped `off-record` or `no-recall` with text
-after it on its line, such as `loom: of-record keep this`, are refused with a list of the
-switches; so is a line that starts with a one-edit typo of `off`, such as
-`loom: of course`. Loom keeps none of a refused line: typed alone it does not run, and with more
-lines after it only those lines are sent to Loom (the agent still sees the whole prompt).
-A `loom:` line that names no switch is passed to the agent as typed.
+Codex do the same. Only the person sets a switch: no op and no tool sets it, and the agent
+cannot. Where memory is on, the primer of every session tells the agent the switches, so
+an agent asked not to save or recall something gives you the line to type. A switch typed
+alone is answered by the plugin (Claude Code blocks the prompt and shows the answer; Codex
+tells the agent to reply with it); with a prompt after it, the prompt runs without the
+switch. In Codex, and with `/clickhouse-loom:loom-switch` in Claude Code, the agent starts
+its reply to such a prompt with the switch's answer; where the session is on the record
+after the switch, Loom's search leaves that reply out as Loom's own words. `loom: off`,
+`loom: on` and `loom: help` followed by more text on their line, a near miss such as
+`loom: offrecrd`, and a mistyped `off-record` or `no-recall` with text after it on its
+line, such as `loom: of-record keep this`, are refused with a list of the switches; so is
+a line that starts with a one-edit typo of `off`, such as `loom: of course`. The refusal
+quotes only the switch word or the mistyped words, never the text after them. Loom keeps
+none of a refused line: with more lines after it, only those lines are sent to Loom.
+Claude Code blocks a refused line typed alone; Codex cannot block a prompt, so there the
+agent sees the line and replies with the refusal. With more lines after it, the agent sees
+the whole prompt in both. A `loom:` line that names no switch is passed to the agent as
+typed.
 
 While a session is off the record, its hooks send nothing it says or does: no capture,
 no conversation turn, no recall or file context, no session memory, brief, working-memory

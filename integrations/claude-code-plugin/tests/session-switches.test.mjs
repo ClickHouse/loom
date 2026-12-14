@@ -167,9 +167,12 @@ test("a mistyped off-record or no-recall with text after it on its line is refus
     ["loom: off-recrod, keep this", "off-recrod"],
     ["loom: of the recrd keep this", "of the recrd"],
     ["loom: offrecord my salary is 1234", "offrecord"],
+    // as near `onrecord` as `offrecord`: held, since it may be the off-record one
+    ["loom: ofrecord keep this", "ofrecord"],
     ["loom: of-record I am here", "of-record"],
     ["loom: no-recal why does it fail?", "no-recal"],
     ["loom: no recal, why does it fail?", "no recal"],
+    ["loom: no re call why does it fail", "no re call"],
     // punctuation with no space after it ends the mistyped words too
     ["loom: of-record,keep this", "of-record"],
     ["loom: off-recrd:my salary is 1234", "off-recrd"],
@@ -184,8 +187,12 @@ test("a mistyped off-record or no-recall with text after it on its line is refus
     assert.equal(parseSwitch(`${line}\nmore`).rest, "more", line);
   }
   // Words close to on-record, no-recall or help stay text when more follows on the line, and
-  // so do `recall` and `record` after any first word but `no` and `off`.
+  // so do `recall` and `record` after any first word but `no` and `off`, or after punctuation.
   for (const line of [
+    "loom: onrecord fix this",
+    "loom: ontherecord fix this",
+    "loom: No, recall what we decided",
+    "loom: no. Recall what we decided",
     "loom: now recall the retry decision",
     "loom: go recall what we decided",
     "loom: to recall, we chose Postgres",
@@ -226,7 +233,15 @@ test("a refusal quotes the mistyped words, never the text after them", (t) => {
   assert.equal(parseSwitch("loom: On second thought").typed, "On …");
   assert.equal(parseSwitch("$loom-switch of-record my salary is 1234").typed, "of-record");
   assert.equal(parseSwitch("/loom-switch please keep 1234").typed, "please …");
+  assert.equal(parseSwitch("/loom-switch please, keep 1234").typed, "please …");
   assert.equal(parseSwitch("/loom-switch nonsense").typed, "nonsense");
+  // a whole line that is a near miss quotes the shortest lead still near a form
+  assert.equal(parseSwitch("loom: offrecord my").typed, "offrecord");
+  assert.equal(parseSwitch("loom: norecall 42").typed, "norecall");
+  assert.equal(parseSwitch("/loom-switch offrecord my").typed, "offrecord");
+  assert.equal(parseSwitch("loom: of the recrd").typed, "of the recrd");
+  assert.equal(parseSwitch("loom: o.ffrecord m").typed, "o …");
+  assert.equal(parseSwitch("loom: hlep").typed, "hlep");
   const refused = box(t).apply("loom: off please keep my salary 1234 out");
   assert.equal(refused.block, true);
   assert.equal(
