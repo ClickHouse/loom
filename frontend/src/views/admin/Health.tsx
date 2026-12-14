@@ -1180,8 +1180,9 @@ function RunDetails({
               // Only a run that wrote its summary merged them.
               <MetaRow label={run.status === "written" ? words.MERGED_MEMORIES : words.NOT_MERGED}>
                 <ul className="m-0 list-none p-0">
-                  {keys.slice(0, KEYS_SHOWN).map((key) => (
-                    <li key={key} className="break-all font-mono">
+                  {keys.slice(0, KEYS_SHOWN).map((key, i) => (
+                    // Keyed by position: one key merged from two sessions is listed twice.
+                    <li key={i} className="break-all font-mono">
                       {key}
                     </li>
                   ))}

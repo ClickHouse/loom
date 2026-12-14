@@ -176,6 +176,22 @@ describe("The Consolidations tab", () => {
     expect(within(rows[0]).queryByRole("button", { name: /Open memory/ })).toBeNull();
   });
 
+  // Fails when the lines are told apart by their key: a merge reads every session of its
+  // user, so one run can answer the same key twice.
+  it("a key merged from two sessions is listed twice", async () => {
+    const { rows } = await shown([written(3, WROTE_ID, { source_memory_keys: ["city", "city", "town"] })]);
+    const errors = vi.spyOn(console, "error");
+    await userEvent.click(details(rows[0]));
+    const merged = valueOf(rows[0], "Merged memories") as HTMLElement;
+    const lines = within(merged)
+      .getAllByRole("listitem")
+      .map((li) => li.textContent);
+    const duplicates = errors.mock.calls.filter((call) => call.map(String).join(" ").includes("same key"));
+    errors.mockRestore();
+    expect(lines).toEqual(["city", "city", "town"]);
+    expect(duplicates).toEqual([]);
+  });
+
   // Fails when the panel is open at load, or when the button does not say whether it is.
   it("Details opens and closes, and says so", async () => {
     const { rows } = await shown([written()]);
