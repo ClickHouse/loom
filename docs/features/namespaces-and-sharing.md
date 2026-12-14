@@ -1102,8 +1102,9 @@ so it is never listed.
 The `user_contradicted` kind lists each memory that two or more people said is wrong in
 coding sessions that were served it ([user corrections](memory/user-corrections.md)),
 while its live row still holds the revision they contradicted and none of their
-corrections was dismissed. A row written before content hashes were stored holds it while
-it was written before two of the corrections. The newest correction comes first.
+corrections was dismissed. A row written before content hashes were stored counts as
+holding that revision when no served row stores the revision's hash and two of those
+people corrected the memory after the row was written. The newest correction comes first.
 
 Each one is an entry: `target_kind` is `memory`, `target_key` and `label` the memory's
 key, `ref` its id, `agent` its agent, `state` `open`, `revision` null and

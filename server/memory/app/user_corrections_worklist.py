@@ -1,6 +1,6 @@
 """The worklist's `user_contradicted` kind: the memories two or more people said are
 wrong in sessions that were served them, at the revision they still hold, with nobody's
-correction dismissed since. One entry per key; it holds no text of the memory or of the
+correction dismissed since. One entry per row; it holds no text of the memory or of the
 corrections."""
 
 from __future__ import annotations
@@ -22,9 +22,9 @@ _CONTRADICTED_ROWS = 2000
 async def contradicted_by_users(
     org: str, namespace: str, limit: int, caller: Caller
 ) -> tuple[int, bool, list[Entry]]:
-    """The keys whose live row holds the revision two or more authors contradicted, the
-    newest correction first: their count, whether the read stopped at its cap, and at
-    most `limit` entries, each waiting since its first correction."""
+    """The served rows that hold a revision two or more authors contradicted, the newest
+    correction first: their count, whether the read stopped at its cap, and at most
+    `limit` entries, each waiting since its first correction."""
     rows = await store.contradicted(org, namespace)
     # (key, hash) -> author -> their newest correction of that revision
     authors: dict[tuple[str, str], dict[str, datetime]] = {}
@@ -40,40 +40,49 @@ async def contradicted_by_users(
         (str(h["memory_key"]), h["content_sha256"]): h
         for h in await reads.served_heads_holding(org, namespace, wanted)
     }
-    live = {
-        said: head for said in wanted if (head := _holder(said, heads, authors[said])) is not None
-    }
-    held = [said for said in wanted if said in live]
+    # The revisions each row may hold, newest correction first: a pair goes to the row that
+    # stores its hash, else to its key's row that stores none (keyed ''), so that row is
+    # judged once for all of them.
+    claims: dict[tuple[str, str], list[tuple[str, str]]] = {}
+    for said in wanted:
+        holder = said if said[1] and said in heads else (said[0], "")
+        claims.setdefault(holder, []).append(said)
+    live = [
+        (heads[holder], since)
+        for holder, said in claims.items()
+        if holder in heads
+        and (since := _waiting_since(heads[holder], said, authors, first)) is not None
+    ]
     entries = [
         Entry(
             kind=KIND,
             target_kind="memory",
-            target_key=key,
-            agent=str(live[(key, sha)]["agent"]),
-            ref=str(live[(key, sha)]["memory_id"]),
+            target_key=str(head["memory_key"]),
+            agent=str(head["agent"]),
+            ref=str(head["memory_id"]),
             revision=None,
             state="open",
-            label=key,
-            waiting_since=first[(key, sha)],
+            label=str(head["memory_key"]),
+            waiting_since=since,
         )
-        for key, sha in held[:limit]
+        for head, since in live[:limit]
     ]
-    return len(held), len(rows) >= _CONTRADICTED_ROWS, entries
+    return len(live), len(rows) >= _CONTRADICTED_ROWS, entries
 
 
-def _holder(
-    said: tuple[str, str],
-    heads: dict[tuple[str, str], dict[str, Any]],
-    said_at: dict[str, datetime],
-) -> dict[str, Any] | None:
-    """The served row holding the revision `said` names: the row storing its hash, else
-    the key's row that stores none (keyed '') if it was written before two of the authors
-    corrected it, as a mark matches such a row by time (`contradicted_date`)."""
-    key, sha = said
-    if sha and (head := heads.get(said)) is not None:
-        return head
-    unhashed = heads.get((key, ""))
-    if unhashed is None:
-        return None
-    written = version_time(int(unhashed["version"]))
-    return unhashed if sum(written <= at for at in said_at.values()) >= 2 else None
+def _waiting_since(
+    head: dict[str, Any],
+    said: list[tuple[str, str]],
+    authors: dict[tuple[str, str], dict[str, datetime]],
+    first: dict[tuple[str, str], datetime],
+) -> datetime | None:
+    """Since when the served row `head` waits as holding the revisions `said`: the first
+    of their corrections. A row that stores no hash holds them only when two of their
+    authors corrected it after it was written, as a mark matches it by time
+    (`contradicted_date`); None when it does not."""
+    if head["content_sha256"]:
+        return first[said[0]]
+    written = version_time(int(head["version"]))
+    who = {author for s in said for author, at in authors[s].items() if written <= at}
+    since = [first[s] for s in said if written <= max(authors[s].values())]
+    return min(since) if len(who) >= 2 else None
