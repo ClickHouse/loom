@@ -201,8 +201,9 @@ drop a turn timed inside a span or before `inherited_before_ms`, a turn after an
 `off-record` line that no span accounts for up to the next `on-record` line, every switch
 line and skill echo, and a compaction summary written after the session first went off. A
 line a span accounts for (one that covers it, or starts within two minutes after it) is off
-as far as that span reaches: a bare `on-record` that ended it may leave no row. A turn
-with no time is dropped from a session that ever went off or holds copied history. A
+as far as that span reaches: a bare `on-record` that ended it may leave no row. A
+transcript prompt's switch is read from its text blocks, so an image pasted before the
+line does not hide it. A turn with no time is dropped from a session that ever went off or holds copied history. A
 switch line found in sent turns that no span accounts for (a prompt hook that did not run,
 such as an untrusted Codex hook) becomes a span of the record (`noteLineSpans`). A session
 brief condenses its whole window, so it skips a window that touches a span, and one whose
