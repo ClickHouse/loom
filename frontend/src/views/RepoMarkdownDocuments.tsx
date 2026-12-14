@@ -12,9 +12,11 @@
  * the save as an absent op, which removes the section.
  *
  * Where the server serves the anchor options, a maintainer also sets Automatic anchors, the
- * excluded paths and how a body-only code change marks a section; with the documents off,
- * Turn on repository documents states what that does and turns them on, and anyone else is
- * told who can. A server without them shows the form above unchanged.
+ * excluded paths and how a body-only code change marks a section; a server without them
+ * shows the form above unchanged. With the documents off, where the server words what
+ * turning them on does (`enable_effects`) and the repository's files have an address (a
+ * `repo_id`), the card states it: a maintainer turns them on with Turn on repository
+ * documents, and anyone else is told who can.
  */
 import { useEffect, useId, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";

@@ -34,9 +34,10 @@ export async function turnOnDocuments(
   });
 }
 
-/** Turn on repository documents from a check whose repository has them off: offered to a
- *  maintainer of its code namespace (`code.repos`' `my_role`) where `enableEffects` words
- *  what that does, read only while such a check is shown; null otherwise. */
+/** Turn on repository documents from a check whose repository has them off: offered where
+ *  `code.repos` says the caller may (`can_enable`, the op's own gate, which also admits an
+ *  admin by token and anyone on a server with auth off) and `enableEffects` words what that
+ *  does, read only while such a check is shown; null otherwise. */
 export function useEnableDocuments(
   org: string,
   checks: readonly CheckStateOut[],
@@ -55,9 +56,9 @@ export function useEnableDocuments(
     };
   }, [org, off]);
   return (check) => {
-    const row = rows.find((r) => r.namespace === check.code_namespace && r.my_role === "admin");
+    const row = rows.find((r) => r.namespace === check.code_namespace);
     const entry = row?.documents;
-    const effects = entry ? enableEffects(entry) : "";
+    const effects = entry?.can_enable ? enableEffects(entry) : "";
     if (!row || !entry || !effects) return null;
     return () =>
       void turnOnDocuments(org, row.namespace, entry, effects).then(

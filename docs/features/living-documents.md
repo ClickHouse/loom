@@ -563,11 +563,12 @@ the server's notes (a mark's `note` and `cannot_check_note`, a check's `note` an
   **Mine to act on** with `mine: true`, alone or together. They show where they can
   apply: a listed document with a word or a tracked repository, or a filter already on.
   Above the stale list, each repository's check state is a line, with **Turn on repository
-  documents** for a maintainer of a repository whose documents are off (after a
-  confirmation that shows the repository's `enable_effects` as served), and **Confirm
-  all back to anchored text (n)** per commit for the sections whose code came back and
-  whose change the caller reads, where n counts the sections the caller may write. An
-  empty **Mine to act on** says nothing listed is yours and opens the namespace's
+  documents** where the repository's documents are off, its remote names a host, owner and
+  name, and `code.repos` says the caller can turn them on (`can_enable`); it asks with the
+  repository's `enable_effects` as served, and a server that serves none offers no Turn on.
+  **Confirm all back to anchored text (n)** follows per commit for the sections whose code
+  came back and whose change the caller reads, where n counts the sections the caller may
+  write. An empty **Mine to act on** says nothing listed is yours and opens the namespace's
   **Stewardship…**. A server that ignores a filter, on any page, or refuses the order lists
   nothing and says `This server does not support <field>; nothing was listed.`
 - **Callouts.** A document with an open mark opens on its extracted text, with one

@@ -105,6 +105,9 @@ export interface CodeRepoDocuments {
   /** The id in the documents' addresses; "" when the remote names no host, owner and name,
    *  and then the documents cannot be turned on. */
   repo_id?: string;
+  /** Whether `code.repo.set_documents` admits the caller on the trunk: admin there by a grant
+   *  or the token's roles, or any caller of a server with auth off. */
+  can_enable?: boolean;
   /** What turning the documents on does, worded by the server. */
   enable_effects?: string;
 }

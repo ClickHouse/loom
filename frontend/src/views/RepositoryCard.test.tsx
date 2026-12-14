@@ -1270,6 +1270,9 @@ describe("RepositoryCard — Markdown files as documents", () => {
     left_out: 2,
   };
   const TEMPLATE = "https://github.com/acme/widgets/blob/{commit}/{path}";
+  const EFFECTS = "Turning it on puts clickhouse's Markdown in loom_search for everyone who reads it.";
+  // What the server sends on every row besides the option, also while the documents are on.
+  const SERVED = { repo_id: "r-1", can_enable: true, enable_effects: EFFECTS };
 
   afterEach(() => {
     vi.mocked(setCodeRepoDocuments).mockReset();
@@ -1400,19 +1403,18 @@ describe("RepositoryCard — Markdown files as documents", () => {
   // button for a maintainer, and anyone else is told who can.
   it("turns repository documents on after saying what that does", async () => {
     const user = userEvent.setup();
-    const effects = "Turning it on puts clickhouse's Markdown in loom_search for everyone who reads it.";
     vi.mocked(setCodeRepoDocuments).mockResolvedValue(stored({}));
-    const { section } = mountWith({ ...OFF, repo_id: "r-1", enable_effects: effects });
-    expect(within(section()).getByText(effects)).toBeInTheDocument();
+    const { section } = mountWith({ ...OFF, ...SERVED });
+    expect(within(section()).getByText(EFFECTS)).toBeInTheDocument();
     await user.click(within(section()).getByRole("button", { name: "Turn on repository documents" }));
-    expect(confirmAction).toHaveBeenCalledWith(expect.objectContaining({ message: effects }));
+    expect(confirmAction).toHaveBeenCalledWith(expect.objectContaining({ message: EFFECTS }));
     expect(setCodeRepoDocuments).toHaveBeenCalledExactlyOnceWith("dev", "code-clickhouse", {
       enabled: true,
       paths: OFF.paths,
       link_template: OFF.link_template,
     });
     cleanup();
-    const viewer = mountWith({ ...OFF, repo_id: "r-1", enable_effects: effects }, "viewer");
+    const viewer = mountWith({ ...OFF, ...SERVED, can_enable: false }, "viewer");
     expect(within(viewer.section()).queryByRole("button", { name: "Turn on repository documents" })).toBeNull();
     expect(
       within(viewer.section()).getByText(/^Ask an admin of .+ to turn on repository documents\.$/),
@@ -1421,9 +1423,15 @@ describe("RepositoryCard — Markdown files as documents", () => {
 
   // `code.repo.set_documents` refuses a repository whose remote names no host, owner and name.
   it("offers no turn-on for a repository whose files would have no address", () => {
-    const effects = "Turning it on puts clickhouse's Markdown in loom_search for everyone who reads it.";
-    const { section } = mountWith({ ...OFF, repo_id: "", enable_effects: effects });
-    expect(within(section()).queryByText(effects)).toBeNull();
+    const { section } = mountWith({ ...OFF, ...SERVED, repo_id: "" });
+    expect(within(section()).queryByText(EFFECTS)).toBeNull();
+    expect(within(section()).queryByRole("button", { name: "Turn on repository documents" })).toBeNull();
+  });
+
+  it("shows neither what turning the documents on does nor Turn on while they are on", () => {
+    const { section } = mountWith({ ...ON, ...SERVED });
+    expect(within(section()).getByRole("switch", { name: "Markdown files as documents" })).toBeChecked();
+    expect(within(section()).queryByText(EFFECTS)).toBeNull();
     expect(within(section()).queryByRole("button", { name: "Turn on repository documents" })).toBeNull();
   });
 
