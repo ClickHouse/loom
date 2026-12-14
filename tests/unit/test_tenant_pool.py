@@ -137,8 +137,8 @@ async def test_a_hand_off_reads_a_few_waiters_however_many_orgs_wait(
     monkeypatch: pytest.MonkeyPatch, reserve: int
 ) -> None:
     """An overloaded pool works on the event loop: an arrival at a full pool reads no
-    waiter, and a freed unit reads the oldest, or with a reserve the oldest of the key at
-    the top of the heap of waiting keys, never one per waiting key."""
+    waiter, and a freed unit reads the oldest, or with a reserve, once the heap is built,
+    at most two keys' queues, never one per waiting key."""
     read: list[Any] = []
 
     def first_waiting(queue: Any) -> Any:

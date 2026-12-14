@@ -116,14 +116,12 @@ class TenantPool:
         self._order = itertools.count()
         # With a reserve, a heap of the waiting keys by (held, oldest waiter's order,
         # stamp). The rule admits every key holding fewer units than one it admits, so only
-        # the top is checked. A key's live entry is the one whose stamp `_entry` holds:
-        # give() pushes a new one when the key holds fewer, and one that comes up stale (the
-        # key holds more, or its oldest waiter left) is pushed again. Kept only while
-        # `_keyed`.
+        # the top is checked. give() refreshes a key that holds fewer, and an entry that
+        # comes up stale (its key holds more, or its oldest waiter left) is refreshed then.
         self._heap: list[tuple[int, int, int, str | None]] = []
-        self._entry: dict[str | None, int] = {}
+        self._live_stamp: dict[str | None, int] = {}  # the stamp of each key's live entry
         self._stamps = itertools.count()
-        self._keyed = False
+        self._heap_built = False
 
     @property
     def waiters(self) -> int:
@@ -178,8 +176,8 @@ class TenantPool:
         waiter = _Waiter(key, asyncio.get_running_loop().create_future(), next(self._order))
         self._queue[waiter] = None
         self._by_key.setdefault(key, OrderedDict())[waiter] = None
-        if self._keyed and key not in self._entry:
-            self._push(key, waiter)
+        if self._heap_built and key not in self._live_stamp:
+            self._refresh(key, waiter)
         try:
             async with asyncio.timeout(timeout_s):
                 await waiter.future
@@ -203,8 +201,8 @@ class TenantPool:
                 self.held[key] = left
             else:
                 del self.held[key]
-            if key in self._entry:
-                self._push(key, _first_waiting(self._by_key.get(key, ())))
+            if key in self._live_stamp:
+                self._refresh(key, _first_waiting(self._by_key.get(key, ())))
         self._hand_off()
 
     def full(self, key: str | None = None) -> bool:
@@ -240,7 +238,7 @@ class TenantPool:
             if not queue:
                 del self._by_key[waiter.key]
         if not self._queue:
-            self._unkey()
+            self._drop_heap()
 
     def _hand_off(self) -> None:
         while (waiter := self._next_waiter()) is not None:
@@ -258,46 +256,46 @@ class TenantPool:
         if bounds.size and self.in_use >= bounds.size:
             return None
         if not bounds.reserve:
-            self._unkey()
+            self._drop_heap()
             return _first_waiting(self._queue)
-        if not self._keyed:
-            self._keyed = True
+        if not self._heap_built:
+            self._heap_built = True
             for key, queue in self._by_key.items():
-                self._push(key, _first_waiting(queue))
+                self._refresh(key, _first_waiting(queue))
         return self._lightest(bounds)
 
     def _lightest(self, bounds: Bounds) -> _Waiter | None:
         """The oldest waiter of the key at the heap's top, when the rule admits it. Replaced
-        entries are dropped on the way, and stale ones pushed again as their key is now."""
+        entries are dropped on the way, and stale ones refreshed."""
         while self._heap:
             held, order, stamp, key = self._heap[0]
-            if self._entry.get(key) != stamp:  # a newer entry of its key replaced it
+            if self._live_stamp.get(key) != stamp:  # replaced, or its key was taken out
                 heapq.heappop(self._heap)
                 continue
             head = _first_waiting(self._by_key.get(key, ()))
             if head is not None and (held, order) == (self._held(key), head.order):
                 return head if self._admits(bounds, key, 1) else None
             heapq.heappop(self._heap)
-            self._push(key, head)
+            self._refresh(key, head)
         return None
 
-    def _push(self, key: str | None, head: _Waiter | None) -> None:
+    def _refresh(self, key: str | None, head: _Waiter | None) -> None:
         """Enter `key` in the heap at what it holds now and its oldest waiter `head`, or
         take it out when none of its waiters waits."""
         if head is None:
-            self._entry.pop(key, None)
+            self._live_stamp.pop(key, None)
         else:
             stamp = next(self._stamps)
-            self._entry[key] = stamp
+            self._live_stamp[key] = stamp
             heapq.heappush(self._heap, (self._held(key), head.order, stamp, key))
-        if len(self._heap) > 2 * len(self._entry) + 1:
+        if len(self._heap) > 2 * len(self._live_stamp) + 1:
             # Replaced entries that never came up, as when a light key always waits on top.
-            self._heap = [e for e in self._heap if self._entry.get(e[3]) == e[2]]
+            self._heap = [e for e in self._heap if self._live_stamp.get(e[3]) == e[2]]
             heapq.heapify(self._heap)
 
-    def _unkey(self) -> None:
+    def _drop_heap(self) -> None:
         """Drop the heap: no reserve, or no waiter, so it is built again when needed."""
-        if self._keyed:
+        if self._heap_built:
             self._heap.clear()
-            self._entry.clear()
-            self._keyed = False
+            self._live_stamp.clear()
+            self._heap_built = False
