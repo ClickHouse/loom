@@ -5,12 +5,12 @@ ClickHouse-only path.
 
 Every memory.* and knowledge.* op of the registry is sent here (`BODIES`) or exempt with
 its reason (`EXEMPT`), so a new op fails the census until it is classified. ClickHouse
-answers a live shared copy, a matching chunk, a matching document and its clock, and the
-caller's open user-correction offers, a correction event and a decline, so a demotion, a
-document search, a grep, a move and a user-correction decision reach the step that asks
-Postgres, and no other row. The only ClickHouse write allowed is a lease in
-`loom._migration_lock`, such as the per-key lease a write takes in ClickHouse, which the
-Postgres head replaces.
+answers a live shared copy, a matching chunk, a matching document and its clock, an anchor
+of the configured repository, and the caller's open user-correction offers, a correction
+event and a decline, so a demotion, a document search, a grep, a covering read, a move and
+a user-correction decision reach the step that asks Postgres, and no other row. The only
+ClickHouse write allowed is a lease in `loom._migration_lock`, such as the per-key lease a
+write takes in ClickHouse, which the Postgres head replaces.
 """
 
 from __future__ import annotations
@@ -46,6 +46,9 @@ _JOB = {"org": "o", "namespace": "n", "ingestion_id": _ID}
 _GROUP = "a" * 16
 _STATED_GROUP = "b" * 16
 _OFFER = {"org": "o", "namespace": "n", "offer_id": f"uc_{_GROUP}"}
+# The configured repository's trunk code namespace, and a file one of its documents covers.
+_TRUNK = "code-shapes"
+_FILE = "src/shapes.py"
 
 # The case, then the op it sends and its body.
 BODIES: dict[str, tuple[str, dict[str, Any]]] = {
@@ -173,6 +176,10 @@ BODIES: dict[str, tuple[str, dict[str, Any]]] = {
     "knowledge.restore": ("knowledge.restore", _DOC),
     "knowledge.search": ("knowledge.search", {"org": "o", "namespace": "n", "query": "document"}),
     "knowledge.grep": ("knowledge.grep", {"org": "o", "namespace": "n", "pattern": "document"}),
+    "knowledge.covering": (
+        "knowledge.covering",
+        {"org": "o", "namespace": "n", "repo": _TRUNK, "path": _FILE},
+    ),
     "knowledge.dataset_get": ("knowledge.dataset_get", _DOC),
     "knowledge.dataset_approve": (
         "knowledge.dataset_approve",
@@ -206,6 +213,12 @@ _SIGNED_IN = (
     "writes its rows"
 )
 _STATIC = "answers from the deployment's configuration"
+_DOCUMENTS_DROPPED = (
+    "finds no memory row for the file in the test's ClickHouse, so it asks Postgres for no "
+    "head of one (a row found is kept only by its Postgres head, and the read answers 503); "
+    "its documents part asks Postgres for the heads of its page and is dropped, noted, "
+    "while Postgres does not answer"
+)
 
 EXEMPT: dict[str, str] = {
     **dict.fromkeys(
@@ -278,7 +291,6 @@ EXEMPT: dict[str, str] = {
             "memory.dedup_list",
             "memory.export_evidence",
             "memory.exposure_summary",
-            "memory.for_file",
             "memory.health",
             "memory.keys",
             "memory.outline",
@@ -348,6 +360,7 @@ EXEMPT: dict[str, str] = {
         _SIGNED_IN,
     ),
     "knowledge.formats": _STATIC,
+    "memory.for_file": _DOCUMENTS_DROPPED,
 }
 
 _SHARED = {
@@ -411,6 +424,27 @@ _DECLINE = user_corrections.event_row(
     observed_at=datetime(2026, 1, 1),
     subject="package manager",
 )
+# A live file anchor of the document's section on `_FILE`, answered to the covering read.
+_ANCHOR = {
+    "namespace": "n",
+    "source_uri": _URI,
+    "section_key": "k1",
+    "section_path": ["Shapes"],
+    "section_sha256": "b" * 64,
+    "anchor_key": "a1",
+    "channel": "frontmatter",
+    "kind": "file",
+    "declared": _FILE,
+    "path": _FILE,
+    "qualified_name": "",
+    "start_line": 0,
+    "end_line": 0,
+    "state": "fresh",
+    "glob_class": "",
+    "glob_rank": 0,
+    "tracks": 0,
+    "cited_names": [],
+}
 _CHUNK = {
     "namespace": "n",
     "source_uri": _URI,
@@ -431,9 +465,9 @@ _CHUNK = {
 @pytest.fixture
 def down(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]]:
     """A Postgres-authority server whose Postgres refuses every connection, over a
-    ClickHouse that answers a live shared copy, a chunk, a document, its clock, the
-    caller's open user-correction offers, a correction event and a decline, and no other
-    row, and records each call."""
+    ClickHouse that answers a live shared copy, a chunk, a document, its clock, an anchor
+    of the configured repository, the caller's open user-correction offers, a correction
+    event and a decline, and no other row, and records each call."""
     import asyncpg
 
     from server.transport import http as http_mod
@@ -456,6 +490,8 @@ def down(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]]:
         .on("length(content) AS text_bytes", [_DOCUMENT])
         .on(re.compile(r"revision, content\s+FROM loom\.documents FINAL"), [_DOCUMENT])
         .on("toUnixTimestamp64Milli(now64(3))", [{"cutoff_ms": 1_767_225_600_000}])
+        # knowledge.covering's read of the anchors on the file.
+        .on(re.compile(r"cited_names\s+FROM loom\.document_anchors FINAL"), [_ANCHOR])
         .on(user_corrections._OPEN_OFFERS_HAVING, _OFFERS)
         .on(user_corrections._REWRITE_TAILS["key"], [_EVENT])
         .on(user_corrections._REWRITE_TAILS["decline"], [_DECLINE])
@@ -464,6 +500,10 @@ def down(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]]:
     monkeypatch.setattr(settings, "storage_authority", "postgres")
     monkeypatch.setattr(settings, "pg_dsn", "postgres://loom@db.invalid:5432/loom")
     monkeypatch.setattr(settings, "auth_required", False)
+    # The repository a covering read names: the deployment's scalar code entry.
+    monkeypatch.setattr(settings, "code_org", "o")
+    monkeypatch.setattr(settings, "code_namespace", _TRUNK)
+    monkeypatch.setattr(settings, "code_repo", "example/shapes")
     monkeypatch.setattr(asyncpg, "create_pool", refused)
     monkeypatch.setattr(asyncpg, "connect", refused)
     monkeypatch.setattr(pg, "_pools", {})
@@ -513,4 +553,18 @@ def test_an_op_postgres_backs_answers_503_and_writes_no_clickhouse_row(
     assert r.status_code == 503, r.text
     assert r.json()["detail"]["code"] == "POSTGRES_UNAVAILABLE", r.text
     assert down["attempts"], f"{case} answered 503 without trying Postgres"
+    assert _writes(down["ch"].calls) == []
+
+
+def test_a_file_read_serves_no_document_while_postgres_is_down(down: dict[str, Any]) -> None:
+    # Fails when memory.for_file serves a covering row from ClickHouse alone: its documents
+    # part asks Postgres for the heads of its page, and is dropped when none answers.
+    body = {**_IDENT, "path": _FILE, "include_documents": True, "extra_namespaces": [_TRUNK]}
+    r = down["client"].post("/v1/memory.for_file", json=body)
+    assert r.status_code == 200, r.text
+    answer = r.json()
+    assert "documents" not in answer, answer
+    noted = answer.get("degraded", [])
+    assert any("documents_dropped (POSTGRES_UNAVAILABLE" in n for n in noted), answer
+    assert down["attempts"], "the documents part answered without trying Postgres"
     assert _writes(down["ch"].calls) == []

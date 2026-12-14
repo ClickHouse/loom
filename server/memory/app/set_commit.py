@@ -818,8 +818,10 @@ async def _pg_peer_rows(w: _SetWrite, cfg: Any) -> str:
     passed in so a commit landing during the check can be added to them
     (`pg_admission.absorb`) instead of reading them all again; returns the namespace's
     conflict policy, resolved first (an `append_only` namespace, or a definition, reads no
-    peer). The peers are read with sequential consistency: every row the captured
-    watermark counts as published is visible to the check, on any replica."""
+    peer). The vectors are scanned with sequential consistency: every row the captured
+    watermark counts as published is visible to the check, on any replica. The scoped
+    peers' rows are then read from their heads, which no projection trails; a head that
+    moved since the capture is in the gap the commit reads."""
     from server.core.ch import get_client, sequential_reads
     from server.memory.app.conflicts import namespace_conflict_policy, peer_distance, peer_rows
     from server.memory.domain.conflicts import APPEND_ONLY_POLICY
@@ -846,6 +848,7 @@ async def _pg_peer_rows(w: _SetWrite, cfg: Any) -> str:
                         max_distance=w.max_distance,
                         user_id=input.user_id,
                         write_scope=_write_scope(input),
+                        from_heads=True,
                     )
     return str(policy)
 

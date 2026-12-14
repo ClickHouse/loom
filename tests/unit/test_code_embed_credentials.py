@@ -4,8 +4,10 @@ before it starts."""
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 
 import httpx
+import pytest
 
 from server.cli.code_backfill import _refused_credential
 from server.code.app.index import ingest
@@ -39,22 +41,85 @@ def _gemini_bad_key() -> httpx.HTTPStatusError:
     )
 
 
-def test_geminis_400_for_a_bad_key_is_a_refused_key_and_another_400_is_not() -> None:
+def _google_400(error: dict[str, object]) -> httpx.HTTPStatusError:
+    """A Google-shaped 400 raised as the compatible embedder raises it (`raise_for_status`),
+    whose text reads like a too-long rejection to the shrinking loop."""
+    request = httpx.Request("POST", "https://provider.test/v1beta/openai/embeddings")
+    response = httpx.Response(400, request=request, json={"error": error})
+    text = f"Client error '400 Bad Request' for url '{request.url}'"
+    return httpx.HTTPStatusError(text, request=request, response=response)
+
+
+_ARGUMENT = {"code": 400, "status": "INVALID_ARGUMENT"}
+
+
+def _gemini_compatible_bad_key() -> httpx.HTTPStatusError:
+    """The answer of Gemini's OpenAI-compatible endpoint to a key it does not accept: a 400
+    with no ErrorInfo, only the status and a message asking for a valid key."""
+    return _google_400({**_ARGUMENT, "message": "Please pass a valid API key"})
+
+
+_REASON = "API_KEY_INVALID"
+_REFUSED = f"HTTP 400 {_REASON}"
+
+
+@pytest.mark.parametrize(
+    ("error", "label"),
+    [
+        pytest.param(_gemini_bad_key(), _REFUSED, id="native"),
+        pytest.param(_gemini_compatible_bad_key(), _REFUSED, id="compatible"),
+        # the native reason alone, whatever the message says
+        pytest.param(
+            _google_400(
+                {"code": 400, "message": "Invalid credentials", "details": [{"reason": _REASON}]}
+            ),
+            _REFUSED,
+            id="reason-only",
+        ),
+        pytest.param(
+            _google_400(
+                {**_ARGUMENT, "message": "API Key not found. Please pass a valid API key."}
+            ),
+            _REFUSED,
+            id="not-found",
+        ),
+        # the native API's words for an expired key, should the compatible endpoint pass them on
+        pytest.param(
+            _google_400({**_ARGUMENT, "message": "API key expired. Please renew the API key."}),
+            _REFUSED,
+            id="expired",
+        ),
+        pytest.param(
+            _google_400({"code": "context_length_exceeded", "message": "too long"}),
+            "",
+            id="too-long",
+        ),
+        pytest.param(
+            _google_400({"code": 400, "details": [{"reason": "API_KEY_SERVICE_BLOCKED_X"}]}),
+            "",
+            id="another-reason",
+        ),
+        pytest.param(_google_400({**_ARGUMENT, "message": "Invalid input"}), "", id="argument"),
+        # another provider's 400 about a missing key: not Gemini's status, not a refused key
+        pytest.param(
+            _google_400({"code": "invalid_request_error", "message": "API key is required"}),
+            "",
+            id="no-google-status",
+        ),
+        # a message about an input that names a key, not about the key
+        pytest.param(
+            _google_400({**_ARGUMENT, "message": "Invalid value at 'input': API key"}),
+            "",
+            id="quoted-key",
+        ),
+    ],
+)
+def test_geminis_400_for_a_bad_key_is_a_refused_key_and_another_400_is_not(
+    error: httpx.HTTPStatusError, label: str
+) -> None:
     from server.clients._http_errors import refused_credentials, refused_key
 
-    assert refused_credentials(_gemini_bad_key()) == "HTTP 400 API_KEY_INVALID"
-    assert refused_key(_gemini_bad_key()) == "HTTP 400 API_KEY_INVALID"
-    request = httpx.Request("POST", "https://provider.test/v1/embeddings")
-    too_long = {"error": {"code": "context_length_exceeded", "message": "too long"}}
-    other = httpx.HTTPStatusError(
-        "400", request=request, response=httpx.Response(400, request=request, json=too_long)
-    )
-    assert refused_credentials(other) == refused_key(other) == ""
-    quota = {"error": {"code": 400, "details": [{"reason": "API_KEY_SERVICE_BLOCKED_X"}]}}
-    google_other = httpx.HTTPStatusError(
-        "400", request=request, response=httpx.Response(400, request=request, json=quota)
-    )
-    assert refused_credentials(google_other) == ""  # only API_KEY_INVALID names the key
+    assert refused_credentials(error) == refused_key(error) == label
 
 
 class _Refusing:
@@ -92,11 +157,14 @@ class _BatchFailsThenRefused(_Refusing):
         raise self.error
 
 
-def test_a_refused_key_in_the_per_text_fallback_stops_it_and_stores_no_key_text() -> None:
-    embedder = _BatchFailsThenRefused(_gemini_bad_key())
+@pytest.mark.parametrize("refused", [_gemini_bad_key, _gemini_compatible_bad_key])
+def test_a_refused_key_in_the_per_text_fallback_stops_it_and_stores_no_key_text(
+    refused: Callable[[], httpx.HTTPStatusError],
+) -> None:
+    embedder = _BatchFailsThenRefused(refused())
     res = asyncio.run(ingest._embed_texts(["x" * 600] * 3, embedder))
     assert embedder.calls == 2  # the batch, then one text: no shrinking, no further text
-    assert res.failures == dict.fromkeys(range(3), "HTTP 400 API_KEY_INVALID")
+    assert res.failures == dict.fromkeys(range(3), _REFUSED)
 
 
 def test_another_provider_error_still_falls_back_per_text() -> None:
@@ -122,6 +190,8 @@ def test_the_backfill_preflight_names_only_a_refused_credential() -> None:
     refused = asyncio.run(_refused_credential(refusing, "acme", "code-repo"))
     assert refused == "HTTP 403 invalid_api_key"  # never the message, which quotes the key
     assert (refusing.who.org, refusing.who.namespace) == ("acme", "code-repo")  # as the run's calls
+    compatible = _Refusing(_gemini_compatible_bad_key())
+    assert asyncio.run(_refused_credential(compatible, "acme", "code-repo")) == _REFUSED
     for other in (_status(500), TimeoutError()):
         assert asyncio.run(_refused_credential(_Refusing(other), "acme", "code-repo")) == ""
 

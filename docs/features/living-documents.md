@@ -4,9 +4,10 @@ A knowledge document that names code with [anchors](./knowledge.md#code-anchors)
 track of that code: when a trunk commit changes it, Loom marks the section, and every read
 of the section says so. This page covers what a reader is told: the fields of a search hit
 and of `knowledge.get`, the note, how a stale section ranks, what a caller who cannot read
-the repository sees, where the text is fixed, and which sections describe a file. Needs
-the anchor worker, on by default (`LOOM_CODE_DOC_ANCHORS_ENABLED`), and the repository in
-the [code index](./code-index/repositories.md).
+the repository sees, where the text is fixed, which sections describe a file, and the
+list of stale documents. Needs the anchor worker, on by default
+(`LOOM_CODE_DOC_ANCHORS_ENABLED`), and the repository in the
+[code index](./code-index/repositories.md).
 
 ## What a search hit says
 
@@ -130,6 +131,99 @@ fail, its first reconcile has not finished, or its checks trail the indexed head
 ([check state](../architecture/living-documents.md#marks-episodes-states-and-the-fetch-unit)).
 When the marks cannot be read, the search still answers, every hit's code reads
 `unknown` and the answer's `degraded` names `marks_unread`.
+
+## The stale list
+
+`knowledge.list` with `stale: true` lists only the documents with an open mark: a
+section whose code changed, moved or went, or whose source changed. It combines with the
+namespace, tag, date, `property_equals`, `uri_prefix` and `include_superseded` filters,
+in every order, and not with `delimiter`.
+
+```bash
+loom call knowledge.list namespace=<ns> stale:=true order=stale_since
+loom call knowledge.list stale:=true order=stale_since repo=acme/billing
+loom call knowledge.list namespace=<ns> mine:=true
+```
+
+The Python client takes `knowledge.list(stale=True, order="stale_since", repo="acme/billing")`
+and `knowledge.list(mine=True)`. It raises `NotAppliedError` when the server that answered
+does not know `stale`, `repo` or `mine`, as a server a release behind answers.
+
+| Field                  | What it does                                                                                                                                                                                                                                                                                                |
+| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `stale`                | Only documents with an open mark.                                                                                                                                                                                                                                                                           |
+| `order: "stale_since"` | The oldest open mark first. A document whose open marks all sort last (moved code, or body changes its repository labels) comes after the others; ties by namespace, then `source_uri`.                                                                                                                     |
+| `repo`                 | The stale documents of one repository (its id, owner/name or code namespace) in every namespace you can read that holds an open mark in it, at most 200, in place of `namespace` and `namespaces`. A repository this server does not know and one you cannot read both list nothing, with reason `unknown`. |
+| `mine`                 | Only documents you are responsible for, as [`stewardship.list`](./memory/history-and-provenance.md) `mine` means it; with none, `mine_note` says why. Works without `stale`.                                                                                                                                |
+
+`repo` and `order: "stale_since"` without `stale: true` answer 422 with
+`reason: "repo_needs_stale"` or `"stale_since_needs_stale"`. The `next_cursor` of a
+page holds for the same order and namespaces, or with `repo` for the same repository
+while the namespaces holding its open marks change; a cursor of another order answers 422
+`CURSOR_ORDER_CHANGED`. A `stale_since` page can hold fewer rows than `limit` while a
+`next_cursor` follows: a marked document with no live row is left out. A stale or `mine` list reads the namespaces' own
+documents, not a [mirrored source's](./knowledge.md#who-reads-a-sources-copies) copies.
+
+Every list row carries `text_owner`, its open `marks` (as `knowledge.get`'s
+`stale_sections` holds them) and `tracks_code_in`, the repositories whose code its
+sections track. A row of a stale or `mine` list also carries its `steward` and
+`responsible`, `""` when nobody is named and null when its namespace's items could not be
+read (the answer's `degraded` names `stewards_unread`). These fields come with a row
+whatever `fields` names. When the marks cannot be read, every row's `marks` and
+`tracks_code_in` are empty (left out when `fields` is set), `checked` leaves out the
+repositories' check states, and the answer's `degraded` names `marks_unread`, so read
+`degraded` before you take an empty `marks` for fresh; `text_owner`, `steward` and
+`responsible` still come.
+
+### Check state
+
+`checked` holds the check state of each repository the rows' marks and anchors name,
+and on a stale list also of each repository you can read that the namespaces' documents
+are scoped to, or of `repo`. It is answered with no rows too, so an empty list on a server
+that cannot check a repository never reads as nothing stale:
+
+```json
+{
+  "repo": "0a1b2c3d4e",
+  "state": "not_checked",
+  "reason": "no_mirror",
+  "reason_text": "no git mirror on this server",
+  "name": "acme/billing",
+  "code_namespace": "code-billing",
+  "checked_commit": "",
+  "indexed_head": "",
+  "lag_s": 0,
+  "error": "",
+  "documents_off": false,
+  "note": "code-billing: not checked: no git mirror on this server"
+}
+```
+
+`state` is `checked` (marks follow the code up to `checked_commit`), `behind` (more than
+30 minutes behind `indexed_head`, `lag_s` says by how much), `failing` (the last checks
+failed, `error` says why), `backfilling` (existing documents are still being anchored) or
+`not_checked`, with `reason` `no_mirror`, `worker_off`, `not_indexed` or `unknown`.
+`documents_off` says the repository's own Markdown files are not documents. A repository
+you cannot read is listed only when a row's open marks or tracked sections name it, with
+its state and reason alone.
+
+### Where else stale sections are counted
+
+- `knowledge.inspect` answers `anchors`: the namespace's documents with an anchor, its
+  anchors by state and channel, and its open marks by cause and state
+  (`"code.changed": 3`). `repositories` holds each repository you can read that its
+  documents are scoped to, with its check state, its open code marks in the namespaces you
+  can read and their last 30 UTC days (open, raised and cleared per day). Each listed
+  document carries its `anchors` and `marks`.
+- `namespace.worklist` lists the `stale_section` kind to every viewer: each section with
+  an open mark that alarms (one whose open parts are all back to the text is left out),
+  the oldest first, with the document's address, the mark's id and worst
+  state and the section, never a commit, author or code path
+  ([the worklist](./namespaces-and-sharing.md#the-worklist)).
+- A document's stewardship item carries `open_marks` in every `stewardship.list`,
+  `stewardship.get`, `stewardship.assign` and `stewardship.review` answer, and the
+  weekly reminder counts `stale_sections` with the age of the oldest
+  ([stewardship](../architecture/stewardship.md#reminders)).
 
 ## Reading a document with `knowledge.get`
 

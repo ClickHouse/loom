@@ -1559,11 +1559,11 @@ through parked refusal fences. A send treats any error after it passed its fence
 that may have started the insert, including a refusal known to precede the send, so it
 leaves its fences to expire, 142 s at the defaults. Here ClickHouse refused the insert short
 of disk space (code 243), it started too late for the start guard after the host stalled, or
-`rmt_carry` refused it before sending. A flush that meets one of those stripes waits at it
-up to the 60 s write limit, and its process, which sends one flush at a time, holds every
-later commit in its queue meanwhile: their 4 s leases run out there (`stage=queued`), and
-the waiting flush ends at the limit (`kind=admission_deadline`, `fence_wait_s=60.01`, naming
-the parked fence). These series ran on one shared host with ClickHouse (on a 2 GiB tmpfs)
+`rmt_carry` refused it before sending. In these runs a flush that met one of those stripes
+waited at it up to the 60 s write limit, and its process, which sends one flush at a time,
+held every later commit in its queue meanwhile: their 4 s leases ran out there
+(`stage=queued`), and the waiting flush ended at the limit (`kind=admission_deadline`,
+`fence_wait_s=60.01`, naming the parked fence). These series ran on one shared host with ClickHouse (on a 2 GiB tmpfs)
 and Postgres on tmpfs, five runs each unless noted, at 8 writes a second for 120 s with a
 30 s settle; the counts are the server logs' lines (`pg_batch: left to the delivery worker`,
 by stage and cause, and `lease_writes: fences left to expire`), and the runs are not in the
@@ -1926,8 +1926,8 @@ generation would shorten the one gated wait; it would not change what fails.
 slowed send holding its fence 172 to 183 ms at p50 and 834 ms at most, the slowest
 `memory.bulk_set` at 3.8 to 7.4 s, and 127 to 143 forgets a run. Its writes take no
 namespace-wide lock and reach no verdict again at commit: same-key writes wait on the key's
-fence, and a write takes one stripe of each refusal scope, so the slowed send holds back the
-writes that share a stripe with it. A forget takes every stripe of its user's scope, or of
+fence, and in these runs a write took the stripe each row hashed to, so the slowed send held
+back the writes that shared one with it. A forget takes every stripe of its user's scope, or of
 its namespace's at user id `'-'` (`refusals.forget_fence`), and so waits for every write in
 flight there. Two `'-'` runs under `excluded_runs` ran while a `'-'` forget took every
 stripe of the user scope and so waited for every `'-'` write of its org: `memory.delete`

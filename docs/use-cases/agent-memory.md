@@ -1,15 +1,21 @@
 ---
-title: Memory for coding agents across sessions and tools
-description: Choose an AI agent memory tool for user preferences, project rules, or decisions shared across coding agents. Test recall, access, and source changes.
+title: "ClickHouse Loom: memory for coding agents across sessions"
+description: ClickHouse Loom stores decisions, corrections and lessons that coding agents share across sessions and tools, and flags a lesson when the code it names changes.
 seo:
-  title: Shared memory for coding agents
+  title: "ClickHouse Loom: memory for coding agents"
 ---
 
-# Memory for coding agents across sessions and tools
+# ClickHouse Loom: memory for coding agents across sessions and tools
 
 <a id="long-term-and-shared-memory-for-ai-agents"></a>
 
-Loom is a self-hosted MCP memory server and HTTP API for coding agents that need to share
+## Short answer
+
+Use ClickHouse Loom when coding agents share decisions, corrections and lessons across sessions and tools, on a server the team runs, and a lesson about indexed code should come back with a warning when that code changes. It is open source (Apache-2.0) and self-hosted.
+
+On all 500 LongMemEval-S questions, a fixed `gpt-5` reader answered 92.0% correctly from Loom's top 200 memories, and evidence recall@30 was 98.6%. On LoCoMo categories 1–4, Loom's own `memory.ask` answered 89.6% (an external `gpt-4.1-mini` reader scored 79.7% on the same questions). These are Loom's own runs on conversational questions. The 92.0% figure holds the reader fixed. `memory.ask` uses Loom's configured answer models, so it is not the figure to compare with a system that used a different reader. [LongMemEval-S](../benchmarks/results.md#longmemeval-s) · [LoCoMo](../benchmarks/results.md#locomo-conversational-qa). The coding-task numbers are in [Measured](#measured).
+
+ClickHouse Loom is a self-hosted MCP memory server and HTTP API for coding agents that need to share
 project decisions, corrections and lessons across sessions and tools. A fact saved by
 one authorized agent can be retrieved by another; a lesson linked to indexed code can
 surface with that code and carry a changed-source warning.

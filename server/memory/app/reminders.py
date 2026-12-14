@@ -39,7 +39,7 @@ from server.core.ch import get_client
 from server.core.datetimes import naive_utc_now
 from server.core.leases import LeaseBusy, cluster_lease
 from server.identity.app import restricted_access
-from server.knowledge.app import copy_freshness, schema_checks
+from server.knowledge.app import copy_freshness, marks_read, schema_checks
 from server.knowledge.app.report_counts import open_report_counts
 from server.memory.app import curator_gates, finding_counts, stewardship
 from server.memory.domain import reminders as rules
@@ -92,17 +92,24 @@ async def waiting(org: str, namespace: str, now: datetime) -> dict[str, int]:
     `sources_withheld` is the number of assigned sources whose copies are withheld with
     their deletion still ahead and `sources_delete_at` the earliest of those deletion
     times in epoch seconds (`copy_freshness.waiting_counts`), both absent when no source
-    is withheld. The six are read side by side. A count that cannot be read raises, and
-    nothing is posted from a partial read."""
-    queue, reports, drafts, alert, checks, sources = await asyncio.gather(
-        curator_store.proposal_queue(org, namespace),
-        open_report_counts(org, namespace),
-        learnings.quality_by_namespace(
-            _DRAFTS, {"org": org, "ns": namespace, "kinds": list(PRIVATE_CANDIDATE_KINDS)}, None
+    is withheld. `stale_sections` is the number of open marks on document sections and
+    `stale_sections_oldest_days` the whole days the oldest that alarms has (one whose
+    open parts are all back to the text does not), zero included. The seven are read side
+    by side. A count that cannot be read raises, and nothing is posted from a partial
+    read."""
+    # Nested: one gather keeps the types of at most six reads.
+    (queue, reports, drafts, alert, checks, sources), stale = await asyncio.gather(
+        asyncio.gather(
+            curator_store.proposal_queue(org, namespace),
+            open_report_counts(org, namespace),
+            learnings.quality_by_namespace(
+                _DRAFTS, {"org": org, "ns": namespace, "kinds": list(PRIVATE_CANDIDATE_KINDS)}, None
+            ),
+            finding_counts.alert(org, namespace, now),
+            schema_checks.failing_count(org, namespace),
+            copy_freshness.waiting_counts(org, namespace, now),
         ),
-        finding_counts.alert(org, namespace, now),
-        schema_checks.failing_count(org, namespace),
-        copy_freshness.waiting_counts(org, namespace, now),
+        marks_read.open_summary(org, namespace, now),
     )
     counts = {
         "proposals_pending": queue["pending"],
@@ -110,6 +117,8 @@ async def waiting(org: str, namespace: str, now: datetime) -> dict[str, int]:
         "reports_open": reports.total,
         # One row a namespace, so at most one; none for a namespace with no draft.
         "drafts_pending": sum(int(row["pending"]) for row in drafts),
+        "stale_sections": stale[0],
+        "stale_sections_oldest_days": stale[1],
     }
     if alert is not None:
         counts["findings_not_stored"] = int(alert.stale)

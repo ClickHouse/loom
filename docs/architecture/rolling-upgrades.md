@@ -5007,17 +5007,25 @@ full stop covers it.
      `living_documents.delete` step runs for that scope again. A rollback leaves the
      table and the column, which N-1 ignores.
 
-256. **Memory deletions gate their scope** (no migration, no setting). A memory deletion
-     (a forget, an erasure's drain) takes a gate key for each scope it covers whole, then
-     every one of the scope's 32 refusal stripes in one sorted order, holding what it has
-     while it waits; N-1's deletions take the same stripes all at once. Writes of both
-     builds take the stripes their rows hash to and read no gate. Every deletion of either
-     build takes every stripe, and every write of either build holds at least one stripe
-     of each of its scopes, on the same names, so a deletion and a write of one scope
-     never run together in any pairing: a deletion waits for a write as for any held
-     stripe. `_STRIPES` stays 32 in both builds: a deletion of a build with fewer stripes
-     would miss a write on a stripe beyond them. A rollback leaves gate keys that expire
-     with their lease and that N-1 never reads.
+256. **Memory deletions gate their scope; writes take one stripe of each scope** (no
+     migration, no setting). A memory deletion (a forget, an erasure's drain) takes a gate
+     key for each scope it covers whole, then every one of the scope's 32 refusal stripes
+     in one sorted order, holding what it has while it waits; N-1's deletions take the
+     same stripes all at once. A write takes one free stripe of each of its scopes (N), or
+     the stripes its rows hash to (N-1). Every deletion of either build takes every
+     stripe, and every write of either build holds at least one stripe of each of its
+     scopes, on the same names, so a deletion and a write of one scope never run together
+     in any pairing. N-1 writes do not read gates: a deletion waits for them as for any
+     held stripe. A promotion holds its source key's `memory_insert/` fence on the
+     ClickHouse authority, so a value write of that key cannot land between its head
+     check and its shared send; an N-1 promotion without it relies on both hashing to the
+     same stripes. So the write half ships in a release after the one that carries the
+     promotion's fence and the ordered deletions. Against an N-1 promotion that holds
+     hashed stripes only, an N value write of its key would share no fence 91% of the
+     time; against N-1 deletions that take every stripe at once, a busy organization's
+     deletions would starve. `_STRIPES` stays 32 in both builds: a deletion of a build
+     with fewer stripes would miss a write on a stripe beyond them. A rollback leaves gate
+     keys that expire with their lease and that N-1 never reads.
      `tests/integration/test_fence_admission_live_ch.py` checks the mixed pairs.
 
 257. **Knowledge reads serve marks, and repository documents refuse new text**: nothing
@@ -5108,7 +5116,26 @@ full stop covers it.
      `tests/unit/test_run_writers_carry_columns.py` checks that every writer of N carries
      them; the mixed-version gate does not check this rule.
 
-263. **A declared class on extracted facts** (`source_class` on `memory.set_from_messages`,
+263. **The stale list and check state**: nothing is gated and nothing stored changes.
+     N-1 does not know `knowledge.list`'s `stale`, `repo` and `mine`: it names them in
+     `ignored_args` and lists every document, so a client reads a stale list only from
+     an answer whose `ignored_args` names none of them. N-1 refuses
+     `order: "stale_since"` with 422 `VALIDATION_FAILED`, and N refuses a `stale_since`
+     cursor sent with another order as `CURSOR_ORDER_CHANGED`; a cursor of either order
+     N-1 made reads on N, and N-1 refuses a `repo` list's cursor, which N binds to the
+     repository. N's list rows carry `text_owner`, `marks`, `tracks_code_in`,
+     `steward` and `responsible`, and its answer `checked` and `mine_note`, whatever
+     `fields` names, so a reader never names them in `fields`, which N-1 refuses. N's
+     `knowledge.inspect` answers `anchors`, `repositories` and each listed document's
+     `anchors` and `marks`, and the stewardship item of each `stewardship.list`,
+     `stewardship.get`, `stewardship.assign` and `stewardship.review` answer carries
+     `open_marks`; N-1 serves none of them, and a client reads an absent field as not
+     served. N-1's `namespace.worklist` names `stale_section` in `unknown_kinds`. A
+     reminder N-1 posts has no `stale_sections` and `stale_sections_oldest_days` keys
+     and is not posted for an old mark alone; the week's create key is the same, so the
+     fleet posts one reminder a week either way. A rollback leaves nothing behind.
+
+264. **A declared class on extracted facts** (`source_class` on `memory.set_from_messages`,
      setting `memory_extract_declared_source_class`, default off; no migration): N stores
      every fact the request extracts with the declared downgrade, and its queued payload
      carries the field. N-1 does not know it: a request N-1 serves, and a payload an N-1

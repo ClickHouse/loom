@@ -1,6 +1,6 @@
 """`loom login | logout | whoami | call | token | connect | pointers | curator | skill |
 copy-rule | proposals | history | corrections | reports | worklist | memory | namespace |
-instructions | repo-group | docs | agent-use | suites | definitions`:
+instructions | repo-group | docs | agent-use | suites | definitions | learnings | tasks`:
 use the dashboard's API from a terminal or an agent's shell. `python -m loom …` runs it
 with only the SDK installed; the server's `loom` command hands these commands to it.
 
@@ -95,6 +95,16 @@ went for one content and `loom suites submit` records a result set
 two texts read, that two definitions both apply or that they disagree, and
 `loom definitions withdraw` removes such a record (`loom definitions --help`).
 
+`loom learnings list` prints the candidates that wait for review in a namespace,
+`loom learnings show` prints one whole with the hash the server serves for a curator's
+draft, and `loom learnings accept`, `reject` and `rewrite` decide a pending one, a draft
+by that hash (`loom learnings --help`).
+
+`loom tasks list` prints the tasks of an inbox or the ones you posted, `loom tasks show`
+prints one, a weekly reminder with its counts as lines, `loom tasks accept`, `complete`,
+`dismiss` and `reassign` move one, and `loom tasks inboxes` lists a namespace's inboxes
+(`loom tasks --help`).
+
 An op name is POSTed to /v1/<op> with org and namespace filled in from the
 token (`--org`, `--namespace` override). Its fields are typed from the op table of
 the installed SDK. `name=text` sends a number or a boolean where the field takes
@@ -157,6 +167,7 @@ from loom import (
     cli_fields,
     cli_history,
     cli_instructions,
+    cli_learnings,
     cli_memory,
     cli_namespace,
     cli_output,
@@ -165,6 +176,7 @@ from loom import (
     cli_reports,
     cli_skill,
     cli_suites,
+    cli_tasks,
     cli_worklist,
     credentials,
 )
@@ -211,6 +223,8 @@ FAMILIES: tuple[tuple[str, _Family], ...] = (
     ("agent-use", cli_agent_use),
     ("suites", cli_suites),
     ("definitions", cli_definitions),
+    ("learnings", cli_learnings),
+    ("tasks", cli_tasks),
 )
 
 COMMANDS = (

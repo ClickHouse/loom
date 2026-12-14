@@ -18,6 +18,7 @@ on:
       - tests/unit/conftest.py
       - tests/unit/mirror_latch_fake.py
       - tests/unit/claims_fake.py
+      - tests/unit/clock_fake.py
       - tests/unit/switch_state.py
       - pyproject.toml
       - hatch_build.py
@@ -39,6 +40,7 @@ on:
       - tests/unit/conftest.py
       - tests/unit/mirror_latch_fake.py
       - tests/unit/claims_fake.py
+      - tests/unit/clock_fake.py
       - tests/unit/switch_state.py
       - pyproject.toml
       - hatch_build.py
@@ -96,6 +98,7 @@ jobs:
             /tests/unit/conftest.py
             /tests/unit/mirror_latch_fake.py
             /tests/unit/claims_fake.py
+            /tests/unit/clock_fake.py
             /tests/unit/switch_state.py
             /tests/contracts/
             /.github/workflows/http-contract.yml
