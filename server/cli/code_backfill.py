@@ -896,9 +896,7 @@ async def _second_edge_pass(
     print(f"second edge pass: {len(paths)} files against the finished name table")
     if not await _edge_round(run, workers, batches, counters):
         again = await _rebind_subclasses(run, workers, set(paths), since, size=size)
-        counters["edges"] += again["edges"]
-        counters["errors"] += again["errors"]
-        count_unwritten(counters, unwritten(again))
+        add_counters(counters, again | {"files": 0})  # each file counts once in `files`
     why = write_failed(counters)
     ended = f"stopped: {why}" if why else "complete"
     print(
@@ -937,7 +935,7 @@ async def _rebind_subclasses(
         return counters
     for _ in range(_REBIND_ROUNDS):
         stamp = version_now()
-        paths = [p for p in await _below_rewritten_classes(run, python, since) if p in python]
+        paths = await _below_rewritten_classes(run, python, since)
         if not paths:
             break
         since = stamp
@@ -981,10 +979,11 @@ async def _edge_round(
 
 
 async def _below_rewritten_classes(run: _Run, python: set[str], since: int) -> list[str]:
-    """The files holding a class up to `_PY_BASES_DEPTH` levels below a class of a
-    `python` file whose `inherits` rows were written from `since` on: the levels a file's
-    hierarchy read climbs. Read sequentially, right after other connections' inserts: a
-    replica that lags them would miss a class."""
+    """The `python` files holding a class up to `_PY_BASES_DEPTH` levels below a class of
+    a `python` file whose `inherits` rows were written from `since` on: the levels a
+    file's hierarchy read climbs; the walk passes through classes of other files. Read
+    sequentially, right after other connections' inserts: a replica that lags them would
+    miss a class."""
     from server.code.app.index.ingest_edges import _PY_BASES_DEPTH
     from server.code.store.index.edges import EDGE_READ_IDS_MAX as cap
     from server.code.store.index.edges import INHERITS_WRITTEN_PAGE
@@ -1017,7 +1016,7 @@ async def _below_rewritten_classes(run: _Run, python: set[str], since: int) -> l
                         seen.add(frm)
                         below.append(frm)
             ids = below
-    return sorted(paths)
+    return sorted(paths & python)
 
 
 async def _dialect_folder_pass(repo: Any, org: str, ns: str, head: str) -> dict[str, int]:

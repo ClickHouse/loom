@@ -25,7 +25,8 @@ worker retires and exits non-zero. The parent reads every worker's exit code.
 Each worker caches what it reads of the index (header texts, the live path set, the
 resolver's layouts and listings), and another worker's writes do not reach those caches.
 A worker forgets them whenever it moves to the next group of batches: the sources once
-the headers are written, then the edge pass, which therefore reads the finished index.
+the headers are written, then the edge pass, which therefore reads the finished index,
+then the edge pass's second resolution (`SEQUENTIAL_EDGES`), whose reads are sequential.
 """
 
 from __future__ import annotations

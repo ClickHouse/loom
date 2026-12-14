@@ -140,22 +140,21 @@ async def test_a_subclass_resolved_before_its_base_edge_is_resolved_again(
     run = types.SimpleNamespace(
         repo=store, org="o", ns="n", edges=code_backfill.edge_counters(), edge_batch=edge_batch
     )
-    paths = PATHS
 
-    second = await code_backfill._second_edge_pass(run, paths, None, size=10)  # type: ignore[arg-type]
+    second = await code_backfill._second_edge_pass(run, PATHS, None, size=10)  # type: ignore[arg-type]
 
     assert store.has("calls", "Round.as_sqlite", "Func.get_source_expressions")
     assert store.has("calls", "Floor.as_sqlite", "Func.get_source_expressions")
     assert store.has("calls", "Trunc.as_sqlite", "Func.get_source_expressions")
     # one more round over the pass's three files below Transform, and none after it
     assert resolved == [
-        *((p, False) for p in paths),
+        *((p, False) for p in PATHS),
         ("functions/math.py", True),  # read sequentially, after other connections' writes
         ("functions/stub.pyi", True),
         ("functions/sub.py", True),
     ]
     assert not store.has("calls", "Ceil.as_sqlite", "Func.get_source_expressions")
-    assert second["files"] == len(paths)  # a file resolved again counts once in the pass
+    assert second["files"] == len(PATHS)  # a file resolved again counts once in the pass
 
 
 @pytest.mark.asyncio
@@ -189,6 +188,47 @@ async def test_a_file_that_fails_when_resolved_again_is_counted_with_the_pass(
     assert code_backfill.write_failed(second)
     out = capsys.readouterr().out
     assert "files resolved again: files=0 edges=+0 errors=3" in out
+
+
+@pytest.mark.asyncio
+async def test_the_second_resolution_stops_after_its_rounds_while_another_writer_adds_bases(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Each round asks again from its own stamp; while another writer keeps adding
+    `inherits` rows below the pass's classes, the rounds stop at `_REBIND_ROUNDS`."""
+    store = _indexed()
+    rounds: list[list[str]] = []
+
+    async def edge_batch(paths: list[str]) -> str:
+        rounds.append(paths)
+        # another writer on the namespace rewrites Round's bases in this round
+        row = {"edge_kind": "inherits", "from_symbol_id": "Round", "to_symbol_id": "Transform"}
+        store.rows.append({**row, "path": "functions/math.py", "version": version_now()})
+        return ""
+
+    run = types.SimpleNamespace(
+        repo=store, org="o", ns="n", edges=code_backfill.edge_counters(), edge_batch=edge_batch
+    )
+    monkeypatch.setattr(code_backfill, "_REBIND_ROUNDS", 2)
+
+    await code_backfill._rebind_subclasses(run, None, set(PATHS), 0, size=10)  # type: ignore[arg-type]
+
+    assert len(rounds) == 2
+
+
+@pytest.mark.asyncio
+async def test_a_pass_with_no_python_file_reads_no_edges() -> None:
+    """The listing of the namespace's Python paths is the only read."""
+
+    class _NoEdges(_Store):
+        async def inherits_written_since(self, *a: Any, **k: Any) -> list[tuple[str, str]]:
+            raise AssertionError("read the edges")
+
+    run = types.SimpleNamespace(repo=_NoEdges(), org="o", ns="n")
+
+    again = await code_backfill._rebind_subclasses(run, None, {"docs/a.md"}, 0, size=10)  # type: ignore[arg-type]
+
+    assert again == code_backfill.edge_counters()
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse not installed")
