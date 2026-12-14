@@ -1179,12 +1179,15 @@ nothing but its cache rows; the agent applies the diff.
   mirror at `as_of`). Re-exporting files join the set. The files they import from, and a
   module a receiver reads the name through (for that name and `__getattr__`), are read
   in up to four rounds. For a module-level target, the rounds also read each file whose
-  include edges reach a file of the set and whose text at `as_of` holds a star import
-  (`git grep -E` over those files), whether or not it names the old name: the star import
-  would hand it the new name, so it is parsed for that name. One the plan cannot read, a
-  notebook included, is a `star_import` site, a grep that fails or runs out of time
-  answers the retryable 503, and an include-edge read cut at its bound makes the plan
-  `edges_capped`. An import whose module cannot be traced is unresolved, never guessed.
+  include edges reach a file of the set and whose text at `as_of` holds a star import,
+  whether or not it names the old name: the star import would hand it the new name, so it
+  is parsed for that name. One `git grep -E` of the Python files at `as_of` finds the
+  files with a star import line, and every plan at that commit shares its answer. A star
+  importer the plan cannot read, a notebook included, is a `star_import` site. When the
+  grep fails or does not finish in the build's deadline, every file whose include edges
+  reach the set counts as a star importer and the plan is not kept; an include-edge read
+  cut at its bound makes the plan `edges_capped`. An import whose module cannot be traced
+  is unresolved, never guessed.
 - **Edges check; they do not drive.** For a module-level target, a binding comes from
   scope resolution and the module set; an index edge at the same line that names another
   definition makes the site `ambiguous_binding`. A member target, whose receiver a parse

@@ -130,6 +130,7 @@ CACHE_NAMES = frozenset(
         "code.registered",
         "code.rename_candidates",
         "code.rename_file_facts",
+        "code.rename_stars",
         "code.repo_groups",
         "code.repo_status",
         "code.route_sites",

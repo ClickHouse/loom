@@ -10,8 +10,9 @@ and no table stores columns. The index answers what the parse cross-checks again
 from __future__ import annotations
 
 import asyncio
-import itertools
 import logging
+import re
+import sys
 import time
 from collections.abc import Collection, Iterable, Iterator, Mapping
 from contextlib import contextmanager
@@ -69,13 +70,21 @@ logger = logging.getLogger(__name__)
 _FALLBACK_SCAN_S = 1.0  # not a setting: the chunk scan of the index fallback
 _FALLBACK_MISSES = 2_000  # declined call sites of the name the fallback reads
 # The first line of every star import: `import *`, or `import \` that a backslash continues
-# onto the star's line. One in a comment or a string matches too: it adds a read, or a
-# star_import site past MAX_FOLLOW.
+# onto the star's line. One in a comment or a string, or an import of names a backslash
+# continues, matches too: it adds a read, or a star_import site past MAX_FOLLOW.
 _STAR_IMPORT = r"import[[:space:]]*[*\\]"
-_STAR_GREP_PATHS = 1_000  # not a setting: importers one star grep names, far under ARG_MAX
+# The files the star grep reads under each path prefix, in any case: every file a Python
+# plan parses or keeps as `unsupported` (`assemble.file_kind`)
+_STAR_FILES = ("*.py", "*.pyi", "*.pyw", "*.pyx", "*.ipynb")
+_WILDCARD = re.compile(r"[*?[\\]")  # what a pathspec reads as a wildcard or an escape
 # (git dir, as_of, old name, the entry's path prefixes) -> the paths that hold the name
 _CANDIDATES: TtlCache[tuple[str, str, str, tuple[str, ...]], tuple[str, ...]] = TtlCache(
     900, name="code.rename_candidates", maxsize=256
+)
+# (git dir, as_of, the entry's path prefixes) -> the files `_STAR_IMPORT` matches: no
+# target is in the key, so every plan at the commit shares one grep
+_STARS: TtlCache[tuple[str, str, tuple[str, ...]], frozenset[str]] = TtlCache(
+    900, name="code.rename_stars", maxsize=64
 )
 # a nested target is named in its own file alone: nothing imports it
 _NO_MODULES = ModuleSet(
@@ -264,6 +273,7 @@ class _Build:
     # read when it found it -> whether its text at as_of holds a star import
     importers_of: set[str] = field(default_factory=set)
     importers: dict[str, bool] = field(default_factory=dict)
+    stars_cut: bool = False  # the star grep did not finish: this build does not run it again
 
     @property
     def names(self) -> tuple[str, ...]:
@@ -771,12 +781,12 @@ async def _modules(b: _Build, placed: Placement) -> tuple[ModuleSet, Resolver]:
 async def _star_importers(b: _Build, paths: Iterable[str]) -> None:
     """Record in `b.importers` each file the build has not read, candidates aside, whose
     include edges reach a file of `paths`, the module set, with whether its text at as_of
-    holds a star import: the shadowing check reads every file that star-imports a file of
-    the set, those that never name the old name included (`conflicts.shadowing`). An edge
-    read cut at its bound leaves importers unchecked, so the plan is `edges_capped`. A
-    notebook is grepped too and never followed (`_unchecked`). Each grep names at most
-    _STAR_GREP_PATHS files; one that fails or runs out of time answers 503
-    (`mirror_in_time`)."""
+    holds a star import (`_star_files`): the shadowing check reads every file that
+    star-imports a file of the set, those that never name the old name included
+    (`conflicts.shadowing`). An edge read cut at its bound leaves importers unchecked, so
+    the plan is `edges_capped`. A notebook is grepped too and never followed
+    (`_unchecked`). When the grep does not finish, each importer counts as a star
+    importer."""
     new = sorted(set(paths) - b.importers_of)
     if not new:
         return
@@ -793,21 +803,40 @@ async def _star_importers(b: _Build, paths: Iterable[str]) -> None:
     )
     if not unread:
         return
-    stars: list[str] = []
-    # on the grep's own timeout, as the blob reads are: one bound by what the build
-    # deadline leaves would answer 503 after a parse that used the window
-    with code_span("rename.stars"), mirror_in_time():
-        for part in itertools.batched(unread, _STAR_GREP_PATHS):
-            stars += await gitrepo.grep_paths(
+    with_star = await _star_files(b)
+    stars = unread if with_star is None else with_star.intersection(unread)
+    b.importers.update(dict.fromkeys(unread, False) | dict.fromkeys(stars, True))
+
+
+async def _star_files(b: _Build) -> frozenset[str] | None:
+    """The files under the entry's path prefixes whose text at as_of holds a star import
+    line: one `git grep -E` of the Python files (`_STAR_FILES`) per commit, cached for
+    every plan at it, in what the build deadline leaves. None when it fails or runs out
+    of time: noted, so the plan is not kept, cached nowhere, and not run again by this
+    build."""
+    key = (b.git_dir, b.head, b.cfg.path_prefixes)
+    if (hit := _STARS.get(key)) is not None or b.stars_cut:
+        return hit  # None after this build's grep did not finish
+    # an entry without prefixes is the whole tree; a prefix is taken as written
+    prefixes = [_WILDCARD.sub(r"\\\g<0>", p) for p in b.cfg.path_prefixes or ("",)]
+    with code_span("rename.stars"):
+        try:
+            found = await gitrepo.grep_paths(
                 b.git_dir,
                 b.head,
                 _STAR_IMPORT,
-                part,
-                limit=len(part),
-                literal_paths=True,
+                tuple(f":(icase){p}{glob}" for p in prefixes for glob in _STAR_FILES),
+                limit=sys.maxsize,  # the set answers for any importer
+                timeout_s=max(0.1, b.req.started + BUILD_DEADLINE_S - time.monotonic()),
                 extended=True,
             )
-    b.importers.update(dict.fromkeys(unread, False) | dict.fromkeys(stars, True))
+        except gitrepo.GitError as e:  # a timeout or a failed run
+            degradations.partial("git_mirror", "rename_star_grep_cut", e)
+            b.stars_cut = True
+            return None
+    stars = frozenset(found)
+    _STARS.put(key, stars)
+    return stars
 
 
 def _unchecked(b: _Build, late: Collection[str]) -> dict[str, tuple[str, bytes]]:
