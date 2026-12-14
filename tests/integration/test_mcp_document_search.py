@@ -12,7 +12,7 @@ from typing import Any
 import httpx
 import pytest
 
-from tests.integration._resources import past_rate_limit_sync, unique_org
+from tests.integration._resources import letters_id, past_rate_limit_sync, unique_org
 
 OP = "knowledge.search"
 JANUARY = "2024-01-15T00:00:00Z"
@@ -27,11 +27,6 @@ DOCUMENTS: dict[str, tuple[str, list[str]]] = {
 }
 
 
-def _word() -> str:
-    """A word no other run wrote: letters only, so the lexical leg reads it as one token."""
-    return "w" + uuid.uuid4().hex.translate(str.maketrans("0123456789", "ghijklmnop"))
-
-
 @dataclass
 class Tenant:
     base: str
@@ -39,8 +34,8 @@ class Tenant:
     ns: str
     token: str
 
-    def post(self, op: str, body: dict[str, Any], *, token: str = "") -> httpx.Response:
-        headers = {"Authorization": f"Bearer {token or self.token}"}
+    def post(self, op: str, body: dict[str, Any]) -> httpx.Response:
+        headers = {"Authorization": f"Bearer {self.token}"}
         payload = {"org": self.org, "namespace": self.ns, **body}
         return past_rate_limit_sync(
             lambda: httpx.post(f"{self.base}/v1/{op}", json=payload, headers=headers, timeout=60)
@@ -108,7 +103,7 @@ def test_loom_op_runs_a_document_search_inside_its_filters(tenant: Tenant) -> No
     """Each filter `loom_search` does not pass narrows a search called by name to the
     documents it describes, alone and together. Fails when `loom_op` refuses the op or
     drops a filter on the way to it."""
-    word = _word()
+    word = letters_id()
     for uri, (dated, tags) in DOCUMENTS.items():
         tenant.add(uri, f"The {word} page.\n", source_modified_at=dated, tags=tags)
     june = {"guides/new.md", "guides/one-tag.md", "notes/new.md"}
@@ -138,7 +133,7 @@ def test_a_document_search_by_name_reads_no_other_namespace(
     the org holds: no hit with the op's default scope, and naming the other namespace,
     in `namespaces` or as `namespace`, is refused with none of its text or addresses.
     Fails when the op reads past the caller's namespaces over MCP."""
-    word = _word()
+    word = letters_id()
     other = Tenant(tenant.base, tenant.org, f"kb-other-{uuid.uuid4().hex[:6]}", tenant.token)
     other.add("vault/key.md", f"The {word} page.\n")
     # The writer finds the word there, so an empty answer below is not an empty index.

@@ -460,7 +460,7 @@ The structured result keeps the hit's `use_guidance.definition_dispute`, as the
 the same items.
 
 **Hidden ops** (`_MCP_HIDDEN_OPS` in `server/operations/toolsets.py`) are neither
-listed nor callable over MCP: `memory.search`, the one search `loom_search`
+listed nor callable over MCP: `memory.search`, which `loom_search`
 replaces, the learnings review
 queue, the conflict queue's suggestions and allowlist, snapshot and restore, policy
 administration, audit and cost dashboards, code-index ingest, adding a repository to the

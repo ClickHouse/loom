@@ -118,8 +118,8 @@ _MCP_HIDDEN_OPS: frozenset[str] = frozenset(
         # The memory search is collapsed behind loom_search, one parallel
         # round-trip across all stores: both surfaces visible caused agent
         # indecision. SDK + HTTP keep the per-store endpoint reachable. The
-        # document search is not here: loom_search stays the one search a curated
-        # listing carries, and knowledge.search is callable by name because it
+        # document search is not here: no curated listing carries it beside
+        # loom_search, and knowledge.search is callable by name because it
         # takes filters loom_search does not pass.
         "memory.search",
         # Raw turns: loom_search's conversation section and conversation.search read them.
