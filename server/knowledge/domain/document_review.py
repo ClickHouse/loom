@@ -153,7 +153,6 @@ NO_DOCUMENT_CHANGE: Mapping[str, str] = {
             "knowledge.suites.get",
             "knowledge.suites.list",
             "knowledge.suites.results",
-            "knowledge.reports.list",
             "knowledge.query_history.list",
             "knowledge.source.push_status",
             "knowledge.source.worker_profiles",
