@@ -674,21 +674,53 @@ async def test_a_file_the_fast_tier_writes_while_a_native_build_runs_reads_stale
     assert await repo.scip_stale_paths(org, ns, [path]) == (set() if written == C2 else {path})
 
 
+async def _publish_batch(
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    monkeypatch: pytest.MonkeyPatch,
+    batch: str,
+    commit: str,
+    *,
+    build: str,
+    producer: str,
+) -> None:
+    """The batch staged as `batch` publishes: this build's `code_scip_apply` applies it, or
+    the previous build's moves its watermark as it does, a write at the key's next version
+    with no fence and the write's own stamp (`set_state` before `updated_at`), and records
+    it applied."""
+    if build == "this":
+        await _apply_uploads(org, monkeypatch, None)
+        return
+    watermark = scip_apply.watermark_key_for(producer)
+    await store_base.CodeRepoBase.set_state(repo, org, ns, watermark, commit, str(uuid.UUID(batch)))
+    await repo.upsert_scip_batch(
+        org, ns, batch, commit_sha=commit, total_parts=1, status="applied", producer=producer
+    )
+
+
 @pytest.mark.asyncio
-@pytest.mark.parametrize("first", ["restamp", "batch"], ids=["restamp-first", "batch-first"])
+@pytest.mark.parametrize("at", ["reads", "write"], ids=["during-its-reads", "at-its-write"])
+@pytest.mark.parametrize("build", ["this", "previous"], ids=["this-build", "previous-build"])
 @pytest.mark.parametrize(
     ("tier", "commit"), [("go", C2), ("typescript", C3)], ids=["go-at-target", "ts-later"]
 )
 async def test_a_batch_that_publishes_while_a_pass_restamps_the_watermark_keeps_it(
-    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tier: str, commit: str, first: str
+    ch_client: Any,
+    monkeypatch: pytest.MonkeyPatch,
+    tier: str,
+    commit: str,
+    build: str,
+    at: str,
 ) -> None:
     """A pass finds its tier current at `2` and moves the watermark's stamp forward
     (`restamp_current`) while an uploaded batch, a Go batch of module `b` at `2` or a
-    TypeScript batch at `3`, publishes: one that starts during the restamp's reads of the
-    rows, or one that read its rows to mark before the restamp began and writes while the
-    restamp holds the fence for its write. The batch's watermark stands, its batch id with
-    it: a Go watermark a batch wrote vouches only for the modules it holds, so the next
-    native pass runs every module, and the TypeScript batch's edges are those of `3`."""
+    TypeScript batch at `3`, publishes: after the restamp's first read of the rows, or
+    between its last read and its write, through this build's `code_scip_apply` or the
+    previous build's, which writes the watermark with no fence. The batch's watermark
+    stands, its batch id with it: a Go watermark a batch wrote vouches only for the
+    modules it holds, so the next native pass runs every module, and the TypeScript
+    batch's edges are those of `3`."""
     from server.code.app.index.compiler_tier import restamp_current
     from server.code.workers import scip_ts_delta as ts_worker
 
@@ -700,45 +732,119 @@ async def test_a_batch_that_publishes_while_a_pass_restamps_the_watermark_keeps_
     _fast_tier_writes(ch_client, org, ns, [path], _ago(60), C2)  # the restamp moves past it
     batch = await _upload(repo, org, ns, commit, path, producer=tier)
     cfg = repo_config(org=org, namespace=ns, scip_producer=tier)
-    runs = {
-        "restamp": lambda: restamp_current(repo, cfg, tier, worker.WATERMARK, C2, _ago(10)),
-        "batch": lambda: _apply_uploads(org, monkeypatch, None),
-    }
-    read, entry_of = CodeRepo.paths_written_after, CodeRepo.get_state_entry
-    tasks: list[asyncio.Task[None]] = []
-    in_fence = asyncio.Event()
-    entry_reads: list[None] = []
+    read, write = CodeRepo.paths_written_after, CodeRepo.set_state
+    published: list[str] = []
+
+    async def publish(where: str) -> None:
+        published.append(where)
+        await _publish_batch(repo, org, ns, monkeypatch, batch, commit, build=build, producer=tier)
 
     async def scan(self: CodeRepo, *args: Any, **kw: Any) -> list[str]:
         written = await read(self, *args, **kw)
-        if len(tasks) == 1 and asyncio.current_task() is tasks[0]:  # the first one's first read
-            tasks.append(asyncio.create_task(runs["batch" if first == "restamp" else "restamp"]()))
-            if first == "restamp":
-                await asyncio.wait(tasks[1:], timeout=3)  # the batch publishes, or waits
-            else:
-                await asyncio.wait_for(in_fence.wait(), 30)
+        if at == "reads" and not published:
+            await publish("reads")
         return written
 
-    async def entry(self: CodeRepo, *args: Any, **kw: Any) -> Any:
-        got = await entry_of(self, *args, **kw)
-        if first == "batch" and len(tasks) == 2 and asyncio.current_task() is tasks[1]:
-            entry_reads.append(None)
-            if len(entry_reads) == 2:  # the restamp's read again, in the fence
-                in_fence.set()
-                await asyncio.wait(tasks[:1], timeout=3)  # the batch writes, or waits
-        return got
+    async def restamp_write(self: CodeRepo, o: str, n: str, key: str, *args: Any, **kw: Any) -> Any:
+        if at == "write" and key == worker.WATERMARK and not published:
+            await publish("write")
+        return await write(self, o, n, key, *args, **kw)
 
     with monkeypatch.context() as patch:
         patch.setattr(CodeRepo, "paths_written_after", scan)
-        patch.setattr(CodeRepo, "get_state_entry", entry)
-        tasks.append(asyncio.create_task(runs[first]()))
-        await tasks[0]
-        await tasks[1]
-    if first == "batch":
-        assert in_fence.is_set()
+        patch.setattr(CodeRepo, "set_state", restamp_write)
+        await restamp_current(repo, cfg, tier, worker.WATERMARK, C2, _ago(10))
+    assert published == [at]
     got = await repo.get_state_entry(org, ns, worker.WATERMARK)
     assert got is not None
     assert (got["value"], got["detail"]) == (commit, str(uuid.UUID(batch)))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("build", ["this", "previous"], ids=["this-build", "previous-build"])
+@pytest.mark.parametrize("tier", ["go", "typescript"])
+async def test_a_batch_that_publishes_while_a_native_pass_builds_keeps_the_watermark(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, tier: str, build: str
+) -> None:
+    """A native pass reads the watermark at `1` and builds `2`, and while it builds an
+    uploaded batch of `3` publishes, through this build's `code_scip_apply` or the
+    previous build's. The pass's move lands one version past the watermark it read, so
+    the batch's watermark stands, its batch id with it: the next Go pass runs every module
+    from it, and the next TypeScript pass builds from `3`."""
+    from server.code.app.index import gitrepo
+    from server.code.workers import scip_ts_delta as ts_worker
+
+    worker = go_worker if tier == "go" else ts_worker
+    path, other = (GO_A, GO_B) if tier == "go" else (TS, "web/other.ts")
+    org, ns = unique_org(f"scip-{tier}-build-publish"), f"code-{tier}-build-publish"
+    repo = await _repo()
+    _fast_tier_writes(ch_client, org, ns, [path, other], _ago(180), C1)
+    delta = ScipDelta(commit=C1, files=[_go_file(path), _go_file(other)])
+    await apply_delta(repo, org, ns, delta, tier=tier)
+    await _tiers_ran(repo, org, ns, _ago(120), [worker.WATERMARK], monkeypatch, commit=C1)
+    await repo.set_state(org, ns, "git_head", C2)
+    monkeypatch.setattr(gitrepo, "head_sha", AsyncMock(return_value=C2))
+    monkeypatch.setattr(worker, "_resolve_paths", lambda cfg: (tmp_path, tmp_path, None))
+    monkeypatch.setattr(worker, "git", AsyncMock())
+    batch = await _upload(repo, org, ns, C3, other, producer=tier)
+
+    async def build_meets_a_batch(out: Path) -> None:
+        delta = {"delta_version": 1, "commit": C2, "files": [_go_file(path).model_dump()]}
+        await asyncio.to_thread(out.write_text, json.dumps(delta))
+        await _publish_batch(repo, org, ns, monkeypatch, batch, C3, build=build, producer=tier)
+
+    if tier == "go":
+
+        async def go_harness(
+            co: Path, base: str, head: str, out: Path, modules: list[str], cfg: Any
+        ) -> Unmasked:
+            await build_meets_a_batch(out / "a.json")
+            return Unmasked(b"done a\n")
+
+        monkeypatch.setattr(worker, "_run_harness", go_harness)
+        monkeypatch.setattr(worker, "_module_dirs", AsyncMock(return_value=["a", "b"]))
+        monkeypatch.setattr(worker, "_changed_paths", AsyncMock(return_value=[path]))
+    else:
+
+        async def ts_harness(co: Path, base: str, head: str, out: Path, *a: Any, **kw: Any):
+            await build_meets_a_batch(out)
+
+        monkeypatch.setattr(worker, "_run_harness", ts_harness)
+        monkeypatch.setattr(worker, "prepare_dependencies", AsyncMock())
+        monkeypatch.setattr(worker, "_lockfile_changed", AsyncMock(return_value=False))
+    cfg = repo_config(org=org, namespace=ns, scip_producer=tier, git_branch="main")
+    with monkeypatch.context() as clock:
+        clock.setattr(worker, "target_stamp", lambda: _ago(10))
+        await worker._run_repo(repo, cfg, getattr(worker, _RESULTS[tier])())
+    got = await repo.get_state_entry(org, ns, worker.WATERMARK)
+    assert got is not None
+    assert (got["value"], got["detail"]) == (C3, str(uuid.UUID(batch)))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("tier", ["go", "typescript"])
+async def test_a_file_a_batch_lists_stays_stale_when_no_mirror_here_ties_its_later_row(
+    ch_client: Any, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, tier: str
+) -> None:
+    """The host that applies the batch of `2` holds no mirror of the entry. The fast tier
+    wrote `path` at `3`, from a host whose mirror is ahead, and `same` at `2`, both after
+    the watermark's last move, and the batch lists both. With no mirror to read `3`
+    against, `path` keeps reading stale, marked at `2` as a row the build did not compile;
+    `same`, indexed at the batch's commit, reads current."""
+    path, same = (GO_A, GO_B) if tier == "go" else (TS, "web/other.ts")
+    org, ns = unique_org(f"scip-{tier}-no-mirror"), f"code-{tier}-no-mirror"
+    _entry(monkeypatch, org, ns, str(tmp_path / "no-mirror-here"))
+    repo = await _repo()
+    _fast_tier_writes(ch_client, org, ns, [path, same], _ago(180), C1)
+    await _upload(repo, org, ns, C1, path, same, producer=tier)
+    await _apply_uploads(org, monkeypatch, _ago(120))
+    _fast_tier_writes(ch_client, org, ns, [path], _ago(60), C3)
+    _fast_tier_writes(ch_client, org, ns, [same], _ago(60), C2)
+    await _upload(repo, org, ns, C2, path, same, producer=tier)
+    await _apply_uploads(org, monkeypatch, _ago(30))
+    assert await repo.get_state(org, ns, scip_apply.watermark_key_for(tier)) == C2
+    assert await repo.scip_stale_paths(org, ns, [path, same]) == {path}
+    assert await repo.scip_stale_marks(org, ns, tier, value=f"revision:{C2}") == {path}
 
 
 @pytest.mark.asyncio

@@ -94,6 +94,10 @@ class _Repo:
     async def get_state(self, org: str, ns: str, key: str) -> str:
         return {"git_head": "b" * 40, "scip_commit": "a" * 40}.get(key, "")
 
+    async def get_state_entry(self, org: str, ns: str, key: str) -> dict[str, str] | None:
+        value = await self.get_state(org, ns, key)
+        return {"value": value} if value else None
+
 
 async def _cpp_delta_env(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str
@@ -162,7 +166,15 @@ class _StateRepo:
         return {"value": self.state[key], "detail": self.detail.get(key, "")}
 
     async def set_state(
-        self, org: str, ns: str, key: str, value: str, *, detail: str = "", updated_at: Any = None
+        self,
+        org: str,
+        ns: str,
+        key: str,
+        value: str,
+        *,
+        detail: str = "",
+        updated_at: Any = None,
+        past: int | None = None,
     ) -> None:
         self.state[key] = value
         self.detail[key] = detail

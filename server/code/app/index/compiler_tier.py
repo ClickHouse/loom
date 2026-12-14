@@ -55,8 +55,7 @@ logger = logging.getLogger("loom.code_index.compiler_tier")
 # document it skipped; a harness run logs the first few of them and the count.
 SKIPPED_WARNING = "scip_to_delta: warning: skipped document"
 _SKIPPED_LOGGED = 5
-# what a pass notes for an entry whose file-rows fence is held (`settle_file_rows`,
-# `restamp_current`)
+# what a pass notes for an entry whose file-rows fence is held (`settle_file_rows`)
 FILE_ROWS_HELD = "file-rows fence held; the watermark moves next pass"
 
 # The exit code every tier harness gives when the window's base commit is
@@ -621,6 +620,28 @@ async def open_tier_delta(
         raise
 
 
+class Watermark(NamedTuple):
+    """A tier's watermark as a pass read it before it built: its commit ('' while unset or
+    cleared) and the version of its row (0 for none)."""
+
+    commit: str
+    version: int
+
+
+async def read_watermark(repo: CodeRepo, cfg: RepoConfig, watermark: str) -> Watermark:
+    """The `watermark` row a pass's move replaces, read as the newest any replica holds
+    (`own_write_reads`). The move writes one version past it (`set_state`'s `past`), so a
+    batch of either build that publishes while the pass builds keeps the watermark, and
+    the next pass builds from the batch's."""
+    from server.core.ch import own_write_reads
+
+    with own_write_reads():
+        entry = await repo.get_state_entry(cfg.org, cfg.namespace, watermark)
+    if entry is None:
+        return Watermark("", 0)
+    return Watermark(str(entry.get("value") or ""), int(entry.get("version") or 0))
+
+
 def target_stamp() -> datetime:
     """The `updated_at` of the watermark a pass writes, taken before it reads its target
     (`compiler_target`): `CLOCK_MARGIN` before this second. The fast tier writes a file's
@@ -643,11 +664,9 @@ async def restamp_current(
     names the batch, which vouches only for the modules it holds), stays as it is. The
     caller took and gave up the file-rows fence after it chose `stamp`
     (`settle_file_rows`), so the rows stamped before it have landed, and the reads see
-    them on any replica (`own_write_reads`). The write is in the fence, in which every
-    uploaded batch writes its watermark (`code_scip_apply`): it reads the entry again
-    there and writes only over the one it read, keeping its detail. A held fence raises
-    `FileRowsHeld`."""
-    from server.code.app.index.scip_delta import holding_file_rows
+    them on any replica (`own_write_reads`). The restamp keeps the entry's detail and
+    writes one version past the entry it read (`set_state`'s `past`): a batch of either
+    build that publishes after the read keeps its commit and its batch id."""
     from server.core.ch import own_write_reads
 
     org, ns = cfg.org, cfg.namespace
@@ -663,11 +682,8 @@ async def restamp_current(
             return
         if await repo.paths_written_after(*key, limit=1, other_than=target):
             return
-    async with holding_file_rows(org, ns):
-        with own_write_reads():
-            if await repo.get_state_entry(org, ns, watermark) != entry:
-                return  # a batch moved it since the reads
-        await repo.set_state(org, ns, watermark, target, detail, updated_at=stamp)
+    past = int(entry.get("version") or 0)
+    await repo.set_state(org, ns, watermark, target, detail, updated_at=stamp, past=past)
 
 
 async def compiler_target(repo: CodeRepo, cfg: RepoConfig) -> str:

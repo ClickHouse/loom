@@ -36,6 +36,7 @@ from server.code.app.index.compiler_tier import (
     harness_failure,
     open_tier_delta,
     passthrough_env,
+    read_watermark,
     refusal_held,
     resolve_binary,
     resolve_checkout,
@@ -105,7 +106,7 @@ def _delta_shape() -> dict[str, object]:
 
 async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipDeltaResult) -> None:
     target = await compiler_target(repo, cfg)
-    scip_commit = await repo.get_state(cfg.org, cfg.namespace, WATERMARK)
+    scip_commit, past = await read_watermark(repo, cfg, WATERMARK)
     if not target or not scip_commit:
         # code_scip_full seeds scip_commit with the entry's first full index
         result.skipped.append(f"{cfg.namespace}: watermarks not seeded")
@@ -167,12 +168,12 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipDeltaResult
             # harness legitimately exits 0 with no delta when no C++ TU changed
             logger.info("code_scip_delta: %s no C++ changes in window", cfg.namespace)
             check_held()
-            await move_watermark(repo, cfg.org, cfg.namespace, PRODUCER, target)
+            await move_watermark(repo, cfg.org, cfg.namespace, PRODUCER, target, past=past)
             return
 
         stats = await apply_delta(repo, cfg.org, cfg.namespace, delta, tier=PRODUCER)
     check_held()
-    await move_watermark(repo, cfg.org, cfg.namespace, PRODUCER, target)
+    await move_watermark(repo, cfg.org, cfg.namespace, PRODUCER, target, past=past)
     result.deltas_applied += 1
     logger.info(
         "code_scip_delta: %s %s..%s applied %s",

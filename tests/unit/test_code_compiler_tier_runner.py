@@ -15,6 +15,7 @@ import pytest
 
 from server.code.app.index import compiler_tier
 from server.workers import pass_context
+from tests.unit.code_fixtures import entries_from_state
 
 TIERS = [
     ("code_scip_delta", "server.code.workers.scip_delta", "scip_commit"),
@@ -47,7 +48,7 @@ def _repo(watermark: str, **state: str) -> AsyncMock:
         return {"git_head": "b" * 40, watermark: "a" * 40, **state}.get(key, "")
 
     repo.get_state.side_effect = get_state
-    repo.get_state_entry.return_value = None  # no upload wrote the watermark
+    entries_from_state(repo)  # no upload wrote the watermark
     return repo
 
 
@@ -227,11 +228,13 @@ async def test_a_refusal_holds_until_a_cap_or_the_window_changes(
     async def get_state(org: str, ns: str, key: str) -> str:
         return state.get(key, "")
 
-    async def set_state(org: str, ns: str, key: str, value: str, detail: str = "") -> None:
+    async def set_state(
+        org: str, ns: str, key: str, value: str, detail: str = "", **kw: Any
+    ) -> None:
         state[key] = value
 
     repo.get_state.side_effect = get_state
-    repo.get_state_entry.return_value = None  # no upload wrote the watermark
+    entries_from_state(repo)  # no upload wrote the watermark
     repo.set_state.side_effect = set_state
     cfg = _Cfg(tmp_path)
     delta = tmp_path / "delta.json"
@@ -281,11 +284,13 @@ async def test_a_hold_records_the_caps_the_refused_open_read(
     async def get_state(org: str, ns: str, key: str) -> str:
         return state.get(key, "")
 
-    async def set_state(org: str, ns: str, key: str, value: str, detail: str = "") -> None:
+    async def set_state(
+        org: str, ns: str, key: str, value: str, detail: str = "", **kw: Any
+    ) -> None:
         state[key] = value
 
     repo.get_state.side_effect = get_state
-    repo.get_state_entry.return_value = None  # no upload wrote the watermark
+    entries_from_state(repo)  # no upload wrote the watermark
     repo.set_state.side_effect = set_state
     cfg = _Cfg(tmp_path)
     delta = tmp_path / "delta.json"

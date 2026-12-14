@@ -9,7 +9,7 @@ from pathlib import Path
 import pytest
 
 from server.code.app.index.compiler_tier import resolve_checkout
-from tests.unit.code_fixtures import repo_config
+from tests.unit.code_fixtures import entries_from_state, repo_config
 from tests.unit.git_repo import git
 
 
@@ -249,6 +249,7 @@ def test_worker_checkout_refusal_prevents_gc_and_preserves_metadata(
     cfg = repo_config(git_dir=str(bare), scip_checkout_dir=str(checkout), scip_producer=producer)
     repo = AsyncMock()
     repo.get_state.side_effect = lambda _org, _ns, key: "a" * 40 if key == "git_head" else ""
+    entries_from_state(repo)
     monkeypatch.setattr(index, "CodeRepo", lambda: repo)
     monkeypatch.setattr(repos, "configured_repos", lambda: [cfg])
     monkeypatch.setattr(compiler_tier, "worker_owns", AsyncMock(return_value=True))

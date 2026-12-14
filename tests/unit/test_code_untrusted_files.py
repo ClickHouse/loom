@@ -27,7 +27,7 @@ from server.code.app.index.untrusted_files import FileRefused, read_bounded
 from server.code.domain.index.tier_health import STATE_PREFIX
 from server.code.workers import scip_delta, scip_go_delta, scip_py_delta, scip_ts_delta
 from server.settings import settings
-from tests.unit.code_fixtures import ample_disk_space, repo_config
+from tests.unit.code_fixtures import ample_disk_space, entries_from_state, repo_config
 from tests.unit.git_repo import git
 
 _DELTA = {"delta_version": 1, "commit": "b" * 40, "files": []}
@@ -307,7 +307,7 @@ def _repo(state: dict[str, str]) -> AsyncMock:
         return state.get(key, "")
 
     repo.get_state.side_effect = get_state
-    repo.get_state_entry.return_value = None  # no upload wrote the watermark
+    entries_from_state(repo)  # no upload wrote the watermark
     return repo
 
 
@@ -564,7 +564,9 @@ async def test_the_clang_tier_with_no_delta_advances_the_watermark(monkeypatch, 
     res, apply, repo = await _run(scip_delta, _entry("clang"), state)
     assert not res.errors, res.errors
     apply.assert_not_awaited()
-    repo.set_state.assert_any_await("org", "code-clang", "scip_commit", "b" * 40, updated_at=ANY)
+    repo.set_state.assert_any_await(
+        "org", "code-clang", "scip_commit", "b" * 40, updated_at=ANY, past=ANY
+    )
 
 
 def _clang_host(monkeypatch, tmp_path: Path) -> None:

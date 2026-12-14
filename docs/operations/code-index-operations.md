@@ -1719,10 +1719,11 @@ fetched the commit that changed the file. A later pass that finds the tier curre
 the stamp forward to its own start when every file row newer than the stamp was indexed at
 the commit the tier built, and those files read current again; a newer row of another
 commit, from a fast tier whose mirror is ahead of this one, keeps them stale until the tier
-builds again. That pass writes the new stamp inside the namespace's file-rows fence
-(below), in which every uploaded batch writes its watermark too, and only over the
-watermark it read: a batch that publishes meanwhile keeps its commit and its batch id. The
-Go pass leaves a watermark a Go batch wrote as it is. The Python and C++ workers, and
+builds again. The Go pass leaves a watermark a Go batch wrote as it is. That pass, and
+every native pass's move after its build, writes the watermark one version past the row it
+read: a batch that publishes meanwhile, from this build or the previous one, holds a later
+version on ClickHouse's clock and keeps its commit and its batch id, and the next pass
+builds from it (a Go pass runs every module). The Python and C++ workers, and
 `code_scip_apply` for an uploaded batch, stamp the watermark two seconds before their last
 read of the files to mark (below), so on those tiers a file the fast tier writes while a
 build runs can read current against that build when its row was indexed at a commit the
@@ -1744,8 +1745,11 @@ move finds the file's row holding the bytes of the mark's commit again (the chan
 reverted). A row indexed at the build's commit or an ancestor reads by its age, as
 before: the fast tier may be behind the build. The check reads the entry's mirror on the
 host that runs the build or the apply. Where that host has no mirror, or one without the
-build's commit, the rows read by their age alone (`no mirror here holds` in the log at
-info, or a warning with git's error when the mirror cannot be read).
+build's commit (`no mirror here holds` in the log at info, or a warning with git's error
+when the mirror cannot be read), an uploaded batch's move marks every row it checks that
+was indexed at another commit, as it cannot tie it to its own, and an apply, or a native
+move, leaves the rows it checks to read by their age alone. A native pass builds from the
+entry's mirror, so its move finds it.
 
 The fast tier builds a file's row long before it inserts it: a round's rows are written
 when the round ends. So it stamps every live file row as it inserts it, inside the
@@ -1755,8 +1759,8 @@ stamped before then has landed or can no longer land, before it reads the rows t
 a row the move does not read is stamped after the watermark, while the hosts' clocks agree
 within a second, and reads stale by its age. A native TypeScript or Go pass chooses its
 stamp and takes the fence before it reads its target; the C++ and Python passes, and a
-batch other than a Go one, choose theirs and take it when they move. Every batch takes the
-fence again to write its watermark, and a Go batch holds it longer (below).
+batch other than a Go one, choose theirs and take it when they move. A Go batch holds the
+fence longer (below).
 
 On an entry that both the native Go worker and Go uploads feed, a batch moves
 `scip_commit_go` for the modules it holds, and a file of another module that the fast tier
@@ -1812,16 +1816,15 @@ fence's deadline, stays pending, with the namespace's later batches for its wate
 the next pass applies them again (`batches_held` in the pass's outcome). A native pass
 that cannot take it skips the entry, its watermark unmoved and its tier's record as it was
 (`file-rows fence held; the watermark moves next pass` in the pass's skipped list): a
-TypeScript or Go pass before it builds, or when it restamps a tier it finds current; a C++
-or Python delta pass after it applied its delta, which the next pass applies again. A full
-run's move, the C++ tier's or a Python pass with no watermark yet, takes the fence again
-five seconds after each wait of up to 30 seconds, for as long as a fence an unanswered
-insert left can live and one wait more (about three minutes with the default
-`ch_timeout_write_s`), and then fails the pass: a C++ full run runs again after
-`code_scip_full_retry_s`, a Python one at the next pass. An insert that failed while the
-server had not answered it leaves the fence to expire (`lease_writes: fences left to
-expire` in the log), and for that lifetime the namespace's moves wait; one that landed on
-the client's retry releases it.
+TypeScript or Go pass before it builds, a C++ or Python delta pass after it applied its
+delta, which the next pass applies again. A full run's move, the C++ tier's or a Python
+pass with no watermark yet, takes the fence again five seconds after each wait of up to 30
+seconds, for as long as a fence an unanswered insert left can live and one wait more
+(about three minutes with the default `ch_timeout_write_s`), and then fails the pass: a
+C++ full run runs again after `code_scip_full_retry_s`, a Python one at the next pass. An
+insert that failed while the server had not answered it leaves the fence to expire
+(`lease_writes: fences left to expire` in the log), and for that lifetime the namespace's
+moves wait; one that landed on the client's retry releases it.
 
 The fast tier holds the entry for the pass, as it does for a held model call, with its
 watermark unmoved and no tier failure (`loom code backfill` stops at the batch, its cursor

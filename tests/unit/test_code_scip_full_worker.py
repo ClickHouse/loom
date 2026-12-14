@@ -56,7 +56,7 @@ def _repo(state: dict[tuple[str, str], str]) -> AsyncMock:
     async def get_state(org, ns, key):
         return state.get((ns, key), "")
 
-    async def set_state(org, ns, key, value, detail=""):
+    async def set_state(org, ns, key, value, detail="", *, updated_at=None, past=None):
         state[(ns, key)] = value
 
     repo.get_state.side_effect = get_state
@@ -712,7 +712,7 @@ async def test_a_full_runs_move_waits_out_a_fence_left_to_expire(
     freed_at = clock.t + ttl if expires else float("inf")
     takes: list[float] = []
 
-    async def move(repo: Any, org: str, ns: str, tier: str, commit: str) -> None:
+    async def move(repo: Any, org: str, ns: str, tier: str, commit: str, **kw: Any) -> None:
         takes.append(clock.t)
         if clock.t < freed_at:
             clock.advance(FILE_ROWS_FENCE_WAIT_S)  # each take waits for the fence first

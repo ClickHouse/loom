@@ -36,6 +36,7 @@ from server.code.app.index.compiler_tier import (
     harness_failure,
     open_tier_delta,
     passthrough_env,
+    read_watermark,
     refusal_held,
     resolve_binary,
     resolve_checkout,
@@ -93,7 +94,7 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipPyDeltaResu
     if not target:
         result.skipped.append(f"{cfg.namespace}: git_head not seeded")
         return
-    scip_commit = await repo.get_state(cfg.org, cfg.namespace, WATERMARK) or ""
+    scip_commit, past = await read_watermark(repo, cfg, WATERMARK)
     if target == scip_commit or await refusal_held(
         repo, cfg, WATERMARK, scip_commit, target, result, {}
     ):
@@ -126,7 +127,7 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipPyDeltaResu
         except FileNotFoundError:
             # the harness exits 0 with no delta when no Python file changed
             logger.info("code_scip_py_delta: %s no Python changes in window", cfg.namespace)
-            await move_watermark(repo, cfg.org, cfg.namespace, PRODUCER, target)
+            await move_watermark(repo, cfg.org, cfg.namespace, PRODUCER, target, past=past)
             return
 
         if not scip_commit:
@@ -140,7 +141,7 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipPyDeltaResu
         stats = await apply_delta(repo, cfg.org, cfg.namespace, delta, tier=PRODUCER)
     # a full run waits out a held fence: the next pass would index the whole tree again
     move = move_watermark if scip_commit else move_after_full_run
-    await move(repo, cfg.org, cfg.namespace, PRODUCER, target)
+    await move(repo, cfg.org, cfg.namespace, PRODUCER, target, past=past)
     result.deltas_applied += 1
     logger.info(
         "code_scip_py_delta: %s %s..%s applied %s",

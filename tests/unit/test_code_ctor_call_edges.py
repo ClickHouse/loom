@@ -476,7 +476,7 @@ class _ApplyRepo:
     async def insert_rows(self, table, rows):
         self.rows.setdefault(table, []).extend(rows)
 
-    async def set_state(self, org, ns, key, value, detail="", *, updated_at=None):
+    async def set_state(self, org, ns, key, value, detail="", *, updated_at=None, past=None):
         self.state.append((key, value, detail))
 
     async def scip_stale_marks(self, org: str, ns: str, tier: str) -> set[str]:

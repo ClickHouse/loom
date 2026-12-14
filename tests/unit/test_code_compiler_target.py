@@ -7,7 +7,6 @@ from __future__ import annotations
 
 import subprocess
 import sys
-from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -99,7 +98,9 @@ async def test_the_python_worker_indexes_the_mirror_head(monkeypatch, tmp_path: 
     result = py_w.CodeScipPyDeltaResult()
     await py_w._run_repo(repo, _Cfg(str(bare)), result)
     assert windows == [(first, head)]
-    repo.set_state.assert_awaited_with("org", "code-py", py_w.WATERMARK, head, updated_at=ANY)
+    repo.set_state.assert_awaited_with(
+        "org", "code-py", py_w.WATERMARK, head, updated_at=ANY, past=ANY
+    )
 
 
 _STAMP = datetime(2026, 1, 1, 12, 0, 0)  # the pass's own stamp, which restamp_current writes
@@ -111,48 +112,35 @@ _MOVED = {"value": "u" * 40}
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("newer", "other", "entry", "in_fence", "producer", "outcome"),
+    ("newer", "other", "entry", "producer", "written"),
     [
-        (True, False, {}, {}, "go", "written"),
-        (False, False, {}, {}, "go", "read"),  # nothing reads stale by age
-        (True, True, {}, {}, "go", "read"),  # a newer row holds another commit
-        (True, False, {"updated_at": _STAMP}, {}, "go", "read"),  # the stamp would not move
-        (True, False, _MOVED, {}, "go", "read"),  # it moved on before the pass read it
-        (True, False, None, {}, "go", "read"),  # it was cleared since
-        (True, False, _BATCH, _BATCH, "go", "read"),  # a Go batch vouches for its modules only
-        (True, False, {}, _MOVED, "go", "fenced"),  # a batch moved it since the reads
-        (True, False, {}, _BATCH, "typescript", "fenced"),  # a batch at the target since
-        (True, False, _BATCH, _BATCH, "typescript", "written"),  # a batch's, its id kept
+        (True, False, {}, "go", True),
+        (False, False, {}, "go", False),  # nothing reads stale by age
+        (True, True, {}, "go", False),  # a newer row holds another commit
+        (True, False, {"updated_at": _STAMP}, "go", False),  # the stamp would not move
+        (True, False, _MOVED, "go", False),  # it moved on before the pass read it
+        (True, False, None, "go", False),  # it was cleared since
+        (True, False, _BATCH, "go", False),  # a Go batch vouches for its modules only
+        (True, False, _BATCH, "typescript", True),  # a batch's, its id kept
     ],
-    ids=[
-        "target-rows",
-        "nothing-stale",
-        "another-commit",
-        "not-forward",
-        "moved",
-        "gone",
-        "go-batch",
-        "moved-before-the-write",
-        "a-batch-before-the-write",
-        "batch",
-    ],
+    ids=["target-rows", "nothing-stale", "another-commit", "not-forward", "moved", "gone"]
+    + ["go-batch", "batch"],
 )
 async def test_a_current_pass_restamps_only_rows_its_target_holds(
     monkeypatch: pytest.MonkeyPatch,
     newer: bool,
     other: bool,
     entry: dict[str, Any] | None,
-    in_fence: dict[str, Any],
     producer: str,
-    outcome: str,
+    written: bool,
 ) -> None:
     """A row written before the pass's stamp and indexed at the target holds what the
     build compiled. A newer row indexed at another commit, which a fast tier on another
     host may write from a mirror ahead of this one, keeps the stamp where it is, and so
-    does a watermark that moved since the pass read it, or that a Go batch wrote. The
-    reads take no fence. A write that is due takes the namespace's file-rows fence, where
-    every batch writes its watermark, reads the entry again there, and writes only over
-    the one it read, keeping its detail."""
+    does a watermark that moved before the pass read it, or that a Go batch wrote. The
+    restamp takes no fence: it keeps the entry's detail and writes one version past the
+    entry it read, which a batch that publishes since outranks
+    (`test_code_scip_tier_watermark`)."""
     from server.code.app.index import compiler_tier
     from server.code.domain.index.compiler_tiers import SUFFIXES
     from server.code.store.index import base as store_base
@@ -160,81 +148,36 @@ async def test_a_current_pass_restamps_only_rows_its_target_holds(
 
     target, key = "t" * 40, f"scip_commit_{producer}"
     repo = _repo(target)
-    written = {"value": target, "detail": "", "updated_at": _STAMP - timedelta(minutes=10)}
-    fences: list[list[tuple[str, str]]] = []
-    fenced = False
+    read = {"value": target, "detail": "", "updated_at": _STAMP - timedelta(minutes=10)}
+    read["version"] = 41
 
-    @asynccontextmanager
-    async def fence(namespaces: list[tuple[str, str]], **_: Any) -> AsyncIterator[Any]:
-        nonlocal fenced
-        fences.append(namespaces)
-        fenced = True
-        try:
-            yield lambda _uncertain: None
-        finally:
-            fenced = False
+    def fence(*_: Any, **__: Any) -> Any:
+        raise AssertionError("a restamp takes no fence")
 
     async def state_entry(*a: Any) -> dict[str, Any] | None:
         assert a == ("org", "code", key)
         assert sequential_reads_active()  # a move on another host is seen
-        if entry is None:
-            return None
-        return {**written, **entry, **(in_fence if fenced else {})}
+        return None if entry is None else {**read, **entry}
 
     async def written_after(*a: Any, limit: int, other_than: str = "") -> list[str]:
         assert a == ("org", "code", key, SUFFIXES[producer]) and limit == 1
         assert other_than in ("", target)
-        assert sequential_reads_active() and not fenced  # a row another host inserted is seen
+        assert sequential_reads_active()  # a row another host inserted is seen
         return ["a/x"] if newer and (other or not other_than) else []
-
-    async def set_state(*a: Any, **kw: Any) -> None:
-        assert fenced
 
     monkeypatch.setattr(store_base, "file_rows_fence", fence)
     repo.get_state_entry.side_effect = state_entry
     repo.paths_written_after.side_effect = written_after
-    repo.set_state.side_effect = set_state
     cfg = repo_config(org="org", namespace="code")
     await compiler_tier.restamp_current(repo, cfg, producer, key, target, _STAMP)
-    assert fences == ([] if outcome == "read" else [[("org", "code")]])
-    if outcome == "written":
+    repo.get_state_entry.assert_awaited_once_with("org", "code", key)
+    if written:
+        detail = (entry or {}).get("detail", "")
         repo.set_state.assert_awaited_once_with(
-            "org", "code", key, target, (entry or {}).get("detail", ""), updated_at=_STAMP
+            "org", "code", key, target, detail, updated_at=_STAMP, past=41
         )
     else:
         repo.set_state.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_a_restamp_that_finds_the_fence_held_is_held(monkeypatch: pytest.MonkeyPatch) -> None:
-    """A held file-rows fence holds a restamp that is due, unwritten (`FileRowsHeld`): the
-    pass skips the entry and the next one restamps it."""
-    from server.code.app.index import compiler_tier
-    from server.code.store.index import base as store_base
-    from server.core.lease_writes import FenceUnavailableError
-
-    @asynccontextmanager
-    async def held(*_: Any, **__: Any) -> AsyncIterator[Any]:
-        raise FenceUnavailableError("busy", kind="admission_deadline")
-        yield
-
-    monkeypatch.setattr(store_base, "file_rows_fence", held)
-    target = "t" * 40
-    repo = _repo(target)
-    repo.get_state_entry.side_effect = None
-    repo.get_state_entry.return_value = {
-        "value": target,
-        "detail": "",
-        "updated_at": _STAMP - timedelta(minutes=10),
-    }
-    repo.paths_written_after.side_effect = lambda *a, other_than="", **kw: (
-        [] if other_than else ["a/x.go"]
-    )
-    cfg = repo_config(org="org", namespace="code-go")
-    with pytest.raises(store_base.FileRowsHeld, match="the file-rows fence of org/code-go"):
-        await compiler_tier.restamp_current(repo, cfg, "go", "scip_commit_go", target, _STAMP)
-    repo.get_state_entry.assert_awaited_once()  # the read outside the fence
-    repo.set_state.assert_not_awaited()
 
 
 def test_the_stamp_is_the_margin_before_this_second(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -261,7 +204,6 @@ async def test_a_native_pass_stamps_its_watermark_before_it_reads_its_target(
     stamp is there for those reads; a held fence holds the pass before it reads
     anything (`FileRowsHeld`)."""
     import importlib
-    from contextlib import asynccontextmanager
 
     from server.code.store.index import base as store_base
     from server.core.lease_writes import FenceUnavailableError

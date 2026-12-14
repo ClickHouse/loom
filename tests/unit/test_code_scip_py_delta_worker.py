@@ -15,7 +15,7 @@ from unittest.mock import ANY, AsyncMock, patch
 import pytest
 
 from server.code.workers import scip_py_delta as w
-from tests.unit.code_fixtures import repo_config
+from tests.unit.code_fixtures import entries_from_state, repo_config
 
 
 def _Cfg(**kw: Any) -> Any:
@@ -33,6 +33,7 @@ def _repo(git_head: str, scip_commit_py: str) -> AsyncMock:
         return {"git_head": git_head, "scip_commit_py": scip_commit_py}.get(key, "")
 
     repo.get_state.side_effect = get_state
+    entries_from_state(repo)
     repo.live_scip_paths.return_value = set()
     return repo
 
@@ -143,7 +144,9 @@ async def test_first_run_is_full_and_the_delta_is_applied(monkeypatch, tmp_path:
     assert git_kwargs[0]["timeout_s"] == 7777.0
     assert git_kwargs[1]["timeout_s"] == 7777.0
     assert applied == ["b" * 40]
-    repo.set_state.assert_any_await("org", "code-py", "scip_commit_py", "b" * 40, updated_at=ANY)
+    repo.set_state.assert_any_await(
+        "org", "code-py", "scip_commit_py", "b" * 40, updated_at=ANY, past=ANY
+    )
 
 
 @pytest.mark.asyncio
@@ -169,7 +172,9 @@ async def test_no_python_change_in_window_advances_the_watermark(monkeypatch, tm
     with p1, p2:
         res = await w.run_pass()
     assert res.deltas_applied == 0 and not res.errors
-    repo.set_state.assert_any_await("org", "code-py", "scip_commit_py", "b" * 40, updated_at=ANY)
+    repo.set_state.assert_any_await(
+        "org", "code-py", "scip_commit_py", "b" * 40, updated_at=ANY, past=ANY
+    )
 
 
 @pytest.mark.asyncio
@@ -209,7 +214,7 @@ async def test_a_refused_delta_holds_the_tier_until_the_cap_is_raised(monkeypatc
     async def get_state(org, ns, key):
         return state.get(key, "")
 
-    async def set_state(org, ns, key, value, detail="", *, updated_at=None):
+    async def set_state(org, ns, key, value, detail="", *, updated_at=None, past=None):
         state[key] = value
 
     repo.get_state.side_effect = get_state
@@ -263,7 +268,7 @@ def _held_tier(monkeypatch, tmp_path: Path, state: dict[str, str]) -> tuple[Asyn
     async def get_state(org, ns, key):
         return state.get(key, "")
 
-    async def set_state(org, ns, key, value, detail="", *, updated_at=None):
+    async def set_state(org, ns, key, value, detail="", *, updated_at=None, past=None):
         state[key] = value
 
     repo.get_state.side_effect = get_state
@@ -359,8 +364,8 @@ async def test_a_full_run_waits_out_a_held_fence_and_a_delta_run_does_not(
     monkeypatch.setattr(w, "git", AsyncMock())
     monkeypatch.setattr(w, "_run_harness", fake_harness)
     monkeypatch.setattr(scip_delta, "apply_delta", AsyncMock(return_value=ScipApplyStats()))
-    monkeypatch.setattr(scip_delta, "move_after_full_run", lambda *a: moved("full", *a))
-    monkeypatch.setattr(scip_delta, "move_watermark", lambda *a: moved("delta", *a))
+    monkeypatch.setattr(scip_delta, "move_after_full_run", lambda *a, **kw: moved("full", *a))
+    monkeypatch.setattr(scip_delta, "move_watermark", lambda *a, **kw: moved("delta", *a))
     repo = _repo("b" * 40, base)
     p1, p2 = _patched(repo, [_Cfg()])
     with p1, p2:

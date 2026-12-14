@@ -162,6 +162,7 @@ class _Uploads:
         detail: str = "",
         *,
         updated_at: datetime | None = None,
+        past: int | None = None,
     ) -> None:
         self.calls.append((key, self.fenced))
         self.writes.append((key, value))
@@ -320,18 +321,17 @@ async def test_another_tiers_batch_marks_nothing(
     window: a file the fast tier wrote late is in no window, so no file is marked for its
     age. The batch still ties the rows newer than its watermark to its commit before the
     watermark moves (`mark_uncovered`), stamped before that read; here every such row is
-    the batch's own. It takes and gives up the file-rows fence first and reads outside it,
-    then writes the watermark and records itself applied in the fence again, where a
-    pass's restamp reads and writes the watermark (`restamp_current`)."""
+    the batch's own. It takes and gives up the file-rows fence first, and reads and
+    writes outside it."""
     repo = _Uploads([ScipDelta(commit=C)], producer, rows={"a/x.go"})
     assert not (await _run(monkeypatch, repo)).errors
     key = scip_apply.watermark_key_for(producer)
     assert [key for key, _ in repo.writes] == [key]
     # its own rows tied to its commit first, and stamped before that read
-    assert repo.calls == [(f"read {key}", False), (key, True), ("batch applied", True)]
+    assert repo.calls == [(f"read {key}", False), (key, False), ("batch applied", False)]
     (stamp,) = repo.stamps
     assert stamp is not None and stamp.microsecond == 0
-    assert repo.fences == [[("o", "n")], [("o", "n")]]
+    assert repo.fences == [[("o", "n")]]
 
 
 @pytest.mark.asyncio
@@ -364,19 +364,14 @@ async def test_another_tiers_batch_stamps_the_watermark_with_the_second_before_i
     ],
     ids=["busy", "no-lease-store"],
 )
-@pytest.mark.parametrize("take", [0, 1], ids=["before-its-reads", "for-its-watermark"])
 async def test_another_tiers_batch_that_cannot_take_its_fence_stays_pending(
-    monkeypatch: pytest.MonkeyPatch, refusal: Exception, take: int
+    monkeypatch: pytest.MonkeyPatch, refusal: Exception
 ) -> None:
-    """Refused before its reads, the batch reads nothing; refused when it takes the fence
-    again for its watermark, it has read and tied its rows, and neither moves the
-    watermark nor records itself applied."""
     repo = _Uploads([ScipDelta(commit=C)], "scip-python", rows={"lib/run.py"})
-    repo.refusals = [*[None] * take, refusal]
+    repo.refusals = [refusal]
     result = await _run(monkeypatch, repo)
     assert (result.batches_held, result.batches_applied, result.errors) == (1, 0, [])
-    assert repo.writes == [] and repo.statuses == []
-    assert repo.calls == ([("read scip_commit_py", False)] if take else [])
+    assert repo.writes == [] and repo.statuses == [] and repo.calls == []
 
 
 @pytest.mark.asyncio

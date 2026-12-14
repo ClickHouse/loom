@@ -19,8 +19,7 @@ import asyncio
 import json
 import logging
 import time
-from collections.abc import AsyncIterator, Callable, Generator
-from contextlib import asynccontextmanager
+from collections.abc import Callable, Generator
 from datetime import datetime
 from pathlib import Path
 from typing import Annotated, Any, Literal, Protocol
@@ -429,17 +428,33 @@ async def _untied(
 
 
 async def uncovered_of(
-    repo: CodeRepo, org: str, ns: str, commit: str, paths: list[str], *, held_by: str = ""
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    commit: str,
+    paths: list[str],
+    *,
+    held_by: str = "",
+    unproven: bool = False,
 ) -> set[str]:
     """Of `paths`, the files whose live fast-tier row holds bytes a build at `commit` did
     not compile (`_untied`); with `held_by`, a watermark key, of the rows no newer than the
-    time it holds to (`file_revisions`). None of them when the entry's mirror here cannot
-    say (`_mirror_for`): the rows then read by their age alone."""
-    if not paths or not (git_dir := await _mirror_for(org, ns, commit)):
+    time it holds to (`file_revisions`). When the entry's mirror here cannot say
+    (`_mirror_for`, or a read of it fails): with `unproven`, every row indexed at another
+    commit, which an uploaded batch's move would otherwise read current with no tie to
+    its commit (`mark_uncovered`, `scip_apply._mark_unlisted`); without it, none of them,
+    and the rows read by their age alone."""
+    if not paths:
+        return set()
+    git_dir = await _mirror_for(org, ns, commit)
+    if not git_dir and not unproven:
         return set()
     with own_write_reads():
         revisions = await repo.file_revisions(org, ns, paths, held_by=held_by)
-    return await _untied(git_dir, commit, revisions) or set()
+    untied = await _untied(git_dir, commit, revisions) if git_dir else None
+    if untied is not None:
+        return untied
+    return {p for p, (at, _) in revisions.items() if at and at != commit} if unproven else set()
 
 
 async def end_tied_marks(repo: CodeRepo, org: str, ns: str, tier: str) -> None:
@@ -467,34 +482,33 @@ async def end_tied_marks(repo: CodeRepo, org: str, ns: str, tier: str) -> None:
         await repo.set_states(org, ns, {prefix + p: "" for p in sorted(ended)})
 
 
-@asynccontextmanager
-async def holding_file_rows(org: str, ns: str) -> AsyncIterator[None]:
-    """The namespace's file-rows fence (`file_rows_fence`); a held one raises
-    `FileRowsHeld`."""
-    from server.code.store.index.base import FileRowsHeld, file_rows_fence
-    from server.core.lease_writes import FenceUnavailableError
-    from server.core.leases import LeaseUnavailable
-
-    try:
-        async with file_rows_fence([(org, ns)]):
-            yield
-    except (FenceUnavailableError, LeaseUnavailable) as e:
-        logger.warning("compiler tier: %s waits for its file-rows fence: %s", ns, e)
-        raise FileRowsHeld(f"the file-rows fence of {org}/{ns} is held: {caller_text(e)}") from e
-
-
 async def settle_file_rows(org: str, ns: str) -> None:
     """Every fast-tier file row of the namespace stamped before now has landed, or can no
     longer land, once this returns: the namespace's file-rows fence (`file_rows_fence`)
     was taken and given up. A held fence raises `FileRowsHeld`. A pass settles them after
     it chose the stamp its watermark gets and before it reads the rows that stamp reads
     current, so those rows are all there to tie (`mark_uncovered`, `restamp_current`)."""
-    async with holding_file_rows(org, ns):
-        pass
+    from server.code.store.index.base import FileRowsHeld, file_rows_fence
+    from server.core.lease_writes import FenceUnavailableError
+    from server.core.leases import LeaseUnavailable
+
+    try:
+        async with file_rows_fence([(org, ns)]):
+            pass
+    except (FenceUnavailableError, LeaseUnavailable) as e:
+        logger.warning("compiler tier: %s waits for its file-rows fence: %s", ns, e)
+        raise FileRowsHeld(f"the file-rows fence of {org}/{ns} is held: {caller_text(e)}") from e
 
 
 async def mark_uncovered(
-    repo: CodeRepo, org: str, ns: str, tier: str, commit: str, *, until: datetime
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    tier: str,
+    commit: str,
+    *,
+    until: datetime,
+    unproven: bool = False,
 ) -> None:
     """Before `tier`'s watermark moves to `commit`, stamped `until`, mark stale each file of
     the tier with compiler rows whose fast-tier row the move reads as current, newer than
@@ -503,7 +517,10 @@ async def mark_uncovered(
     build's, on a host whose mirror is ahead of the build's or before a late batch of an
     older commit applied. A row newer than `until` reads stale by its age, and the next
     move reads it. A mark in force stands, and the marks such a row's bytes no longer earn
-    end first (`end_tied_marks`). The rows are read `MARKS_PAGE` at a time."""
+    end first (`end_tied_marks`). With `unproven`, an uploaded batch's move, which can
+    run on a host with no mirror of the entry, a row the mirror here cannot tie to
+    `commit` is marked too (`uncovered_of`); a native pass built from the mirror, so its
+    move finds it. The rows are read `MARKS_PAGE` at a time."""
     await end_tied_marks(repo, org, ns, tier)
     key = _WATERMARKS[tier]
     after = ""
@@ -519,7 +536,7 @@ async def mark_uncovered(
                 until=until,
                 other_than=commit,
             )
-        if uncovered := await uncovered_of(repo, org, ns, commit, page):
+        if uncovered := await uncovered_of(repo, org, ns, commit, page, unproven=unproven):
             with own_write_reads():
                 to_mark = await repo.scip_covered_paths(org, ns, sorted(uncovered))
                 if to_mark:
@@ -535,14 +552,24 @@ async def mark_uncovered(
 
 
 async def move_watermark(
-    repo: CodeRepo, org: str, ns: str, tier: str, commit: str, *, stamp: datetime | None = None
+    repo: CodeRepo,
+    org: str,
+    ns: str,
+    tier: str,
+    commit: str,
+    *,
+    stamp: datetime | None = None,
+    past: int | None = None,
 ) -> None:
     """Move `tier`'s watermark to `commit`, stamped `stamp`, or two seconds before this
     call when it is None, after marking the rows the move reads current that hold bytes
     `commit` lacks (`mark_uncovered`). The file rows stamped before the stamp have all
     landed before that read: a caller that passes `stamp` took and gave up the file-rows
     fence after it chose it, and this call does so for the stamp it chooses
-    (`settle_file_rows`; a held fence raises `FileRowsHeld`, the watermark unmoved)."""
+    (`settle_file_rows`; a held fence raises `FileRowsHeld`, the watermark unmoved). A
+    pass passes `past`, the version of the watermark it read before it built
+    (`read_watermark`): the move lands one version past it, and a batch that moved the
+    watermark since keeps it."""
     from server.core.datetimes import naive_utc_now_seconds
 
     if stamp is None:
@@ -550,7 +577,7 @@ async def move_watermark(
         await settle_file_rows(org, ns)
     await mark_uncovered(repo, org, ns, tier, commit, until=stamp)
     check_held()
-    await repo.set_state(org, ns, _WATERMARKS[tier], commit, updated_at=stamp)
+    await repo.set_state(org, ns, _WATERMARKS[tier], commit, updated_at=stamp, past=past)
 
 
 # How long a full run's watermark move waits after a take of a held file-rows fence: a
@@ -574,7 +601,9 @@ def _full_move_deadline() -> float:
     return lease_writes.lease_ttl_s(rmt_carry.send_bound_s()) + FILE_ROWS_FENCE_WAIT_S
 
 
-async def move_after_full_run(repo: CodeRepo, org: str, ns: str, tier: str, commit: str) -> None:
+async def move_after_full_run(
+    repo: CodeRepo, org: str, ns: str, tier: str, commit: str, *, past: int | None = None
+) -> None:
     """`move_watermark` for a pass that applied the whole tree's index (a C++ full run, a
     Python first run): the next pass would build it again, so the move takes a held
     file-rows fence again, `FULL_MOVE_PAUSE_S` after each take, until the lifetime of a
@@ -585,7 +614,7 @@ async def move_after_full_run(repo: CodeRepo, org: str, ns: str, tier: str, comm
     deadline = time.monotonic() + _full_move_deadline()
     while True:
         try:
-            await move_watermark(repo, org, ns, tier, commit)
+            await move_watermark(repo, org, ns, tier, commit, past=past)
             return
         except FileRowsHeld as e:
             if time.monotonic() >= deadline:

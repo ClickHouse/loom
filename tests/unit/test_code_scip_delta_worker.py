@@ -14,7 +14,7 @@ import pytest
 
 from server.code.app.index.output_mask import Unmasked
 from server.code.workers.scip_delta import run_pass
-from tests.unit.code_fixtures import repo_config
+from tests.unit.code_fixtures import entries_from_state, repo_config
 
 
 @pytest.fixture(autouse=True)
@@ -41,6 +41,7 @@ def _repo(git_head: str, scip_commit: str) -> AsyncMock:
         return {"git_head": git_head, "scip_commit": scip_commit}.get(key, "")
 
     repo.get_state.side_effect = get_state
+    entries_from_state(repo)
     return repo
 
 

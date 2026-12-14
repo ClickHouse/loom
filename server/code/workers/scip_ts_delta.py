@@ -44,6 +44,7 @@ from server.code.app.index.compiler_tier import (
     harness_failure,
     open_tier_delta,
     passthrough_env,
+    read_watermark,
     refusal_held,
     resolve_binary,
     resolve_checkout,
@@ -119,7 +120,7 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipTsDeltaResu
     if not target:
         result.skipped.append(f"{cfg.namespace}: git_head not seeded")
         return
-    scip_commit = await repo.get_state(cfg.org, cfg.namespace, WATERMARK) or ""
+    scip_commit, past = await read_watermark(repo, cfg, WATERMARK)
     shape = _delta_shape(cfg)  # one read for the harness and its hold
     paths = bool(shape["paths"])
     if target == scip_commit:
@@ -175,7 +176,9 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipTsDeltaResu
         except FileNotFoundError:
             # the harness exits 0 with no delta when no TypeScript file changed
             logger.info("code_scip_ts_delta: %s no TypeScript changes in window", cfg.namespace)
-            await move_watermark(repo, cfg.org, cfg.namespace, PRODUCER, target, stamp=stamp)
+            await move_watermark(
+                repo, cfg.org, cfg.namespace, PRODUCER, target, stamp=stamp, past=past
+            )
             return
         if not scip_commit:
             # A full run sees the whole tree, so a document with
@@ -187,7 +190,7 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipTsDeltaResu
                 PRODUCER,
             )
         stats = await apply_delta(repo, cfg.org, cfg.namespace, delta, tier=PRODUCER)
-    await move_watermark(repo, cfg.org, cfg.namespace, PRODUCER, target, stamp=stamp)
+    await move_watermark(repo, cfg.org, cfg.namespace, PRODUCER, target, stamp=stamp, past=past)
     result.deltas_applied += 1
     logger.info(
         "code_scip_ts_delta: %s %s..%s applied %s",

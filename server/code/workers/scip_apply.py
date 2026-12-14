@@ -174,17 +174,18 @@ async def _publish(repo: CodeRepo, batch: PendingScipBatch, delta: ScipDelta, *,
     does not hold (`_mark_unlisted`); then, inside the fence again, it marks both of the
     rows stamped since it first took the fence, which the first read may not have seen,
     and stamps the watermark `CLOCK_MARGIN` before the second it took the fence in again.
-    Every batch writes the watermark and records itself applied inside the fence, where a
-    pass's restamp reads the watermark again and writes it (`restamp_current`), so the
-    restamp does not write over the batch's move. False, the batch left pending,
-    when it cannot take the fence or its work in the fence runs past the fence's deadline,
-    before or after the watermark moved: each pass applies its delta again until one
-    records it applied."""
+    A native pass that read the watermark before the batch moved it, to build or to
+    restamp it, writes one version past what it read (`read_watermark`,
+    `restamp_current`), so the batch's move stands. False, the batch left pending, when it
+    cannot take the fence or its work in the fence runs past the fence's deadline, before
+    or after the watermark moved: each pass applies its delta again until one records it
+    applied."""
     from server.code.app.index.scip_delta import end_tied_marks, mark_uncovered
     from server.code.store.index.base import file_rows_fence
 
     org, ns, batch_id = str(batch["org"]), str(batch["namespace"]), str(batch["batch_id"])
     commit, producer = _fixed_str(batch.get("commit_sha")), str(batch.get("producer") or "")
+    holds_to = None
     try:
         async with contextlib.AsyncExitStack() as stack:
             try:
@@ -193,18 +194,18 @@ async def _publish(repo: CodeRepo, batch: PendingScipBatch, delta: ScipDelta, *,
                 if tier == "go":
                     await end_tied_marks(repo, org, ns, tier)
                     await _mark_unlisted(repo, org, ns, delta)
-                else:
-                    await mark_uncovered(repo, org, ns, tier, commit, until=settled)
-                await stack.enter_async_context(file_rows_fence([(org, ns)]))
+                    await stack.enter_async_context(file_rows_fence([(org, ns)]))
             except (FenceUnavailableError, LeaseUnavailable) as e:
                 logger.warning("code_scip_apply: batch %s waits for its fence: %s", batch_id, e)
                 return False
-            holds_to = settled
             if tier == "go":
                 holds_to = naive_utc_now_seconds() - CLOCK_MARGIN
                 # a file row the first read missed was inserted after the fence was first
                 # released, and so stamped at `settled` or later
                 await _mark_unlisted(repo, org, ns, delta, since=settled)
+            else:
+                holds_to = settled
+                await mark_uncovered(repo, org, ns, tier, commit, until=holds_to, unproven=True)
             # Each producer moves its own tier's watermark: a shared key would let one
             # tier's batch at an older commit move another's back. It moves first, so a
             # batch that reads applied has moved it.
@@ -236,18 +237,19 @@ async def _publish(repo: CodeRepo, batch: PendingScipBatch, delta: ScipDelta, *,
 async def _mark_unlisted(
     repo: CodeRepo, org: str, ns: str, delta: ScipDelta, *, since: datetime | None = None
 ) -> None:
-    """The Go producer uploads a batch per module it builds (`run_go_monorepo_delta.sh`),
-    so the watermark a batch moves vouches only for the files it lists. Before it moves,
-    mark stale, at the batch's commit, each Go file with compiler rows that reads stale by
-    age (`paths_written_after`; with `since`, of the rows written at or after it) and that
-    the batch does not list, or lists while its row holds bytes the batch's commit lacks
-    (`uncovered_of`, as `mark_uncovered` reads them): a file of a module the producer
-    could not build, or of one whose batch has not applied yet, or one the fast tier wrote
-    from a later commit before this batch applied. A delta that applies the file ends the
-    mark, and a mark in force stands. The reads see what the batches before this one
-    wrote, or they would mark the files those applied. A file an earlier batch applied
-    that the fast tier wrote again since is marked too. The paths are read `MARKS_PAGE`
-    at a time."""
+    """The Go producer uploads a batch per module it builds
+    (`run_go_monorepo_delta.sh`), so the watermark a batch moves vouches only for the
+    files it lists. Before it moves, mark stale, at the batch's commit, each Go file
+    with compiler rows that reads stale by age (`paths_written_after`; with `since`, of
+    the rows written at or after it) and that the batch does not list, or lists while
+    its row holds bytes the batch's commit lacks or no mirror here can tie it to that
+    commit (`uncovered_of`, as `mark_uncovered` reads them): a file of a module the
+    producer could not build, or of one whose batch has not applied yet, or one the fast
+    tier wrote from a later commit before this batch applied. A delta that applies the
+    file ends the mark, and a mark in force stands. The reads see what the batches
+    before this one wrote, or they would mark the files those applied. A file an earlier
+    batch applied that the fast tier wrote again since is marked too. The paths are read
+    `MARKS_PAGE` at a time."""
     from server.code.app.index.scip_delta import uncovered_of
     from server.code.domain.index.compiler_tiers import SUFFIXES
     from server.code.domain.index.state import REVISION_MARK, SCIP_STALE_PREFIX
@@ -268,7 +270,7 @@ async def _mark_unlisted(
                 since=since,
             )
             uncovered = await uncovered_of(
-                repo, org, ns, delta.commit, [p for p in page if p in held]
+                repo, org, ns, delta.commit, [p for p in page if p in held], unproven=True
             )
             asked = [p for p in page if p not in listed or p in uncovered]
             to_mark = await repo.scip_covered_paths(org, ns, asked)

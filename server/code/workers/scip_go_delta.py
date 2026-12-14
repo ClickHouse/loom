@@ -73,6 +73,7 @@ from server.code.app.index.compiler_tier import (
     harness_failure,
     open_tier_delta,
     passthrough_env,
+    read_watermark,
     refusal_held,
     resolve_checkout,
     restamp_current,
@@ -383,19 +384,21 @@ async def _kept_commits(repo: CodeRepo, cfg: RepoConfig) -> list[str]:
 
 
 async def _clear_for_module_failure(
-    repo: CodeRepo, cfg: RepoConfig, scip_commit: str, kept: list[str]
-) -> list[str]:
-    """Clear the watermark `scip_commit` for a module failure that no retry key names, so a
-    run that stops before it names a module runs in full again, and return the commits
-    `DELETED_SINCE` holds then. The watermark's commit is added there first: a full run
-    lists no deletion, and the one from the cleared watermark, in this pass or a later
-    one, still retires those the branch made since."""
+    repo: CodeRepo, cfg: RepoConfig, scip_commit: str, kept: list[str], past: int
+) -> tuple[list[str], int]:
+    """Clear the watermark `scip_commit`, whose row the pass read at version `past`, for a
+    module failure that no retry key names, so a run that stops before it names a module
+    runs in full again, and return the commits `DELETED_SINCE` holds then and the version
+    of the watermark's row, which the pass's move writes past (`_move_watermark`). The
+    watermark's commit is added there first: a full run lists no deletion, and the one
+    from the cleared watermark, in this pass or a later one, still retires those the
+    branch made since."""
     if not scip_commit:
-        return kept
+        return kept, past
     kept = sorted({*kept, scip_commit})
     await repo.set_state(cfg.org, cfg.namespace, DELETED_SINCE, json.dumps(kept))
-    await repo.set_state(cfg.org, cfg.namespace, WATERMARK, "", detail="module failure")
-    return kept
+    cleared = await repo.set_state(cfg.org, cfg.namespace, WATERMARK, "", detail="module failure")
+    return kept, cleared
 
 
 async def _retire_deleted(repo: CodeRepo, cfg: RepoConfig, base: str, target: str) -> bool:
@@ -456,6 +459,7 @@ async def _move_watermark(
     stamp: datetime,
     kept: list[str],
     owed: list[str],
+    past: int,
 ) -> None:
     """Move the watermark to `target`, stamped `stamp`, then leave `DELETED_SINCE`, which
     held the `kept` commits, holding the `owed` ones: the pass retired the other windows'
@@ -463,14 +467,17 @@ async def _move_watermark(
     before the watermark moves past it, so a pass that stops in between still owes it.
     First the files whose fast-tier row the move reads as current and that hold bytes the
     target lacks are marked (`mark_uncovered`: a fast tier whose mirror is ahead of this
-    one wrote them); every file row stamped before `stamp` has landed by then (`_target`)."""
+    one wrote them); every file row stamped before `stamp` has landed by then (`_target`).
+    The move lands one version past `past`, the watermark's row as the pass read it
+    before it built (`read_watermark`): a batch that moved the watermark while the pass
+    built keeps it, and the next pass runs every module from it."""
     from server.code.app.index.scip_delta import mark_uncovered
 
     await mark_uncovered(repo, cfg.org, cfg.namespace, PRODUCER, target, until=stamp)
     if set(owed) - set(kept):
         await _keep_owed(repo, cfg, kept, both := sorted({*kept, *owed}))
         kept = both
-    await repo.set_state(cfg.org, cfg.namespace, WATERMARK, target, updated_at=stamp)
+    await repo.set_state(cfg.org, cfg.namespace, WATERMARK, target, updated_at=stamp, past=past)
     await _keep_owed(repo, cfg, kept, owed)
 
 
@@ -546,7 +553,7 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResu
     stamp = target_stamp()  # before the target: a file row written while it builds is stale
     if not (target := await _target(repo, cfg, result)):
         return False
-    scip_commit = await repo.get_state(cfg.org, cfg.namespace, WATERMARK) or ""
+    scip_commit, past = await read_watermark(repo, cfg, WATERMARK)
     retry = await _retry(repo, cfg)
     uploaded, written = await _uploaded(repo, cfg, scip_commit)
     # A full run lists no deletion: one from an upload's watermark still retires its
@@ -556,7 +563,7 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResu
     if not retry and await _unnamed_module_failure(repo, cfg):
         # A module failure kept from before failed modules were retried names no module:
         # every module runs again, whether or not the branch has moved.
-        kept = await _clear_for_module_failure(repo, cfg, scip_commit, kept)
+        kept, past = await _clear_for_module_failure(repo, cfg, scip_commit, kept, past)
         scip_commit = ""
     elif target == scip_commit and not retry and not written:
         # A batch, or a build one release behind, can have set the watermark to the target
@@ -605,7 +612,7 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResu
                 runs.setdefault(scip_commit, []).extend(window)
         if not runs:
             logger.info("code_scip_go_delta: %s no Go change in window", cfg.namespace)
-            await _move_watermark(repo, cfg, target, stamp, kept, owed)
+            await _move_watermark(repo, cfg, target, stamp, kept, owed, past)
             return not await _kept_when_nothing_built(repo, cfg)
 
     async with _owing(repo, cfg, owed, scip_commit):  # the harness reads the checkout
@@ -617,7 +624,7 @@ async def _run_repo(repo: CodeRepo, cfg: RepoConfig, result: CodeScipGoDeltaResu
     if still_failing or retry:
         value = json.dumps(still_failing, sort_keys=True) if still_failing else ""
         await repo.set_state(cfg.org, cfg.namespace, RETRY, value)
-    await _move_watermark(repo, cfg, target, stamp, kept, owed)
+    await _move_watermark(repo, cfg, target, stamp, kept, owed, past)
     result.deltas_applied += 1
     logger.info(
         "code_scip_go_delta: %s %s..%s: %d module deltas",

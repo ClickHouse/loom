@@ -18,6 +18,19 @@ def git_config(env: dict[str, str]) -> dict[str, str]:
     return {env[f"GIT_CONFIG_KEY_{i}"]: env[f"GIT_CONFIG_VALUE_{i}"] for i in range(n)}
 
 
+def entries_from_state(repo: Any) -> Any:
+    """Answer an `AsyncMock` repo's `get_state_entry` with what its `get_state` answers
+    when it is called, so a pass that reads its watermark's row (`read_watermark`) reads
+    the fake's state; returns `repo`."""
+
+    async def entry(org: str, ns: str, key: str) -> dict[str, Any] | None:
+        value = await repo.get_state(org, ns, key)
+        return {"value": value} if value else None
+
+    repo.get_state_entry.side_effect = entry
+    return repo
+
+
 def repo_config(**overrides: Any) -> RepoConfig:
     """A `RepoConfig` the way the scalar settings build one: the bare clone and the
     checkout come from `code_git_dir` / `code_scip_checkout_dir` as they stand when it
