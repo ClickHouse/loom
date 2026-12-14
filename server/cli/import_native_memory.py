@@ -941,9 +941,11 @@ def _versions(call: OpCaller, ident: dict[str, Any], tag: str) -> list[dict[str,
 
 
 def _undo_row(
-    call: OpCaller, t: _Target, row: dict[str, Any], batch: str, apply: bool
+    call: OpCaller, t: _Target, row: dict[str, Any], batch: str, keys: set[str], apply: bool
 ) -> tuple[str, str]:
-    """One row of the batch: (removed | withdrawn | restored | kept | failed, detail)."""
+    """One row of the batch, whose `keys` are all the batch's rows: (removed | withdrawn |
+    restored | kept | failed, detail). Without `apply` the restore is a `dry_run`, so the
+    answer is what `apply` does to Loom as it is now."""
     ident = {
         "org": t.org,
         "namespace": t.namespace,
@@ -973,9 +975,6 @@ def _undo_row(
     ):
         if not head.get("content_sha256"):  # history serves no hash of a withheld text
             return "failed", NO_HASH
-        restored = f"(version {prior.get('version')})"
-        if not apply:
-            return "restored", restored
         status, out = call.send(
             "memory.set",
             {
@@ -985,18 +984,26 @@ def _undo_row(
                 "tags": prior.get("tags") or [],
                 "source_class": "imported",
                 "if_match_sha256": head.get("content_sha256"),
+                "dry_run": not apply,
             },
         )
         if status == 409:
             return "kept", "changed since the import"
+        detail = out.get("detail")
+        if status == 422 and isinstance(detail, dict) and detail.get("reason") == "forgotten":
+            return "kept", "its earlier text was deleted in Loom, which refuses it"
         if status != 200:
             return "failed", failure_line(status, out)
-        if not out.get("noop"):
-            return "restored", restored
-        # A merge wrote nothing: another row holds the earlier text. The import's version
-        # goes only when the caller's recall returns that row, which the answer then names.
-        if not (key := str(out.get("merged_into_key") or "")):
+        if out.get("conflict_verdict") != "merge":
+            return "restored", f"(version {prior.get('version')})"
+        # A merge writes nothing: another row holds the earlier text. The import's version
+        # goes only when the caller's recall returns that row, which the answer then names,
+        # and the undo leaves it in place: a key of the batch loses that text to its own undo.
+        key = str(out.get("merged_into_key") or "")
+        if not key:
             return "kept", f"its earlier text is {OUT_OF_SCOPE}"
+        if key in keys:
+            return "kept", f"its earlier text is what this import wrote under {key}"
         held = f"its earlier text is held under {key}"
     done = "withdrawn" if head.get("status") == "proposed" else "removed"
     if apply:
@@ -1025,8 +1032,9 @@ def run_undo(t: _Target, call: OpCaller, batch: str, *, apply: bool) -> int:
         )
         return 3
     counts = dict.fromkeys(("removed", "withdrawn", "restored", "kept", "failed"), 0)
+    keys = {str(r.get("memory_key")) for r in rows}
     for row in sorted(rows, key=lambda r: str(r.get("memory_key"))):
-        done, detail = _undo_row(call, t, row, batch, apply)
+        done, detail = _undo_row(call, t, row, batch, keys, apply)
         counts[done] += 1
         sep = " " if done == "restored" else " — "
         print(f"  {done:<10} {row['memory_key']}" + (f"{sep}{detail}" if detail else ""))

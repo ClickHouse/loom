@@ -631,9 +631,13 @@ tag: a key changed since the import is kept, one the import revised gets the ver
 before it back through `memory.set` with `if_match_sha256` (unless history serves no text
 of that version: a redacted or withheld one), and one it created, or whose earlier text is
 gone, is deleted with `memory.delete_version` at the version it read. A restore that
-merges into another row writes nothing: the key is deleted when the answer names the key
-of that row, and kept when it names none, since the row is then outside the caller's read
-scope.
+merges into another row writes nothing. The key is then deleted when the answer names the
+other row's key and that key is not in the batch. It is kept when the other key is in the
+batch, since that key's own undo takes the text away; when the answer names no key, since
+the row is then outside the caller's read scope; and when Loom refuses the earlier text
+(`422` `forgotten`), as it does once the batch's other key holding it is deleted. Without
+`--apply` each restore is sent with `dry_run`, so the listing reads the answers `--apply`
+reads, for Loom as it is before any key is undone.
 
 ## Transcript import
 

@@ -983,6 +983,12 @@ def test_undo_restores_prior_version(env: Env, capsys: pytest.CaptureFixture[str
     assert imp(env, "--apply") == 0
     second = batch_of(out_of(capsys))
     head = env.loom.head(env.key("a"))
+    writes = len(env.loom.writes())
+    assert undo(second) == 0
+    assert f"  restored   {env.key('a')} (version 1)" in out_of(capsys)
+    assert env.loom.posted("memory.set")[-1]["dry_run"] is True
+    assert len(env.loom.writes()) == writes
+    assert env.loom.live() == {env.key("a"): "second"}
     assert undo(second, "--apply") == 0
     out = out_of(capsys)
     assert f"  restored   {env.key('a')} (version 1)" in out
@@ -1033,7 +1039,8 @@ def test_undo_of_a_revision_whose_earlier_text_another_row_holds(
 ) -> None:
     """Fails when the undo deletes a revised key, without saying so, after Loom merged the
     restore of its earlier text into another row: a key whose earlier text only a row
-    outside the read scope holds is kept, and a deleted one names the key holding it."""
+    outside the read scope holds is kept, and a deleted one names the key holding it. The
+    dry run asks Loom the same question with `dry_run`, so it lists what `--apply` does."""
     path = note(env.folder, "a.md", "first")
     assert imp(env, "--apply") == 0
     out_of(capsys)
@@ -1043,22 +1050,78 @@ def test_undo_of_a_revision_whose_earlier_text_another_row_holds(
     env.loom.put("team/first", "first", [])
     # The server names no id or key of a merge target outside the caller's read scope.
     named = {"memory_id": "m-first", "merged_into_key": "team/first"} if readable else {}
+    merge = {"noop": True, "conflict_verdict": "merge", "version": 0, **named}
     env.loom.scripted[("memory.set", env.key("a"))] = [
-        (200, {"noop": True, "conflict_verdict": "merge", "version": 0, **named})
+        (200, {**merge, "dry_run": True}),
+        (200, merge),
     ]
-    assert undo(batch, "--apply") == 0
-    out = out_of(capsys)
-    restore = env.loom.posted("memory.set")[-1]
-    assert (restore["memory_key"], restore["value"]) == (env.key("a"), "first")
     if readable:
-        assert f"  removed    {env.key('a')} — its earlier text is held under team/first\n" in out
-        assert f"Undo of {batch}: 1 removed, 0 withdrawn, 0 restored, 0 kept." in out
+        line = f"  removed    {env.key('a')} — its earlier text is held under team/first\n"
+        total = f"Undo of {batch}: 1 removed, 0 withdrawn, 0 restored, 0 kept."
+    else:
+        line = f"  kept       {env.key('a')} — its earlier text is {inm.OUT_OF_SCOPE}\n"
+        total = f"Undo of {batch}: 0 removed, 0 withdrawn, 0 restored, 1 kept."
+    for argv in ((), ("--apply",)):
+        sent = len(env.loom.requests)
+        assert undo(batch, *argv) == 0
+        out = out_of(capsys)
+        assert line in out and total in out
+        restore = env.loom.posted("memory.set")[-1]
+        assert (restore["memory_key"], restore["value"]) == (env.key("a"), "first")
+        assert restore["dry_run"] == (not argv)
+        if not argv:
+            assert [op for op, _ in env.loom.requests[sent:]] == [
+                "memory.list",
+                "memory.history",
+                "memory.set",
+            ]
+    if readable:
         assert env.loom.live() == {"team/first": "first"}
     else:
-        assert f"  kept       {env.key('a')} — its earlier text is {inm.OUT_OF_SCOPE}\n" in out
-        assert f"Undo of {batch}: 0 removed, 0 withdrawn, 0 restored, 1 kept." in out
         assert env.loom.posted("memory.delete_version") == []
         assert env.loom.live() == {env.key("a"): "second", "team/first": "first"}
+
+
+@pytest.mark.parametrize(("revised", "moved"), [("a", "b"), ("b", "a")])
+def test_undo_keeps_a_revision_whose_earlier_text_the_import_also_wrote(
+    env: Env, capsys: pytest.CaptureFixture[str], revised: str, moved: str
+) -> None:
+    """Fails when the undo deletes a revised key whose earlier text the same import wrote
+    under another key: undoing that key takes the text away, so a note moved to a new file
+    while its old file got new text lost both texts. In either key order the revised key
+    keeps the import's text; the other key's undo comes first in one, and Loom then refuses
+    the earlier text it removed."""
+    old = note(env.folder, f"{revised}.md", "first")
+    assert imp(env, "--apply") == 0
+    out_of(capsys)
+    old.write_text("---\ntype: project\n---\nsecond\n")
+    note(env.folder, f"{moved}.md", "first")
+    assert imp(env, "--apply") == 0
+    batch = batch_of(out_of(capsys))
+    merge = {
+        "noop": True,
+        "conflict_verdict": "merge",
+        "version": 0,
+        "memory_id": "m-moved",
+        "merged_into_key": env.key(moved),
+    }
+    # The dry run, and an --apply that reaches the revised key while the moved one holds
+    # its earlier text, merge into that key.
+    answers = [(200, {**merge, "dry_run": True})] + ([(200, merge)] if revised < moved else [])
+    env.loom.scripted[("memory.set", env.key(revised))] = answers
+    held = f"its earlier text is what this import wrote under {env.key(moved)}"
+    total = f"Undo of {batch}: 1 removed, 0 withdrawn, 0 restored, 1 kept."
+    assert undo(batch) == 0
+    out = out_of(capsys)
+    assert f"  kept       {env.key(revised)} — {held}\n" in out
+    assert f"  removed    {env.key(moved)}\n" in out and total in out
+    assert undo(batch, "--apply") == 0
+    out = out_of(capsys)
+    refused = "its earlier text was deleted in Loom, which refuses it"
+    assert f"  kept       {env.key(revised)} — {held if revised < moved else refused}\n" in out
+    assert f"  removed    {env.key(moved)}\n" in out and total in out
+    assert [b["memory_key"] for b in env.loom.posted("memory.delete_version")] == [env.key(moved)]
+    assert env.loom.live() == {env.key(revised): "second"}
 
 
 def test_undo_keeps_rows_edited_since(env: Env, capsys: pytest.CaptureFixture[str]) -> None:
