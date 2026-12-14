@@ -225,7 +225,7 @@ def test_projection_helpers_agree_for_rendered_and_trivial_objects():
     # Every projection-mode surface — the read token (content_sha256_of over the served
     # value), verify's precondition (row_content_hash) and live recomputation — computes
     # the same canonical hash for the same unchanged row, for rendered and trivial
-    # objects alike (Bugbot: "Projection hash helpers disagree").
+    # objects alike (the projection helpers disagreed before this change).
     cases = [
         {"keep": 1, "omitted": None, "nested": {}},
         {"a": None},
@@ -432,8 +432,8 @@ def test_projection_array_row_hashes_the_full_value_and_converges_with_its_write
     # not serialized into the JSON column, which holds "{}"), so its projection token
     # is the full value — the previous build's raw-text token for such rows. A fresh
     # write's hash (content_sha256_of) records under the same token, so the two never
-    # diverge (Bugbot P1: the committed row used to hash the float-coerced rendering
-    # instead). A committed row whose stored text already normalized the float keeps
+    # diverge (the committed row used to hash the float-coerced rendering
+    # instead, changing the token across builds). A committed row whose stored text already normalized the float keeps
     # its own full-value token, and the surfaces agree with it.
     row = _row([1.0])
     token = sha256_value([1.0])
@@ -460,7 +460,7 @@ def test_complete_mode_dotted_key_hashes_the_served_object():
 
 
 def test_complete_mode_listing_and_point_read_tokens_agree():
-    # Bugbot P1 (zlareb1): a listing token (a raw mapping) and a point-read token (a
+    # A listing token (a raw mapping) and a point-read token (a
     # MemoryRow) must hash the same complete-mode value for one revision — a
     # whole-number float and a null member included, which the JSON column renders
     # away (1.0 -> 1, null dropped) but the served text keeps.
