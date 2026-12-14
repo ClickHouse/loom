@@ -147,7 +147,9 @@ async def test_a_reader_serves_the_same_row_from_a_slim_head(conn: Any, reader: 
 async def test_a_commit_judges_the_same_locked_head(conn: Any) -> None:
     async def locked() -> dict[Any, dict[str, Any]]:
         async with conn.transaction():
-            return await pg_memory._locked_heads(conn, [KEY, OTHER])
+            judged, heads = await pg_memory._judge(conn, [("o", "n")], [KEY, OTHER])
+        assert judged == {("o", "n"): 0}
+        return heads
 
     heads = await _same_for_slim_heads(conn, locked)
     assert heads[KEY]["memory_id"] == str(MEMORY_ID) and heads[KEY]["version"] == 3

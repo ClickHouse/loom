@@ -2,9 +2,10 @@
 (docs/architecture/org-quotas.md, "Usage under the Postgres authority").
 
 A commit that changes how many live heads an org holds adds its net change to one of
-`USAGE_SHARDS` rows of loom.org_usage_counts in its own transaction (`apply`), and that
-statement is the limit's check: a commit that would take a counted org past its limit
-writes nothing and raises QUOTA_EXCEEDED. An org is counted once the `org_usage_recount`
+`USAGE_SHARDS` rows of loom.org_usage_counts in its own transaction (`apply`; a memory
+commit's write statement carries the same CTEs, `apply_ctes`), and that statement is the
+limit's check: a commit that would take a counted org past its limit writes nothing and
+raises QUOTA_EXCEEDED (`settle`). An org is counted once the `org_usage_recount`
 worker has counted its live heads (`recount`), which sets `counted_at` on shard 0; until
 then its commits apply their deltas and check nothing, as during a rolling upgrade.
 """
@@ -12,7 +13,7 @@ then its commits apply their deltas and check nothing, as during a rolling upgra
 from __future__ import annotations
 
 import zlib
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from datetime import UTC, datetime
 from typing import Any
 
@@ -25,24 +26,44 @@ GATE_MIGRATION = 182
 # not a setting: the rows each check sums, over which an org's commits spread their locks
 USAGE_SHARDS = 16
 
-# One statement, the commit's last: the org's sum and whether it is counted, read from
-# the same rows, and the delta applied unless it would take a counted org past its limit
-# ($5, NULL for none) net of the heads the op retires next ($6). A pair's first delta goes
-# to shard 0, so every pair has the row `_DUE` reads.
-_APPLY = """
-WITH cur AS (
-    SELECT coalesce(sum(n), 0)::bigint AS n, max(counted_at) AS counted_at, count(*) AS rows
-    FROM loom.org_usage_counts WHERE org = $1 AND unit = $2
-), up AS (
+
+# The usage changes of one statement, as its CTEs: each org's sum and whether it is
+# counted, read from the same rows, and its delta applied unless it would take a counted
+# org past its limit (`cap`, NULL for none) net of the heads the op retires next
+# (`retiring`). `gate` is the statement's own condition: no delta is applied unless it
+# holds. A pair's first delta goes to shard 0, so every pair has the row `_DUE` reads.
+# `$p`..`$p+5`: `apply_args`. `USAGE_ANSWER` reads what they did, an org a row.
+def apply_ctes(p: int, gate: str = "true") -> str:
+    return f"""
+usage_delta AS (
+    SELECT d.*, ${p + 4}::bigint AS retiring
+    FROM unnest(${p}::text[], ${p + 1}::smallint[], ${p + 2}::bigint[], ${p + 3}::bigint[])
+      AS d(org, shard, delta, cap)
+), usage_sum AS (
+    SELECT d.org, coalesce(sum(c.n), 0)::bigint AS n, max(c.counted_at) AS counted_at,
+           count(c.org) AS rows
+    FROM usage_delta d
+    LEFT JOIN loom.org_usage_counts c ON c.org = d.org AND c.unit = ${p + 5}::text
+    GROUP BY d.org
+), usage_applied AS (
     INSERT INTO loom.org_usage_counts AS u (org, unit, shard, n)
-    SELECT $1, $2, CASE WHEN cur.rows = 0 THEN 0 ELSE $3::smallint END, $4::bigint FROM cur
-    WHERE $5::bigint IS NULL OR $4::bigint - $6::bigint <= 0 OR cur.counted_at IS NULL
-       OR cur.n + $4::bigint - $6::bigint <= $5::bigint
+    SELECT d.org, ${p + 5}::text, CASE WHEN s.rows = 0 THEN 0 ELSE d.shard END, d.delta
+    FROM usage_delta d JOIN usage_sum s USING (org)
+    WHERE ({gate}) AND (d.cap IS NULL OR d.delta - d.retiring <= 0 OR s.counted_at IS NULL
+       OR s.n + d.delta - d.retiring <= d.cap)
+    ORDER BY d.org COLLATE "C"
     ON CONFLICT (org, unit, shard) DO UPDATE SET n = u.n + EXCLUDED.n
-    RETURNING 1
-)
-SELECT cur.n, cur.counted_at, EXISTS (SELECT 1 FROM up) AS applied FROM cur
+    RETURNING u.org
+)"""
+
+
+USAGE_ANSWER = """
+SELECT d.org, s.n, s.counted_at, d.cap, d.delta, d.retiring,
+       d.org IN (SELECT org FROM usage_applied) AS applied
+FROM usage_delta d JOIN usage_sum s USING (org)
 """
+_APPLY = f"WITH {apply_ctes(1)} {USAGE_ANSWER}"
+
 # The live heads of one org, as each store serves them; the memories count reads the
 # partial index memory_current_newest_live alone.
 _LIVE = {
@@ -109,18 +130,37 @@ async def apply(conn: Any, org: str, unit: str, delta: int, *, key: str) -> None
     after its head locks: the counter row is the last lock a commit takes. `key` (the
     commit's first key) picks the shard. A commit that would take a counted org past its
     limit raises QUOTA_EXCEEDED, so the transaction rolls back with nothing written; one
-    made inside `org_quota.retiring(k)` counts k against what it adds."""
-    if not delta:
-        return
-    cap = org_quota.limit(org, unit)
-    offset = org_quota.retiring_heads()
-    row = await conn.fetchrow(_APPLY, org, unit, shard(key), delta, cap or None, offset)
-    n = int(row["n"])
-    if not row["applied"]:
-        org_quota.hold(org, unit)
-        raise QuotaExceededError(unit, cap, n, delta - offset, datetime.now(UTC).isoformat())
-    if cap and row["counted_at"] is not None and n + delta >= cap:
-        org_quota.hold(org, unit)
+    made inside `org_quota.retiring(k)` counts k against what it adds (`settle`)."""
+    if delta:
+        settle(unit, await conn.fetch(_APPLY, *apply_args(unit, {org: (delta, key)})))
+
+
+def apply_args(unit: str, changes: Mapping[str, tuple[int, str]]) -> list[Any]:
+    """`apply_ctes`' parameters for `changes`, org → (delta, the commit's first key in
+    it, which picks the shard); an org whose delta is 0 is left out."""
+    orgs = sorted(org for org, (delta, _key) in changes.items() if delta)
+    return [
+        orgs,
+        [shard(changes[org][1]) for org in orgs],
+        [changes[org][0] for org in orgs],
+        [org_quota.limit(org, unit) or None for org in orgs],
+        org_quota.retiring_heads(),
+        unit,
+    ]
+
+
+def settle(unit: str, answers: Iterable[Mapping[str, Any]]) -> None:
+    """Raise QUOTA_EXCEEDED for an org whose delta `apply_ctes` refused (`USAGE_ANSWER`
+    rows), so the transaction rolls back with nothing written; note an org that reached
+    its limit."""
+    for row in answers:
+        org, n, cap, delta = row["org"], int(row["n"]), row["cap"], int(row["delta"])
+        if not row["applied"]:
+            org_quota.hold(org, unit)
+            adds = delta - int(row["retiring"])
+            raise QuotaExceededError(unit, cap, n, adds, datetime.now(UTC).isoformat())
+        if cap and row["counted_at"] is not None and n + delta >= cap:
+            org_quota.hold(org, unit)
 
 
 async def due(

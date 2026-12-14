@@ -6,13 +6,14 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import itertools
 import json
 import math
 import re
 import time
 import uuid
 import weakref
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -7248,9 +7249,10 @@ async def test_a_commit_owes_the_retirement_from_the_head_it_locks(
         async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
             if "loom.memory_refusals" in sql:
                 return []
-            if "loom.memory_current c" in sql:
-                return [{**head, "content_sha256": "", "row": pg_memory.encode_row(head)}]
-            return [{"org": "o", "scope": "n", "generation": 5}]
+            if sql == pg_memory._JUDGE:
+                stored = pg_memory.encode_row(head)
+                return [{**head, "content_sha256": "", "row": stored, "generations": [5]}]
+            return [{"written": True, "idempotency_held": False, "org": None}]
 
         async def fetchval(self, sql: str, *args: Any) -> bool:
             return "pg_try_advisory" in sql
@@ -7269,6 +7271,119 @@ async def test_a_commit_owes_the_retirement_from_the_head_it_locks(
         [{**high, "sensitivity": ""}], [{}], writer="human:test", rules={}
     )
     assert not committed.targets[0] & pg_memory.OLD_VECTORS
+
+
+class _JudgedConn:
+    """A commit's connection: each judgement reads the next of `generations` for the
+    namespace and finds no head, each write answers the next of `written`, and a gap read
+    finds one revision at its last seq. Every statement is kept with its arguments, in the
+    order sent."""
+
+    def __init__(self, generations: Iterable[int], written: Iterable[bool]) -> None:
+        self.generations, self.written = iter(generations), iter(written)
+        self.sent: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def execute(self, sql: str, *args: Any) -> None:
+        self.sent.append((sql, args))
+
+    async def fetchval(self, sql: str, *args: Any) -> bool:
+        self.sent.append((sql, args))
+        return "pg_try_advisory" in sql
+
+    async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+        self.sent.append((sql, args))
+        if sql == pg_memory._JUDGE:
+            return [{"generations": [next(self.generations)], "row": None}]
+        if sql == pg_memory._WRITE:
+            return [{"written": next(self.written), "idempotency_held": True, "org": None}]
+        if "FROM loom.memory_revisions" in sql:
+            return [{"row": {"memory_id": f"m{args[3]}"}}]
+        return []
+
+    def writes(self) -> list[tuple[Any, ...]]:
+        return [args for sql, args in self.sent if sql == pg_memory._WRITE]
+
+
+async def _commit_on(
+    monkeypatch: pytest.MonkeyPatch, conn: _JudgedConn, **kwargs: Any
+) -> pg_memory.Committed:
+    """Commit one new row of (o, n) on `conn`."""
+
+    @contextlib.asynccontextmanager
+    async def _transaction() -> Any:
+        yield conn
+
+    monkeypatch.setattr(pg, "transaction", _transaction)
+    row = {"org": "o", "namespace": "n", "agent": "a", "user_id": "-", "session_id": "-"}
+    row |= {"memory_key": "k", "memory_id": str(uuid.uuid4()), "version": 1}
+    return await pg_memory.commit_versions([row], [{}], writer="human:test", rules={}, **kwargs)
+
+
+@pytest.mark.asyncio
+async def test_a_commit_takes_its_namespaces_generation_only_in_its_last_statement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Every statement of a commit but its last reads the namespace's generation with no
+    row lock; the last, its one write statement, locks the generation row and advances it
+    beside the heads, the revisions, their deliveries, the idempotency key's state and
+    the usage counters, so the COMMIT is the only round trip made holding the row. Fails
+    when the generation is locked or advanced by a statement of its own."""
+    conn = _JudgedConn([5], [True])
+    await _commit_on(monkeypatch, conn, idempotency=("o", "h", 1))
+    sent = [sql for sql, _ in conn.sent]
+    assert sent[-1] == pg_memory._WRITE
+    for sql in sent[:-1]:
+        assert not re.search(r"(INTO|UPDATE) loom\.scope_generations", sql), sql
+        # A judgement locks heads alone (`c`), not the generation it reads.
+        assert re.findall(r"FOR \w+( OF \w+)?", sql) in ([], [" OF c"]), sql
+    tables = "memory_current|memory_revisions|memory_deliveries|idempotency|org_usage_counts"
+    writes = re.compile(rf"(INTO|UPDATE) loom\.({tables})\b")
+    assert [sql for sql in sent if writes.search(sql)] == [pg_memory._WRITE]
+    assert {m[1] for m in writes.findall(pg_memory._WRITE)} == set(tables.split("|"))
+    [args] = conn.writes()
+    assert (args[2], args[17]) == ([5], [6])  # the generation judged; the row's seq
+
+
+@pytest.mark.asyncio
+async def test_a_commit_whose_generation_moved_after_its_judgement_judges_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The commit judged generation 5, the one its admission captured, and another commit
+    took 6 before its write, which wrote nothing. The commit judges again in the same
+    transaction, its heads still locked, checks the gap through 6 and writes its row as
+    revision 7. Fails when a write that missed is taken as done, or when the commit
+    writes again at the generation it judged first."""
+    gaps: list[list[str]] = []
+
+    def gap_check(rows: list[dict[str, Any]]) -> bool:
+        gaps.append([r["memory_id"] for r in rows])
+        return True
+
+    conn = _JudgedConn([5, 6], [False, True])
+    admission = pg_memory.Admission(generations={("o", "n"): 5}, gap_check=gap_check)
+    committed = await _commit_on(monkeypatch, conn, admission=admission)
+    assert [(args[2], args[17]) for args in conn.writes()] == [([5], [6]), ([6], [7])]
+    assert gaps == [["m6"]]
+    assert committed.seqs == [("o", "n", 7)]
+
+
+@pytest.mark.asyncio
+async def test_a_commit_whose_write_keeps_missing_answers_contended_past_the_deadline(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Commits keep landing in the namespace between the judgement and the write: past
+    LOOM_PG_ADMISSION_DEADLINE_MS the commit answers ADMISSION_CONTENDED, each try having
+    judged the newer generation, and nothing written."""
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "pg_admission_deadline_ms", 100)
+    conn = _JudgedConn(itertools.count(5), itertools.repeat(False))
+    started = time.monotonic()
+    with pytest.raises(pg_memory.AdmissionContendedError):
+        await _commit_on(monkeypatch, conn)
+    assert time.monotonic() - started >= 0.1
+    judged = [args[2] for args in conn.writes()]
+    assert len(judged) >= 2 and judged == [[5 + i] for i in range(len(judged))]
 
 
 @pytest.mark.asyncio

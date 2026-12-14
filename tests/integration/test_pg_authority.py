@@ -429,10 +429,10 @@ async def test_a_session_ended_while_its_connection_is_released_keeps_the_blocks
 @pytest.mark.usefixtures("pg_authority")
 async def test_a_set_pins_its_postgres_statement_count(call: Any, org: str, pg_conn: Any) -> None:
     """memory.set reads the head, the policy generations and the namespace's watermark,
-    then commits. The write that creates the key adds its org's usage count, the commit's
-    last statement: one for the commit, whatever the number of heads it adds. A revision
-    changes no count; one that projects entities adds the head read of each of its two
-    graph fences, its probe for rows that restated the replaced value reads the new head
+    then commits: a judgement and one write statement, which also applies the org's usage
+    count when the write creates the key and marks the Idempotency-Key committed. A
+    revision that projects entities adds the head read of each of its two graph fences,
+    its probe for rows that restated the replaced value reads the new head
     (`restates.flag_restaters`), and an Idempotency-Key adds its claim. Each counted write
     waits for the last one's publication, so its commit finds no gap to read. A
     connection's first run of a statement can add the driver's type lookups, and the
@@ -454,9 +454,9 @@ async def test_a_set_pins_its_postgres_statement_count(call: Any, org: str, pg_c
         counts[keyed].append(_pg_statements(r))
     # Write 0 creates the key and every later one revises it.
     created, *revised = counts[False]
-    assert created == 20, counts
-    assert min(revised) == 22, counts
-    assert min(counts[True]) == 28, counts
+    assert created == 15, counts
+    assert min(revised) == 18, counts
+    assert min(counts[True]) == 23, counts
     got = await call("memory.get", {"namespace": ns, "agent": "a", "memory_key": "k"})
     assert got.json()["value"] == "the deploy window is day 9", got.text
     assert got.json()["pinned"] is True, got.text
@@ -1252,10 +1252,12 @@ async def test_two_creators_of_an_absent_key_overlapping_in_the_commit_land_once
     pg_conn: Any, org: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """One creator is held inside its commit, its head written but not committed, until the
-    other waits on a lock. No head row existed to lock: the namespace's generation row
-    (`pg_memory._BUMP`) orders them, so the second's recheck finds the first's head and it
-    starts over into its 409. Without that order the second would find no head, wait at
-    its own head upsert and then write over the first."""
+    other waits on a lock. No head row existed to lock: the namespace's generation row,
+    which a commit's write takes only while it holds the generation the commit judged
+    (`pg_memory._WRITE`), orders them. The second's write waits for the first's, finds the
+    generation moved and writes nothing, and its judgement again finds the first's head
+    and it starts over into its 409. Without that order the second would find no head, wait
+    at its own head upsert and then write over the first."""
     from server.core import pg
     from server.core.hashing import sha256_value
     from server.memory.app.write import handle_memory_set
@@ -1265,16 +1267,16 @@ async def test_two_creators_of_an_absent_key_overlapping_in_the_commit_land_once
     transaction = pg.transaction
     reached, release = asyncio.Event(), asyncio.Event()
 
-    class HeldAfterUpsert:
+    class HeldAfterWrite:
         def __init__(self, conn: Any) -> None:
             self.conn = conn
 
         def __getattr__(self, name: str) -> Any:
             return getattr(self.conn, name)
 
-        async def execute(self, sql: str, *args: Any) -> Any:
-            out = await self.conn.execute(sql, *args)
-            if sql == pg_memory._UPSERT_HEADS and not reached.is_set():
+        async def fetch(self, sql: str, *args: Any) -> Any:
+            out = await self.conn.fetch(sql, *args)
+            if sql == pg_memory._WRITE and not reached.is_set():
                 reached.set()
                 await release.wait()
             return out
@@ -1282,7 +1284,7 @@ async def test_two_creators_of_an_absent_key_overlapping_in_the_commit_land_once
     @contextlib.asynccontextmanager
     async def held_transaction() -> AsyncIterator[Any]:
         async with transaction() as conn:
-            yield HeldAfterUpsert(conn)
+            yield HeldAfterWrite(conn)
 
     async def lock_waits() -> int:
         return await pg_conn.fetchval(
@@ -2348,6 +2350,18 @@ async def _blocked_by(watcher: Any, pid: int) -> int:
     return int(blocked or 0)
 
 
+async def _on_a_refusal_lock(watcher: Any, pid: int) -> int:
+    """A backend waiting on an advisory lock, a refusal lock, that `pid` holds (0 for
+    none)."""
+    await watcher.execute("SELECT pg_stat_clear_snapshot()")
+    blocked = await watcher.fetchval(
+        "SELECT pid FROM pg_locks WHERE locktype = 'advisory' AND NOT granted "
+        "AND $1 = ANY(pg_blocking_pids(pid))",
+        pid,
+    )
+    return int(blocked or 0)
+
+
 async def _commit(row: dict[str, Any], admission: Admission | None = None) -> Committed:
     from server.memory.store import pg_memory
     from server.memory.store.pg_publish import audit_row_for
@@ -2721,14 +2735,12 @@ async def test_an_erasure_waits_on_a_refusal_lock_for_a_commit_then_removes_its_
         holding.tasks.append(asyncio.create_task(steps_pg._erase_once(org, [ns], None)))
     else:
         holding.tasks.append(asyncio.create_task(steps_pg._erase_once(org, None, user)))
-    eraser = await eventually(
-        lambda: _blocked_by(holding.watcher, writer), description="the erasure waits for the commit"
+    # The commit holds the key's head, so a commit of the key the server makes after the
+    # write may queue on it too; the erasure is the one on a refusal lock.
+    await eventually(
+        lambda: _on_a_refusal_lock(holding.watcher, writer),
+        description="the erasure waits for the commit on a refusal lock",
     )
-    on_a_refusal_lock = await holding.watcher.fetchval(
-        "SELECT count(*) FROM pg_locks WHERE pid = $1 AND locktype = 'advisory' AND NOT granted",
-        eraser,
-    )
-    assert on_a_refusal_lock == 1
     await holding.tx.rollback()
     await asyncio.wait_for(asyncio.gather(*holding.tasks), timeout=30)
     assert not await pg_conn.fetchval(
@@ -7570,8 +7582,9 @@ async def test_a_duplicate_is_hidden_by_its_postgres_head_without_a_clickhouse_s
 async def test_a_redaction_waits_for_a_commit_holding_its_namespace(
     call: Any, pg_conn: Any, org: str, holding: Holding
 ) -> None:
-    """A redaction takes the namespace's generation before anything else: while a
-    commit holds it, the redaction waits, so no commit lands between its statements."""
+    """A redaction takes the namespace's generation right after the key's heads, before
+    it changes anything: while a commit holds it, the redaction waits, so no commit lands
+    between its statements."""
     from datetime import UTC, datetime
 
     from server.memory.store import pg_memory

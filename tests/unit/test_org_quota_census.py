@@ -22,7 +22,8 @@ def _function(node: ast.AST, parents: dict[ast.AST, ast.AST]) -> str:
 
 # Under the Postgres authority: every statement that writes or deletes a memory or
 # knowledge head runs in a function that applies its change to the org's usage counters
-# (`usage_counts.apply`), or is listed here with why it needs none.
+# (`usage_counts.apply`, or `usage_counts.settle` on the answer of a statement that
+# carries the counters' CTEs), or is listed here with why it needs none.
 _PG_HEAD_WRITE = re.compile(
     r"(?:INSERT INTO|UPDATE|DELETE FROM)\s+loom\.(?:(?:memory_current|knowledge_heads)\b|\{table\})"
 )
@@ -74,7 +75,9 @@ def pg_head_writes(root: Path = SERVER) -> dict[tuple[str, str], bool]:
             while not isinstance(outer, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 outer = parents[outer]
             body = ast.get_source_segment(source, outer) or ""
-            found[(str(path.relative_to(root)), fn)] = "usage_counts.apply(" in body
+            found[(str(path.relative_to(root)), fn)] = any(
+                f"usage_counts.{applies}(" in body for applies in ("apply", "settle")
+            )
     return found
 
 
@@ -83,7 +86,7 @@ def test_every_postgres_head_write_applies_its_usage_change() -> None:
     unapplied = {site for site, applied in found.items() if not applied}
     assert unapplied == set(PG_SITES)
     assert {site for site, applied in found.items() if applied} == {
-        ("memory/store/pg_memory.py", "commit_versions"),
+        ("memory/store/pg_memory.py", "_write"),
         ("knowledge/store/pg_documents.py", "commit"),
         ("knowledge/store/pg_documents.py", "drop_unbacked"),
         ("knowledge/store/pg_documents.py", "drop_version"),

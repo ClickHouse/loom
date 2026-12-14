@@ -154,11 +154,12 @@ provider mutation, then reuses bulk row preparation, blacklist checks, sensitivi
 provenance and policy admission. It runs no embedding, identity deduplication, entity
 resolution or semantic supersession. Any refused entry aborts the entire batch.
 
-The commit checks absence again while holding the authority's generation and head
-locks. Heads, revision rows, hash-only audit rows, delivery obligations and the bound
-idempotency result commit together. A competing writer that creates one key refuses
-the complete append. Ordinary `memory.bulk_set` keeps its per-entry verdicts and
-identity deduplication; its partial selection is unsuitable for native history.
+The commit checks absence again under the authority's head locks, and again whenever
+another commit lands in the namespace before its write. Heads, revision rows, hash-only
+audit rows, delivery obligations and the bound idempotency result commit together. A
+competing writer that creates one key refuses the complete append. Ordinary
+`memory.bulk_set` keeps its per-entry verdicts and identity deduplication; its partial
+selection is unsuitable for native history.
 
 Publication follows the commit. `PUBLICATION_PENDING` means the batch is committed and
 its remaining delivery belongs to the delivery worker. A replay of that request's
@@ -534,7 +535,7 @@ sequenceDiagram
     W->>W: embed
     W->>C: peer scan (nearest vectors)
     W->>P: the peers' heads, then the verdict
-    W->>P: commit: refusal locks, erasure and refusal checks, generation lock, gap check, head recheck, head + revision + delivery + idempotency
+    W->>P: commit: refusal locks, erasure and refusal checks, judge (generations, heads), gap check, head recheck, guarded write (generation, head, revision, delivery, idempotency)
     P-->>W: committed (seq, lease token 1)
     W->>B: rows, audit rows, search document (the write answers)
     B->>C: one insert per table for every commit queued
@@ -578,9 +579,11 @@ sequenceDiagram
    (the namespaces' refusal locks and the users' `user_erasure` locks, tried together in
    one statement; then the users' refusal locks, sorted, shared except a forget's user
    scope, which it takes exclusively; then the policy scopes' advisory locks, sorted and
-   shared; then generation rows by `(org, scope)`; then heads by key; then deliveries by
+   shared; then heads by key; then generation rows by `(org, scope)`; then deliveries by
    seq; then the idempotency key's row; then the orgs' `loom.org_usage_counts` rows by
-   org). The namespace and `user_erasure` locks are not waited for: only an erasure page
+   org). The generation rows and every lock after them are taken by the commit's one
+   write statement (below), so the COMMIT is the only round trip a commit makes holding
+   them. The namespace and `user_erasure` locks are not waited for: only an erasure page
    takes them exclusively, and while one holds or waits for one of them the commit
    answers 503 POSTGRES_UNAVAILABLE at once (`refusals.RefusalLocked`). No commit takes
    the organization's refusal lock: erasure pages order among themselves on it
@@ -590,56 +593,66 @@ sequenceDiagram
      takes them exclusively, after the commits holding them and before the ones queued
      behind it), then their generations are read, in a statement of their own, and
      compared: a change since the capture sends the write back to its check;
-   - before the namespace generation is taken, which every commit to the namespace
-     queues on: a row of a memory erased since its read answers 404
+   - before the commit judges (below): a row of a memory erased since its read answers 404
      ([erasure](#erasure)), then a verdict that links one sends the write back to its
      check. The refused-value check reads here too and its answer is held
      (`pg_memory._held_refusal`): 503 for an unfinished erasure that may reach the
      namespace, else 422 `forgotten` for a value a forget or an erasure refused. A
-     commit that holds an answer takes no generation and checks no gap: it locks its
-     heads, is admitted over them (below) and is then told the held answer, before the
+     commit that holds an answer takes no generation and checks no gap: it judges, is
+     admitted over the heads it locked (below) and is then told the held answer, before the
      head recheck, so a write the review rule forbids answers the rule's 403 whether or
      not its value is refused, as `checked_write` orders the two under the ClickHouse
      authority. An erasure's Postgres step and a forget take the refusal locks
      exclusively before they write what these reads see, so those locks order the reads
-     and no generation lock is needed;
-   - the namespace generation is advanced by the number of rows, which locks it; when
-     it had moved past the captured one, the rows committed in the gap are read in
-     this transaction and the admission's gap check runs on them
-     ([admission](#admission-under-concurrency));
-   - each written key's head is locked and rechecked against the row the write read: never a
-     delete, a pin, a lock, a status or a redaction the write did not see. A `memory.set` or
-     `memory.bulk_set` that found no live row is held to the tombstone it read, if any: a
-     tombstone since, which its version would land under, sends it back. A plain write of
-     either op may find a newer value there: of two unconditional writes of a key, the newer
-     version wins, as in ClickHouse. A write of either op that restates a pinned row with no
-     `if_match_sha256` (a pin or a plain write) keeps the pin and is held to the value and
-     pin it read, so restatements do not refuse each other. A `memory.set` with
-     `if_match_sha256`, a pin of either op that changes the value or adds the pin, and every
-     write that commits over the heads it read (`insert_versions_over_heads`: a revision, a
-     delete, an unpin, an Undo and the conflict resolver among them) are held to that very
-     version (compare-and-set). A writer of `insert_versions_over_heads` that read no head
-     is held only to there being no live head, so a tombstone committed since does not send
-     it back. When the recheck fails, a `memory.set` or `memory.bulk_set` starts over, a
-     `memory.delete_version` handles it as [lifecycle](memory-architecture.md#lifecycle)
-     describes, and any other write answers 503 `ADMISSION_CONTENDED`;
+     and need no generation row;
+   - the commit judges in one statement (`pg_memory._JUDGE`): it reads each namespace's
+     generation at the statement's snapshot, with no row lock, and locks each written
+     key's head in key order. A locked head is its newest version, so it is at least as
+     new as the generations read. When a generation had moved past the captured one, the
+     rows committed in the gap are read in this transaction and the admission's gap check
+     runs on them ([admission](#admission-under-concurrency));
+   - each written key's head, locked by the judgement, is rechecked against the row the
+     write read: never a delete, a pin, a lock, a status or a redaction the write did not
+     see. A `memory.set` or `memory.bulk_set` that found no live row is held to the
+     tombstone it read, if any: a tombstone since, which its version would land under, sends
+     it back. A plain write of either op may find a newer value there: of two unconditional
+     writes of a key, the newer version wins, as in ClickHouse. A write of either op that
+     restates a pinned row with no `if_match_sha256` (a pin or a plain write) keeps the pin
+     and is held to the value and pin it read, so restatements do not refuse each other. A
+     `memory.set` with `if_match_sha256`, a pin of either op that changes the value or adds
+     the pin, and every write that commits over the heads it read
+     (`insert_versions_over_heads`: a revision, a delete, an unpin, an Undo and the conflict
+     resolver among them) are held to that very version (compare-and-set). A writer of
+     `insert_versions_over_heads` that read no head is held only to there being no live
+     head, so a tombstone committed since does not send it back. When the recheck fails, a
+     `memory.set` or `memory.bulk_set` starts over, a `memory.delete_version` handles it as
+     [lifecycle](memory-architecture.md#lifecycle) describes, and any other write answers
+     503 `ADMISSION_CONTENDED`;
    - with these rechecks, the compare-and-set orders a conditional `memory.set`, a pin and
      a `memory.delete_version` (its tombstone, and a row it copies back above it only over
      that tombstone) against the other writes of the key. They also hold the key's lock,
      which an older build relies on during a rolling upgrade ([rolling-upgrade rule
      151](rolling-upgrades.md#the-rules)). A key with no head has no row to lock, and its
-     writers are ordered by the namespace's generation row lock taken above. A delete of
-     `memory.apply` is a `memory.delete` held to the version the call resolved: the recheck
-     is its whole check, so it takes no key lease and owes no `memory.delete_version` check;
+     writers are ordered by the namespace's generation row, which a write takes only at
+     the generation its commit judged (below). A delete of `memory.apply` is a
+     `memory.delete` held to the version the call resolved: the recheck is its whole
+     check, so it takes no key lease and owes no `memory.delete_version` check;
    - before that recheck, the rows are admitted over the locked heads
      (`admission.admit`): the pending-content permit, then the namespace's review rule
      read before the transaction, which refuses new shared content from a writer who is
      not a person with 403 `AUTH_INSUFFICIENT`, then the required suite's answer read
      before the transaction, which refuses new served content under a covered key with
      409 `CHECKS_REQUIRED` and nothing committed;
-   - the heads are upserted, the revisions and their deliveries inserted, and the
-     idempotency key, if any, marked `committed` with the revisions, under its lease
-     token.
+   - one statement (`pg_memory._WRITE`) locks each namespace's generation row where it
+     still holds the judged generation and, only when every one does, advances them by
+     the number of rows, upserts the heads, inserts the revisions and their deliveries,
+     marks the idempotency key, if any, `committed` with the revisions under its lease
+     token, and adds each org's change in live heads to `loom.org_usage_counts`
+     ([usage](org-quotas.md#usage)). When a commit landed in one of the namespaces since
+     the judgement, the statement writes nothing and the commit judges again in the same
+     transaction, its heads still locked; a generation row the statement found moved
+     after waiting on it stays locked, so the next write cannot miss. A commit still
+     missing after `LOOM_PG_ADMISSION_DEADLINE_MS` answers 503 `ADMISSION_CONTENDED`.
 
    Four writers of what those reads see take no refusal lock: registering an erasure, its
    ClickHouse capture (`erasure.store.refusals._capture_source`), the copy back from the
@@ -929,12 +942,14 @@ predicate evaluated in ClickHouse. Loom tracks it with generations:
   generation it captured is newer than the process's copy covers, or the copy is past
   its TTL, and reads no `loom.blacklist_version` watermark.
 
-When the namespace generation moved, the gap (the revisions committed after the
-captured one) is examined inside the commit, which holds the generation lock, so no
-commit can join it meanwhile. A seq missing from the gap was erased, or was an
-erasure's own advance of the generation, and has nothing left to be a peer; a verdict
-that links the written row to a memory an erasure removed (its canonical, a conflict)
-is refused at commit and reached again on peers read anew, whatever the gap:
+When the namespace generation moved, the gap (the revisions committed after the captured
+one) is examined inside the commit, through the generation the commit judged: a commit
+that joins the gap later moves the generation again, and the commit's write, which takes
+the generation row only at the judged generation, writes nothing and judges again. A seq
+missing from the gap was erased, or was an erasure's or a redaction's own advance of the
+generation, and has nothing left to be a peer; a verdict that links the written row to a
+memory an erasure removed (its canonical, a conflict) is refused at commit and reached
+again on peers read anew, whatever the gap:
 
 - a row that cannot be a peer is ruled out: another memory type, the writer's own key
   (rechecked under its head lock), the key a `memory.move` renames, a row not live or
@@ -1412,8 +1427,9 @@ that commit wrote in the erased scope. A user's page takes, before the user's ow
 the consolidated rows those rows fed in their own namespace, so a user row leaves in the
 same page as its summaries: a later page finds a summary only through the keys the user
 still holds. Each page then advances the generation of every namespace it removes rows
-from, so an admission that captured the old one checks the gap again, and a redaction
-waits on it. It moves the audit rows ClickHouse does not have yet to
+from, after locking the page's heads, in a commit's lock order, so an admission that
+captured the old one checks the gap again, a commit that judged it judges again, and a
+redaction waits on it. It moves the audit rows ClickHouse does not have yet to
 `loom.audit_outbox`, deletes the page's [usage counters](#usage-counters), journal rows,
 staged vectors, redaction rows, revisions (and with them their deliveries) and heads,
 then the [content key](#content-keys) of each of its memories that no head or revision
@@ -1706,16 +1722,17 @@ that wait, which with the default settings reaches about 80 s past the lease of 
 publisher that held a delivery of the key, the 30 s delivery lease included when the
 delivery worker held it.
 
-A redaction takes the namespace's generation lock before anything else (it takes no
-refusal lock), so no commit lands between its statements, and acts on the key of the
-version it names (a namespace restored from another, or into itself under another agent,
-keeps the memory's id under other keys and fresh versions). It checks the key's live head
-again inside its transaction, under the head's row lock, with the locks it checks: a head
-written or restored since answers 503. A write that rechecks the head it read treats a
+A redaction (it takes no refusal lock) acts on the key of the version it names (a namespace
+restored from another, or into itself under another agent, keeps the memory's id under other
+keys and fresh versions). It locks the key's heads, as a commit does, and checks the key's
+live head again inside its transaction, under the head's row lock, with the locks it checks:
+a head written or restored since answers 503. It then advances the namespace's generation,
+before it changes anything, so no commit lands between its statements, and a commit that
+judged the namespace before it judges again. A write that rechecks the head it read treats a
 redaction since as a moved head: `memory.set`, `memory.bulk_set` and `memory.clear` start
 over from the scrubbed head, and `memory.update_by_id` answers 503 `ADMISSION_CONTENDED`,
-its retry reading the scrubbed head. A scrubbed head keeps its content hash, and search
-does not serve it until it is written again; a new value written over it is not redacted.
+its retry reading the scrubbed head. A scrubbed head keeps its content hash, and search does
+not serve it until it is written again; a new value written over it is not redacted.
 
 A delete, a restore and every copy writer copy the head they read, so the versions of
 the key right after the redacted one carry its text until the key holds other text (a
@@ -2450,11 +2467,11 @@ pass ([how it is measured](../benchmarks/results.md#namespace-write-contention))
 control runs the same profile under the ClickHouse authority, judged without the lock-wait
 bar, since that authority's writes wait on KeeperMap fences, not on Postgres rows. A wait
 over 200 ms on `scope_generations` or `memory_current` is a commit queued behind another's
-generation row or heads: a commit advances its namespace's generation before it locks its
-heads, so one held by a search-document send keeps the namespace's other commits waiting.
-One on `org_usage_counts` is a commit queued behind another's counter row: the row is one of
-its organization's 16 and is held to the end of the commit, so the commits of every
-namespace of the organization can wait on it. A 503 or an `ADMISSION_CONTENDED` is a write
+generation row or heads: a commit takes its namespace's generation row in its last
+statement, so a wait on it lasts one statement and a COMMIT, and one on a head lasts the
+commit holding it. One on `org_usage_counts` is a commit queued behind another's counter
+row: the row is one of its organization's 16 and is held to the end of the commit, so the
+commits of every namespace of the organization can wait on it. A 503 or an `ADMISSION_CONTENDED` is a write
 refused under load that a caller has to retry.
 
 The write-contention gate bars no latency. A forget keeps out every write its refusal

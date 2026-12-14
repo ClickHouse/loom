@@ -69,9 +69,10 @@ def _raises_of(node: ast.AST, name: str) -> list[ast.Raise]:
 def test_both_commit_functions_admit_before_they_tell_a_refused_value() -> None:
     """Fails when a commit function tells what the refused-value check answers before
     its admission, so a writer the review rule turns away learns what the namespace
-    refuses; or when the Postgres one makes the check's reads after it took its
-    namespaces' generations, which every commit to them queues on, takes them for a
-    commit that holds a refusal, or records refusals before it raised that answer."""
+    refuses; or when the Postgres one makes the check's reads after it judged its heads,
+    writes its rows (and takes its namespaces' generations, which only its write
+    statement does) for a commit that holds a refusal, or records refusals before it
+    raised that answer."""
     checked_write = function(WRITE_FENCE, "checked_write")
     (told,) = calls(checked_write, "check_clickhouse")
     assert calls(checked_write, "admit")[0].lineno < told.lineno
@@ -81,23 +82,18 @@ def test_both_commit_functions_admit_before_they_tell_a_refused_value() -> None:
     assert len(calls(function(PG_MEMORY, "_held_refusal"), "check_postgres")) == 1
     (stale,) = calls(commit_versions, "_refuse_stale_rows")
     (read,) = calls(commit_versions, "_held_refusal")
-    (advance,) = calls(commit_versions, "_advance")
-    taker = function(PG_MEMORY, "_advance")
+    (judge,) = calls(commit_versions, "_judge")
+    (write,) = calls(commit_versions, "_write")
+    taker = function(PG_MEMORY, "_write")
     module = ast.parse(PG_MEMORY.read_text())
-    bumps = [c.lineno for c in calls(module, "fetch") if ast.unparse(c.args[0]) == "_BUMP"]
-    assert len(bumps) == 1 and taker.lineno < bumps[0] <= (taker.end_lineno or 0), (
-        "a generation is taken outside _advance"
+    writes = [c.lineno for c in calls(module, "fetch") if ast.unparse(c.args[0]) == "_WRITE"]
+    assert len(writes) == 1 and taker.lineno < writes[0] <= (taker.end_lineno or 0), (
+        "a generation is taken outside _write"
     )
-    (taken,) = [
-        n
-        for n in ast.walk(commit_versions)
-        if isinstance(n, ast.IfExp) and isinstance(n.body, ast.Await) and n.body.value is advance
-    ]
-    assert ast.unparse(taken.test) == "refused is None"
     (admission,) = calls(commit_versions, "admit")
     (raised,) = _raises_of(commit_versions, "refused")
     (recorded,) = calls(commit_versions, "record_postgres")
-    order = [stale, read, advance, admission, raised, recorded]
+    order = [stale, read, judge, admission, raised, recorded, write]
     assert [n.lineno for n in order] == sorted(n.lineno for n in order)
     held = next(
         n
@@ -129,8 +125,8 @@ class _Conn:
                 rows.append({"units": -1, "erasure_type": "namespace", "erasure_value": "ns"})
             return rows
         if "loom.memory_current c" in sql:
-            return [{**self.head, "row": self.head}]
-        return [{"org": "o", "scope": "ns", "generation": 5}]
+            return [{**self.head, "row": self.head, "generations": [5]}]
+        return [{"written": True, "idempotency_held": False, "org": None}]
 
     async def fetchval(self, sql: str, *args: Any) -> bool:
         self.sent.append(sql)
@@ -174,7 +170,13 @@ async def _commit(
 
 def _wrote(sent: list[str]) -> list[str]:
     """The statements of `sent` that write: a row, or a generation's advance."""
-    return [sql for sql in sent if sql.lstrip().startswith(("INSERT", "UPDATE", "DELETE"))]
+    from server.memory.store import pg_memory
+
+    return [
+        sql
+        for sql in sent
+        if sql.lstrip().startswith(("INSERT", "UPDATE", "DELETE")) or sql == pg_memory._WRITE
+    ]
 
 
 @pytest.mark.parametrize("answer", ["refused", "erasure"])
@@ -184,8 +186,8 @@ async def test_a_postgres_commit_tells_the_review_rule_before_a_refused_value(
     """A write that earns the review rule's refusal and the refused-value check's (a
     value a deletion refused, 422; an unfinished erasure of the namespace, 503). Fails
     when the writer who is not a person is told the check's answer, when a person is
-    not, when the check is skipped, when its reads come after the generation is taken,
-    or when either refused commit takes a generation or stores a row."""
+    not, when the check is skipped, when its reads come after the heads are judged, or
+    when either refused commit takes a generation or stores a row."""
     from server.core.errors import AuthInsufficientError, BackendUnavailableError, ValidationError
     from server.memory.store import pg_memory
 
@@ -193,23 +195,18 @@ async def test_a_postgres_commit_tells_the_review_rule_before_a_refused_value(
         return next(i for i, sql in enumerate(sent) if part in sql)
 
     # A person's commit the check passes stores its rows through the same statements,
-    # the check's reads before the generation and the heads after it.
+    # the check's reads before the judgement and the write, its last statement, after it.
     sent, raised = await _commit(monkeypatch, "human:alice")
     assert raised is None
-    assert (
-        _first(sent, "loom.memory_refusals")
-        < sent.index(pg_memory._BUMP)
-        < sent.index(pg_memory._LOCK_HEADS)
-        < sent.index(pg_memory._UPSERT_HEADS)
-        < sent.index(pg_memory._INSERT_REVISIONS)
-    )
+    assert _first(sent, "loom.memory_refusals") < sent.index(pg_memory._JUDGE)
+    assert sent.index(pg_memory._JUDGE) < sent.index(pg_memory._WRITE) == len(sent) - 1
 
     found = {answer: True}
     sent, raised = await _commit(monkeypatch, "process:bot", **found)
     assert isinstance(raised, AuthInsufficientError), raised
     assert raised.extra == {"reason": "review_required"}
     assert _wrote(sent) == []
-    assert _first(sent, "loom.memory_refusals") < sent.index(pg_memory._LOCK_HEADS)
+    assert _first(sent, "loom.memory_refusals") < sent.index(pg_memory._JUDGE)
 
     sent, raised = await _commit(monkeypatch, "human:alice", **found)
     if answer == "refused":
@@ -218,7 +215,7 @@ async def test_a_postgres_commit_tells_the_review_rule_before_a_refused_value(
     else:
         assert isinstance(raised, BackendUnavailableError), raised
     assert _wrote(sent) == []
-    assert pg_memory._LOCK_HEADS in sent, "the answer was told before the heads were judged"
+    assert pg_memory._JUDGE in sent, "the answer was told before the heads were judged"
 
 
 def test_nothing_but_admit_calls_enforce_review() -> None:
