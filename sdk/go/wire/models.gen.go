@@ -21167,8 +21167,15 @@ type UpstreamFlag struct {
 	More      *int64 `json:"more,omitempty"`
 }
 
-// UsageBill is a model used by Loom operations.
-type UsageBill struct {
+// UsageLaw is a model used by Loom operations.
+type UsageLaw struct {
+	ReadStatementUs float64 `json:"read_statement_us"`
+	ReadMibUs       float64 `json:"read_mib_us"`
+	InsertUs        float64 `json:"insert_us"`
+}
+
+// UsageLines is a model used by Loom operations.
+type UsageLines struct {
 	ClickhouseCompute *float64 `json:"clickhouse_compute,omitempty"`
 	ClickhouseStorage *float64 `json:"clickhouse_storage,omitempty"`
 	Postgres          *float64 `json:"postgres,omitempty"`
@@ -21180,9 +21187,9 @@ type UsageBill struct {
 
 // UsageMonthInput is the request to usage.month.
 type UsageMonthInput struct {
-	Month string              `json:"month"`
-	Orgs  *[]string           `json:"orgs,omitempty"`
-	Bill  Optional[UsageBill] `json:"bill,omitempty"`
+	Month string               `json:"month"`
+	Orgs  *[]string            `json:"orgs,omitempty"`
+	Bill  Optional[UsageLines] `json:"bill,omitempty"`
 }
 
 // UsageMonthOutput is the response from usage.month.
@@ -21195,7 +21202,9 @@ type UsageMonthOutput struct {
 	Cell                    string             `json:"cell"`
 	StoreShares             bool               `json:"store_shares"`
 	Note                    *string            `json:"note,omitempty"`
+	Law                     Optional[UsageLaw] `json:"law,omitempty"`
 	UnattributedCPUFraction float64            `json:"unattributed_cpu_fraction"`
+	FallbackLines           *[]string          `json:"fallback_lines,omitempty"`
 	PartialHours            []string           `json:"partial_hours"`
 	Unproven                []string           `json:"unproven"`
 	Orgs                    []UsageOrg         `json:"orgs"`
@@ -21203,11 +21212,12 @@ type UsageMonthOutput struct {
 
 // UsageOrg is a model used by Loom operations.
 type UsageOrg struct {
-	Org           string             `json:"org"`
-	Meters        map[string]int64   `json:"meters"`
-	ModelSpendUsd float64            `json:"model_spend_usd"`
-	Shares        map[string]float64 `json:"shares"`
-	Dollars       map[string]float64 `json:"dollars"`
+	Org           string               `json:"org"`
+	Meters        map[string]int64     `json:"meters"`
+	ModelSpendUsd float64              `json:"model_spend_usd"`
+	Shares        map[string]float64   `json:"shares"`
+	Dollars       Optional[UsageLines] `json:"dollars,omitempty"`
+	TotalUsd      Optional[float64]    `json:"total_usd,omitempty"`
 }
 
 // UsageRung is a model used by Loom operations.

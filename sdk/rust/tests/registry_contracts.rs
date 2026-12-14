@@ -8474,6 +8474,16 @@ fn usage_month() {
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "usage.month:note"
     );
+    assert_eq!(
+        encoded["law"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "usage.month:law"
+    );
+    assert_eq!(
+        encoded["fallback_lines"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "usage.month:fallback_lines"
+    );
 }
 #[test]
 fn insights_query() {

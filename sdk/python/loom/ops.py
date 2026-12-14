@@ -33868,11 +33868,11 @@ class UiVitalsOutput(TypedDict, total=False):
 class UsageMonthInput(TypedDict, total=False):
     month: Required[str]
     orgs: NotRequired[list[str]]
-    bill: NotRequired[Optional["UsageBill"]]
+    bill: NotRequired[Optional["UsageLines"]]
 
 
-class UsageBill(TypedDict, total=False):
-    "The cell's invoice for the month, in dollars, one figure a line."
+class UsageLines(TypedDict, total=False):
+    "Dollars on each line of a cell's bill: the cell's invoice in `bill`, an org's share"
 
     clickhouse_compute: NotRequired[float]
     clickhouse_storage: NotRequired[float]
@@ -33886,7 +33886,7 @@ class UsageBill(TypedDict, total=False):
 class UsageMonthBody(TypedDict, total=False):
     month: Required[str]
     orgs: NotRequired[list[str]]
-    bill: NotRequired[Optional["UsageBill"]]
+    bill: NotRequired[Optional["UsageLines"]]
 
 
 class UsageMonthOutput(TypedDict, total=False):
@@ -33894,10 +33894,20 @@ class UsageMonthOutput(TypedDict, total=False):
     cell: Required[str]
     store_shares: Required[bool]
     note: NotRequired[str]
+    law: NotRequired[Optional["UsageLaw"]]
     unattributed_cpu_fraction: Required[float]
+    fallback_lines: NotRequired[list[str]]
     partial_hours: Required[list[str]]
     unproven: Required[list[str]]
     orgs: Required[list["UsageOrg"]]
+
+
+class UsageLaw(TypedDict, total=False):
+    "The residual law an answer's ClickHouse compute shares were computed with: server"
+
+    read_statement_us: Required[float]
+    read_mib_us: Required[float]
+    insert_us: Required[float]
 
 
 class UsageOrg(TypedDict, total=False):
@@ -33905,7 +33915,8 @@ class UsageOrg(TypedDict, total=False):
     meters: Required[dict[str, int]]
     model_spend_usd: Required[float]
     shares: Required[dict[str, float]]
-    dollars: Required[dict[str, float]]
+    dollars: NotRequired[Optional["UsageLines"]]
+    total_usd: NotRequired[Optional[float]]
 
 
 class WebhookDeliveriesInput(TypedDict, total=False):

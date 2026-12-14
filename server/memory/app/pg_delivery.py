@@ -953,9 +953,9 @@ async def _publish_marked(claims: list[Claimed], run: _Pass, *, stub: bool = Fal
     run.running -= keys
     if run.worker and landed:
         # A lane's statements name no org: usage_cost_rollup splits their ClickHouse work
-        # by each org's published revisions.
+        # in an hour by each org's revisions published in it.
         for org, n in Counter(c.org for c in claims).items():
-            usage_meter.add(org, usage_meter.PUB_ROWS, n)
+            usage_meter.count_published(org, n)
     return landed
 
 

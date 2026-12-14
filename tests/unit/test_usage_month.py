@@ -12,7 +12,7 @@ from server.auth.context import set_current_auth
 from server.auth.jwt import mint_token, verify_token
 from server.core import pg
 from server.core.errors import AuthInsufficientError, ValidationError
-from server.insights.api.models_usage import UsageBill, UsageMonthInput
+from server.insights.api.models_usage import UsageLines, UsageMonthInput
 from server.insights.api.ops_usage import usage_month
 from server.insights.app import usage as handler
 from server.insights.domain import usage_cost as uc
@@ -32,6 +32,8 @@ ROWS = [
     {"org": "a", "meter": uc.HELD_PG, "value": 10, "rolled": []},
     {"org": "a", "meter": "requests.read", "value": 3, "rolled": []},
     {"org": "a", "meter": "provider.cost_nano_usd", "value": 2_500_000_000, "rolled": []},
+    {"org": "a", "meter": "pub.rows.00", "value": 5, "rolled": []},
+    {"org": "a", "meter": "pub.rows.13", "value": 2, "rolled": []},
     {"org": "b", "meter": uc.CPU, "value": 1000, "rolled": []},
     {"org": "b", "meter": uc.HELD_PG, "value": 30, "rolled": []},
     {"org": "b", "meter": "requests.read", "value": 1, "rolled": []},
@@ -97,23 +99,31 @@ async def test_postgres_mode_answers_each_orgs_shares_and_dollars(
         usage_cost_ch_read_mib_us=0.0,
         usage_cost_ch_insert_us=0.0,
     )
-    bill = UsageBill(clickhouse_compute=100.0, postgres=40.0, loom_web=8.0)
+    bill = UsageLines(clickhouse_compute=100.0, postgres=40.0, loom_web=8.0, bucket=4.0)
     out = await handler.handle_usage_month(UsageMonthInput(month="2026-03", bill=bill))
     assert read == [(date(2026, 3, 1), date(2026, 4, 1), [])]
     assert out.store_shares and not out.note
+    assert out.law is not None and out.law.read_mib_us == 0.0
     assert [o.org for o in out.orgs] == ["a", "b"]
     a, b = out.orgs
     assert a.shares["clickhouse_compute"] == pytest.approx(0.75)
     assert a.shares["postgres"] == pytest.approx(0.25)
     assert a.shares["loom_web"] == pytest.approx(0.75)
     assert a.model_spend_usd == pytest.approx(2.5)
-    assert a.dollars["clickhouse_compute"] == pytest.approx(75.0)
-    assert a.dollars["postgres"] == pytest.approx(10.0)
-    assert a.dollars["model_spend"] == pytest.approx(2.5)
-    assert a.dollars["total"] == pytest.approx(75.0 + 10.0 + 6.0 + 2.5)
+    assert a.dollars is not None and b.dollars is not None
+    assert a.dollars.clickhouse_compute == pytest.approx(75.0)
+    assert a.dollars.postgres == pytest.approx(10.0)
+    # no gauge of the bucket: it goes by ClickHouse compute
+    assert out.fallback_lines == ["clickhouse_storage", "loom_workers", "bucket"]
+    assert a.dollars.bucket == pytest.approx(3.0)
+    assert a.total_usd == pytest.approx(75.0 + 10.0 + 6.0 + 3.0 + 2.5)
     # every line adds up to the bill
     for line in uc.LINES:
-        assert a.dollars[line] + b.dollars[line] == pytest.approx(getattr(bill, line))
+        assert getattr(a.dollars, line) + getattr(b.dollars, line) == pytest.approx(
+            getattr(bill, line)
+        )
+    # the hourly published revisions answer as one meter
+    assert a.meters["pub.rows"] == 7 and "pub.rows.00" not in a.meters
     assert out.unattributed_cpu_fraction == pytest.approx(0.5)
     # 00:00 was rolled up; 01:00 and 02:00 are due and missing; 03:00 is not yet due
     assert out.partial_hours == ["2026-03-01T01:00:00Z", "2026-03-01T02:00:00Z"]
@@ -137,18 +147,18 @@ async def test_clickhouse_only_answers_the_request_and_spend_meters(
     read: list[Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(pg, "enabled", lambda: False)
-    bill = UsageBill(clickhouse_compute=100.0)
+    bill = UsageLines(clickhouse_compute=100.0)
     out = await handler.handle_usage_month(UsageMonthInput(month="2026-03", bill=bill))
     assert not out.store_shares and out.note == handler.CH_ONLY_NOTE
-    assert out.partial_hours == [] and out.unproven == []
-    assert out.unattributed_cpu_fraction == 0.0
+    assert out.partial_hours == [] and out.unproven == [] and out.fallback_lines == []
+    assert out.unattributed_cpu_fraction == 0.0 and out.law is None
     a = out.orgs[0]
     assert a.meters["requests.read"] == 3 and a.model_spend_usd == pytest.approx(2.5)
     assert a.shares == {}
-    assert a.dollars == {"model_spend": pytest.approx(2.5), "total": pytest.approx(2.5)}
+    assert a.dollars is None and a.total_usd is None
 
 
 async def test_no_bill_answers_no_dollars(read: list[Any], monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(pg, "enabled", lambda: True)
     out = await handler.handle_usage_month(UsageMonthInput(month="2026-03"))
-    assert all(o.dollars == {} for o in out.orgs)
+    assert all(o.dollars is None and o.total_usd is None for o in out.orgs)

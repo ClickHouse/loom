@@ -1,8 +1,9 @@
 """The statements behind each org's cost (server/insights/store/usage.py) on a live
-ClickHouse: an hour of query_log grouped by the quota key's org, the query tag and an
-insert's table; merges by table; the rollup's marks and the month read; each org's bytes
-in ClickHouse and in the document bucket. Under the Postgres authority, each org's bytes
-in Postgres, on a database of the test's own."""
+ClickHouse: an hour of query_log grouped by the quota key's org, the query tag and the
+table an insert names, its materialized views' targets credited to its writers; merges by
+table; the rollup's marks and the month read; each org's bytes in ClickHouse and in the
+document bucket. Under the Postgres authority, each org's bytes in Postgres, on a
+database of the test's own."""
 
 from __future__ import annotations
 
@@ -15,6 +16,7 @@ import pytest
 
 from server.core import pg
 from server.core.ch import CHClient, quota_key_var, set_query_tag
+from server.core.ch_writes import async_insert_settings
 from server.insights.domain import usage_cost
 from server.insights.store import usage
 from server.settings import settings
@@ -71,6 +73,48 @@ async def test_an_hours_statements_group_by_org_tag_and_table(ch: CHClient, prob
     assert (insert.inserts, insert.written_rows) == (1, 3)
     assert sum(r.reads for r in mine) >= 1
     assert sum(r.reads for r in rows if r.kind == usage_cost.LANE) >= 1
+
+
+@pytest.fixture
+async def viewed(ch: CHClient) -> AsyncIterator[tuple[str, str]]:
+    """A private table with an `org` column and a materialized view that copies it into a
+    second one: (the table, the view's target)."""
+    name = f"loom.usage_probe_{uuid.uuid4().hex[:12]}"
+    source, target, view = name, f"{name}_dst", f"{name}_mv"
+    await ch.execute(f"CREATE TABLE {source} (org String, n UInt64) ENGINE = MergeTree ORDER BY n")
+    await ch.execute(f"CREATE TABLE {target} (org String, n UInt64) ENGINE = MergeTree ORDER BY n")
+    await ch.execute(f"CREATE MATERIALIZED VIEW {view} TO {target} AS SELECT org, n FROM {source}")
+    try:
+        yield source, target
+    finally:
+        for table in (view, target, source):
+            await ch.execute(f"DROP TABLE IF EXISTS {table}")
+
+
+@pytest.mark.lite_differs("chDB keeps no query_log and sends no quota key")
+async def test_an_insert_through_a_view_counts_under_its_table_and_credits_the_target(
+    ch: CHClient, viewed: tuple[str, str]
+) -> None:
+    source, target = viewed
+    sync, waited = unique_org("usage-view"), unique_org("usage-view")
+    lo = datetime.now(UTC) - timedelta(minutes=1)
+    _as(sync, "usage_probe")
+    await ch.insert(source, [{"org": sync, "n": i} for i in range(3)])
+    _as(waited, "usage_probe")
+    await ch.insert(source, [{"org": waited, "n": 9}], async_insert_settings())
+    _as("", "")
+    await ch.execute("SYSTEM FLUSH LOGS query_log")
+
+    rows = await usage.read_log(ch, lo, datetime.now(UTC) + timedelta(minutes=1), lane="pg_lanes")
+    sources = await usage.view_sources(ch)
+
+    by_org = {r.org: r for r in rows if r.org in (sync, waited) and r.table}
+    # each insert under the table it names, its view's rows counted once, never twice
+    assert (by_org[sync].table, by_org[sync].written_rows) == (source, 6)
+    assert (by_org[waited].table, by_org[waited].written_rows) == (source, 2)
+    assert sources[target] == [source]
+    meters = usage_cost.allocate(rows, {target: 800.0}, {}, sources)
+    assert meters[sync][usage_cost.CPU] >= 600 and meters[waited][usage_cost.CPU] >= 200
 
 
 @pytest.mark.lite_differs("chDB keeps no part_log")

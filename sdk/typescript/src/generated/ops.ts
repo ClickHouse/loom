@@ -18846,7 +18846,7 @@ export interface UiVitalsOutput {
   route?: string;
 }
 
-export interface UsageBill {
+export interface UsageLines {
   /** ClickHouse compute. */
   clickhouse_compute?: number;
   /** ClickHouse storage. */
@@ -18869,7 +18869,16 @@ export interface UsageMonthInput {
   /** The orgs to answer for; empty answers every org with meter rows in the month. A share is always of the whole cell's line. */
   orgs?: string[];
   /** The cell's invoice lines, to answer each org's dollars. */
-  bill?: UsageBill | null;
+  bill?: UsageLines | null;
+}
+
+export interface UsageLaw {
+  /** Charged per read statement. */
+  read_statement_us: number;
+  /** Charged per MiB a read statement read. */
+  read_mib_us: number;
+  /** Charged per insert. */
+  insert_us: number;
 }
 
 export interface UsageOrg {
@@ -18877,12 +18886,14 @@ export interface UsageOrg {
   org: string;
   /** Each meter's month total: requests by SLO class, model spend in nano-USD and, under the Postgres authority, the store meters. */
   meters: Record<string, number>;
-  /** Metered model spend, exact. */
+  /** Metered model spend (`provider.cost_nano_usd`), Loom's own estimates included. */
   model_spend_usd: number;
   /** The org's fraction of each bill line; empty when the store lines are not metered (`store_shares` false). */
   shares: Record<string, number>;
-  /** With `bill`: each line's share in dollars, `model_spend` and `total`; empty without it. */
-  dollars: Record<string, number>;
+  /** With `bill`, when the store lines are metered: the org's share of each line in dollars. */
+  dollars?: UsageLines | null;
+  /** With `dollars`: its lines plus `model_spend_usd`. */
+  total_usd?: number | null;
 }
 
 export interface UsageMonthOutput {
@@ -18894,8 +18905,12 @@ export interface UsageMonthOutput {
   store_shares: boolean;
   /** What the answer leaves out, when it does. */
   note?: string;
+  /** With `store_shares`: the residual law the ClickHouse compute shares were computed with. The settings may be refit later, so an invoice keeps it. */
+  law?: UsageLaw | null;
   /** The part of ClickHouse compute no org's meter names, split among the orgs in proportion. */
   unattributed_cpu_fraction: number;
+  /** Lines no org had a weight in this month, split by ClickHouse compute instead. */
+  fallback_lines?: string[];
   /** Due hours of the month the hourly rollup has not written (`YYYY-MM-DDTHH:00:00Z`): their ClickHouse work is in no share. */
   partial_hours: string[];
   /** The lines whose split rule is not measured against each org's real use. */

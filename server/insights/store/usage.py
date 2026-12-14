@@ -25,20 +25,25 @@ _CPU = "ProfileEvents['UserTimeMicroseconds'] + ProfileEvents['SystemTimeMicrose
 
 # One hour of every replica's statements, grouped by the quota key's org, by kind (a
 # publication lane's statement carries no org; a worker pass's names `worker.<name>`)
-# and by an insert's one target table. Finished and failed statements both count. An
-# async insert's work is in its flush row (`AsyncInsertFlush`), which carries the
-# settings, quota key included, of the inserts it flushed.
+# and by the table an insert names, which `tables` lists beside its views' targets and
+# the tables it reads. Finished and failed statements both count. An insert's rows are
+# its flush row's (`AsyncInsertFlush`, which carries the settings, quota key included,
+# of the inserts it flushed) or, not async, its own: an awaited async insert's row has
+# them too. Its rows count those its views wrote. Read bytes are read statements' alone,
+# as the law's per-MiB constant was fitted (an insert's row counts its payload).
 _LOG_SQL = f"""
+WITH query_kind = 'AsyncInsertFlush'
+         OR (query_kind = 'Insert' AND ProfileEvents['AsyncInsertQuery'] = 0) AS wrote,
+     replaceRegexpAll(extract(query, {{insert_into:String}}), '[`"]', '') AS named
 SELECT splitByChar(':', quota_key)[1] AS org,
        multiIf(org = '' AND startsWith(log_comment, {{lane:String}}), '{usage_cost.LANE}',
                startsWith(log_comment, 'worker.'), '{usage_cost.WORKER}', '') AS kind,
-       if(query_kind IN ('Insert', 'AsyncInsertFlush') AND length(tables) = 1,
-          tables[1], '') AS target,
+       if(wrote AND has(tables, named), named, '') AS target,
        toInt64(sum({_CPU})) AS cpu_us,
-       toInt64(sum(read_bytes)) AS read_bytes,
+       toInt64(sumIf(read_bytes, query_kind = 'Select')) AS read_bytes,
        toInt64(countIf(query_kind = 'Select')) AS reads,
        toInt64(countIf(query_kind = 'Insert')) AS inserts,
-       toInt64(sumIf(written_rows, query_kind IN ('Insert', 'AsyncInsertFlush'))) AS written
+       toInt64(sumIf(written_rows, wrote)) AS written
 FROM {{source}}
 WHERE event_date >= toDate(toDateTime({{lo:UInt32}}))
   AND event_date <= toDate(toDateTime({{hi:UInt32}}))
@@ -46,6 +51,8 @@ WHERE event_date >= toDate(toDateTime({{lo:UInt32}}))
   AND type != 'QueryStart'
 GROUP BY org, kind, target
 """
+# The table after INSERT INTO, as written or as the server formats a flush.
+_INSERT_INTO = r"^\s*(?i:INSERT\s+INTO)\s+(?i:TABLE\s+)?([^\s(]+)"
 
 # One hour of every replica's merges in the schema's database, by table.
 _MERGES_SQL = f"""
@@ -57,6 +64,16 @@ WHERE event_date >= toDate(toDateTime({{lo:UInt32}}))
   AND event_type = 'MergeParts' AND database = {{db:String}}
 GROUP BY target
 """
+
+# The schema's materialized views an insert fires, each by the table it reads, and the
+# table each fills: the formatted CREATE names it right after the view (`TO`).
+_VIEWS_SQL = """
+SELECT database, name, dependencies_database, dependencies_table,
+       replaceRegexpAll(extract(create_table_query, {view_target:String}), '[`"]', '') AS target
+FROM system.tables
+WHERE database = {db:String} AND (notEmpty(dependencies_table) OR engine = 'MaterializedView')
+"""
+_VIEW_TARGET = r"^CREATE MATERIALIZED VIEW \S+ TO (\S+)"
 
 # One day's meter as billing.md reads it: each process's latest total, summed.
 _DAY_SQL = """
@@ -98,19 +115,31 @@ WHERE location != ''
 GROUP BY org
 """
 
-# The bytes each org keeps in Postgres: its memory heads, revisions and journal, and its
-# document heads. Sequential scans, which go through Postgres's small ring buffer and
-# leave the cached heads in shared buffers.
-_HELD_PG_SQL = """
-SELECT org, sum(n)::bigint AS bytes
-FROM (
-    SELECT org, pg_column_size(t.*) AS n FROM loom.memory_current t
-    UNION ALL SELECT org, pg_column_size(t.*) FROM loom.memory_revisions t
-    UNION ALL SELECT org, pg_column_size(t.*) FROM loom.memory_journal t
-    UNION ALL SELECT org, pg_column_size(t.*) FROM loom.knowledge_heads t
-) s
-GROUP BY org
+# The tables whose rows each org keeps in Postgres: its memory heads, revisions and
+# journal, and its document heads.
+_HELD_PG_TABLES = ("memory_current", "memory_revisions", "memory_journal", "knowledge_heads")
+
+_PG_COLUMNS_SQL = """
+SELECT c.relname AS name, array_agg(quote_ident(a.attname) ORDER BY a.attnum) AS columns
+FROM pg_attribute a JOIN pg_class c ON c.oid = a.attrelid
+WHERE c.relnamespace = 'loom'::regnamespace AND c.relname = ANY($1::text[])
+  AND a.attnum > 0 AND NOT a.attisdropped
+GROUP BY c.relname
 """
+
+
+def _held_pg_sql(columns: dict[str, list[str]]) -> str:
+    """Each org's bytes in the tables of `columns`: each column's stored size, which for a
+    value kept out of line is its TOAST pointer's size, read without fetching the value
+    (a whole-row `pg_column_size(t.*)` fetches every one). Sequential scans, which go
+    through Postgres's small ring buffer and leave the cached heads in shared buffers."""
+    scans = [
+        f"SELECT org, {' + '.join(f'coalesce(pg_column_size({c}), 0)' for c in cols)} AS n "
+        f"FROM loom.{table}"
+        for table, cols in sorted(columns.items())
+    ]
+    return f"SELECT org, sum(n)::bigint AS bytes FROM ({' UNION ALL '.join(scans)}) s GROUP BY org"
+
 
 # A month of meters, each process's latest total summed per (org, meter), with the
 # cell's whole per meter (org '' in the second grouping set), and the rollup's process
@@ -157,7 +186,12 @@ async def read_log(
     ch: _CHClient, lo: datetime, hi: datetime, *, lane: str
 ) -> list[usage_cost.LogRow]:
     """The query_log groups of [lo, hi); `lane` is the publication lanes' query tag."""
-    params = {"lo": int(lo.timestamp()), "hi": int(hi.timestamp()), "lane": lane}
+    params = {
+        "lo": int(lo.timestamp()),
+        "hi": int(hi.timestamp()),
+        "lane": lane,
+        "insert_into": _INSERT_INTO,
+    }
     rows = await _on_every_replica(ch, _LOG_SQL, "system.query_log", params)
     return [
         usage_cost.LogRow(
@@ -179,6 +213,22 @@ async def read_merges(ch: _CHClient, lo: datetime, hi: datetime) -> dict[str, fl
     params = {"lo": int(lo.timestamp()), "hi": int(hi.timestamp()), "db": ch_names.database()}
     rows = await _on_every_replica(ch, _MERGES_SQL, "system.part_log", params)
     return {str(r["target"]): float(r["cpu_us"]) for r in rows}
+
+
+async def view_sources(ch: _CHClient) -> dict[str, list[str]]:
+    """The tables whose inserts fill each table through materialized views, by that
+    table (`db.table`)."""
+    params = {"db": ch_names.database(), "view_target": _VIEW_TARGET}
+    rows = await ch.query_all(_VIEWS_SQL, params)
+    target = {f"{r['database']}.{r['name']}": str(r["target"]) for r in rows if r["target"]}
+    sources: dict[str, list[str]] = {}
+    for r in rows:
+        for db, view in zip(r["dependencies_database"], r["dependencies_table"], strict=True):
+            source = f"{r['database']}.{r['name']}"
+            filled = target.get(f"{db}.{view}")
+            if filled and source not in sources.get(filled, []):
+                sources.setdefault(filled, []).append(source)
+    return sources
 
 
 async def day_meter(ch: _CHClient, day: date, meter: str) -> dict[str, int]:
@@ -245,7 +295,8 @@ async def held_pg_bytes(timeout_s: float) -> dict[str, int]:
     async with pg.dedicated(
         statement_timeout_ms=int(timeout_s * 1000), session_class="long"
     ) as conn:
-        rows = await conn.fetch(_HELD_PG_SQL)
+        found = await conn.fetch(_PG_COLUMNS_SQL, list(_HELD_PG_TABLES))
+        rows = await conn.fetch(_held_pg_sql({r["name"]: list(r["columns"]) for r in found}))
     held: dict[str, int] = {}
     for r in rows:
         org = _org(str(r["org"]))
@@ -254,7 +305,7 @@ async def held_pg_bytes(timeout_s: float) -> dict[str, int]:
 
 
 def _org(org: str) -> str:
-    return usage_cost.UNATTRIBUTED if org in ("", "-", "*") else org
+    return usage_cost.UNATTRIBUTED if org in usage_cost.NO_ORG else org
 
 
 async def month(

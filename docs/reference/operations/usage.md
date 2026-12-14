@@ -18,7 +18,7 @@ Each org's metered month on this cell and its share of each line of the cell's b
 | --- | --- | --- | --- |
 | `month` | `str` | required | The UTC month, `YYYY-MM`. |
 | `orgs` | `list[str]` | *(computed)* | The orgs to answer for; empty answers every org with meter rows in the month. |
-| `bill` | `UsageBill \| None` | `None` | The cell's invoice lines, to answer each org's dollars. |
+| `bill` | `UsageLines \| None` | `None` | The cell's invoice lines, to answer each org's dollars. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -26,7 +26,9 @@ Each org's metered month on this cell and its share of each line of the cell's b
 | `cell` | `str` | The cell that answered (LOOM_CELL); empty without cells. |
 | `store_shares` | `bool` | Whether the store lines are metered: under the Postgres authority. |
 | `note` | `str` | What the answer leaves out, when it does. |
+| `law` | `UsageLaw \| None` | With `store_shares`: the residual law the ClickHouse compute shares were computed with. |
 | `unattributed_cpu_fraction` | `float` | The part of ClickHouse compute no org's meter names, split among the orgs in proportion. |
+| `fallback_lines` | `list[str]` | Lines no org had a weight in this month, split by ClickHouse compute instead. |
 | `partial_hours` | `list[str]` | Due hours of the month the hourly rollup has not written (`YYYY-MM-DDTHH:00:00Z`): their ClickHouse work is in no share. |
 | `unproven` | `list[str]` | The lines whose split rule is not measured against each org's real use. |
 | `orgs` | `list[UsageOrg]` | Each org's month, by name. |

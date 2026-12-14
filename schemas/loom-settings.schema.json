@@ -8544,7 +8544,7 @@
           "default": 462.0,
           "minimum": 0,
           "type": "number",
-          "description": "ClickHouse server CPU, µs, charged to an org per MiB its statements read, beside `usage_cost_ch_read_statement_us`."
+          "description": "ClickHouse server CPU, µs, charged to an org per MiB its read statements read, beside `usage_cost_ch_read_statement_us`."
         },
         "usage_cost_ch_read_statement_us": {
           "default": 1252.0,

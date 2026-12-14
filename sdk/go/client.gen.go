@@ -5246,8 +5246,11 @@ type UpstreamChange = wire.UpstreamChange
 // UpstreamFlag is a model used by Loom operations.
 type UpstreamFlag = wire.UpstreamFlag
 
-// UsageBill is a model used by Loom operations.
-type UsageBill = wire.UsageBill
+// UsageLaw is a model used by Loom operations.
+type UsageLaw = wire.UsageLaw
+
+// UsageLines is a model used by Loom operations.
+type UsageLines = wire.UsageLines
 
 // UsageMonthInput is the request to usage.month.
 type UsageMonthInput = wire.UsageMonthInput

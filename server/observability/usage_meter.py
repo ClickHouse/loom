@@ -59,8 +59,9 @@ REQUEST_METERS = (
 COST = "provider.cost_nano_usd"
 COST_ESTIMATED = "provider.cost_estimated_nano_usd"
 METERS = (*REQUEST_METERS, COST, COST_ESTIMATED)
-# Revisions a publication lane published per org, under the Postgres authority: what
-# usage_cost_rollup splits the lanes' ClickHouse work by. Not billed by itself.
+# Revisions the publication lanes published per org and UTC hour, `pub.rows.<HH>`, under
+# the Postgres authority: what usage_cost_rollup splits the lanes' ClickHouse work in that
+# hour by. Not billed by itself.
 PUB_ROWS = "pub.rows"
 
 # The server decides how a flush is batched: correctness rests on the version alone, and
@@ -119,11 +120,23 @@ def _today() -> date:
     return datetime.now(UTC).date()
 
 
-def add(org: str, meter: str, value: int) -> None:
-    """Add `value` to `org`'s `meter` for today (UTC, by this process's clock)."""
+def published_meter(hour: int) -> str:
+    """The meter of the revisions published in UTC hour `hour` of a day."""
+    return f"{PUB_ROWS}.{hour:02d}"
+
+
+def count_published(org: str, n: int) -> None:
+    """Add `n` revisions a publication lane published for `org` to this hour's meter."""
+    now = datetime.now(UTC)
+    add(org, published_meter(now.hour), n, day=now.date())
+
+
+def add(org: str, meter: str, value: int, *, day: date | None = None) -> None:
+    """Add `value` to `org`'s `meter` for `day`, by default today (UTC, by this process's
+    clock)."""
     if value <= 0 or org in customer.NOT_AN_ORG:
         return
-    day = _today()
+    day = day or _today()
     key = (org, day, meter)
     with _lock:
         total = _totals.get(key)

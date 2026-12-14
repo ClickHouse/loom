@@ -3,11 +3,12 @@
 Under the Postgres authority the hourly rollup (`server/insights/workers/usage_cost_rollup.py`)
 turns one hour of ClickHouse's own record of its work into meters per org (`allocate`):
 each statement's CPU, read bytes, reads and inserts under the org of its quota key, the
-publication lanes' statements, which carry no org, by each org's published revisions,
-and each table's merges by the rows each org wrote into it. `usage.month` then turns a
-month of meters into each org's share of each line of the cell's bill (`line_weights`),
-splitting what no org's meter names in proportion, so every line adds up to the bill.
-Pure: the reads and writes are the store's.
+publication lanes' statements, which carry no org, by each org's revisions published in
+the hour, and each table's merges by the rows each org's inserts wrote into it or into
+the table its materialized views read. `usage.month` then turns a month of meters into
+each org's share of each line of the cell's bill (`line_weights`), splitting what no
+org's meter names in proportion, so every line adds up to the bill. Pure: the reads and
+writes are the store's.
 """
 
 from __future__ import annotations
@@ -21,7 +22,7 @@ from datetime import UTC, date, datetime, timedelta
 # The meters the rollup and its daily gauges write, beside the request and spend meters
 # every process counts (`server.observability.usage_meter`).
 CPU = "ch.cpu_us"
-READ_MIB = "ch.read_mib"
+READ_KIB = "ch.read_kib"  # what read statements read, KiB
 READS = "ch.reads"
 INSERTS = "ch.inserts"
 # The part of `ch.cpu_us` that worker passes ran (`log_comment` `worker.<name>`).
@@ -29,15 +30,16 @@ WORKER_CPU = "ch.worker_cpu_us"
 HELD_PG = "held.pg_bytes"
 HELD_CH = "held.ch_bytes"
 HELD_BUCKET = "held.bucket_bytes"
-ROLLUP_METERS = (CPU, READ_MIB, READS, INSERTS, WORKER_CPU)
+ROLLUP_METERS = (CPU, READ_KIB, READS, INSERTS, WORKER_CPU)
 HELD_METERS = (HELD_PG, HELD_CH, HELD_BUCKET)
 
 # The org of work no org's meter names: statements with no quota key, merges of a table
 # no org wrote to in the hour. Its `ch.cpu_us` row is written every hour, even at 0, and
 # its `held.ch_bytes` row every day: each marks its hour or day as rolled up.
 UNATTRIBUTED = "-"
-# Not an org, as `server.llm.customer.NOT_AN_ORG` names them.
-_NO_ORG = ("", "-", "*")
+# Not an org, as `server.llm.customer.NOT_AN_ORG` names them (this package's domain imports
+# no platform package).
+NO_ORG = ("", "-", "*")
 
 # A statement's kind, beside its org: a publication lane's or a worker pass's.
 LANE = "lane"
@@ -59,8 +61,8 @@ LINES = (
     "network",
 )
 UNPROVEN = ("loom_workers", "loom_web", "bucket", "network")
-
-_MIB = 1 << 20
+# What splits a line no org has a weight in, so that it still adds up to the bill.
+FALLBACK_LINE = "clickhouse_compute"
 
 
 @dataclass(frozen=True)
@@ -69,12 +71,12 @@ class LogRow:
 
     org: str  # the quota key's org; '' when the statements carried none
     kind: str  # LANE, WORKER or ''
-    table: str  # an insert's one target table, `db.table`; '' otherwise
+    table: str  # the table an insert names, `db.table`; '' otherwise
     cpu_us: int
     read_bytes: int
     reads: int
     inserts: int
-    written_rows: int
+    written_rows: int  # with the rows its materialized views wrote
 
 
 @dataclass(frozen=True)
@@ -97,55 +99,85 @@ def _split(total: float, weights: Mapping[str, float]) -> dict[str, float]:
 
 def _add_work(into: defaultdict[str, float], r: LogRow) -> None:
     into[CPU] += r.cpu_us
-    into[READ_MIB] += r.read_bytes / _MIB
+    into[READ_KIB] += r.read_bytes / 1024
     into[READS] += r.reads
     into[INSERTS] += r.inserts
 
 
+def _writers(
+    table: str, written: Mapping[str, Mapping[str, float]], sources: Mapping[str, list[str]]
+) -> dict[str, float]:
+    """The rows each org's inserts wrote into `table`, or into a table whose materialized
+    views fill it (`sources`, followed back along a chain of views)."""
+    out: defaultdict[str, float] = defaultdict(float)
+    todo, seen = [table], set()
+    while todo:
+        t = todo.pop()
+        if t in seen:
+            continue
+        seen.add(t)
+        for org, n in written.get(t, {}).items():
+            out[org] += n
+        todo.extend(sources.get(t, ()))
+    return out
+
+
 def allocate(
-    rows: Iterable[LogRow], merges: Mapping[str, float], published: Mapping[str, int]
+    rows: Iterable[LogRow],
+    merges: Mapping[str, float],
+    published: Mapping[str, int],
+    sources: Mapping[str, list[str]],
 ) -> dict[str, dict[str, int]]:
     """One hour's meters per org from its query_log groups (`rows`), its merge CPU by
-    table (`merges`) and each org's published revisions (`published`, `pub.rows`).
+    table (`merges`), each org's revisions published in the hour (`published`) and the
+    source table of each table that materialized views fill (`sources`).
 
     A statement counts under its quota key's org, or UNATTRIBUTED. The lanes' statements
     carry no org: their CPU, reads, read bytes, inserts and written rows go by
-    `published`. Each table's merge CPU goes by the rows each org wrote into it, the
-    lanes' included. UNATTRIBUTED always has a `ch.cpu_us` entry, the hour's mark."""
+    `published`. Each table's merge CPU goes by the rows each org wrote into it, or into
+    the table its views read, the lanes' included. UNATTRIBUTED always has a `ch.cpu_us`
+    entry, the hour's mark."""
     out: defaultdict[str, defaultdict[str, float]] = defaultdict(lambda: defaultdict(float))
     written: defaultdict[str, defaultdict[str, float]] = defaultdict(lambda: defaultdict(float))
     lane: defaultdict[str, float] = defaultdict(float)
     lane_written: defaultdict[str, float] = defaultdict(float)
     for r in rows:
-        if r.kind == LANE and r.org in _NO_ORG:
+        if r.kind == LANE and r.org in NO_ORG:
             _add_work(lane, r)
             if r.table:
                 lane_written[r.table] += r.written_rows
             continue
-        org = UNATTRIBUTED if r.org in _NO_ORG else r.org
+        org = UNATTRIBUTED if r.org in NO_ORG else r.org
         _add_work(out[org], r)
         if r.kind == WORKER:
             out[org][WORKER_CPU] += r.cpu_us
         if r.table:
             written[r.table][org] += r.written_rows
-    shares = _split(1.0, {o: float(n) for o, n in published.items() if o not in _NO_ORG})
+    shares = _split(1.0, {o: float(n) for o, n in published.items() if o not in NO_ORG})
     for org, share in shares.items():
         for meter, value in lane.items():
             out[org][meter] += value * share
         for table, n in lane_written.items():
             written[table][org] += n * share
     for table, cpu in merges.items():
-        for org, part in _split(cpu, written.get(table, {})).items():
+        for org, part in _split(cpu, _writers(table, written, sources)).items():
             out[org][CPU] += part
-    out[UNATTRIBUTED][CPU] += 0
     meters_by_org: dict[str, dict[str, int]] = {}
     for org, meters in out.items():
         kept = {m: round(v) for m, v in meters.items() if round(v) > 0}
-        if org == UNATTRIBUTED:
-            kept.setdefault(CPU, 0)
         if kept:
             meters_by_org[org] = kept
+    meters_by_org.setdefault(UNATTRIBUTED, {}).setdefault(CPU, 0)
     return meters_by_org
+
+
+def unattribute(meters: dict[str, dict[str, int]], orgs: Iterable[str]) -> None:
+    """Move the meters of `orgs` to UNATTRIBUTED, in place."""
+    for org in set(orgs) - {UNATTRIBUTED}:
+        moved = meters.pop(org, {})
+        none = meters.setdefault(UNATTRIBUTED, {})
+        for meter, n in moved.items():
+            none[meter] = none.get(meter, 0) + n
 
 
 def hour_key(hour: datetime) -> uuid.UUID:
@@ -197,7 +229,7 @@ def compute_weight(meters: Mapping[str, int], law: Law) -> float:
     return (
         meters.get(CPU, 0)
         + law.read_statement_us * meters.get(READS, 0)
-        + law.read_mib_us * meters.get(READ_MIB, 0)
+        + law.read_mib_us * meters.get(READ_KIB, 0) / 1024
         + law.insert_us * meters.get(INSERTS, 0)
     )
 
@@ -224,19 +256,28 @@ def line_weights(meters: Mapping[str, int], law: Law) -> dict[str, float]:
     }
 
 
+def fallback_lines(
+    whole: Mapping[str, int], unattributed: Mapping[str, int], law: Law
+) -> list[str]:
+    """The lines no org has a weight in (`whole`, the cell's meters, less `unattributed`,
+    UNATTRIBUTED's), which `shares` splits by FALLBACK_LINE."""
+    total, none = line_weights(whole, law), line_weights(unattributed, law)
+    return [line for line in LINES if total[line] - none[line] <= 0]
+
+
 def shares(
     meters: Mapping[str, int], whole: Mapping[str, int], unattributed: Mapping[str, int], law: Law
 ) -> dict[str, float]:
     """An org's share of each line: its weight over every org's (`whole` less
-    `unattributed`, the cell's meters and UNATTRIBUTED's), so what no org's meter names
-    is split in proportion. 0 for a line no org has a weight in."""
+    `unattributed`), so what no org's meter names is split in proportion. A line no org
+    has a weight in goes by FALLBACK_LINE; 0 when no org has a weight in that either."""
     own = line_weights(meters, law)
-    total = line_weights(whole, law)
-    none = line_weights(unattributed, law)
+    total, none = line_weights(whole, law), line_weights(unattributed, law)
     out = {}
     for line in LINES:
-        orgs = total[line] - none[line]
-        out[line] = own[line] / orgs if orgs > 0 else 0.0
+        by = line if total[line] - none[line] > 0 else FALLBACK_LINE
+        orgs = total[by] - none[by]
+        out[line] = own[by] / orgs if orgs > 0 else 0.0
     return out
 
 

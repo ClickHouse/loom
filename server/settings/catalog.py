@@ -5183,8 +5183,8 @@ class ObservabilitySettings(BaseModel):
     # and `usage_cost_ch_insert_us`: fit all three again on the deployment that bills from
     # them (docs/operations/billing.md).
     usage_cost_ch_read_statement_us: Annotated[float, LIVE] = Field(default=1252.0, ge=0)
-    # ClickHouse server CPU, µs, charged to an org per MiB its statements read, beside
-    # `usage_cost_ch_read_statement_us`.
+    # ClickHouse server CPU, µs, charged to an org per MiB its read statements read,
+    # beside `usage_cost_ch_read_statement_us`.
     usage_cost_ch_read_mib_us: Annotated[float, LIVE] = Field(default=462.0, ge=0)
     # ClickHouse server CPU, µs, charged to an org per insert, beside
     # `usage_cost_ch_read_statement_us`.

@@ -5859,8 +5859,8 @@ settings:
   # them (docs/operations/billing.md). [live]
   # usage_cost_ch_read_statement_us: 1252.0
 
-  # ClickHouse server CPU, µs, charged to an org per MiB its statements read, beside
-  # `usage_cost_ch_read_statement_us`. [live]
+  # ClickHouse server CPU, µs, charged to an org per MiB its read statements read,
+  # beside `usage_cost_ch_read_statement_us`. [live]
   # usage_cost_ch_read_mib_us: 462.0
 
   # ClickHouse server CPU, µs, charged to an org per insert, beside
