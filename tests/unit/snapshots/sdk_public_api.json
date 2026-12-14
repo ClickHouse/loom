@@ -2943,6 +2943,7 @@
           "decision_maker",
           "caused_by",
           "influenced_by",
+          "depends_on",
           "tags",
           "run_id",
           "session_id",
@@ -3282,7 +3283,8 @@
           "source_link",
           "source_modified_at",
           "expected_revision",
-          "derived_from"
+          "derived_from",
+          "replaces"
         ],
         "bulk_add": [
           "entries",
@@ -3373,7 +3375,8 @@
           "repo",
           "mine",
           "holds_hidden_text",
-          "hidden_not_checked"
+          "hidden_not_checked",
+          "exclude_replaced"
         ],
         "outline": [
           "source_uri",
@@ -3440,7 +3443,8 @@
           "source_link",
           "source_modified_at",
           "expected_revision",
-          "derived_from"
+          "derived_from",
+          "replaces"
         ],
         "wait_for_ingest": [
           "ingestion_id",
@@ -3656,7 +3660,9 @@
           "confidence",
           "run_id",
           "weight",
-          "tombstone"
+          "tombstone",
+          "reaffirm",
+          "successor_key"
         ],
         "list": [
           "prefix",

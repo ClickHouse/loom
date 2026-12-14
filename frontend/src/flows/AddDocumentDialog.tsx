@@ -37,8 +37,7 @@ import { DropZone } from "../components/ui/DropZone";
 import { Modal, ModalFooter } from "../components/ui/Modal";
 import { TabTrigger } from "../components/ui/TabTrigger";
 import { foldersNotRead, type PickedEntry } from "../lib/batchIngest";
-import { docsText } from "../lib/docsText";
-import { anchorWarningLine } from "../lib/trust";
+import { storedWarnings } from "../lib/storedWarnings";
 import {
   FollowLost,
   fileVerdict,
@@ -534,12 +533,8 @@ export function AddDocumentDialog({
         toast(`Same content already in your library as "${r.duplicate_of_uri}" — keeping both`, "info");
       }
       finish(guard.expected_revision === 0 ? `Added ${uri}` : `Replaced ${uri}`);
-      // The text is stored either way; what is wrong with its anchors is said as served.
-      const warnings = (r.anchor_warnings ?? []).map(anchorWarningLine);
-      if (warnings.length) {
-        const line = docsText("ui.write.anchor_warnings", { warnings: warnings.join("; ") });
-        toast(line, "info", { durationMs: errorToastMs(line) });
-      }
+      // The text is stored either way; what it could not track, link or serve is said as served.
+      for (const line of storedWarnings(r)) toast(line, "info", { durationMs: errorToastMs(line) });
     } catch (e) {
       // Saved, with only lists and search behind: closed as after a success, not sent again.
       if (isPublicationPending(e)) {

@@ -188,14 +188,21 @@ def test_a_point_older_than_the_ledger_refuses(monkeypatch: pytest.MonkeyPatch) 
 
 
 def test_the_ledger_days_stop_inside_what_the_clickhouse_ledger_reads() -> None:
-    """Its reads keep `LIVE_LEDGER`'s 89 days: a point past them would miss erasures."""
+    """Its reads keep `LIVE_LEDGER`'s days: a point past them would miss erasures. The
+    catalog cannot import the erasure plane, so its bound is pinned here, as is the table's
+    TTL that `pg_ledger.sweep` follows."""
+    from server.erasure.domain.ledger_sql import LEDGER_TTL_DAYS, LIVE_LEDGER_DAYS
     from server.erasure.store.ledger import LIVE_LEDGER
     from server.settings.catalog import ErasureSettings
 
     field = ErasureSettings.model_fields["erasure_ledger_days"]
     most = next(m.le for m in field.metadata if getattr(m, "le", None) is not None)
+    assert most == LIVE_LEDGER_DAYS
     assert f"INTERVAL {most} DAY" in LIVE_LEDGER
     assert field.default <= most
+    assert f"TTL requested_at + toIntervalDay({LEDGER_TTL_DAYS})," in clickhouse_local.ddl(
+        "erasure_requests"
+    )
 
 
 def test_a_live_worker_refuses_unless_allowed() -> None:

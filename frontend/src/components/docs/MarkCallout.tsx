@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
+import { Link } from "@clickhouse/click-ui/Link";
 import type { CodeRepoSummary } from "../../api/code";
-import type { CheckStateOut, MarkOut, PartOut, TextOwner } from "../../api/knowledge";
+import type { CheckStateOut, MarkOut, OpenDocument, PartOut, TextOwner } from "../../api/knowledge";
 import { displayLink } from "../../lib/displayLink";
 import { sharedCodeRepos } from "../../lib/sharedReads";
 import { docsText, shortCommit } from "../../lib/docsText";
@@ -98,6 +99,8 @@ export interface MarkCalloutProps {
   writeReason: string | null;
   onUpload?: () => void;
   onReplace?: () => void;
+  /** View source: opens a built-from mark's changed source in the Library. */
+  onOpenSource?: OpenDocument;
   onConfirmed: () => void;
   onReload: () => void;
 }
@@ -106,9 +109,11 @@ export interface MarkCalloutProps {
  * One open mark, above its section: its class, the section, what changed (the server's
  * note), the anchors, the commits and their author, and what to do: View change, Fix in …,
  * and Still accurate, or Ignore the missing anchors for a mark whose every open part is
- * missing or unresolved. A caller who cannot read the change gets the server's note on who
- * can check it in their place. Its region is named by the section, so the jump list's focus
- * lands on a named place.
+ * missing or unresolved. A built-from mark, at the document level, prints the server's note
+ * on its sources and names none itself; View source opens its first changed source the
+ * caller reads. A caller who cannot read the change gets the server's note on who can check
+ * it in their place. Its region is named by the section, so the jump list's focus lands on
+ * a named place.
  */
 export function MarkCallout({
   mark,
@@ -119,6 +124,7 @@ export function MarkCallout({
   writeReason,
   onUpload,
   onReplace,
+  onOpenSource,
   onConfirmed,
   onReload,
 }: MarkCalloutProps) {
@@ -128,8 +134,10 @@ export function MarkCallout({
   const commits = commitLine(mark);
   const missingOnly = onlyMissing(mark);
   const missing = parts.filter((p) => p.state === "missing" || p.state === "unresolved");
-  // A built-from mark is confirmed against its source's revision, which this view does not send.
-  const confirmable = mark.cause === "code";
+  // A source part has no declaration to list: the note names the sources the caller reads.
+  const anchors = mark.cause === "code" ? shown : [];
+  // A deleted source is no longer in the Library to open.
+  const viewed = parts.find((p) => p.source?.readable && p.source.source_uri && p.state !== "deleted")?.source;
   const mode: ConfirmMode = missingOnly ? "ignore" : "confirm";
   return (
     <section
@@ -145,9 +153,9 @@ export function MarkCallout({
         </span>
       </div>
       {mark.note && <p className="m-0">{mark.note}</p>}
-      {shown.length > 0 && (
+      {anchors.length > 0 && (
         <ul className="m-0 flex list-none flex-wrap gap-x-3 gap-y-1 p-0 text-text-muted">
-          {shown.map((p) => (
+          {anchors.map((p) => (
             <li key={p.key}>
               <code>{p.declared || p.key}</code>
               {channelWord(p) && <span> ({channelWord(p)})</span>}
@@ -165,8 +173,18 @@ export function MarkCallout({
             {docsText("ui.callout.view_change")}
           </ExternalLink>
         )}
+        {viewed?.source_uri && onOpenSource && (
+          <Link
+            component="button"
+            type="button"
+            size="sm"
+            onClick={() => onOpenSource(viewed.source_uri ?? "", viewed.namespace || target.namespace)}
+          >
+            {docsText("ui.links.view_source")}
+          </Link>
+        )}
         <TextOwnerLink owner={owner} onUpload={onUpload} onReplace={onReplace} writeReason={writeReason} />
-        {confirmable && mark.change_readable && (
+        {mark.change_readable && (
           <Unavailable reason={writeReason}>
             <Button type="secondary" htmlType="button" onClick={() => setConfirming(mode)}>
               {docsText(missingOnly ? "ui.callout.ignore_missing" : "ui.callout.still_accurate")}

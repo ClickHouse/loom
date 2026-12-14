@@ -73,6 +73,7 @@ from server.memory.app.past_time import HistoryGuard, history_guard
 from server.memory.app.provenance import writer_actor
 from server.memory.app.upstream_worklist import dependents_total
 from server.memory.domain.decision_schema import is_decision
+from server.memory.domain.delete_marks import trace_body
 from server.memory.domain.past_time import is_correction, retirement_time, world_start
 from server.memory.domain.promotion_source import promotion_source
 from server.memory.domain.provenance import CURATED_DOC_UNNAMED
@@ -463,7 +464,7 @@ def _history_row(r: HistoryVersion, guard: HistoryGuard) -> _MemoryHistoryRow:
         version=r.version,
         value=None if withheld else memory_repo.parse_memory_value(r.value),
         confidence=float(r.confidence),
-        source_trace=r.source_trace,
+        source_trace=trace_body(r.source_trace),
         pinned=bool(r.pinned),
         created_at=r.created_at,
         expires_at=r.expires_at,

@@ -1944,6 +1944,83 @@ export interface CodeReindexOutput {
   new_head: string;
 }
 
+export interface CodeRenamePlanInput {
+  org?: string;
+  namespace?: string;
+  agent?: string;
+  user_id?: string;
+  consumer?: string;
+  /** Definition name, or path:line of its own line. */
+  name?: string;
+  symbol_id?: string;
+  new_name: string;
+  /** Paths you changed since as_of; never edited. */
+  changed_paths?: string[];
+  /** List the comments, strings and other files that name the definition. */
+  include_mentions?: boolean;
+  /** next_offset of the previous page. */
+  offset?: number;
+  /** `patch`: every page's diff in one `diff`, unpaged (HTTP and the CLI). */
+  format?: "json" | "patch";
+}
+
+export interface RenameTarget {
+  symbol_id: string;
+  qualified_name: string;
+  kind: string;
+  /** path:line of the definition. */
+  site: string;
+  tier: string;
+  scope: "module" | "member" | "nested";
+  old_name: string;
+  new_name: string;
+}
+
+export interface RenameUnresolved {
+  /** path:line:text of the site, the text cut to 100 characters. */
+  site: string;
+  /** Its step is the reply's next_steps[cause]. */
+  cause: string;
+}
+
+export interface RenameCandidate {
+  symbol_id: string;
+  site: string;
+  qualified_name?: string;
+  kind?: string;
+}
+
+export interface RenameFile {
+  path: string;
+  old_blob: string;
+  new_blob: string;
+  edits?: number;
+}
+
+export interface CodeRenamePlanOutput {
+  verdict: "complete" | "review_unresolved" | "capped" | "invalid_identifier" | "shadowing" | "ambiguous" | "unavailable";
+  epistemic?: "exact" | "lower_bound";
+  causes?: string[];
+  next_steps?: Record<string, string>;
+  as_of?: string;
+  target?: RenameTarget | null;
+  files_count?: number;
+  edits_count?: number;
+  unresolved_count?: number;
+  mentions_count?: number;
+  unresolved?: RenameUnresolved[];
+  mentions?: string[];
+  candidates?: RenameCandidate[];
+  files?: RenameFile[];
+  diff?: string;
+  next_offset?: number | null;
+  plan_id?: string;
+  trace_run_id?: string;
+  patch_command?: string;
+  apply?: string;
+  local_check?: string;
+}
+
 export interface CodeRepoAddInput {
   org: string;
   /** GitHub owner/name or an HTTPS/SSH Git URL. */
@@ -11633,6 +11710,13 @@ export interface MemoryMoveInput {
   dry_run?: boolean;
 }
 
+export interface CarriedEdge {
+  from_key: string;
+  to_key: string;
+  relation: "depends_on" | "derived_from";
+  already_present?: boolean;
+}
+
 export interface MemoryMoveOutput {
   from_key: string;
   to_key: string;
@@ -11645,6 +11729,10 @@ export interface MemoryMoveOutput {
   memory_type?: string;
   value_preview?: string;
   sensitivity?: string;
+  edges_carried?: CarriedEdge[];
+  edges_refreshed?: CarriedEdge[];
+  old_edges_kept?: boolean;
+  rows_sharing_edges?: number;
 }
 
 export interface MemoryOutcomeInput {
@@ -17380,6 +17468,7 @@ export type OpName =
   | "code.recent_commits"
   | "code.refresh"
   | "code.reindex"
+  | "code.rename_plan"
   | "code.repo.add"
   | "code.repo.add_branch"
   | "code.repo.remote_branches"
@@ -17886,6 +17975,7 @@ export interface OpMap {
   "code.recent_commits": { input: CodeRecentCommitsInput; output: CodeRecentCommitsOutput };
   "code.refresh": { input: CodeRefreshInput; output: CodeRefreshOutput };
   "code.reindex": { input: CodeReindexInput; output: CodeReindexOutput };
+  "code.rename_plan": { input: CodeRenamePlanInput; output: CodeRenamePlanOutput };
   "code.repo.add": { input: CodeRepoAddInput; output: CodeRepoAddOutput };
   "code.repo.add_branch": { input: CodeRepoAddBranchInput; output: CodeRepoAddOutput };
   "code.repo.remote_branches": { input: CodeRepoRemoteBranchesInput; output: CodeRepoRemoteBranchesOutput };
@@ -18392,6 +18482,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "code.recent_commits", group: "code", method: "recentCommits", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 800, audit: false, readOnly: true },
   { name: "code.refresh", group: "code", method: "refresh", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "code.reindex", group: "code", method: "reindex", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 500, audit: true, readOnly: false },
+  { name: "code.rename_plan", group: "code", method: "renamePlan", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 5000, audit: false, readOnly: true },
   { name: "code.repo.add", group: "code", method: "repoAdd", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 30000, audit: true, readOnly: false },
   { name: "code.repo.add_branch", group: "code", method: "repoAddBranch", idempotent: false, role: "admin", maturity: "stable", budgetP99Ms: 30000, audit: true, readOnly: false },
   { name: "code.repo.remote_branches", group: "code", method: "repoRemoteBranches", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30000, audit: false, readOnly: true },

@@ -18,6 +18,7 @@ you did with the results via `outcome(...)` — it feeds ranking quality.
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any, Literal
 
 from loom.pointers import DEFAULT_POINTERS, block_for, search_request
@@ -464,6 +465,38 @@ class CodeClient:
         if not include_lessons:
             body["include_lessons"] = False
         return await self._agent.transport.post("/v1/code.callers", body)
+
+    async def rename_plan(
+        self,
+        name: str = "",
+        *,
+        new_name: str,
+        symbol_id: str = "",
+        changed_paths: Sequence[str] = (),
+        include_mentions: bool = False,
+        offset: int = 0,
+        format: Literal["json", "patch"] = "json",
+        namespace: str | None = None,
+    ) -> dict[str, Any]:
+        """A rename of the definition `name` (or `symbol_id`) to `new_name` as a diff
+        `git apply` takes, at the index's `as_of`, with the sites it could not bind in
+        `unresolved` and one step per cause in `next_steps`. `changed_paths` are the
+        checkout's files that differ from `as_of`: never edited, their sites listed.
+        Pages by file: pass the reply's `next_offset` as `offset`. `format="patch"`
+        answers every page's diff joined in `diff`. Nothing is written: apply `diff` with
+        the reply's `apply` line, then run its `local_check`."""
+        body: dict[str, Any] = {"name": name, "symbol_id": symbol_id, "new_name": new_name}
+        if changed_paths:
+            body["changed_paths"] = list(changed_paths)
+        if include_mentions:
+            body["include_mentions"] = True
+        if offset:
+            body["offset"] = int(offset)
+        if format != "json":
+            body["format"] = format
+        if namespace is not None:
+            body["namespace"] = namespace
+        return await self._agent.transport.post("/v1/code.rename_plan", body)
 
     async def callees(
         self,

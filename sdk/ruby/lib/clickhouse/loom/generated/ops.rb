@@ -58,6 +58,7 @@ module ClickHouse
         "code.recent_commits" => OpSpec.new("code.recent_commits", "code", "recent_commits", true, true, "viewer", "stable", %w[org namespace agent user_id consumer limit].freeze, [].freeze),
         "code.refresh" => OpSpec.new("code.refresh", "code", "refresh", false, false, "writer", "stable", %w[org namespace agent user_id consumer expected_head wait wait_timeout_seconds].freeze, [].freeze),
         "code.reindex" => OpSpec.new("code.reindex", "code", "reindex", false, false, "admin", "experimental", %w[org namespace agent user_id consumer git_head].freeze, %w[git_head].freeze),
+        "code.rename_plan" => OpSpec.new("code.rename_plan", "code", "rename_plan", true, true, "viewer", "experimental", %w[org namespace agent user_id consumer name symbol_id new_name changed_paths include_mentions offset format].freeze, %w[new_name].freeze),
         "code.repo.add" => OpSpec.new("code.repo.add", "code", "repo_add", false, false, "writer", "stable", %w[org repo branch join_policy classification access_token git_proxy_identity path_prefixes exclude exclude_generated scip_producer branches].freeze, %w[org repo].freeze),
         "code.repo.add_branch" => OpSpec.new("code.repo.add_branch", "code", "repo_add_branch", false, false, "admin", "stable", %w[org namespace branch].freeze, %w[org namespace branch].freeze),
         "code.repo.remote_branches" => OpSpec.new("code.repo.remote_branches", "code", "repo_remote_branches", true, true, "viewer", "stable", %w[org repo access_token git_proxy_identity query limit].freeze, %w[org repo].freeze),
@@ -550,6 +551,7 @@ module ClickHouse
         "code.outcome",
         "code.outline",
         "code.read",
+        "code.rename_plan",
         "code.search",
         "code.symbol",
         "code.test_gate",
@@ -881,6 +883,12 @@ module ClickHouse
         # Required: git_head.
         def reindex(body = nil, request_options: nil, **fields)
           call_op("code.reindex", body, fields, request_options)
+        end
+
+        # `code.rename_plan` (viewer, read-only, experimental).
+        # Required: new_name.
+        def rename_plan(body = nil, request_options: nil, **fields)
+          call_op("code.rename_plan", body, fields, request_options)
         end
 
         # `code.repo.add` (writer, writes).

@@ -827,7 +827,14 @@ async def test_re_verify_run_lists_censuses_and_resumes_from_the_checkpoint(monk
         return {"orphan_entity_vectors": 0, "orphan_graph_namespaces": 0}
 
     async def fake_run_saga(
-        *, input, row, erasure_id, requested_at, previously_completed, residue=None
+        *,
+        input,
+        row,
+        erasure_id,
+        requested_at,
+        previously_completed,
+        residue=None,
+        resumes_abandoned,
     ):
         calls.append(
             ("resume", erasure_id, row["attempts"], sorted(previously_completed), input.external)

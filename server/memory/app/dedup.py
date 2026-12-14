@@ -44,6 +44,7 @@ from server.memory.app import webhooks
 from server.memory.app.learning_access import candidate_visible
 from server.memory.domain import assistant_rules
 from server.memory.domain.definitions import DEFINITION_DRAFT_KINDS
+from server.memory.domain.delete_marks import trace_body
 from server.memory.domain.memory_types import is_definition
 from server.memory.domain.promotion_source import parse_promotion_source
 from server.memory.store.rows import MemoryRow
@@ -128,7 +129,7 @@ async def _lineage_from_memory_tags(input: MemoryLineageInput) -> MemoryLineageO
         promoted_by=promoted_by,
         promoted_at=row.get("created_at"),
         rationale=f"Imported via {source_kind}" if source_kind else "",
-        source_trace=str(row.get("source_trace") or ""),
+        source_trace=trace_body(row.get("source_trace")),
         source_resource_id=str(row.get("source_resource_id") or ""),
         mechanism=(
             "review" if cand_id else ("import" if source_kind == "curated_doc" else "unknown")

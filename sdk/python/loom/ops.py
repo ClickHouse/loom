@@ -92,6 +92,7 @@ OpName = Literal[
     "code.recent_commits",
     "code.refresh",
     "code.reindex",
+    "code.rename_plan",
     "code.repo.add",
     "code.repo.add_branch",
     "code.repo.remote_branches",
@@ -598,6 +599,7 @@ OP_NAMES: tuple[str, ...] = (
     "code.recent_commits",
     "code.refresh",
     "code.reindex",
+    "code.rename_plan",
     "code.repo.add",
     "code.repo.add_branch",
     "code.repo.remote_branches",
@@ -1631,6 +1633,18 @@ OPS: dict[str, OpSpec] = {
         500,
         True,
         False,
+    ),
+    "code.rename_plan": OpSpec(
+        "code.rename_plan",
+        "CodeRenamePlanInput",
+        "CodeRenamePlanBody",
+        "CodeRenamePlanOutput",
+        True,
+        "viewer",
+        "experimental",
+        5000,
+        False,
+        True,
     ),
     "code.repo.add": OpSpec(
         "code.repo.add",
@@ -9872,6 +9886,100 @@ class CodeReindexBody(TypedDict, total=False):
 class CodeReindexOutput(TypedDict, total=False):
     previous_head: Required[str]
     new_head: Required[str]
+
+
+class CodeRenamePlanInput(TypedDict, total=False):
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    agent: NotRequired[str]
+    user_id: NotRequired[str]
+    consumer: NotRequired[str]
+    name: NotRequired[str]
+    symbol_id: NotRequired[str]
+    new_name: Required[str]
+    changed_paths: NotRequired[list[str]]
+    include_mentions: NotRequired[bool]
+    offset: NotRequired[int]
+    format: NotRequired[Literal["json", "patch"]]
+
+
+class CodeRenamePlanBody(TypedDict, total=False):
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    agent: NotRequired[str]
+    user_id: NotRequired[str]
+    consumer: NotRequired[str]
+    name: NotRequired[str]
+    symbol_id: NotRequired[str]
+    new_name: Required[str]
+    changed_paths: NotRequired[list[str]]
+    include_mentions: NotRequired[bool]
+    offset: NotRequired[int]
+    format: NotRequired[Literal["json", "patch"]]
+
+
+class CodeRenamePlanOutput(TypedDict, total=False):
+    verdict: Required[
+        Literal[
+            "complete",
+            "review_unresolved",
+            "capped",
+            "invalid_identifier",
+            "shadowing",
+            "ambiguous",
+            "unavailable",
+        ]
+    ]
+    epistemic: NotRequired[Literal["exact", "lower_bound"]]
+    causes: NotRequired[list[str]]
+    next_steps: NotRequired[dict[str, str]]
+    as_of: NotRequired[str]
+    target: NotRequired[Optional["RenameTarget"]]
+    files_count: NotRequired[int]
+    edits_count: NotRequired[int]
+    unresolved_count: NotRequired[int]
+    mentions_count: NotRequired[int]
+    unresolved: NotRequired[list["RenameUnresolved"]]
+    mentions: NotRequired[list[str]]
+    candidates: NotRequired[list["RenameCandidate"]]
+    files: NotRequired[list["RenameFile"]]
+    diff: NotRequired[str]
+    next_offset: NotRequired[Optional[int]]
+    plan_id: NotRequired[str]
+    trace_run_id: NotRequired[str]
+    patch_command: NotRequired[str]
+    apply: NotRequired[str]
+    local_check: NotRequired[str]
+
+
+class RenameTarget(TypedDict, total=False):
+    symbol_id: Required[str]
+    qualified_name: Required[str]
+    kind: Required[str]
+    site: Required[str]
+    tier: Required[str]
+    scope: Required[Literal["module", "member", "nested"]]
+    old_name: Required[str]
+    new_name: Required[str]
+
+
+class RenameUnresolved(TypedDict, total=False):
+    site: Required[str]
+    cause: Required[str]
+
+
+class RenameCandidate(TypedDict, total=False):
+    symbol_id: Required[str]
+    site: Required[str]
+    qualified_name: NotRequired[str]
+    kind: NotRequired[str]
+
+
+class RenameFile(TypedDict, total=False):
+    path: Required[str]
+    old_blob: Required[str]
+    new_blob: Required[str]
+    edits: NotRequired[int]
 
 
 class CodeRepoAddInput(TypedDict, total=False):
@@ -23251,6 +23359,19 @@ class MemoryMoveOutput(TypedDict, total=False):
     memory_type: NotRequired[str]
     value_preview: NotRequired[str]
     sensitivity: NotRequired[str]
+    edges_carried: NotRequired[list["CarriedEdge"]]
+    edges_refreshed: NotRequired[list["CarriedEdge"]]
+    old_edges_kept: NotRequired[bool]
+    rows_sharing_edges: NotRequired[int]
+
+
+class CarriedEdge(TypedDict, total=False):
+    "A watched edge of the old key as the new key holds it after the move."
+
+    from_key: Required[str]
+    to_key: Required[str]
+    relation: Required[Literal["depends_on", "derived_from"]]
+    already_present: NotRequired[bool]
 
 
 class MemoryOutcomeInput(TypedDict, total=False):

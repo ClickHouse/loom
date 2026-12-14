@@ -7,7 +7,8 @@ as `past_time.ladder` does. The value of a version is read only where two hashes
 (`past_time.version_rows`). Under the Postgres authority `pg_head_versions` reads the
 heads the history must hold for the read to be caught up. The worklist narrows the
 upstream keys it evaluates to those whose rows changed after the first edge into them
-(`changed_upstreams`).
+(`changed_upstreams`). `keys_of_ids` finds the key a row named by id is stored at: where
+a moved row went.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from datetime import datetime
 from typing import Any
+from uuid import UUID
 
 from server.core import pg
 from server.core.ch_params import chunks_multi, rendered_width
@@ -227,3 +229,31 @@ async def changed_upstreams(
         found += [(str(r["memory_key"]), as_aware_utc(r["newest"])) for r in rows]
     found.sort(key=lambda kt: (-kt[1].timestamp(), kt[0]))
     return found[:limit]
+
+
+# The key each of a list of row ids is stored at: `memory_id` has a bloom filter index.
+_ID_KEYS_SQL = """
+        SELECT DISTINCT toString(memory_id) AS id, memory_key
+        FROM loom.memory
+        WHERE org = {org:String} AND namespace = {ns:String}
+          AND memory_id IN {ids:Array(UUID)}/*scope*/
+        """
+
+
+async def keys_of_ids(
+    org: str,
+    namespace: str,
+    ids: Sequence[str],
+    *,
+    scope: ReadFilters,
+    ch: _CHClient | None = None,
+) -> dict[str, str]:
+    """The key each of `ids` is stored at inside `scope`, deleted rows included; an id no
+    row in scope holds is absent."""
+    wanted = sorted({str(UUID(i)) for i in ids})
+    if not wanted:
+        return {}
+    params: dict[str, Any] = {"org": org, "ns": namespace, "ids": wanted}
+    sql = _ID_KEYS_SQL.replace(_SCOPE, scope_and(scope, params))
+    rows = await query_all_sliced(ch or _default_client(), sql, params, "ids")
+    return {str(r["id"]): str(r["memory_key"]) for r in rows}

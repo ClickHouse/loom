@@ -47,6 +47,7 @@ from server.identity.api.models_namespace_catalog import (
 from server.identity.app.report_rules import RuleContract, RuleLog, attach_evidence
 from server.memory.app import code_unlinked, event_ref_reads
 from server.memory.app.search import pg_validation
+from server.memory.domain.delete_marks import TRACE_BODY_SQL
 from server.memory.domain.trust import STALE_SQL
 
 log = logging.getLogger(__name__)
@@ -275,7 +276,7 @@ _CHECKS: dict[str, tuple[str, str, str]] = {
         SELECT count() OVER () AS total, memory_key,
                toString(memory_id) AS memory_id, confidence, agent
         {_LIVE} AND status = 'active' AND confidence < {{floor:Float32}}
-          AND source_trace = '' AND source_resource_id = ''
+          AND {TRACE_BODY_SQL} = '' AND source_resource_id = ''
         ORDER BY confidence ASC, memory_key
         LIMIT {{lim:UInt32}}
         """,
