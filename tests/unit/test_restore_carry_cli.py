@@ -18,7 +18,7 @@ import pytest
 from server.cli import app, restore_carry
 from server.cli._apply import APPLY_HINT
 from server.memory.domain.provenance import cli_actor, pipeline_actor
-from tests.unit.ch_fake import RecordingCH
+from tests.unit.ch_fake import Answer, RecordingCH
 
 DEPLOYMENT = "d-1"
 SECRET = "the vault code is 4417"
@@ -64,10 +64,10 @@ _RETENTION_TIMES = (
 
 def _instances(ch: RecordingCH, older_build: timedelta | None = None) -> RecordingCH:
     """`ch` with the heartbeats' answer: the last beat of a process that wrote session
-    receipts best effort (a build from migration 205 to 223) `older_build` ago, by
-    default none ever (the epoch)."""
-    age = older_build if older_build is not None else datetime.now(UTC) - EPOCH
-    row = {"newest_age_ms": age // timedelta(milliseconds=1)}
+    receipts best effort (a build from migration 205 to 223) `older_build` before `NOW`,
+    by default none ever (the epoch)."""
+    beat = NOW - older_build if older_build is not None else EPOCH
+    row = {"newest_ms": (beat - EPOCH) // timedelta(milliseconds=1)}
     return ch.on("WHERE schema_version <", [row])
 
 
@@ -76,7 +76,7 @@ def _store(
     patterns: bool = True,
     tombstone: dict[str, Any] | None = None,
     sessions: list[dict[str, Any]] | None = None,
-    started: list[dict[str, Any]] | None = None,
+    started: Answer | None = None,
     states: dict[str, str] | None = None,
     audit_days: int = 0,
     older_build: timedelta | None = None,
@@ -1779,7 +1779,8 @@ def test_a_point_older_than_the_audit_logs_session_erasures_is_refused_unless_as
     assert asyncio.run(restore_carry.export(store, out)) == 0
     header = json.loads(out.read_text().splitlines()[0])
     exported = datetime.fromisoformat(header["exported_at"])
-    assert exported - datetime.fromisoformat(header["sessions_from"]) == timedelta(days=30)
+    read = datetime.fromisoformat(header["sessions_from"]) + timedelta(days=30)
+    assert exported <= read < exported + timedelta(seconds=5)  # once the audit read ended
     # Open session starts are read from a session saga's 7 days before that: one may have
     # deleted since, and an older one's receipt may have left before it.
     (started,) = store.statements("event_type = 'erasure.started'")
@@ -1790,7 +1791,8 @@ def test_a_point_older_than_the_audit_logs_session_erasures_is_refused_unless_as
     assert asyncio.run(restore_carry.export(_store(), unrecorded)) == 0
     header = json.loads(unrecorded.read_text().splitlines()[0])
     exported = datetime.fromisoformat(header["exported_at"])
-    assert exported - datetime.fromisoformat(header["sessions_from"]) == timedelta(days=7)
+    read = datetime.fromisoformat(header["sessions_from"]) + timedelta(days=7)
+    assert exported <= read < exported + timedelta(seconds=5)
     copy = _Copy(monkeypatch, _copy())
     old = NOW - timedelta(days=40)
     assert _run(out, apply=False, ch=copy.ch, point=old) == 2
@@ -1821,9 +1823,8 @@ def test_a_point_before_an_older_build_last_ran_is_refused_unless_asked(
     assert asyncio.run(restore_carry.export(store, out)) == 0
     header = json.loads(out.read_text().splitlines()[0])
     assert header["sessions_from"] is None
-    exported = datetime.fromisoformat(header["exported_at"])
     after = timedelta(seconds=instances.live_window_s() + instances.SHUTDOWN_DRAIN_BUDGET_S)
-    cutover = exported - timedelta(days=2) + after
+    cutover = NOW - timedelta(days=2) + after
     assert datetime.fromisoformat(header["receipts_from"]) == cutover
     assert len(store.statements("WHERE schema_version <")) == 1
     # A store no older build ever ran on holds them all.
@@ -1850,6 +1851,29 @@ def test_a_point_before_an_older_build_last_ran_is_refused_unless_asked(
     assert _run(out, apply=False, ch=copy.ch, point=cutover) == 0
     captured = capsys.readouterr()
     assert "older build" not in captured.out + captured.err
+
+
+def test_the_exports_bounds_hold_however_long_its_scans_take(tmp_path: Path) -> None:
+    """A delay between the export's clock read and its heartbeat query leaves the cutoff at
+    the older build's beat itself, plus its live window and drain. The audit log's bound
+    is taken once its read ended: its retention drops rows while the scans run."""
+    import time
+
+    from server.core import instances
+
+    def slow(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        time.sleep(0.25)  # the open session starts' scan, between the two
+        return []
+
+    out = tmp_path / "carry.jsonl"
+    store = _store(older_build=timedelta(days=2), started=slow, audit_days=30)
+    assert asyncio.run(restore_carry.export(store, out)) == 0
+    header = json.loads(out.read_text().splitlines()[0])
+    after = timedelta(seconds=instances.live_window_s() + instances.SHUTDOWN_DRAIN_BUDGET_S)
+    assert datetime.fromisoformat(header["receipts_from"]) == NOW - timedelta(days=2) + after
+    exported = datetime.fromisoformat(header["exported_at"])
+    read = datetime.fromisoformat(header["sessions_from"]) + timedelta(days=30)
+    assert read - exported >= timedelta(seconds=0.25)
 
 
 def test_the_copys_unfinished_erasures_leave_out_a_stale_session_row(
@@ -2649,22 +2673,21 @@ def test_the_best_effort_beat_is_of_a_session_build_or_an_older_one_after_the_sc
         return _insert("instances", json.dumps(row))
 
     def bound(*setup: str) -> datetime:
-        now = datetime.now(UTC)
         ch = clickhouse_local.LocalCH(*ledger, *setup)
-        return asyncio.run(restore_carry._receipts_from(ch, now)) - after
+        return asyncio.run(restore_carry._receipts_from(ch)) - after
 
-    def near(at: datetime, want: str) -> bool:
-        return abs(at - datetime.fromisoformat(want).replace(tzinfo=UTC)) < timedelta(minutes=1)
+    def exactly(at: datetime, want: str) -> bool:  # the beat's own time, to the millisecond
+        return at == datetime.fromisoformat(want).replace(tzinfo=UTC)
 
     old = beat("i-14", 119, "2026-01-01 00:00:00.000")
     this = beat("i-n", SESSION_RECEIPTS_MIGRATION, "2026-01-09 00:00:00.000")
-    assert near(bound(applied, old, this), "1970-01-01 00:00:00")
+    assert exactly(bound(applied, old, this), "1970-01-01 00:00:00")
     session_build = SESSION_ERASURE_MIGRATION + 5
     unmigrated = beat("i-210", session_build, "2026-01-01 12:00:00.000")
-    assert near(bound(applied, old, this, unmigrated), "2026-01-01 12:00:00")
+    assert exactly(bound(applied, old, this, unmigrated), "2026-01-01 12:00:00")
     back = beat("i-150", 150, "2026-01-04 00:00:00.000")
-    assert near(bound(applied, old, this, back), "2026-01-04 00:00:00")
-    assert near(bound(old, this), "2026-01-01 00:00:00")
+    assert exactly(bound(applied, old, this, back), "2026-01-04 00:00:00")
+    assert exactly(bound(old, this), "2026-01-01 00:00:00")
 
 
 @pytest.mark.skipif(

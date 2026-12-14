@@ -295,9 +295,10 @@ _SESSIONS_OPEN = (
 # erased no session, but one before migration 176 prunes every beat an hour old, so after
 # a rollback past the scope its own beat may be the only one left of that time: it counts
 # when it beat after the scope's migration was applied. One that stopped before then,
-# 1.4's at the full stop, sets no bound.
+# 1.4's at the full stop, sets no bound. Its time, on the server's clock as written: an
+# age would be measured when the query runs, after the export's scans.
 _BEST_EFFORT_BEAT = (
-    "SELECT dateDiff('millisecond', max(heartbeat_at), now64(3)) AS newest_age_ms "
+    "SELECT toUnixTimestamp64Milli(max(heartbeat_at)) AS newest_ms "
     "FROM loom.instances WHERE schema_version < {receipts:UInt32} "
     "AND (schema_version >= {scope:UInt32} OR heartbeat_at > (SELECT min(applied_at) "
     "FROM loom._migrations WHERE startsWith(filename, {scope_file:String})))"
@@ -679,7 +680,7 @@ async def _audit_days(ch: Any) -> int:
     return 0 if recorded.default_days == FOREVER_DAYS else recorded.default_days
 
 
-async def _receipts_from(ch: Any, now: datetime) -> datetime:
+async def _receipts_from(ch: Any) -> datetime:
     """From when every process that ran wrote a session saga's audit rows strictly: the
     last beat of one that may not have (`_BEST_EFFORT_BEAT`; the leader keeps the newest
     beat of each schema version for good, `instances._prune`), plus how long it may have
@@ -700,9 +701,8 @@ async def _receipts_from(ch: Any, now: datetime) -> datetime:
     row = await ch.query_one(_BEST_EFFORT_BEAT, params)
     if row is None:
         raise ValueError("loom.instances returned no row")
-    age_ms = int(row["newest_age_ms"])
     after = instances.live_window_s() + instances.SHUTDOWN_DRAIN_BUDGET_S
-    return now - timedelta(milliseconds=age_ms) + timedelta(seconds=after)
+    return UNIX_EPOCH + timedelta(milliseconds=int(row["newest_ms"]), seconds=after)
 
 
 def _start_line(r: dict[str, Any]) -> str:
@@ -770,14 +770,17 @@ async def export(ch: Any, out: Path, *, orgs: Collection[str] | None = None) -> 
             )
             return 2
         erasures += await _session_erasures(ch, erasures, kept)
+        # The audit log's retention drops rows while the scans run: the read holds those it
+        # still kept once the read ended, not those it kept at the export's start.
+        read = datetime.now(UTC)
         header = {
             "format": FORMAT,
             "version": VERSION,
             "deployment_id": await _deployment_id(ch),
             "exported_at": now.isoformat(),
             "erasures_from": (now - timedelta(days=LIVE_LEDGER_DAYS)).isoformat(),
-            "sessions_from": (now - timedelta(days=audited)).isoformat() if audited else None,
-            "receipts_from": (await _receipts_from(ch, now)).isoformat(),
+            "sessions_from": (read - timedelta(days=audited)).isoformat() if audited else None,
+            "receipts_from": (await _receipts_from(ch)).isoformat(),
         }
         try:
             f = _created(out)
