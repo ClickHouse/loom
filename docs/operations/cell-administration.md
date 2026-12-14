@@ -285,6 +285,54 @@ Pinned this way, a search runs longer than an unpinned one and no longer fits th
 budget of a full-precision search at any namespace size, so measure its latency on the cell
 with these values.
 
+### Check a cell's scan slots under load
+
+`scripts/gates/scan_slots_check.py` watches a cell under load and judges the bound above.
+Run it during the load test that decides whether the cell keeps the headroom for the pool's
+threads, a load that holds the whole pool:
+
+- other orgs hold the cell's ClickHouse at the busy share its peak is sized at;
+- two or three orgs search from every pod at their org's rate, together enough to hold every
+  pool row, then one of them bursts from idle. They send every shape of search: the default,
+  the `balanced` recipe, identifier-like queries, `namespace_scope: "all_mine"` over four or
+  more namespaces and questions a search splits into sub-queries, over namespaces of about
+  100,000 rows written as conversation windows, with `knowledge.search` beside. Give each
+  shape a token of its own, so the check reports it apart;
+- an org within its own slots sends `memory.search` and `memory.set`.
+
+The load driver measures what the check cannot see: that the quiet org is never refused and
+its search and set latencies stay within their targets, and the latency of the pinned
+`knowledge.search`. While the load runs:
+
+```bash
+uv run python -P -m scripts.gates.scan_slots_check --org <busy org> --org <busy org> --minutes 10
+```
+
+Run it from a clone at the deployed version with the deployment's `LOOM_*` environment; it
+sends only reads. It reads the slot settings the cell serves, live overrides included, and
+fails at once when they bound no org's threads. It samples `system.processes` and the pool
+once a second for `--minutes` (1 to 60), waits a minute so every statement that ran in that
+window has ended inside its hold and been logged, then reads `system.query_log` over the
+window. It reads each system table on every replica of `LOOM_CH_CLUSTER`, and every replica
+must answer. A counted statement is one whose `log_comment` ends with `scan_slot`.
+
+| Check                                    | What it reads                                                                                                                                                                    | Pass line                                                                                                                   |
+| ---------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------- |
+| (a) each org's ClickHouse CPU            | the CPU (`UserTimeMicroseconds` and `SystemTimeMicroseconds`) of every statement of the org in `system.query_log`, by the org its `quota_key` names, spread over the time it ran | at most the org's threads (152 at the cell values) in busy vCPU, in every 10 s                                              |
+| (b) each org's threads                   | the `max_threads` of the org's counted statements in `system.processes`, summed over every replica each runs on                                                                  | at most the org's threads at once                                                                                           |
+| (c) pool rows held                       | the pool's held rows in `loom.org_scan_slots`, with the orgs holding them                                                                                                        | at most `LOOM_MEMORY_SEARCH_CELL_POOL_SLOTS`; a load that never held a pool row does not measure it                         |
+| (d) the pin and the permits              | the `max_threads` of every counted statement that ended in the window, and each request's counted statements running at once in `system.processes`, by request id                | every one at `LOOM_MEMORY_SEARCH_SCAN_MAX_THREADS`, and at most `LOOM_MEMORY_SEARCH_SLOT_STATEMENTS` of one request at once |
+| (e) the CPU a held slot-second, by shape | for each operation and caller, its requests' counted CPU over the time they held a slot: while a counted statement ran, and the linger after each                                | none: recorded                                                                                                              |
+
+`--org` names the orgs whose CPU and threads are judged and whose shapes are reported; by
+default every org is. Name the busy orgs: the bound is on an org's searches, and an org
+whose own writes or worker reads take more CPU than its threads would fail (a) without
+breaking it. The tool exits 0 when every check passed or was recorded, 1 when one failed or
+the settings bound no org's threads, and 2 when one could not be measured: no statement of a
+named org in the window, a read that failed or a deployment not under the Postgres
+authority. A pass with the pool held shows that the cell keeps a quiet org's latency without
+the headroom for the pool's threads.
+
 ## Size a hosted cell's re-embedding
 
 The embedding worker fills every search document stored without its vectors (a stub). At the

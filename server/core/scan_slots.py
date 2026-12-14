@@ -25,6 +25,9 @@ from server.settings import settings
 log = logging.getLogger(__name__)
 
 POOL = ""  # the org of the cell's pool rows
+# The word a counted statement's log_comment ends with, so system.query_log and
+# system.processes tell it from the request's other statements.
+MARK = "scan_slot"
 # A hold's three bounds are set together: a statement ends before its hold does, and a hold
 # too old for that is renewed first.
 HOLD_S = 40.0  # not a setting: the 30 s read bound and a margin

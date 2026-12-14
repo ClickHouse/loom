@@ -413,6 +413,23 @@ async def test_each_statement_takes_a_permit_and_carries_the_pin(
     assert table.sent == ["claim"]
 
 
+async def test_a_counted_statement_ends_its_log_comment_with_the_mark(table: _Table) -> None:
+    # The cell check (scripts/gates/scan_slots_check.py) tells counted statements by it.
+    table.seed("acme", 2, 0)
+    client, driver = _client()
+    with ch_mod.query_tag("memory.search r1"):
+        await client.query_all("SELECT 0")
+        with scan_slots.counting("acme"):
+            await client.query_all("SELECT 1")
+            with scan_slots.listing():
+                await client.query_all("SELECT 2")
+    assert [s["log_comment"] for s in driver.settings] == [
+        "memory.search r1",
+        "memory.search r1 scan_slot",
+        "memory.search r1",
+    ]
+
+
 async def test_with_the_defaults_no_statement_is_pinned_or_held_back(table: _Table) -> None:
     table.seed("acme", 2, 0)
     client, driver = _client()
@@ -438,6 +455,7 @@ async def test_the_clickhouse_authority_counts_nothing(
         await asyncio.gather(client.query_all("SELECT 1"), client.query_all("SELECT 2"))
     assert table.sent == []
     assert all("max_threads" not in s and "readonly" not in s for s in driver.settings)
+    assert not any(scan_slots.MARK in s.get("log_comment", "") for s in driver.settings)
 
 
 async def test_a_renewal_that_finds_the_row_taken_ends_the_hold(table: _Table) -> None:
