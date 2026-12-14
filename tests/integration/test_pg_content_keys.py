@@ -20,10 +20,11 @@ from typing import Any
 import pytest
 
 from server.core import pg
+from server.core.seal import SEALED
 from server.erasure.store import consent, exports, steps_pg
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
 from server.memory.app.use_guidance import procedure_status_for_row
-from server.memory.domain.content_keys import SEALED, seal_row
+from server.memory.domain.content_keys import seal_row
 from server.memory.store import pg_memory
 from server.memory.store.reads import _GUIDANCE_COLUMNS
 from tests.integration._eventually import eventually

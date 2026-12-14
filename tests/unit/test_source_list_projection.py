@@ -77,7 +77,13 @@ async def test_postgres_projects_only_bounded_preview_and_preserves_other_fields
     saved = {k: v for k, v in row.items() if k != "content_preview"}
     saved["ingested_at"] = row["ingested_at"].isoformat()
     saved["title"] = {"$loom_base64": base64.b64encode(b"a\x00b").decode()}
-    fetch = AsyncMock(return_value={"row": saved, "preview": base64.b64encode(preview).decode()})
+    fetch = AsyncMock(
+        return_value={
+            "row": saved,
+            "content_key": None,
+            "preview": base64.b64encode(preview).decode(),
+        }
+    )
     monkeypatch.setattr(store.pg, "fetchrow", fetch)
     result = await store.list_projection("acme", row["namespace"], row["source_uri"], 11, 0)
     assert result["content_preview"] == preview.decode("utf-8", "replace")

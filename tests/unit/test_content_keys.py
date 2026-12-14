@@ -14,9 +14,10 @@ from typing import Any
 import pytest
 from cryptography.exceptions import InvalidTag
 
+from server.core.seal import SEALED
 from server.erasure.store import consent, steps_pg
 from server.memory.domain import content_keys
-from server.memory.domain.content_keys import SEALED, VALUE_LEN, open_row, seal_row
+from server.memory.domain.content_keys import VALUE_LEN, open_row, seal_row
 from server.memory.store import pg_memory
 
 KEY = os.urandom(32)

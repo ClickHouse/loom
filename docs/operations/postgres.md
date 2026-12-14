@@ -14,8 +14,9 @@ ClickHouse.
 - Postgres 16 or newer, on a platform other than Windows, for this database and a router's
   directory database alike (every session sets `client_connection_check_interval`, which
   Postgres on Windows refuses).
-- A database and a role that owns it (Loom creates the `loom` schema in it, and the
-  trusted pgcrypto extension, with which Postgres makes each memory's content key).
+- A database and a role that owns it (Loom creates the `loom` schema in it, and the trusted
+  pgcrypto extension, with which Postgres makes the content keys of memories, documents and
+  replay answers).
 - The `pg_repack` 1.5.3 extension in the database, which an administrator installs and
   creates (`CREATE EXTENSION pg_repack`): an erasure rewrites the partition that held
   the content keys it deleted with it, and fails until it can

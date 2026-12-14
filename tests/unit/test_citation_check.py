@@ -1411,9 +1411,12 @@ async def test_head_revisions_measures_only_a_head_newer_than_clickhouse(
 
     async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
         sent.append((sql, *args))
+        plain = {"sealed": None, "content_key": None}
         return [
-            {"source_uri": "a", "version": 30, "revision": 3, "deleted": False, "text_bytes": 12},
-            {"source_uri": "b", "version": 10, "revision": 1, "deleted": True, "text_bytes": 0},
+            {"source_uri": "a", "version": 30, "revision": 3, "deleted": False, "text_bytes": 12}
+            | plain,
+            {"source_uri": "b", "version": 10, "revision": 1, "deleted": True, "text_bytes": 0}
+            | plain,
         ]
 
     monkeypatch.setattr(pg, "fetch", fetch)

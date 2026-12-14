@@ -199,9 +199,9 @@ that moves it.
 | `loom.memory_journal_floor`             | `(org, namespace)`                                         | the highest seq of a dropped journal partition; empty while none with rows is dropped                                                                                                                                                                                                                                                                                                   |
 | `loom.memory_vector_stage`              | `(org, namespace, memory_id, version)`                     | UNLOGGED: a writer's vectors for one version until a send publishes them; written by no build yet                                                                                                                                                                                                                                                                                       |
 | `loom.memory_redactions`                | `(org, memory_id, version)`                                | each redaction applied to ClickHouse history, with the redacted version's identity; written by no build yet                                                                                                                                                                                                                                                                             |
-| `loom.content_keys`                     | `(org, namespace, key_id)`                                 | the random 32-byte key a memory's sealed rows in its namespace are encrypted under, made by Postgres in the commit that first writes the memory, hash-partitioned by `org` into 64 ([content keys](#content-keys))                                                                                                                                                                      |
+| `loom.content_keys`                     | `(org, namespace, key_id)`                                 | the random 32-byte key the sealed rows of a memory or a knowledge source in its namespace, or of a replay answer, are encrypted under, made by Postgres in the transaction that first writes them, hash-partitioned by `org` into 64 ([content keys](#content-keys))                                                                                                                    |
 | `loom.content_key_rewrites`             | `part`                                                     | when each key partition's last rewrite began, recorded once it finished, so erasures waiting on a partition share one ([content keys](#content-keys))                                                                                                                                                                                                                                   |
-| `loom.content_seal`                     | singleton                                                  | set once a boot sealed every memory row stored plain ([content keys](#content-keys))                                                                                                                                                                                                                                                                                                    |
+| `loom.content_seal`                     | singleton                                                  | set once a boot sealed every row stored plain ([content keys](#content-keys))                                                                                                                                                                                                                                                                                                           |
 | `loom.memory_usage_counters`            | `(org, namespace, memory_id)`                              | the usage fold's `evidence_count`, `recall_count` and `last_recalled_at` of a memory, each only raised ([usage counters](#usage-counters))                                                                                                                                                                                                                                              |
 | `loom.namespace_write_stamps`           | `(org, namespace)`                                         | when the namespace last received ClickHouse rows, on the Postgres clock, only raised ([search](#search))                                                                                                                                                                                                                                                                                |
 | `loom.idempotency`                      | `(org, key_hash)`                                          | an op's request digest, its state (`running`, `committed`, `done`), the revisions it committed, its answer, a lease and its token                                                                                                                                                                                                                                                       |
@@ -461,14 +461,13 @@ The key is one random 32-byte row of `loom.content_keys` per memory in its names
 memory ids, and its rows are sealed under its own keys. The table is hash-partitioned by
 `org` into 64, so an org's keys share one partition.
 
-Postgres alone makes a key (`server/memory/store/pg_content_keys.py`). A commit, once it
-holds its heads' locks, inserts the key of each memory it writes with
-`gen_random_bytes(32)` (pgcrypto, which the migrations create) and `ON CONFLICT DO
-NOTHING`, then reads the keys back in a second statement, which also sees a key a
-concurrent commit inserted, and stores every head and revision it writes sealed. No
-process supplies a key's bytes or keeps them past its transaction, so no stale copy can
-bring back a key an erasure deleted. A redaction stores the row it clears plain: it
-holds no content.
+Postgres alone makes a key (`server/core/content_keys.py`). A commit, once it holds its
+heads' locks, inserts the key of each memory it writes with `gen_random_bytes(32)`
+(pgcrypto, which the migrations create) and `ON CONFLICT DO NOTHING`, then reads the keys
+back in a second statement, which also sees a key a concurrent commit inserted, and stores
+every head and revision it writes sealed. No process supplies a key's bytes or keeps them
+past its transaction, so no stale copy can bring back a key an erasure deleted. A redaction
+stores the row it clears plain: it holds no content.
 
 Every reader of a stored row selects the row's key beside it, in the same statement, and
 opens the row in Python (`server/memory/domain/content_keys.py`); a sealed row read
@@ -526,19 +525,48 @@ its keys after every table a sealed row lives in, then rewrites the partition. T
 ciphertext left in freed pages, the WAL and base backups is unreadable once the rewrite
 has run and the base backups and WAL archived before it have expired.
 
-A build before content keys stored every row plain, and the copy of a ClickHouse
-deployment's memory into Postgres (`loom authority migrate`) still does. A boot under the
-Postgres authority that finds no mark in `loom.content_seal` seals them before it serves
-(`server/memory/app/content_seal.py`): under a session advisory lock, so processes booting
-together seal once, it walks the heads and then the revisions in key order, a page of
-rows a transaction, seals each plain row under its memory's key, rewrites both tables
-with `VACUUM FULL`, so no plain copy an update left in a freed page stays, and sets the
-mark. A boot cut short walks again and skips the sealed rows. A boot that finds no mark
-follows the [full stop](rolling-upgrades.md#the-first-release-after-14-needs-a-full-stop)
-or the [authority switch](authority-migration.md), and every booting process waits on
-the lock before it serves, so no request waits on the walk or the rewrite.
+A knowledge document's head and delivery rows hold its text sealed the same way
+(`server/knowledge/domain/sealed_documents.py`): `content` and `description` go in `enc`,
+and every other field stays plain. The title stays plain, as a memory's key does: listings
+read it before they admit a caller to the text. One key covers every version of a source in
+its namespace; its `key_id` is the first 16 bytes of the SHA-256 of the source's address. A
+commit makes its sources' keys once it holds their heads' locks, under the namespace's
+document lock, which it takes shared. Readers open a sealed row as memory readers do. The
+list's preview, which SQL cuts from a plain row, is cut once a sealed row is opened, and the
+head revision read measures a sealed head's text once it is opened. Whatever deletes a
+source's last head and owed delivery deletes the source's key in its transaction, holding
+the namespace's document lock alone, so no commit is between making a key and committing the
+rows sealed under it: the erasure step, a writer taking a commit back
+(`pg_documents.drop_version`) and the drop of a head ClickHouse no longer backs. A settled
+delivery, which no reader opens without its head, keeps no key. A head taken back while an
+older delivery is owed leaves the key to that delivery, and once it is published ClickHouse
+alone holds the source: the erasure step also deletes the keys of the sources ClickHouse
+holds in its scope that Postgres holds no row of. A user's scope locks only the namespaces
+it holds Postgres rows in, so it reads which of those sources have such a key first and
+locks each namespace that holds one before it deletes the key.
 
-Knowledge payloads and replay answers are not sealed yet.
+A replay answer (`loom.idempotency`) is stored sealed in `response_body` under a key of its
+own, in no namespace, whose `key_id` is the SHA-256 prefix of the row's key hash
+(`server/core/idempotency.py`). The store makes the key in the transaction that stores the
+answer, and a store whose claim moved on stores nothing and takes the key back with its
+rollback. A replay reads the key in a statement after the row's, as its row lock may have
+waited on the store that made it. Every statement that deletes answers deletes their keys
+with them: the expiry sweep, an expired key's takeover and the erasure step, which marks the
+saga's ledger row when it deleted one.
+
+A build before content keys stored every row plain, and the copy of a ClickHouse deployment
+into Postgres (`loom authority migrate`) still does. A boot under the Postgres authority
+that finds no mark in `loom.content_seal` seals them before it serves
+(`server/memory/app/content_seal.py`): under a session advisory lock, so processes booting
+together seal once, it walks each table whose writer seals (memory heads and revisions,
+knowledge heads and deliveries, replay answers) in key order, a page of rows a transaction
+(up to 1,000, and past the first only while the rows before it store under 32 MiB, as a
+document's text can be megabytes), seals each plain row under its key, rewrites the five
+tables with `VACUUM FULL`, so no plain copy an update left in a freed page stays, and sets
+the mark. A boot cut short walks again and skips the sealed rows. A boot that finds no mark
+follows the [full stop](rolling-upgrades.md#the-first-release-after-14-needs-a-full-stop) or
+the [authority switch](authority-migration.md), and every booting process waits on the lock
+before it serves, so no request waits on the walk or the rewrite.
 
 ### Rejected layouts
 

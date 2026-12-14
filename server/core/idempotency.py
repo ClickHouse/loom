@@ -29,12 +29,13 @@ from datetime import datetime, timedelta
 from functools import partial
 from typing import Any
 
-from server.core import leases, pg
+from server.core import content_keys, leases, pg
 from server.core.background import TaskSet
 from server.core.ch import get_client, own_write_reads
 from server.core.datetimes import naive_utc_now
 from server.core.error_summary import error_summary
 from server.core.errors import NotFoundError
+from server.core.seal import SEALED, KeyRef, Plain, name_key_id, name_key_id_sql, seal, unseal
 
 log = logging.getLogger(__name__)
 
@@ -286,6 +287,39 @@ async def store(
 
 # ---- the Postgres authority ----------------------------------------------------
 
+# A stored answer is sealed under a content key of its own (storage-authority.md,
+# "Content keys"): the row's key hash names it, in no namespace. Whatever deletes an
+# answer deletes its key in the same statement, after a `gone` CTE of the deleted rows'
+# org and key_hash.
+GONE_ANSWER_KEYS = (
+    "DELETE FROM loom.content_keys k USING gone WHERE k.org = gone.org "
+    f"AND k.namespace = '' AND k.key_id = {name_key_id_sql('gone.key_hash')}"
+)
+
+
+def _answer_key(org: str, key: str) -> KeyRef:
+    return (org, "", name_key_id(key))
+
+
+def _sealed(body: Any) -> bool:
+    """Whether a stored answer is sealed: an object holding `enc`, which no op answers."""
+    return isinstance(body, dict) and SEALED in body
+
+
+def _seal_answer(body: Any, key: bytes) -> dict[str, str]:
+    return {SEALED: seal(body, key)}
+
+
+# The answers the boot seals where they are stored plain.
+ANSWERS = Plain(
+    "idempotency",
+    (("org", "text"), ("key_hash", "text")),
+    "response_body",
+    f"jsonb_typeof(response_body) = 'object' AND response_body ? '{SEALED}'",
+    lambda row: _answer_key(str(row["org"]), str(row["key_hash"])),
+    _seal_answer,
+)
+
 _PG_READ = """
 SELECT request_digest, state, operation, lease_token,
        coalesce(lease_until > now(), false) AS held, expires_at < now() AS expired,
@@ -316,7 +350,8 @@ async def check_owned(owner: Scope, operation: str, body_hash: str) -> CacheResu
         row = await conn.fetchrow(_PG_READ, owner.org, owner.key)
         if row is not None and row["expired"]:
             await conn.execute(
-                "DELETE FROM loom.idempotency WHERE org = $1 AND key_hash = $2",
+                "WITH gone AS (DELETE FROM loom.idempotency WHERE org = $1 AND key_hash = $2 "
+                f"RETURNING org, key_hash) {GONE_ANSWER_KEYS}",
                 owner.org,
                 owner.key,
             )
@@ -324,7 +359,7 @@ async def check_owned(owner: Scope, operation: str, body_hash: str) -> CacheResu
         if row is not None and row["request_digest"] != body_hash:
             return CacheResult(hit=None, conflict=True)
         if row is not None and row["state"] == "done":
-            return CacheResult(hit=_done_hit(row), conflict=False)
+            return CacheResult(hit=await _done_hit(conn, owner, row), conflict=False)
         if row is not None and row["held"]:
             return CacheResult(hit=None, conflict=True, in_progress=True)
         if row is not None and row["state"] == "committed":
@@ -392,10 +427,19 @@ async def _pg_renew(org: str, key: str, token: int) -> None:
             return
 
 
-def _done_hit(row: Any) -> CacheHit:
+async def _done_hit(conn: Any, owner: Scope, row: Any) -> CacheHit:
+    """The stored answer, a sealed one opened with its key, read in a statement of its
+    own: the row lock may have waited on the commit that stored it and made the key."""
+    body = row["response_body"]
+    if _sealed(body):
+        ref = _answer_key(owner.org, owner.key)
+        key = (await content_keys.stored_keys(conn, [ref])).get(ref)
+        if key is None:
+            raise RuntimeError("a sealed replay answer was read without its content key")
+        body = unseal(body[SEALED], key)
     return CacheHit(
         status_code=int(row["status_code"] or 200),
-        body=row["response_body"],
+        body=body,
         headers=dict(row["response_headers"] or {}),
     )
 
@@ -459,7 +503,9 @@ async def _pg_store(
         # In a transaction: its commit waits for the standby, so a failover keeps the
         # answer and a retry replays it instead of running the op again.
         async with pg.transaction() as conn:
-            await conn.execute(
+            ref = _answer_key(org, key)
+            answer_key = (await content_keys.keys_for(conn, [ref]))[ref]
+            stored = await conn.execute(
                 "UPDATE loom.idempotency SET state = 'done', status_code = $4, "
                 "response_body = $5, response_headers = $6, lease_until = NULL "
                 "WHERE org = $1 AND key_hash = $2 AND lease_token = $3",
@@ -468,12 +514,20 @@ async def _pg_store(
                 bound[2],
                 status_code,
                 # Through JSON once: a datetime or a model in the body becomes its text.
-                json.loads(json.dumps(response_body, default=str)),
+                _seal_answer(json.loads(json.dumps(response_body, default=str)), answer_key),
                 response_headers or {},
             )
+            if stored == "UPDATE 0":
+                raise _NotStored  # rolls back the key, which no answer is sealed under
+    except _NotStored:
+        return  # an erasure fenced the claim, or a retry took it over
     except Exception as e:  # noqa: BLE001 — the answer stands; a retry gets the committed replay
         # Its type and code only: the error may quote the answer.
         log.warning("idempotency.store failed for key=%s: %s", key, error_summary(e))
+
+
+class _NotStored(Exception):
+    """The claim's row no longer holds this request's token: no answer is stored."""
 
 
 async def sweep_expired(limit: int, after: datetime | None = None) -> tuple[int, datetime | None]:
@@ -484,7 +538,8 @@ async def sweep_expired(limit: int, after: datetime | None = None) -> tuple[int,
         "WITH gone AS (DELETE FROM loom.idempotency WHERE ctid IN ("
         "  SELECT ctid FROM loom.idempotency WHERE expires_at < now() "
         "  AND expires_at >= coalesce($2::timestamptz, '-infinity') "
-        "  ORDER BY expires_at LIMIT $1 FOR UPDATE SKIP LOCKED) RETURNING expires_at) "
+        "  ORDER BY expires_at LIMIT $1 FOR UPDATE SKIP LOCKED) "
+        f"RETURNING org, key_hash, expires_at), keys AS ({GONE_ANSWER_KEYS}) "
         "SELECT count(*), max(expires_at) FROM gone",
         limit,
         after,

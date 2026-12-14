@@ -194,7 +194,7 @@ async def test_a_mirrored_copy_lists_its_link_and_date_under_both_authorities(
 
     monkeypatch.setattr(source_documents.pg, "enabled", lambda: True)
     saved = {"row": {"title": "Plan", "metadata": json.dumps({"team": "db", **held})}}
-    fetch = AsyncMock(return_value={**saved, "preview": ""})
+    fetch = AsyncMock(return_value={**saved, "content_key": None, "preview": ""})
     monkeypatch.setattr(source_documents.pg, "fetchrow", fetch)
     from_pg = await source_documents.list_projection("acme", "acl-1", "gdrive:file#1", 3, 1)
     assert from_pg == {

@@ -34,7 +34,16 @@ from datetime import UTC, datetime
 from typing import Any, Literal, NamedTuple
 from uuid import UUID
 
-from server.core import jobs, org_quota, org_registry, pg, pg_lease, usage_counts, write_stamps
+from server.core import (
+    content_keys,
+    jobs,
+    org_quota,
+    org_registry,
+    pg,
+    pg_lease,
+    usage_counts,
+    write_stamps,
+)
 from server.core.datetimes import to_naive_utc, to_naive_utc_second
 from server.core.error_summary import error_summary
 from server.core.errors import (
@@ -45,16 +54,11 @@ from server.core.errors import (
 from server.core.hashing import served_row_value
 from server.core.numbers import FLOAT32_MAX, float32
 from server.core.pg_lease import lease_deadline
+from server.core.seal import SEALED
 from server.identity.domain.read_scope import ReadFilters
 from server.memory.domain import lock as _lock
 from server.memory.domain.admission import admit
-from server.memory.domain.content_keys import (
-    SEALED,
-    VALUE_LEN,
-    fields_sql,
-    key_sql,
-    open_row,
-)
+from server.memory.domain.content_keys import VALUE_LEN, fields_sql, key_sql, open_row
 from server.memory.domain.head_row import TYPED_HEAD_FIELDS, head_row
 from server.memory.domain.memory_types import is_embedded, is_namespace_definition
 from server.memory.domain.redaction_lineage import (
@@ -1385,7 +1389,7 @@ async def commit_versions(
                 await conn.execute(_NEW_SCOPES, [s[0] for s in first], [s[1] for s in first])
             # After the head locks: Postgres makes each memory's key, and the rows are
             # stored sealed under it. A try rolled back to the savepoint makes them again.
-            memory_keys = await pg_content_keys.keys_for(conn, map(pg_content_keys.key_ref, stored))
+            memory_keys = await content_keys.keys_for(conn, map(pg_content_keys.key_ref, stored))
             if await _write(
                 conn,
                 judged=judged,

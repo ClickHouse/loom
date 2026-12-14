@@ -29,11 +29,12 @@ sent before then starts within the transit allowance of the lease's end
 within that bound.
 
 `pg_knowledge.delete` does the same for knowledge documents: it removes the scope's
-heads, deliveries, ingestion jobs and dataset catalog rows, and a namespace's source
-worker metadata (`_PG_WORKER_METADATA`), under the namespaces' document lock, keeps the
-document ids of every version of the scope's documents as evidence that refuses a
-write built from them (`loom.erased_documents`), and waits out the removed deliveries'
-publishers.
+heads, deliveries, ingestion jobs and dataset catalog rows, a namespace's source worker
+metadata (`_PG_WORKER_METADATA`) and the content keys of the sources it leaves no head
+or owed delivery of, under the namespaces' document lock, keeps the document ids of
+every version of the scope's documents as evidence that refuses a write built from them
+(`loom.erased_documents`), and waits out the removed deliveries' publishers. The replay
+answers' step deletes each answer's content key with it.
 """
 
 from __future__ import annotations
@@ -45,7 +46,9 @@ from typing import Any
 from uuid import UUID
 
 from server.core import jobs, org_quota, pg, usage_counts
+from server.core.idempotency import GONE_ANSWER_KEYS
 from server.erasure.store import key_rewrite
+from server.knowledge.domain.sealed_documents import DROP_KEYS, UNHELD_KEYS
 from server.knowledge.domain.suites import PG_TABLES
 from server.memory.domain.content_keys import key_sql, open_row
 from server.memory.domain.head_row import TYPED_HEAD_FIELDS, head_row
@@ -579,9 +582,10 @@ async def _erase_knowledge_once(
             names = sorted(set(namespaces or []))
             where, arg, scoped = "org = $1 AND namespace = ANY($2::text[])", names, names
             await _lock_knowledge(conn, org, names)
+            locked = set(names)
         else:
             where, arg, scoped = "org = $1 AND user_id = $2", user_id, None
-            await _lock_user_knowledge(conn, org, user_id)
+            locked = await _lock_user_knowledge(conn, org, user_id)
         earlier = await _earlier_run(conn, org, scoped, "loom.erased_documents")
         # Locks in a commit's order: heads by key, then the deliveries.
         await conn.execute(
@@ -593,15 +597,20 @@ async def _erase_knowledge_once(
         # one's (taken over and finished) replaced request by its lease.
         leases = await conn.fetch(
             f"DELETE FROM loom.knowledge_deliveries d WHERE {where} RETURNING d.namespace, "
-            f"d.row->>'doc_id' AS doc_id, {pg.LEASE_LEFT_S} AS left_s",
+            f"d.source_uri, d.row->>'doc_id' AS doc_id, {pg.LEASE_LEFT_S} AS left_s",
             org,
             arg,
         )
         heads = await conn.fetch(
             f"DELETE FROM loom.knowledge_heads WHERE {where} "
-            "RETURNING namespace, row->>'doc_id' AS doc_id, NOT deleted AS live",
+            "RETURNING namespace, source_uri, row->>'doc_id' AS doc_id, NOT deleted AS live",
             org,
             arg,
+        )
+        # In the rows' transaction, so the key goes with them: the rewrite after the step
+        # leaves it out.
+        dropped = await _drop_document_keys(
+            conn, org, {(r["namespace"], r["source_uri"]) for r in [*leases, *heads]}, locked
         )
         left = [float(r["left_s"]) for r in leases]
         # Every version's doc_id, ClickHouse's too, read under the namespaces' locks: a
@@ -612,7 +621,18 @@ async def _erase_knowledge_once(
         removed = sorted({(r["namespace"], r["doc_id"]) for r in [*leases, *heads] if r["doc_id"]})
         await _keep_evidence(conn, org, removed, quiet_s)
         async for page in documents_in_clickhouse(org, scoped, user_id):
-            await _keep_evidence(conn, org, page, quiet_s)
+            await _keep_evidence(conn, org, [(ns, doc_id) for ns, _, doc_id in page], quiet_s)
+            # A source ClickHouse alone holds still has its key when a writer took its head
+            # back while an older delivery of it was owed (`pg_documents.drop_version`).
+            # Only a namespace holding such a key is locked for it.
+            unheld = await conn.fetch(
+                UNHELD_KEYS, org, [ns for ns, _, _ in page], [uri for _, uri, _ in page]
+            )
+            dropped |= await _drop_document_keys(
+                conn, org, {(r["namespace"], r["uri"]) for r in unheld}, locked
+            )
+        if dropped:
+            await _mark_keys_deleted(conn, org)
         worker_metadata = 0 if scoped is None else await _delete_worker_metadata(conn, org, scoped)
         # Last, so their row locks are held only to the commit (a take skips a locked job,
         # `pg_jobs.take`); a run's next read or save of a deleted job finds no row and
@@ -635,6 +655,22 @@ async def _erase_knowledge_once(
         await usage_counts.apply(conn, org, org_quota.DOCUMENTS, -live, key=org)
     count = len(heads) + len(leases) + int(jobs) + int(catalog) + worker_metadata
     return count, [*left, *earlier]
+
+
+async def _drop_document_keys(
+    conn: Any, org: str, sources: set[tuple[str, str]], locked: set[str]
+) -> bool:
+    """Delete the keys of `sources` (namespace, source URI) that no head or owed delivery
+    holds (`DROP_KEYS`), whether any went. A key goes only under its namespace's document
+    lock: one not in `locked`, the namespaces the transaction holds, is locked first."""
+    if not sources:
+        return False
+    more = sorted({ns for ns, _ in sources} - locked)
+    await _lock_knowledge(conn, org, more)
+    locked.update(more)
+    ordered = sorted(sources)
+    done = await conn.execute(DROP_KEYS, org, [ns for ns, _ in ordered], [u for _, u in ordered])
+    return str(done) != "DELETE 0"
 
 
 # Source worker metadata: a collection's approvals, and the enrollment challenges,
@@ -664,12 +700,12 @@ async def _delete_worker_metadata(conn: Any, org: str, namespaces: list[str]) ->
 
 async def documents_in_clickhouse(
     org: str, namespaces: list[str] | None, user_id: str | None, *, ch: Any = None
-) -> AsyncIterator[list[tuple[str, str]]]:
-    """The (namespace, doc_id) of every loom.documents version of the scope ClickHouse
-    holds, merged-away ones aside, page by page along the table's key (each namespace
-    by source URI), each read sequentially consistent: a version another replica
-    acknowledged is among them. A user's scope first reads the namespaces holding the
-    user's rows."""
+) -> AsyncIterator[list[tuple[str, str, str]]]:
+    """The (namespace, source_uri, doc_id) of every loom.documents version of the scope
+    ClickHouse holds, merged-away ones aside, page by page along the table's key (each
+    namespace by source URI), each read sequentially consistent: a version another
+    replica acknowledged is among them. A user's scope first reads the namespaces holding
+    the user's rows."""
     from server.core.ch import get_client, sequential_reads
 
     ch = ch or get_client()
@@ -708,7 +744,7 @@ async def documents_in_clickhouse(
                 )
             page = [(str(r["source_uri"]), str(r["id"])) for r in rows]
             if page:
-                yield [(ns, doc_id) for _, doc_id in page]
+                yield [(ns, uri, doc_id) for uri, doc_id in page]
             if len(page) < size:
                 break
             params["uri"], params["id"] = page[-1]
@@ -737,13 +773,13 @@ async def _lock_knowledge(conn: Any, org: str, namespaces: list[str]) -> None:
         await conn.execute(f"SELECT pg_advisory_xact_lock({pg.KNOWLEDGE_LOCK_KEY})", org, ns)
 
 
-async def _lock_user_knowledge(conn: Any, org: str, user_id: str) -> None:
+async def _lock_user_knowledge(conn: Any, org: str, user_id: str) -> set[str]:
     """Lock every namespace holding the user's documents or the dataset catalog rows
     Postgres holds of theirs (a headless source's, which an approval writes under this
     lock), reading again once they are locked until no namespace more holds one: a commit
     landed meanwhile is in scope. An approval adding a first Postgres row elsewhere (of a
     dataset only ClickHouse held) is found by the residue census, and the saga runs
-    again."""
+    again. Returns the namespaces locked."""
     locked: set[str] = set()
     while True:
         held = {
@@ -759,7 +795,7 @@ async def _lock_user_knowledge(conn: Any, org: str, user_id: str) -> None:
             )
         }
         if held <= locked:
-            return
+            return locked
         await _lock_knowledge(conn, org, sorted(held - locked))
         locked |= held
 
@@ -843,15 +879,20 @@ async def delete_pg_idempotency(org: str) -> int:
             "RETURNING fenced_at",
             org,
         )
-    # Its own connection, with no statement timeout: an org keeps a day of keys.
-    async with pg.dedicated(session_class="long") as conn:
-        n = await conn.fetchval(
+    # Its own connection, with no statement timeout: an org keeps a day of keys. Each
+    # answer's content key goes with it.
+    async with pg.dedicated(session_class="long") as conn, conn.transaction():
+        gone = await conn.fetchrow(
             "WITH gone AS (DELETE FROM loom.idempotency WHERE org = $1 AND state <> 'running' "
-            "AND created_at <= $2 RETURNING 1) SELECT count(*) FROM gone",
+            f"AND created_at <= $2 RETURNING org, key_hash), keys AS ({GONE_ANSWER_KEYS} "
+            "RETURNING 1) SELECT (SELECT count(*) FROM gone) AS n, "
+            "(SELECT count(*) FROM keys) AS keys",
             org,
             fenced_at,
         )
-    return int(n or 0)
+        if gone["keys"]:
+            await _mark_keys_deleted(conn, org)
+    return int(gone["n"] or 0)
 
 
 # A namespace's regression suites: no user axis, as their ClickHouse tables have none.

@@ -1706,6 +1706,7 @@ jobs:
           tests/integration/test_pg_memory_reads_from_heads.py
           tests/integration/test_pg_head_readers.py
           tests/integration/test_pg_content_keys.py
+          tests/integration/test_pg_sealed_documents.py
           tests/integration/test_pg_commit_generation.py
           tests/integration/test_pg_file_rows.py
           tests/integration/test_pg_delivery_barrier.py

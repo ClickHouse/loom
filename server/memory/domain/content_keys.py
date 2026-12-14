@@ -11,20 +11,15 @@ reader opens a row with `open_row`, which refuses a sealed row read without its 
 
 from __future__ import annotations
 
-import base64
-import json
-import os
 from collections.abc import Mapping
 from typing import Any
 
-from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+from server.core.seal import SEALED, open_fields, seal_fields
 
 # The fields a redaction clears (`pg_memory._SCRUB_VALUES`): what a sealed row seals.
 CONTENT_FIELDS = ("value", "value_json", "evidence", "rejection_reason", "entities", "concepts")
-# A sealed row's ciphertext, and the plain length of its value beside it.
-SEALED = "enc"
+# The plain length of a sealed row's value, beside its ciphertext (`SEALED`).
 VALUE_LEN = "value_len"
-_NONCE_BYTES = 12
 
 
 def key_sql(alias: str) -> str:
@@ -51,28 +46,18 @@ def value_len(row: Mapping[str, Any]) -> int:
 
 def seal_row(row: Mapping[str, Any], key: bytes) -> dict[str, Any]:
     """`row` with its content sealed under `key`, its memory's content key."""
-    content = {f: row[f] for f in CONTENT_FIELDS if f in row}
-    nonce = os.urandom(_NONCE_BYTES)
-    sealed = AESGCM(key).encrypt(nonce, json.dumps(content).encode(), None)
-    out = {c: v for c, v in row.items() if c not in CONTENT_FIELDS}
-    out[SEALED] = base64.b64encode(nonce + sealed).decode()
-    out[VALUE_LEN] = value_len(row)
-    return out
+    return {**seal_fields(row, CONTENT_FIELDS, key), VALUE_LEN: value_len(row)}
 
 
 def open_row(row: Mapping[str, Any], key: bytes | None) -> dict[str, Any]:
     """`row` with its content in place: a sealed row opened with `key`, its memory's
     content key, and a plain row as stored."""
-    out = dict(row)
-    sealed = out.pop(SEALED, None)
-    if sealed is None:
-        return out
+    if SEALED not in row:
+        return dict(row)
     if key is None:
         # A key goes only with its memory's last row: the statement did not select it, or
         # read it on a snapshot older than the row (a row lock that waited on a commit).
         raise RuntimeError("a sealed memory row was read without its content key")
+    out = open_fields(row, key)
     out.pop(VALUE_LEN, None)
-    blob = base64.b64decode(sealed)
-    nonce, sealed_content = blob[:_NONCE_BYTES], blob[_NONCE_BYTES:]
-    out.update(json.loads(AESGCM(key).decrypt(nonce, sealed_content, None)))
     return out
