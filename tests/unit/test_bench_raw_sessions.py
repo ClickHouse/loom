@@ -1057,18 +1057,43 @@ def test_shipped_stage_runs_hooks_listing_and_mcp(
     assert {(env.namespace, p.get("prompt")) for env, e, p in hooks if e == "UserPromptSubmit"} == {
         (ns[i], f"What did I drink in {i}?") for i in ("q1", "q2")
     }
-    # MCP as Claude Code opens it: the plugin headers and the writer label; every call in
-    # the item's namespace; every session ended.
+    # MCP as Claude Code opens it: the plugin headers and the writer label; every session
+    # ended. The preflight reads the listing on the bench token and tries an item token on
+    # the probe namespace; each question opens its session on its item's token.
     inits = world.ops("mcp.initialize")
-    assert len(inits) == len(loops) + 1  # the preflight's session, then one per question
+    assert len(inits) == len(loops) + 2
     assert all(i["headers"]["x-loom-tool-loading"] == "on-demand" for i in inits)
     assert all(i["params"]["clientInfo"]["name"] == "lme-bench" for i in inits)
+    bench, probe_token, *loop_tokens = [i["headers"]["authorization"] for i in inits]
+    probe_ns = next(n for n in world.kinds if "-probe-" in n)
+    assert bench == f"Bearer {jwt(CLAIMS)}"
+    assert world.default_namespace(probe_token) == probe_ns
+    assert sorted(world.default_namespace(t) for t in loop_tokens) == sorted(
+        [ns["q1"], ns["q2"]] * 2
+    )
     calls = [c["params"] for c in world.ops("mcp.tools/call")]
-    probe, *searches = calls
-    assert probe["name"] == CONVERSATION_SEARCH  # the listed arm's tool, checked at preflight
+    listed, token_probe, *searches = calls
+    assert listed["name"] == CONVERSATION_SEARCH  # the listed arm's tool, checked at preflight
+    assert token_probe == {
+        "name": "loom_search",
+        "arguments": {"query": "probe", "namespace": probe_ns, "namespace_scope": "this"},
+    }
     assert sorted(c["arguments"]["namespace"] for c in searches) == sorted([ns["q1"], ns["q2"]] * 2)
     assert all(c["arguments"]["namespace_scope"] == "this" for c in searches)
     assert [d["session"] for d in world.ops("mcp.delete")] == [MCP_SESSION] * len(inits)
+    # `loom_search` searched each item's namespace, never the bench token's own.
+    assert [world.received[ns[i]]["search.query"] for i in ("q1", "q2")] == [2, 2]
+    assert world.received[CLAIMS["namespaces"][0]]["search.query"] == 0
+    # One writer token per item namespace, registered as memory so it defaults there, each
+    # revoked before its namespace is erased.
+    minted = world.ops("me/service_accounts.create")
+    assert sorted(b["namespaces"] for b in minted) == sorted([[probe_ns], [ns["q1"]], [ns["q2"]]])
+    assert all((b["role"], b["ttl_days"]) == ("writer", 1) for b in minted)
+    assert sorted(world.revoked) == sorted(b["name"] for b in minted)
+    assert {world.kinds[n] for n in (probe_ns, ns["q1"], ns["q2"])} == {"memory"}
+    for i in ("q1", "q2"):
+        revoked = world.log.index(("me/service_accounts.revoke", {"name": f"{ns[i]}-shipped"}))
+        assert revoked < _positions(world, "erasure.request", ns[i])[0]
     # The model requests carry Claude Code's beta header, the neutral prompt and the
     # hooks' context after the question.
     beta = claude_code()["request"]["headers"]["anthropic-beta"]
@@ -1101,6 +1126,86 @@ def test_shipped_refusal_of_forced_field_fails_proof(
     proof = json.loads((out / "record.json").read_text())["analysis"]["proofs"]["shipped"]
     assert not proof["passed"], printed
     assert proof["detail"] == "tool_errors: the server refused the forced field namespace_scope"
+
+
+def _no_default(body: dict[str, Any]) -> httpx.Response:
+    """A mint whose token gets no default namespace, as for a namespace of kind bench."""
+    reply = {"token": "token-x", "name": body["name"], "namespaces": body["namespaces"]}
+    return httpx.Response(200, json={**reply, "saves_to": ""})
+
+
+def _mint_refused(body: dict[str, Any]) -> httpx.Response:
+    return httpx.Response(403, json={"detail": {"code": "AUTH_INSUFFICIENT"}})
+
+
+@pytest.mark.parametrize(
+    ("override", "line", "minted"),
+    [
+        (_no_default, "defaults to no namespace, so loom_search would not search the item", 1),
+        (
+            _mint_refused,
+            "surface: the bench token could not mint a token for longmemeval-probe-",
+            0,
+        ),
+    ],
+)
+def test_item_token_without_the_item_as_default_refused(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    hooks: list[Any],
+    override: Callable[[dict[str, Any]], httpx.Response],
+    line: str,
+    minted: int,
+) -> None:
+    """A shipped loop's `loom_search` searches its token's default namespace, so a token
+    that does not default to the item's would search an empty one on every loop: refused
+    before any paid call, and a token that was minted is revoked."""
+    world = FakeWorld()
+    world.overrides["me/service_accounts.create"] = override
+    code, printed, world, _ = _shipped_stage(tmp_path, capsys, world, listing_ab=False)
+    assert code == 2 and line in printed, printed
+    assert _item_namespaces(world) == []
+    names = [b["name"] for b in world.ops("me/service_accounts.create")]
+    assert world.revoked == names[:minted]
+
+
+def test_item_token_searching_elsewhere_refused(
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    hooks: list[Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A server whose `loom_search` over MCP does not search the token's default namespace
+    is refused before any paid call, naming what it searched."""
+    world = FakeWorld()
+    monkeypatch.setattr(world, "default_namespace", lambda authorization: "elsewhere")
+    code, printed, world, _ = _shipped_stage(tmp_path, capsys, world, listing_ab=False)
+    assert code == 2
+    assert re.search(
+        r"surface: loom_search over MCP with a token for \S+ searched elsewhere", printed
+    )
+    assert _item_namespaces(world) == []
+    assert len(world.revoked) == 1  # the probe's token
+
+
+def test_item_mint_failure_fails_its_shipped_loops(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], hooks: list[Any]
+) -> None:
+    """A mint that fails for an item (the probe's passed) leaves its shipped loops as
+    errors, never as wrong answers; the isolated arms run as before."""
+    world = FakeWorld()
+    world.overrides["me/service_accounts.create"] = lambda body: (
+        None if "-probe-" in body["namespaces"][0] else _mint_refused(body)
+    )
+    code, printed, world, out = _shipped_stage(tmp_path, capsys, world, listing_ab=False)
+    rows = raw_sessions.read_jsonl(out / "rows.jsonl")
+    shipped = [r for r in rows if r["arm"] == "shipped"]
+    assert len(shipped) == 2, printed
+    assert all(
+        r["error"].startswith("shipped start failed: item token: the bench") for r in shipped
+    )
+    assert all(r["label"] == "CORRECT" for r in rows if r["arm"] == "raw_sessions")
+    assert len(world.ops("mcp.initialize")) == 2  # the preflight's sessions only
 
 
 def test_listing_that_differs_from_plan_names_moved_tools(

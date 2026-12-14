@@ -4,7 +4,10 @@ One httpx.MockTransport serves both. The Loom side keeps what each namespace was
 answers every op the stage calls; `cost.summary` reports each op at the count it received,
 so an item's charge settles. Its MCP endpoint serves the shipped arms: the plugin listing
 this checkout builds, and `loom_search` / `loom_conversation_search` answered with the
-namespace's turns. The Anthropic side scripts the agent (an isolated arm calls every
+namespace's turns. As on the server, `loom_search` drops its namespace argument and
+searches the bearer's default namespace: a token minted with `/v1/me/service_accounts.create`
+defaults to its namespace when that was registered as a memory namespace, the bench token
+to its name before `*`. The Anthropic side scripts the agent (an isolated arm calls every
 search tool it has, then answers; a shipped arm selects `loom_search` with tool search,
 calls it, then answers), the official judge (yes when the answer says RIGHT), the
 full-history reader and the token counter. `log` keeps every request in order, so a test
@@ -174,7 +177,12 @@ class FakeWorld:
         self.server_model = server_model
         self.yields = yields  # each request yields to the event loop, as a network call does
         self.mcp_errors: set[str] = set()  # MCP tools that answer isError
-        self.mcp_refused: dict[str, str] = {}  # MCP tool -> the field its validation refuses
+        # MCP tool -> the field its validation refuses on the item namespaces (the probe
+        # namespace keeps the default replies).
+        self.mcp_refused: dict[str, str] = {}
+        self.kinds: dict[str, str] = {}  # ns -> the kind it was registered with
+        self.minted: dict[str, str] = {}  # token minted from the bench token -> its namespace
+        self.revoked: list[str] = []  # names of the minted tokens revoked
         self.anthropic_headers: list[dict[str, str]] = []
         self.refuse_tool_references = False  # count_tokens answers 400 to a tool_reference
 
@@ -222,14 +230,39 @@ class FakeWorld:
             reply = override(body)
             if reply is not None:
                 return reply
-        if op not in ("cost.summary", "namespace.register", "erasure.request"):
+        if op not in ("cost.summary", "namespace.register", "erasure.request") and not (
+            op.startswith("me/")
+        ):
             self.received[str(body.get("namespace") or "")][op] += 1
-        return httpx.Response(200, json=getattr(self, "_" + op.replace(".", "_"))(body))
+        handler = getattr(self, "_" + op.replace(".", "_").replace("/", "_"))
+        return httpx.Response(200, json=handler(body))
 
     # ------------------------------------------------------------ Loom ops
 
     def _namespace_register(self, body: dict[str, Any]) -> dict[str, Any]:
+        # As the server: a bench traffic class with no kind named registers kind bench.
+        self.kinds[body["namespace"]] = body.get("kind") or "bench"
         return {"namespace": body["namespace"]}
+
+    def _me_service_accounts_create(self, body: dict[str, Any]) -> dict[str, Any]:
+        (ns,) = body["namespaces"]
+        token = f"token-{len(self.minted) + 1}"
+        self.minted[token] = ns
+        # As the server: only a memory namespace becomes a token's default.
+        default = ns if self.kinds.get(ns) == "memory" else ""
+        return {"token": token, "name": body["name"], "namespaces": [ns], "saves_to": default}
+
+    def _me_service_accounts_revoke(self, body: dict[str, Any]) -> dict[str, Any]:
+        self.revoked.append(body["name"])
+        return {"revoked": True}
+
+    def default_namespace(self, authorization: str) -> str:
+        """The namespace a bearer's unaddressed call lands in: a minted token's own, else
+        the bench token's name before `*`."""
+        token = authorization.removeprefix("Bearer ")
+        if token in self.minted:
+            return self.minted[token]
+        return str(CLAIMS["namespaces"][0])
 
     def _namespace_get(self, body: dict[str, Any]) -> dict[str, Any]:
         return {"namespace": body["namespace"], "effective_retention_conversations_days": 0}
@@ -337,7 +370,8 @@ class FakeWorld:
         elif method == "tools/list":
             result, headers = {"tools": plugin_descriptors()}, {}
         else:
-            result, headers = self._mcp_call(params["name"], params["arguments"]), {}
+            home = self.default_namespace(request.headers["authorization"])
+            result, headers = self._mcp_call(params["name"], params["arguments"], home), {}
         answer = {"jsonrpc": "2.0", "id": message["id"], "result": result}
         # Streamable HTTP answers a request as one server-sent event.
         body = f"event: message\ndata: {json.dumps(answer)}\n\n"
@@ -345,10 +379,16 @@ class FakeWorld:
             200, text=body, headers={**headers, "content-type": "text/event-stream"}
         )
 
-    def _mcp_call(self, tool: str, args: dict[str, Any]) -> dict[str, Any]:
+    def _mcp_call(self, tool: str, args: dict[str, Any], home: str) -> dict[str, Any]:
+        if tool == CONVERSATION_SEARCH:
+            op, ns = "conversation.search", args["namespace"]
+        else:
+            # As the server: `loom_search` drops a namespace argument and searches the
+            # token's default.
+            op, ns = "search.query", home
         if tool in self.mcp_errors:
             return {"content": [{"type": "text", "text": f"{tool} failed"}], "isError": True}
-        if tool in self.mcp_refused:
+        if tool in self.mcp_refused and "-probe-" not in ns:
             # The server's answer to arguments that failed validation (`arg_feedback`).
             field = self.mcp_refused[tool]
             error = {"type": "literal_error", "loc": [field], "msg": "Input should be 'this'"}
@@ -359,11 +399,12 @@ class FakeWorld:
                 "isError": True,
                 "structuredContent": data,
             }
-        op = "conversation.search" if tool == CONVERSATION_SEARCH else "search.query"
-        self.received[args["namespace"]][op] += 1
-        hits = self._conversation_search({"namespace": args["namespace"], "top_k": 5})["hits"]
+        self.received[ns][op] += 1
+        hits = self._conversation_search({"namespace": ns, "top_k": 5})["hits"]
         turns = [{"ref": h["ref"], "said": h["content"]} for h in hits]
-        found = {"conversations": {"results": turns}, "retrieval_confidence": 1.0}
+        found: dict[str, Any] = {"conversations": {"results": turns}, "retrieval_confidence": 1.0}
+        if op == "search.query":
+            found["memory"] = {"results": [], "namespaces_searched": [ns]}
         return {"content": [{"type": "text", "text": "found"}], "structuredContent": found}
 
     # ------------------------------------------------------------ Anthropic
