@@ -108,7 +108,8 @@ async def _anchor_pool(ch: RecordingCH, c: dict[str, Any]) -> None:
     if not preds:
         return
     await ch.query_all(
-        anchor_pool_sql(" AND ".join(where) + " AND (" + " OR ".join(preds) + ")"), params
+        anchor_pool_sql(" AND ".join(where) + " AND (" + " OR ".join(preds) + ")", params["limit"]),
+        params,
     )
 
 
@@ -1070,6 +1071,8 @@ def cases() -> list[Case]:
                 "agent": (False, True),
                 "run_id": (False, True),
                 "tags": (False, True),
+                # codes first, and the exact statement with its one sort
+                "vector_search_quantized_codes": (True, False),
             },
         ),
         Case(

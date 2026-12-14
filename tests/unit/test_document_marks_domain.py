@@ -188,10 +188,11 @@ def test_a_signature_change_is_told_from_a_body_change() -> None:
 
 def test_who_closed_a_part() -> None:
     assert marks.actor_kind("worker:code-doc-anchors") == "worker"
-    assert marks.write_channel("worker:code-doc-anchors") == "worker"
-    assert marks.write_channel("human:ada") == ""
-    assert marks.closer_of("worker:code-repo-documents") == "mirror"
-    assert (marks.closer_of("human:ada"), marks.closer_of("svc:pipeline")) == ("person", "agent")
+    assert marks.closer_of("worker:code-repo-documents", "worker") == "mirror"
+    assert marks.closer_of("human:ada", "cli") == "person"
+    assert marks.closer_of("svc:pipeline", "mcp") == "agent"
+    # A person through the CLI without a terminal is counted with agents.
+    assert marks.closer_of("human:ada", "cli_unattended") == "agent"
 
 
 def test_a_mark_survives_its_rows() -> None:
@@ -252,3 +253,16 @@ def test_a_source_mark_writes_its_opened_and_closed_events_under_no_repository()
         ("closed", ""),
         ("part_closed", ""),
     ]
+
+
+def test_a_close_through_the_cli_without_a_terminal_is_stored_as_an_agents() -> None:
+    """The event keeps no channel, so the closer it stores is the only record that
+    nobody may have read what a person's unattended confirm closed."""
+    m = _raised(_change("k1"))
+    done = marks.close_parts(m, {"k1"}, replace(_close("confirmed"), channel="cli_unattended"))
+    assert done is not None
+    closed = document_marks.event_rows(
+        m, done, org=ORG, identity=DocIdentity("-", "ada", "-"), actor="human:ada"
+    )
+    (part,) = [e for e in closed if e["event"] == "part_closed"]
+    assert (part["how"], part["closer"]) == ("confirmed", "agent")

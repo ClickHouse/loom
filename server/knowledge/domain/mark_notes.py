@@ -5,8 +5,10 @@ of the string catalogue; the functions below pick and fill them: how a write tha
 nothing names the live revision (`conflict_note`), where a document's text is fixed
 (`write_mode`, `fix_clause`, `get_line`), what a marked section's note says (`hit_note`,
 `mark_note`), a repository's check state (`check_line`), an anchor warning
-(`warning_text`) and how a line names a section (`location`). A template's `[...]` part
-is printed only when every value it names is set (`_fill`). Pure: no I/O."""
+(`warning_text`), how a line names a section (`location`) and the file hook's lines
+(`hook_row_lines`, `edit_line`, `checkout_lines`, `overflow_line`,
+`documents_off_notice`). A template's `[...]` part is printed only when every value it
+names is set (`_fill`). Pure: no I/O."""
 
 from __future__ import annotations
 
@@ -17,6 +19,8 @@ from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
 
+from server.core.invisible_chars import json_literal
+from server.knowledge.domain import marks as marks_domain
 from server.knowledge.domain.sections import ALT_SEPARATOR
 from server.knowledge.domain.sources import SOURCE_METADATA_OWNERS
 from server.memory.domain import code_change, review_policy, trust
@@ -203,6 +207,108 @@ TEMPLATES: dict[str, str] = {
     # heading part.
     "hook.location_repository": "{repo_path} › {heading_path}",
     "hook.location": "[{source_uri}] {title} › {heading_path}",
+    # The file hook's lines of a covering row (`anchor_phrase`, `row_line`, `pointer`,
+    # `row_note`); a row by an agent names it, so agent-written text is never anonymous.
+    "hook.anchor_symbol": "describes {name}",
+    "hook.anchor_file": "covers this file",
+    "hook.anchor_glob": "covers {declared}",
+    "hook.line": "  - {location} ({anchor_phrase})[, by {author}]",
+    "hook.short_line": "  - {location}",
+    "hook.pointer_repository": "    Read it in your checkout: {location}",
+    "hook.pointer": (
+        "    Read it: loom_op knowledge.outline "
+        "{{namespace: {ns}, source_uri: {uri}, section_path: {path}}}"
+    ),
+    "hook.note": "    {note}",
+    "hook.substituted": "    (nearer sections are possibly stale; showing {location})",
+    "hook.documents_header": "Docs covering {path} (Loom):",
+    # every open mark of the document read, whatever its trust class
+    "hook.marks_header": "Marked sections in {path} (Loom):",
+    "hook.mark_line": "  - {location}: {note}",
+    # What a marked repository section's local copy says (`checkout_lines`).
+    "checkout.changes": (
+        "    {location}: your checkout changes this section; the mark clears when your change "
+        "reaches trunk, no confirm needed"
+    ),
+    "checkout.still_names": (
+        "    {location}: your checkout changes this section but still names {name}: {edit}"
+    ),
+    "checkout.predates": (
+        "    {location}: your checkout predates {c}, which marked this section: {note}"
+    ),
+    "edit.renamed": "the section names `{was}`, which is now `{name}`: update that name",
+    # The line before an edit of code a section describes (`edit_line`): the head, then
+    # what the writer's change asks of the section by write mode; the short form once the
+    # session's document budget is spent (`edit_line_short`).
+    "edit.head": "{location} describes {symbol} in this file",
+    "edit.short": "{location} describes {symbol} in this file.",
+    "edit.publish": (
+        "; when your change reaches trunk the section will be marked possibly stale: update it "
+        "then with knowledge.upsert."
+    ),
+    "edit.draft": (
+        "; when your change reaches trunk the section will be marked possibly stale: your "
+        "update will be held as a draft for review."
+    ),
+    "edit.protected": (
+        "; when your change reaches trunk the section will be marked possibly stale: it is "
+        "protected, so tell the user what should change."
+    ),
+    "edit.repository": (
+        "; if your change makes that section wrong, update it in the same pull request."
+    ),
+    "edit.source": "; fix it in {source_name} after the merge.",
+    "edit.source_draft": "; fix it in {source_name} after the merge.",
+    "edit.source_protected": "; fix it in {source_name} after the merge.",
+    "edit.file": (
+        "; when your change reaches trunk the section will be marked possibly stale: upload a "
+        "new revision then."
+    ),
+    "edit.file_protected": (
+        "; when your change reaches trunk the section will be marked possibly stale: it is "
+        "protected, so tell the user what should change."
+    ),
+    "edit.file_refused": (
+        "; when your change reaches trunk the section will be marked possibly stale: uploads by "
+        "agents are refused here, so tell the user a new revision is needed."
+    ),
+    # The ready-to-run call for the rows a part leaves out (`overflow_line`,
+    # `marks_overflow_line`); values JSON-quoted, keys bare.
+    "overflow.one": (
+        "  1 more covering section: loom_op knowledge.covering {{path: {path}, repo: {repo}}}"
+    ),
+    "overflow.many": (
+        "  {n} more covering sections: loom_op knowledge.covering {{path: {path}, repo: {repo}}}"
+    ),
+    "overflow.edit_one": (
+        "1 more section describes code in this file: loom_op knowledge.covering "
+        "{{path: {path}, repo: {repo}}}"
+    ),
+    "overflow.edit_many": (
+        "{n} more sections describe code in this file: loom_op knowledge.covering "
+        "{{path: {path}, repo: {repo}}}"
+    ),
+    "overflow.marks_one": (
+        "  1 more marked section: loom_op knowledge.outline {{namespace: {ns}, source_uri: {uri}}}"
+    ),
+    "overflow.marks_many": (
+        "  {n} more marked sections: loom_op knowledge.outline "
+        "{{namespace: {ns}, source_uri: {uri}}}"
+    ),
+    # What a person is told once when a repository's own Markdown files are not documents
+    # (`documents_off_notice`), the same for every client; the agent's own instruction is
+    # served apart (`DOCUMENTS_OFF_AGENT`), never in the relayed text.
+    "documents_off_notice": (
+        "Loom can mark docs in {repo} when the code they describe changes. Turning it on also "
+        "puts {poss_repo} Markdown in loom_search and the file hook for everyone who reads "
+        "{repo}, and makes Loom's copies read-only (you edit the file and commit). "
+    ),
+    "documents_off.can_enable": "Run loom docs enable --repo {repo_arg} in your terminal.",
+    "documents_off.ask_admin": "Ask an admin of {repo} to run loom docs enable --repo {repo_arg}.",
+    "documents_off.agent": (
+        "Don't run loom docs enable yourself or call code.repo.set_documents: only a person "
+        "turns repository documents on, from their own terminal."
+    ),
 }
 
 REFUSALS: dict[str, str] = {
@@ -236,6 +342,29 @@ REFUSALS: dict[str, str] = {
         "{uri} is mirrored from {repo_path} in {repo}; edit that file and commit (if you are "
         "not working in that repository, tell the user). The mark clears when the commit "
         "reaches trunk; never confirm a section you changed in an unmerged branch."
+    ),
+    # A confirm whose `seen_commit` is not the mark's latest commit (`{commit}` at 12
+    # characters); nothing of the call was written.
+    "confirm_moved_on": (
+        "Not confirmed: {section} changed again in {commit}. Read that change first."
+    ),
+    # A confirm by a caller who cannot read a repository of the mark (403); it names none.
+    "cannot_read_change": (
+        "Not confirmed: you cannot read the change behind this mark. Tell the user; someone "
+        "who can read it must check the section."
+    ),
+    # A confirm from an agent without a note (422).
+    "confirm_note_required": (
+        "Not confirmed: say in note why the section still holds after the change."
+    ),
+    # A confirm entry whose section address names no section, or several (422).
+    "confirm_section_unknown": (
+        'confirm[{index}]: no single section of {uri} is addressed as "{section}"; use the '
+        'heading path joined with " > ".'
+    ),
+    # A confirm entry without a 7-40 hex `seen_commit` (422).
+    "confirm_seen_commit_required": (
+        "confirm[{index}]: send seen_commit, the commit you read the change at."
     ),
 }
 
@@ -363,7 +492,7 @@ class ServedPart:
 
 @dataclass(frozen=True)
 class ServedMark:
-    """One open mark as one reader is told it."""
+    """One mark as one reader is told it: an open one, or an episode of a history."""
 
     mark_id: str
     cause: Literal["code", "source"]
@@ -389,6 +518,8 @@ class ServedMark:
     parts: tuple[ServedPart, ...]
     # every open changed part is a body change its repository labels instead of demoting
     body_label: bool
+    # how a closed episode closed; None while open
+    closed: ServedClose | None = None
 
     @property
     def open_parts(self) -> list[ServedPart]:
@@ -860,3 +991,194 @@ def warnings_note(warnings: Sequence[AnchorWarning]) -> str:
         first=warning_text(warnings[0]),
         more=n - 1,
     )
+
+
+# ---- The file hook (memory.for_file's documents) ----
+
+
+def anchor_phrase(kind: str, declared: str) -> str:
+    """What a covering row's line says of its anchor: the symbol it describes (the
+    declared name after `#`), the file, or the glob as declared."""
+    if kind == "symbol":
+        return TEMPLATES["hook.anchor_symbol"].format(name=declared.rpartition("#")[2])
+    if kind == "file":
+        return TEMPLATES["hook.anchor_file"]
+    return TEMPLATES["hook.anchor_glob"].format(declared=declared)
+
+
+@dataclass(frozen=True)
+class HookLines:
+    line: str  # hook.line
+    short_line: str  # hook.short_line
+    pointer: str  # where to read the section: the checkout, else a knowledge.outline call
+    note: str  # hook.note when the section is marked, else ''
+
+
+@dataclass(frozen=True)
+class HookRow:
+    """What a covering row's lines are built from."""
+
+    location: str
+    owner: TextOwner
+    mode: WriteMode
+    anchor_kind: str
+    anchor_declared: str
+    actor: str  # the writer of the section's revision
+    namespace: str
+    source_uri: str
+    section_path: tuple[str, ...]
+    served: tuple[ServedMark, ...]  # the open marks that apply to the section
+    checks: tuple[CheckView, ...]
+
+
+def _pointer(row: HookRow) -> str:
+    if row.owner.kind == "repository":
+        return TEMPLATES["hook.pointer_repository"].format(location=row.location)
+    return TEMPLATES["hook.pointer"].format(
+        ns=json_literal(row.namespace),
+        uri=json_literal(row.source_uri),
+        path=json_literal(list(row.section_path)),
+    )
+
+
+def hook_row_lines(row: HookRow) -> HookLines:
+    """A covering row as the hook prints it. The line names the writer when an agent
+    wrote the section, so agent-written text is never anonymous; the note is the hit
+    note without its leading space (a covering row's reader reads its repository)."""
+    by_agent = row.actor and marks_domain.actor_kind(row.actor) == "agent"
+    note = hit_note(row.served, row.checks, owner=row.owner, mode=row.mode, draft_clears=False)
+    return HookLines(
+        line=_fill(
+            "hook.line",
+            location=row.location,
+            anchor_phrase=anchor_phrase(row.anchor_kind, row.anchor_declared),
+            author=actor_label(row.actor) if by_agent else "",
+        ),
+        short_line=short_line(row.location),
+        pointer=_pointer(row),
+        note=TEMPLATES["hook.note"].format(note=note.lstrip()) if note else "",
+    )
+
+
+def short_line(location: str) -> str:
+    """A row's or a mark's line once the session's document budget is spent."""
+    return TEMPLATES["hook.short_line"].format(location=location)
+
+
+def hook_substituted(location: str) -> str:
+    """The label above a text shown in place of nearer sections' that are marked."""
+    return TEMPLATES["hook.substituted"].format(location=location)
+
+
+def documents_header(path: str) -> str:
+    return TEMPLATES["hook.documents_header"].format(path=path)
+
+
+def marks_header(path: str) -> str:
+    return TEMPLATES["hook.marks_header"].format(path=path)
+
+
+def mark_line(location: str, note: str) -> str:
+    return TEMPLATES["hook.mark_line"].format(location=location, note=note)
+
+
+def edit_line(location: str, symbol: str, owner: TextOwner, mode: WriteMode) -> str:
+    """The line before an edit of code a section describes: what the change asks of the
+    section, by write mode."""
+    head = TEMPLATES["edit.head"].format(location=location, symbol=symbol)
+    return head + TEMPLATES[f"edit.{mode}"].format_map(_owner_fields(owner))
+
+
+def edit_line_short(location: str, symbol: str) -> str:
+    """The edit line once the session's document budget is spent."""
+    return TEMPLATES["edit.short"].format(location=location, symbol=symbol)
+
+
+@dataclass(frozen=True)
+class CheckoutLines:
+    """What the hook may say of a marked repository section once it compares the
+    checkout's copy: the lines it chooses among and what it compares them by."""
+
+    marking_commit: str  # the mark's latest commit: is it in the checkout?
+    gone_names: tuple[str, ...]  # names whose citation keeps the mark open after the merge
+    changes: str
+    still_names: Mapping[str, str]  # gone name -> its line
+    predates: str
+
+
+def _gone(p: ServedPart) -> tuple[str, str] | None:
+    """(the gone name, the edit that drops it) of an open code part whose name no longer
+    resolves on trunk; None for one whose name still does."""
+    if p.state in ("missing", "unresolved"):
+        if p.channel == "automatic":
+            name = p.was.name if p.was and p.was.name else p.declared
+        else:
+            name = p.declared.rpartition("#")[2] if p.kind == "symbol" else p.declared
+        return name, _edit(p)
+    was, place = p.was, p.place
+    if p.state in ("moved", "changed") and was and place and was.name and place.name != was.name:
+        return was.name, TEMPLATES["edit.renamed"].format(was=was.name, name=place.name)
+    return None
+
+
+def checkout_lines(location: str, mark: ServedMark, *, note: str) -> CheckoutLines:
+    """The checkout lines of `mark` on the section at `location`; `note` is the mark's
+    own note (`MarkOut.note`)."""
+    gone: dict[str, str] = {}
+    for p in mark.open_parts:
+        found = _gone(p) if mark.cause == "code" else None
+        if found is not None and found[0] not in gone:
+            gone[found[0]] = found[1]
+    return CheckoutLines(
+        marking_commit=mark.latest_commit,
+        gone_names=tuple(gone),
+        changes=TEMPLATES["checkout.changes"].format(location=location),
+        still_names={
+            name: TEMPLATES["checkout.still_names"].format(location=location, name=name, edit=e)
+            for name, e in gone.items()
+        },
+        predates=TEMPLATES["checkout.predates"].format(
+            location=location, c=_c(mark.latest_commit), note=note
+        ),
+    )
+
+
+def _call(path: str, repo: str) -> dict[str, str]:
+    """A knowledge.covering call's values, JSON-quoted."""
+    return {"path": json_literal(path), "repo": json_literal(repo)}
+
+
+def overflow_line(n: int, path: str, repo: str, *, edit: bool) -> str:
+    """The ready-to-run call for the `n` covering sections a part leaves out: the
+    documents block's (`edit=False`) or an edit line's. `repo` is the display name."""
+    key = ("overflow.edit_" if edit else "overflow.") + ("one" if n == 1 else "many")
+    return TEMPLATES[key].format(n=n, **_call(path, repo))
+
+
+def overflow_template(path: str, repo: str) -> str:
+    """The edit line's overflow for more than one section, with the literal `{n}` the
+    plugin fills."""
+    return TEMPLATES["overflow.edit_many"].format(n="{n}", **_call(path, repo))
+
+
+def marks_overflow_line(n: int, namespace: str, source_uri: str) -> str:
+    """The ready-to-run call for the `n` marks of a document the marks part leaves out."""
+    key = "overflow.marks_one" if n == 1 else "overflow.marks_many"
+    return TEMPLATES[key].format(n=n, ns=json_literal(namespace), uri=json_literal(source_uri))
+
+
+def _poss(name: str) -> str:
+    """`widgets'` for `widgets`, `payments-svc's` for `payments-svc`."""
+    return f"{name}'" if name.endswith("s") else f"{name}'s"
+
+
+def documents_off_notice(repo: str, *, can_enable: bool) -> str:
+    """What a person is told once of a repository whose Markdown files are not
+    documents: the same text for every client, with no instruction to an agent
+    (`DOCUMENTS_OFF_AGENT` is served apart). `repo` is the display name."""
+    fields = {"repo": repo, "poss_repo": _poss(repo), "repo_arg": shlex.quote(repo)}
+    tail = "documents_off.can_enable" if can_enable else "documents_off.ask_admin"
+    return TEMPLATES["documents_off_notice"].format_map(fields) + TEMPLATES[tail].format_map(fields)
+
+
+DOCUMENTS_OFF_AGENT = TEMPLATES["documents_off.agent"]

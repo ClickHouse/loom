@@ -14,7 +14,8 @@ from server.core.repo_base import _CHClient
 class ConsentPolicy:
     fence: Callable[[str, str, str], Exclusive]
     lease_client: Callable[[_CHClient], _CHClient]
-    lock_postgres: Callable[..., Awaitable[None]]
+    lock_erasure: Callable[..., Awaitable[None]]
+    lock_namespaces: Callable[..., Awaitable[None]]
     record_clickhouse: Callable[..., Awaitable[None]]
     record_postgres: Callable[..., Awaitable[None]]
 

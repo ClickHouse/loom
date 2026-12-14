@@ -16,12 +16,13 @@ import uuid
 from collections import Counter
 from collections.abc import Callable, Collection, Mapping
 from contextlib import AbstractAsyncContextManager, AbstractContextManager, nullcontext
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
 
 from server.core import org_quota, pg
 from server.core.ch import own_write_reads
+from server.core.datetimes import naive_utc_now_ms
 from server.core.error_summary import error_summary
 from server.core.errors import (
     ChecksRequiredError,
@@ -33,6 +34,7 @@ from server.core.hashing import sha256_document_text as _content_sha256
 from server.core.pg_lease import PublicationPending
 from server.core.vectors import codes_state
 from server.embedding import get_embedder
+from server.knowledge.api.models_anchors import ConfirmResultOut, MarkRef
 from server.knowledge.api.models_knowledge import (
     DocumentChecksHeld,
     KnowledgeAddInput,
@@ -56,10 +58,12 @@ from server.knowledge.api.models_knowledge import (
 )
 from server.knowledge.app import (
     chunk_writes,
+    client_channel,
     datasets,
     document_effects,
     document_gate,
     document_rules,
+    marks_confirm,
     source_claims,
 )
 from server.knowledge.app.anchoring import AnchorOutcome
@@ -78,7 +82,7 @@ from server.knowledge.store import chunks as knowledge_repo
 from server.knowledge.store import datasets as datasets_repo
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store.pg_documents import DocumentErased, HeadMoved
-from server.memory.app.provenance import writer_actor
+from server.memory.app.provenance import acting_actor, writer_actor
 from server.observability.otel import traced
 from server.settings import settings
 
@@ -951,6 +955,8 @@ async def handle_knowledge_upsert(
         written=True,
         anchor_warnings=document_effects.warnings_out(r.anchors),
         properties_skipped=r.anchors.properties_skipped,
+        marks_cleared=r.anchors.marks_cleared,
+        marks_open=r.anchors.marks_open,
         note=mark_notes.warnings_note(r.anchors.warnings),
     )
 
@@ -982,6 +988,8 @@ async def handle_knowledge_add(input: KnowledgeAddInput) -> KnowledgeAddOutput:
         written=True,
         anchor_warnings=document_effects.warnings_out(r.anchors),
         properties_skipped=r.anchors.properties_skipped,
+        marks_cleared=r.anchors.marks_cleared,
+        marks_open=r.anchors.marks_open,
         note=mark_notes.warnings_note(r.anchors.warnings),
     )
 
@@ -1016,10 +1024,12 @@ async def handle_knowledge_delete(
             return await _delete(input)
 
 
-def _delete_answer(doc: DocumentRow | None, *, deleted: bool, chunks: int) -> KnowledgeDeleteOutput:
+def _delete_answer(
+    doc: DocumentRow | None, *, deleted: bool, chunks: int, cleared: list[MarkRef] | None = None
+) -> KnowledgeDeleteOutput:
     """`knowledge.delete`'s answer: `deleted` when it deleted anything, else `unchanged`,
     with the live revision of `doc`, the source's head the delete read last (0 after a
-    delete)."""
+    delete), and the marks its tombstone closed (`cleared`)."""
     outcome: write_outcome.Outcome = "deleted" if deleted else "unchanged"
     return KnowledgeDeleteOutput(
         deleted=deleted,
@@ -1027,6 +1037,7 @@ def _delete_answer(doc: DocumentRow | None, *, deleted: bool, chunks: int) -> Kn
         outcome=outcome,
         revision=0 if deleted else write_outcome.live_of(doc).revision,
         written=write_outcome.written(outcome),
+        marks_cleared=cleared or [],
     )
 
 
@@ -1084,6 +1095,7 @@ async def _delete(input: KnowledgeDeleteInput) -> KnowledgeDeleteOutput:
         )
         return _delete_answer(doc, deleted=False, chunks=0)
 
+    cleared: list[MarkRef] = []
     if doc.superseded_at is None:
         # The tombstone retires the chunks once it is the source's head, so a delete
         # that loses the head to another write leaves that write's chunks alone.
@@ -1105,11 +1117,12 @@ async def _delete(input: KnowledgeDeleteInput) -> KnowledgeDeleteOutput:
                 raise
             moved = await _settled_after_head_moved(input.org, input.namespace, input.source_uri)
             return _delete_conflict(moved.live.current())
-        await document_effects.after_delete(
+        effects = await document_effects.after_delete(
             WriteContext.deleted(doc, route="knowledge.delete", actor=writer_actor())
         )
         late = await _retire_late_chunks(input.org, input.namespace, {input.source_uri: tombstone})
         active += late.get(input.source_uri, 0)
+        cleared = effects.marks_cleared
     elif active > 0:
         # Counted by what went: a newer write's chunks, still to commit, stay.
         left = await _retire_leftovers(input.org, input.namespace, input.source_uri)
@@ -1126,7 +1139,8 @@ async def _delete(input: KnowledgeDeleteInput) -> KnowledgeDeleteOutput:
 
     # A re-ask on a deleted source whose only chunks are a newer write's still to commit
     # deleted nothing, as `active == 0` above.
-    return _delete_answer(doc, deleted=doc.superseded_at is None or active > 0, chunks=active)
+    deleted = doc.superseded_at is None or active > 0
+    return _delete_answer(doc, deleted=deleted, chunks=active, cleared=cleared)
 
 
 # ============================================================
@@ -1223,6 +1237,28 @@ class _Edit:
     pending: PublicationPending | None = None
     # The edit stored nothing: `unchanged`, or a `conflict` with `expected_revision`.
     settled: write_outcome.Settled | None = None
+    # What the stored row's effects did to the document's anchors and marks.
+    anchors: AnchorOutcome | None = None
+    # The call's `confirm`: on a conflict, nothing of the call was written.
+    confirmed: marks_confirm.ConfirmPlan | None = None
+
+
+async def _confirm_plan(
+    input: KnowledgeUpdateMetadataInput, live: DocumentRow
+) -> marks_confirm.ConfirmPlan:
+    """The call's `confirm` over `live`, planned: nothing is written yet."""
+    actor = acting_actor()
+    return await marks_confirm.plan_confirm(
+        live,
+        [
+            marks_confirm.ConfirmEntry(i, c.section, c.seen_commit)
+            for i, c in enumerate(input.confirm or [])
+        ],
+        note=input.note,
+        actor=actor,
+        channel=client_channel.resolve(input.client_channel, actor=actor),
+        at=naive_utc_now_ms(),
+    )
 
 
 async def _edit_under_claim(
@@ -1233,9 +1269,11 @@ async def _edit_under_claim(
     """The edit inside the source's claim, which the caller holds: the document read
     again (404 once nothing is live, 422 for a reindex once an ingest published it), the
     edit made again over it (the source's locks refuse first), settled (`unchanged` with
-    nothing to change or reindex, then a `conflict` with `expected_revision`), and its
-    row stored over it when anything changed. `admission`: the suites' answer for the
-    edit of `existing`, read again when the document moved since."""
+    nothing to change or reindex, then a `conflict` with `expected_revision`), the
+    `confirm` planned, and its row stored over it when anything changed, then the
+    confirm: a refused or conflicting confirm, or a row the head refuses, writes nothing
+    of the call. `admission`: the suites' answer for the edit of `existing`, read again
+    when the document moved since."""
     org, ns, uri = input.org, input.namespace, input.source_uri
     heads = await source_claims.heads_under_claim(org, ns, {uri: existing})
     live = heads.rows[uri]
@@ -1246,12 +1284,19 @@ async def _edit_under_claim(
     settled = write_outcome.settle(
         input.expected_revision,
         write_outcome.live_of(live),
-        unchanged=not changed and not input.reindex,
+        unchanged=not changed and not input.reindex and not input.confirm,
     )
-    if settled is not None or not changed:  # no version piles up for an applied edit
+    if settled is not None:
         return _Edit(live, edited, changed, live.version, settled=settled)
-    if admission is None or uri in heads.moved:
-        admission = await _title_admission(edited, live)
+    if changed and (admission is None or uri in heads.moved):
+        admission = await _title_admission(edited, live)  # refused before the confirm
+    confirmed = await _confirm_plan(input, live) if input.confirm else None
+    if not changed or (confirmed is not None and confirmed.conflict):
+        # no row: no version piles up for an applied edit, and a conflicting confirm
+        # writes nothing of the call (`apply` skips its plan)
+        await marks_confirm.apply(confirmed)
+        return _Edit(live, edited, changed, live.version, confirmed=confirmed)
+    assert admission is not None  # read above for every changed edit
     version = documents_repo.version_past(live.version)
     row = documents_repo.build_document_row(live, version=version, **edited)
     try:
@@ -1259,19 +1304,25 @@ async def _edit_under_claim(
             await _carry_and_edit(live, row, admission)
         else:
             await documents_repo.insert_one(row, admission=admission, over=live.version)
-    except PublicationPending as e:  # committed: a reindex still runs
-        return _Edit(live, edited, changed, version, e)
-    except HeadMoved:
+    except PublicationPending as e:  # committed: the confirm and a reindex still run
+        await marks_confirm.apply(confirmed)
+        return _Edit(live, edited, changed, version, e, confirmed=confirmed)
+    except HeadMoved:  # neither the row nor the confirm is written
         if input.expected_revision is None:
             raise
         settled = await _settled_after_head_moved(org, ns, uri)
         return _Edit(live, edited, changed, live.version, settled=settled)
-    await document_effects.after_publish(
+    await marks_confirm.apply(confirmed)  # before the effects, which read the marks it closes
+    anchors = await document_effects.after_publish(
         WriteContext.stored(
-            row, route="knowledge.update_metadata", actor=writer_actor(), prior=live
+            row,
+            route="knowledge.update_metadata",
+            actor=writer_actor(),
+            prior=live,
+            client_channel=input.client_channel,
         )
     )
-    return _Edit(live, edited, changed, version)
+    return _Edit(live, edited, changed, version, anchors=anchors, confirmed=confirmed)
 
 
 async def _reindex(input: KnowledgeUpdateMetadataInput, edit: _Edit) -> KnowledgeUpsertOutput:
@@ -1303,6 +1354,31 @@ async def _reindex(input: KnowledgeUpdateMetadataInput, edit: _Edit) -> Knowledg
             " took the source since: call knowledge.update_metadata with reindex=true"
             " again"
         ) from None
+
+
+def _confirm_conflict(edit: _Edit, p: marks_confirm.ConfirmPlan) -> KnowledgeUpdateMetadataOutput:
+    """`knowledge.update_metadata`'s answer when a confirmed section's code changed again
+    since the commit its entry named: nothing of the call was written."""
+    live = edit.live
+    return KnowledgeUpdateMetadataOutput(
+        updated=False,
+        title=live.title,
+        description=live.description,
+        tags=list(live.tags),
+        auto_anchors=not live.auto_anchors_off,
+        outcome="conflict",
+        revision=live.revision,
+        written=False,
+        conflict=True,
+        current=write_outcome.live_of(live).current(),
+        marks_open=p.still_open,
+        confirm_results=_confirm_results(p),
+        note=p.moved_on,
+    )
+
+
+def _confirm_results(p: marks_confirm.ConfirmPlan | None) -> list[ConfirmResultOut]:
+    return [ConfirmResultOut(**asdict(r)) for r in p.results] if p is not None else []
 
 
 def _metadata_settled(
@@ -1350,10 +1426,16 @@ async def handle_knowledge_update_metadata(
             edit = await _edit_under_claim(input, existing, admission)
     if edit.settled is not None:
         return _metadata_settled(edit.live, edit.settled)
+    confirmed = edit.confirmed
+    if confirmed is not None and confirmed.conflict:
+        return _confirm_conflict(edit, confirmed)
     # A retry after a reindex that did not finish completes it.
     reindexed = await _reindex(input, edit) if input.reindex else None
     if edit.pending is not None:
         raise edit.pending
+    cleared, still = _marks_answer(edit)
+    # a confirm whose sections had no open mark, with nothing else to do, stored nothing
+    stored = edit.changed or reindexed is not None or bool(cleared)
     return KnowledgeUpdateMetadataOutput(
         updated=edit.changed,
         title=edit.edited["title"],
@@ -1361,10 +1443,27 @@ async def handle_knowledge_update_metadata(
         tags=edit.edited["tags"],
         auto_anchors=not edit.edited["auto_anchors_off"],
         chunks_reindexed=0 if reindexed is None else reindexed.chunks_superseded,
-        outcome="updated",
+        outcome="updated" if stored else "unchanged",
         revision=edit.live.revision if reindexed is None else reindexed.revision,
-        written=True,
+        written=stored,
+        marks_cleared=cleared,
+        marks_open=still,
+        confirm_results=_confirm_results(confirmed),
     )
+
+
+def _marks_answer(edit: _Edit) -> tuple[list[MarkRef], list[MarkRef]]:
+    """The marks an edit settled (its confirm's, then its effects') and those open after
+    it: as its effects read them once the row was stored, else (no row, or effects
+    deferred) as its confirm left them."""
+    confirmed, anchors = edit.confirmed, edit.anchors
+    cleared = [
+        *(confirmed.cleared if confirmed else []),
+        *(anchors.marks_cleared if anchors else []),
+    ]
+    if anchors is not None and not anchors.deferred:
+        return cleared, anchors.marks_open
+    return cleared, confirmed.still_open if confirmed is not None else []
 
 
 # ============================================================
@@ -1535,6 +1634,8 @@ def _entry_outcome(
         refused=refused,
         anchor_warnings=document_effects.warnings_out(anchored),
         properties_skipped=anchored.properties_skipped,
+        marks_cleared=anchored.marks_cleared,
+        marks_open=anchored.marks_open,
     )
 
 

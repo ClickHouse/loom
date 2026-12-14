@@ -299,7 +299,7 @@ def cases() -> list[Case]:
             MODULE,
             _fact_leg_codes_first,
             {
-                "memory_search_fact_leg_max_threads": (4, 0),
+                "memory_search_scan_max_threads": (4, 0),
                 "memory_search_key_axis": ("off", "on"),
                 # The deployment flag behind every vector-ranked read; the
                 # corpus renders with it on (corpus.render_all), this case

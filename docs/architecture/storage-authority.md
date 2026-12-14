@@ -529,14 +529,16 @@ sequenceDiagram
    ([a required suite](regression-suites.md#every-write-of-a-memory-row)); a commit
    of tombstones, rejections or proposals reads neither. Then one transaction
    (`pg_memory.commit_versions`), locks taken in one order
-   (the organizations' refusal locks, then the namespaces' and the users', sorted;
-   shared, except a forget's user scope, which it takes exclusively; then the policy
-   scopes' advisory locks, sorted and shared; then generation rows by `(org, scope)`;
-   then heads by key; then deliveries by seq; then the idempotency key's row; then the
-   orgs' `loom.org_usage_counts` rows by org). The organization and namespace refusal
-   locks are not waited for: only an erasure takes them exclusively, and while one holds
-   or waits for them the commit answers 503 POSTGRES_UNAVAILABLE at once
-   (`refusals.RefusalLocked`). Each later lock is waited for at most
+   (the namespaces' refusal locks and the users' `user_erasure` locks, tried together in
+   one statement; then the users' refusal locks, sorted, shared except a forget's user
+   scope, which it takes exclusively; then the policy scopes' advisory locks, sorted and
+   shared; then generation rows by `(org, scope)`; then heads by key; then deliveries by
+   seq; then the idempotency key's row; then the orgs' `loom.org_usage_counts` rows by
+   org). The namespace and `user_erasure` locks are not waited for: only an erasure page
+   takes them exclusively, and while one holds or waits for one of them the commit
+   answers 503 POSTGRES_UNAVAILABLE at once (`refusals.RefusalLocked`). No commit takes
+   the organization's refusal lock: erasure pages order among themselves on it
+   ([erasure](#erasure)). Each later lock is waited for at most
    `LOOM_PG_COMMIT_LOCK_TIMEOUT_MS`:
    - the policy scopes are held shared to the commit (a blacklist or access change
      takes them exclusively, after the commits holding them and before the ones queued
@@ -1325,18 +1327,32 @@ except a user page's read of its dependents, which scans the consolidated heads 
 namespaces (no index on the tags bounds it).
 Each page is cut from what the scope still holds, with no cursor or list carried
 between pages, so a rerun after a crash resumes where the last committed page left off.
-Each page takes the scope's refusal locks exclusively, and a user erasure the
-organization's too, which every commit of the organization takes shared
-(`refusals.lock_postgres`). Between pages the erasure holds no lock: the organization's
-publishers and a migration's lock wait for at most one page, and the open ledger row
-of the erasure still refuses every commit into its scope. A commit that has not taken
-its refusal locks yet answers 503 POSTGRES_UNAVAILABLE at once, and its retry after the
-erasure refuses a write of a memory the erasure removed, and a verdict in flight that
-links one is reached again. A ClickHouse send is refused at once the same way: a flush
-whose send an erasure refuses sends each commit alone, so only the erased scope's are
-left to the delivery worker; a delivery pass releases that namespace's claims and goes
-on to the next; and the embedding worker leaves that namespace's stubs for its next
-pass. A commit that holds the locks makes the erasure wait, and the erasure removes what
+Each page takes the scope's refusal locks exclusively (`refusals.lock_erasure`,
+`refusals.lock_namespaces`). A namespace page takes its namespaces' locks. A user page
+takes the user's `user_erasure` lock, which every commit of the user's rows tries, reads
+its cut, then takes, in sorted order, the locks of the cut's namespaces, where the
+consolidated rows the user's rows fed are; a commit of another user into another
+namespace is not refused by the page's locks.
+Erasure pages order among themselves on the organization's refusal lock, which no commit
+takes: a namespace page shares it and a user page holds it exclusively, so no other
+erasure removes rows of a user page's cut between its read and its namespace locks.
+Between pages the erasure holds no lock: publishers and a migration's lock wait for at
+most one page. The open ledger row of the erasure refuses every commit it may reach, on a
+page and between pages: a user erasure's, every memory write of the organization
+([memory consent](memory-consent.md)). A commit that has not taken its refusal locks yet
+answers 503 POSTGRES_UNAVAILABLE at once, and its retry after the erasure refuses a write
+of a memory the erasure removed, and a verdict in flight that links one is reached again.
+A ClickHouse send is refused at once the same way: a flush whose send an erasure refuses
+sends each commit alone, so only the erased scope's are left to the delivery worker; a
+delivery pass releases that namespace's claims and goes on to the next; and the embedding
+worker leaves that namespace's stubs for its next pass. A send the open ledger row refuses
+(`refusals.ErasureUnfinished`) is held back with no attempt counted: the flush sends each
+commit alone; a delivery pass and the embedding worker hold back a namespace the row reaches
+whole, as for the refusal lock. A namespace that only session erasures refuse is held back
+in part: a delivery pass releases each claim the row refuses and publishes the others, and
+the embedding worker sends that namespace's vectors again a session at a time, leaving only
+the refused sessions' stubs for its next pass.
+A commit that holds the locks makes the erasure wait, and the erasure removes what
 that commit wrote in the erased scope. A user's page takes, before the user's own rows,
 the consolidated rows those rows fed in their own namespace, so a user row leaves in the
 same page as its summaries: a later page finds a summary only through the keys the user

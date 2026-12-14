@@ -6,6 +6,7 @@ hash of a symbol.
 from __future__ import annotations
 
 from collections.abc import Iterator
+from itertools import zip_longest
 from typing import Any
 
 from clickhouse_connect.driver.binding import format_bind_value
@@ -1045,6 +1046,43 @@ class SymbolsMixin(CodeRepoBase):
             },
         )
         return rows[:limit], len(rows) > limit
+
+    async def file_parser_definitions(
+        self, org: str, ns: str, path: str, *, names: list[str], qualified_names: list[str]
+    ) -> list[dict[str, Any]]:
+        """`parser_definitions` of the one file `path`. The keys are found without FINAL,
+        where the path skip index prunes granules, then read under FINAL by key, so a bare
+        name the whole repository defines (`get`, `run`) reads its rows in this file, not
+        in every file that defines it. A key whose newest version is tombstoned or lives
+        at another path drops out in the FINAL read."""
+        found: list[dict[str, Any]] = []
+        empty: list[str] = []
+        # one statement unless a list outgrows its form field
+        for by_name, by_qualified_name in zip_longest(
+            chunks(sorted(set(names))), chunks(sorted(set(qualified_names))), fillvalue=empty
+        ):
+            found += await self._ch.query_all(
+                """
+                SELECT qualified_name, symbol_id, name, kind, path, start_line, end_line
+                FROM loom.code_symbols FINAL
+                WHERE org = {org:String} AND namespace = {ns:String} AND tier = 'treesitter'
+                  AND (qualified_name, symbol_id) IN (
+                      SELECT qualified_name, symbol_id FROM loom.code_symbols
+                      WHERE org = {org:String} AND namespace = {ns:String}
+                        AND tier = 'treesitter' AND path = {path:String}
+                        AND (name IN {names:Array(String)}
+                             OR qualified_name IN {qns:Array(String)}))
+                  AND path = {path:String} AND tombstoned_at IS NULL
+                """,
+                {
+                    "org": org,
+                    "ns": ns,
+                    "path": path,
+                    "names": by_name,
+                    "qns": by_qualified_name,
+                },
+            )
+        return found
 
     async def symbols_by_ids(
         self, org: str, ns: str, symbol_ids: list[str]

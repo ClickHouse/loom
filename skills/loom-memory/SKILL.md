@@ -77,6 +77,9 @@ saving a stated fact: the server handles duplicates and conflicts.
   `expected_revision`, and the `title`, `description`, `tags` and `metadata` it
   answered: an upsert replaces them. `outcome`, `revision` 0 and the whole loop:
   "Changing a document someone else may change" in `reference.md`.
+- A document section marked stale (`code_state: changed`, `moved`, `missing`): fix its text
+  where `text_owner` says; never `confirm` a section your unmerged branch changes: the mark
+  clears when the change reaches trunk.
 - A line marked `(undecided)` is an idea nobody decided: ask the user before
   acting on it, and never rewrite it as decided yourself. The user decides it
   by pinning it.

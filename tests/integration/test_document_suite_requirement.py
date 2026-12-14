@@ -3,7 +3,8 @@ address the suite covers is refused with 409 `CHECKS_REQUIRED` until the suite h
 satisfied checks for that exact title and text, against a running server: an upsert, an
 add, a title change, a restore, a bulk add, a move, an ingest job, a source's sync turn
 and a worker's upload. A write that stores no new text (the same text again, a tag or
-description change, a delete) is written, and a refused write stores nothing.
+description change, a source's repository retag, a delete) is written, and a refused
+write stores nothing.
 
 Every call carries a token: a writer bot writes documents, a runner bot with `admin`
 publishes the suite and records results, and a viewer reads a source's status. The
@@ -36,15 +37,17 @@ import pytest
 from server.auth.jwt import mint_token
 from server.clients import gdrive
 from server.core import pg
-from server.core.ch import get_client, set_query_tag
+from server.core.ch import get_client, sequential_reads, set_query_tag
 from server.core.errors import ChecksRequiredError
 from server.core.hashing import sha256_document_text
 from server.core.secrets_at_rest import seal
 from server.knowledge.api.models_knowledge import KnowledgeUpsertInput
-from server.knowledge.app import ingest_run, suite_checks, writes
+from server.knowledge.app import ingest_run, source_retag, suite_checks, writes
 from server.knowledge.app.extractors import available_formats
 from server.knowledge.app.source_sync import run_sync
+from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import ingestions
+from server.knowledge.store import sources as sources_repo
 from server.settings import settings
 from tests.integration._resources import past_rate_limit_sync, unique_org
 from tests.integration._sources import CONFIG as SOURCE_CONFIG
@@ -1059,6 +1062,67 @@ async def test_the_source_status_lists_the_held_files_with_their_hashes(
     withheld = {"state": "", "passed": None, "failed": None, "unavailable": None}
     assert narrowed["checks_held"] == [{**entry, **withheld} for entry in entries]
     assert narrowed["checks_held_total"] == 2
+
+
+async def _live(org: str, uris: list[str]) -> dict[str, documents_repo.DocumentRow]:
+    """The live document at each of `uris`, as the store reads it under this authority."""
+    with sequential_reads():
+        rows = await documents_repo.get_many_by_uris(org, NS, uris)
+    assert sorted(d.source_uri for d in rows) == sorted(uris)
+    return {d.source_uri: d for d in rows}
+
+
+def _same_text_later(now: documents_repo.DocumentRow, was: documents_repo.DocumentRow) -> bool:
+    """`now` is `was` written again over itself: a later version of the same document,
+    title, text and hash, by the same writer."""
+    kept = ("title", "content", "content_sha256", "doc_id", "metadata", "actor", "revision")
+    return now.version > was.version and all(getattr(now, f) == getattr(was, f) for f in kept)
+
+
+async def test_a_repository_retag_is_stored_with_and_without_a_required_suite(
+    space: _Space, synced: Any
+) -> None:
+    """A sync turn writes a source's documents, then the retag that ends a served
+    source's turn (`source_retag.retag_repository`) brings them to a repository tag.
+    Fails when the retag stores no row (the store refuses a live row its admission does
+    not name), moves a tag out of place, changes a title, a text or a hash, writes a
+    document that already carries the tag, or is held by a required suite whose results
+    for the text the document already holds failed."""
+    drive = _Drive([_page(1, "north"), _page(2, "south")])
+    turn = synced(drive)
+    uris = drive.uris()
+    first = await turn()
+    assert (first.changed, first.failed) == (2, 0), first.turns
+    src = await sources_repo.get_source(space.org, NS, SOURCE)
+    assert src is not None
+    written = await _live(space.org, uris)
+    assert not [t for d in written.values() for t in d.tags if t.startswith("repo:")]
+
+    billing, payments = "repo:0123456789", "repo:abcdef0123"
+    assert await source_retag.retag_repository(src, billing, "") is True
+    tagged = await _live(space.org, uris)
+    for uri, was in written.items():
+        assert tagged[uri].tags == [was.tags[0], billing, *was.tags[1:]], tagged[uri].tags
+        assert _same_text_later(tagged[uri], was), (tagged[uri], was)
+    # Every document carries the tag: a second call finds none to write.
+    assert await source_retag.retag_repository(src, billing, "") is True
+    again = await _live(space.org, uris)
+    assert {u: d.version for u, d in again.items()} == {u: d.version for u, d in tagged.items()}
+
+    # A required suite covers every address of the source, and its results for the text
+    # each document holds failed: the retag stores no new text and is written.
+    space.publish(uris=(), prefixes=(DRIVE,))
+    pairs = [(uri, doc.content_sha256) for uri, doc in tagged.items()]
+    for uri, sha in pairs:
+        space.record(uri, sha, failing="card-number")
+    with sequential_reads():
+        checks = await suite_checks.for_documents(space.org, NS, pairs, required_only=True)
+    assert {pair: check.state for pair, check in checks.items()} == dict.fromkeys(pairs, "failed")
+    assert await source_retag.retag_repository(src, payments, billing) is True
+    moved = await _live(space.org, uris)
+    for uri, was in tagged.items():
+        assert moved[uri].tags == [was.tags[0], payments, *was.tags[2:]], moved[uri].tags
+        assert _same_text_later(moved[uri], was), (moved[uri], was)
 
 
 async def test_a_write_reads_the_suites_once_and_adds_little(

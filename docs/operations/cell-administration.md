@@ -259,6 +259,32 @@ During a rolling upgrade a server of the previous release answers 404 and keeps 
 for the org, so set the cap once every server runs the new release. Moving an org to
 another cell or importing it does not carry its cap: set it again there.
 
+### Size a cell's search scan slots
+
+Under the Postgres authority every ClickHouse read of an org's memory, document and
+conversation searches runs under one of its scan slots, counted across the cell in
+`loom.org_scan_slots` ([search cost per
+tenant](../architecture/failure-and-recovery.md#search-cost-per-tenant)). The cell overlay
+(`deploy/helm/loom/values-cell.yaml`) sets them for a cell under that authority; all are
+live.
+
+| Setting                               | Cell value | Why                                                                                                                                  |
+| ------------------------------------- | ---------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `LOOM_MEMORY_SEARCH_ORG_VECTOR_SLOTS` | `8`        | An org's own slots, enough for an org at several times the cell's average search rate.                                               |
+| `LOOM_MEMORY_SEARCH_CELL_POOL_SLOTS`  | `30`       | The slots every org past its own 8 shares; an org within its own is never refused because another holds the pool.                    |
+| `LOOM_MEMORY_SEARCH_SLOT_LINGER_MS`   | `25`       | A search's statements that start within 25 ms of each other share one claim, so a search sends one or two claims, not one a run.     |
+| `LOOM_MEMORY_SEARCH_SLOT_STATEMENTS`  | `2`        | Statements of one request that run at once under its slot.                                                                           |
+| `LOOM_MEMORY_SEARCH_SCAN_MAX_THREADS` | `2`        | `max_threads` of each of them. A deployment whose searches read several namespaces at once takes 1 thread with 4 statements instead. |
+
+A slot then runs at most 2 statements of 2 threads, so one org runs at most (8 + 30) × 4 =
+152 ClickHouse threads, whatever the size of the namespaces it searches, and every org past
+its own slots at most the pool's 30 × 4 = 120 together. Size the cell's ClickHouse for its
+peak plus those 120 threads, at the busy share its peak is sized at, until a load test with
+the pool held shows that a quiet org's searches keep their latency without the headroom.
+Pinned this way, a search runs longer than an unpinned one and no longer fits the 200 ms
+budget of a full-precision search at any namespace size, so measure its latency on the cell
+with these values.
+
 ## Size a hosted cell's re-embedding
 
 The embedding worker fills every search document stored without its vectors (a stub). At the
