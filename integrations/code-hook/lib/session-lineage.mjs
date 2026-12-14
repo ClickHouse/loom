@@ -23,6 +23,10 @@ import { MAX_SPANS, durablePath, durableRootState, readDurable, writeDurable } f
 import { readPrivateFile, tmpStatePath } from "./tmp-state.mjs";
 
 const FORK_HEAD_BYTES = 64 * 1024;
+// The row the head cuts is read on to its end up to this: a first prompt with
+// pasted images runs to megabytes.
+const FORK_ROW_MAX_BYTES = 32 * 1024 * 1024;
+const FORK_ROW_CHUNK = 1024 * 1024;
 
 /** `$TMPDIR/loom-offhold-<12 hex>.hold.json`: while it exists the session is
  *  off. Two extensions, so the stale-state sweep's pattern for other state,
@@ -137,35 +141,61 @@ export function lineageOf(sessionId, { env = process.env } = {}) {
   return (got.state === "ok" && got.value.lineage) || String(sessionId ?? "").toLowerCase();
 }
 
-/** The session a transcript was copied from: the first session id in its
- *  first 64 KiB that is not `ownId` (Claude Code rows' `sessionId`, Codex's
+/** The session id a transcript row names (Claude Code's `sessionId`, Codex's
  *  `session_meta` row), lowercased; "" for none. */
+function rowSession(line) {
+  try {
+    const row = JSON.parse(line);
+    const id = row?.type === "session_meta" ? row.payload?.id : row?.sessionId;
+    return typeof id === "string" ? id.toLowerCase() : "";
+  } catch {
+    return "";
+  }
+}
+
+/** The row of `fd` that starts at byte `from`, up to its newline; "" past FORK_ROW_MAX_BYTES. */
+function rowAt(fd, from) {
+  const parts = [];
+  for (let at = from; at - from < FORK_ROW_MAX_BYTES; ) {
+    const buf = Buffer.alloc(FORK_ROW_CHUNK);
+    const n = fs.readSync(fd, buf, 0, FORK_ROW_CHUNK, at);
+    const nl = buf.subarray(0, n).indexOf(10);
+    parts.push(buf.subarray(0, nl < 0 ? n : nl));
+    if (nl >= 0 || n < FORK_ROW_CHUNK) return Buffer.concat(parts).toString("utf8");
+    at += n;
+  }
+  return "";
+}
+
+/** The session a transcript was copied from: the first session id that is
+ *  not `ownId` in the rows that start in its first 64 KiB, lowercased; "" for
+ *  none. The row the 64 KiB cut is read on to its end: a prompt with a pasted
+ *  image is longer, and Claude Code writes a row's `sessionId` after its message. */
 export function forkParent(transcriptPath, ownId) {
   if (!transcriptPath) return "";
   const own = String(ownId ?? "").toLowerCase();
-  let head = "";
+  const other = (line) => {
+    const id = rowSession(line);
+    return id !== own ? id : "";
+  };
   try {
     const fd = fs.openSync(transcriptPath, "r");
     try {
-      const buf = Buffer.alloc(FORK_HEAD_BYTES);
-      head = buf.toString("utf8", 0, fs.readSync(fd, buf, 0, FORK_HEAD_BYTES, 0));
+      const head = Buffer.alloc(FORK_HEAD_BYTES);
+      const n = fs.readSync(fd, head, 0, FORK_HEAD_BYTES, 0);
+      const lines = head.toString("utf8", 0, n).split("\n");
+      const last = lines.pop();
+      for (const line of lines) {
+        const id = other(line);
+        if (id) return id;
+      }
+      return other(n === FORK_HEAD_BYTES && last ? rowAt(fd, head.lastIndexOf(10) + 1) : last);
     } finally {
       fs.closeSync(fd);
     }
   } catch {
     return "";
   }
-  for (const line of head.split("\n")) {
-    let row;
-    try {
-      row = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    const id = row?.type === "session_meta" ? row.payload?.id : row?.sessionId;
-    if (typeof id === "string" && id && id.toLowerCase() !== own) return id.toLowerCase();
-  }
-  return "";
 }
 
 /** Hold `payload`'s session off for this temp directory's life: the offhold

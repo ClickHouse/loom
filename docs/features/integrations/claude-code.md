@@ -331,7 +331,9 @@ plugin too old.
 The session's record lives in `~/.loom/state/sessions/`. A session whose record cannot
 be read is off the record. Where the record cannot be written, the switch holds the
 session off through a file in the temp directory, and the answer says it lasts only
-until the session ends or the temp directory is cleared.
+until the session ends or the temp directory is cleared. Where that file cannot be written
+either, `loom: off-record` changes nothing and the prompt typed after it is not run: Claude
+Code blocks it, and Codex tells the agent to reply with the answer alone.
 
 ## Requirements
 

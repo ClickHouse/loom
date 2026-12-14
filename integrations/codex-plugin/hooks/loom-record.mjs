@@ -311,7 +311,8 @@ async function hook(script, event, client) {
   const sent = off ? { ...base, loom_off_record: true } : base;
   const job = sent === payload ? raw : JSON.stringify(sent);
   if (switched.block) {
-    // A prompt that is only a switch: the person reads the answer, and nothing else runs.
+    // A prompt that is only a switch, or one whose `off-record` was recorded
+    // nowhere: the person reads the answer, and nothing else runs.
     process.stdin.destroy();
     return printHookAnswer({ decision: "block", reason: switched.person }, () => process.exit(0));
   }

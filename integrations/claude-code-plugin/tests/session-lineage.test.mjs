@@ -302,6 +302,24 @@ test("forkParent reads the first session id that is not the session's own", (t) 
   assert.equal(forkParent(big, "own"), "");
 });
 
+test("forkParent reads a row the head cuts on to its end, so a fork of an off session with a pasted image starts off", (t) => {
+  const b = box(t);
+  // A first prompt with a pasted screenshot runs past the 64 KiB head, and
+  // Claude Code writes the row's `sessionId` after its `message`.
+  const image = { type: "image", source: { type: "base64", media_type: "image/png", data: "A".repeat(80 * 1024) } };
+  const prompt = { parentUuid: null, type: "user", message: { role: "user", content: [image] }, sessionId: "Parent-1" };
+  const tp = b.transcript("fork", [prompt, { type: "assistant", sessionId: "Parent-1" }]);
+  assert.equal(forkParent(tp, "own"), "parent-1");
+  assert.equal(forkParent(tp, "parent-1"), "", "its own transcript");
+  // Codex: the fork's own `session_meta` comes first, the copied one after it.
+  const meta = (id, text) => ({ type: "session_meta", payload: { id, instructions: text } });
+  const codex = b.transcript("codex", [meta("own", "short"), meta("Parent-2", "x".repeat(80 * 1024))]);
+  assert.equal(forkParent(codex, "own"), "parent-2");
+  b.put("parent-1", { off: true, ever_off: true, spans: [[10, null]] });
+  const view = start(b, { session_id: "fork-1", source: "resume", transcript_path: tp });
+  assert.deepEqual([view.off, view.forked], [true, true]);
+});
+
 test("capSpans merges the two oldest past 50, so the off range only widens", () => {
   const spans = Array.from({ length: 52 }, (_, i) => [i * 10, i * 10 + 5]);
   spans[1] = [10, null];

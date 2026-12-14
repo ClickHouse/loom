@@ -156,7 +156,10 @@ switch words in any case and spacing, then any punctuation and the prompt's text
 be ordinary text. A `loom:` line that names no switch passes through. Claude Code's
 launcher (`hooks/loom-record.mjs`) and the Codex and generic prompt hook
 (`hooks/loom-session-switch.mjs`) call `applyPromptSwitch`, which writes the record and
-returns one line for the person and one for the agent.
+returns one line for the person and one for the agent. An `off-record` that neither the
+record nor an offhold file can hold leaves the session on, so the hooks of the prompt's
+later events, such as its tool calls, would read it on: the prompt is not run. Claude Code
+blocks it, and Codex tells the agent to reply with the answer alone.
 
 Codex runs its prompt hooks side by side, so a hook beside the switch writer may read the
 record first. Every hook therefore reads the session through `offView`, which reads an
@@ -184,11 +187,10 @@ response.
 The hooks also return early while off, so the gate is a second wall, not the only one.
 Claude Code's launcher runs only `OFF_RECORDERS` (the ledger at a prompt and at the
 session's end, where capture and session memory also remove the session's local state)
-and only the waited scripts that send nothing (`local`), also at a prompt that carries an
-`off-record` its writer could not record. A PreToolUse hook on the Loom MCP tools
-(`hooks/loom-tool-hold.mjs`, wired by both plugins for a server with `loom` as a word of
-its name: Codex runs it for an MCP tool and honours its deny) denies the agent's own
-calls, and
+and only the waited scripts that send nothing (`local`). A PreToolUse hook on the Loom
+MCP tools (`hooks/loom-tool-hold.mjs`, wired by both plugins for a server with `loom` as a
+word of its name: Codex runs it for an MCP tool and honours its deny) denies the agent's
+own calls, and
 `bin/loom-brief.mjs` refuses with exit code 3. Codex runs that hook only once the person
 trusts it and the generic wiring has none, so under both every prompt of an off session
 also tells the agent not to call the tools.
@@ -199,7 +201,9 @@ Every send of a session's turns, also in a session that never went off, passes t
 filters `keptTurns` (journal and parsed turns) and `keptObjs` (raw transcript rows). They
 drop a turn timed inside a span or before `inherited_before_ms`, a turn after an
 `off-record` line that no span accounts for up to the next `on-record` line, every switch
-line and skill echo, and a compaction summary written after the session first went off. A
+line and skill echo, and a compaction summary written after the session first went off.
+The prompt typed after a switch line stays, in a raw row as a copy that holds only that
+text, unless a span or an earlier line holds it off. A
 line a span accounts for (one that covers it, or starts within two minutes after it) is off
 as far as that span reaches: a bare `on-record` that ended it may leave no row. A
 transcript prompt's switch is read from its text blocks, each without the blocks a client
@@ -212,15 +216,19 @@ command printed: text left after the strip that still holds such a tag reads as 
 unless it is an `off-record` line. A turn with no time is dropped from a session that ever
 went off or holds copied history. A switch line found in sent
 turns that no span accounts for (a prompt hook that did not run, such as an untrusted Codex
-hook) becomes a span of the record (`noteLineSpans`). A session brief condenses its whole
+hook) becomes a span of the record (`noteLineSpans`); a line the record accounts for by
+then, such as one another Stop hook kept since this one read the record, is left as the
+record holds it. A session brief condenses its whole
 window, so it skips a window that touches a span, and one whose unaccounted line could not
 be kept as a span holds its cursor until it can. The working-memory note sums up the
 session from its first prompt, so none is written for a session that ever went off. Its
 hook reads only the transcript's first 256 KiB and last MiB and the turn journal's last 400
 rows, and conversation capture or session memory may be off, so it keeps as a span an
 `off-record` line no span accounts for in what it reads, and writes no note while such a
-line cannot be kept. Once later turns push the line out of what the hook reads, the span
-still stops the note.
+line cannot be kept. The middle it leaves out of a longer transcript may hold the
+`on-record` that ends such a line, so the line's span is then read from the whole
+transcript, up to 64 MiB, and stays open past that. Once later turns push the line out of
+what the hook reads, the span still stops the note.
 
 ### Lineage at session start
 
@@ -237,8 +245,10 @@ sends anything, by the first rule that matches:
 6. otherwise a fresh record.
 
 A fork names its parent in its transcript's first rows (Claude Code's `sessionId`,
-Codex's `session_meta`). A `/clear` names no parent: the start hook reads the session the
-same client process ran before from the MCP project context file
+Codex's `session_meta`): the rows that start in its first 64 KiB, the last of them read on
+to its end, up to 32 MiB, since a first prompt with a pasted image is longer and Claude Code
+writes a row's `sessionId` after its message. A `/clear` names no parent: the start hook
+reads the session the same client process ran before from the MCP project context file
 (`$TMPDIR/loom-mcp-project-<12 hex>.json`), which every start publishes for any client,
 before it publishes the new session there. Codex runs a session's start hook with its
 first prompt, not when it resumes the session, so a resumed off session cleared before
