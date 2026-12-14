@@ -16,7 +16,7 @@ from server.core import pg
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.store import pg_memory
 from tests.integration._pg_database import own_connection
-from tests.integration._pg_plans import plan_nodes
+from tests.integration._pg_plans import Statement, plan_nodes, record_statements
 
 pytestmark = pytest.mark.asyncio
 
@@ -100,22 +100,20 @@ async def test_the_newest_live_head_of_each_pair_inside_the_scope(conn: Any) -> 
 
 async def _scans(
     conn: Any,
-    statement: tuple[str, tuple[Any, ...]],
+    statement: Statement,
     plan: str,
     index: str = "memory_current_newest_live",
 ) -> list[dict[str, Any]]:
-    """The plan nodes that read `memory_current` when a sent (sql, args) `statement` runs
-    again under `plan`, checked to be index scans of `index`."""
-    nodes = await plan_nodes(conn, *statement, plan)
+    """The plan nodes that read `memory_current` when a sent `statement` runs again under
+    `plan`, checked to be index scans of `index`."""
+    nodes = await plan_nodes(conn, statement, plan)
     scans = [n for n in nodes if n.get("Relation Name") == "memory_current"]
     assert scans and not [n for n in scans if n["Node Type"] == "Seq Scan"], scans
     assert {n["Index Name"] for n in nodes if "Index Name" in n} == {index}
     return scans
 
 
-async def _ten_copies_of_each_key(
-    conn: Any, monkeypatch: pytest.MonkeyPatch
-) -> list[tuple[str, tuple[Any, ...]]]:
+async def _ten_copies_of_each_key(conn: Any, monkeypatch: pytest.MonkeyPatch) -> list[Statement]:
     """A namespace of 20,000 heads, ten live copies of each key, one session each, the newer
     copy committed later; the statements the picks then send."""
     await conn.execute(
@@ -126,15 +124,7 @@ async def _ten_copies_of_each_key(
         "FROM generate_series(1, 20000) AS i"
     )
     await conn.execute("ANALYZE loom.memory_current")
-    sent: list[tuple[str, tuple[Any, ...]]] = []
-    fetch = conn.fetch
-
-    async def _record(sql: str, *args: Any) -> Any:
-        sent.append((sql, args))
-        return await fetch(sql, *args)
-
-    monkeypatch.setattr(pg, "fetch", _record)
-    return sent
+    return record_statements(conn, monkeypatch)
 
 
 @pytest.mark.parametrize("plan", ["force_custom_plan", "force_generic_plan"])

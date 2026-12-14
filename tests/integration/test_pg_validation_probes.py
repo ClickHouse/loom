@@ -14,7 +14,7 @@ import pytest
 from server.core import pg
 from server.memory.store import pg_memory
 from tests.integration._pg_database import own_connection
-from tests.integration._pg_plans import plan_nodes
+from tests.integration._pg_plans import Statement, plan_nodes, record_statements
 
 pytestmark = pytest.mark.asyncio
 
@@ -196,11 +196,11 @@ async def test_chunk_heads_read_each_writers_heads_in_every_session(conn: Any) -
     ]
 
 
-async def _head_reads(conn: Any, sql: str, args: tuple[Any, ...], plan: str) -> list[Any]:
-    """The plan nodes that read `memory_current` when `sql` runs again on `args` under
+async def _head_reads(conn: Any, statement: Statement, plan: str) -> list[Any]:
+    """The plan nodes that read `memory_current` when a sent `statement` runs again under
     `plan`, checked to be index scans, in a plan with a nested loop and no hash or merge
     join."""
-    nodes = await plan_nodes(conn, sql, args, plan)
+    nodes = await plan_nodes(conn, statement, plan)
     assert not [n for n in nodes if n["Node Type"] in ("Hash Join", "Merge Join")], nodes
     assert [n for n in nodes if n["Node Type"] == "Nested Loop"], nodes
     reads = [n for n in nodes if n.get("Relation Name") == "memory_current"]
@@ -208,7 +208,7 @@ async def _head_reads(conn: Any, sql: str, args: tuple[Any, ...], plan: str) -> 
     return reads
 
 
-async def _an_org_of_heads(conn: Any, monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, Any]]:
+async def _an_org_of_heads(conn: Any, monkeypatch: pytest.MonkeyPatch) -> list[Statement]:
     """An org of 20,000 heads in 20 namespaces, each written once, beside two smaller orgs;
     the statements the reads then send."""
     for org, count in (("o", 20_000), ("p", 5_000), ("q", 5_000)):
@@ -234,15 +234,7 @@ async def _an_org_of_heads(conn: Any, monkeypatch: pytest.MonkeyPatch) -> list[t
         )
     await conn.execute("ANALYZE loom.memory_current")
     await conn.execute("ANALYZE loom.memory_revisions")
-    sent: list[tuple[str, Any]] = []
-    fetch = conn.fetch
-
-    async def _record(sql: str, *args: Any) -> Any:
-        sent.append((sql, args))
-        return await fetch(sql, *args)
-
-    monkeypatch.setattr(pg, "fetch", _record)
-    return sent
+    return record_statements(conn, monkeypatch)
 
 
 # A page's worth of hits, spread over the org's namespaces.
@@ -258,8 +250,8 @@ async def test_live_versions_probe_one_head_per_document(
         (f"n{i % 20}", "a", f"u{i % 100}", f"s{i % 50}", f"k{i}", "semantic", i, "") for i in _ASKED
     ]
     assert await pg_memory.live_versions("o", docs) == set(docs)
-    ((sql, args),) = sent
-    reads = await _head_reads(conn, sql, args, plan)
+    (statement,) = sent
+    reads = await _head_reads(conn, statement, plan)
     assert sum(n["Actual Rows"] * n["Actual Loops"] for n in reads) == len(docs)
 
 
@@ -270,6 +262,6 @@ async def test_chunk_heads_probe_only_the_asked_writers_heads(
     sent = await _an_org_of_heads(conn, monkeypatch)
     idents = [(f"n{i % 20}", "a", f"u{i % 100}", f"k{i}") for i in _ASKED]
     assert len(await pg_memory.chunk_heads("o", idents)) == len(idents)
-    ((sql, args),) = sent
-    reads = await _head_reads(conn, sql, args, plan)
+    (statement,) = sent
+    reads = await _head_reads(conn, statement, plan)
     assert sum(n["Actual Rows"] * n["Actual Loops"] for n in reads) == len(idents)
