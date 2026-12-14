@@ -1044,8 +1044,8 @@ demoting one first), and its `location` comes from `mark_notes.location`. Rows a
 ordered by `covering_rank.row_order`: class, glob rank, marked first, sections before the
 document level, title, then the address. Each document
 is read once (its owner, its sections' lookup, its sections' marks), so placing a row
-costs lookups, not a scan of its document; every row is placed and ordered, and only the
-rows kept after the cut are built.
+costs lookups (and for an empty-bodied heading a walk over its subtree), not a scan of its
+document; every row is placed and ordered, and only the rows kept after the cut are built.
 
 **Why the hook leaves a row out.** `covering_rank.not_in_hook`, in this order: the
 namespace is outside the hook scope (`not_taken_up`), the row is a document of the

@@ -23,7 +23,6 @@ import asyncio
 from collections import defaultdict
 from collections.abc import Awaitable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
-from itertools import takewhile
 from typing import Any, NamedTuple, cast
 
 from server.auth import authz
@@ -98,7 +97,6 @@ from server.knowledge.domain.sections import (
     DOCUMENT_KEY,
     PREAMBLE_ADDRESS,
     PREAMBLE_KEY,
-    DocSection,
     SectionLookup,
 )
 from server.knowledge.domain.sources import json_object
@@ -297,7 +295,6 @@ class _Doc:
     marks: ServedDocumentMarks
     owner: TextOwner
     sections: SectionLookup | None  # its parse record, when current for the live text
-    parsed: tuple[DocSection, ...]  # that record's sections in text order; () for none
     section_marks: Mapping[str, ServedMark]  # section key -> the mark its row carries
 
 
@@ -339,7 +336,6 @@ def _doc(row: PageDocument, marks: ServedDocumentMarks, names: Mapping[str, str]
         marks=marks,
         owner=_owner(row, names),
         sections=SectionLookup(idx.sections) if idx is not None else None,
-        parsed=idx.sections if idx is not None else (),
         section_marks=_section_marks(marks.marks),
     )
 
@@ -390,7 +386,7 @@ def _section(c: Candidate, doc: _Doc) -> _Place:
     if c.section_key == DOCUMENT_KEY:
         return _Place("", (), 1, (0, 0))
     if doc.sections is not None and (sec := doc.sections.section(c.section_key)) is not None:
-        subs = _subsections(doc.parsed, sec)
+        subs = doc.sections.subsections(sec.key)
         return _Place(
             doc.sections.address(sec.key),
             sec.path,
@@ -401,15 +397,6 @@ def _section(c: Candidate, doc: _Doc) -> _Place:
     if c.section_key == PREAMBLE_KEY:
         return _Place(PREAMBLE_ADDRESS, (), 1, (0, 0))
     return _Place(SEPARATOR.join(c.section_path), c.section_path, 1, (0, 0))
-
-
-def _subsections(sections: Sequence[DocSection], sec: DocSection) -> list[DocSection]:
-    """The sections that are an empty-bodied heading's text: each one after it before the
-    next one at its depth or above. [] for a section with a body of its own."""
-    if not sec.subtree_sha256:
-        return []
-    after = sections[sections.index(sec) + 1 :]
-    return list(takewhile(lambda s: not s.path or s.depth > sec.depth, after))
 
 
 def _hook_marks(
