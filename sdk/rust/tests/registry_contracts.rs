@@ -4818,6 +4818,11 @@ fn knowledge_inspect() {
         "knowledge.inspect:repositories"
     );
     assert_eq!(
+        encoded["check_results"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.inspect:check_results"
+    );
+    assert_eq!(
         encoded["skipped"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "knowledge.inspect:skipped"
@@ -15446,6 +15451,16 @@ fn code_calibrate() {
     let value: clickhouse_loom::CodeCalibrateOutput = serde_json::from_str("{\"noise_floor\":1.0,\"abstain_threshold\":1.0,\"rerank_skip_above\":1.0,\"embedder_model\":\"sample\",\"positives\":1,\"distractors\":1}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["probe_source"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "code.calibrate:probe_source"
+    );
+    assert_eq!(
+        encoded["strata"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "code.calibrate:strata"
+    );
 }
 #[test]
 fn code_coverage_watch() {

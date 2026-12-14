@@ -164,7 +164,8 @@ impl FileIngestOptions {
     }
 
     fn request(&self, upload_id: &str, source_uri: String, title: String) -> KnowledgeIngestInput {
-        let mut request = KnowledgeIngestInput::new(upload_id, source_uri)
+        let mut request = KnowledgeIngestInput::new(source_uri)
+            .upload_id(upload_id)
             .title(title)
             .description(self.description.clone())
             .tags(self.tags.clone())

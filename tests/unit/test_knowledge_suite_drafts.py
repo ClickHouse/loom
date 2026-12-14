@@ -304,10 +304,14 @@ def _revision(revision: int, case_ids: list[str], *, suite: str = "billing") -> 
     )
 
 
-@needs_clickhouse
-def test_a_draft_is_pending_until_taken_or_dismissed() -> None:
-    day = "2026-10-22 09:0{}:00.000"
-    local = LocalCH(
+_DAY = "2026-10-22 09:0{}:00.000"
+
+
+def _seeded(*more: str) -> LocalCH:
+    """Two suites of `ns`, each with one pending draft, beside drafts that were
+    dismissed or taken and a draft of another namespace; then `more`."""
+    day = _DAY
+    return LocalCH(
         ddl("knowledge_suites"),
         ddl("knowledge_suite_drafts"),
         _row("draft-aaaaaaaaaaa1", day.format(1), content='{"p":"first"}'),
@@ -328,7 +332,13 @@ def test_a_draft_is_pending_until_taken_or_dismissed() -> None:
         _revision(1, ["draft-aaaaaaaaaaa1"], suite="shipping"),
         _row("draft-bbbbbbbbbbb1", day.format(1), suite="shipping"),
         _row("draft-cccccccccccc", day.format(1), ns="other"),
+        *more,
     )
+
+
+@needs_clickhouse
+def test_a_draft_is_pending_until_taken_or_dismissed() -> None:
+    local = _seeded()
     pending = asyncio.run(store.pending("o", "ns", "billing", ch=local))
     assert [(r["case_id"], r["content"], r["drafted_by"]) for r in pending] == [
         ("draft-aaaaaaaaaaa1", '{"p":"first"}', "process:sa:agent")
@@ -342,6 +352,53 @@ def test_a_draft_is_pending_until_taken_or_dismissed() -> None:
     ]
     named = asyncio.run(store.pending("o", "ns", "billing", every[1:], ch=local))
     assert named == []
+
+
+@needs_clickhouse
+def test_the_suites_with_pending_drafts_come_oldest_draft_first_with_the_whole_count() -> None:
+    """Fails when a dismissed or a taken draft counts for its suite, when the suites
+    leave the order of their oldest pending draft, when the total is the page's and not
+    the namespace's, or when another namespace's suite is read."""
+    # A second pending draft of `shipping`, filed before every other draft.
+    local = _seeded(_row("draft-bbbbbbbbbbb2", _DAY.format(0), suite="shipping"))
+    rows = asyncio.run(store.pending_suites("o", "ns", limit=10, ch=local))
+    assert [(r["suite"], int(r["pending"]), int(r["total"])) for r in rows] == [
+        ("shipping", 2, 2),
+        # Of its six drafts one is pending: three are dismissed and two were taken.
+        ("billing", 1, 2),
+    ]
+    assert [str(r["oldest_at"])[:19] for r in rows] == [
+        "2026-10-22 09:00:00",
+        "2026-10-22 09:01:00",
+    ]
+    assert [set(r) for r in rows] == [{"suite", "pending", "oldest_at", "total"}] * 2
+    # The total is the namespace's, whatever the page holds.
+    first = asyncio.run(store.pending_suites("o", "ns", limit=1, ch=local))
+    assert [(r["suite"], int(r["total"])) for r in first] == [("shipping", 2)]
+    # Two suites whose oldest drafts were filed together are ordered by name.
+    tied = _seeded()
+    assert [
+        r["suite"] for r in asyncio.run(store.pending_suites("o", "ns", limit=10, ch=tied))
+    ] == [
+        "billing",
+        "shipping",
+    ]
+    other = asyncio.run(store.pending_suites("o", "other", limit=10, ch=local))
+    # The other namespace's draft is of the suite its row names, and none of `ns`.
+    assert [(r["suite"], int(r["pending"]), int(r["total"])) for r in other] == [("billing", 1, 1)]
+    assert asyncio.run(store.pending_suites("o", "none", limit=10, ch=local)) == []
+
+
+def test_the_read_of_suites_with_pending_drafts_selects_no_draft_text() -> None:
+    """Fails when the statement selects `content`, the column that holds a draft's
+    text, or binds the scope or the limit into its text."""
+    ch = RecordingCH().on("FROM loom.knowledge_suite_drafts", [])
+    assert asyncio.run(store.pending_suites("o", "ns", limit=7, ch=ch)) == []
+    (sent,) = ch.statements("FROM loom.knowledge_suite_drafts")
+    assert sent.params == {"org": "o", "ns": "ns", "lim": 7}
+    assert "content" not in sent.sql.replace("empty(content)", "")
+    assert sent.sql.count("empty(content)") == 1
+    assert sent.sql.endswith("ORDER BY oldest_at, suite LIMIT {lim:UInt32}")
 
 
 def test_a_full_draft_tray_refuses_a_draft(tables: _Tables) -> None:

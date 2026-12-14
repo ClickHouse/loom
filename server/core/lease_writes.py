@@ -75,9 +75,13 @@ _SETTLING = "a previous leased write is still settling"
 # What a zero-wait write answers when a deletion holds the gate of one of its scopes.
 _GATED = "a deletion in this scope holds its writes"
 # What a deletion answers when a fence another write left to expire frees later than its
-# wait allows. Nothing the deletion sent is in doubt, so it never says "outcome".
+# wait allows. Nothing the deletion sent is in doubt, so it never says "outcome". It names
+# no field: a forget's caller retries after `retry_after_s`, and an erasure's saga runs the
+# step again with this text in its `failure_reason`. It says "stopped", not "did not run":
+# a `memory.clear` admits each block of keys on its own and keeps the blocks before this one.
 _LEFT_TO_EXPIRE = (
-    "another write in this scope may still land; the deletion waits for its hold to expire"
+    "another write in this scope may still land, so the deletion stopped this time;"
+    " it is safe to retry once that write's hold expires"
 )
 
 # A write refused for a deletion's gate or a full scope waits with growing, jittered

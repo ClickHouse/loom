@@ -615,6 +615,8 @@ export interface CodeCalibrateOutput {
   embedder_model: string;
   positives: number;
   distractors: number;
+  probe_source?: "namespace" | "fixture" | null;
+  strata?: number | null;
 }
 
 export interface CodeCallersInput {
@@ -6331,6 +6333,12 @@ export interface KnowledgeIngestStatusOutput {
   updated_at?: string | null;
 }
 
+export interface CheckTextIn {
+  repo: string;
+  repo_path: string;
+  content: string;
+}
+
 export interface KnowledgeInspectInput {
   org: string;
   namespace: string;
@@ -6340,6 +6348,7 @@ export interface KnowledgeInspectInput {
   sample_cursor?: string | null;
   document_budget_bytes?: number;
   section_budget_bytes?: number;
+  check_texts?: CheckTextIn[];
 }
 
 export interface DocumentTotals {
@@ -6704,6 +6713,40 @@ export interface ConfirmShares {
   agent_share?: number | null;
 }
 
+export interface CheckTextResult {
+  repo: string;
+  repo_path: string;
+  known: boolean;
+  selected?: boolean;
+  indexed_commit?: string;
+  anchors?: CheckTextAnchor[];
+  warnings?: CheckTextWarning[];
+  links_broken?: CheckTextLink[];
+}
+
+export interface CheckTextAnchor {
+  section: string;
+  anchor: AnchorOut;
+  glob_re2?: string;
+  declared_path?: string;
+  finding?: "" | "anchor_broken";
+}
+
+export interface CheckTextWarning {
+  code: string;
+  declared: string;
+  channel: string;
+  section: string;
+  text: string;
+}
+
+export interface CheckTextLink {
+  section: string;
+  line: number;
+  link: string;
+  target_path?: string;
+}
+
 export interface KnowledgeInspectOutput {
   org: string;
   namespace: string;
@@ -6723,6 +6766,7 @@ export interface KnowledgeInspectOutput {
   hidden_text?: HiddenTextTotals;
   anchors?: AnchorTotals;
   repositories?: RepoAnchorTotals[];
+  check_results?: CheckTextResult[];
   skipped?: string[];
 }
 
@@ -18708,7 +18752,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.ingest", group: "knowledge", method: "ingest", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: false, appliedFields: {"recheck_hidden": ""} },
   { name: "knowledge.ingest_cancel", group: "knowledge", method: "ingestCancel", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: false },
   { name: "knowledge.ingest_status", group: "knowledge", method: "ingestStatus", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 40, audit: false, readOnly: true },
-  { name: "knowledge.inspect", group: "knowledge", method: "inspect", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 4000, audit: false, readOnly: true, appliedFields: {"document_budget_bytes": "", "finding": "", "sample_cursor": "", "section_budget_bytes": ""} },
+  { name: "knowledge.inspect", group: "knowledge", method: "inspect", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 4000, audit: false, readOnly: true, appliedFields: {"check_texts": "", "document_budget_bytes": "", "finding": "", "sample_cursor": "", "section_budget_bytes": ""} },
   { name: "knowledge.list", group: "knowledge", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"delimiter": "", "exclude_replaced": "", "hidden_not_checked": "", "holds_hidden_text": "", "mine": "", "property_equals": "", "repo": "", "stale": ""} },
   { name: "knowledge.move", group: "knowledge", method: "move", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 8000, audit: true, readOnly: false, clientTimeoutMs: 300000 },
   { name: "knowledge.outline", group: "knowledge", method: "outline", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"include_hidden": ""} },

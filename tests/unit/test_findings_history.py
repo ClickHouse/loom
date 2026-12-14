@@ -19,6 +19,8 @@ from server.identity.api.models_findings_history import (
 )
 from server.identity.app import namespace_audit, namespace_validate
 from server.identity.app import namespace_findings_history as handler
+from server.knowledge.app import document_checks
+from server.knowledge.domain import check_rules
 from server.memory.app import curator_gates
 from server.memory.domain import worklist
 from server.memory.domain.worklist import Caller, Kind
@@ -457,8 +459,15 @@ def test_every_audit_and_validation_code_has_a_meaning() -> None:
         assert handler.meaning("validate", check), check
     for kind in worklist.KINDS:
         assert handler.meaning("worklist", kind.kind) == kind.reason != ""
-    for source in ("audit", "validate", "worklist", "elsewhere"):
+    for source in ("audit", "validate", "worklist", "knowledge", "elsewhere"):
         assert handler.meaning(source, "no_such_code") == ""
+
+
+def test_knowledge_codes_read_their_meaning() -> None:
+    """Fails when a document-check code a pass stores answers no sentence, or another
+    sentence than the finding's detail."""
+    for code in check_rules.CODES:
+        assert handler.meaning("knowledge", code) == document_checks.CHECKS[code].detail != ""
 
 
 @needs_clickhouse

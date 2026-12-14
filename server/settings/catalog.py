@@ -2078,6 +2078,9 @@ class CodeSettings(BaseModel):
     # `retrieval_confidence`: it blends the top cosine, its margin over the second
     # hit, route agreement and the pool size. The deployment sets 0.30.
     code_search_abstain_confidence_below: float = 0.35
+    # Probes `code.calibrate` samples from a namespace's documented functions, three embeddings
+    # each (four uncached) and no LLM call; under 20 usable probes it uses the fixed corpus.
+    code_calibrate_probes: int = Field(default=200, ge=20, le=1000)
     # The `retrieval_confidence` from which a code.search result reads
     # `retrieval_risk` "medium"; below it the result reads "high". In the measurement
     # behind the default about half of the prompts sent to another repository's index
@@ -3974,8 +3977,9 @@ class MemorySettings(BaseModel):
     # Seconds before the first retry of an empty retrieval block
     # (`memory_retrieval_empty_block_retries`); each later one waits one more step of it.
     memory_retrieval_empty_block_retry_sleep_s: float = Field(default=0.2, ge=0)
-    # Most exposure rows one usage-fold pass reads to credit acted-on memories; the
-    # watermark holds until a pass drains below it.
+    # Most acted pairs one usage-fold pass reads; a full page moves the watermark to the
+    # second before its last write, past that second when one second fills the page (its
+    # pairs beyond the limit go uncredited), never past the write lag behind the pass clock.
     memory_usage_fold_acted_max_rows_per_pass: int = Field(default=5000, ge=1)
 
     # ===== MemoryAsk ==============================================================
@@ -7150,7 +7154,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # (≤400 lines, 5 s cap, cached 10 min) beside one rev-list and two
     # ledger reads, gathered; optional bounded tracker reads
     "code.blame_range": 6000,
-    # Probes the live embedder over the whole corpus: slow by design.
+    # Three ClickHouse reads (~3 s over 330k functions) and the sampling; the probes'
+    # embedding calls are provider waits, which the budget does not judge
     "code.calibrate": 30000,
     "code.callees": 400,
     "code.callers": 400,
