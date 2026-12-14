@@ -230,6 +230,10 @@ class _StateRepo:
         self.state[key] = value
         self.writes.append((key, value))
 
+    async def set_states(self, org: str, ns: str, values: dict[str, str]) -> None:
+        for key in sorted(values):
+            await self.set_state(org, ns, key, values[key])
+
 
 def _wire_commits(monkeypatch: pytest.MonkeyPatch, clock: _Clock, cost: float) -> list[str]:
     import server.code.app.index.denylist as dl

@@ -70,6 +70,7 @@ async def test_all_state_many_reads_every_namespace_in_one_statement() -> None:
     assert ch.params[0] == {
         "pairs": [("o", "a"), ("o", "b"), ("o", "empty")],
         "stale": "scip_stale:",
+        "done": "repair_done:",
     }
     assert out[("o", "a")]["git_head"]["value"] == "aaa"
     assert out[("o", "a")]["table_counts"]["detail"] == "aaa||"

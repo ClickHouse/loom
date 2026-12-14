@@ -74,6 +74,10 @@ class _Store:
     async def set_state(self, org: str, ns: str, key: str, value: str, **_k: Any) -> None:
         self.state[key] = value
 
+    async def set_states(self, org: str, ns: str, values: dict[str, str]) -> None:
+        for key in sorted(values):
+            await self.set_state(org, ns, key, values[key])
+
     async def file_identities(self, org: str, ns: str) -> list[tuple[str, str, str]]:
         return [(path, "", "") for path in self.live]
 
