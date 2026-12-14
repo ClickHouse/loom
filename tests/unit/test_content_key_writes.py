@@ -7,6 +7,7 @@ none of it runs."""
 from __future__ import annotations
 
 import contextlib
+import inspect
 import os
 import re
 import stat
@@ -61,9 +62,11 @@ class _Conn:
                 {"org": o, "namespace": n, "key_id": k, "key": KEY}
                 for o, n, k in zip(*args, strict=True)
             ]
-        if "loom.memory_current c" in sql or "loom.memory_refusals" in sql or "AS found" in sql:
-            return []
-        return [{"org": "o", "scope": "ns", "generation": 5}]
+        if sql == pg_memory._JUDGE:
+            return [{"generations": [5] * len(args[-1]), "row": None}]
+        if sql == pg_memory._WRITE:
+            return [{"written": True, "idempotency_held": False, "org": None}]
+        return []
 
     async def fetchval(self, sql: str, *args: Any) -> bool:
         self.sent.append((sql, args))
@@ -96,47 +99,74 @@ async def test_a_commit_makes_its_keys_after_the_head_locks_and_stores_sealed_ro
     row = store.build_memory_version_row(_row(), value="the written value")
     await pg_memory.commit_versions([row], [{}], writer="human:alice", rules={})
     assert (
-        conn.first(pg_memory._LOCK_HEADS)
+        conn.first(pg_memory._JUDGE)
         < conn.first(pg_content_keys._INSERT_KEYS)
         < conn.first(pg_content_keys._READ_KEYS)
-        < conn.first(pg_memory._UPSERT_HEADS)
-        < conn.first(pg_memory._INSERT_REVISIONS)
+        < conn.first(pg_memory._WRITE)
     )
     org, namespace, memory_id = conn.args(pg_content_keys._INSERT_KEYS)
     assert (org, namespace, memory_id) == (["o"], ["ns"], [UUID(str(row["memory_id"]))])
-    for stored in (
-        conn.args(pg_memory._UPSERT_HEADS)[-1],
-        conn.args(pg_memory._INSERT_REVISIONS)[10],
-    ):
+    write = pg_memory._WriteArgs(*conn.args(pg_memory._WRITE)[: len(pg_memory._WriteArgs._fields)])
+    for stored in (write.head_rows, write.rows):
         (sealed,) = stored
         assert SEALED in sealed and "value" not in sealed
         assert open_row(sealed, KEY)["value"] == "the written value"
 
 
 class _Session:
-    """The rewrite's session: partition 7, whose last finished rewrite started at `last`,
-    and the partition's file before and after `pg_repack`."""
+    """The rewrite's session: partition 7 (oid 700), whose last finished rewrite started
+    at `last`, the partition's file before and after `pg_repack`, and how many tries of
+    the partition's lock find it taken."""
 
-    def __init__(self, last: datetime | None, files: list[int]) -> None:
-        self.last, self.files = last, files
+    def __init__(self, last: datetime | None, files: list[int], *, busy: int = 0) -> None:
+        self.last, self.files, self.busy = last, files, busy
         self.asked = datetime(2026, 1, 1, 12, 0, 0)
         self.clock = iter([self.asked, self.asked + timedelta(seconds=5)])
         self.recorded: list[tuple[Any, ...]] = []
+        self.statements: list[str] = []
+        # Whether a pg_repack still runs on the partition, and what one left on it.
+        self.repacking = False
+        self.left: list[bool] = [False]
 
     async def fetchval(self, sql: str, *args: Any) -> Any:
+        self.statements.append(sql)
         if "satisfies_hash_partition" in sql:
             assert args == ("o",)
             return 7
         if "clock_timestamp" in sql:
             return next(self.clock)
+        if "pg_try_advisory_lock($1, $2)" in sql:
+            assert args == (key_rewrite._LOCK_CLASS, 7)
+            self.busy -= 1
+            return self.busy < 0
+        if sql == key_rewrite._TRY_REPACK_LOCK:
+            assert args == (700,)
+            return not self.repacking
+        if sql == key_rewrite._REPACK_UNLOCK or sql.startswith("SET LOCAL"):
+            return True
+        if sql == key_rewrite._LEFT_BEHIND:
+            assert args == (700,)
+            return self.left.pop(0)
+        if "::regclass::oid" in sql:
+            return 700
         if "content_key_rewrites" in sql:
             return self.last
         assert "pg_relation_filenode" in sql and args == ("loom.content_keys_7",)
         return self.files.pop(0)
 
     async def execute(self, sql: str, *args: Any) -> None:
+        self.statements.append(sql)
         if "content_key_rewrites" in sql:
             self.recorded.append(args)
+
+    def transaction(self) -> Any:
+        @contextlib.asynccontextmanager
+        async def block() -> AsyncIterator[None]:
+            self.statements.append("BEGIN")
+            yield
+            self.statements.append("COMMIT")
+
+        return block()
 
 
 @pytest.fixture
@@ -171,6 +201,22 @@ async def test_a_rewrite_runs_pg_repack_and_records_when_it_started(
     await key_rewrite.rewrite("o")
     assert rewriting == ["loom.content_keys_7"]
     assert session.recorded == [(7, session.asked + timedelta(seconds=5))]
+    # Nothing was left on the partition: no exclusive lock, nothing dropped.
+    assert not any("LOCK TABLE" in s or "DROP" in s for s in session.statements)
+
+
+async def test_a_rewrite_tries_the_partition_lock_and_never_waits_in_postgres(
+    monkeypatch: pytest.MonkeyPatch, rewriting: list[str]
+) -> None:
+    """A session waiting in pg_advisory_lock holds a transaction open, which the holder's
+    pg_repack waits for before its swap: the lock is tried until it is free."""
+    session = _Session(None, [10, 11], busy=2)
+    _on(monkeypatch, session)
+    monkeypatch.setattr(key_rewrite, "_LOCK_RETRY_S", 0)
+    await key_rewrite.rewrite("o")
+    tries = [s for s in session.statements if "advisory_lock($1, $2)" in s]
+    assert tries == ["SELECT pg_try_advisory_lock($1, $2)"] * 3
+    assert rewriting == ["loom.content_keys_7"]
 
 
 async def test_a_rewrite_that_started_after_the_ask_serves_it(
@@ -185,21 +231,65 @@ async def test_a_rewrite_that_started_after_the_ask_serves_it(
     assert rewriting == [] and session.recorded == []
 
 
-async def test_a_swap_pg_repack_gave_up_fails_the_rewrite(
+async def test_a_rewrite_drops_what_a_killed_pg_repack_left_first(
     monkeypatch: pytest.MonkeyPatch, rewriting: list[str]
 ) -> None:
-    session = _Session(None, [10, 10])
+    """Its trigger and tables keep copying keys, an erased one included, and the next
+    pg_repack refuses to start beside them: dropped under pg_repack's own lock, the
+    partition locked first as pg_repack's cleanup locks it."""
+    session = _Session(None, [10, 11])
+    session.left = [True]
     _on(monkeypatch, session)
-    with pytest.raises(RuntimeError, match="left loom.content_keys_7 as it was"):
+    await key_rewrite.rewrite("o")
+    dropped = session.statements[session.statements.index("BEGIN") :]
+    assert dropped[:7] == [
+        "BEGIN",
+        "SET LOCAL lock_timeout = 1000",
+        "LOCK TABLE loom.content_keys_7 IN ACCESS EXCLUSIVE MODE",
+        "DROP TRIGGER IF EXISTS repack_trigger ON loom.content_keys_7",
+        "DROP TABLE IF EXISTS repack.log_700, repack.table_700",
+        "DROP TYPE IF EXISTS repack.pk_700",
+        "COMMIT",
+    ]
+    assert dropped[7] == key_rewrite._REPACK_UNLOCK
+    assert rewriting == ["loom.content_keys_7"]
+
+
+async def test_a_pg_repack_still_running_on_the_partition_fails_the_rewrite(
+    monkeypatch: pytest.MonkeyPatch, rewriting: list[str]
+) -> None:
+    session = _Session(None, [10, 11])
+    session.repacking = True
+    _on(monkeypatch, session)
+    with pytest.raises(RuntimeError, match="pg_repack of loom.content_keys_7 is still running"):
+        await key_rewrite.rewrite("o")
+    assert rewriting == [] and session.recorded == []
+
+
+@pytest.mark.parametrize(
+    ("left", "message"),
+    [
+        (False, "it could not lock the table within 1 s, at its start or its swap"),
+        (True, "another run's trigger or tables are on it"),
+    ],
+)
+async def test_a_rewrite_pg_repack_did_not_make_fails(
+    monkeypatch: pytest.MonkeyPatch, rewriting: list[str], left: bool, message: str
+) -> None:
+    """pg_repack exits 0 when it gives up a lock, and when it finds another run's trigger."""
+    session = _Session(None, [10, 10])
+    session.left = [False, left]
+    _on(monkeypatch, session)
+    with pytest.raises(RuntimeError, match=f"left loom.content_keys_7 as it was: {message}"):
         await key_rewrite.rewrite("o")
     assert session.recorded == []
 
 
-def _fake_pg_repack(tmp_path: Path, code: int) -> Path:
+def _fake_pg_repack(tmp_path: Path, code: int, *, body: str = "") -> Path:
     out = tmp_path / "ran"
     script = tmp_path / "pg_repack"
     script.write_text(
-        f'#!/bin/sh\necho "$@" > {out}\necho "$PGDATABASE" >> {out}\n'
+        f'#!/bin/sh\necho "$@" > {out}\necho "$PGDATABASE" >> {out}\n{body}'
         f"echo 'it went wrong' >&2\nexit {code}\n"
     )
     script.chmod(script.stat().st_mode | stat.S_IEXEC)
@@ -217,8 +307,8 @@ async def test_pg_repack_takes_the_dsn_from_its_environment(
     await key_rewrite._pg_repack("loom.content_keys_7")
     argv, env = out.read_text().splitlines()
     assert argv == (
-        "--no-superuser-check --no-kill-backend --no-order --table=loom.content_keys_7 "
-        "--elevel=WARNING"
+        "--no-superuser-check --no-kill-backend --wait-timeout=1 --no-order "
+        "--table=loom.content_keys_7 --elevel=WARNING"
     )
     assert env == "postgres://loom:secret@db/loom"
 
@@ -235,21 +325,59 @@ async def test_pg_repack_that_fails_or_is_missing_fails_the_rewrite(
         await key_rewrite._pg_repack("loom.content_keys_7")
 
 
+async def test_a_cut_off_pg_repack_is_interrupted_and_waited_for(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """Only SIGINT makes pg_repack drop its trigger and tables, and the partition's lock
+    goes with the session once the step lets go: the step waits for it to end."""
+    import asyncio
+
+    cleaned = tmp_path / "cleaned"
+    started = tmp_path / "started"
+    _fake_pg_repack(
+        tmp_path,
+        0,
+        body=(
+            f"trap 'sleep 0.2; touch {cleaned}; exit 1' INT\n"
+            f"touch {started}\nwhile :; do sleep 0.05; done\n"
+        ),
+    )
+    monkeypatch.setenv("PATH", f"{tmp_path}:{os.environ['PATH']}")
+    run = asyncio.ensure_future(key_rewrite._pg_repack("loom.content_keys_7"))
+    while not started.exists():  # noqa: ASYNC110 — the child process writes it
+        await asyncio.sleep(0.01)
+    run.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await run
+    assert cleaned.exists()
+
+
 @pytest.mark.parametrize("steps", [saga_steps.USER_STEPS, saga_steps.NAMESPACE_STEPS])
-def test_the_rewrite_step_follows_every_step_that_deletes_keys_under_postgres_only(
+def test_the_rewrite_step_follows_the_steps_that_delete_keys_under_postgres_only(
     steps: tuple[tuple[str, Any], ...],
 ) -> None:
+    # The one statement that deletes a key by name is the erasure page's, which
+    # `pg_memory.delete` runs: a new one names its step in KEY_DELETING_STEPS.
+    deleting = [
+        p.relative_to(ROOT).as_posix()
+        for p in (ROOT / "server").rglob("*.py")
+        if "DELETE FROM loom.content_keys" in p.read_text()
+    ]
+    assert deleting == ["server/erasure/store/steps_pg.py"]
+    assert saga_steps.KEY_DELETING_STEPS == {"pg_memory.delete"}
     names = [n for n, _ in steps]
     rewrite = names.index("content_keys.rewrite")
-    for deletes in ("pg_memory.delete", "pg_knowledge.delete", "idempotency.delete"):
+    for deletes in saga_steps.KEY_DELETING_STEPS:
         assert names.index(deletes) < rewrite
     assert "content_keys.rewrite" in saga_steps.PG_ONLY_STEPS
     assert "content_keys.rewrite" in saga_steps.PG_AUTHORITY_STEPS
 
 
-async def test_the_rewrite_step_marks_itself_after_the_rewrite(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+@pytest.fixture
+def rewrite_step(monkeypatch: pytest.MonkeyPatch) -> list[str]:
+    """What the rewrite step does: the rewrite, the ledger read and its mark."""
+    from server.erasure.store import pg_ledger
+
     done: list[str] = []
 
     async def rewrite(org: str) -> None:
@@ -265,9 +393,122 @@ async def test_the_rewrite_step_marks_itself_after_the_rewrite(
     monkeypatch.setattr(key_rewrite, "rewrite", rewrite)
     monkeypatch.setattr(steps_pg, "_mark_step", mark)
     monkeypatch.setattr(pg, "transaction", transaction)
-    assert await steps_pg.rewrite_keys_by_user("o", "u") == 0
-    assert await steps_pg.rewrite_keys_by_namespace("o", ["n"]) == 0
-    assert done == ["rewrite o", "mark o"] * 2
+    monkeypatch.setattr(pg_ledger, "keys_deleted", _keys_deleted)
+    return done
+
+
+_DELETED: dict[str, bool] = {"deleted": True, "kept": False}
+
+
+async def _keys_deleted(org: str, erasure_id: str) -> bool:
+    return _DELETED[erasure_id]
+
+
+async def test_the_rewrite_step_marks_itself_after_the_rewrite(rewrite_step: list[str]) -> None:
+    from server.erasure.store import mutations
+
+    with mutations.saga_scope("deleted"):
+        assert await steps_pg.rewrite_keys_by_user("o", "u") == 0
+        assert await steps_pg.rewrite_keys_by_namespace("o", ["n"]) == 0
+    assert rewrite_step == ["rewrite o", "mark o"] * 2
+
+
+async def test_a_saga_that_deleted_no_key_marks_the_step_without_a_rewrite(
+    rewrite_step: list[str],
+) -> None:
+    """A repository's removal or a user with no Postgres row deletes no key: no partition
+    is rewritten, and no read in the cell queues behind its lock."""
+    from server.erasure.store import mutations
+
+    with mutations.saga_scope("kept"):
+        assert await steps_pg.rewrite_keys_by_namespace("o", ["n"]) == 0
+    assert rewrite_step == ["mark o"]
+
+
+async def test_an_erasure_page_that_deletes_a_key_marks_its_saga(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """In the page's transaction, so the mark and the delete commit or roll back
+    together, a resume and a restore included."""
+    from server.erasure.store import mutations, pg_ledger
+
+    marked: list[tuple[Any, ...]] = []
+
+    async def mark(conn: Any, org: str, erasure_id: str) -> None:
+        marked.append((conn, org, erasure_id))
+
+    monkeypatch.setattr(pg_ledger, "mark_keys_deleted", mark)
+    with mutations.saga_scope("s1"):
+        await steps_pg._mark_keys_deleted("conn", "o")
+    await steps_pg._mark_keys_deleted("conn", "o")  # outside a saga
+    assert marked == [("conn", "o", "s1")]
+    source = inspect.getsource(steps_pg._erase_page)
+    assert (
+        'if await conn.execute(_DELETE_KEYS, *args[:3]) != "DELETE 0":\n'
+        "            await _mark_keys_deleted(conn, org)"
+    ) in source
+
+
+async def test_a_census_that_reopens_a_key_deleting_step_reopens_the_rewrite(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A rerun of `pg_memory.delete` deletes the keys its first run left, and only a
+    rewrite that starts after it leaves them out: the rewrite runs again, unmarked."""
+    from server.erasure.app import saga
+    from server.erasure.store import pg_ledger
+
+    unmarked: list[list[str]] = []
+
+    async def unmark(org: str, erasure_id: str, steps: list[str]) -> None:
+        unmarked.append(sorted(steps))
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(pg_ledger, "unmark_steps", unmark)
+    done = {"pg_memory.delete", "memory.refusals.delivered", "content_keys.rewrite", "x"}
+    completed = await saga._reopen_checkpointed_steps(
+        "o", "e1", done, {"pg:loom.memory_current": 1}, "user_id"
+    )
+    assert completed == {"x"}
+    assert unmarked == [["pg_memory.delete"], ["content_keys.rewrite"]]
+    # A census that reopens no key-deleting step leaves the rewrite done.
+    unmarked.clear()
+    assert await saga._reopen_checkpointed_steps("o", "e1", done, {}, "user_id") == done
+    assert unmarked == []
+
+
+async def test_check_pg_repack_compares_the_client_with_the_extension(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """pg_repack refuses to run unless the database's library and extension are its own
+    version: the boot names a mismatch, a missing client or an unreadable extension."""
+    monkeypatch.setattr(key_rewrite, "_unusable", "")  # restored after the test
+    script = tmp_path / "pg_repack"
+    script.write_text("#!/bin/sh\necho 'pg_repack 1.5.3'\n")
+    script.chmod(script.stat().st_mode | stat.S_IEXEC)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    installed = {"lib": "pg_repack 1.5.3", "sql": "pg_repack 1.5.3"}
+
+    async def fetchrow(sql: str) -> dict[str, str]:
+        assert sql == "SELECT repack.version() AS lib, repack.version_sql() AS sql"
+        if not installed:
+            raise RuntimeError("permission denied for schema repack")
+        return installed
+
+    monkeypatch.setattr(pg, "fetchrow", fetchrow)
+    assert await key_rewrite.check_pg_repack() == "" == key_rewrite.unusable()
+    installed["lib"] = installed["sql"] = "pg_repack 1.5.2"
+    assert await key_rewrite.check_pg_repack() == (
+        "the client is pg_repack 1.5.3, the database's extension pg_repack 1.5.2 (pg_repack 1.5.2)"
+    )
+    assert key_rewrite.unusable().startswith("the client is")
+    installed.clear()
+    # The error's kind alone: `/v1/health` serves the answer, and the error's text is
+    # logged.
+    assert await key_rewrite.check_pg_repack() == (
+        "the database's pg_repack extension cannot be read (RuntimeError)"
+    )
+    monkeypatch.setenv("PATH", str(tmp_path / "none"))
+    assert await key_rewrite.check_pg_repack() == "pg_repack is not on the PATH"
 
 
 async def test_a_clickhouse_only_boot_seals_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -277,3 +518,29 @@ async def test_a_clickhouse_only_boot_seals_nothing(monkeypatch: pytest.MonkeyPa
     monkeypatch.setattr(pg, "enabled", lambda: False)
     monkeypatch.setattr(pg, "migration_session", no_session)
     assert await content_seal.seal_at_boot() == 0
+
+
+def test_ci_runs_the_pg_repack_build_the_image_ships() -> None:
+    """pg_repack runs only where its client is the database's extension version: CI's
+    client and extension are the image's build, from the archive that keeps it."""
+    dockerfile = (ROOT / "Dockerfile").read_text()
+    (image,) = re.findall(r"^ARG PG_REPACK_VERSION=(\S+)$", dockerfile, re.M)
+    ci = (ROOT / ".github/workflows/ci.yml").read_text()
+    start = (ROOT / "dev/ci_start_postgres.sh").read_text()
+    assert re.findall(r"PG_REPACK_VERSION: (\S+)", ci) == [image]
+    assert re.findall(r"PG_REPACK_VERSION:-([^}]+)\}", start) == [image]
+    for text in (dockerfile, ci, start):
+        assert "apt-archive.postgresql.org/pub/repos/apt" in text
+        assert "-repack=$PG_REPACK_VERSION" in text or "-repack=${PG_REPACK_VERSION}" in text
+
+
+def test_health_names_a_pg_repack_its_erasures_cannot_run() -> None:
+    from server.observability.problems import HealthState, collect_problems
+    from server.settings import settings
+
+    def codes(state: HealthState) -> dict[str, str]:
+        return {p.code: p.severity for p in collect_problems(settings, state)}
+
+    assert "pg_repack_unusable" not in codes(HealthState())
+    found = codes(HealthState(pg_repack_unusable="pg_repack is not on the PATH"))
+    assert found["pg_repack_unusable"] == "error"

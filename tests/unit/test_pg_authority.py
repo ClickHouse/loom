@@ -7311,6 +7311,11 @@ class _JudgedConn:
             return [{"generations": [next(self.generations)] * len(args[-1]), "row": None}]
         if sql == pg_memory._WRITE:
             return [{"written": next(self.written), "idempotency_held": True, "org": None}]
+        if sql == pg_content_keys._READ_KEYS:
+            return [
+                {"org": o, "namespace": n, "key_id": k, "key": bytes(32)}
+                for o, n, k in zip(*args, strict=True)
+            ]
         if "FROM loom.memory_revisions" in sql:
             return [{"row": {"memory_id": f"m{args[3]}"}, "content_key": None}]
         return []

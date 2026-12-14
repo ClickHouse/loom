@@ -144,6 +144,9 @@ class HealthState:
     # Rows of this process's fail-open audit writes that raised, by event type
     # (`audit.stats()["by_event_type"]`); None = not a server process.
     audit_dropped: Mapping[str, int] | None = None
+    # Why this process's erasures cannot rewrite a content key partition under the
+    # Postgres authority, as its boot found (`key_rewrite.check_pg_repack`); '' when they can.
+    pg_repack_unusable: str = ""
     env: Mapping[str, str] = field(default_factory=lambda: os.environ)
     # Saved keys take precedence over the environment, including explicit empty keys.
     saved_keys: Mapping[str, bool] = field(default_factory=saved_key_presence)
@@ -1313,6 +1316,26 @@ def _audit_problems(st: HealthState) -> list[Problem]:
     ]
 
 
+def _pg_repack_problems(st: HealthState) -> list[Problem]:
+    """An `error` while this process's erasures under the Postgres authority cannot rewrite
+    the content key partition they deleted keys in: each such erasure fails at that step,
+    and its keys stay readable in the partition's dead rows."""
+    if not st.pg_repack_unusable:
+        return []
+    return [
+        Problem(
+            "pg_repack_unusable",
+            "error",
+            "An erasure that deletes content keys fails at its rewrite of their partition "
+            f"until pg_repack can run: {st.pg_repack_unusable}.",
+            "Put the pg_repack client of the version of the database's extension on this "
+            "process's PATH (Loom's image carries 1.5.3), let the role LOOM_PG_DSN names use "
+            "the extension (docs/operations/postgres.md), and restart the process.",
+            source="runtime",
+        )
+    ]
+
+
 # Problems about the data a deployment holds, not the deployment: they are listed, and
 # never make `status` degraded (a repository's failing code-index tier would otherwise
 # fail `loom up`, `helm test` and every health gate over a missing token).
@@ -1348,6 +1371,7 @@ def collect_problems(settings: Any, state: HealthState | None = None) -> list[Pr
         + _hidden_text_problems(st)
         + _out_of_date_problems(st)
         + _audit_problems(st)
+        + _pg_repack_problems(st)
     )
     # within a severity, the deployment's own problems first
     return sorted(

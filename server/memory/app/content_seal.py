@@ -46,9 +46,9 @@ async def seal_at_boot() -> int:
                 while True:
                     async with conn.transaction():
                         n, after = await seal(conn, after, _PAGE_ROWS)
+                    sealed += n
                     if after is None:
                         break
-                    sealed += n
             await conn.execute("VACUUM FULL loom.memory_current, loom.memory_revisions")
             await conn.execute(
                 "INSERT INTO loom.content_seal (sealed_at) VALUES (now()) ON CONFLICT DO NOTHING"

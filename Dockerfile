@@ -150,16 +150,18 @@ RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates
 # pg_repack's client: under the Postgres authority an erasure rewrites a content key
 # partition with it (docs/architecture/storage-authority.md, "Content keys"), and it must
 # be the version of the extension on the database. Its package needs a Postgres server's,
-# so the binary alone is taken out of it; the runtime installs libpq.
+# so the binary alone is taken out of it; the runtime installs libpq. The build comes from
+# the PGDG archive, which keeps every build, unlike the live repository, which keeps the
+# last few. PG_REPACK_VERSION is also what CI installs (tests/unit/test_content_key_writes.py).
 FROM python:3.12-slim@sha256:a6e34c598f2467ed0e9a8d349809fcd8b5c603269512df273a0bb1784edc11b1 AS pg-repack-builder
-ARG PG_REPACK_PACKAGE=postgresql-17-repack=1.5.3-3.pgdg13+1
+ARG PG_REPACK_VERSION=1.5.3-3
 # The PGDG signing key, fingerprint B97B0AFCAA1A47F044F244A07FCC7D46ACCC4CF8, pinned by hash.
 RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates curl \
     && keys=/usr/share/postgresql-common/pgdg && install -d "$keys" \
     && curl -fsSL --connect-timeout 20 --retry 5 --retry-all-errors --retry-delay 3 https://www.postgresql.org/media/keys/ACCC4CF8.asc -o "$keys/apt.postgresql.org.asc" \
     && echo "0144068502a1eddd2a0280ede10ef607d1ec592ce819940991203941564e8e76  $keys/apt.postgresql.org.asc" | sha256sum -c - \
-    && echo "deb [signed-by=$keys/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt trixie-pgdg main" >/etc/apt/sources.list.d/pgdg.list \
-    && apt-get update && cd /tmp && apt-get download "${PG_REPACK_PACKAGE}" \
+    && echo "deb [signed-by=$keys/apt.postgresql.org.asc] https://apt-archive.postgresql.org/pub/repos/apt trixie-pgdg-archive main" >/etc/apt/sources.list.d/pgdg.list \
+    && apt-get update && cd /tmp && apt-get download "postgresql-17-repack=${PG_REPACK_VERSION}.pgdg13+1" \
     && dpkg-deb -x postgresql-*-repack_*.deb /tmp/repack \
     && install -D -m 0755 /tmp/repack/usr/lib/postgresql/*/bin/pg_repack /out/bin/pg_repack \
     && rm -rf /var/lib/apt/lists/*

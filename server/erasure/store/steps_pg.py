@@ -331,7 +331,8 @@ async def _erase_page(
         # In the rows' transaction, so the key goes with them. The ciphertext they leave in
         # freed pages and backups stays readable until the key's partition is rewritten and
         # the backups and WAL archived before then expire (storage-authority.md).
-        await conn.execute(_DELETE_KEYS, *args[:3])
+        if await conn.execute(_DELETE_KEYS, *args[:3]) != "DELETE 0":
+            await _mark_keys_deleted(conn, org)
         if last:
             await _mark_step(conn, org)
         # Last, so the counter row is the last lock taken and held only to the commit.
@@ -485,6 +486,16 @@ async def _mark_step(conn: Any, org: str) -> None:
         await pg_ledger.mark_step(conn, org, saga, step)
 
 
+async def _mark_keys_deleted(conn: Any, org: str) -> None:
+    """The running saga's ledger row marked, in this transaction, as having deleted
+    content keys, so its `content_keys.rewrite` runs (`_rewrite_keys`)."""
+    from server.erasure.store import mutations, pg_ledger
+
+    saga, _ = mutations.current_saga()
+    if saga:
+        await pg_ledger.mark_keys_deleted(conn, org, saga)
+
+
 async def delete_pg_memory_by_namespace(org: str, namespace: str | Sequence[str]) -> int:
     # A name Postgres cannot store holds no row there.
     names = [
@@ -515,11 +526,16 @@ async def rewrite_keys_by_user(org: str, user_id: str) -> int:
 
 async def _rewrite_keys(org: str) -> int:
     """The org's content key partition rewritten after the steps that deleted the scope's
-    keys (`key_rewrite.rewrite`), then the step marked, so a restore from before the
-    rewrite runs it again."""
+    keys (`key_rewrite.rewrite`), when one did, then the step marked, so a restore from
+    before the rewrite runs it again."""
+    from server.erasure.store import mutations, pg_ledger
+
     if pg.unstorable(org):
         return 0  # Postgres holds no key of it
-    await key_rewrite.rewrite(org)
+    saga, _ = mutations.current_saga()
+    # A saga whose pages deleted no key leaves no key to rewrite out.
+    if not saga or await pg_ledger.keys_deleted(org, saga):
+        await key_rewrite.rewrite(org)
     async with pg.transaction() as conn:
         await _mark_step(conn, org)
     return 0

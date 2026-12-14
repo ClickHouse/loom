@@ -97,6 +97,7 @@ def _health_provider_fields(
     from server.core.ch import reader_user_error, reader_user_state
     from server.core.vectors import codes_state
     from server.embedding.embedder import effective_embedding_dim, embedder_is_fake
+    from server.erasure.store import key_rewrite
     from server.insights.app import provider_runtime
     from server.insights.app.analysis import analysis_state
     from server.knowledge.app import anchor_lag, extractors
@@ -157,6 +158,7 @@ def _health_provider_fields(
             document_anchors_behind=anchor_lag.behind(),
             audit_dropped=audit.stats()["by_event_type"],
             extractor_hidden_text_missing=extractors.hidden_text_missing(),
+            pg_repack_unusable=key_rewrite.unusable(),
             out_of_date_gaps=event_coverage_gaps.gaps(),
         ),
     )

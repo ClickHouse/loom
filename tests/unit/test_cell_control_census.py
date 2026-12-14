@@ -265,6 +265,8 @@ GENERIC_SQL_EXCLUSIONS = {
         ("_delete_worker_metadata", "DELETE FROM", "{table}"): 1,
         ("_delete_followers", "DELETE FROM", "loom.{t}"): 1,
     },
+    # The trigger a cut-off pg_repack left on an org's content key partition.
+    "server/erasure/store/key_rewrite.py": {("_drop_left_behind", "DROP TRIGGER", "{table}"): 1},
     "server/erasure/store/steps_memory.py": {
         ("_scrub_link_cursors", "DELETE FROM", "{_CURSORS}"): 1
     },

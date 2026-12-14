@@ -873,6 +873,12 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    ([content keys](../architecture/storage-authority.md#content-keys)). Raise the startup
    probe's budget (`probes.startup.failureThreshold`) to cover it where that may pass 15
    minutes: a pod stopped mid-seal keeps the pages it sealed, but starts the rewrite over.
+   The volume needs room for it: the seal writes each row again, larger (the ciphertext is
+   base64), beside the old row it leaves dead, and `VACUUM FULL` then writes each of
+   `loom.memory_current` and `loom.memory_revisions` anew, with its indexes, before it
+   drops the old files. Plan free space of about twice the larger of the two tables with
+   its indexes, plus the size of the smaller one; a volume that runs out fails the boot
+   mid-`VACUUM FULL`.
    - **Helm**: `helm upgrade` with the new `image.tag`, `--wait` and a `--timeout` above the
      startup budget (15 minutes), and never with `--atomic` or a deploy tool's automatic
      rollback: like a `helm rollback`, they start old pods on that schema. The upgrade

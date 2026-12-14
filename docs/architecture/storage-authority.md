@@ -483,23 +483,36 @@ removes the ciphertext as it clears the fields. The delivery claim opens a row b
 its ClickHouse insert, so ClickHouse rows stay plain.
 
 An erasure page deletes, in its transaction and after its rows, the key of each of its
-memories that no head or revision still holds ([erasure](#erasure)): a user's page leaves
-the rows of a memory's other identities, and their key with them. The deleted key stays in
-its partition's dead row until the partition is rewritten, so the saga's
+memories that no head or revision still holds ([erasure](#erasure)): a user's page
+leaves the rows of a memory's other identities, and their key with them. The deleted key
+stays in its partition's dead row until the partition is rewritten, so the saga's
 `content_keys.rewrite` step, after every step that deletes keys, rewrites the org's
-partition with `pg_repack` (`server/erasure/store/key_rewrite.py`). It copies the live
-rows to a new file while writes go on, takes the partition's exclusive lock only to swap
-the files in, and never cancels a session that holds it (`--no-kill-backend`). Only a
-copy that starts after the delete committed leaves the key out: the erasures waiting on
-one partition take turns under a session advisory lock, and one whose ask came before
-the start of the last finished rewrite (`loom.content_key_rewrites`) is served by it, so
-they share one. `pg_repack` gives up a swap it cannot lock and still exits 0, so the step
-compares the partition's file before and after it and fails when it is unchanged, and the
-saga runs it again. The step marks itself in the ledger row (`PG_ONLY_STEPS`), so a
-restore to a point before it runs it again. An org's deletion deletes its keys after
-every table a sealed row lives in, then rewrites the partition. The ciphertext left in
-freed pages, the WAL and base backups is unreadable once the rewrite has run and the base
-backups and WAL archived before it have expired.
+partition with `pg_repack` (`server/erasure/store/key_rewrite.py`). A page that deleted
+a key marks the saga's ledger row in its transaction (`keys_deleted`), and a saga that
+deleted none, such as a repository's removal or a user with no Postgres row, rewrites
+nothing. `pg_repack` copies the live rows to a new file while writes go on and takes the
+partition's exclusive lock twice, at its start to put its trigger on the partition and
+at the end to swap the files in. A key read selects from every partition (the key's org
+comes from the row it is read beside, so the planner prunes none), so while either lock
+request waits, memory reads in every org of the cell wait behind it: `pg_repack` tries
+each lock for at most a second (`--wait-timeout`), never cancels a session that holds
+the partition (`--no-kill-backend`), and gives up instead, exiting 0. The step compares
+the partition's file before and after and fails when it is unchanged, and the saga runs
+it again. Only a copy that starts after the delete committed leaves the key out: the
+erasures waiting on one partition take turns under a session advisory lock, which each
+tries again every half second rather than waits for, since a session waiting for it
+would hold a transaction open that the holder's `pg_repack` waits on before its swap.
+One whose ask came before the start of the last finished rewrite
+(`loom.content_key_rewrites`) is served by it, so they share one. A rewrite cut off is
+interrupted and waited for, as only an interrupt makes `pg_repack` drop its trigger and
+tables; a run killed outright leaves them, copying every key a commit inserts, and the
+next rewrite drops them under the partition's lock before it starts, or fails while that
+run still holds `pg_repack`'s own lock on the partition. The step marks itself in the
+ledger row (`PG_ONLY_STEPS`), so a restore to a point before it runs it again, and a
+census that reopens a step that deletes keys reopens it too. An org's deletion deletes
+its keys after every table a sealed row lives in, then rewrites the partition. The
+ciphertext left in freed pages, the WAL and base backups is unreadable once the rewrite
+has run and the base backups and WAL archived before it have expired.
 
 A build before content keys stored every row plain, and the copy of a ClickHouse
 deployment's memory into Postgres (`loom authority migrate`) still does. A boot under the

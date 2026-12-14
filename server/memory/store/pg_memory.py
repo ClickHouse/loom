@@ -1385,9 +1385,7 @@ async def commit_versions(
                 await conn.execute(_NEW_SCOPES, [s[0] for s in first], [s[1] for s in first])
             # After the head locks: Postgres makes each memory's key, and the rows are
             # stored sealed under it. A try rolled back to the savepoint makes them again.
-            memory_keys = await pg_content_keys.keys_for(
-                conn, map(pg_content_keys.key_ref, stored)
-            )
+            memory_keys = await pg_content_keys.keys_for(conn, map(pg_content_keys.key_ref, stored))
             if await _write(
                 conn,
                 judged=judged,

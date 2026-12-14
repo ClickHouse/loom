@@ -13,7 +13,7 @@ import json
 import os
 import uuid
 from collections.abc import AsyncIterator, Awaitable, Callable
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 import pytest
@@ -45,7 +45,8 @@ SHA = "c" * 64
 
 @pytest.fixture
 async def dsn() -> AsyncIterator[str]:
-    async with own_database() as d:
+    """A database its role owns, which is no superuser, as on a managed service."""
+    async with own_database(owner=True) as d:
         yield d
 
 
@@ -502,11 +503,12 @@ async def test_a_commit_stores_its_rows_sealed_under_a_key_postgres_made(conn: A
     assert await _keys(conn) == {("n", MEMORY_ID)}
 
 
-async def _pages_holding(conn: Any, table: str, needle: bytes) -> int:
-    """How many heap pages of `table` hold `needle`, live or in a dead row (pageinspect)."""
-    await conn.execute("CREATE EXTENSION IF NOT EXISTS pageinspect")
+async def _pages_holding(admin: Any, table: str, needle: bytes) -> int:
+    """How many heap pages of `table` hold `needle`, live or in a dead row (pageinspect,
+    which a superuser reads)."""
+    await admin.execute("CREATE EXTENSION IF NOT EXISTS pageinspect")
     return int(
-        await conn.fetchval(
+        await admin.fetchval(
             "SELECT count(*) FROM generate_series(0, pg_relation_size($1::regclass) "
             "/ current_setting('block_size')::int - 1) AS b "
             "WHERE position($2::bytea IN get_raw_page($1::text, b::int)) > 0",
@@ -517,13 +519,34 @@ async def _pages_holding(conn: Any, table: str, needle: bytes) -> int:
 
 
 @pytest.fixture
-async def repacking(conn: Any, dsn: str, monkeypatch: pytest.MonkeyPatch) -> None:
-    """`pg_repack` against the test's database, and the rewrite's session on it."""
+async def admin(dsn: str) -> AsyncIterator[Any]:
+    """A superuser's session on the test's database, which its role owns."""
+    import asyncpg
+
+    from tests.integration._pg_database import with_database
+
+    name = dsn.rsplit("/", 1)[-1]
+    session = await asyncpg.connect(with_database(os.environ["LOOM_PG_DSN"], name))
+    try:
+        yield session
+    finally:
+        await session.close()
+
+
+@pytest.fixture
+async def repacking(admin: Any, dsn: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """`pg_repack` against the test's database as its owner, which is no superuser, with
+    the grants postgres.md names, and the rewrite's session on it."""
     import asyncpg
 
     from server.settings import settings
 
-    await conn.execute("CREATE EXTENSION IF NOT EXISTS pg_repack")
+    role = await admin.fetchval(
+        "SELECT pg_get_userbyid(datdba) FROM pg_database WHERE datname = current_database()"
+    )
+    await admin.execute("CREATE EXTENSION IF NOT EXISTS pg_repack")
+    await admin.execute(f'GRANT USAGE, CREATE ON SCHEMA repack TO "{role}"')
+    await admin.execute(f'GRANT SELECT ON ALL TABLES IN SCHEMA repack TO "{role}"')
     monkeypatch.setattr(settings, "pg_dsn", dsn)
 
     @contextlib.asynccontextmanager
@@ -537,10 +560,22 @@ async def repacking(conn: Any, dsn: str, monkeypatch: pytest.MonkeyPatch) -> Non
     monkeypatch.setattr(pg, "dedicated", dedicated)
 
 
-async def test_after_an_erasure_and_its_rewrite_no_page_holds_the_key(
-    conn: Any, repacking: None, erase: Callable[..., Awaitable[None]]
-) -> None:
+async def _key_partition(conn: Any) -> tuple[str, int]:
+    """The test org's key partition and its oid."""
     from server.erasure.store import key_rewrite
+
+    part = f"loom.content_keys_{await conn.fetchval(key_rewrite._PARTITION, 'o')}"
+    return part, await conn.fetchval("SELECT $1::regclass::oid", part)
+
+
+async def test_after_an_erasure_and_its_rewrite_no_page_holds_the_key(
+    conn: Any,
+    admin: Any,
+    repacking: None,
+    erase: Callable[..., Awaitable[None]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.erasure.store import key_rewrite, mutations, pg_ledger
 
     head = await pg_memory.head_by_key(KEY, scope=WHOLE_NAMESPACE)
     assert head is not None
@@ -548,14 +583,176 @@ async def test_after_an_erasure_and_its_rewrite_no_page_holds_the_key(
     key = bytes(
         await conn.fetchval("SELECT key FROM loom.content_keys WHERE key_id = $1", MEMORY_ID)
     )
-    part = await conn.fetchval("SELECT tableoid::regclass::text FROM loom.content_keys")
-    await erase(["n"], None)
+    part, _ = await _key_partition(conn)
+    monkeypatch.setattr(pg, "fetchval", conn.fetchval)
+    sagas = {}
+    for scope in ("empty", "n"):
+        sagas[scope] = str(uuid.uuid4())
+        await conn.execute(
+            "INSERT INTO loom.erasure_ledger (org, id, scope_type, scope_value, requested_at) "
+            "VALUES ('o', $1, 'namespace', $2, now())",
+            uuid.UUID(sagas[scope]),
+            scope,
+        )
+        with mutations.saga_scope(sagas[scope]):
+            await erase([scope], None)
+    # The saga whose page deleted a key is marked in that page's transaction.
+    assert not await pg_ledger.keys_deleted("o", sagas["empty"])
+    assert await pg_ledger.keys_deleted("o", sagas["n"])
     assert await _keys(conn) == set()
     # Deleted, the key is still in the partition's dead row.
-    assert await _pages_holding(conn, part, key) == 1
+    assert await _pages_holding(admin, part, key) == 1
     await key_rewrite.rewrite("o")
-    assert await _pages_holding(conn, part, key) == 0
+    assert await _pages_holding(admin, part, key) == 0
     assert await conn.fetchval("SELECT count(*) FROM loom.content_key_rewrites") == 1
+
+
+async def _activity(admin: Any, where: str) -> bool:
+    """Whether a session matches `where` now: pg_stat_activity is read once a transaction
+    unless its snapshot is cleared."""
+    await admin.execute("SELECT pg_stat_clear_snapshot()")
+    return bool(await admin.fetchval(f"SELECT count(*) FROM pg_stat_activity WHERE {where}"))
+
+
+async def _repack_running(admin: Any) -> bool:
+    return await _activity(admin, "application_name = 'pg_repack'")
+
+
+async def _left_on(admin: Any, part: str, oid: int) -> list[str]:
+    """What a pg_repack of `part` made that is still there."""
+    return [
+        r["what"]
+        for r in await admin.fetch(
+            "SELECT tgname::text AS what FROM pg_trigger WHERE tgrelid = $1::regclass "
+            "AND tgname = 'repack_trigger' UNION ALL SELECT relname::text FROM pg_class "
+            "WHERE relnamespace = 'repack'::regnamespace AND relname IN ($2, $3)",
+            part,
+            f"log_{oid}",
+            f"table_{oid}",
+        )
+    ]
+
+
+async def _until(check: Callable[[], Awaitable[bool]]) -> None:
+    for _ in range(300):
+        if await check():
+            return
+        await asyncio.sleep(0.05)
+    raise AssertionError("never happened")
+
+
+async def test_two_rewrites_of_one_partition_both_finish(
+    conn: Any, admin: Any, repacking: None
+) -> None:
+    """The second caller asks before the first's pg_repack takes its snapshot. Waiting in
+    pg_advisory_lock it would hold a transaction open, which that pg_repack waits for
+    before its swap while its caller holds the lock: neither would finish."""
+    from server.erasure.store import key_rewrite
+
+    part, _ = await _key_partition(conn)
+    async with admin.transaction():
+        # pg_repack tries its first lock again and again while this holds the partition.
+        await admin.execute(f"SELECT count(*) FROM {part}")
+        first = asyncio.ensure_future(key_rewrite.rewrite("o"))
+        await _until(lambda: _repack_running(admin))
+        second = asyncio.ensure_future(key_rewrite.rewrite("o"))
+        await _until(lambda: _asks_for_the_partition(admin))
+    # It takes the lock now, then its snapshot, with the second caller in it.
+    await asyncio.wait_for(asyncio.gather(first, second), 60)
+    # The second asked after the first began, so it ran a rewrite of its own.
+    started = await conn.fetchval("SELECT started_at FROM loom.content_key_rewrites")
+    assert started > await conn.fetchval("SELECT now()") - timedelta(seconds=60)
+
+
+async def _asks_for_the_partition(admin: Any) -> bool:
+    """A caller has asked for the partition's lock and not got it."""
+    return await _activity(admin, "query LIKE '%advisory_lock($1, $2)'")
+
+
+async def test_a_cut_off_rewrite_interrupts_its_pg_repack_which_leaves_nothing(
+    conn: Any, admin: Any, repacking: None
+) -> None:
+    from server.erasure.store import key_rewrite
+
+    part, oid = await _key_partition(conn)
+    # An open transaction keeps pg_repack waiting after its copy, its trigger in place.
+    async with admin.transaction():
+        await admin.execute("SELECT txid_current()")
+        run = asyncio.ensure_future(key_rewrite.rewrite("o"))
+        await _until(lambda: _has_trigger(admin, part))
+        run.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await run
+        assert not await _repack_running(admin)
+        assert await _left_on(admin, part, oid) == []
+
+
+async def _has_trigger(admin: Any, part: str) -> bool:
+    return bool(
+        await admin.fetchval(
+            "SELECT count(*) FROM pg_trigger WHERE tgrelid = $1::regclass "
+            "AND tgname = 'repack_trigger'",
+            part,
+        )
+    )
+
+
+async def test_a_rewrite_drops_what_a_killed_pg_repack_left(
+    conn: Any, admin: Any, dsn: str, repacking: None
+) -> None:
+    """A pg_repack killed outright leaves its trigger, copy and log tables, which keep
+    every key they took, and every later pg_repack exits 0 beside them, changing nothing."""
+    import shutil
+    import signal
+
+    from server.erasure.store import key_rewrite
+
+    part, oid = await _key_partition(conn)
+    async with admin.transaction():
+        await admin.execute("SELECT txid_current()")
+        proc = await asyncio.create_subprocess_exec(
+            shutil.which("pg_repack") or "pg_repack",
+            "--no-superuser-check",
+            "--no-order",
+            f"--table={part}",
+            env={**os.environ, "PGDATABASE": dsn},
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        await _until(lambda: _has_trigger(admin, part))
+        proc.send_signal(signal.SIGKILL)
+        await proc.wait()
+    await _until(lambda: _not(_repack_running(admin)))
+    assert sorted(await _left_on(admin, part, oid)) == [
+        f"log_{oid}",
+        "repack_trigger",
+        f"table_{oid}",
+    ]
+    before = await conn.fetchval("SELECT pg_relation_filenode($1::regclass)", part)
+    await key_rewrite.rewrite("o")
+    assert await _left_on(admin, part, oid) == []
+    assert await conn.fetchval("SELECT pg_relation_filenode($1::regclass)", part) != before
+
+
+async def _not(check: Awaitable[bool]) -> bool:
+    return not await check
+
+
+async def test_a_rewrite_that_cannot_lock_the_partition_gives_up_within_seconds(
+    conn: Any, admin: Any, repacking: None
+) -> None:
+    """Every memory read in the cell queues behind pg_repack's lock request: a session that
+    holds the partition makes it give up after its --wait-timeout, not after a minute."""
+    from server.erasure.store import key_rewrite
+
+    part, _ = await _key_partition(conn)
+    async with admin.transaction():
+        await admin.execute(f"SELECT count(*) FROM {part}")
+        began = asyncio.get_running_loop().time()
+        with pytest.raises(RuntimeError, match="could not lock the table within 1 s"):
+            await key_rewrite.rewrite("o")
+        assert asyncio.get_running_loop().time() - began < 15
+    assert await conn.fetchval("SELECT count(*) FROM loom.content_key_rewrites") == 0
 
 
 def _canonical(answer: Any) -> str:
@@ -563,7 +760,7 @@ def _canonical(answer: Any) -> str:
 
 
 async def test_the_boot_seals_the_plain_rows_once_and_rewrites_their_tables(
-    conn: Any, monkeypatch: pytest.MonkeyPatch
+    conn: Any, admin: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from server.memory.app import content_seal
 
@@ -578,14 +775,26 @@ async def test_the_boot_seals_the_plain_rows_once_and_rewrites_their_tables(
 
     monkeypatch.setattr(pg, "migration_session", session)
     plain = await answers()
-    assert await _pages_holding(conn, "loom.memory_current", b"value of k") == 1
+    assert await _pages_holding(admin, "loom.memory_current", b"value of k") == 1
     assert await content_seal.seal_at_boot() == 8
     still_plain = f"SELECT count(*) FROM loom.memory_revisions WHERE NOT row ? '{SEALED}'"
     assert await conn.fetchval(still_plain) == 0
     assert await answers() == plain
     # VACUUM FULL left no page of the plain rows.
-    assert await _pages_holding(conn, "loom.memory_current", b"value of k") == 0
-    assert await _pages_holding(conn, "loom.memory_revisions", b"value of k") == 0
+    assert await _pages_holding(admin, "loom.memory_current", b"value of k") == 0
+    assert await _pages_holding(admin, "loom.memory_revisions", b"value of k") == 0
     # Marked: the next boot seals nothing, a plain row included.
     await _memory(conn, ("o", "n", "a", "u1", "s1", "late"), uuid.uuid4(), seq=5)
     assert await content_seal.seal_at_boot() == 0
+
+
+async def test_the_boot_check_reads_the_extension_the_role_may_use(
+    admin: Any, conn: Any, dsn: str, repacking: None, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.erasure.store import key_rewrite
+
+    monkeypatch.setattr(key_rewrite, "_unusable", "")  # restored after the test
+    assert await key_rewrite.check_pg_repack() == ""
+    role = dsn.rsplit("/", 1)[-1]
+    await admin.execute(f'REVOKE USAGE ON SCHEMA repack FROM "{role}"')
+    assert "(InsufficientPrivilegeError)" in await key_rewrite.check_pg_repack()

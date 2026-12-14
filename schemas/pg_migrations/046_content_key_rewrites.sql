@@ -19,3 +19,7 @@ CREATE TABLE IF NOT EXISTS loom.content_seal (
     id boolean PRIMARY KEY DEFAULT true CHECK (id),
     sealed_at timestamptz NOT NULL
 );
+
+-- Set in the transaction of an erasure page that deleted a content key: the saga's
+-- `content_keys.rewrite` rewrites the org's key partition only when its scope did.
+ALTER TABLE loom.erasure_ledger ADD COLUMN IF NOT EXISTS keys_deleted boolean NOT NULL DEFAULT false;

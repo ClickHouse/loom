@@ -239,6 +239,7 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     # The Postgres rows an earlier build or a ClickHouse-only deployment left, brought to
     # this build's form before this process or a worker it leads serves.
     await boot.prepare_postgres_rows(ch)
+    await boot.check_pg_repack()
     await boot.require_session_protection(ch)
     # The deployment's cell state, before the first heartbeat reports this process
     # serving and before the lease is decided on it.
