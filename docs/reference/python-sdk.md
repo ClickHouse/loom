@@ -69,7 +69,11 @@ asyncio.run(main())
 
 `memory.search` returns a `MemorySearchResult`: a list of `MemorySearchHit`
 plus the response envelope (`abstain`, `abstain_code`, `abstain_reason`,
-`retrieval_risk`, `reinforcement`, `pending_extraction`, `degraded`, `next`). Under
+`retrieval_risk`, `reinforcement`, `pending_extraction`, `degraded`, `next`,
+`namespaces_searched`, `namespaces_skipped`, `next_page`). `namespaces_skipped` names the
+caller's namespaces the search did not read (address one by name to search it), and
+`next_page` holds the handle a search sent with `paging=True` asked for: send it back as
+`page=` for the next slice. Under
 `namespace_scope="taken_up"` the hits of the taken-up namespaces are in the result's
 `taken_up_results`, apart from the list, each with its `namespace` and `author`. With the
 stock stack's fake providers this runs end to end; `memory.ask` synthesizes an answer only
@@ -142,10 +146,13 @@ does not run as a workload agent (`LOOM_CLIENT_ID` with a workload token). The c
 holds its capsule in a private temporary directory and removes it when it ends. A host
 that sets `LOOM_SESSION_PROTECTION` decides instead: `v1` declares, with output piped
 too, and any other non-empty value does not. A machine that cannot keep a capsule sends
-no declaration. A command that did not declare and is refused for it says so on standard
+no declaration. `loom call --list` sends no declaration, because it reads the public
+operation list. A command that did not declare and is refused for it says so on standard
 error. A command that declares withholds an answer it cannot check (a body that is not a
 JSON object, such as a proxy's error page): it ends with
 `Session protection state could not be confirmed` and exit code 1, and does not retry.
+`loom call <op> --help` prints the installed SDK's fields for the op instead, with that
+reason on standard error, and exits 0.
 
 `Session.resume()` and `history()` are automatic reads. The first marked recall can
 return after durable observation; a marked pack skips the optional history request.
@@ -196,6 +203,15 @@ process.
   `policy`, `decision`, `calibration`, `briefs`, `code`, `tracker`, `instance`.
   Methods map to ops with Python argument names. `memory.search` and `knowledge.search`
   also accept `**extra`, so a field newer than the SDK still rides the body.
+  `knowledge.search` returns the hits; `knowledge.search_page` returns a `SearchPage`
+  with `next_cursor`, `live`, `coverage`, `vector_methods`, `lexical_methods`, `degraded`
+  and `raw`, the answer as the server sent it. A group client takes the fields its
+  signature names, and `agent.client.<group>.<method>(body)` takes every field of its op.
+  `context.pack(query, reviewed_only=True)` builds the pack from the memory rows a person
+  other than their writer verified; the last line of its `rendered` and its `section_meta`
+  name the sections left out
+  ([a pack of reviewed rows only](../features/unified-search.md#a-pack-of-reviewed-rows-only)).
+  It raises `LoomError` when the server did not apply the filter.
 - **Any op by name.** `await bot.call("memory.move", {"from_key": "a", "to_key": "b"})`
   fills the identity (`user_id=`, `session_id=`, `run_id=` override it per
   call), adds a fresh `Idempotency-Key` unless you pass `idempotency_key=`
@@ -223,7 +239,29 @@ process.
   request that carries no `coverage` raises `PastTimeNotAnswered` (`.fields` names
   the time fields sent): the server that answered did not read the time field and
   served today's state, as an older build does during a rolling upgrade. The error
-  is retryable; `Agent.call` and `Transport.post` raise it too.
+  is retryable; `Agent.call` and `Transport.post` raise it too. `knowledge.get` takes
+  `known_as_of=` or `revision=` and then returns the whole answer, never `None`
+  ([reading a document at a past time](../features/knowledge.md#reading-a-document-at-a-past-time)).
+- **Writing over the revision you read.** `knowledge.add`, `knowledge.upsert` and
+  `knowledge.delete` take `expected_revision=`, sent only when given; a
+  `knowledge.bulk_add` entry carries it as a key. A write stores only over that live
+  revision and answers `outcome`: `conflict` stored nothing
+  ([concurrent edits](../features/knowledge.md#concurrent-edits)). An answer that shows a
+  field the call sent was not applied raises `NotAppliedError`, and `OlderReplicaError`
+  for `expected_revision`: an older build stored the write without the check. `Agent.call`
+  and `Transport.post` raise them too. `knowledge.ingest` and `knowledge.ingest_file` take
+  `source_link=`, `source_modified_at=` and `source_class=`; `knowledge.list` takes
+  `tags_none=`; `audit.list` takes `fields=`; `deployment.health(include=[...])` adds the
+  blocks named.
+- **Proposals and review.** `memory.set` and `memory.pin` take `proposed=True` and
+  `citations=[...]`: a citation's `ref` takes a knowledge hit's `source_uri` as `key` and
+  its `revision` as `version`, read from `page.raw["results"][i]["revision"]` of
+  `knowledge.search_page` or from `knowledge.get`
+  ([citing a document on a proposal](../features/memory/writing.md#citing-a-document-on-a-proposal)).
+  `conflicts.resolve` takes `"confirm"` and, for it and for an allow of two definitions,
+  `peer_id=`, `reason=`, `approved_sha256=` and `peer_approved_sha256=`.
+  `namespaces.register` takes `review_policy=`, `curator_mode=`, `reminder_inbox=`,
+  `proposal_policy=`, `user_corrections=` and `coverage_sweep=`.
 
 ### Typed shapes
 
@@ -311,7 +349,16 @@ What an agent framework holds between turns:
   its `run_id` on the writes inside and labels every call inside with it (the
   `X-Loom-Run-Id` header, not a filter, so a call to an op whose input has no `run_id`
   is recorded under the run too), and on exit credits the keys a
-  non-abstained `memory.ask` cited as the run's `memories_used`. A run id that is not a
+  non-abstained `memory.ask` cited as the run's `memories_used`. The scope keeps the
+  version of each key where it knows one: the one the answer named for a cited key
+  (`memory_key_versions`), or the `version` of a hit passed to `used()`, which takes a
+  key or a hit (a mapping with `memory_key` and `version`). The first version recorded
+  for a key stays, and an absent, zero or non-numeric version is unknown. On exit it
+  sends `used_versions` as decimal text beside the keys it sends, `"0"` for a key with
+  no version, and leaves the field out when no key has one.
+  `bot.run.complete(run_id, memories_used=[...], used_versions=[...])` sends the same
+  list for a run closed by hand: one entry for each key, 0 for unknown
+  ([the version a report names](../features/runs.md#the-version-a-report-names)). A run id that is not a
   header value (a character outside printable ASCII) is not sent as the header, and a
   call whose body carries no `run_id` goes out unlabelled. Once the scope's
   `delivered(*keys)` names the keys the client put in front of the model, only the used
@@ -435,6 +482,9 @@ whose body has neither, or one the SDK raised itself:
 - a request that could not be sent (code `NETWORK`) is not retryable on any op: `input`
   for one httpx will not send (an invalid header), `dependency` for a proxy refusal;
 - a 2xx whose body is not a JSON object (`INVALID_RESPONSE`) is `internal`;
+- a 2xx answer that did not apply a field the call sent (`NotAppliedError`) is
+  `dependency`, retryable only when the call stored nothing: another replica may know the
+  field, but a write was already made without it;
 - a `base_url` that is not an http(s) URL with a host is refused when the transport is
   built, with an `input` `LoomError`, not retryable;
 - an error raised before sending is `dependency` and retryable when a service the SDK
@@ -461,7 +511,7 @@ whose body has neither, or one the SDK raised itself:
 | `AuthInvalid`          | `AUTH_INVALID`; status 401                                                      |                                                                                                                                              |
 | `AuthInsufficient`     | `AUTH_INSUFFICIENT`; status 403                                                 |                                                                                                                                              |
 | `NotFound`             | `RESOURCE_NOT_FOUND`; status 404                                                |                                                                                                                                              |
-| `PreconditionFailed`   | `PRECONDITION_FAILED`; status 409, 412 without a known code                     | `.current_sha256`: a write retries without re-reading; `memory.verify` and a definition approval read again first                            |
+| `PreconditionFailed`   | `PRECONDITION_FAILED`; status 409, 412 without a known code                     | `.current_sha256`: a write retries with it; empty for a `high` row, read by key; `memory.verify` and a definition approval read again first  |
 | `IdempotentConflict`   | `IDEMPOTENT_CONFLICT`                                                           |                                                                                                                                              |
 | `WrongCell`            | `WRONG_CELL`                                                                    | subclass of `PreconditionFailed`; `.org` and `.cell` (the org's cell, or ''): look its host up with the router's `GET /cells/lookup`         |
 | `BackendUnavailable`   | `BACKEND_UNAVAILABLE`, any 5xx, and `NETWORK` (no response)                     | `cannot reach <base_url>: …`, `no response from <base_url>: …` (a write that broke off, a timeout), or `response from <base_url> cut off: …` |
@@ -472,6 +522,8 @@ whose body has neither, or one the SDK raised itself:
 | `IdempotentInProgress` | `IDEMPOTENT_IN_PROGRESS`                                                        | subclass of `BackendUnavailable`; `.retry_after_s`; retried by the transport                                                                 |
 | `LoomError`            | any other code on any other status (423 `LOCKED`, …), and `OVERRIDE_NOT_STORED` | match on `.code`; a 409 `PINNED_CONFLICT` is a `PreconditionFailed`                                                                          |
 | `LoomError`            | `INVALID_RESPONSE`                                                              | a 2xx body that is not a JSON object                                                                                                         |
+| `NotAppliedError`      | `NOT_APPLIED`                                                                   | a 2xx answer that shows a field the call sent was not applied; `.fields` (`.field` the first), `.stored`; retryable only when nothing stored |
+| `OlderReplicaError`    | `GUARD_NOT_APPLIED`                                                             | subclass of `NotAppliedError`; a write sent `expected_revision` and was stored without the check: read the document back                     |
 
 A model call the inference gateway refused for its identity raises `AuthInsufficient`
 with code `MODEL_CALL_REFUSED` (403, never retried). One it asked to wait raises
@@ -485,7 +537,8 @@ are not fixed by resending; match on `.code`.
 
 `loom` re-exports `LoomError`, `ValidationError`, `AuthInvalid`,
 `AuthInsufficient`, `NotFound`, `PreconditionFailed`, `IdempotentConflict`, `WrongCell`,
-`BackendUnavailable` and `RateLimited`, with the two codes
+`BackendUnavailable`, `RateLimited`, `PastTimeNotAnswered`, `NotAppliedError` and
+`OlderReplicaError`, with the two codes
 `NETWORK_ERROR_CODE` and `INVALID_RESPONSE_CODE`; `Overloaded`,
 `BackendTimeout`, `SchemaPending` and `IdempotentInProgress` import from `loom.errors`. What each server
 code means and what to do about it is in the [errors reference](./errors.md).

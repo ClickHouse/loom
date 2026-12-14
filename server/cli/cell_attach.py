@@ -25,9 +25,9 @@ Steps 1 to 4 are the design's, as cells.md numbers them:
 
 A later cell is `enforced` from prepare and holds no org, so it has no scan and no mode
 commit: after the same refusals and `attach/begin`, the triggers, its pair's configured
-and end-user orgs in `attach/place` batches, the tenancy rows of its configured orgs, the
-checks again and `attach/serving` (`Run.attach_later`). Its `--dry-run` runs the
-refusals and prints the configured and end-user orgs it would place.
+orgs in `attach/place` batches and their tenancy rows, the checks again and
+`attach/serving` (`Run.attach_later`). Its `--dry-run` runs the refusals and prints the
+configured orgs it would place.
 
 `--wait` bounds the waits in wall time, `--scan-budget` each full scan. `--dry-run` runs
 the refusals and the scan and prints what would be placed. Participant enrollment and
@@ -52,7 +52,7 @@ from server.cli import cell_attach_beats as beats
 from server.cli import cell_attach_pg as apg
 from server.cli import cell_control, cell_scan, cell_scim
 from server.cli._ch import writes
-from server.core import cell, cell_identity, cell_sync, cell_triggers
+from server.core import cell, cell_identity, cell_sync, cell_triggers, pg
 from server.core.cell_ch import Refusal, Refused, read_topology
 from server.insights.store import cell_catalog
 from server.settings import settings
@@ -68,7 +68,7 @@ def _args_problem(args: argparse.Namespace) -> str:
         return f"{args.cell!r} is no cell name (1 to 32 of a-z, 0-9, -)"
     if args.cell != settings.cell:
         return f"LOOM_CELL is {settings.cell!r}: attach runs with LOOM_CELL={args.cell}"
-    if settings.storage_authority != "postgres" or not settings.pg_dsn:
+    if not pg.enabled() or not settings.pg_dsn:
         return (
             "a cell keeps its state in Postgres: set LOOM_STORAGE_AUTHORITY=postgres and "
             "LOOM_PG_DSN"
@@ -595,36 +595,20 @@ class Run:
 
     # -- a later cell ------------------------------------------------------------------
 
-    def reserved_orgs(self) -> tuple[set[str], set[str]]:
-        """The configured orgs of the cell's pair, and the exact orgs of its end-user
-        issuers that are not configured (a trailing-star pattern's cannot be listed)."""
-        configured = cell_scan.configured_orgs(*self.own_fp)
-        end_users = {
-            str(org)
-            for value in self.own_fp
-            for org in ((value or {}).get("fields") or {}).get("end_user_orgs") or []
-            if not str(org).endswith("*")
-        }
-        return configured, end_users - configured
-
     async def attach_later(self) -> int:
-        """A later cell's attach: its pair's orgs placed, the tenancy rows of its
-        configured orgs, then `attach/serving`. The router places the configured orgs
-        past the closed mark and quota and refuses one placed in another cell; an end-user
-        org only while the cell has room, else at its first sign-in. Tenancy rows follow
-        the placements, so a refused batch leaves no org held here that another cell
-        holds."""
-        configured, end_users = self.reserved_orgs()
+        """A later cell's attach: its pair's configured orgs placed, their tenancy rows,
+        then `attach/serving`. The router places them past the closed mark and quota and
+        refuses one placed in another cell. Tenancy rows follow the placements, so a
+        refused batch leaves no org held here that another cell holds."""
+        configured = cell_scan.configured_orgs(*self.own_fp)
         if self.args.dry_run:
-            self.report.update(
-                dry_run=True, configured_orgs=sorted(configured), end_user_orgs=sorted(end_users)
-            )
+            self.report.update(dry_run=True, configured_orgs=sorted(configured))
             return 0
         self.row = await cell_control.claim(self.lock_conn, self.router.call, self.row)
         await self.begin()
         await self.triggers()
         placed = 0
-        for batch in batches(configured | end_users, self.row["deployment_id"]):
+        for batch in batches(configured, self.row["deployment_id"]):
             await self.confirm_lock()
             answer = await self.mutate(
                 "/attach/place", {"deployment_id": self.row["deployment_id"], "orgs": batch}
@@ -632,7 +616,7 @@ class Run:
             placed += int(answer.get("placed") or 0)
         written = await apg.write_tenancy(self.owner, configured)
         self.report.update(
-            orgs_named=len(configured) + len(end_users),
+            orgs_named=len(configured),
             placed_now=placed,
             tenancy_rows_written=written,
         )

@@ -10,6 +10,7 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
+from server.core.schema.partition_layout import TENANT_PARTITIONED
 from tests.unit.schema_ddl import ddl, objects, schema_text, tables, ttl, views
 
 MIGRATIONS = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
@@ -29,6 +30,7 @@ TRANSIENT_TABLES = {
     "read_receipts": "which revision of an item a read served: identifiers and a hash",
     "code_search_trace": "a per-search trace of code search",
     "code_search_outcome": "the outcome of each traced code search",
+    "code_hook_events": "a code hook's record of the local reads and searches it checked",
     "context_blobs": "offloaded context whose writer sets expires_at",
     "idempotency": "replay records of idempotency keys, gone at expires_at",
     "llm_response_cache": "a cache of model responses, refilled on a miss",
@@ -43,6 +45,7 @@ TRANSIENT_TABLES = {
     "knowledge_uploads": "a verified upload waiting for its ingestion; the document keeps the file",
     "knowledge_ingestions": "the ingestion job queue and its status; the document holds the result",
     "knowledge_ingest_cancels": "a cancel of an ingestion job, a row of its own beside the job",
+    "document_mark_events": "the opens and closes of section marks that precision counts over",
 }
 
 # Objects that are gone and must not come back.
@@ -235,6 +238,43 @@ def test_the_journal_files() -> None:
         "186_captured_conflict_provenance.sql",
         "187_name_lookup_projections.sql",
         "188_namespace_review_policy.sql",
+        "189_knowledge_suite_documents.sql",
+        "190_stewardship_target_revision.sql",
+        "191_graph_link_row_key.sql",
+        "192_knowledge_report_search.sql",
+        "193_memory_instruction_refs.sql",
+        "194_session_writers.sql",
+        "195_entity_type_rows.sql",
+        "196_memory_event_refs.sql",
+        "197_org_directory_state.sql",
+        "198_search_miss_rule.sql",
+        "199_session_lexical.sql",
+        "200_session_term_backfill.sql",
+        "201_drop_dead_claim_tables.sql",
+        "202_code_contract_facets.sql",
+        "203_run_used_versions.sql",
+        "204_chunk_terms.sql",
+        "205_session_erasure.sql",
+        "206_code_pr_history_head_ref.sql",
+        "207_code_commit_cache.sql",
+        "208_code_repo_groups.sql",
+        "209_code_trace_identity.sql",
+        "210_usage_events_retention.sql",
+        "211_scope_ending.sql",
+        "212_code_hook_events.sql",
+        "213_drop_org_usage.sql",
+        "214_instruction_close_cut.sql",
+        "215_org_deletion.sql",
+        "216_memory_user_corrections.sql",
+        "217_memory_spelling_freq.sql",
+        "218_provider_participant_exit_evidence.sql",
+        "219_document_parses.sql",
+        "220_document_anchors.sql",
+        "221_knowledge_suite_ids.sql",
+        "222_document_marks.sql",
+        "223_oauth_state_connection.sql",
+        "224_document_rules.sql",
+        "225_documents_auto_anchors_off.sql",
     ]
 
 
@@ -301,29 +341,10 @@ def test_memory_content_tables_carry_no_ttl_unless_transient() -> None:
     )
 
 
-# Tables partitioned per tenant, one partition per org or namespace. At thousands of
-# tenants each holds parts no merge joins, every mutation walks them all, and one insert
-# block spans at most 100 partitions. Each is rebuilt without the tenant key or moved to
-# Postgres by its storage-layout wave, and leaves this map; no other table joins it.
-# The index tables are the exception: a graph is per part, so a read set shares a graph
-# with no other tenant's rows only in a partition of its own (one model and, for memory,
-# one scope). They hold rows only for the namespaces an index worker selected, at most a
-# cap per org, and their inserts are split into blocks of at most 100 partitions.
-TENANT_PARTITIONED = {
-    "chunk_vectors": "(org, namespace, embedding_model)",
-    "memory_vectors": "(org, namespace, embedding_model, scope)",
-    "entity_canonical_map": "org",
-    "namespace_grants": "org",
-    "namespace_ontology": "org",
-    "namespace_snapshots": "org",
-    "namespace_types": "org",
-    "namespace_visits": "org",
-    "namespaces": "org",
-    "service_accounts": "org",
-    "shared": "(org, namespace)",
-    "user_state": "org",
-    "working_memory": "(org, namespace)",
-}
+# Tables partitioned by a hash of the tenant modulo a constant: that many partitions
+# whatever the number of tenants, so a namespace's rows share parts with other tenants'
+# and a mutation walks a fixed number of partitions.
+TENANT_BUCKETED = {"chunk_terms": "cityHash64(org, namespace) % 16"}
 
 
 def test_no_table_gains_a_partition_per_tenant() -> None:
@@ -332,7 +353,10 @@ def test_no_table_gains_a_partition_per_tenant() -> None:
         m = re.search(r"^PARTITION BY (.+)$", ddl(name), re.M)
         if m and re.search(r"\b(org|namespace)\b", m.group(1)):
             partitioned[name] = m.group(1)
-    assert partitioned == TENANT_PARTITIONED
+    assert partitioned == TENANT_PARTITIONED | TENANT_BUCKETED
+    for name, by in TENANT_BUCKETED.items():
+        buckets = re.fullmatch(r"cityHash64\([\w, ]+\) % (\d+)", by)
+        assert buckets and int(buckets.group(1)) <= 100, (name, by)
 
 
 def test_vector_indexes_are_declared_only_on_index_tables() -> None:

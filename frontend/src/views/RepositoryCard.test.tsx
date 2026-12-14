@@ -1,8 +1,9 @@
-import { cleanup, render, screen, within } from "../test/rtl";
+import { cleanup, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, onTestFinished, vi } from "vitest";
 import {
   isAuthDisabled,
+  listCodeRepos,
   listKnowledge,
   setCodeRepoDocuments,
   storedToken,
@@ -17,6 +18,7 @@ import { buildCards } from "../lib/repositoryCard";
 import { useStore } from "../lib/state";
 import type { TrackerSource, TrackerSourceNamespace } from "../lib/trackerSources";
 import { axeViolations, unlabeledControls } from "../test/axe";
+import { stubCodeFetch } from "../test/codeRepos";
 import {
   BranchChip,
   branchHealth,
@@ -1283,6 +1285,25 @@ describe("RepositoryCard — Markdown files as documents", () => {
   }
   const stored = (over: Partial<CodeRepoDocuments>) => ({ org: "dev", ...ON, ...over });
 
+  it("the section is drawn from the row the page's own read brings", async () => {
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
+    stubCodeFetch(() => [
+      branch({ my_status: "member", my_role: "admin", docs_namespace: "code-clickhouse", documents: ON }),
+    ]);
+    const rows = await listCodeRepos("dev");
+    // The answer is projected to the page's field list: a key the list does not name is
+    // gone, and `documents` is there because the server sends it on every row.
+    expect(rows[0]).not.toHaveProperty("scip_py_lag");
+    expect(rows[0].documents).toEqual(ON);
+
+    mount(rows, []);
+    const section = screen.getByRole("region", { name: "Markdown files as documents" });
+    expect(within(section).getByRole("switch", { name: "Markdown files as documents" })).toBeChecked();
+    expect(within(section).getByText(/1,234 files are documents, at commit 0123456789ab/)).toBeInTheDocument();
+  });
+
   it("saving sends enabled, paths and the link template", async () => {
     const user = userEvent.setup();
     vi.mocked(setCodeRepoDocuments).mockResolvedValue(
@@ -1368,7 +1389,7 @@ describe("RepositoryCard — Markdown files as documents", () => {
     const { section } = mountWith(OFF);
     await user.click(within(section()).getByRole("switch", { name: "Markdown files as documents" }));
     await user.click(within(section()).getByRole("button", { name: "Save" }));
-    await vi.waitFor(() => expect(within(section()).getByRole("button", { name: "Save" })).toBeDisabled());
+    await waitFor(() => expect(within(section()).getByRole("button", { name: "Save" })).toBeDisabled());
     const fold = screen.getByRole("button", { name: "ClickHouse/ClickHouse" });
     await user.click(fold);
     expect(screen.queryByRole("region", { name: "Markdown files as documents" })).toBeNull();
@@ -1425,7 +1446,7 @@ describe("RepositoryCard — Markdown files as documents", () => {
     const { section, reread, code } = mountWith(OFF);
     await user.click(within(section()).getByRole("switch", { name: "Markdown files as documents" }));
     await user.click(within(section()).getByRole("button", { name: "Save" }));
-    await vi.waitFor(() => expect(code.onDocumentsChanged).toHaveBeenCalledOnce());
+    await waitFor(() => expect(code.onDocumentsChanged).toHaveBeenCalledOnce());
     // The row says what was saved; then the option is turned off elsewhere.
     reread(ON);
     reread({ ...ON, enabled: false });
@@ -1442,7 +1463,7 @@ describe("RepositoryCard — Markdown files as documents", () => {
     const { section, reread, code } = mountWith(OFF);
     await user.click(within(section()).getByRole("switch", { name: "Markdown files as documents" }));
     await user.click(within(section()).getByRole("button", { name: "Save" }));
-    await vi.waitFor(() => expect(code.onDocumentsChanged).toHaveBeenCalledOnce());
+    await waitFor(() => expect(code.onDocumentsChanged).toHaveBeenCalledOnce());
     // One process answers with the saved option; another still serves the status it cached before.
     reread(ON);
     reread(OFF);
@@ -1456,7 +1477,7 @@ describe("RepositoryCard — Markdown files as documents", () => {
     await user.click(within(section()).getByLabelText("Link template"));
     await user.paste(TEMPLATE);
     await user.click(within(section()).getByRole("button", { name: "Save" }));
-    await vi.waitFor(() => expect(code.onDocumentsChanged).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(code.onDocumentsChanged).toHaveBeenCalledTimes(2));
     reread(OFF);
     expect(within(section()).getByRole("switch", { name: "Markdown files as documents" })).toBeChecked();
     expect(within(section()).getByLabelText("Link template")).toHaveValue(TEMPLATE);
@@ -1469,7 +1490,7 @@ describe("RepositoryCard — Markdown files as documents", () => {
     await user.click(within(section()).getByLabelText("Paths"));
     await user.paste("README.md");
     await user.click(within(section()).getByRole("button", { name: "Save" }));
-    await vi.waitFor(() => expect(code.onDocumentsChanged).toHaveBeenCalledTimes(3));
+    await waitFor(() => expect(code.onDocumentsChanged).toHaveBeenCalledTimes(3));
     reread({ ...ON, link_template: TEMPLATE });
     expect(within(section()).getByLabelText("Paths")).toHaveValue("README.md");
   });
@@ -1500,13 +1521,13 @@ describe("RepositoryCard — Markdown files as documents", () => {
       link_template: "https://example.com/blob/{commit}/{path}",
     });
     // Off again: no count, and the list drops its note.
-    await vi.waitFor(() => expect(within(section()).queryByText(/are documents/)).toBeNull());
+    await waitFor(() => expect(within(section()).queryByText(/are documents/)).toBeNull());
     expect(screen.queryByText(/are searched as documents and are not listed here/)).toBeNull();
     // Turning it on asks nothing.
     vi.mocked(setCodeRepoDocuments).mockResolvedValue(stored({}));
     await user.click(toggle);
     await user.click(within(section()).getByRole("button", { name: "Save" }));
-    await vi.waitFor(() => expect(setCodeRepoDocuments).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(setCodeRepoDocuments).toHaveBeenCalledTimes(2));
     expect(confirmAction).toHaveBeenCalledTimes(2);
   });
 
@@ -1577,7 +1598,7 @@ describe("RepositoryCard — Markdown files as documents", () => {
     vi.mocked(setCodeRepoDocuments).mockResolvedValue(stored({ link_template: "" }));
     await user.clear(within(section()).getByLabelText("Link template"));
     await user.click(within(section()).getByRole("button", { name: "Save" }));
-    await vi.waitFor(() => expect(within(section()).queryByRole("alert")).toBeNull());
+    await waitFor(() => expect(within(section()).queryByRole("alert")).toBeNull());
   });
 
   it("every control is off while a call runs", async () => {
@@ -1600,7 +1621,7 @@ describe("RepositoryCard — Markdown files as documents", () => {
     ])
       expect(control).toBeDisabled();
     settle(stored({ link_template: "" }));
-    await vi.waitFor(() => expect(section()).not.toHaveAttribute("aria-busy"));
+    await waitFor(() => expect(section()).not.toHaveAttribute("aria-busy"));
     expect(within(section()).getByRole("switch")).toBeEnabled();
     cleanup();
     // Another write of the card is out: the same.
@@ -1611,6 +1632,40 @@ describe("RepositoryCard — Markdown files as documents", () => {
     );
     expect(screen.getByRole("switch", { name: "Markdown files as documents" })).toBeDisabled();
     expect(screen.getByLabelText("Paths")).toBeDisabled();
+  });
+
+  it("a stored save puts the focus on the switch", async () => {
+    const user = userEvent.setup();
+    vi.mocked(setCodeRepoDocuments).mockResolvedValue(stored({}));
+    const { section, code } = mountWith(OFF);
+    const toggle = within(section()).getByRole("switch", { name: "Markdown files as documents" });
+    await user.click(toggle);
+    await user.click(within(section()).getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(code.onDocumentsChanged).toHaveBeenCalledOnce());
+    // Save is disabled on the clean form and cannot hold the focus it had.
+    expect(within(section()).getByRole("button", { name: "Save" })).toBeDisabled();
+    expect(toggle).toHaveFocus();
+  });
+
+  it("a focus moved while the save runs stays where it is", async () => {
+    const user = userEvent.setup();
+    let settle: (out: ReturnType<typeof stored>) => void = () => {};
+    vi.mocked(setCodeRepoDocuments).mockReturnValue(
+      new Promise((resolve) => {
+        settle = resolve;
+      }),
+    );
+    const { section, code } = mountWith(OFF);
+    await user.click(within(section()).getByRole("switch", { name: "Markdown files as documents" }));
+    await user.click(within(section()).getByRole("button", { name: "Save" }));
+    expect(section()).toHaveAttribute("aria-busy", "true");
+    // Enabled while only the section saves.
+    const more = screen.getByRole("button", { name: "More actions for ClickHouse/ClickHouse" });
+    more.focus();
+    settle(stored({}));
+    await waitFor(() => expect(code.onDocumentsChanged).toHaveBeenCalledOnce());
+    await waitFor(() => expect(section()).not.toHaveAttribute("aria-busy"));
+    expect(more).toHaveFocus();
   });
 
   it("a server that does not serve the option shows no section", async () => {
@@ -1625,7 +1680,7 @@ describe("RepositoryCard — Markdown files as documents", () => {
     const { section } = mountWith(OFF);
     await user.click(within(section()).getByRole("switch", { name: "Markdown files as documents" }));
     await user.click(within(section()).getByRole("button", { name: "Save" }));
-    await vi.waitFor(() => expect(screen.queryByRole("region", { name: "Markdown files as documents" })).toBeNull());
+    await waitFor(() => expect(screen.queryByRole("region", { name: "Markdown files as documents" })).toBeNull());
     expect(screen.queryByRole("alert")).toBeNull();
   });
 });

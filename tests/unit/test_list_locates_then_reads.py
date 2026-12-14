@@ -20,6 +20,19 @@ from server.memory.app import query as mq
 from server.transport import mcp_schemas
 
 
+@pytest.fixture(autouse=True)
+def _every_head_has_history(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The scopes these tests stub hold a history row of every head. A test of a head
+    the history holds no row of sets its own heads."""
+
+    from server.memory.store import past_time as store
+
+    async def _none(*_a: Any, **_k: Any) -> dict[Any, Any]:
+        return {}
+
+    monkeypatch.setattr(store, "heads_behind", _none)
+
+
 class _CH:
     def __init__(self, answers: list[list[dict[str, Any]]]) -> None:
         self.calls: list[tuple[str, dict[str, Any]]] = []
@@ -119,6 +132,42 @@ async def test_a_preview_page_locates_without_previews_then_reads_them_by_pairs(
     # the page keeps its order and each row its own preview
     assert [r.memory_key for r in rows] == ["k2", "k1"]
     assert rows[0].value == "two" and rows[1].value == "one"
+
+
+@pytest.mark.asyncio
+async def test_a_located_row_the_fetch_did_not_return_is_returned_marked_unread() -> None:
+    """The fetch omits a located pair when that version was merged away or erased after
+    the locate. The page keeps every located row, so a caller that pages by the rows read
+    stays on the located page, and marks the one row it holds no value of. A row read
+    with an empty stored value also has no value and is not marked. The mark is no part
+    of the head state a delete hashes for its recovery."""
+    from server.memory.store.delete_checks import checked_state_sha256
+    from server.memory.store.rows import memory_head_state
+
+    m3 = "00000000-0000-0000-0000-000000000003"
+    ch = _CH(
+        [
+            [_located("k3", 30, m3), _located("k2", 20, _M2), _located("k1", 10, _M1)],
+            [
+                {"memory_id": _M1, "version": 10, "value_preview": ""},
+                {"memory_id": m3, "version": 30, "value_preview": '"three"'},
+            ],
+        ]
+    )
+    ident = memory_repo.Identity(org="o", namespace="n", agent="*", user_id="*", session_id="*")
+    rows = await memory_repo.list_by_namespace(
+        ident, limit=100, preview=True, ch=ch, scope=WHOLE_NAMESPACE
+    )
+    assert [(r.memory_key, r.value, r.value_unread) for r in rows] == [
+        ("k3", "three", False),
+        ("k2", None, True),
+        ("k1", None, False),
+    ]
+    unread = rows[1]
+    read = unread.model_copy(update={"value_unread": False})
+    assert memory_head_state(unread) == memory_head_state(read)
+    assert "value_unread" not in (memory_head_state(unread) or {})
+    assert checked_state_sha256(unread) == checked_state_sha256(read)
 
 
 @pytest.mark.asyncio

@@ -380,6 +380,60 @@ describe("RunReliance", () => {
     expect(screen.getByText(STANDING)).toBeInTheDocument();
   });
 
+  it("prints a reported version that was not served", async () => {
+    getRunReliance.mockResolvedValue(
+      answer([
+        item({ key: "k_other", state: "reported", reported_version: V2 }),
+        item({ key: "k_digits", state: "reported", revisions: [{ versions: ["42"] }], reported_version: "43" }),
+        item({ key: "k_unrevised", state: "reported", revisions: [], reported_version: V2 }),
+        // Served at the version it reports: the label says so, and no line repeats it.
+        item({ key: "k_served", state: "reported_and_served", reported_version: V1 }),
+        item({ key: "k_missing", state: "not_recorded", revisions: [], last_served_at: "", reported_version: V2 }),
+      ]),
+    );
+    render(<RunReliance identity={identity} runId="r1" />);
+    const other = await rowOf("k_other");
+    // Under the revision served, by its write time and its digits: the two versions were
+    // written in one minute, so the time alone would print the served one's.
+    expect(other).toHaveTextContent(
+      `Written Dec 3, 2026, 14:32 UTCReported version written Dec 3, 2026, 14:32 UTC (${V2}), not among the versions served`,
+    );
+    expect(within(other).getAllByText("Dec 3, 2026, 14:32 UTC")[1].closest("time")).toHaveAttribute(
+      "datetime",
+      "2026-12-03T14:32:10.123Z",
+    );
+    expect(await rowOf("k_digits")).toHaveTextContent("Version 42Reported version 43, not among the versions served");
+    expect(await rowOf("k_unrevised")).toHaveTextContent(
+      `Revision not recordedReported version written Dec 3, 2026, 14:32 UTC (${V2}), not among the versions served`,
+    );
+    for (const key of ["k_served", "k_missing"]) {
+      expect(await rowOf(key)).not.toHaveTextContent("Reported version");
+    }
+    // Every report names a version: the sentence on a report with none is not drawn.
+    expect(screen.queryByText(REPORT_NOTE)).toBeNull();
+  });
+
+  it("shows the no-revision sentence only for a report with no version", async () => {
+    const named = item({ key: "k_named", state: "reported", reported_version: V2 });
+    getRunReliance.mockResolvedValue(answer([named]));
+    const { unmount } = render(<RunReliance identity={identity} runId="r1" />);
+    await table();
+    expect(screen.queryByText(REPORT_NOTE)).toBeNull();
+    unmount();
+    // One report with no version, from this server or from one that sends no such field.
+    for (const bare of [
+      item({ key: "k_bare", state: "reported", reported_version: "" }),
+      item({ state: "reported" }),
+    ]) {
+      getRunReliance.mockResolvedValue(answer([named, bare]));
+      const drawn = render(<RunReliance identity={identity} runId="r2" />);
+      await table();
+      expect(screen.getByText(REPORT_NOTE)).toBeInTheDocument();
+      expect(await rowOf(bare.key)).not.toHaveTextContent("Reported version");
+      drawn.unmount();
+    }
+  });
+
   it("a run that names its MCP session's run says the session's reads are listed too", async () => {
     getRunReliance.mockResolvedValue(answer([item()]));
     render(<RunReliance identity={identity} runId="r1" metadata={{ session_run: SESSION_RUN }} />);

@@ -344,7 +344,10 @@ codex exec --json \
 ```
 
 Codex reads the bearer from the variable the entry names, in the environment `codex`
-starts from. With the Codex plugin installed its hooks run here too
+starts from. Codex cuts a long `loom_code_read` or `loom_op` reply to its default output
+limit unless the run also passes
+`-c 'mcp_servers.loom.tools.<tool>.output_token_limit=25000'` for each of them. With the
+Codex plugin installed its hooks run here too
 ([Codex plugin](../features/integrations/codex.md)).
 
 ### Kiro CLI

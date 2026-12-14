@@ -21,6 +21,7 @@ from typing import Any
 import pytest
 
 from tests.integration._resources import unique_org
+from tests.unit.document_admission import admitting
 
 pytestmark = pytest.mark.asyncio
 
@@ -453,6 +454,7 @@ async def test_the_attached_documents_list_is_unchanged_by_a_thousand_file_docum
     assert brought is not None and brought.tags == [docs.KIND_TAG, f"repo:{rid}"]
     files = [
         documents_repo.build_document_row(
+            prior=None,
             org=ORG,
             namespace=env.trunk,
             source_uri=docs.address(rid, f"guides/page-{i:04d}.md"),
@@ -466,7 +468,9 @@ async def test_the_attached_documents_list_is_unchanged_by_a_thousand_file_docum
         for i in range(1000)
     ]
     written = await documents_repo.insert_many(
-        files, over={row["source_uri"]: 0 for row in files}, sources_added=len(files)
+        files,
+        admission=admitting(*files),
+        over={row["source_uri"]: 0 for row in files},
     )
     assert written == 1000
 

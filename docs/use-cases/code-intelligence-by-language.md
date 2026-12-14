@@ -4,13 +4,14 @@ seo:
   title: Code intelligence by language
 ---
 
-# Code intelligence for C++, Python, TypeScript, Go, Rust, Java and infrastructure code
+# Code intelligence for C++, Python, TypeScript, Go, Rust, Java, C#, PHP, Kotlin, Swift and infrastructure code
 
 Loom's code index answers a coding agent's structure questions in the languages a
 repository holds: where a symbol is defined, who calls it, and what a change touches.
-Needs a repository added. Every language gets the fast
+Needs a repository added. Every language with a parser gets the fast
 tier, parsed with tree-sitter grammars or hand-written scanners; C/C++, Python, TypeScript
-and Go can add a compiler tier that resolves names the way the compiler does. The full
+and Go can add a compiler tier that resolves names the way the compiler does. Other source
+languages are indexed as text, found by search and grep with no symbols or callers. The full
 list of extensions and edges is the
 [language support table](../features/code-index/overview.md#language-support), and the
 compiler tiers' setup is in
@@ -18,8 +19,9 @@ compiler tiers' setup is in
 
 An answer names the tier behind it (`tier: "scip"` for the compiler tier, `"treesitter"`
 for the fast tier), and `code.coverage` reports what a namespace holds per language and
-tier. Read it before trusting `code.callers` or `code.impact` answers in a language you
-have not used Loom with.
+tier: each language's `tier` (`compiler`, `fast` or `text_search_only`) and, in
+`text_languages`, the source languages it holds only as text. Read it before trusting
+`code.callers` or `code.impact` answers in a language you have not used Loom with.
 
 ## C and C++
 
@@ -58,6 +60,38 @@ binding names, and SQL in Java strings. Both have the fast tier only: a call bou
 same file has confidence 1.0, through the enclosing class 0.8 and by a repository-wide name
 match 0.6, a call it cannot bind is declined rather than guessed, and `code.impact` adds
 mapped tests and co-change partners at file level.
+
+## C# and PHP
+
+C# gets calls (including `new`) and base-list inheritance, with no import edges: a
+`using` names a namespace, not a file. PHP gets calls (including `new`), `use` and
+`require` includes, and inheritance from base classes and traits; a `use` resolves to the
+file PSR-4 would load, guessed without the autoload map. Both record the HTTP routes a
+file serves as `http_route` facets named `<METHOD> <path>`, which `code.tests_for` reads:
+
+- ASP.NET Core attribute routes under their controller's `[Route]`, and minimal-API
+  `MapGet` … `MapMethods` calls under their `MapGroup` prefixes.
+- Laravel route registrations under their group prefixes, a resource route as each of its
+  actions.
+- Symfony route attributes and annotations under their class prefix.
+
+Both have the fast tier only.
+
+## Kotlin and Swift
+
+Kotlin gets calls, inheritance and `import` includes; an import of a Java class is an
+include edge to its `.java` file. Swift gets calls and inheritance from superclasses,
+protocols and extensions, with no import edges: an `import` names a module. A Swift
+extension is a symbol of its own whose members read as the extended type's. Both have
+the fast tier only.
+
+## Files indexed before the C#, PHP, Kotlin and Swift lanes
+
+Files of these four languages indexed before the server's build parsed them stay text
+until an operator re-reads them with
+`loom code backfill --org <org> --namespace <ns> --languages csharp --embed` (or `php`,
+`kotlin`, `swift`); `code.coverage` lists each such language as "(not re-read yet)" with
+that command ([language support](../features/code-index/overview.md#language-support)).
 
 ## SQL and migrations
 

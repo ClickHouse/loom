@@ -11,6 +11,7 @@ import asyncio
 import contextlib
 import time
 from collections.abc import AsyncIterator
+from datetime import datetime
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -89,7 +90,9 @@ class _Orgs:
             return 1 if args[0] in self.held else None
         raise AssertionError(sql)
 
-    async def fetch(self, sql: str, after: Any, limit: int) -> list[dict[str, Any]]:
+    async def fetch(self, sql: str, after: Any, limit: int = 0) -> list[dict[str, Any]]:
+        if sql == org_registry._CHANGED:
+            return [{"org": o} for o, r in sorted(self.rows.items()) if r["change_seq"] > after]
         if sql == org_registry._LOAD:
             live = sorted(o for o, r in self.rows.items() if r["state"] != "deleted" and o > after)
             page = [dict(self.rows[o]) for o in live[:limit]]
@@ -198,6 +201,29 @@ async def test_the_first_read_loads_the_map_and_acknowledges_the_cursor(orgs: _O
     assert await cell.refresh()
     assert orgs.seqs_acknowledged() == [3, 4, 4]
     assert len({participant for participant, _seq in orgs.acks}) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_pass_judges_orgs_at_its_maps_seq_and_reads_the_rows_changed_past_it(
+    orgs: _Orgs, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Fails when the seq a pass judges orgs by is not its map's, or the orgs whose row
+    # changed are read from another seq: an org suspended while a relink sweep passed
+    # it, then active again, would not be read whole.
+    monkeypatch.setattr(pg, "fetch", orgs.fetch)
+    orgs.write("acme", "active")
+    orgs.write("paused", "suspended")
+    assert await cell.refresh()
+    seq = org_registry.work_seq()
+    assert seq == 2
+    orgs.write("paused", "active")
+    assert await org_registry.changed_since(seq, datetime(2031, 5, 1)) == ["paused"]
+    assert org_registry.work_seq() == seq  # the map has not read the change yet
+    assert await cell.refresh()
+    assert org_registry.work_seq() == 3
+    # A process that holds no map judges by no seq: every row is past it.
+    monkeypatch.setattr(org_registry, "_holds", False)
+    assert org_registry.work_seq() == 0
 
 
 @pytest.mark.asyncio
@@ -923,7 +949,10 @@ async def test_a_cross_org_caller_provisions_nothing_in_a_refused_home_org(
 async def test_with_loom_cell_unset_the_registry_is_never_asked(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """Off a cell the registry is asked only where the deployment's own directory suspends
+    orgs: no router under the ClickHouse authority with auth on (test_org_suspension.py)."""
     monkeypatch.setattr(settings, "cell", "")
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: False)
     monkeypatch.setattr(org_registry, "lookup", AsyncMock(side_effect=AssertionError("asked")))
     await tenancy.ensure_held("acme", _auth("acme"))
     await tenancy.ensure_held("acme", None)
@@ -1334,6 +1363,7 @@ async def test_takes_work_admits_only_an_active_row_in_a_holding_process(
     serving: _Orgs, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     assert not org_registry.takes_work("acme", [])  # no read landed yet
+    assert org_registry.gate_shut()
     serving.write("acme", "active")
     serving.write("hold", "suspended")
     serving.write("next", "deleting")  # a state this build does not know
@@ -1341,6 +1371,7 @@ async def test_takes_work_admits_only_an_active_row_in_a_holding_process(
     assert org_registry.takes_work("acme", [])
     assert not org_registry.takes_work("hold", [])
     assert not org_registry.takes_work("next", [])
+    assert not org_registry.gate_shut()  # refused for their state, the gate open
     assert org_registry.takes_work("new", [])  # no row, the registry not required yet
     assert not org_registry.takes_work("acme", None)  # the list read with the gate shut
     assert list(org_registry.taken(["acme"], None, str)) == []
@@ -1348,8 +1379,15 @@ async def test_takes_work_admits_only_an_active_row_in_a_holding_process(
     serving.required = True
     assert await cell.refresh()
     assert not org_registry.takes_work("new", [])
+    # Off a cell nothing is refused, but where the deployment's own directory suspends
+    # orgs (test_org_suspension.py).
     monkeypatch.setattr(settings, "cell", "")
-    assert org_registry.takes_work("hold", ["hold"])
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
+    monkeypatch.setattr(settings, "pg_dsn", "postgresql:///loom")
+    assert not org_registry.gates_locally()
+    refused = await org_registry.work_refused()
+    assert refused == [] and org_registry.takes_work("hold", refused)
+    assert not org_registry.gate_shut()
 
 
 @pytest.mark.asyncio
@@ -1371,9 +1409,11 @@ async def test_a_view_older_than_the_stale_bound_refuses_every_org(serving: _Org
     assert await cell.refresh()
     serving.clock.advance(settings.jwt_revocation_max_stale_seconds + 1)
     assert not org_registry.takes_work("acme", [])
+    assert org_registry.gate_shut()
     assert await org_registry.work_refused() is None
     assert await cell.refresh()
     assert org_registry.takes_work("acme", [])
+    assert not org_registry.gate_shut()
     assert await org_registry.work_refused() == []
 
 

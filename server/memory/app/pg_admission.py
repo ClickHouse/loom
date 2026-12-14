@@ -9,34 +9,56 @@ the gap are read from Postgres:
 
 - `memory.set` adds them to the peer rows its verdict was reached against
   (`absorb`) and reaches it again on those rows, without reading its peers anew;
-- `memory.bulk_set` commits when none of them can be a peer of any entry
-  (`gap_is_clear`) and starts over otherwise.
+- `memory.bulk_set` commits when none of them is one of its verdicts' peers or can
+  be a peer of any entry (`gap_is_clear`) and starts over otherwise.
 
-A gap row is ruled out by its type, its key, or a vector clearly farther than the
-check reaches, measured on this process's copy of the vectors it committed or on
-ClickHouse's copy once the row is published; a row near the reach is never ruled
-out on the local copy. A policy generation that moved (a blacklist or access change)
-always sends the write back to its check.
+A gap row is ruled out when it cannot count as a peer (`could_be_peer`), by its type,
+its key, or a vector clearly farther than the check reaches, measured on this process's
+copy of the vectors it committed or on ClickHouse's copy once the row is published; a
+row near the reach is never ruled out on the local copy. A policy generation that moved
+(a blacklist or access change) always sends the write back to its check.
 """
 
 from __future__ import annotations
 
 import asyncio
+import math
 import time
-from collections import OrderedDict
 from collections.abc import Callable, Sequence
-from typing import Any
+from typing import Any, NamedTuple
 
 from server.core.errors import LoomServerError
+from server.core.ttl_cache import TtlCache
+from server.memory.domain import fact_scope, memory_stage
 from server.memory.store import embeddings, pg_memory
 from server.memory.store.rows import IdentityKey, KeyInNamespace, identity_key, key_in_namespace
 from server.settings import settings
 
-# The vectors this process's writes committed, by (key, version).
-_recent: OrderedDict[tuple[*IdentityKey, int], list[float]] = OrderedDict()
+# A vector is read only for a commit that lands during another write's check, so one not put
+# or read for this long is not missed when the bound drops it.
+# not a setting: it defines what loom.cache.evictions counts for these vectors
+_CHECK_S = 60.0
+# The vectors this process's writes committed, by (key, version); the least recently read
+# goes past the setting's bound.
+_recent: TtlCache[tuple[*IdentityKey, int], list[float]] = TtlCache(
+    math.inf,
+    name="memory.admission_vectors",
+    maxsize=lambda: settings.pg_admission_recent_vectors,
+    fresh_s=_CHECK_S,
+)
 # Stored vectors are lower precision than these: a row this close to the reach is
 # measured on ClickHouse's copy, as a fresh check would measure it.
 _LOCAL_MARGIN = 0.02
+
+
+class BatchEntry(NamedTuple):
+    """A batch entry a gap is judged for."""
+
+    memory_type: str
+    memory_key: str
+    vector: list[float]
+    reach: float  # how far its conflict check reaches
+    scope: tuple[str, ...]  # its `fact_scope.scope_key`
 
 
 class ProjectionBehindError(LoomServerError):
@@ -62,9 +84,7 @@ def restart_on_policy(moved: dict[tuple[str, str], int]) -> None:
 
 
 def remember(key: IdentityKey, version: int, vector: list[float]) -> None:
-    _recent[(*key, int(version))] = vector
-    while len(_recent) > settings.pg_admission_recent_vectors:
-        _recent.popitem(last=False)
+    _recent.put((*key, int(version)), vector)
 
 
 def _local_vector(row: dict[str, Any]) -> list[float] | None:
@@ -212,11 +232,15 @@ def set_gap_check(
     reach: float,
     peer_ids: set[str],
     user_id: str,
+    write_scope: tuple[str, ...],
 ) -> Callable[[list[dict[str, Any]]], bool]:
     """For `memory.set`'s commit (`Admission.gap_check`): a gap clears when no row of it
     is one of the verdict's peers, and every row that could be one (it counts as a
-    peer, same type, another key) is out of reach on this process's copy."""
-    from server.memory.app.conflicts import could_be_peer
+    peer, of the write's scope key, same type, another key, not the key a move renames)
+    is out of reach on this process's copy."""
+    from server.memory.app.conflicts import _own_keys, could_be_peer
+
+    own = set(_own_keys(memory_key).values())
 
     def check(rows: list[dict[str, Any]]) -> bool:
         if any(str(r["memory_id"]) in peer_ids for r in rows):
@@ -225,8 +249,8 @@ def set_gap_check(
             r
             for r in rows
             if r["memory_type"] == memory_type
-            and r["memory_key"] != memory_key
-            and could_be_peer(r, user_id)
+            and r["memory_key"] not in own
+            and could_be_peer(r, user_id, write_scope)
         ]
         return all(
             d is not None and d > reach + _LOCAL_MARGIN
@@ -237,13 +261,18 @@ def set_gap_check(
 
 
 def batch_gap_check(
-    entries: list[tuple[str, str, list[float], float]],
+    entries: list[BatchEntry], *, peer_ids: set[str], user_id: str
 ) -> Callable[[list[dict[str, Any]]], bool]:
-    """For a batch's commit: a gap clears when every row of another key and the same
-    type as an entry is out of that entry's reach on this process's copy."""
+    """For a batch's commit, `set_gap_check`'s rule for each entry: a gap clears when no
+    row of it is one of the verdicts' peers (`peer_ids`), and every row that could be
+    one of an entry's (`_peer_pairs`) is out of that entry's reach on this process's
+    copy."""
 
     def check(rows: list[dict[str, Any]]) -> bool:
-        return _clear([_local_vector(r) for r in rows], rows, entries)
+        if any(str(r["memory_id"]) in peer_ids for r in rows):
+            return False
+        near, pairs = _peer_pairs(rows, entries, user_id)
+        return _clear([_local_vector(r) for r in near], pairs, entries)
 
     return check
 
@@ -260,15 +289,18 @@ async def absorb(
     max_distance: float,
     peers: list[dict[str, Any]],
     user_id: str,
+    write_scope: tuple[str, ...],
 ) -> tuple[dict[tuple[str, str], int], list[dict[str, Any]]] | None:
     """The generations and peer rows a `memory.set` verdict is reached again at: each
     key the gap committed replaces what `peers` held for it, and joins them when it is
-    a peer (same type, another key, within `max_distance` on ClickHouse's copy). None
-    when the write must read its peers anew: a policy change, a long gap, or a peer
-    dropped from a full list (a farther row may take its place)."""
-    from server.memory.app.conflicts import could_be_peer, trim_peers
+    a peer (same type, another key, not the key a move renames, within `max_distance`
+    on ClickHouse's copy). None when the write must read its peers anew: a policy
+    change, a long gap, or a peer dropped from a full list (a farther row may take its
+    place)."""
+    from server.memory.app.conflicts import _own_keys, could_be_peer, trim_peers
     from server.memory.store.conflict_candidates import PEER_LIMIT
 
+    own = set(_own_keys(memory_key).values())
     gap = await _gap(captured, moved, org, namespace)
     if gap is None:
         return None
@@ -287,8 +319,8 @@ async def absorb(
         r
         for r in newest.values()
         if r["memory_type"] == memory_type
-        and r["memory_key"] != memory_key
-        and could_be_peer(r, user_id)
+        and r["memory_key"] not in own
+        and could_be_peer(r, user_id, write_scope)
     ]
     local = distances([_local_vector(r) for r in candidates], embedding)
     candidates = [
@@ -303,7 +335,7 @@ async def absorb(
                 return None  # published, yet no vector: read the peers anew
             if d <= max_distance:
                 kept.append(_peer_row(r, d))
-    return {**captured, (org, namespace): through}, trim_peers(kept, user_id)
+    return {**captured, (org, namespace): through}, trim_peers(kept, user_id, write_scope)
 
 
 async def gap_is_clear(
@@ -312,58 +344,74 @@ async def gap_is_clear(
     moved: dict[tuple[str, str], int],
     org: str,
     namespace: str,
-    entries: list[tuple[str, str, list[float], float]],
+    entries: list[BatchEntry],
+    peer_ids: set[str],
+    user_id: str,
 ) -> dict[tuple[str, str], int] | None:
-    """For a batch: the generations to commit at when no row of the gap can be a peer
-    of any entry (`(memory_type, memory_key, embedding, max_distance)`), else None and
-    the batch starts over. A batch keeps no list of its verdicts' peers, so a row that
-    left them (a delete, a retirement) is judged by its vector too, and one with none
-    starts the batch over."""
+    """For a batch: the generations to commit at when no row of the gap is one of the
+    verdicts' peers (`peer_ids`) and none that could be one is within an entry's reach,
+    measured on ClickHouse's copy where this process's has none; else None and the batch
+    starts over. A delete or a retirement of a memory no verdict read clears, as for
+    `memory.set`."""
     gap = await _gap(captured, moved, org, namespace)
     if gap is None:
         return None
     through, rows = gap
-    if not _clear([_local_vector(r) for r in rows], rows, entries):
-        if not _clear(await _measure(org, namespace, through, rows), rows, entries):
+    if any(str(r["memory_id"]) in peer_ids for r in rows):
+        return None
+    near, pairs = _peer_pairs(rows, entries, user_id)
+    if not _clear([_local_vector(r) for r in near], pairs, entries):
+        if not _clear(await _measure(org, namespace, through, near), pairs, entries):
             return None
     return {**captured, (org, namespace): through}
 
 
+def _peer_pairs(
+    rows: list[dict[str, Any]], entries: list[BatchEntry], user_id: str
+) -> tuple[list[dict[str, Any]], list[tuple[int, int]]]:
+    """The gap rows that could be a peer of some entry, and for each, an (index in that
+    list, entry index) pair per entry it could be a peer of: a row of the entry's type and
+    another key that its verdict counts as a peer for `user_id` in the entry's scope
+    (`could_be_peer`)."""
+    from server.memory.app.conflicts import could_be_peer
+
+    scopes = {e.scope for e in entries}
+    near: list[dict[str, Any]] = []
+    pairs: list[tuple[int, int]] = []
+    for r in rows:
+        peer_in = {s for s in scopes if could_be_peer(r, user_id, s)}
+        paired = [
+            j
+            for j, e in enumerate(entries)
+            if r["memory_type"] == e.memory_type
+            and r["memory_key"] != e.memory_key
+            and e.scope in peer_in
+        ]
+        if paired:
+            pairs.extend((len(near), j) for j in paired)
+            near.append(r)
+    return near, pairs
+
+
 def _clear(
-    vectors: list[list[float] | None],
-    rows: list[dict[str, Any]],
-    entries: list[tuple[str, str, list[float], float]],
+    vectors: list[list[float] | None], pairs: list[tuple[int, int]], entries: list[BatchEntry]
 ) -> bool:
-    """Whether every row is out of every entry's reach by the margin; a row with no
-    vector to measure is not. One matrix product for the whole gap."""
-    pairs = [
-        (i, j)
-        for i, r in enumerate(rows)
-        for j, (memory_type, memory_key, _, _) in enumerate(entries)
-        if r["memory_type"] == memory_type and r["memory_key"] != memory_key
-    ]
+    """Whether each (row, entry) pair (`_peer_pairs`) is out of the entry's reach by the
+    margin, `vectors` holding the rows'; a row with no vector to measure is not. One
+    matrix product for the whole gap."""
     if not pairs:
         return True
-    width = len(entries[0][2])
-    if any(len(e[2]) != width for e in entries):
+    width = len(entries[0].vector)
+    if any(len(e.vector) != width for e in entries):
         return False
-    for i in {i for i, _ in pairs}:
-        v = vectors[i]
-        if v is None or len(v) != width:
-            return False
+    if any(v is None or len(v) != width for v in vectors):
+        return False
     import numpy as np
 
-    # A row no entry pairs with may hold no vector, or a stub's empty one: it is filled
-    # only to keep the matrix whole, and its distances are never read.
-    m = _unit(
-        np.asarray(
-            [v if v is not None and len(v) == width else [0.0] * width for v in vectors],
-            dtype=np.float32,
-        )
-    )
-    e = _unit(np.asarray([x[2] for x in entries], dtype=np.float32))
+    m = _unit(np.asarray(vectors, dtype=np.float32))
+    e = _unit(np.asarray([x.vector for x in entries], dtype=np.float32))
     dist = 1.0 - m @ e.T
-    reach = np.asarray([x[3] for x in entries], dtype=np.float32) + _LOCAL_MARGIN
+    reach = np.asarray([x.reach for x in entries], dtype=np.float32) + _LOCAL_MARGIN
     return all(dist[i, j] > reach[j] for i, j in pairs)
 
 
@@ -375,7 +423,10 @@ def _unit(m: Any) -> Any:
 
 
 def _peer_row(r: dict[str, Any], dist: float) -> dict[str, Any]:
-    """A committed row in the shape `check_on_commit` reads its peers in."""
+    """A committed row in the shape `check_on_commit` reads its peers in, its stage and
+    scope tags read from the row as the peer statement computes them; no `scope_tags`
+    when its tags were not read (`fact_scope.peers_for` then keeps it out)."""
+    tags = r.get("tags")
     return {
         "memory_id": str(r["memory_id"]),
         "memory_key": r["memory_key"],
@@ -386,5 +437,7 @@ def _peer_row(r: dict[str, Any], dist: float) -> dict[str, Any]:
         "session_id": r["session_id"],
         "run_id": r.get("run_id") or "-",
         "valid_at": r.get("valid_at"),
+        "undecided": memory_stage.row_stage(r) == "undecided",
         "dist": dist,
+        **({} if tags is None else {"scope_tags": fact_scope.scope_tag_subset(tags)}),
     }

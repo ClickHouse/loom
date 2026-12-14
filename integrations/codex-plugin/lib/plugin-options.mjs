@@ -18,11 +18,11 @@ import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { claudeEndpoint, claudeEndpointOrNull, EndpointError, parseEndpoint } from "./mcp-endpoint.mjs";
 
+import { hookClient } from "./hook-client.mjs";
 import {
   agentMode,
   claudeEntryInUse,
   envSwitch,
-  hookClient,
   loomConfigPath,
   loomTokenPath,
   MODES,
@@ -60,11 +60,25 @@ export function claudeCodeHooks(env = process.env) {
   return !entryIsFixed() && hookClient(process.argv, env) === "claude-code";
 }
 
-/** Whether SessionStart publishes the checkout context and the headers helper
- *  waits for it: under Claude Code's plugin entry alone (a hand-wired client
- *  runs no SessionStart that writes one), and only to scope code calls. */
+/** Whether the headers helper names the checkout's code namespace
+ *  (X-Loom-Code-Scope): under Claude Code's plugin entry alone (a hand-wired
+ *  client runs no SessionStart that publishes the checkout), with the code
+ *  plane and the code scope on. */
 export function sessionContextOn(env = process.env) {
   return claudeEntryInUse(env) && planeEnabled("code", env) && envSwitch("LOOM_MCP_CODE_SCOPE", true, env);
+}
+
+/** Whether the headers helper names the checkout's repository (X-Loom-Repo):
+ *  Claude Code's plugin entry with the memory plane on, whatever the code
+ *  scope says. Code mode lists no memory tool, so nothing would be hidden. */
+export function repoContextOn(env = process.env) {
+  return claudeEntryInUse(env) && planeEnabled("memory", env);
+}
+
+/** Whether SessionStart publishes the checkout context and the headers helper
+ *  waits for it: for the code scope or for the repository header. */
+export function projectContextOn(env = process.env) {
+  return sessionContextOn(env) || repoContextOn(env);
 }
 
 /** The Codex plugin ships a fixed MCP entry (`plugin-defaults.json`), which
@@ -109,10 +123,10 @@ const installStatePath = (tmp) => tmpStatePath("install", PLUGIN_ROOT, { tmp });
 /** The SessionStart hook saves, for the status and setup scripts, what the
  *  agent's shell does not carry: the endpoint's URL and mode, the setting of
  *  the prompt's code pointers (`prompt_pack` alone: a session that turns the
- *  prompt's context off leaves the answer as it is), the `prompt_context` and
- *  `prompt_recall` options as written, and whether Claude Code ran the hook as
- *  its plugin's. A session whose Claude entry is not in use removes a stale
- *  file. */
+ *  prompt's context off leaves the answer as it is), the `prompt_context`,
+ *  `prompt_recall`, `native_memory`, `capture_review` and `local_first`
+ *  options as written, and whether Claude Code ran the hook as its plugin's.
+ *  A session whose Claude entry is not in use removes a stale file. */
 export function saveInstall(env = process.env, { tmp } = {}) {
   if (!claudeCodeHooks(env)) return;
   if (!claudeEntryInUse(env)) {
@@ -134,6 +148,9 @@ export function saveInstall(env = process.env, { tmp } = {}) {
     pointers: promptPointersSetting(env),
     context: String(env.CLAUDE_PLUGIN_OPTION_PROMPT_CONTEXT || ""),
     recall: String(env.CLAUDE_PLUGIN_OPTION_PROMPT_RECALL || ""),
+    native: String(env.CLAUDE_PLUGIN_OPTION_NATIVE_MEMORY || ""),
+    review: String(env.CLAUDE_PLUGIN_OPTION_CAPTURE_REVIEW || ""),
+    localFirst: String(env.CLAUDE_PLUGIN_OPTION_LOCAL_FIRST || ""),
   });
 }
 
@@ -182,6 +199,31 @@ export function installContext({ tmp } = {}) {
 /** The saved `prompt_recall` option, "" when no session saved one. */
 export function installRecall({ tmp } = {}) {
   return String(readJsonFile(installStatePath(tmp), {}).recall || "");
+}
+
+/** The saved `native_memory` option, "" when no session saved one. */
+export function installNative({ tmp } = {}) {
+  return String(readJsonFile(installStatePath(tmp), {}).native || "");
+}
+
+/** The saved `capture_review` option, "" when no session saved one. */
+function installCaptureReview({ tmp } = {}) {
+  return String(readJsonFile(installStatePath(tmp), {}).review || "");
+}
+
+/** The saved `local_first` option, "" when no session saved one. */
+export function installLocalFirst({ tmp } = {}) {
+  return String(readJsonFile(installStatePath(tmp), {}).localFirst || "");
+}
+
+/** The environment a script in the agent's shell reads capture review's
+ *  switch from: the shell's, with the option the last session saved standing
+ *  in for the one that reaches hooks alone. */
+export function captureReviewEnv(env = process.env, { tmp } = {}) {
+  return {
+    ...env,
+    CLAUDE_PLUGIN_OPTION_CAPTURE_REVIEW: env.CLAUDE_PLUGIN_OPTION_CAPTURE_REVIEW || installCaptureReview({ tmp }),
+  };
 }
 
 /** Whether Claude Code ran the last SessionStart hook as its plugin's. */

@@ -48,6 +48,12 @@ from server.core.errors import (
     unverified_class,
 )
 from server.core.naming import present
+from server.memory.domain.request_repo import (
+    set_request_branch,
+    set_request_client,
+    set_request_lineage,
+    set_request_repo,
+)
 from server.observability import capture_consent, genai, invocation, otel
 from server.observability.consumer import (
     bind_current_consumer,
@@ -87,6 +93,7 @@ from server.transport.arg_check import (
     PRIVATE_ARGUMENT_NAME_ERROR,
     named_argument_error,
     private_argument_names_fit,
+    unencodable_identity,
 )
 from server.transport.arg_check import header_value as arg_header_value
 from server.transport.arg_check import response_body as arg_response_body
@@ -199,17 +206,22 @@ def _resolve_personal(
     return payload.model_copy(update={"namespace": namespace}), {**raw_body, "namespace": namespace}
 
 
-def server_timing_header(elapsed_ms: int) -> str:
-    """`Server-Timing` for this request: `app` is the
-    handler's wall time; `ch` is the ClickHouse time the work bag summed
-    from every statement's summary, with the statement count and bytes read
-    in its description; `pg` is the time of the statements on pooled Postgres
-    connections, with their count. Absent bag → `app` alone. Never raises."""
+def server_timing_header(elapsed_ms: int, handler_ms: int | None = None) -> str:
+    """`Server-Timing` for this request: `app` is its time from the outermost ASGI layer;
+    `handler` the handler's own part of it; `provider` its waits on model providers, which
+    its budget leaves out of `app`; `ch` is the ClickHouse time the work bag summed from
+    every statement's summary, with the statement count and bytes read in its description;
+    `pg` is the time of the statements on pooled Postgres connections, with their count.
+    Absent bag → `app` (and `handler`) alone. Never raises."""
     parts = [f"app;dur={int(elapsed_ms)}"]
+    if handler_ms is not None:
+        parts.append(f"handler;dur={int(handler_ms)}")
     try:
         from server.core.request_work import current
 
         bag = current()
+        if bag is not None and bag.provider_wait_ms:
+            parts.append(f"provider;dur={bag.provider_wait_ms:.1f}")
         if bag is not None and bag.ch_statements:
             mb = bag.ch_read_bytes / 1e6
             size = f"{mb:.1f} MB" if mb >= 1 else f"{bag.ch_read_bytes / 1e3:.0f} kB"
@@ -225,10 +237,10 @@ def server_timing_header(elapsed_ms: int) -> str:
     return ", ".join(parts)
 
 
-def _stamp_timing(response: Response, elapsed_ms: int) -> None:
+def _stamp_timing(response: Response, elapsed_ms: int, handler_ms: int | None = None) -> None:
     """`Server-Timing` on a successful answer, which the browser's network
     panel renders and the SDKs read (`server_timing_header`)."""
-    response.headers["Server-Timing"] = server_timing_header(elapsed_ms)
+    response.headers["Server-Timing"] = server_timing_header(elapsed_ms, handler_ms)
 
 
 @dataclass(slots=True)
@@ -310,13 +322,19 @@ def _checked_body(
     op: Operation, request_id: str, parsed: Any, auth: AuthInfo | None
 ) -> dict[str, Any]:
     """The parsed body as a JSON object: JSON that is not an object is the op's
-    validation 422, and a field removed from the wire is a named 422."""
+    validation 422, an identity field UTF-8 cannot encode is a 422 that names the field,
+    ledgered with an empty body before any gate after the early charge reads the identity,
+    and a field removed from the wire is a named 422."""
     if not isinstance(parsed, dict):
         # Every op's input is an object, so the model refuses it; the ledger
         # and identity readers here and below read the body as a dict.
         _validate_payload(op, request_id, parsed, auth)
     raw_body: dict[str, Any] = parsed
 
+    unencodable = unencodable_identity(raw_body)
+    if unencodable is not None:
+        _emit_event(op, request_id, {}, 0, success=False, error_code=unencodable.code)
+        raise HTTPException(status_code=422, detail=unencodable.to_detail())
     set_current_consumer(explicit_consumer(raw_body))
     if op.retains_no_payload and not private_argument_names_fit(op.input_model, raw_body):
         _emit_event(op, request_id, {}, 0, success=False, error_code="VALIDATION_FAILED")
@@ -352,7 +370,6 @@ async def _idempotency_gate(
     whose first request still runs a retryable 503; a stored answer replays
     with its headers."""
     request_id, raw_body = call.request_id, call.raw_body
-    start = time.perf_counter()
     replay = await gates.idempotency_check(
         op, call.auth, target, request.headers.get("Idempotency-Key") or "", payload
     )
@@ -385,8 +402,8 @@ async def _idempotency_gate(
         for hk, hv in replay.hit.headers.items():
             response.headers[hk] = hv
         response.headers["X-Idempotent-Replay"] = "true"
-        # The lookup that answered it, as a handler's run is timed.
-        elapsed_ms = int((time.perf_counter() - start) * 1000)
+        # Timed from the request's start, as a handler's run is.
+        elapsed_ms = request_work.ms_since(request_work.request_began())
         request_work.mark_replayed()  # no handler ran: the usage meter bills it once
         _emit_event(op, request_id, raw_body, elapsed_ms, success=True, error_code="")
     return replay
@@ -630,6 +647,14 @@ async def _bind_context_and_policy(
     from server.observability.run_context import set_ledger_run
 
     set_ledger_run(request.headers.get("X-Loom-Run-Id") or "")
+    # The coding-agent plugins name the checkout's repository and their client: a memory
+    # the repository's instruction file already carries for that client is not served.
+    set_request_repo(request.headers.get("X-Loom-Repo"))
+    set_request_client(request.headers.get("X-Loom-Client"))
+    # And their line of work: a memory scoped to a session or a branch is served on
+    # the automatic surfaces only on that line.
+    set_request_lineage(request.headers.get("X-Loom-Lineage"))
+    set_request_branch(request.headers.get("X-Loom-Branch"))
 
     # Read scope first: a body naming another user than the token's pin is refused
     # before any rule is evaluated for that user, and the policy sees the pinned input.
@@ -662,18 +687,21 @@ async def _bind_context_and_policy(
 
 
 def _stamp_admitted_tenant(op: Operation, call: _HttpCall) -> None:
-    """Stamp the authorized tenant on the call span and the span it runs under."""
+    """Publish the admitted call's identity on the call span and the span it runs
+    under, for every span and model call of the request: the tenant the gate
+    authorized, and the agent, user and session of the call's op ledger row
+    (`ledger_identity`). Runs once the read scope is bound, so a token pinned to a
+    user is published as that user, whatever the body names."""
     request_id, auth, identity = call.request_id, call.auth, call.identity
-    # Tag the OTel span with Loom-specific attributes for tenant/op
-    # filtering; no-op when OTel is disabled. Prefer the payload's
-    # user_id, but fall back to auth.subject (SENTINEL means unset) so
-    # federated tokens still tag traces with the real user.
-    effective_user_id = identity.get("user_id")
+    filed = ledger_identity(call.raw_body)
+    # A ledger user that is unset (SENTINEL) is published as the token's subject, so
+    # a federated token's traces carry the real user.
+    effective_user_id = filed["user_id"]
     if (not effective_user_id or effective_user_id == SENTINEL) and auth is not None:
         effective_user_id = auth.subject
-    # The payload session_id, not the tenant triple. SENTINEL ("-") means the
-    # caller sent none, and must not become a literal session named "-".
-    span_session_id = identity.get("session_id")
+    # SENTINEL ("-") means the caller sent no session, and must not become a literal
+    # session named "-".
+    span_session_id: str | None = filed["session_id"]
     if not span_session_id or span_session_id == SENTINEL:
         span_session_id = None
 
@@ -681,7 +709,7 @@ def _stamp_admitted_tenant(op: Operation, call: _HttpCall) -> None:
         op_name=op.name,
         org=identity["org"],
         namespace=identity["namespace"],
-        agent=identity.get("agent", "-"),
+        agent=filed["agent"],
         user_id=effective_user_id,
         request_id=request_id,
         session_id=span_session_id,
@@ -699,19 +727,21 @@ async def _grant_capture_level(op: Operation, call: _HttpCall) -> None:
     genai.set_capture_level(level)
 
 
-async def _run_handler(op: Operation, payload: Any, call: _HttpCall) -> tuple[Any, int]:
+async def _run_handler(op: Operation, payload: Any, call: _HttpCall) -> tuple[Any, int, int]:
     """The handler call. A failure leaves its ledger row (which ticks the request
     metrics), and answers with its status: the handler's own
     HTTPException as raised, a LoomServerError as its code, anything else a
-    500 INTERNAL_ERROR. Returns the result and the elapsed milliseconds."""
+    500 INTERNAL_ERROR. Returns the result, the request's milliseconds from the
+    outermost ASGI layer (what its budget and ledger row count) and the handler's."""
     request_id, raw_body, identity = call.request_id, call.raw_body, call.identity
     start = time.perf_counter()
+    began = request_work.request_began()
     ratelimit.keep_charge()  # the handler runs: the early charge is spent
     try:
         with llm_free.serving(op):
             result = await op.handler(payload)
     except HTTPException as he:
-        elapsed_ms = int((time.perf_counter() - start) * 1000)
+        elapsed_ms = request_work.ms_since(began)
         _emit_event(
             op,
             request_id,
@@ -728,7 +758,7 @@ async def _run_handler(op: Operation, payload: Any, call: _HttpCall) -> tuple[An
         raise HTTPException(he.status_code, detail=detail, headers=he.headers) from he
     except LoomServerError as le:
         le = await gates.handler_refusal(op, le, call.auth)
-        elapsed_ms = int((time.perf_counter() - start) * 1000)
+        elapsed_ms = request_work.ms_since(began)
         _emit_event(
             op,
             request_id,
@@ -743,7 +773,7 @@ async def _run_handler(op: Operation, payload: Any, call: _HttpCall) -> tuple[An
         detail = handler_failure_detail(le.to_detail(), le.status_code, op.idempotent)
         raise HTTPException(status_code=le.status_code, detail=detail, headers=le.headers()) from le
     except Exception as e:
-        elapsed_ms = int((time.perf_counter() - start) * 1000)
+        elapsed_ms = request_work.ms_since(began)
         # Full traceback at ERROR — the response carries only the request
         # id, so without this a handler bug is undiagnosable from the logs.
         log.exception(
@@ -771,8 +801,7 @@ async def _run_handler(op: Operation, payload: Any, call: _HttpCall) -> tuple[An
                 "request_id": request_id,
             },
         ) from e
-    elapsed_ms = int((time.perf_counter() - start) * 1000)
-    return result, elapsed_ms
+    return result, request_work.ms_since(began), request_work.ms_since(start)
 
 
 async def _finish_success(
@@ -960,8 +989,8 @@ def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any
                 impersonated_by=(auth.impersonated_by or "") if auth is not None else "",
                 **sli_columns(op.name, "http"),
             ):
-                result, elapsed_ms = await _run_handler(op, payload, call)
-                _success_headers(response, elapsed_ms, op, raw_body, result)
+                result, elapsed_ms, handler_ms = await _run_handler(op, payload, call)
+                _success_headers(response, elapsed_ms, handler_ms, op, raw_body, result)
                 return await _finish_success(
                     op, call, payload, result, elapsed_ms, (replay.scope, replay.body_hash)
                 )
@@ -976,11 +1005,16 @@ def _make_endpoint(op: Operation) -> Callable[[Request, Response], Awaitable[Any
 
 
 def _success_headers(
-    response: Response, elapsed_ms: int, op: Operation, raw_body: dict[str, Any], result: Any
+    response: Response,
+    elapsed_ms: int,
+    handler_ms: int,
+    op: Operation,
+    raw_body: dict[str, Any],
+    result: Any,
 ) -> None:
     """Headers a successful answer carries: the timing pair, the mentor's
     hint when one fires for this call, and the ignored-args header."""
-    _stamp_timing(response, elapsed_ms)
+    _stamp_timing(response, elapsed_ms, handler_ms)
     _mentor_headers(op, raw_body, result, response)
     ignored = arg_header_value(op, raw_body, result)
     if ignored:
@@ -1117,9 +1151,9 @@ async def me_route_measured(request: Request, call_next: Any) -> Response:
     begin_request()
     set_current_consumer("")
     set_current_traffic_class("")
-    start = time.perf_counter()
+    began = request_work.request_began()
     response: Response = await call_next(request)
-    elapsed_ms = int((time.perf_counter() - start) * 1000)
+    elapsed_ms = request_work.ms_since(began)
     response.headers["X-Request-Id"] = request_id
     _stamp_timing(response, elapsed_ms)
     subject, org = getattr(request.state, "loom_caller", ("", "")) or ("", "")

@@ -1,5 +1,6 @@
-import { useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  ApiError,
   bulkGetMemories,
   listMemories,
   searchMemory,
@@ -9,7 +10,7 @@ import {
   type SearchHit,
 } from "../api";
 import { CARD_VALUE_CHARS } from "../components/MemoryCard";
-import { errorRequestId } from "../lib/format";
+import { errorRequestId } from "../lib/errors";
 import { humanizeError } from "../lib/errorWords";
 import { useAbortableEffect, useVisiblePoll } from "../lib/hooks";
 import {
@@ -24,7 +25,8 @@ import {
 
 // The fields the page and its cards read. Field names are a quarter of a row, so a field
 // the page does not read costs on every row. `sensitivity`, which marks a high row sent
-// without its value, comes with every entry, so it is not named.
+// without its value, and `stage`, which marks an undecided one, come with every entry, so
+// they are not named (a replica a release behind refuses a field it does not know).
 // `status` is how the Conflicted status keeps a row by its own status, not by a key another
 // agent's or user's row shares.
 const MEMORIES_LIST_FIELDS = [
@@ -44,6 +46,30 @@ const MEMORIES_LIST_FIELDS = [
   // The revision a hit's guidance was made for.
   "version_text",
 ];
+
+/** The marker an instruction-file line or a rules PR carries for a memory: the first 12 hex
+ *  digits of its id and the first 8 of its content hash. Pasted into the search, it lists
+ *  that memory. */
+const MARKER = /^loom:[0-9a-f]{12}\.[0-9a-f]{8}$/;
+
+/** Whether the typed search is a pasted marker, which names one memory and is not words. */
+export function isMarker(text: string): boolean {
+  return MARKER.test(text.trim());
+}
+
+/** The instruction-file statuses, as memory.list's `instruction_state` asks for them. */
+const INSTRUCTION_STATES: Partial<Record<string, "present" | "declined">> = {
+  in_file: "present",
+  declined_in_review: "declined",
+};
+
+/** The scope statuses, as memory.list's `applies` asks for them. */
+export const APPLIES: Partial<Record<string, "session" | "branch" | "person" | "ended">> = {
+  session_only: "session",
+  branch_only: "branch",
+  person_only: "person",
+  scope_ended: "ended",
+};
 
 /** A tag and agent filter: what a search's keyword half reads with; its ranked half reads the agent. */
 export interface TagAgentFilter {
@@ -149,6 +175,12 @@ async function readSearchPreviews(
  * The Memories search: the rows holding the typed words, then the server's ranking, read
  * for `rawQuery` under the list's tag and agent filter. `entries` is the page the list
  * holds, so a hit outside it is read on its own.
+ *
+ * With `reviewedOnly` the ranked search is asked for the rows a person other than their
+ * writer verified, and its hits are the whole list: the keyword read applies no such rule,
+ * so it is not made. A hit is a row only when it names its writer. An answer the server did
+ * not filter (`reviewFilter: "ignored"`) or whose review read failed (`"unchecked"`) shows
+ * no hit at all.
  */
 export function useMemorySearch(
   identity: Identity,
@@ -156,6 +188,7 @@ export function useMemorySearch(
   filter: TagAgentFilter,
   entries: MemoryListEntry[] | null,
   memoriesVersion: number,
+  reviewedOnly = false,
 ) {
   // Ordered array (not Set) to preserve the server's relevance ranking. Each entry is a row's
   // whole identity (`rowIdOf`), not its key: two rows of one key in different sessions
@@ -189,12 +222,21 @@ export function useMemorySearch(
   // The ranked keys on screen, for the namespace and query they ranked: a search run again
   // for the same query (after a write here) keeps them while it ranks again.
   const rankedShownRef = useRef<{ key: string; keys: string[] } | null>(null);
-  // Another namespace's results are not this one's: they go during render, before the new
-  // namespace's first paint can use them.
-  const namespaceKey = `${identity.org}/${identity.namespace}`;
-  const [stateFor, setStateFor] = useState(namespaceKey);
-  if (stateFor !== namespaceKey) {
-    setStateFor(namespaceKey);
+  // Why a `reviewedOnly` answer shows no hit: the server ignored the field, or could not
+  // read the reviews. Null for an answer that was filtered, and without the filter.
+  const [reviewFilter, setReviewFilter] = useState<"ignored" | "unchecked" | null>(null);
+  // The search is a pasted marker and no memory of this namespace carries it.
+  const [markerMissing, setMarkerMissing] = useState(false);
+  // Counts the searches run again by hand (`retry`): part of the ranked search's key.
+  const [attempt, setAttempt] = useState(0);
+  const retry = useCallback(() => setAttempt((n) => n + 1), []);
+  // Another namespace's results are not this one's, and an unfiltered answer's rows are not
+  // the filtered one's: they go during render, before the next paint can use them.
+  const scopeKey = `${identity.org}/${identity.namespace}\n${reviewedOnly}`;
+  const [stateFor, setStateFor] = useState(scopeKey);
+  if (stateFor !== scopeKey) {
+    setStateFor(scopeKey);
+    setReviewFilter(null);
     setSearchHits(null);
     setSearchWhy(new Map());
     setSearchExtra(new Map());
@@ -205,6 +247,7 @@ export function useMemorySearch(
     setSearching(false);
     setSearchAbstain(null);
     setRankedError(null);
+    setMarkerMissing(false);
   }
   // Latest preloaded entries, read inside the search effect without making
   // it a dependency (that would re-run search on every 8s poll).
@@ -225,6 +268,8 @@ export function useMemorySearch(
       setKeywordTotal(0);
       setRanking(false);
       setRankedError(null);
+      setReviewFilter(null);
+      setMarkerMissing(false);
       // A search cut short (the box cleared while it read) is not still searching.
       setSearching(false);
       rankedRef.current?.ac.abort();
@@ -238,7 +283,40 @@ export function useMemorySearch(
     const hitId = (h: Parameters<typeof rowIdOf>[1]) => hitIdentity(identity.namespace, h);
     const t = setTimeout(async () => {
       setSearching(true);
+      setMarkerMissing(false);
       try {
+        // A pasted marker names one memory by its id: it is listed by the marker, with no
+        // ranked search (a marker is not words). The marker read applies no review rule, so
+        // under "Verified by another person" the box searches as for any words.
+        if (!reviewedOnly && isMarker(rawQuery)) {
+          rankedRef.current?.ac.abort();
+          rankedRef.current = null;
+          rankedShownRef.current = null;
+          const r = await listMemories(identity, KEYWORD_PAGE, {
+            marker: rawQuery.trim(),
+            fields: MEMORIES_LIST_FIELDS,
+            previewChars: CARD_VALUE_CHARS,
+            signal: ac.signal,
+          });
+          if (cancelled) return;
+          // A replica that predates `marker` ignores it and lists the whole namespace: the
+          // box then searches as words.
+          if (!(r.ignored_args ?? []).includes("marker")) {
+            const have = new Set(entriesRef.current.map(idOf));
+            setSearchHits(r.entries.map(idOf));
+            setSearchExtra(new Map(r.entries.filter((e) => !have.has(idOf(e))).map((e) => [idOf(e), e] as const)));
+            setSearchWhy(new Map());
+            setKeywordKeys(new Set());
+            setKeywordFor("");
+            setKeywordTotal(0);
+            setSearchAbstain(null);
+            setRankedError(null);
+            setReviewFilter(null);
+            setRanking(false);
+            setMarkerMissing(r.entries.length === 0);
+            return;
+          }
+        }
         // `explain: true` keeps `explanation` / `score_components` on the
         // wire above the excerpt k, so the list can say why each hit ranked where it did.
         // `legs: ["memory"]`: this page renders memory cards and never a session digest,
@@ -249,11 +327,14 @@ export function useMemorySearch(
         // ranked hits standing.
         // A local write (memoriesVersion) searches and ranks again, so a hit deleted or pinned
         // here shows as it now is; so does an agent change, as the search reads that agent's
-        // rows alone. A tag change alone reuses the ranking.
-        const rankedKey = `${identity.org}/${identity.namespace}\n${filter.agent}\n${memoriesVersion}\n${rawQuery}`;
+        // rows alone. A tag change alone reuses the ranking. The filter is part of the key:
+        // an unfiltered answer is never reused for the filtered list, or the other way.
+        const mode = `${reviewedOnly}\n${attempt}`;
+        const rankedKey = `${identity.org}/${identity.namespace}\n${filter.agent}\n${memoriesVersion}\n${mode}\n${rawQuery}`;
         if (rankedRef.current?.key !== rankedKey) {
           rankedRef.current?.ac.abort();
           setRankedError(null);
+          setReviewFilter(null);
           const rac = new AbortController();
           const promise = searchMemory(identity, rawQuery, {
             agent: filter.agent || undefined,
@@ -262,6 +343,7 @@ export function useMemorySearch(
             legs: ["memory"],
             // The excerpt is a chunk card's only text; `none` clears it on every hit.
             bodies: "excerpt",
+            ...(reviewedOnly ? { reviewed_only: true } : {}),
             signal: rac.signal,
           });
           // Awaited below; a rejection before then is not unhandled, and is not kept for the
@@ -272,14 +354,17 @@ export function useMemorySearch(
           rankedRef.current = { key: rankedKey, promise, ac: rac };
         }
         const ranked = rankedRef.current.promise;
-        const kw = await listMemories(identity, KEYWORD_PAGE, {
-          contains: rawQuery.trim(),
-          tags: filter.tags,
-          agent: filter.agent || undefined,
-          fields: MEMORIES_LIST_FIELDS,
-          previewChars: CARD_VALUE_CHARS,
-          signal: ac.signal,
-        }).catch(() => null);
+        // The keyword read holds rows nobody reviewed: under the filter it is not made.
+        const kw = reviewedOnly
+          ? null
+          : await listMemories(identity, KEYWORD_PAGE, {
+              contains: rawQuery.trim(),
+              tags: filter.tags,
+              agent: filter.agent || undefined,
+              fields: MEMORIES_LIST_FIELDS,
+              previewChars: CARD_VALUE_CHARS,
+              signal: ac.signal,
+            }).catch(() => null);
         if (cancelled) return;
         const kwEntries = kw?.entries ?? [];
         const kwOwn = kwEntries.map(idOf);
@@ -295,7 +380,7 @@ export function useMemorySearch(
         // The ranked keys shown for this same query, kept until the new ranking answers, so
         // the list does not shrink to the keyword rows and grow back after a write. Only
         // those the page or the keyword read holds: a copy read before a write is not today's.
-        const shownKey = `${identity.org}/${identity.namespace}\n${filter.agent}\n${rawQuery}`;
+        const shownKey = `${identity.org}/${identity.namespace}\n${filter.agent}\n${reviewedOnly}\n${rawQuery}`;
         const kept = (rankedShownRef.current?.key === shownKey ? rankedShownRef.current.keys : []).filter((k) =>
           held.has(k),
         );
@@ -333,7 +418,28 @@ export function useMemorySearch(
           }
           return;
         }
-        const results = r.results || [];
+        // An answer the server did not filter, or whose review read failed, shows no row:
+        // its hits would stand under a label that says another person verified them.
+        const unfiltered = !reviewedOnly
+          ? null
+          : (r.ignored_args ?? []).includes("reviewed_only")
+            ? ("ignored" as const)
+            : (r.degraded ?? []).some((note) => note.includes("review_check"))
+              ? ("unchecked" as const)
+              : null;
+        if (unfiltered) {
+          rankedShownRef.current = null;
+          setReviewFilter(unfiltered);
+          setRanking(false);
+          setSearchHits([]);
+          setSearchExtra(new Map());
+          setSearchWhy(new Map());
+          setSearchAbstain(null);
+          return;
+        }
+        // Under the filter a hit is shown as the row of the writer it names; one that names
+        // none could only be matched by its key, which another writer's row shares.
+        const results = (r.results || []).filter((h) => !reviewedOnly || hasWriterTuple(h));
         // A hit held by a loaded row is settled and shows now; one outside the loaded rows
         // is read on its own, and one that named less than its writer is ranked as the row
         // it resolved to. Ranking stays in progress only while those reads run, so no id
@@ -406,7 +512,7 @@ export function useMemorySearch(
       clearTimeout(t);
       ac.abort();
     };
-  }, [rawQuery, identity, filter, memoriesVersion]);
+  }, [rawQuery, identity, filter, memoriesVersion, reviewedOnly, attempt]);
 
   // Keep entriesRef current for the search effect (which reads it without
   // subscribing, to avoid re-running on every poll refresh).
@@ -425,6 +531,9 @@ export function useMemorySearch(
     keywordFor,
     searching,
     ranking,
+    reviewFilter,
+    markerMissing,
+    retry,
   };
 }
 
@@ -458,8 +567,8 @@ export function useMemoryListRead({
   // the rows read: the read was cut short (a viewer token reads fewer rows than asked) and
   // the server matched the tags as the page does. Otherwise the rows on screen are the count.
   const [serverMatches, setServerMatches] = useState<number | null>(null);
-  // The status filter was answered by the server over the whole namespace (Pinned or
-  // Conflicted), not kept among the newest rows read.
+  // The status filter was answered by the server over the whole namespace (Pinned,
+  // Conflicted or Undecided), not kept among the newest rows read.
   const [statusServed, setStatusServed] = useState(false);
   const [newKeys, setNewKeys] = useState<Set<string>>(new Set());
   const knownKeysRef = useRef<Set<string>>(new Set());
@@ -542,6 +651,9 @@ export function useMemoryListRead({
             agent: filter.agent || undefined,
             pinnedOnly: filter.status === "pinned" && !showDeleted,
             conflictedOnly: filter.status === "conflicted" && !showDeleted,
+            undecidedOnly: filter.status === "undecided" && !showDeleted,
+            instructionState: showDeleted ? undefined : INSTRUCTION_STATES[filter.status],
+            applies: showDeleted ? undefined : APPLIES[filter.status],
             signal,
             known_version: isFirst ? undefined : knownVersion || undefined,
             fields: MEMORIES_LIST_FIELDS,
@@ -557,7 +669,10 @@ export function useMemoryListRead({
             // row: the page then keeps the matching ones among the newest it read.
             const served =
               (filter.status === "pinned" && !ignored.includes("pinned_only")) ||
-              (filter.status === "conflicted" && !ignored.includes("conflicted_only"));
+              (filter.status === "conflicted" && !ignored.includes("conflicted_only")) ||
+              (filter.status === "undecided" && !ignored.includes("undecided_only")) ||
+              (INSTRUCTION_STATES[filter.status] !== undefined && !ignored.includes("instruction_state")) ||
+              (APPLIES[filter.status] !== undefined && !ignored.includes("applies"));
             setStatusServed(served);
             const statusExact = filter.status === "live" || served;
             setServerMatches(r.truncated && statusExact && !ignored.includes("tags_every") ? r.total : null);
@@ -605,6 +720,16 @@ export function useMemoryListRead({
           }
         } catch (e) {
           if (!live()) return;
+          // A server a release behind that knows `applies` but not "ended" refuses it (422):
+          // like one that ignores `applies`, it cannot tell which memories ended.
+          if (isFirst && filter.status === "scope_ended" && e instanceof ApiError && e.status === 422) {
+            setRefreshing(false);
+            setStatusServed(false);
+            setEntries([]);
+            setReadFor(filter);
+            setLoadError(null);
+            return;
+          }
           if (isFirst) {
             setRefreshing(false);
             // Say so inline — an empty list that is really a failed read looked like "no

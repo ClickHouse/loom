@@ -8,12 +8,15 @@ conversation snippets.
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any, Literal
 
 from pydantic import BaseModel, Field, PrivateAttr
 
+from server.code.domain.event_coverage import EventCoverage, OutOfDateGap
 from server.core.naming import SENTINEL
-from server.memory.api.models_common import _Identity
+from server.memory.api.models_common import IdentityName, _Identity
+from server.memory.domain.event_refs import EventFlag
 from server.memory.domain.use_guidance import UseGuidance
 from server.operations.base import MCP_HIDDEN
 
@@ -22,11 +25,11 @@ class ContextPackInput(_Identity):
     # The user the pack reads for; "-" reads every user in the memories, profile,
     # procedures, runs and other_namespaces sections, and the rows filed under no user
     # in the stack and working-memory sections.
-    user_id: str = Field(default=SENTINEL)
+    user_id: IdentityName = Field(default=SENTINEL)
     # The session that reads: its rows fill the stack and working-memory sections ("-":
     # the rows under no session), and bound the memories, decisions and procedures
     # sections only when `read_scope` is "own_session".
-    session_id: str = Field(default=SENTINEL)
+    session_id: IdentityName = Field(default=SENTINEL)
     query: str = Field(
         default="",
         description="Optional task/question used to select relevant memories and docs.",
@@ -75,8 +78,12 @@ class ContextPackInput(_Identity):
     mode: Literal["startup", "task", "debug", "handoff"] = "task"
     # Add a `knowledge` section of matching document chunks; needs a `query`.
     include_knowledge: bool = False
-    # Add a `conversations` section of matching past messages; needs a `query`.
+    # Add a `conversations` section of past-session turns that match the query's rare words
+    # (two in one turn, one with `history_cue`); needs a `query`.
     include_conversations: bool = False
+    # The query asks about past sessions ("why did we", "last time"): the `conversations`
+    # section drops the cue's own words and needs one rare word in a turn, not two.
+    history_cue: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
     # The runs manifest — one line per recent session of this
     # identity (date, run status and goal, tool calls by kind with errors,
     # files touched, digest), newest first, `runs_limit` rows. The
@@ -133,9 +140,62 @@ class ContextPackInput(_Identity):
     # tagged <decisions> section carrying the structured record (scenario,
     # outcome, realized outcome). Same search, one more plane on the wire.
     include_decisions: bool = True
+    # Keep only memory rows that a person other than their writer attested at their current
+    # content. The `memories` and `decisions` sections are filtered, and so is
+    # `taken_up_memories`; every other section is left out and named in `section_meta` and
+    # in the last line of `rendered`.
+    reviewed_only: bool = False
     # How long the caller waits for the answer, in ms (0 = no deadline): a section still
     # running after three quarters of it is left out, and the answer says `partial`.
     deadline_ms: int = Field(default=0, ge=0, le=60000, json_schema_extra=MCP_HIDDEN)
+    # A startup pack also counts the caller's memories kept for one session or branch of
+    # this repository (`x-loom-repo`) that ended since this time (`scoped_ended`): the
+    # plugin sends when it last printed that count or was answered none. It asks again a
+    # week after either at the earliest. None = no count.
+    scoped_ended_since: datetime | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
+    # Set only by a session-start hook that prints the "Loom: needs attention" section.
+    # With mode "startup" and an X-Loom-Repo header, the pack carries `out_of_date` and
+    # leaves the memories it lists out of its own sections, because the hook prints them
+    # in slot 1. The MCP transport always sends false.
+    attention_slot: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
+
+
+class ScopedEnded(BaseModel):
+    # How many ended, and the newest five distinct keys.
+    count: int = 0
+    keys: list[str] = Field(default_factory=list)
+
+
+class OutOfDateItem(BaseModel):
+    """One of the caller's own out-of-date memories, as slot 1 prints it."""
+
+    memory_key: str
+    memory_id: str
+    # 'Out of date: project/auth-refactor "Auth refactor in progress; …" — PR #4127 merged
+    # 2026-12-09.', at most 128 characters.
+    line: str
+    event: EventFlag
+
+
+class OutOfDateSlot(BaseModel):
+    """Slot 1 of the plugins' "Loom: needs attention" section: the caller's own memories of
+    the checkout's repository that a merged or closed PR or issue made out of date, or why
+    none can be checked."""
+
+    # What slot 1 prints, newest event first: one under the Codex client, else two.
+    items: list[OutOfDateItem] = Field(default_factory=list)
+    # The caller's own out-of-date memories of this repository, at most 50. Those not in
+    # `items` stay in the pack's sections with their label.
+    total: int = 0
+    # The line under the items: when to ask the user and how to keep one; "" with no item.
+    instruction: str = ""
+    # Why out-of-date checks are off or partial and who fixes it: set only when `items` is
+    # empty, coverage is not on, a fix exists, and a memory here names this repository's
+    # PRs or issues or no such ref can exist yet.
+    gap: OutOfDateGap | None = None
+    # The coverage of the header's repository; one the caller may not read reads as one
+    # not indexed here.
+    coverage: EventCoverage
 
 
 class ContextBlock(BaseModel):
@@ -235,3 +295,10 @@ class ContextPackOutput(BaseModel):
     # The deadline and the sections it left out (`deadline 3000 ms: procedures not
     # finished`); empty when `partial` is false.
     partial_reason: str = ""
+    # The caller's session and branch memories that ended since `scoped_ended_since`;
+    # None when the request sent no such time, is not a startup pack, or the count was
+    # not read in time.
+    scoped_ended: ScopedEnded | None = None
+    # Slot 1 of the plugins' "Loom: needs attention" section: set only on a startup pack
+    # that sets `attention_slot` and carries an X-Loom-Repo header; null otherwise.
+    out_of_date: OutOfDateSlot | None = None

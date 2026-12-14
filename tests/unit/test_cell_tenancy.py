@@ -2577,7 +2577,11 @@ def test_jit_writes_no_account_in_an_org_the_cell_does_not_hold(
         AsyncMock(side_effect=errors.BackendUnavailableError("placed at attach")),
     )
     with pytest.raises(errors.BackendUnavailableError):
-        asyncio.run(jit._provision_jit("acme-jit", "alice@acme.test", "alice"))
+        asyncio.run(
+            jit._provision_jit(
+                "acme-jit", "alice@acme.test", "alice", tags=[jit.JIT_TAG], connection_org=""
+            )
+        )
     assert written == []
 
 
@@ -2800,7 +2804,7 @@ async def test_the_middleware_keeps_acted_for_refusal_text_out_of_the_response(
 def test_past_its_cap_the_least_recently_placed_org_is_forgotten(monkeypatch) -> None:
     from server.core.errors import WrongCellError
 
-    monkeypatch.setattr(tenancy._elsewhere, "maxsize", 2)
+    monkeypatch.setattr(tenancy._elsewhere, "_maxsize", 2)
     for org in ("a", "b", "c"):
         if org == "c":
             assert tenancy._elsewhere.get("a") == "us-1"  # a is now the most recent

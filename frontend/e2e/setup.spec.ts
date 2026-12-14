@@ -266,6 +266,8 @@ test("a restricted repository is picked by repository and branch in the token fo
     });
   });
   await page.goto("/settings");
+  // A CI token writes as itself: a Standard token, picked before Create token is enabled.
+  await page.getByRole("radio", { name: "Standard token" }).click();
   await page.getByRole("radio", { name: "Only what you choose" }).click();
   const repo = page.getByRole("checkbox", { name: "Read every branch of acme/private" });
   await expect(repo).toBeVisible();

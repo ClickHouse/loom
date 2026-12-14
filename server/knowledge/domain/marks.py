@@ -1,0 +1,603 @@
+"""Marks: a section that may be stale because the code its anchors name changed.
+
+A mark is one episode of one section and cause: it opens when an anchor leaves `fresh`,
+holds a part per anchor, and closes when every part has closed (a text change, an anchor
+change, a removed section or document, a move). Every function is pure: the caller reads
+the open mark under the document's claim, composes these calls and writes at most one new
+version (none when every call answered None).
+
+Pure: no I/O.
+"""
+
+from __future__ import annotations
+
+import json
+import uuid
+from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass, replace
+from datetime import UTC, datetime
+from typing import Any, Literal, TypedDict, cast, get_args
+
+from server.code.domain.index.repo_documents import BODY_MARKS_DEFAULT
+from server.code.domain.index.repo_documents import BodyMarks as BodyMarksOption
+from server.knowledge.domain.section_split import EMPTY_BODY_SHA256
+from server.knowledge.domain.sections import DocSection
+from server.knowledge.domain.sources import REPO_DOCUMENTS_ACTOR
+from server.memory.domain.review_policy import is_person
+
+Cause = Literal["code", "source"]
+PartState = Literal[
+    "moved", "changed", "unresolved", "missing", "returned", "revised", "deleted", "gone"
+]
+CloseHow = Literal[
+    "text_changed",
+    "anchor_changed",
+    "auto_anchors_off",
+    "confirmed",
+    "replaced",
+    "section_removed",
+    "document_deleted",
+    "source_dropped",
+    "rebuilt",
+    "moved",
+    "scope_changed",  # the document stopped naming the part's repository
+]
+ActorKind = Literal["person", "agent", "worker"]
+Closer = Literal["mirror", "person", "agent", "worker"]
+ClientChannel = Literal["dashboard", "cli", "cli_unattended", "http", "mcp", "worker"]
+DEMOTING = frozenset({"changed", "unresolved", "missing", "revised", "deleted", "gone"})
+WORKER_ACTOR = "worker:code-doc-anchors"  # what the anchor worker's versions are written as
+# best to worst, per cause
+CODE_ORDER: tuple[PartState, ...] = ("returned", "moved", "changed", "unresolved", "missing")
+SOURCE_ORDER: tuple[PartState, ...] = ("revised", "deleted", "gone")
+# precedence when one part qualifies for several closes, highest first; never derived
+# from CloseHow's declaration order
+CLOSE_ORDER: tuple[CloseHow, ...] = (
+    "moved",
+    "document_deleted",
+    "section_removed",
+    "auto_anchors_off",
+    "text_changed",
+    "anchor_changed",
+    "scope_changed",
+    "replaced",
+    "confirmed",
+    "rebuilt",
+    "source_dropped",
+)
+BodyMarks = Mapping[str, BodyMarksOption]  # repo_id -> that repository's option
+# the namespace episode ids are derived in (uuid5); never changed: ids would stop matching
+MARK_NAMESPACE = uuid.UUID("e2268817-d1f8-47b4-a36d-7df66c829863")
+
+
+class Place(TypedDict):
+    path: str
+    name: str
+    start_line: int
+    end_line: int
+
+
+class Part(TypedDict):
+    key: str  # anchor_key (code) or edge_id (source)
+    kind: str  # symbol | file | glob | derived_from
+    def_kind: str  # code, symbol: leaf | container; '' otherwise
+    channel: str  # code: frontmatter | inline | automatic; source: ''
+    declared: str  # code: the declaration (document text); source: ''
+    declared_in: str  # code, frontmatter channel: the key it was declared under
+    repo_id: str  # code: the anchor row's repository; '' for a source
+    code_namespace: str  # code: that repository's trunk code namespace
+    anchored_commit: str  # code: the anchor's anchored commit when the part opened
+    state: PartState
+    change_kind: str  # '' | signature | body
+    first_commit: str
+    latest_commit: str
+    latest_author: str  # the latest commit's author name
+    place: Place | None  # where the code is now
+    was: Place | None  # where it was anchored
+    revision_used: int  # source
+    revision_now: int  # source
+    opened_at: str  # ISO 8601 UTC
+    returned_at: str | None  # the code is back to its anchored text; the part stays open
+    closed_at: str | None
+    how: str  # CloseHow or ''
+    by: str
+    by_kind: str
+    by_channel: str
+    note: str
+    revision: int  # the revision that closed it
+    commit: str  # a repository document: the commit of that revision
+    commit_author: str
+    replaced_edge: str
+    format_only: bool  # a text_changed close whose section's visible words did not change
+
+
+@dataclass(frozen=True)
+class Close:
+    how: CloseHow
+    by: str
+    by_kind: ActorKind
+    channel: ClientChannel | Literal[""]
+    at: datetime
+    note: str = ""
+    revision: int = 0
+    commit: str = ""
+    commit_author: str = ""
+    replaced_edge: str = ""
+    format_only: bool = False
+
+
+@dataclass(frozen=True)
+class Mark:
+    """One episode version, decoded from either mark table."""
+
+    mark_id: str
+    namespace: str
+    source_uri: str
+    section_key: str
+    section_path: tuple[str, ...]
+    cause: Cause
+    repo_ids: tuple[str, ...]
+    code_namespaces: tuple[str, ...]
+    open: bool
+    parts: tuple[Part, ...]
+    first_commit: str
+    latest_commit: str
+    latest_commit_author: str
+    section_sha256: str
+    opened_at: datetime
+    changed_at: datetime
+    closed_at: datetime | None = None
+    closed_how: str = ""
+    closed_by: str = ""
+    closed_channel: str = ""
+    version: int = 0  # the version of the row it was read from; 0 for a new episode
+
+
+@dataclass(frozen=True)
+class PartChange:
+    """What a pass or a write found for one anchor."""
+
+    key: str
+    kind: str
+    channel: str
+    declared: str
+    state: PartState
+    change_kind: str
+    commit: str
+    author: str
+    place: Place | None
+    was: Place | None
+    revision_used: int = 0
+    revision_now: int = 0
+    declared_in: str = ""
+    anchored_commit: str = ""
+    repo_id: str = ""
+    code_namespace: str = ""
+    def_kind: str = ""
+    # the version of the row the change was read from under the claim (the anchor row,
+    # or for a write-path open the published document row)
+    row_version: int = 0
+
+
+def iso(at: datetime) -> str:
+    """`at` (naive UTC or aware) as ISO 8601 UTC to the millisecond."""
+    aware = at.astimezone(UTC) if at.tzinfo is not None else at.replace(tzinfo=UTC)
+    return aware.isoformat(timespec="milliseconds")
+
+
+def parsed_at(text: str) -> datetime:
+    """An `iso` time back as naive UTC."""
+    return datetime.fromisoformat(text).astimezone(UTC).replace(tzinfo=None)
+
+
+def actor_kind(actor: str) -> ActorKind:
+    """`worker` for a worker's actor, `person` for a person, else `agent`."""
+    if actor.startswith("worker:"):
+        return "worker"
+    return "person" if is_person(actor) else "agent"
+
+
+def write_channel(actor: str) -> ClientChannel | Literal[""]:
+    """The channel a write's closes record: `worker` for a worker's write, else '' (no
+    client channel is told apart yet)."""
+    return "worker" if actor_kind(actor) == "worker" else ""
+
+
+def stored_channel(text: str) -> ClientChannel | Literal[""]:
+    """A channel read back from a row: '' for a value this build does not know."""
+    return cast(ClientChannel, text) if text in get_args(ClientChannel) else ""
+
+
+def closer_of(actor: str) -> Closer:
+    """Who closed a part, as precision splits it: the repository mirror, another worker, a
+    person or an agent."""
+    return "mirror" if actor == REPO_DOCUMENTS_ACTOR else actor_kind(actor)
+
+
+def opened_by(change: PartChange) -> str:
+    """The identity of the change that opens an episode: its part key, its commit (or the
+    source revision) and the version of the row it was read from. A crash retry reads the
+    same row version; any later episode of the part reads a newer one."""
+    return f"{change.key}@{change.commit or 'r' + str(change.revision_now)}#{change.row_version}"
+
+
+def episode_id(
+    org: str, namespace: str, source_uri: str, section_key: str, cause: Cause, opener: str
+) -> str:
+    """The id of the episode `opener` (`opened_by`) opens: derived, so a retry of the same
+    open after a crash rewrites the same episode instead of leaving an orphan."""
+    name = "\0".join((org, namespace, source_uri, section_key, cause, opener))
+    return str(uuid.uuid5(MARK_NAMESPACE, name))
+
+
+def opening_order(changes: Sequence[PartChange], rank: Mapping[str, int]) -> list[PartChange]:
+    """`changes` oldest first: by commit rank in a first-parent log (0 = newest), then
+    part key; a change whose commit has no rank (a return, a write-path open) after, by
+    key. Deterministic, so a re-run derives the same episode id from element 0."""
+
+    def order(c: PartChange) -> tuple[int, int, str]:
+        r = rank.get(c.commit) if c.commit else None
+        return (0, -r, c.key) if r is not None else (1, 0, c.key)
+
+    return sorted(changes, key=order)
+
+
+def repositories(
+    parts: Sequence[Part], *, open_only: bool
+) -> tuple[tuple[str, ...], tuple[str, ...]]:
+    """(repo_ids, code_namespaces) of the open parts (or of every part), sorted by
+    repository; source parts are left out."""
+    pairs = sorted(
+        {
+            (p["repo_id"], p["code_namespace"])
+            for p in parts
+            if p["repo_id"] and (not open_only or p["closed_at"] is None)
+        }
+    )
+    return tuple(r for r, _ in pairs), tuple(c for _, c in pairs)
+
+
+def _new_part(c: PartChange, at: datetime) -> Part:
+    return Part(
+        key=c.key,
+        kind=c.kind,
+        def_kind=c.def_kind,
+        channel=c.channel,
+        declared=c.declared,
+        declared_in=c.declared_in,
+        repo_id=c.repo_id,
+        code_namespace=c.code_namespace,
+        anchored_commit=c.anchored_commit,
+        state=c.state,
+        change_kind=c.change_kind,
+        first_commit=c.commit,
+        latest_commit=c.commit,
+        latest_author=c.author,
+        place=c.place,
+        was=c.was,
+        revision_used=c.revision_used,
+        revision_now=c.revision_now,
+        opened_at=iso(at),
+        returned_at=None,
+        closed_at=None,
+        how="",
+        by="",
+        by_kind="",
+        by_channel="",
+        note="",
+        revision=0,
+        commit="",
+        commit_author="",
+        replaced_edge="",
+        format_only=False,
+    )
+
+
+def _applied(p: Part | None, c: PartChange, at: datetime) -> Part | None:
+    """The part `c` makes of the open part `p` (None: none open); None when unchanged."""
+    if c.state == "returned":
+        if p is None or p["state"] == "returned":
+            return None
+        return cast(Part, {**p, "state": "returned", "returned_at": iso(at)})
+    if p is None:
+        return _new_part(c, at)
+    new = cast(
+        Part,
+        {
+            **p,
+            "state": c.state,
+            "change_kind": c.change_kind,
+            "latest_commit": c.commit or p["latest_commit"],
+            "latest_author": c.author or p["latest_author"],
+            "place": c.place,
+            "revision_now": c.revision_now,
+            "returned_at": None,
+        },
+    )
+    return None if new == p else new
+
+
+def raise_parts(
+    mark: Mark | None,
+    changes: Sequence[PartChange],
+    *,
+    namespace: str,
+    source_uri: str,
+    cause: Cause,
+    section_key: str,
+    section_path: tuple[str, ...],
+    section_sha256: str,
+    at: datetime,
+    mark_id: str,
+) -> Mark | None:
+    """Open the section's mark (as `mark_id` when none is open) or advance it: a new part
+    per new key, a known open part takes the new state, latest commit and place; a part
+    whose code returned gets `returned_at` and stays open. Callers pass `changes` oldest
+    first. None when nothing changed."""
+    current = mark if mark is not None and mark.open else None
+    parts = list(current.parts) if current else []
+    first = current.first_commit if current else ""
+    latest = current.latest_commit if current else ""
+    author = current.latest_commit_author if current else ""
+    changed = False
+    for c in changes:
+        i = next(
+            (j for j, p in enumerate(parts) if p["key"] == c.key and p["closed_at"] is None),
+            None,
+        )
+        new = _applied(parts[i] if i is not None else None, c, at)
+        if new is None:
+            continue
+        if i is None:
+            parts.append(new)
+        else:
+            parts[i] = new
+        if c.commit and c.state != "returned":
+            first = first or c.commit
+            latest, author = c.commit, c.author
+        changed = True
+    if not changed:
+        return None
+    repo_ids, cnss = repositories(parts, open_only=True)
+    return Mark(
+        mark_id=current.mark_id if current else mark_id,
+        namespace=namespace,
+        source_uri=source_uri,
+        section_key=section_key,
+        section_path=section_path,
+        cause=cause,
+        repo_ids=repo_ids,
+        code_namespaces=cnss,
+        open=True,
+        parts=tuple(parts),
+        first_commit=first,
+        latest_commit=latest,
+        latest_commit_author=author,
+        section_sha256=section_sha256,
+        opened_at=current.opened_at if current else at,
+        changed_at=at,
+    )
+
+
+def close_parts(mark: Mark, keys: Collection[str], close: Close) -> Mark | None:
+    """Close those of the open parts whose key is in `keys`; the mark closes when no part
+    is left open. None when no listed part was open."""
+    fields: dict[str, Any] = {
+        "closed_at": iso(close.at),
+        "how": close.how,
+        "by": close.by,
+        "by_kind": close.by_kind,
+        "by_channel": close.channel,
+        "note": close.note,
+        "revision": close.revision,
+        "commit": close.commit,
+        "commit_author": close.commit_author,
+        "replaced_edge": close.replaced_edge,
+        "format_only": close.format_only and close.how == "text_changed",
+    }
+    parts = [
+        cast(Part, {**p, **fields}) if p["closed_at"] is None and p["key"] in keys else p
+        for p in mark.parts
+    ]
+    if parts == list(mark.parts):
+        return None
+    still = any(p["closed_at"] is None for p in parts)
+    repo_ids, cnss = repositories(parts, open_only=still)
+    closed: dict[str, Any] = (
+        {}
+        if still
+        else {
+            "open": False,
+            "closed_at": close.at,
+            "closed_how": close.how,
+            "closed_by": close.by,
+            "closed_channel": close.channel,
+        }
+    )
+    return replace(
+        mark,
+        parts=tuple(parts),
+        repo_ids=repo_ids,
+        code_namespaces=cnss,
+        changed_at=close.at,
+        **closed,
+    )
+
+
+def refreshed(
+    mark: Mark, *, section_path: tuple[str, ...], section_sha256: str, at: datetime
+) -> Mark | None:
+    """An open mark's new section path or text hash (a heading renamed, or a write that
+    changed the section and left the mark open); None when both are equal."""
+    if (mark.section_path, mark.section_sha256) == (section_path, section_sha256):
+        return None
+    return replace(mark, section_path=section_path, section_sha256=section_sha256, changed_at=at)
+
+
+def rekeyed(mark: Mark, keys: Mapping[str, str]) -> Mark:
+    """`mark` with each open part whose key is in `keys` re-keyed to `keys[key]` (a
+    relocated section's anchors take new keys); closed parts keep theirs."""
+    parts = tuple(
+        cast(Part, {**p, "key": keys[p["key"]]})
+        if p["closed_at"] is None and p["key"] in keys
+        else p
+        for p in mark.parts
+    )
+    return replace(mark, parts=parts)
+
+
+def carried_open(mark: Mark, *, org: str, namespace: str, source_uri: str, at: datetime) -> Mark:
+    """The copy of an open mark a move writes for the document at its new address: the
+    same parts, a new episode id derived from the one it carries."""
+    mark_id = episode_id(
+        org, namespace, source_uri, mark.section_key, mark.cause, f"carried@{mark.mark_id}"
+    )
+    return replace(mark, mark_id=mark_id, namespace=namespace, source_uri=source_uri, changed_at=at)
+
+
+def reopened(mark: Mark, *, at: datetime) -> Mark:
+    """A closed episode open again (a restore of the document its delete closed): the
+    parts its last close closed reopen, the mark's close fields clear."""
+    last = iso(mark.closed_at) if mark.closed_at is not None else None
+    parts = tuple(
+        cast(Part, {**p, **_CLOSE_FIELDS, "closed_at": None, "format_only": False})
+        if last is not None and p["closed_at"] == last
+        else p
+        for p in mark.parts
+    )
+    repo_ids, cnss = repositories(parts, open_only=True)
+    return replace(
+        mark,
+        parts=parts,
+        open=True,
+        repo_ids=repo_ids,
+        code_namespaces=cnss,
+        closed_at=None,
+        closed_how="",
+        closed_by="",
+        closed_channel="",
+        changed_at=at,
+    )
+
+
+def relocated(old_sha256: str, after: Sequence[DocSection], carried: Collection[str]) -> str:
+    """The key of the one new (uncarried) section whose text hash is `old_sha256`, else
+    '' ('' always for an empty body): a section that only moved keeps its marks and
+    anchors instead of closing `section_removed`."""
+    if not old_sha256 or old_sha256 == EMPTY_BODY_SHA256:
+        return ""
+    found = [s.key for s in after if s.key not in carried and s.text_hash == old_sha256]
+    return found[0] if len(found) == 1 else ""
+
+
+def raises(
+    *, kind: str, tracks: bool, state: str, muted: bool, resolvable: bool, companion: bool
+) -> bool:
+    """Whether an anchor that left `fresh` for `state` raises a part. A companion (a
+    per-section row of a frontmatter file anchor) raises only `changed`: its
+    document-level row raises the move or the removal, once."""
+    if muted or not resolvable or state not in ("moved", "changed", "unresolved", "missing"):
+        return False
+    if kind == "symbol":
+        return True
+    if kind == "file":
+        if companion:
+            return state == "changed"
+        return tracks or state in ("moved", "missing")
+    return kind == "glob" and state == "missing"
+
+
+def change_kind(baseline_sig: str, current_sig: str) -> Literal["signature", "body"]:
+    """`signature` when both heads are printed and differ, else `body`."""
+    return "signature" if baseline_sig and current_sig and baseline_sig != current_sig else "body"
+
+
+def open_parts(mark: Mark) -> list[Part]:
+    return [p for p in mark.parts if p["closed_at"] is None]
+
+
+def worst_state(mark: Mark) -> PartState:
+    """The worst open part's state; of a closed mark, the worst among the parts its last
+    close closed."""
+    order = CODE_ORDER if mark.cause == "code" else SOURCE_ORDER
+    parts = open_parts(mark)
+    if not parts and mark.closed_at is not None:
+        last = iso(mark.closed_at)
+        parts = [p for p in mark.parts if p["closed_at"] == last] or list(mark.parts)
+    known = [p["state"] for p in parts if p["state"] in order]
+    return max(known, key=order.index) if known else order[0]
+
+
+def _labelled(p: Part, body_marks: BodyMarks) -> bool:
+    return (
+        p["state"] == "changed"
+        and p["change_kind"] == "body"
+        and body_marks.get(p["repo_id"], BODY_MARKS_DEFAULT) == "label"
+    )
+
+
+def demotes(mark: Mark, *, body_marks: BodyMarks) -> bool:
+    """An open part demotes the section, except a body change its repository labels."""
+    return any(p["state"] in DEMOTING and not _labelled(p, body_marks) for p in open_parts(mark))
+
+
+def sorts_last(mark: Mark, *, body_marks: BodyMarks) -> bool:
+    """Every open part is `moved`, `returned` or a body change its repository labels."""
+    return all(
+        p["state"] in ("moved", "returned") or _labelled(p, body_marks) for p in open_parts(mark)
+    )
+
+
+def returned_only(mark: Mark) -> bool:
+    """Every open part is `returned`: served fresh, left out of open-mark age."""
+    parts = open_parts(mark)
+    return bool(parts) and all(p["state"] == "returned" for p in parts)
+
+
+def oldest_alarm_at(mark: Mark) -> datetime | None:
+    """The earliest opening of an open part that is not `returned`."""
+    times = [p["opened_at"] for p in open_parts(mark) if p["state"] != "returned"]
+    return parsed_at(min(times)) if times else None
+
+
+# a part's keys left out of its JSON while they hold these (`decode_parts` restores them)
+_OMITTED: dict[str, Any] = {
+    "place": None,
+    "was": None,
+    "returned_at": None,
+    "closed_at": None,
+    "revision_used": 0,
+    "revision_now": 0,
+    "format_only": False,
+}
+_CLOSE_FIELDS: dict[str, Any] = {
+    "how": "",
+    "by": "",
+    "by_kind": "",
+    "by_channel": "",
+    "note": "",
+    "revision": 0,
+    "commit": "",
+    "commit_author": "",
+    "replaced_edge": "",
+}
+
+
+def encode_parts(parts: Sequence[Part]) -> str:
+    """The parts as compact JSON with sorted keys, leaving out defaults (and an open
+    part's close fields): equal parts encode to equal bytes."""
+    out = []
+    for p in parts:
+        kept = {
+            k: v
+            for k, v in p.items()
+            if not (k in _OMITTED and v == _OMITTED[k])
+            and not (p["closed_at"] is None and k in _CLOSE_FIELDS)
+        }
+        out.append(kept)
+    return json.dumps(out, sort_keys=True, separators=(",", ":"))
+
+
+def decode_parts(raw: str) -> tuple[Part, ...]:
+    """`encode_parts`' JSON back, the keys it left out at their defaults."""
+    return tuple(cast(Part, _OMITTED | _CLOSE_FIELDS | p) for p in json.loads(raw))

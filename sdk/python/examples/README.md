@@ -65,17 +65,64 @@ an administrator accepts by its hash, to a fresh run that is served it. Three to
 disposable org and one command; the script exits 0 when every check passes and writes a result
 document that lists every check and each stage's request ids. The reporter,
 the curator, the reviewer and the grader are scripted, and no call is answered by a
-model. The [workflow guide](../../../docs/guides/knowledge-factory-workflow.md) has the
-commands, what a pass proves, what the run does not exercise and the cleanup.
+model. `run --transport mcp` also repeats the fresh run over MCP, by operation name with
+the reporter's token: `knowledge_factory_mcp.py` holds that stage, which checks that
+both transports were served one revision and that the report filed again is the first
+one. The run's last stage reads the definition's runs by revision: the failed run is
+listed under the reported revision with its report, and the fresh run under the
+published one. `run --agent-cmd CMD` gives the reporter's and the curator's turns to a
+command of the agent command contract; `knowledge_factory_agent.py` holds that mode and,
+with `--scripted`, a stand-in command that calls no model. The
+[workflow guide](../../../docs/guides/knowledge-factory-workflow.md)
+has the commands, what a pass proves, what the run does not exercise and the cleanup.
 
 The folder `knowledge_factory_fixture/two-source/` holds a two-source reporting case, a
 `case.json` and three documents, that `knowledge_factory_two_source.py` loads and checks;
 another harness can read `case.json` as it stands. `run --case two-source` creates the
 case's three collections, loads them and grants the reader, answers one question from
 the two collections of its audience and a second from all three, and checks each run's
-receipts; `cleanup` deletes the collections. The
+receipts; `cleanup` deletes the collections. With `--stage revoked-access` the run then
+revokes the reader's grant on one collection and checks that its next answer equals the
+answer of a reader who never held the grant, and with `--transport mcp` checks the same
+over MCP. The
 [cases page](../../../docs/guides/knowledge-factory-cases.md) has the commands and what
 the result holds.
+
+The folder `knowledge_factory_fixture/dispute/` holds a `case.json` with two definitions
+of one name that say different things, which `knowledge_factory_dispute.py` loads and
+checks. `run --case dispute` reads the name as a suspected dispute of both definitions,
+has an administrator record that both apply, and edits one of them: the name reads
+`suspected`, `allowed` and `suspected` again, and a run is served the same revision of
+the published definition before and after the allow. In each state the reader's search
+hit of the published definition says the same: disputed with the other definition, no
+dispute, and disputed again.
+
+`run --stage NAME` adds an opt-in stage after the stages of its case. Those of the
+default loop are each in a module of its own, and `revoked-access` is in the module of
+the case `two-source`. `run --stage recurrence` runs
+`knowledge_factory_stage_recurrence.py` with the person's turn `recurrence_turn` of
+`knowledge_factory_fixture/curation.json`: a third run that is served the published
+definition is graded `fail`, the reader files a second report that names the first as
+related, and both are listed under the published revision while the first report
+stands as it was. `run --stage use-guidance` runs
+`knowledge_factory_stage_use_guidance.py` with the note of
+`knowledge_factory_fixture/stage-use-guidance/`: every hit of the reader's two searches
+carries use guidance, and the note reads as a lead until a person has reviewed it.
+`run --stage stewardship` runs `knowledge_factory_stage_stewardship.py`:
+the corrected definition gets a steward and a dated review that names the hash of the
+text that was read. `run --stage skill` runs `knowledge_factory_stage_skill.py` with the
+skill of `knowledge_factory_fixture/stage-skill/`: a draft is served to no fetch, a run
+that fetches the published skill holds a read receipt of its revision, and a second
+revision is served only after its own publication. `run --stage required-suite` runs
+`knowledge_factory_stage_required_suite.py` with the suite, the key and the two texts of
+`knowledge_factory_fixture/stage-required-suite/`: a required regression suite holds the
+acceptance of a proposal while its text has no results, a failed result or a passing
+result for other text, and admits it once the exact text has a passing result.
+`run --stage review-policy` runs `knowledge_factory_stage_review_policy.py` with the two
+notes and the text of `knowledge_factory_fixture/stage-review-policy/`: the reviewer
+turns the team namespace's review policy on, and the server then stores the curator's
+new note as a proposal, refuses its write over the published definition and stores the
+reviewer's note as before. The stage needs a deployment that requires sign-in.
 
 ## software_factory_memory.py
 

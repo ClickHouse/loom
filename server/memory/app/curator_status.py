@@ -5,13 +5,16 @@ the namespace's open problem reports in counts and its reported documents
 (`report_counts`), and the served facts whose linked code or source document
 changed, those whose cited document holds another title or text or is gone included
 (`curator_citing`); each finding names `memory.update_by_id`, guarded by the fact's
-current content hash, for a person to run under their own name. The primer measures the
+current content hash, for a person to run under their own name. A reported fact also
+carries the newest correction on its report, whoever opened it, in an id and codes. The
+primer measures the
 guide and the pinned facts against the startup context's budgets, and two more lists
 name the facts
 served day after day or to several readers (`memory.pin`), each with its days, readers
 and sessions as counts, and the pins nobody labels as used (`memory.unpin`). The
 sections are read side by side, then one read cites the live
-revision of every fact they list. Every answer also says whether the curator's
+revision of every fact they list, beside one read of the newest correction on each
+listed report. Every answer also says whether the curator's
 scheduled pass runs in the namespace, when its next pass is due, how its newest pass
 ended and how many repeated questions it gave each code, from the namespace's registry
 row and its newest pass row, and lists what the
@@ -21,7 +24,9 @@ lists what the model answered about each pending proposal, read back from the pa
 and each proposal whose stored opinion is on other text or another revision of the
 guide, with which of the two changed and no verdict (`curator_opinions`); in every mode
 it reports the namespace's newest request for opinions on chosen proposals, from that
-request's row. The `budget`
+request's row. The `proposals` section also counts the decisions of the last 7 and 30
+days from the audit log and, in every mode, those a person made against a stored
+opinion. The `budget`
 section gives the namespace's daily cost cap and the curator's share of it. The
 `stewardship` section counts the items under stewardship by state, as
 `stewardship.list` does, and names the inbox of the weekly reminder with the newest
@@ -39,6 +44,7 @@ admin with a whole-namespace read scope before any read here
 from __future__ import annotations
 
 import asyncio
+import logging
 import time
 from collections import Counter
 from collections.abc import Collection, Mapping
@@ -51,10 +57,13 @@ from server.identity.api.models_namespace_guide import NamespaceGuideGetOutput
 from server.identity.api.models_namespace_tune import TuneApply
 from server.identity.app.namespace_guide import current_guide
 from server.identity.app.request_scope import request_scope
+from server.knowledge.app.corrections import CorrectionLink, newest_for_reports
 from server.knowledge.app.report_counts import open_report_counts, reported_targets
 from server.memory.api.models_curator import (
     CuratorBudget,
     CuratorCode,
+    CuratorCorrectionCount,
+    CuratorCorrectionLink,
     CuratorFinding,
     CuratorFindings,
     CuratorFlagged,
@@ -88,6 +97,7 @@ from server.memory.domain.context_layout import (
     tokens_of,
 )
 from server.memory.domain.decision_schema import SOURCE_CHANGED_TAG
+from server.memory.domain.provenance import CURATOR_ACTOR
 from server.memory.domain.temporal_sql import SERVED_STATUSES
 from server.memory.store import curator as store
 from server.memory.store import reminders as reminder_store
@@ -99,6 +109,8 @@ from server.tasks.app import reminders as reminder_tasks
 from server.tasks.app import run
 from server.tasks.app.budget_notifications import inbox_owned_by
 from server.tasks.domain.session_runs import pass_started_s, request_filed_s
+
+log = logging.getLogger(__name__)
 
 # A flagged fact is an accepted one: served, and not in a conflict, which the conflicts
 # list already holds.
@@ -163,7 +175,7 @@ async def _status(input: CuratorStatusInput) -> CuratorStatusOutput:
     org, ns = input.org, input.namespace
     (
         (running, proposals, flagged, stale, pin, (primer, unpin)),
-        opinions,
+        judged,
         budget,
         attention,
         drafts,
@@ -176,8 +188,8 @@ async def _status(input: CuratorStatusInput) -> CuratorStatusOutput:
             _pin(org, ns, input.limit) if "pin" in wanted else _not_asked(),
             _pinned(org, ns, input.limit, primer="primer" in wanted, unpin="unpin" in wanted),
         ),
-        # One read serves the section and the count the queue's section shows of it.
-        curator_opinions.current_opinions(org, ns)
+        # One read serves the section and the counts the queue's section shows of it.
+        _judged(org, ns, overridden="proposals" in wanted)
         if wanted & {"proposals", codes.OPINIONS}
         else _not_asked(),
         _budget(org, ns) if codes.BUDGET in wanted else _not_asked(),
@@ -186,21 +198,24 @@ async def _status(input: CuratorStatusInput) -> CuratorStatusOutput:
         if codes.DRAFTS in wanted
         else _not_asked(),
     )
+    opinions, against = judged or (None, None)
     if proposals is not None and opinions is not None:
         proposals = proposals.model_copy(
             update={
                 "with_opinion": len(opinions.items),
                 "opinion_withheld": len(opinions.withheld),
+                **_overridden(against),
             }
         )
     # One read for the report: the live revision of every fact its lists show. Beside
     # it, once the sections gave their connections back, the namespace's newest request
-    # for opinions.
+    # for opinions and the newest correction on each reported fact's report.
     lists = (flagged, stale, pin, unpin)
     shown = {f.memory_id for s in lists if s is not None for f in s.listed}
-    revisions, request = await asyncio.gather(
+    revisions, request, links = await asyncio.gather(
         revisions_for(org, ns, [{"memory_id": i} for i in sorted(shown)], scope=request_scope()),
         newest_request(org, ns) if codes.OPINIONS in wanted else _not_asked(),
+        _corrections(org, ns, flagged),
     )
     if opinions is not None:
         opinions = opinions.model_copy(update={"request": request})
@@ -210,8 +225,10 @@ async def _status(input: CuratorStatusInput) -> CuratorStatusOutput:
         next_due_at=running.next_due_at,
         last_pass=running.last_pass,
         setup=running.setup,
+        mirrored_source=running.mirrored,
+        mirrored_source_note=codes.MIRRORED_SOURCE_NOTE if running.mirrored else "",
         proposals=proposals,
-        flagged=_flagged_findings(org, ns, flagged, revisions),
+        flagged=_flagged_findings(org, ns, flagged, revisions, links),
         stale=_findings(org, ns, stale, revisions),
         primer=primer,
         pin=_findings(org, ns, pin, revisions),
@@ -225,6 +242,35 @@ async def _status(input: CuratorStatusInput) -> CuratorStatusOutput:
 
 async def _not_asked() -> None:
     return None
+
+
+async def _judged(
+    org: str, ns: str, *, overridden: bool
+) -> tuple[CuratorOpinions, curator_opinions.Overridden | None]:
+    """The model's opinions of the pending proposals and, with `overridden`, the count
+    of the decisions people made against a stored opinion. Both read the namespace's
+    stored opinions: one read of them a call serves the two. The count is read after
+    the opinions, so the two hold no more connections than the opinions alone."""
+    if not overridden:
+        return await curator_opinions.current_opinions(org, ns), None
+    # The count reads the stored opinions in every mode: read first, they serve both.
+    read = await curator_opinions.read_lookback(org, ns)
+    opinions = await curator_opinions.current_opinions(org, ns, read)
+    return opinions, await curator_opinions.overridden(org, ns, read)
+
+
+def _overridden(found: curator_opinions.Overridden | None) -> dict[str, Any]:
+    """What the `proposals` section says of `found`, the decisions against the model's
+    opinion; nothing for a call that did not count them."""
+    if found is None:
+        return {}
+    return {
+        "overridden_30d": found.count,
+        "overridden_since": None
+        if found.since_s is None
+        else _at(datetime.fromtimestamp(found.since_s, UTC)),
+        "overridden_unavailable": found.unavailable,
+    }
 
 
 async def _stewardship(org: str, ns: str) -> CuratorStewardship:
@@ -328,6 +374,20 @@ class _Running:
     next_due_at: str | None
     last_pass: CuratorLastPass | None
     setup: list[CuratorSetup]
+    # Whether the namespace has an active mirrored source.
+    mirrored: bool
+
+
+async def _mirrored(org: str, ns: str) -> bool:
+    """Whether the namespace has an active mirrored source, as the question walk reads
+    it. A registration that cannot be read answers true, as the walk counts it, and the
+    answer's `degraded` says so, as for an unread prerequisite."""
+    try:
+        return bool(await gates.mirrored_source(org, ns))
+    except Exception as e:  # noqa: BLE001 — an unread registration counts as mirrored
+        log.warning("curator: mirrored_source could not be read: %s", type(e).__name__)
+        degradations.partial("curator.status", "prerequisite_unread", "mirrored_source")
+        return True
 
 
 def _at(at: datetime) -> str:
@@ -338,12 +398,16 @@ def _at(at: datetime) -> str:
 async def _running(org: str, ns: str) -> _Running:
     """The state of the scheduled pass in the namespace: one read of its registry row
     and one of its newest pass row, of any age, through the statement every read of a
-    pass uses, beside the read of every prerequisite. A pass can run on a deployment
+    pass uses, beside the read of every prerequisite and of the namespace's mirrored
+    sources. A pass can run on a deployment
     whose switch is set and whose every live replica has the mode's migration, which is
     what a tick waits for: the state takes both from the `setup` entries the answer
     lists, so it never reads `ok` where the list says a pass cannot run."""
-    mode, rows, setup = await asyncio.gather(
-        store.pass_mode(org, ns), run.pass_rows(org, [ns], 0, 1), gates.setup(org, ns)
+    mode, rows, setup, mirrored = await asyncio.gather(
+        store.pass_mode(org, ns),
+        run.pass_rows(org, [ns], 0, 1),
+        gates.setup(org, ns),
+        _mirrored(org, ns),
     )
     met = {entry.code: entry.met for entry in setup}
     row = rows[0] if rows else None
@@ -361,6 +425,7 @@ async def _running(org: str, ns: str) -> _Running:
         next_due_at=None if due_s is None else _at(datetime.fromtimestamp(due_s, UTC)),
         last_pass=None if row is None else _last_pass(row),
         setup=setup,
+        mirrored=mirrored,
     )
 
 
@@ -371,7 +436,7 @@ async def _budget(org: str, ns: str) -> CuratorBudget:
     The spend is read for a namespace with no cap too. A cap or a spend that cannot be
     read says so, in the section and in `degraded`, and shows no figure."""
     try:
-        snapshot = await budget_snapshot(org, ns, operation=gates.OPERATION, read_uncapped=True)
+        snapshot = await budget_snapshot(org, ns, operation=gates.OPERATION, for_status=True)
     except Exception as e:  # noqa: BLE001 — an unread budget is said, never shown as nothing spent
         degradations.partial("curator.status", "budget_unread", e)
         return CuratorBudget(unavailable=codes.UNREADABLE)
@@ -387,8 +452,9 @@ async def _budget(org: str, ns: str) -> CuratorBudget:
 
 def _last_pass(row: Any) -> CuratorLastPass:
     """A pass row as the answer shows it: the row's own columns, and of its metadata the
-    mode, the outcome, the counts, what its model work did and the repeated questions
-    it counted by code. A metadata that is no JSON object reads as empty."""
+    mode, the outcome, the counts, what its model work did, the repeated questions it
+    counted by code and the reported facts its correction step counted by code. A
+    metadata that is no JSON object reads as empty."""
     metadata = run.pass_metadata(row)
     mode, outcome, counts = codes.pass_facts(metadata)
     model, llm_calls, spend_usd = codes.model_facts(metadata)
@@ -406,6 +472,13 @@ def _last_pass(row: Any) -> CuratorLastPass:
         questions=[
             CuratorQuestionCount(code=code, title=codes.QUESTION_TITLES[code], count=count)
             for code, count in codes.question_facts(metadata).items()
+        ],
+        # A code with no title of its own, a cancel's or a plan refusal's, is its title.
+        corrections=[
+            CuratorCorrectionCount(
+                code=code, title=codes.CORRECTION_TITLES.get(code, code), count=count
+            )
+            for code, count in codes.correction_facts(metadata).items()
         ],
     )
 
@@ -436,17 +509,25 @@ async def count_sections(
 
 
 async def _proposals(org: str, ns: str) -> CuratorProposals:
+    """The queue in counts, with what was accepted and rejected over 7 and 30 days.
+    The decisions against the model's opinion are the handler's to add: a scheduled
+    pass, which stores these counts, reads neither the stored opinions nor a decision
+    row for them."""
     queue, filed, decided = await asyncio.gather(
         store.proposal_queue(org, ns),
         store.proposals_filed(org, ns),
-        store.proposals_decided(org, ns),
+        store.proposal_decisions(org, ns),
     )
     return CuratorProposals(
         pending=queue["pending"],
         oldest_days=queue["oldest_days"],
         filed_7d=filed,
-        decided_7d=decided,
+        decided_7d=decided["accepted_7d"] + decided["rejected_7d"],
         over_scan_cap=queue["pending"] > settings.memory_proposals_scan_cap,
+        accepted_7d=decided["accepted_7d"],
+        rejected_7d=decided["rejected_7d"],
+        accepted_30d=decided["accepted_30d"],
+        rejected_30d=decided["rejected_30d"],
     )
 
 
@@ -541,6 +622,24 @@ async def _flagged(org: str, ns: str, limit: int) -> _Section:
         for r in by_fails
     ]
     return _Section(tuple(listed[:limit]), reports=reports)
+
+
+async def _corrections(
+    org: str, ns: str, flagged: _Section | None
+) -> dict[str, CorrectionLink] | None:
+    """The newest correction on the report of each reported fact the `flagged` section
+    lists, by report id: one statement for all of them. No read, and no link, for a
+    section that lists no reported fact. None when the read failed, which the section
+    then says: a fact with no link would read as one nobody prepared a correction for."""
+    listed = flagged.listed if flagged is not None else ()
+    refs = [f.ref for f in listed if f.code == codes.PROBLEM_REPORTED and f.ref]
+    if not refs:
+        return {}
+    try:
+        return await newest_for_reports(org, ns, refs)
+    except Exception as e:  # noqa: BLE001 — a failed correction read must not fail the status
+        degradations.partial("curator.status", "corrections_unread", e)
+        return None
 
 
 async def _stale(org: str, ns: str, limit: int) -> _Section:
@@ -785,13 +884,31 @@ def _findings(
 
 
 def _flagged_findings(
-    org: str, ns: str, section: _Section | None, revisions: Mapping[Any, dict[str, Any]]
+    org: str,
+    ns: str,
+    section: _Section | None,
+    revisions: Mapping[Any, dict[str, Any]],
+    links: Mapping[str, CorrectionLink] | None,
 ) -> CuratorFlagged | None:
-    """The `flagged` section's findings with the open reports it carries."""
+    """The `flagged` section's findings with the open reports it carries, each reported
+    fact with the newest correction on its report. `links` is None when the corrections
+    could not be read: no finding carries one then, and the section says so."""
     findings = _findings(org, ns, section, revisions)
     if findings is None or section is None:
         return None
-    return CuratorFlagged(**dict(findings), reports=section.reports)
+    for finding in findings.items:
+        link = (links or {}).get(finding.ref)
+        if link is not None and finding.code == codes.PROBLEM_REPORTED:
+            finding.correction = CuratorCorrectionLink(
+                correction_id=link.correction_id,
+                state=link.state,
+                result=link.result,
+                plan_state=link.plan_state,
+                by_curator=link.opened_by == CURATOR_ACTOR,
+            )
+    return CuratorFlagged(
+        **dict(findings), reports=section.reports, corrections_unavailable=links is None
+    )
 
 
 def _apply(org: str, ns: str, code: str, revision: Mapping[str, Any]) -> TuneApply | None:

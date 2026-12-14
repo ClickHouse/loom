@@ -19,12 +19,14 @@ from typing import TYPE_CHECKING, Any
 
 from server.core import pg
 from server.core.ch import sequential_reads, sequential_reads_active
+from server.core.hashing import hash_text
 from server.memory.app.pg_admission import ProjectionBehindError, wait_searchable
 from server.memory.app.search.telemetry import record_page
 from server.memory.app.set_chunks import set_chunk_identities
+from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.search_types import hit_row_key, is_shared_row
 from server.memory.store import pg_memory, read_your_writes_enabled
-from server.observability import pg_pipeline
+from server.observability import degradations, pg_pipeline
 from server.settings import settings
 
 if TYPE_CHECKING:
@@ -38,6 +40,7 @@ async def admit(
     owed: int = pg_memory.SEARCHED,
     *,
     stamps: bool = True,
+    parked: pg_memory.Parked | None = None,
 ) -> bool:
     """Whether the rest of the read goes sequentially, which the barrier's one statement
     decides: a revision of these namespaces (all the org's when None) still owes ClickHouse
@@ -46,13 +49,19 @@ async def admit(
     LOOM_PG_PROJECTION_WAIT_MS (and `cap_s`, a re-entrant pass's time left). A wait is
     recorded in `loom.pg.search_wait_ms` under the op the request invoked. The stamps are
     not read for a caller that reads sequentially anyway (`stamps=False`) or inside
-    `sequential_reads()`."""
+    `sequential_reads()`. With `parked` (a search's), the statement also looks for a
+    parked delivery of these namespaces owing one of `owed` (`pg_memory.Parked`): nothing
+    waits for it, so the search reads without its rows and its answer names
+    `memory.search: writes_parked` in `degraded`. A delivery waited for can park during
+    the wait, which then ends without it, so the namespaces waited for are probed again."""
     if not pg.enabled():
         return False
     window_s = 0.0
     if stamps and read_your_writes_enabled() and not sequential_reads_active():
         window_s = settings.ch_read_your_writes_window_s
-    seen = await pg_memory.barrier(org, namespaces, owed, window_s)
+    seen = await pg_memory.barrier(org, namespaces, owed, window_s, parked=parked)
+    if seen.parked:
+        _note_parked()
     if not seen.behind:
         return seen.fresh
     started = time.monotonic()
@@ -67,7 +76,17 @@ async def admit(
         pg_pipeline.record_search_wait("deadline", _ms_since(started))
         raise
     pg_pipeline.record_search_wait("passed", _ms_since(started))
+    if (
+        parked
+        and not seen.parked
+        and await pg_memory.parked_in(org, list(seen.behind), owed, parked)
+    ):
+        _note_parked()
     return True
+
+
+def _note_parked() -> None:
+    degradations.partial("memory.search", "writes_parked")
 
 
 def _ms_since(started: float) -> float:
@@ -142,6 +161,17 @@ def doc_version(h: Any) -> int:
     return int(h.version or h._row_version)
 
 
+def doc_sha256(h: Any) -> str:
+    """The content hash of the stored row a hit's text came from, which the head must
+    hold; '' where the leg read none, where it is no content hash, and for a hit showing
+    a chunk's passage, which the chunk is judged by. A hit read back from a parked page
+    has none here: the page keeps it as the hit's guidance digest (`search_pages._parked`)
+    and the page's head read drops a hit whose head holds another
+    (`guidance._head_holds_hit`)."""
+    sha = hash_text(h._row_content_sha256)
+    return sha if h._row_chunk is None and is_content_hash(sha) else ""
+
+
 async def stale_flags(org: str, namespace: str, hits: list[Any]) -> list[bool]:
     """For each hit, whether the authority no longer serves it; none without the
     Postgres authority."""
@@ -150,7 +180,12 @@ async def stale_flags(org: str, namespace: str, hits: list[Any]) -> list[bool]:
     judged = [_judged_by_authority(h) for h in hits]
     # A chunk made into its row's hit shows the chunk's type: its row is checked by any type.
     full = {
-        i: (*doc_key(h, namespace), "" if h._chunk_typed else h.memory_type, doc_version(h))
+        i: (
+            *doc_key(h, namespace),
+            "" if h._chunk_typed else h.memory_type,
+            doc_version(h),
+            doc_sha256(h),
+        )
         for i, h in enumerate(hits)
         if judged[i] and h._row_identity is not None
     }

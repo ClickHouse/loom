@@ -30,13 +30,13 @@ FRESH, STALE = "0f7f3f0e-5a4b-4c58-9d0f-6f1f6a2f1c01", "0f7f3f0e-5a4b-4c58-9d0f-
 SERVED_COPY = f"source-doc:{FRESH}:handbook.md"
 WITHHELD_COPY = f"source-doc:{STALE}:handbook.md"
 HELD = {
-    "kb/live.md": DocumentHead(20, SHA, "-", False),
-    "kb/deleted.md": DocumentHead(30, SHA, "-", True),
-    "kb/unhashed.md": DocumentHead(40, "", "-", False),
+    "kb/live.md": DocumentHead(20, SHA, "-", 1, False),
+    "kb/deleted.md": DocumentHead(30, SHA, "-", 1, True),
+    "kb/unhashed.md": DocumentHead(40, "", "-", 1, False),
     # One user's document under an address a shared reference names.
-    "kb/personal.md": DocumentHead(50, SHA, "u-7", False),
-    SERVED_COPY: DocumentHead(55, SHA, "-", False),
-    WITHHELD_COPY: DocumentHead(60, SHA, "-", False),
+    "kb/personal.md": DocumentHead(50, SHA, "u-7", 1, False),
+    SERVED_COPY: DocumentHead(55, SHA, "-", 1, False),
+    WITHHELD_COPY: DocumentHead(60, SHA, "-", 1, False),
 }
 
 

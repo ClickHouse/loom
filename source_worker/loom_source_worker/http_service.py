@@ -1,5 +1,6 @@
-"""Private HTTP callbacks for Loom's transient reads, an account's listing and search,
-connection enrollment and a person's own authorization."""
+"""Private HTTP callbacks for Loom's transient reads, an account's listing, search and
+capability report, a source's watch, connection enrollment and a person's own
+authorization."""
 
 from __future__ import annotations
 
@@ -17,12 +18,13 @@ from starlette.types import Message, Receive, Scope, Send
 
 from .authorization import AuthorizationService
 from .enrollment import AuthorizationOperation, EnrollmentGrant, EnrollmentService
-from .read_service import ReadFailure, ReadService
+from .read_service import MAX_WATCH_BODY_BYTES, InvalidBody, ReadFailure, ReadService
 
 _CACHE_HEADERS = {"Cache-Control": "no-store"}
 # Loom sends exactly this body to the enrollment route, and nothing else.
 _ENROLL_BODY = b"{}"
 _ENROLL_BODY_SECONDS = 5
+_WATCH_BODY_SECONDS = 5
 _STATUSES = {
     "denied": 403,
     "reconnect": 409,
@@ -104,6 +106,20 @@ def _listing_answer(service: ReadService) -> Callable[[str], _Answer]:
     return answer
 
 
+def _capabilities_answer(service: ReadService) -> Callable[[str], _Answer]:
+    @asynccontextmanager
+    async def answer(token: str) -> AsyncIterator[tuple[dict[str, Any], float]]:
+        async with service.admitted_capabilities(token) as (result, deadline):
+            body = {
+                "status": "ok",
+                "request_id": str(result.request_id),
+                "capabilities": result.report.model_dump(),
+            }
+            yield body, deadline
+
+    return answer
+
+
 class _ReadRoute:
     """One bodiless route that answers a grant. It holds the grant's slot until the
     answer is delivered and cancels the upstream request when Loom disconnects."""
@@ -152,16 +168,16 @@ class _ReadRoute:
                 await _error("unavailable", 503)(scope, receive, send)
 
 
-async def _enroll_body(receive: Receive) -> bytes | None:
-    """The request body, cut short once it is longer than Loom's, or None if the client
-    leaves first."""
+async def _body(receive: Receive, maximum: int) -> bytes | None:
+    """The request body, cut short once it is longer than `maximum`, or None if the
+    client leaves first."""
     body = bytearray()
     while True:
         message = await receive()
         if message["type"] != "http.request":
             return None
         body.extend(message.get("body", b""))
-        if len(body) > len(_ENROLL_BODY) or not message.get("more_body", False):
+        if len(body) > maximum or not message.get("more_body", False):
             return bytes(body)
 
 
@@ -189,7 +205,7 @@ class _EnrollRoute:
             async with self.service.admitted(auth[0][7:]) as grant:
                 try:
                     async with asyncio.timeout(_ENROLL_BODY_SECONDS):
-                        body = await _enroll_body(receive)
+                        body = await _body(receive, len(_ENROLL_BODY))
                 except TimeoutError:
                     body = b""
                 if body is None:
@@ -222,6 +238,71 @@ class _EnrollRoute:
                 if not task.done():
                     task.cancel()
             await asyncio.gather(result, disconnect, return_exceptions=True)
+
+
+def _watch_length(headers: list[str]) -> bool:
+    """Whether a request states one content length a watch body can have."""
+    return (
+        len(headers) == 1
+        and headers[0].isascii()
+        and headers[0].isdecimal()
+        and len(headers[0]) <= 6
+        and 2 <= int(headers[0]) <= MAX_WATCH_BODY_BYTES
+    )
+
+
+class _WatchRoute:
+    """Watch the resources one source names and answer what its server said changed.
+    It is the one route whose body carries data: the ids, whose digest the grant
+    signs. The call runs to its own deadline when the caller leaves, because the
+    upstream session it uses is shared by every source of the connection."""
+
+    def __init__(self, service: ReadService) -> None:
+        self.service = service
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        response = await self._answer(Request(scope, receive), receive)
+        if response is not None:
+            await response(scope, receive, send)
+
+    async def _answer(self, request: Request, receive: Receive) -> JSONResponse | None:
+        headers = request.headers
+        if (
+            request.url.query
+            or not _watch_length(headers.getlist("content-length"))
+            or headers.getlist("content-type") != ["application/json"]
+            or "transfer-encoding" in headers
+            or "content-encoding" in headers
+        ):
+            return _error("invalid", 400)
+        auth = headers.getlist("authorization")
+        if len(auth) != 1 or not auth[0].startswith("Bearer "):
+            return _error("denied", 403)
+        try:
+            async with asyncio.timeout(_WATCH_BODY_SECONDS):
+                body = await _body(receive, MAX_WATCH_BODY_BYTES)
+        except TimeoutError:
+            return _error("invalid", 400)
+        if body is None:
+            return None
+        try:
+            result = await self.service.admitted_watch(auth[0][7:], body)
+        except InvalidBody:
+            return _error("invalid", 400)
+        except ReadFailure as error:
+            return _error(error.code, _STATUSES[error.code])
+        except Exception:  # noqa: BLE001 — adapter failure text can expose credential data
+            return _error("unavailable", 503)
+        watched = result.watched
+        answer = {
+            "status": "ok",
+            "request_id": str(result.request_id),
+            "watching": watched.watching,
+            "resumed": watched.resumed,
+            "changed": list(watched.changed),
+            "list_changed": watched.list_changed,
+        }
+        return JSONResponse(answer, headers=_CACHE_HEADERS)
 
 
 class _AuthorizeRoute:
@@ -264,9 +345,9 @@ def create_app(
     enrollment: EnrollmentService | None = None,
     authorization: AuthorizationService | None = None,
 ) -> Starlette:
-    """Serve the read routes and the listing route, the enrollment route only with an
-    enrollment key, and the three authorization routes only when a profile carries an
-    authorization block."""
+    """Serve the read routes, the listing route, the capabilities route and the watch
+    route, the enrollment route only with an enrollment key, and the three
+    authorization routes only when a profile carries an authorization block."""
     routes = [
         Route("/v1/live", _ReadRoute(_read_answer(service, "live")), methods=["POST"], name="live"),
         Route(
@@ -277,6 +358,13 @@ def create_app(
         ),
         # One route serves a listing and a search: the grant names which.
         Route("/v1/list", _ReadRoute(_listing_answer(service)), methods=["POST"], name="list"),
+        Route(
+            "/v1/capabilities",
+            _ReadRoute(_capabilities_answer(service)),
+            methods=["POST"],
+            name="capabilities",
+        ),
+        Route("/v1/watch", _WatchRoute(service), methods=["POST"], name="watch"),
     ]
     if enrollment is not None:
         routes.append(

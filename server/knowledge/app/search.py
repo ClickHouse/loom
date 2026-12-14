@@ -92,6 +92,11 @@ class HybridSearchQuery:
     # A search at a past record time: the stamp bound the legs read the chunks live at,
     # in the one namespace of `namespaces`. None reads the chunks live now.
     record_ns: int | None = None
+    # The lexical leg ranks without reading rows: its hits are keys and scores
+    # (`ChunkHit.unread`), and the rows of the fused page are read once it is known
+    # (`search_legs.LegPools.read`). Set in process, by a fused search; no operation
+    # carries it.
+    rows_after_fusion: bool = False
 
 
 @dataclass(frozen=True)
@@ -135,6 +140,9 @@ class ChunkHit:
     stored_at: tuple[str, str] | None = None
     # The document's date (`dated_at`), on a hit of a search ordered by date; else None.
     dated_at: datetime | None = None
+    # A lexical hit of a fused search whose row is not read: it holds its key and its
+    # scores, no text, and an infinite distance unless a tie needed the exact one.
+    unread: bool = False
 
     @property
     def section(self) -> str:
@@ -144,6 +152,16 @@ class ChunkHit:
 RRF_K = 60.0
 
 
+def key_of(hit: ChunkHit) -> source_candidates.VersionKey:
+    """A hit's chunk key, its address and version: the key its row is read at."""
+    return (hit.namespace, hit.source_uri, hit.chunk_idx, hit.doc_version)
+
+
+def fused_order(hit: ChunkHit) -> tuple[float, float, str, str, int, int]:
+    """The order of a fused list: score descending, then distance, then the chunk key."""
+    return (-hit.score, hit.distance, *key_of(hit))
+
+
 def fuse_rrf(
     semantic: list[ChunkHit],
     lexical: list[ChunkHit],
@@ -151,29 +169,26 @@ def fuse_rrf(
     top_k: int,
     w_lex: float = 1.0,
     keyed: list[ChunkHit] | None = None,
-    by_version: bool = False,
 ) -> list[ChunkHit]:
     """Reciprocal-rank fusion of the legs: score = 1/(k + rank_sem) +
     w_lex/(k + rank_lex) + 1/(k + rank_key), k = 60, over the union of candidates.
     A hit present in one leg only takes that leg's term. Ties break on distance,
-    then on the chunk key, so the order is a function of the inputs. `by_version` keys
-    a chunk by its version too, so two versions read as live stay two candidates for a
-    check that keeps one (`pg_serving`), not one merged from both."""
+    then on the chunk key, so the order is a function of the inputs. A chunk is keyed
+    by its version too, so two versions read as live stay two candidates for the check
+    that keeps one (`pg_serving`), not one merged from both. A lexical hit ranked
+    without its row (`ChunkHit.unread`) that another leg returns takes that leg's row;
+    one no other leg returns stays unread, after the read hits of its score."""
     keyed = keyed or []
-
-    def chunk_key(h: ChunkHit) -> tuple[str, str, int, int]:
-        return (h.namespace, h.source_uri, h.chunk_idx, h.doc_version if by_version else 0)
-
-    by_key: dict[tuple[str, str, int, int], ChunkHit] = {}
+    by_key: dict[source_candidates.VersionKey, ChunkHit] = {}
     for h in [*semantic, *lexical, *keyed]:
-        key = chunk_key(h)
+        key = key_of(h)
         prev = by_key.get(key)
         if prev is None:
             by_key[key] = h
         else:
             # Merge: keep the smaller distance and the larger leg scores.
             by_key[key] = dataclasses.replace(
-                h,
+                prev if h.unread else h,
                 distance=min(prev.distance, h.distance),
                 section_path=prev.section_path or h.section_path,
                 lexical_score=max(prev.lexical_score, h.lexical_score),
@@ -181,8 +196,8 @@ def fuse_rrf(
                 keys_matched=prev.keys_matched or h.keys_matched,
             )
 
-    def rank(leg: list[ChunkHit]) -> dict[tuple[str, str, int, int], int]:
-        return {chunk_key(h): r + 1 for r, h in enumerate(leg)}
+    def rank(leg: list[ChunkHit]) -> dict[source_candidates.VersionKey, int]:
+        return {key_of(h): r + 1 for r, h in enumerate(leg)}
 
     sem_rank, lex_rank, key_rank = rank(semantic), rank(lexical), rank(keyed)
     fused: list[ChunkHit] = []
@@ -195,7 +210,7 @@ def fuse_rrf(
         if key in key_rank:
             score += 1.0 / (RRF_K + key_rank[key])
         fused.append(dataclasses.replace(h, score=score))
-    fused.sort(key=lambda h: (-h.score, h.distance, *chunk_key(h)))
+    fused.sort(key=fused_order)
     return fused[:top_k]
 
 
@@ -276,7 +291,7 @@ async def _scan(q: HybridSearchQuery, ch: _CHClient) -> list[ChunkHit]:
         WHERE {" AND ".join(where)}
         ORDER BY distance ASC
         LIMIT {{top_k:UInt32}}
-        {vector_search_settings(table="loom.chunks")}
+        {vector_search_settings(limit=q.top_k, table="loom.chunks")}
     """
     rows = await ch.query_all(sql, params=params, **lexical.text_index_settings(where))
     return [vector_hit(r, float(r["distance"])) for r in rows]
@@ -438,8 +453,10 @@ async def lexical_search(
     document length both counted in the words of the chunk's context and text) among
     the chunks in which a query token has a positive count, top-K by BM25 descending,
     then by distance, then by key (`lexical_leg.rank`). Each hit also carries its
-    cosine distance so fusion has both legs for every candidate. Returns [] when the
-    query has no tokens or the corpus statistics are cold (no avgdl yet)."""
+    cosine distance so fusion has both legs for every candidate; with
+    `q.rows_after_fusion` the hits are keys and scores in that order, and no row is
+    read. Returns [] when the query has no tokens or the corpus statistics are cold
+    (no avgdl yet)."""
     if not q.tokens or not q.idfs or len(q.idfs) != len(q.tokens) or q.avgdl <= 0:
         return []
     # Imported here: the leg's module reads this one's query, hit and filters.

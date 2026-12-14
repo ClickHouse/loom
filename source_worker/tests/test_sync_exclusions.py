@@ -45,7 +45,7 @@ async def test_an_excluded_id_is_not_reported_absent_or_gone() -> None:
     assert sorted(server.observed()) == [("old", "absent"), ("z", "gone")]
     assert sorted(server.copies) == ["a", "b", "x", "y"]
     assert report.listing == "complete" and report.retired == 2
-    assert report.counts == {**_NO_COUNTS, "listed": 1, "uploaded": 1}
+    assert report.counts == {**_NO_COUNTS, "listed": 1, "uploaded": 1, "absent": 1}
 
 
 async def test_an_excluded_id_spends_no_budget() -> None:

@@ -28,10 +28,14 @@ from tests.integration.test_cell_attach import (
     cell_clickhouse_databases as cell_clickhouse_databases,
 )
 
-# Its refresh writes an empty watermark row every minute even on an empty store, and
-# merges drop them, so its count never holds still. It folds only request rows of
-# loom.agent_events, which the counts require to stay empty.
-_UNCOUNTED = "loom_telemetry.sli_minute"
+# Each of these refreshes writes its marks every minute even on an empty store (a
+# migration seeds the cost rollup's first two), and merges fold them, so their count
+# never holds still. Keyed by the column and value of a mark; every other row counts.
+_MARKS = {
+    "loom.agent_cost_rollup_daily": ("org", ""),
+    "loom.agent_spend_hourly": ("scope", "w"),
+    "loom_telemetry.sli_minute": ("slo_class", ""),
+}
 
 
 async def _catalog(ch, conn):
@@ -46,12 +50,12 @@ async def _catalog(ch, conn):
     counts = {}
     for row in tables:
         name = ch_names.logical(row["database"]) + "." + row["name"]
-        if name == _UNCOUNTED:
-            continue
-        count = await ch.query_one(
-            "SELECT count() AS n FROM {db:Identifier}.{table:Identifier}",
-            {"db": row["database"], "table": row["name"]},
-        )
+        query = "SELECT count() AS n FROM {db:Identifier}.{table:Identifier}"
+        params = {"db": row["database"], "table": row["name"]}
+        if name in _MARKS:
+            query += " WHERE {column:Identifier} != {mark:String}"
+            params["column"], params["mark"] = _MARKS[name]
+        count = await ch.query_one(query, params)
         counts[name] = int(count["n"])
     relations = await conn.fetch(
         "SELECT n.nspname, c.relname FROM pg_class c "
@@ -79,6 +83,10 @@ async def _fixed_records(ch, conn):
             "SELECT * FROM loom._migrations ORDER BY filename, applied_at, applied_by, checksum"
         ),
         "ch_authority": await ch.query_all("SELECT * FROM loom.storage_authority"),
+        "ch_term_df": await ch.query_all("SELECT * FROM loom.code_term_df LIMIT 2"),
+        "ch_retention": await ch.query_all(
+            "SELECT * FROM loom.retention_tables ORDER BY table_name LIMIT 2"
+        ),
         "pg_migrations": [
             dict(row)
             for row in await conn.fetch("SELECT * FROM loom.pg_migrations ORDER BY filename")
@@ -144,7 +152,9 @@ async def _bootstrap(cell_clickhouse_databases, monkeypatch, tmp_path, dsn):
 
     conn = None
     previous_deployment = cell.deployment_id()
-    fixed_ch = {"loom._migrations", "loom.storage_authority"}
+    # A migration seeds loom.retention_tables with the usage events' default window.
+    initial_ch = {"loom._migrations", "loom.code_term_df", "loom.retention_tables"}
+    fixed_ch = initial_ch | {"loom.storage_authority"}
     fixed_pg = {"loom.pg_migrations", "loom.authority"}
     keys = tmp_path / "native-bootstrap"
     keys.mkdir(mode=0o700)
@@ -192,14 +202,31 @@ async def _bootstrap(cell_clickhouse_databases, monkeypatch, tmp_path, dsn):
         pg.expect_deployment(None)
         await ch.connect()
         conn = await asyncpg.connect(dsn)
+        # The term refresh writes a watermark even when both source tables are empty.
+        await ch.execute("SYSTEM REFRESH VIEW loom.code_term_df_refresh")
+        await ch.execute("SYSTEM WAIT VIEW loom.code_term_df_refresh")
         before_ch, before_pg = await _catalog(ch, conn)
-        _only_counts(before_ch, {"loom._migrations"})
+        _only_counts(before_ch, initial_ch)
+        assert before_ch["loom.code_term_df"] == before_ch["loom.retention_tables"] == 1
         _only_counts(before_pg, {"loom.pg_migrations"})
         assert before_pg["loom.pg_migrations"] > 0
         # This is the ordinary initializer, not hand-inserted authority or cell state.
         await boot.require_storage_authority(ch)
         fixed = await _fixed_records(ch, conn)
         assert len(fixed["ch_authority"]) == len(fixed["pg_authority"]) == 1
+        (watermark,) = fixed["ch_term_df"]
+        assert (watermark["org"], watermark["namespace"], watermark["df"], watermark["avgdl"]) == (
+            "",
+            "",
+            0,
+            0.0,
+        )
+        assert watermark["term"].isascii() and watermark["term"].isdecimal()
+        (retention,) = fixed["ch_retention"]
+        assert (retention["table_name"], retention["default_days"]) == (
+            "loom.memory_usage_events",
+            65535,
+        )
         authority = {
             key: fixed["ch_authority"][0][key] for key in ("authority", "epoch", "deployment_id")
         }

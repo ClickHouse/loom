@@ -2,11 +2,12 @@
 `knowledge.upsert`, each `knowledge.bulk_add` entry and `knowledge.ingest` store the two
 fields in the document's metadata, a write that omits one stores a document with none,
 `knowledge.update_metadata` keeps both, and a source's own sync writes its item's link
-and change time through the same fields."""
+and change time through the same fields and tags its documents with its repository."""
 
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import json
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -28,6 +29,7 @@ from server.knowledge.store import chunks as knowledge_repo
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import ingestions
 from server.memory.domain.provenance import pipeline_actor
+from tests.unit.source_claims_fake import claims as claims  # the fixture
 from tests.unit.test_document_row_builder import _capture_inserts, _doc, _FakeEmbedder
 
 LINK = "https://pages.example.com/page-1?tab=2"
@@ -47,17 +49,19 @@ WRITES = pytest.mark.parametrize(
 
 
 class _Store:
-    """The document and chunk rows a write inserts, over one stored document."""
+    """The document and chunk rows a write inserts, over one stored document: a read
+    answers the last row written, else `prior`."""
 
     def __init__(self, monkeypatch: pytest.MonkeyPatch, prior: Any = None) -> None:
         self.documents = _capture_inserts(monkeypatch)
         self.chunks: list[dict[str, Any]] = []
 
         async def get_one(*a: Any, **kw: Any) -> Any:
-            return prior
+            return documents_repo.DocumentRow(**self.documents[-1]) if self.documents else prior
 
         async def get_many(*a: Any, **kw: Any) -> Any:
-            return [prior] if prior is not None else []
+            head = await get_one()
+            return [head] if head is not None else []
 
         async def insert_chunks(batch: Any, *, ch: Any = None) -> int:
             self.chunks.extend(batch)
@@ -314,6 +318,34 @@ def test_a_native_source_document_carries_its_link_and_date(
     # A copy whose turn names the link itself keeps the one it named.
     named = _synced(monkeypatch, opaque, extra_metadata={"source_link": ""})
     assert named["source_link"] == ""
+
+
+@pytest.mark.parametrize(
+    ("trunk", "repo", "tagged"),
+    [
+        ("repo:trunk00001", "abcdef0123", ["repo:trunk00001"]),  # its trunk's tag wins
+        ("", "abcdef0123", ["repo:abcdef0123"]),
+        ("", "", []),
+    ],
+)
+def test_a_source_document_carries_its_trunks_repository_tag_else_its_repo_settings(
+    monkeypatch: pytest.MonkeyPatch, trunk: str, repo: str, tagged: list[str]
+) -> None:
+    store = _Store(monkeypatch)
+
+    async def free(_src: KnowledgeSource, _uri: str) -> bool:
+        return True
+
+    monkeypatch.setattr(source_sync, "_may_write", free)
+    monkeypatch.setattr(source_sync, "_repo_tag", lambda src: trunk)
+    src = dataclasses.replace(_source(), repo=repo)
+    with pipeline_actor(SYNC_WORKER_ACTOR):
+        asyncio.run(
+            source_sync.write_document(
+                src, {"id": "file-1", "name": "Plan"}, "doc-a", "body", ingested_format="markdown"
+            )
+        )
+    assert store.documents[-1]["tags"] == ["source-kind:design_doc", *tagged, "source:decks"]
 
 
 def test_an_erased_documents_write_requests_an_index_reset(

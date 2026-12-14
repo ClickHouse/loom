@@ -911,6 +911,23 @@ describe("LibraryPassages", () => {
     },
   );
 
+  // Fails when the page hides what ranked the lexical leg, names a method that ranked no
+  // namespace, drops the vector method beside it, or prints a word it has no label for.
+  it.each([
+    [{ lexical_methods: ["postings"] }, "Lexical search method: Postings."],
+    [{ lexical_methods: ["text"] }, "Lexical search method: Text."],
+    [{ lexical_methods: ["postings", "text"] }, "Lexical search method: Postings and Text."],
+    [{ lexical_methods: ["text", "a word a later server sends"] }, "Lexical search method: Text."],
+    [
+      { vector_methods: ["brute_force"], lexical_methods: ["postings"] },
+      "Vector search method: Brute force. Lexical search method: Postings.",
+    ],
+  ])("shows the lexical method: %j", async (ranked, label) => {
+    vi.mocked(searchKnowledge).mockResolvedValue({ results: [HIT], ...ranked });
+    await openAndFind("events");
+    await waitFor(() => expect(screen.getByRole("status").textContent).toBe(`The best passage. ${label}`));
+  });
+
   it("shows no label when nothing was found", async () => {
     vi.mocked(searchKnowledge).mockResolvedValue({ results: [], vector_methods: ["hnsw"] });
     await openAndFind("events");

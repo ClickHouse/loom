@@ -18,6 +18,7 @@ import { Recent } from "./views/Recent";
 import { Documents } from "./views/Documents";
 import { CodeView } from "./views/Code";
 import { Tasks } from "./views/Tasks";
+import { ReviewQueue } from "./views/admin/ReviewQueue";
 import { Sidebar } from "./layout/Sidebar";
 import { Header } from "./layout/Header";
 
@@ -147,8 +148,14 @@ const BUDGET: Record<string, { render: () => JSX.Element; view: View; allow: Rec
   Memories: {
     render: () => <Recent />,
     view: "memories",
-    // The header's Guide button reads the guide once.
-    allow: { "/v1/memory.list": 1, "/v1/conflicts.list": 1, "/v1/namespace.guide_get": 1 },
+    // The header's Guide button reads the guide once; the Out of date chip's count reads the
+    // out-of-date memories once (`memory.health` with `events_only`, no scan of the rows).
+    allow: {
+      "/v1/memory.list": 1,
+      "/v1/conflicts.list": 1,
+      "/v1/namespace.guide_get": 1,
+      "/v1/memory.health": 1,
+    },
   },
   Documents: {
     render: () => <Documents />,
@@ -176,6 +183,27 @@ const BUDGET: Record<string, { render: () => JSX.Element; view: View; allow: Rec
     render: () => <Tasks />,
     view: "tasks",
     allow: { "/v1/inbox.list": 1, "/v1/task.counts": 1, "/v1/task.list": 1 },
+  },
+  // The queue reads its rows and counts them fresh; the sidebar's badge takes that count
+  // instead of asking again. The restate flags are one audit read.
+  "Review queue + Sidebar": {
+    render: () => (
+      <>
+        <Sidebar />
+        <ReviewQueue />
+      </>
+    ),
+    view: "admin:review_queue",
+    allow: {
+      "/v1/conflicts.list": 2,
+      "/v1/audit.list": 1,
+      "/v1/learnings.list": 1,
+      "/v1/conflicts.allowlist_list": 1,
+      "/v1/memory.auto_retirements": 1,
+      "/v1/skill.list": 1,
+      "/v1/cost.budget_status": 1,
+      "/v1/agents.connected": 1,
+    },
   },
   "Sidebar + Header (every page)": {
     render: () => (

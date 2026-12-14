@@ -87,26 +87,43 @@ async def test_a_cached_failed_probe_is_noted_on_every_answer_that_serves_it() -
 
 
 @pytest.mark.asyncio
-async def test_a_failed_marks_read_lowers_the_constructor_answer_and_is_noted() -> None:
-    """The compiler tier's constructor bit is set and the stale marks cannot be read: the
-    answer is lowered for that call and says why."""
+@pytest.mark.parametrize("down", ["claim", "marks"])
+async def test_a_failed_claim_or_marks_read_lowers_the_constructor_answer(down: str) -> None:
+    """The cached probe saw the compiler tier's constructor claim, and the claim's row or
+    the stale marks cannot be read: the answer is lowered for that call and says why. The
+    next call, with the read back, answers from the claim again."""
     from server.code.app.index.scip_delta import STATE_SCIP_CTOR_CALLS
     from server.code.app.symbol import coverage
     from server.core.ttl_cache import clear_all
 
-    class _MarksDown:
+    class _ReadDown:
+        down = ""
+
         async def all_state(self, org: str, ns: str) -> dict[str, Any]:
             return {STATE_SCIP_CTOR_CALLS: {"value": "1"}}
 
-        async def scip_stale_sample(self, *_a: Any, **_k: Any) -> set[str]:
-            raise ConnectionError("replica gone")
+        async def get_state(self, org: str, ns: str, key: str) -> str:
+            if self.down == "claim":
+                raise ConnectionError("replica gone")
+            return "1" if key == STATE_SCIP_CTOR_CALLS else ""
 
+        async def scip_stale_sample(self, *_a: Any, **_k: Any) -> set[str]:
+            if self.down == "marks":
+                raise ConnectionError("replica gone")
+            return set()
+
+    repo = _ReadDown()
+    repo.down = down
     clear_all()
     try:
-        assert await coverage._ctor_edge_coverage(_MarksDown(), "o", "n") == (False, False)  # type: ignore[arg-type]
+        assert await coverage._ctor_edge_coverage(repo, "o", "n") == (False, False)  # type: ignore[arg-type]
         assert degradations.current() == [
             "code_index: constructor_coverage_unread (ConnectionError)"
         ]
+        repo.down = ""
+        degradations.begin()  # the next request
+        assert await coverage._ctor_edge_coverage(repo, "o", "n") == (True, False)  # type: ignore[arg-type]
+        assert degradations.current() == []
     finally:
         clear_all()
 

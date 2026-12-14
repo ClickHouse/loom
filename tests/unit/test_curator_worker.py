@@ -1311,7 +1311,8 @@ async def test_the_reports_write_no_usage_audit_or_receipt_row(
     await ch.insert("loom.sentinel", [{"n": 1}])
 
     found = await finding_counts.reports(ORG, "team")
-    # The three reports answered over the empty namespace: each rule that ran is 0.
+    # The three reports answered over the empty namespace: each rule that ran is 0. The
+    # org indexes no repository, so `event_stale` does not apply: no rule was skipped.
     assert found.rules_skipped == [] and found.complete
     assert {key.split(".")[0] for key in found.counts} == {"audit", "validate", "worklist"}
     assert set(found.counts.values()) == {0}
@@ -2038,3 +2039,116 @@ async def test_a_tick_reads_the_requests_of_the_last_day_alone(world: _World, st
     (row,) = world.ledger.requests("idle")
     assert (row["run_id"], row["status"]) == (stale["run_id"], "active")
     assert _state(world, row) == "expired"
+
+
+@pytest.mark.asyncio
+async def test_the_pass_row_holds_no_report_id_or_text(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Every viewer of the namespace reads the pass row, and it outlives the report: a
+    report's id, a word of it, its source id or its draft key in the row would show a
+    reporter's question to people the report is not served to, and keep it after the
+    reporter's erasure."""
+    from server.knowledge.app.report_questions import ReportQuestion
+    from server.memory.app import curator_questions
+
+    reports = [
+        ReportQuestion(f"REPORT-ID-{n}", f"REPORT-WORDS-{n} how do refunds work", datetime.now(UTC))
+        for n in range(codes.REPORT_QUESTIONS_A_PASS)
+    ]
+    asked = [curator_questions.of_report(report) for report in reports]
+
+    async def walk(org: str, namespace: str, began: float) -> curator_questions.Walk:
+        # A walk that found every report draftable, and a draft step that decided each.
+        walked = curator_questions.Walk(
+            decided=[(question.hash, codes.QUESTION_DRAFTABLE) for question in asked],
+            draftable=[(question, []) for question in asked],
+        )
+        for question in asked[:5]:
+            walked.record(question.hash, codes.QUESTION_DRAFTED, "f" * 12)
+        walked.record(asked[5].hash, codes.QUESTION_REPORT_CLOSED)
+        walked.record(asked[6].hash, codes.QUESTION_SENSITIVE_REPORT)
+        return walked
+
+    async def run_step(org: str, namespace: str, began: float) -> Any:
+        return curator_opinions.ModelWork()
+
+    monkeypatch.setattr(worker.curator_questions, "walk", walk)
+    monkeypatch.setattr(curator_opinions, "run_step", run_step)
+    world.modes = {"team": "assist"}
+    assert (await worker.run_pass())["passes"] == 1
+    (row,) = world.ledger.passes("team")
+
+    stored = row["metadata"]["questions"]
+    assert stored["counts"] == {
+        "draftable": 3,
+        "drafted": 5,
+        "report_closed": 1,
+        "sensitive_report": 1,
+    }
+    assert list(stored["by_hash"]) == [question.hash for question in asked]
+    assert set(stored) == {"counts", "by_hash", "shown"}
+    text = json.dumps(row["metadata"])
+    assert "REPORT-" not in text and "report:" not in text and "curator/report" not in text
+    for question in asked:
+        assert question.key.rsplit("/", 1)[-1] not in text
+    # The codes of a report are served with their titles, as every other code is.
+    served = curator_status._last_pass(
+        {**row, "started_at": run.UNIX_EPOCH, "metadata": run._dumps(row["metadata"])}
+    ).model_dump()["questions"]
+    titles = {question["code"]: (question["title"], question["count"]) for question in served}
+    assert titles["sensitive_report"] == ("The report's text reads as sensitive", 1)
+    assert titles["report_closed"] == ("The report is no longer open", 1)
+
+
+@pytest.mark.asyncio
+async def test_the_pass_row_counts_the_correction_step_in_codes_only(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when an `assist` pass does not store the correction step's count per code,
+    when a `findings` pass runs the step, when a pass an erasure reached keeps the
+    counts, when a step that raised loses the pass's row, or when the status serves a
+    code without its title."""
+    from server.memory.app import curator_corrections
+
+    stepped: list[tuple[str, int]] = []
+    counted = {"prepared": 1, "waiting": 3, "target_changed": 1}
+
+    async def run_step(org: str, namespace: str, began: float) -> Any:
+        return curator_opinions.ModelWork()
+
+    async def corrected(
+        org: str, namespace: str, began: float, started_s: int, work: Any
+    ) -> curator_corrections.CorrectionWork:
+        stepped.append((namespace, started_s))
+        if namespace == "raising":
+            raise RuntimeError("the reports were not read")
+        return curator_corrections.CorrectionWork(dict(counted))
+
+    monkeypatch.setattr(curator_opinions, "run_step", run_step)
+    monkeypatch.setattr(curator_corrections, "run_step", corrected)
+    world.modes = {"team": "assist", "counted": "findings", "erased": "assist", "raising": "assist"}
+    world.erasing = {"erased"}
+    done = await worker.run_pass()
+    assert (done["passes"], done["failed"]) == (4, 0)
+    rows = {name: world.ledger.passes(name)[0] for name in world.modes}
+
+    assert rows["team"]["metadata"]["corrections"] == {"counts": counted}
+    for name in ("counted", "erased", "raising"):
+        assert "corrections" not in rows[name]["metadata"], name
+    assert rows["raising"]["metadata"]["outcome"] == "ok"
+    assert sorted(name for name, _ in stepped) == ["erased", "raising", "team"]
+    # The step is given the second the pass row was opened at: its corrections name it.
+    assert all(started_s > 0 for _, started_s in stepped)
+    served = curator_status._last_pass(
+        {
+            **rows["team"],
+            "started_at": run.UNIX_EPOCH,
+            "metadata": run._dumps(rows["team"]["metadata"]),
+        }
+    ).model_dump()["corrections"]
+    assert served == [
+        {"code": "prepared", "title": "A correction was prepared", "count": 1},
+        {"code": "waiting", "title": codes.CORRECTION_TITLES["waiting"], "count": 3},
+        {"code": "target_changed", "title": "target_changed", "count": 1},
+    ]

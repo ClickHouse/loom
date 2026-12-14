@@ -253,12 +253,11 @@ def test_plugin_hook_fixture_scorer_and_replay() -> None:
     fx = plugin.load_hook_fixture()
     perfect = [{"id": c["id"], "reason": c["expect"]} for c in fx["cases"]]
     s = plugin.score_hook_decisions(fx, perfect)
-    assert s["fidelity"] == 1.0 and s["n"] == len(fx["cases"]) == 12
+    assert s["fidelity"] == 1.0 and s["n"] == len(fx["cases"]) == 10
     broken = perfect[:-1] + [{"id": perfect[-1]["id"], "reason": "hit"}]
     s2 = plugin.score_hook_decisions(fx, broken)
     assert (
-        s2["fidelity"] == pytest.approx(11 / 12)
-        and s2["mismatches"][0]["expected"] == "not_indexed"
+        s2["fidelity"] == pytest.approx(9 / 10) and s2["mismatches"][0]["expected"] == "not_indexed"
     )
     rp = plugin.replay_fixture()
     m = plugin.replay_metrics(rp["cells"])
@@ -713,7 +712,7 @@ def test_erase_namespaces_goes_through_bench_namespaces_and_skips_external_backe
     assert asyncio.run(_common.erase_namespaces(ok, ["b", "a", "a"])) == 2
     op, body = ok.calls[0]
     assert op == "erasure.request" and body["external"] is False and body["org"] == "o"
-    assert json.loads(body["scope_value"]) == {"namespaces": ["a", "b"], "purge": True}
+    assert json.loads(body["scope_value"]) == {"namespaces": ["a", "b"]}
     refused = _FakeClient({"erasure.request": [RuntimeError("AUTH_INSUFFICIENT")]})
     refused.org = "o"
     assert asyncio.run(_common.erase_namespaces(refused, ["a"])) == 0

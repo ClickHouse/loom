@@ -1,0 +1,663 @@
+"""The statements of parse records and anchors, run as real SQL on clickhouse-local: a
+row written comes back with every field, reads are bounded by code namespace and see
+the latest version, a read's bound drops tombstones first, a glob's RE2 is matched
+against the index's paths, the globs a write stores are found from a path by their
+buckets, a user's erasure deletes their keys whole, and a re-verified namespace or user
+erasure keeps what was written since its census."""
+
+from __future__ import annotations
+
+import dataclasses
+import hashlib
+import json
+from collections.abc import Sequence
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from server.cli import hygiene
+from server.code.app.repo_scope import AnchorTarget, Repository
+from server.code.domain.anchor_globs import buckets, compile_glob, matches
+from server.code.domain.index import repo_documents
+from server.code.store.index import CodeRepo
+from server.erasure.store import steps_living_documents as living_steps
+from server.knowledge.app import anchor_reconcile, anchoring
+from server.knowledge.domain import anchor_grammar
+from server.knowledge.domain.anchor_grammar import AnchorRules, AnchorWarning, RepoAnchorOptions
+from server.knowledge.domain.anchor_plan import plan, to_resolve
+from server.knowledge.domain.anchor_rows import AnchorRow, anchor_row, version_ns
+from server.knowledge.domain.frontmatter import read_frontmatter
+from server.knowledge.store import document_anchors, document_parses
+from server.knowledge.store.document_parses import ParseRow
+from server.knowledge.store.documents import DocumentRow
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
+
+pytestmark = [
+    pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed"),
+    pytest.mark.document_anchors,
+]
+
+AT = datetime(2026, 1, 5, 12, 0, 0, 123000)  # naive UTC, as the write path takes it
+HEAD = "c" * 40
+BILLING = Repository("0123456789", "acme/billing", "acme-billing")
+# The read that finds the anchors covering a path: point ranges at the path and at each
+# bucket a covering glob is stored at, then RE2 for the `#regex:` rows. Inside the lambda
+# each file is a column, the haystack shape `match` takes with a column pattern.
+COVERING = """
+SELECT namespace, source_uri, section_key, section_path, anchor_key, channel, kind, declared,
+       path, qualified_name, start_line, end_line, state, glob_class, glob_rank, tracks,
+       cited_names
+FROM loom.document_anchors FINAL
+WHERE org = {org:String}
+  AND code_namespace = {cns:String}
+  AND (path IN {paths:Array(String)}
+       OR (path, qualified_name) IN {points:Array(Tuple(String, String))})
+  AND namespace IN {scope:Array(String)}
+  AND tombstoned_at IS NULL
+  AND resolvable = 1
+  AND (glob_class != 'regex' OR arrayExists(f -> match(f, glob_re2), {files:Array(String)}))
+ORDER BY kind, glob_rank DESC
+LIMIT {limit:UInt32}
+"""
+TEXT = (
+    "---\npaths: [src/billing.py]\nowner: ada\nreplaces: doc://old.md\nloom-check: true\n---\n"
+    "# Guide\n\n## Billing\n\n<!-- loom:covers #charge -->\n\nCall `charge`.\n"
+)
+
+
+class _TypedCH(KeptCH):
+    """KeptCH whose inserts read each row by its table's column types, as the driver
+    sends them: inferred from JSON, a `Map` column's object reads as a tuple."""
+
+    async def insert(self, table: str, rows: list[dict[str, Any]], *_: Any, **__: Any) -> None:
+        described = await self.query_all(f"DESCRIBE TABLE {table}")
+        types = {str(c["name"]): str(c["type"]) for c in described}
+        for r in rows:
+            cols = ", ".join(r)
+            structure = ", ".join(f"{c} {types[c]}" for c in r).replace("'", "\\'")
+            data = json.dumps(r, default=str)
+            await self.execute(
+                f"INSERT INTO {table} ({cols})"
+                f" SELECT {cols} FROM format(JSONEachRow, '{structure}', $${data}$$)"
+                # a Python tuple, named or not, is a JSON array
+                " SETTINGS input_format_json_named_tuples_as_objects = 0"
+            )
+
+
+@pytest.fixture
+def ch(tmp_path: Path) -> KeptCH:
+    return _TypedCH(
+        tmp_path,
+        *(ddl(t) for t in ("document_parses", "document_anchors", "code_files")),
+        *(ddl(t) for t in ("document_open_marks", "document_marks", "document_mark_events")),
+        *(ddl(t) for t in ("code_index_state", "document_rules")),
+    )
+
+
+def _record(source_uri: str = "doc://guide.md", user_id: str = "ada") -> ParseRow:
+    doc = DocumentRow(
+        org="acme",
+        namespace="docs",
+        source_uri=source_uri,
+        doc_id="d1",
+        title="Guide",
+        content=TEXT,
+        version=7,
+        revision=3,
+        ingested_at=AT,
+        content_sha256=hashlib.sha256(TEXT.encode()).hexdigest(),
+        user_id=user_id,
+        actor=f"user:{user_id}",
+    )
+    parsed = anchor_grammar.parse_document(
+        text=TEXT,
+        frontmatter=read_frontmatter(TEXT),
+        source_uri=source_uri,
+        tags=[],
+        trunk_repo="0123456789",
+        frontmatter_repo_id="",
+        repo_path="",
+        rules=AnchorRules(),
+        document_flag_off=False,
+        previous_sections=[],
+    )
+    warnings = [
+        AnchorWarning("symbol_unresolved", "#charge", "inline", "Billing", f"not_found@{HEAD}")
+    ]
+    return anchoring.record_of(
+        doc,
+        parsed,
+        AnchorRules(repos={"0123456789": RepoAnchorOptions()}),
+        warnings,
+        writer=doc.actor,
+        at=AT,
+        rec=None,
+        auto_anchors=True,
+    )
+
+
+def _anchor(
+    key: str = "a1",
+    *,
+    code_namespace: str = "acme-billing",
+    user_id: str = "ada",
+    version: int = 1,
+    **fields: object,
+) -> AnchorRow:
+    identity = {
+        "org": "acme",
+        "namespace": "docs",
+        "source_uri": "doc://guide.md",
+        "agent": "writer",
+        "user_id": user_id,
+        "session_id": "s1",
+        "actor": f"user:{user_id}",
+    }
+    columns: dict[str, object] = {
+        "anchor_key": key,
+        "section_key": "billing",
+        "section_path": ["Guide", "Billing"],
+        "section_sha256": "f" * 64,
+        "channel": "inline",
+        "kind": "symbol",
+        "declared": "#charge",
+        "repo_id": "0123456789",
+        "code_namespace": code_namespace,
+        "path": "src/billing.py",
+        "qualified_name": "charge",
+        "start_line": 3,
+        "end_line": 9,
+        "state": "fresh",
+        "tracks": 1,
+        "cited_names": ["refund"],
+        "def_kind": "container",
+        "checked_commit": HEAD,
+        "checked_path": "src/billing.py",
+        "anchored_commit": HEAD,
+        "anchored_path": "src/billing.py",
+        "anchored_name": "charge",
+        "checked_at": AT,
+    }
+    return anchor_row(identity, version=version, **(columns | fields))
+
+
+async def test_a_parse_record_comes_back_with_every_field(ch: KeptCH) -> None:
+    written = _record()
+    await document_parses.insert([written], ch=ch)  # type: ignore[arg-type]
+    read = await document_parses.records("acme", "docs", ["doc://guide.md"], ch=ch)  # type: ignore[arg-type]
+    assert read["doc://guide.md"] == written
+    assert read["doc://guide.md"]["sections"][1].path == ["Guide", "Billing"]
+
+
+async def test_an_anchor_row_comes_back_with_every_field(ch: KeptCH) -> None:
+    written = _anchor()
+    await document_anchors.insert([written], ch=ch)  # type: ignore[arg-type]
+    found = await document_anchors.for_documents(
+        "acme",
+        "docs",
+        ["doc://guide.md"],
+        code_namespaces=["", "acme-billing"],
+        ch=ch,  # type: ignore[arg-type]
+    )
+    assert found == {"doc://guide.md": [written]}
+
+
+async def test_anchor_reads_are_bounded_by_code_namespace_and_see_the_latest_version(
+    ch: KeptCH,
+) -> None:
+    await document_anchors.insert(  # type: ignore[arg-type]
+        [
+            _anchor("a1", version=1),
+            _anchor("a1", version=2, state="missing"),
+            _anchor("a2", code_namespace=""),
+            _anchor("a3", code_namespace="acme-other"),
+            _anchor("a4", version=5, tombstoned_at=AT),
+        ],
+        ch=ch,
+    )
+
+    async def keys(cns: list[str], *, with_tombstones: bool = True) -> list[tuple[str, str]]:
+        found = await document_anchors.for_documents(
+            "acme",
+            "docs",
+            ["doc://guide.md"],
+            code_namespaces=cns,
+            with_tombstones=with_tombstones,
+            ch=ch,  # type: ignore[arg-type]
+        )
+        return sorted((r["anchor_key"], r["state"]) for r in found.get("doc://guide.md", []))
+
+    assert await keys(["", "acme-billing"]) == [("a1", "missing"), ("a2", "fresh"), ("a4", "fresh")]
+    assert await keys(["", "acme-billing"], with_tombstones=False) == [
+        ("a1", "missing"),
+        ("a2", "fresh"),
+    ]
+    assert await keys([""]) == [("a2", "fresh")]
+    assert await keys([]) == []
+
+
+async def test_the_read_bound_drops_tombstones_before_live_rows(
+    ch: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A document whose sections churn gains tombstoned keys: past the bound, the read
+    still holds every live row, here one whose key sorts after every tombstone's."""
+    monkeypatch.setattr(document_anchors, "_ROWS_PER_DOCUMENT", 2)
+    tombstones = [_anchor(f"t{i}", path="src/a.py", tombstoned_at=AT) for i in range(3)]
+    await document_anchors.insert([*tombstones, _anchor("live", path="src/z.py")], ch=ch)  # type: ignore[arg-type]
+    # one part, read in key order: unordered, the bound would keep two tombstones
+    await ch.execute("OPTIMIZE TABLE loom.document_anchors FINAL")
+    found = await document_anchors.for_documents(
+        "acme",
+        "docs",
+        ["doc://guide.md"],
+        code_namespaces=["acme-billing"],
+        ch=ch,  # type: ignore[arg-type]
+    )
+    rows = found["doc://guide.md"]
+    assert len(rows) == 2
+    assert [r["anchor_key"] for r in rows if r["tombstoned_at"] is None] == ["live"]
+
+
+async def test_page_warning_counts_are_of_live_records(ch: KeptCH) -> None:
+    """Fails when a tombstoned record counts, a page that does not read the counts gets
+    any, or a bound among the warnings is not handed over with the record's scope."""
+    bound = AnchorWarning("limit_exceeded", "", "automatic", "Billing", "automatic:16/17")
+    live = _record()
+    live["anchor_warnings"] = json.dumps([*json.loads(live["anchor_warnings"]), bound.as_json()])
+    gone = {**_record("doc://gone.md"), "tombstoned_at": AT, "version": 10**18}
+    await document_parses.insert([live, gone], ch=ch)  # type: ignore[arg-type,list-item]
+    heads = {
+        ("docs", uri): (live["content_sha256"], 7) for uri in ("doc://guide.md", "doc://gone.md")
+    }
+    key = ("docs", "doc://guide.md")
+    for warnings, counts in ((True, {key: 2}), (False, {})):
+        page = await document_parses.page_parses(
+            "acme",
+            heads,
+            warnings=warnings,
+            ch=ch,  # type: ignore[arg-type]
+        )
+        assert page.anchor_warnings == counts
+        assert page.properties == {key: live["properties"]}
+        held = {
+            k: ([json.loads(w) for w in b.warnings], b.repo_ids) for k, b in page.bounds.items()
+        }
+        assert held == ({key: ([bound.as_json()], live["repo_ids"])} if warnings else {})
+
+
+async def test_glob_hits_match_each_glob_against_the_paths_under_its_prefix(ch: KeptCH) -> None:
+    paths = ["src/a/x.ts", "src/c/y.ts", "lib/z.py", "docs/old.md"]
+    values = ", ".join(f"('acme', 'acme-billing', '{p}')" for p in paths)
+    await ch.execute(f"INSERT INTO loom.code_files (org, namespace, path) VALUES {values}")
+    await ch.execute(
+        "INSERT INTO loom.code_files (org, namespace, path, tombstoned_at)"
+        " VALUES ('acme', 'acme-billing', 'docs/gone.md', now())"
+    )
+    globs = [
+        compile_glob(g) for g in ("src/{a,b}/*.ts", "src/{d,e}/*.ts", "**/*.py", "docs/gone.md")
+    ]
+    assert globs[0].cls == "regex"
+    hits = await CodeRepo(ch).glob_hits(  # type: ignore[arg-type]
+        "acme", "acme-billing", [(g.prefix, g.re2) for g in globs]
+    )
+    assert hits == {0, 2}
+    prefixed = await CodeRepo(
+        ch
+    ).glob_hits(  # type: ignore[arg-type]
+        "acme", "acme-billing", [(g.prefix, g.re2) for g in globs[:2]]
+    )
+    assert prefixed == {0}
+
+
+async def _glob_rows(globs: Sequence[str]) -> list[AnchorRow]:
+    """The rows a write stores for `globs` declared in a document's frontmatter, in a
+    repository not indexed yet: where a glob is stored does not depend on the index."""
+    text = "---\nglobs: [" + ", ".join(f"'{g}'" for g in globs) + "]\n---\n# Globs\n"
+    doc = DocumentRow(
+        org="acme",
+        namespace="docs",
+        source_uri="doc://globs.md",
+        doc_id="d2",
+        title="Globs",
+        content=text,
+        version=1,
+        ingested_at=AT,
+        content_sha256=hashlib.sha256(text.encode()).hexdigest(),
+        user_id="ada",
+        actor="user:ada",
+    )
+    parsed = anchor_grammar.parse_document(
+        text=text,
+        frontmatter=read_frontmatter(text),
+        source_uri=doc.source_uri,
+        tags=[],
+        trunk_repo=BILLING.repo_id,
+        frontmatter_repo_id="",
+        repo_path="",
+        rules=AnchorRules(),
+        document_flag_off=False,
+        previous_sections=[],
+    )
+    target = AnchorTarget(BILLING, "", "", repo_documents.Options())
+    inp = anchoring._plan_input(
+        doc, parsed, [], None, AnchorRules(), {}, doc.actor, frozenset(), prior=None
+    )
+    need = to_resolve(inp)
+    resolved = await anchoring.resolve_anchors(
+        "acme",
+        parsed,
+        parsed.explicit,
+        heads={},
+        readable={BILLING.repo_id},
+        targets={BILLING.repo_id: target},
+        need=need,
+    )
+    return list(plan(inp, need, resolved.rows, at=AT).rows)
+
+
+async def test_the_globs_a_write_stores_are_found_from_a_path_by_their_buckets(
+    ch: KeptCH,
+) -> None:
+    """A path finds every stored glob that matches it, and no other: the subtree, ext,
+    basename and all classes by their bucket alone, a regex one by RE2 as well."""
+    globs = [
+        "src/**",
+        "**/*.ts",
+        "src/**/*.test.ts",
+        "**",
+        "src/{a,b}/*.ts",
+        "**/Makefile",
+        "lib/*.py",
+        "docs/",
+    ]
+    rows = await _glob_rows(globs)
+    assert sorted({r["glob_class"] for r in rows}) == ["all", "basename", "ext", "regex", "subtree"]
+    await document_anchors.insert(rows, ch=ch)  # type: ignore[arg-type]
+    for path in (
+        "src/a/x.ts",
+        "src/c/y.test.ts",
+        "lib/z.py",
+        "lib/deep/z.py",
+        "tools/Makefile",
+        "docs/guide.md",
+    ):
+        found = await ch.query_all(
+            COVERING,
+            {
+                "org": "acme",
+                "cns": BILLING.code_namespace,
+                "paths": [path],
+                "points": buckets(path),
+                "scope": ["docs"],
+                "files": [path],
+                "limit": 2_000,
+            },
+        )
+        assert {r["declared"] for r in found} == {
+            g for g in globs if matches(compile_glob(g), path)
+        }, path
+
+
+async def test_a_users_erasure_deletes_their_keys_whole(ch: KeptCH) -> None:
+    """bob versioned a key Émile wrote: deleting only Émile's version would let FINAL
+    serve his again, so the key goes whole. bob's own key stays. Émile's rows keep the
+    user id as the token spelled it, `É` included; the step matches it lower-cased."""
+    await document_anchors.insert(  # type: ignore[arg-type]
+        [
+            _anchor("a1", user_id="Émile", version=1),
+            _anchor("a1", user_id="bob", version=2),
+            _anchor("b1", user_id="bob", version=1),
+        ],
+        ch=ch,
+    )
+    await document_parses.insert(  # type: ignore[arg-type]
+        [_record("doc://guide.md", "Émile"), _record("doc://other.md", "bob")], ch=ch
+    )
+    cut = datetime(2100, 1, 1)
+    assert (
+        await living_steps.count_before(
+            "acme",
+            "user",
+            "Émile",
+            spellings=["émile"],
+            verified_at=cut,
+            ch=ch,  # type: ignore[arg-type]
+        )
+        == 2
+    )
+    deleted, touched = await living_steps.delete_by_user("acme", ["émile"], ch=ch)  # type: ignore[arg-type]
+    assert deleted == 3
+    assert touched == {("docs", "doc://guide.md")}
+    left = await ch.query_all("SELECT anchor_key, user_id FROM loom.document_anchors ORDER BY ALL")
+    assert left == [{"anchor_key": "b1", "user_id": "bob"}]
+    parses = await ch.query_all("SELECT source_uri FROM loom.document_parses")
+    assert parses == [{"source_uri": "doc://other.md"}]
+    assert (
+        await living_steps.count_before(
+            "acme",
+            "user",
+            "Émile",
+            spellings=["émile"],
+            verified_at=cut,
+            ch=ch,  # type: ignore[arg-type]
+        )
+        == 0
+    )
+
+
+async def test_a_namespaces_erasure_deletes_its_rows(ch: KeptCH) -> None:
+    await document_anchors.insert([_anchor("a1")], ch=ch)  # type: ignore[arg-type]
+    await document_parses.insert([_record()], ch=ch)  # type: ignore[arg-type]
+    assert await living_steps.delete_by_namespace("acme", "docs", ch=ch) == 2  # type: ignore[arg-type]
+    assert (
+        await living_steps.count_before(
+            "acme",
+            "namespace",
+            "docs",
+            spellings=[],
+            verified_at=datetime(2100, 1, 1),
+            ch=ch,  # type: ignore[arg-type]
+        )
+        == 0
+    )
+
+
+async def test_re_verify_keeps_what_a_namespace_wrote_since_the_census(ch: KeptCH) -> None:
+    """A namespace written again after an erasure that missed these tables: the repair
+    deletes what is older than the census and keeps the documents written since, and of
+    a key written on both sides of it the newer version."""
+    cut = datetime(2026, 1, 5, 12, 0)
+    before = version_ns(cut - timedelta(hours=1))
+    after = version_ns(cut + timedelta(hours=1))
+    await document_anchors.insert(  # type: ignore[arg-type]
+        [
+            _anchor("a1", version=before),
+            _anchor("a1", version=after, state="missing"),
+            _anchor("b1", version=after),
+            _anchor("c1", version=before),
+        ],
+        ch=ch,
+    )
+    await document_parses.insert(  # type: ignore[arg-type]
+        [
+            {**_record("doc://erased.md"), "version": before},
+            {**_record("doc://since.md"), "version": after},
+        ],
+        ch=ch,
+    )
+    left = await hygiene._living_documents_left(
+        ch, {"org": "acme", "id": "e1"}, "namespace", "docs", [], cut, resume=True
+    )
+    assert left == 0
+    anchors = await ch.query_all("SELECT anchor_key, state FROM loom.document_anchors ORDER BY ALL")
+    assert anchors == [
+        {"anchor_key": "a1", "state": "missing"},
+        {"anchor_key": "b1", "state": "fresh"},
+    ]
+    parses = await ch.query_all("SELECT source_uri FROM loom.document_parses")
+    assert parses == [{"source_uri": "doc://since.md"}]
+
+
+async def test_re_verify_keeps_what_was_written_since_a_users_census(
+    ch: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A user erased by a build that missed these tables: each key holding a version of
+    theirs from before the census loses every version from before it, another writer's
+    older one included, and keeps what anyone wrote since; a key only someone else wrote
+    stays. The documents touched are handed to the reconcile to parse again."""
+    focused: list[Any] = []
+
+    async def focus(org: str, *, documents: Any, live_only: bool = False) -> None:
+        focused.append((org, list(documents), live_only))
+
+    monkeypatch.setattr(anchor_reconcile, "focus", focus)
+    cut = datetime(2026, 1, 5, 12, 0)
+    before = version_ns(cut - timedelta(hours=1))
+    after = version_ns(cut + timedelta(hours=1))
+    await document_anchors.insert(  # type: ignore[arg-type]
+        [
+            _anchor("a1", user_id="alice", version=before),
+            _anchor("a1", user_id="bob", version=after, state="missing"),
+            _anchor("b1", user_id="alice", version=after),
+            _anchor("c1", user_id="bob", version=before - 1),
+            _anchor("c1", user_id="alice", version=before),
+            _anchor("d1", user_id="bob", version=before),
+        ],
+        ch=ch,
+    )
+    await document_parses.insert(  # type: ignore[arg-type]
+        [
+            {**_record("doc://erased.md", "alice"), "version": before},
+            {**_record("doc://since.md", "alice"), "version": after},
+        ],
+        ch=ch,
+    )
+    left = await hygiene._living_documents_left(
+        ch, {"org": "acme", "id": "e1"}, "user_id", "alice", ["alice"], cut, resume=True
+    )
+    assert left == 0
+    anchors = await ch.query_all(
+        "SELECT anchor_key, user_id, state FROM loom.document_anchors ORDER BY ALL"
+    )
+    assert anchors == [
+        {"anchor_key": "a1", "user_id": "bob", "state": "missing"},
+        {"anchor_key": "b1", "user_id": "alice", "state": "fresh"},
+        {"anchor_key": "d1", "user_id": "bob", "state": "fresh"},
+    ]
+    parses = await ch.query_all("SELECT source_uri FROM loom.document_parses")
+    assert parses == [{"source_uri": "doc://since.md"}]
+    assert focused == [("acme", [("docs", "doc://erased.md"), ("docs", "doc://guide.md")], True)]
+
+
+async def test_a_users_erasure_blanks_each_of_their_names_in_the_anchor_rules(
+    ch: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each rewritten column reads the stored row, not a column the same rewrite blanks:
+    the agent and session go with the user's id, the client with the setter's name.
+    Another user's row loses only the user's name as its setter. The setters are stamped
+    as a write stamps them, from a token whose subject keeps its case."""
+    from server.memory.app import provenance
+
+    def stamped(actor: str) -> str:
+        monkeypatch.setattr(provenance, "writer_actor", lambda: actor)
+        return provenance.setter_actor()
+
+    person, account = stamped("human:Alice"), stamped("process:ALICE")
+    rows = [
+        {
+            "org": "acme",
+            "namespace": namespace,
+            "agent": "agent:bot",
+            "user_id": user,
+            "session_id": "s1",
+            "auto_anchors_set_by": account,
+            "auto_anchors_channel": "cli",
+            "updated_by": updated_by,
+            "version": 1,
+        }
+        for namespace, user, updated_by in (("docs", "Alice", person), ("ops", "bob", "human:bob"))
+    ]
+    await ch.insert("loom.document_rules", rows)
+    options = repo_documents.Options(
+        auto_anchors=False, auto_anchors_set_by=person, auto_anchors_channel="cli"
+    )
+    await ch.insert(
+        "loom.code_index_state",
+        [
+            {
+                "org": "acme",
+                "namespace": "acme-billing",
+                "state_key": repo_documents.STATE_KEY,
+                "state_value": "on",
+                "detail": options.detail(),
+                "version": 1,
+            }
+        ],
+    )
+    await living_steps.delete_by_user("acme", ["alice"], ch=ch)  # type: ignore[arg-type]
+    names = "agent, user_id, session_id, auto_anchors_set_by, auto_anchors_channel, updated_by"
+    left = await ch.query_all(
+        f"SELECT namespace, {names} FROM loom.document_rules FINAL ORDER BY namespace"
+    )
+    assert left == [
+        {
+            "namespace": "docs",
+            "agent": "-",
+            "user_id": "-",
+            "session_id": "-",
+            "auto_anchors_set_by": "",
+            "auto_anchors_channel": "",
+            "updated_by": "",
+        },
+        {
+            "namespace": "ops",
+            "agent": "agent:bot",
+            "user_id": "bob",
+            "session_id": "s1",
+            "auto_anchors_set_by": "",
+            "auto_anchors_channel": "",
+            "updated_by": "human:bob",
+        },
+    ]
+    (repo,) = await ch.query_all("SELECT detail FROM loom.code_index_state FINAL")
+    scrubbed = repo_documents.parse(repo["detail"])
+    assert scrubbed == dataclasses.replace(options, auto_anchors_set_by="", auto_anchors_channel="")
+
+
+async def test_a_repositorys_open_marks_are_read_page_after_page(
+    ch: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.knowledge.store import document_marks
+
+    monkeypatch.setattr(document_marks, "_REPO_OPEN_PAGE", 2)
+
+    def mark(namespace: str, uri: str, repo_id: str, **fields: Any) -> dict[str, Any]:
+        return {
+            "org": "acme",
+            "namespace": namespace,
+            "source_uri": uri,
+            "section_key": "s1",
+            "cause": "code",
+            "mark_id": "6f1c3a4e-1b2c-4d5e-8f90-123456789abc",
+            "repo_ids": [repo_id],
+            "worst_state": "changed",
+            "opened_at": AT,
+            "changed_at": AT,
+            "version": 1,
+            **fields,
+        }
+
+    await ch.insert(
+        document_marks.OPEN,
+        [
+            mark("docs", "doc://a.md", "r1"),
+            mark("docs", "doc://b.md", "r1"),
+            mark("ops", "doc://c.md", "r1"),
+            mark("ops", "doc://d.md", "r2"),
+            mark("ops", "doc://e.md", "r1", tombstoned_at=AT),
+        ],
+    )
+    pages = [p async for p in document_marks.open_key_pages("acme", "r1", ch=ch)]  # type: ignore[arg-type]
+    assert pages == [[("docs", "doc://a.md"), ("docs", "doc://b.md")], [("ops", "doc://c.md")]]

@@ -532,13 +532,26 @@ async def _update(c: httpx.AsyncClient, ns: str, key: str, tag: str) -> str | No
     return None
 
 
-async def _label_while_updating(
-    control_plane_url: str, mint_test_token, ns: str, *, keys: list[str], raced: list[str], target
+_RACED_ACTIONS = {
+    "label": {"action": "label", "label": {"tags": ["reviewed"]}},
+    "delete": {"action": "delete"},
+}
+
+
+async def _apply_while_updating(
+    control_plane_url: str,
+    mint_test_token,
+    ns: str,
+    *,
+    keys: list[str],
+    raced: list[str],
+    target,
+    action: str = "label",
 ) -> dict:
-    """Seed `keys` under the tag `old`, preview a label of them by `target`, then send
-    the previewed rows in one enforcing call while a second client updates the value of
-    each key of `raced`. Asserts what holds under any interleaving: no update that
-    answered 200 is lost, and no row of the call failed."""
+    """Seed `keys` under the tag `old`, preview `action` (a label or a delete) of them by
+    `target`, then send the previewed rows in one enforcing call while a second client
+    updates the value of each key of `raced`. Asserts what holds under any interleaving: no
+    update that answered 200 is lost, and no row of the call failed."""
     headers = {
         "Authorization": "Bearer "
         + mint_test_token(org=ORG, namespaces=["*"], roles=["writer"], subject="w1")
@@ -551,9 +564,8 @@ async def _label_while_updating(
         preview_body = _ident(
             ns,
             target=target,
-            action="label",
             reason="reviewed",
-            label={"tags": ["reviewed"]},
+            **_RACED_ACTIONS[action],
             **({} if "keys" in target else {"limit": len(keys)}),
         )
         preview = await past_rate_limit(lambda: first.post("/v1/memory.apply", json=preview_body))
@@ -582,10 +594,13 @@ async def _label_while_updating(
                 continue  # no update of this key answered 200
             got = (await first.post("/v1/memory.get", json=_ident(ns, memory_key=key))).json()
             assert got["found"] and got["value"] == value, key
-        # A row no other write touched carries the label.
+        # A row no other write touched carries the label, or is gone.
         quiet = next(k for k in keys if k not in raced)
         got = (await first.post("/v1/memory.get", json=_ident(ns, memory_key=quiet))).json()
-        assert sorted(got["tags"]) == ["old", "reviewed"], got
+        if action == "delete":
+            assert not got["found"], got
+        else:
+            assert sorted(got["tags"]) == ["old", "reviewed"], got
         return d
 
 
@@ -596,7 +611,7 @@ async def test_a_row_edited_during_an_apply_is_not_overwritten(
     20: a label built from the head the call resolved never lands above an update, which
     would put the earlier value back."""
     keys = [f"note_{i:03d}" for i in range(200)]
-    await _label_while_updating(
+    await _apply_while_updating(
         control_plane_url, mint_test_token, ns, keys=keys, raced=keys[-20:], target={"keys": keys}
     )
 
@@ -609,13 +624,36 @@ async def test_a_thousand_rows_with_writes_racing_apply_nothing_over_a_newer_hea
     a second client updates every tenth key: every update that answered 200 is the value
     read back, every row is accounted for and none failed."""
     keys = [f"bulk_{i:04d}" for i in range(1000)]
-    await _label_while_updating(
+    await _apply_while_updating(
         control_plane_url,
         mint_test_token,
         ns,
         keys=keys,
         raced=keys[::10],
         target={"filter": {"tags_all": ["old"]}},
+    )
+
+
+async def test_rows_deleted_while_a_client_updates_them_keep_every_update_under_postgres(
+    control_plane_url: str, mint_test_token, ns: str
+) -> None:
+    """200 keys deleted in one call under Postgres while a second client updates every tenth
+    key: every update that answered 200 is the value read back, and no row failed. Most
+    updates land before the call reaches their key; test_pg_authority.py holds a delete at
+    its commit to cover a write landing between its read and its tombstone."""
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=10) as c:
+        health = (await c.get("/v1/health")).json()
+    if health.get("storage_authority") != "postgres":
+        pytest.skip("the server under test is not of the Postgres authority")
+    keys = [f"note_{i:03d}" for i in range(200)]
+    await _apply_while_updating(
+        control_plane_url,
+        mint_test_token,
+        ns,
+        keys=keys,
+        raced=keys[::10],
+        target={"keys": keys},
+        action="delete",
     )
 
 
@@ -725,9 +763,59 @@ def test_a_row_erased_since_the_preview_is_refused_as_not_found(
         "pinned": False,
         "verified": False,
         "has_files": False,
+        "confidence": None,
+        "confidence_after": None,
     }
     assert rows["kept"]["status"] == "applied"
     assert sorted(_get(writer, ns, "kept")["tags"]) == ["old", "reviewed"]
+
+
+def _stated(row: dict) -> tuple:
+    """A row's status and the two confidences; a row that lacks either key fails here."""
+    return row["status"], row["confidence"], row["confidence_after"]
+
+
+def test_a_demote_dry_run_answers_the_confidence_before_and_after_and_writes_nothing(
+    writer: httpx.Client, ns: str
+) -> None:
+    """A preview of a demotion answers each row's confidence and the one the demotion
+    leaves it, and writes nothing; the enforcing call answers the same two values for
+    the rows it writes. A row its lock refuses and a row of another action state
+    neither."""
+    keys = ["a", "b", "locked"]
+    for key in keys:
+        body = _ident(
+            ns,
+            memory_key=key,
+            value=_text(key),
+            memory_type="semantic",
+            confidence=0.8,
+            classify=False,
+        )
+        assert _post(writer, "memory.set", body).status_code == 200
+    lock = _ident(ns, memory_key="locked", mode="read_only", reason="hold")
+    assert _post(writer, "memory.lock", lock).json()["locked"] is True
+    versions = {key: _get(writer, ns, key)["version_text"] for key in keys}
+
+    demote = {"action": "demote", "reason": "aging", "demote": {"confidence_factor": 0.5}}
+    preview = _preview(writer, ns, keys, **demote)
+    rows = _by_key(preview)
+    assert _stated(rows["a"]) == _stated(rows["b"]) == ("would_apply", 0.8, 0.4)
+    assert _stated(rows["locked"]) == ("refused", None, None)
+    for key in keys:
+        head = _get(writer, ns, key)
+        assert head["version_text"] == versions[key], key
+        assert abs(head["confidence"] - 0.8) < 1e-3, key
+
+    written = _by_key(_send(writer, ns, _rows_of(preview), **demote))
+    assert sorted(written) == ["a", "b"]
+    for key in ("a", "b"):
+        assert _stated(written[key]) == ("applied", 0.8, 0.4)
+        assert abs(_get(writer, ns, key)["confidence"] - 0.4) < 1e-3, key
+
+    labelled = _preview(writer, ns, keys)
+    assert [row["memory_key"] for row in labelled["rows"]] == keys
+    assert all(_stated(row)[1:] == (None, None) for row in labelled["rows"])
 
 
 def test_six_hundred_rows_with_long_keys_are_each_read_and_answered(

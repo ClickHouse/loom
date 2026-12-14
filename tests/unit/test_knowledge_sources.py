@@ -344,6 +344,7 @@ def test_list_and_inspect_return_config_and_sync_never_the_credential(
     assigned_only = {"reason", "verified_at", "copies_expired_at", "silent", "next_due_at"}
     assigned_only |= {"copies_withheld_at", "copies_delete_at", "copies_withheld"}
     assigned_only |= {"verified_gap_seconds", "outside_bound"}
+    assigned_only |= {"last_full_at", "absent_held", "copies"}
     assert set(sync) == set(domain.SYNC_FIELDS) | assigned_only and sync["pending_extract"] == 1
     assert not any(sync[field] for field in assigned_only)
     # A source that is not assigned is in none of the list's counts.
@@ -3152,3 +3153,30 @@ def test_the_local_single_user_is_the_sources_creator(
     serve(monkeypatch)
     asyncio.run(app.handle_knowledge_source_add(_add()))
     assert fake.rows[(ORG, NS, "design-decks")].created_by == "you"
+
+
+def test_clickhouse_only_source_writes_open_no_postgres_session(
+    fake: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A ClickHouse server and chDB share this path: the KeeperMap lease alone serializes
+    source writes, with no Postgres session and no Postgres state left behind."""
+    from server.core import pg
+
+    def refuse(*_args: Any, **_kwargs: Any) -> Any:
+        raise AssertionError("a ClickHouse-only source write opened a Postgres session")
+
+    for name in ("lock_session", "dedicated", "connect_dedicated"):
+        monkeypatch.setattr(pg, name, refuse)
+    monkeypatch.setattr(settings, "storage_authority", "clickhouse")
+    asyncio.run(app.handle_knowledge_source_add(_add()))
+    asyncio.run(app.handle_knowledge_source_update(_update(include=["pdf"])))
+
+    async def sync_turn() -> None:
+        # A sync turn's two leases: its start and its state write.
+        for _ in range(2):
+            async with app.sources_lease(ORG, NS):
+                pass
+
+    asyncio.run(sync_turn())
+    lease = app._sources_lease_name(ORG, NS)
+    assert fake.leases.count(lease) >= 4 and not pg.authority_state_present()

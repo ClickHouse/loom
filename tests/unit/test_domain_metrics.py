@@ -720,6 +720,18 @@ def test_memory_drop_counter_is_bounded_and_counts_n(instruments) -> None:
     m.record_memory_drop(stage="x", reason="y")
 
 
+def test_a_second_read_of_a_graph_hop_is_counted_by_operation(monkeypatch) -> None:
+    # Fails when the count names anything but the operation: a walk's namespace or seed
+    # would make a series per tenant.
+    counter = _Recorder()
+    monkeypatch.setattr(m, "_graph_support_rereads", counter)
+    m.record_graph_support_reread(op="facts.traverse")
+    assert counter.calls == [(1, {"loom.operation": "facts.traverse"})]
+    assert set(counter.calls[0][1]) <= _ALLOWED_KEYS
+    monkeypatch.setattr(m, "_graph_support_rereads", None)
+    m.record_graph_support_reread(op="facts.path")  # no instrument: nothing is raised
+
+
 # A tenant or caller-reported label: one series per tenant, and a name erasure cannot reach.
 _TENANT_KEYS = {
     "loom.org",

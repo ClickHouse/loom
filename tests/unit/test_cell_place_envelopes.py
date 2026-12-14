@@ -156,7 +156,6 @@ OMITTABLE_DEFAULTS = (
     "bucket",
     "bucket_prefix",
     "configured_orgs",
-    "end_user_orgs",
     "oidc_issuer",
     "scim",
 )
@@ -179,7 +178,6 @@ def native_fingerprint(monkeypatch):
         code_org="",
         tracker_org="",
         trusted_issuers=lambda: set(),
-        end_user_issuers=lambda: {},
     )
     monkeypatch.setattr(cell, "settings", configured)
     monkeypatch.setattr(cell, "_code_orgs", None)

@@ -121,7 +121,9 @@ def render(org: str, rows: list[Any]) -> str:
     return "\n".join(lines)
 
 
-def run(args: argparse.Namespace, base_url: str | None) -> str:
-    """What `loom namespace list` prints."""
+def run(args: argparse.Namespace, base_url: str | None) -> int:
+    """Run `loom namespace list`: prints the rows; a request that fails raises, as every
+    command's does."""
     org, rows = asyncio.run(_mine(args, base_url))
-    return json.dumps(rows, indent=2, default=str) if args.json else render(org, rows)
+    print(json.dumps(rows, indent=2, default=str) if args.json else render(org, rows))
+    return 0

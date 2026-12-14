@@ -208,15 +208,11 @@ async def test_remove_retires_registry_directory_and_rows(plane) -> None:
         CodeRepoRemoveInput(org=ORG, namespace="code-widgets", confirm="code-widgets")
     )
     assert out.registry_deactivated and out.directory_deactivated
-    # The rows leave through a detached, loom-only purge saga
+    # The rows leave through a detached, loom-only saga
     assert out.purged_tables == 2 and out.erasure_id == "era-1"
     (req,) = plane.sagas
-    assert req.scope_type == "namespace_list" and req.purge and not req.external
-    assert json.loads(req.scope_value) == {
-        "namespaces": ["code-widgets"],
-        "purge": True,
-        "external": False,
-    }
+    assert req.scope_type == "namespace_list" and not req.external
+    assert json.loads(req.scope_value) == {"namespaces": ["code-widgets"], "external": False}
     assert req.requester == "alice@x"
     assert (
         plane.inserted
@@ -226,6 +222,31 @@ async def test_remove_retires_registry_directory_and_rows(plane) -> None:
     assert any(
         "INSERT INTO loom.code_repos SELECT * REPLACE (false AS active" in s for s in plane.executed
     )
+
+
+@pytest.mark.asyncio
+async def test_a_removal_near_its_write_deadline_answers_504_before_the_registry_row(
+    plane, monkeypatch
+) -> None:
+    """Past the registry row a retry finds no repository to purge, so a call with a minute
+    or less left before its write deadline is refused while the repository is still there,
+    and its retry removes it."""
+    from server.core import write_deadline
+    from server.core.errors import RequestDeadlineError
+    from tests.unit.clock_fake import ManualClock
+
+    clock = ManualClock(t=1000.0)
+    monkeypatch.setattr(write_deadline, "time", SimpleNamespace(monotonic=clock.monotonic))
+    remove = CodeRepoRemoveInput(org=ORG, namespace="code-widgets", confirm="code-widgets")
+    write_deadline.start()
+    clock.advance(write_deadline.DEADLINE_S - write_deadline.HANDOFF_BEFORE_DEADLINE_S)
+    with pytest.raises(RequestDeadlineError, match="too close to the request's write deadline"):
+        await admin.handle_code_repo_remove(remove)
+    assert plane.registry_active and plane.sagas == [] and plane.inserted == []
+    write_deadline.clear()
+    write_deadline.start()  # the retry's own
+    out = await admin.handle_code_repo_remove(remove)
+    assert out.registry_deactivated and out.erasure_id == "era-1"
 
 
 @pytest.mark.asyncio

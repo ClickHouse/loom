@@ -6,7 +6,7 @@ import json
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from server.core import cell, org_patterns
+from server.core import cell
 from server.router.limits import MAX_BODY_BYTES, MAX_PAIR_BYTES, json_exceeds
 
 
@@ -49,10 +49,9 @@ def readable(value: Any) -> bool:
             return False
         if isinstance(item, list) and any(not isinstance(part, str) for part in item):
             return False
-    for name in ("configured_orgs", "end_user_orgs"):
-        for org in fields.get(name, []):
-            if cell.named_org(org) is None or cell.org_name_refusal(org):
-                return False
+    for org in fields.get("configured_orgs", []):
+        if cell.named_org(org) is None or cell.org_name_refusal(org):
+            return False
     return True
 
 
@@ -149,15 +148,7 @@ def _pair_refusal(a: dict[str, Any], b: dict[str, Any]) -> str:
     oidc_b = (b.get("oidc_issuer", "").rstrip("/"), b.get("oidc_client_id", ""))
     if all(oidc_a) and oidc_a == oidc_b:
         return "shared OIDC issuer and client reservation"
-    patterns_a, patterns_b = a.get("end_user_orgs", []), b.get("end_user_orgs", [])
-    if any(org_patterns.overlap(x, y) for x in patterns_a for y in patterns_b):
-        return "overlapping end-user org pattern reservation"
-    orgs_a, orgs_b = a.get("configured_orgs", []), b.get("configured_orgs", [])
-    if (
-        set(orgs_a) & set(orgs_b)
-        or any(org_patterns.matches(pattern, org) for pattern in patterns_a for org in orgs_b)
-        or any(org_patterns.matches(pattern, org) for pattern in patterns_b for org in orgs_a)
-    ):
+    if set(a.get("configured_orgs", [])) & set(b.get("configured_orgs", [])):
         return "overlapping configured org reservation"
     return ""
 

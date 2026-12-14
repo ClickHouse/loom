@@ -57,11 +57,11 @@ result keeps the whole response as `raw()`.
 ## Conversations
 
 ```java
-loom.conversationSetLogging(true);                  // admin; off by default
+loom.conversationSetLogging(true);                  // an admin, or a writer in their own namespace
 loom.conversationAppend("order-1234", "user", "Where is my order?");
 ConversationGetResult t = loom.conversationGet("order-1234", 100, 0); // a page of messages
 t.messages().forEach(m -> System.out.println(m.role() + ": " + m.content()));
-loom.conversationDelete("order-1234");             // admin; sends confirm_thread_id
+loom.conversationDelete("order-1234");             // its writer or an admin; for good
 ```
 
 An append the server did not keep (recording is off, or the turn was deleted meanwhile) is

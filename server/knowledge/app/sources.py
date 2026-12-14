@@ -43,6 +43,7 @@ from server.auth.personal_namespace import is_own_namespace
 from server.auth.sharing import is_collection
 from server.auth.single_user import acting_subject
 from server.clients._checked_access import Credential
+from server.code.domain.index.remote import written_ref
 from server.core import ch, leases, pg, request_work, rmt_carry
 from server.core.ch import sequential_reads
 from server.core.datetimes import as_aware_utc, utc_now
@@ -59,6 +60,7 @@ from server.core.errors import (
     ValidationError,
 )
 from server.core.secrets_at_rest import seal, unseal
+from server.identity.app.request_scope import request_narrowed
 from server.knowledge.api.models_sources import (
     KnowledgeSourceAccessRule,
     KnowledgeSourceAddInput,
@@ -98,6 +100,7 @@ from server.knowledge.app import (
     source_titles,
     sources_queue,
 )
+from server.knowledge.app.code_readers import readable_repo
 from server.knowledge.domain import source_exclusions as exclusions
 from server.knowledge.domain import source_worker_schedule as schedule
 from server.knowledge.domain import sources as domain
@@ -109,6 +112,7 @@ from server.knowledge.domain.assigned_source import (
 )
 from server.knowledge.domain.mcp_identity import ResourceIdentity
 from server.knowledge.domain.mcp_worker_source import (
+    HINTED_AT,
     WorkerSourceConfig,
     WorkerSourceRefused,
     decode_worker_source,
@@ -133,6 +137,7 @@ _SECRET_PURPOSE = "knowledge_sources.secret"
 _ITEMS_MIGRATION = 96
 # Unreadable links a BAD_LINK message names, at most; the rest are counted.
 _LINKS_NAMED = 10  # not a setting: a bound on one message
+_MIRRORED_REPO = "repo: a mirrored source's documents take no repository tag"
 
 
 def _iso(value: Any) -> str:
@@ -487,7 +492,22 @@ def _answered_include(src: KnowledgeSource) -> list[str]:
 
 
 def _sync(src: KnowledgeSource, state: dict[str, str] | None) -> KnowledgeSourceSync:
-    return KnowledgeSourceSync(**domain.sync_shown(src, (state or {}).get("detail", "")))
+    """The sync state the namespace's readers are shown, the held files as
+    `_held_as_read` serves them."""
+    return KnowledgeSourceSync(
+        **_held_as_read(domain.sync_shown(src, (state or {}).get("detail", "")))
+    )
+
+
+def _held_as_read(shown: dict[str, Any]) -> dict[str, Any]:
+    """`shown`, a sync block's fields, with its held files as the request may read them.
+    A token narrowed below the namespace reads their addresses, suites and hashes, never
+    a state or a count, as in the refusal of a write a suite holds."""
+    if not shown.get("checks_held") or not request_narrowed():
+        return shown
+    withheld = {"state", "passed", "failed", "unavailable"}
+    held = [{k: v for k, v in entry.items() if k not in withheld} for entry in shown["checks_held"]]
+    return {**shown, "checks_held": held}
 
 
 def _access_rule(
@@ -576,10 +596,13 @@ def _assigned_sync(
     src: KnowledgeSource, state: dict[str, str] | None, now: datetime
 ) -> KnowledgeSourceSync:
     """The sync block of a source assigned to a worker subject, shown to every reader of
-    the namespace: its turn's state holds counts and codes, never a document. `now` is
-    the one time a request compares every source with. A source whose copies are
-    withheld at `now` with their deletion still ahead answers `copies_withheld` 0, for
-    its caller to set to the copies the source holds."""
+    the namespace: its turn's state holds counts, codes and, for a put a required suite
+    holds, the copy's address, the hash of its text and the suite's name; never a
+    document's id, title, link or text. The held puts are listed as a synced source's
+    held files are (`domain.checks_held_shown`, `_held_as_read`). `now` is the one time
+    a request compares every source with. A source whose copies are withheld at `now`
+    with their deletion still ahead answers `copies_withheld` 0, for its caller to set
+    to the copies the source holds."""
     try:
         config, _items = decode_assigned_source(src)
     except AssignedSourceRefused:
@@ -604,7 +627,8 @@ def _assigned_sync(
     shown["copies_delete_at"] = times.delete_at.replace(microsecond=0).isoformat()
     shown["copies_withheld"] = 0 if times.withheld(now) else None
     shown["outside_bound"] = copy_bounds.outside_bound(shown["verified_gap_seconds"])
-    return KnowledgeSourceSync(**shown)
+    shown.update(domain.checks_held_shown(detail))
+    return KnowledgeSourceSync(**_held_as_read(shown))
 
 
 def _exclusions(
@@ -761,10 +785,14 @@ async def _worker_registration(
         return _Registration(shown, config.paused)
     shown.worker_id = config.worker_id
     shown.profile_digest = config.profile_digest
-    sync = domain.sync_shown(src, (state or {}).get("detail", ""))
+    detail = (state or {}).get("detail", "")
+    sync = domain.sync_shown(src, detail)
     shown.status = sync.get("status", "")
     shown.last_synced_at = sync.get("last_synced_at", "")
     shown.requested_at = sync.get("requested_at", "")
+    # Read here and not through the sync block, which every reader of the namespace sees.
+    hinted = domain.json_object(detail).get(HINTED_AT)
+    shown.hinted_at = hinted if isinstance(hinted, str) else ""
     if owner:
         # What a replacement of the selection sends back (`replaces` and the fields that
         # must be the source's own).
@@ -888,6 +916,7 @@ async def handle_knowledge_source_list(
                     selection=assignment.selection if assignment else "",
                 ),
                 mine_decisions=domain.mines(s),
+                repo=s.repo,
                 worker=registration.worker,
                 excluded=len(excluded or ()),
             )
@@ -954,6 +983,7 @@ async def handle_knowledge_source_inspect(
                 selection=assignment.selection if assignment else "",
             ),
             mine_decisions=domain.mines(src),
+            repo=src.repo,
             worker=registration.worker,
             assignment=_own_assignment(src, assignment),
             exclusions=[KnowledgeSourceExclusion(**e._asdict()) for e in excluded or ()],
@@ -1017,6 +1047,8 @@ async def handle_knowledge_source_add(input: KnowledgeSourceAddInput) -> Knowled
     _require_kind(kind)
     sent = [f for f in ("items", "links") if getattr(input, f) is not None]
     config, items = _registration(input, kind, sent)
+    if input.repo.strip() and input.credential_mode != "shared":
+        raise BadConfigError(_MIRRORED_REPO)
     if input.credential_mode == "crawl":
         from server.knowledge.app.crawl_sources import add as add_crawl
 
@@ -1031,6 +1063,7 @@ async def handle_knowledge_source_add(input: KnowledgeSourceAddInput) -> Knowled
     if not input.credential.strip():
         raise ValidationError("a credential is required", code="CREDENTIAL_REFUSED")
     await _require_source_namespace(input.org, input.namespace)
+    repo = await _source_repo(input.org, input.repo)
     await _require_no_erasure(input.org, input.namespace)
     await _require_free(input.org, input.namespace, name)
     # A deployment that cannot store the credential says so before the probe.
@@ -1054,6 +1087,7 @@ async def handle_knowledge_source_add(input: KnowledgeSourceAddInput) -> Knowled
         config=config,
         items=items,
         mine_decisions=input.mine_decisions,
+        repo=repo,
         created_by=subject,
     )
     src = _with_credential(src, input.credential)
@@ -1067,6 +1101,7 @@ async def handle_knowledge_source_add(input: KnowledgeSourceAddInput) -> Knowled
         probe=probe,
         dry_run=input.dry_run,
         access_rule=_access_rule(src, items_shown=True),
+        repo=src.repo,
     )
     if input.dry_run:
         return out
@@ -1331,6 +1366,8 @@ async def handle_knowledge_source_update(
         return await _set_paused(src, input, input.paused)
     _require_mined(src, input.mine_decisions)
     _require_native(src)
+    if input.repo is not None and not domain.served(src):
+        raise BadConfigError(_MIRRORED_REPO)
     if src.credential_mode == "crawl":
         from server.knowledge.app.crawl_sources import update
 
@@ -1344,18 +1381,25 @@ async def handle_knowledge_source_update(
     await _require_source_admin(input.org, input.namespace)
     _require_served(src)
     _require_supported_recording_provider(src)
+    repo = await _source_repo(input.org, input.repo) if input.repo is not None else None
     plan = None
-    # The switch alone changes no item, so it is set on a source that has none.
-    if input.mine_decisions is None or _names_items(input):
+    # A switch alone changes no item, so it is set on a source that has none.
+    switches = input.mine_decisions is not None or repo is not None
+    if not switches or _names_items(input):
         if src.kind not in domain.ITEM_FIELDS:
             raise ValidationError(f"a {src.kind} source has no items", code="BAD_KIND")
         plan = await _update_plan(src, input)
-    if plan is None and input.mine_decisions in (None, src.mine_decisions):
+    if (
+        plan is None
+        and input.mine_decisions in (None, src.mine_decisions)
+        and repo in (None, src.repo)
+    ):
         return KnowledgeSourceUpdateOutput(
             name=src.name,
             items=src.items,
             include=_answered_include(src),
             config=domain.id_list_config(src) or {},
+            repo=src.repo,
         )
     async with sources_lease(input.org, input.namespace):
         # The probe ran outside the lease: what it checked holds only for the source as
@@ -1382,6 +1426,8 @@ async def handle_knowledge_source_update(
         updated = change.source
         if input.mine_decisions is not None:
             updated = dataclasses.replace(updated, mine_decisions=input.mine_decisions)
+        if repo is not None:
+            updated = dataclasses.replace(updated, repo=repo)
         # The probe can name an added folder as a drive the source already holds.
         if updated.items != fresh.items or (plan is not None and plan.include is not None):
             from server.knowledge.app.source_push import retire
@@ -1393,9 +1439,9 @@ async def handle_knowledge_source_update(
             state = await _read_state(updated)
             await _update_state(updated, state, _asked(full=True))
             await start_soon(updated, state)
-        elif updated.mine_decisions != fresh.mine_decisions:
-            # Only the switch changes: every other column is carried forward, and
-            # nothing is listed again.
+        elif (updated.mine_decisions, updated.repo) != (fresh.mine_decisions, fresh.repo):
+            # Only a switch changes: every other column is carried forward, and nothing is
+            # listed again; the sync turns retag the documents of a changed repository.
             await store.insert_source(updated)
     return KnowledgeSourceUpdateOutput(
         name=updated.name,
@@ -1405,7 +1451,22 @@ async def handle_knowledge_source_update(
         added=change.added,
         removed=change.removed,
         probe=plan.probe if plan is not None else KnowledgeSourceProbe(),
+        repo=updated.repo,
     )
+
+
+async def _source_repo(org: str, ref: str) -> str:
+    """The id of the repository a source's `repo` names, '' for none; one the caller cannot
+    read is refused as an unknown one is."""
+    if not ref.strip():
+        return ""
+    found = await readable_repo(org, ref)
+    if found is None:
+        raise BadConfigError(
+            f"repo: {written_ref(ref)} is unknown to this server, or you cannot read it",
+            reason="repository_unknown",
+        )
+    return found.repo_id
 
 
 def _names_items(input: KnowledgeSourceUpdateInput) -> bool:
@@ -1426,7 +1487,7 @@ async def _set_paused(
     what the call does to the stored copies."""
     if not domain.is_worker_source(src):
         raise BadConfigError("paused: only a worker source is paused")
-    other = (input.crawl_options, input.mine_decisions)
+    other = (input.crawl_options, input.mine_decisions, input.repo)
     if _names_items(input) or any(change is not None for change in other):
         _require_native(src)
     if domain.is_assigned(src):
@@ -1778,19 +1839,24 @@ async def require_manager(src: KnowledgeSource) -> None:
         await _require_source_admin(src.org, src.namespace)
 
 
-def _require_registrant_or_operator(src: KnowledgeSource) -> None:
-    """An assigned source is removed where it was turned on: by the subject that
-    assigned it. The deployment's operator, a token that wields `platform_admin`,
-    removes it too, which is how a rollback takes the copies away. Anyone else, a
-    namespace or org administrator included, is refused. With sign-in off no transport
-    asks for a token, so there is no caller to refuse."""
+def _require_registrant_or_operator(src: KnowledgeSource, does: str = "removes it") -> None:
+    """An assigned source is removed only by the subject that assigned it, which
+    `managed_by` shows every reader of the namespace. The deployment's operator, a
+    token that wields `platform_admin`, removes it too, which is how a rollback takes
+    the copies away. Anyone else, a namespace or org administrator included, is
+    refused. With sign-in off no transport asks for a token, so there is no caller to
+    refuse. The same callers accept a retirement its turn held; `does` ends the refusal
+    with what the two alone do."""
     auth = current_auth()
     if auth is None:
         if not settings.auth_actually_required():
             return
     elif auth.subject == src.registrant_subject or auth.has_role(Role.PLATFORM_ADMIN):
         return
-    refused = f"source {src.name!r} is managed where it was turned on; remove it there"
+    refused = (
+        f"source {src.name!r} is managed by {src.registrant_subject}; only that subject "
+        f"or a platform administrator {does}"
+    )
     raise AuthInsufficientError(
         authz.unwielded_note(refused, authz.wielding_admits(auth), auth),
         code="SOURCE_MANAGED_BY_REGISTRANT",
@@ -1836,9 +1902,11 @@ async def handle_knowledge_source_sync_now(
         await _require_syncable(fresh)
         state = await _read_state(fresh)
         # A full request waiting (an update's) already asks for more: a plain sync now
-        # leaves it as it is, neither narrowed nor started over.
-        if input.full or not _full_request_waiting(state):
-            await _update_state(fresh, state, _asked(full=bool(input.full)))
+        # leaves it as it is, neither narrowed nor started over. Only an assigned
+        # source holds a retirement, so here `accept_absent` asks for a full pass.
+        full = bool(input.full or input.accept_absent)
+        if full or not _full_request_waiting(state):
+            await _update_state(fresh, state, _asked(full=full))
         starts_after = await start_soon(fresh, state)
     return KnowledgeSourceSyncNowOutput(
         name=src.name,
@@ -1891,7 +1959,12 @@ async def _request_assigned_sync(
     """Record a sync request for a source assigned to a worker subject, from any writer
     of the namespace: the worker's next claim starts the turn. One request waits at a
     time, so a turn that started with it can tell it from a later one. A paused source
-    takes none and refuses by name (SOURCE_PAUSED)."""
+    takes none and refuses by name (SOURCE_PAUSED).
+    With `accept_absent`, from the subject that assigned the source or the deployment's
+    operator alone, the request is a full one that accepts the retirement a turn held.
+    It is always written, with a stamp of its own in place of a request that waits: a
+    turn already running started before that stamp, so only a turn claimed after the
+    acceptance retires under it, and it ends with that turn (`schedule.ended`)."""
     async with sources_lease(input.org, input.namespace):
         with sequential_reads():
             fresh = await _source_or_404(input.org, input.namespace, src.name)
@@ -1900,6 +1973,8 @@ async def _request_assigned_sync(
                 f"source {src.name!r} was removed and added again; call "
                 "knowledge.source.sync_now again for the current source"
             )
+        if input.accept_absent:
+            _require_registrant_or_operator(fresh, "accepts its held retirement")
         try:
             config, _items = decode_assigned_source(fresh)
         except AssignedSourceRefused:
@@ -1908,13 +1983,16 @@ async def _request_assigned_sync(
         if config.paused:
             raise _paused(src)
         state = await _read_state(fresh)
-        if not domain.json_object(state.get("detail", "")).get("requested_at"):
-            await _update_state(
-                fresh,
-                state,
-                # A turn compares the stamp with when its lease was taken.
-                {"requested_at": _request_stamp(), "full": bool(input.full)},
-            )
+        # A turn compares the stamp with when its lease was taken.
+        stamp = _request_stamp()
+        if input.accept_absent:
+            # The acceptance is stored as the stamp of its own request, so it is read
+            # with that request alone. A full request kept beside the one that waited
+            # (`full_again`) is answered by this one.
+            asked = {"requested_at": stamp, "full": True, "accept_absent": stamp}
+            await _update_state(fresh, state, {**asked, "full_again": False})
+        elif not domain.json_object(state.get("detail", "")).get("requested_at"):
+            await _update_state(fresh, state, {"requested_at": stamp, "full": bool(input.full)})
     return KnowledgeSourceSyncNowOutput(name=src.name, enabled=True, starts_after="", copies="kept")
 
 
@@ -2020,9 +2098,13 @@ async def request_full_turn(src: KnowledgeSource) -> None:
     ):
         detail["full_again"] = True
     else:
-        # A turn claimed after this stamp lists after every request made so far.
+        # A turn claimed after this stamp lists after every request made so far. An
+        # acceptance that waits with the request it replaces stays with this one.
+        accepted = schedule.turn_state(detail).request_accept_absent
         detail.pop("full_again", None)
         detail.update(requested_at=_request_stamp(), full=True)
+        if accepted:
+            detail["accept_absent"] = detail["requested_at"]
     await store.write_state(
         src.org, src.namespace, src.name, state_value=state.get("state_value", ""), detail=detail
     )

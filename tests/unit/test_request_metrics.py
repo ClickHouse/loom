@@ -24,7 +24,8 @@ from server.operations.registry import OPERATIONS_BY_NAME
 from server.transport._common import sli_columns
 
 ROOT = Path(__file__).resolve().parents[2]
-_REQUEST_KEYS = {"loom.operation", "loom.transport", "loom.slo_class", "loom.status_class"}
+_DURATION_KEYS = {"loom.operation", "loom.transport", "loom.slo_class", "loom.status_class"}
+_REQUEST_KEYS = _DURATION_KEYS | {"loom.over_budget"}
 _ERROR_KEYS = {"loom.error_code", "loom.transport", "loom.status_class"}
 _IDENTITY = {"org": "acme", "namespace": "shop", "agent": "-", "user_id": "-", "session_id": "-"}
 
@@ -157,7 +158,7 @@ def test_a_row_sli_minute_counts_ticks_once_and_no_other_row_does(
         _emit("knowledge.download", success=False, error_code="REQUEST_INTERRUPTED")
     assert _total(reader, "loom.requests") == before == 2
     assert all(set(a) == _REQUEST_KEYS for a, _ in _points(reader, "loom.requests"))
-    assert all(set(a) == _REQUEST_KEYS for a, _ in _points(reader, "loom.request.duration"))
+    assert all(set(a) == _DURATION_KEYS for a, _ in _points(reader, "loom.request.duration"))
 
 
 def test_refusals_before_dispatch_tick_as_their_rows_do(reader: Any, emitter: _Emitter) -> None:
@@ -199,6 +200,7 @@ def test_an_unverified_answer_is_a_server_row_with_an_empty_code(
             "loom.transport": "http",
             "loom.slo_class": "read",
             "loom.status_class": "server",
+            "loom.over_budget": "false",
         }
     ]
     assert [a for a, _ in _points(reader, "loom.request.errors")] == [
@@ -206,6 +208,37 @@ def test_an_unverified_answer_is_a_server_row_with_an_empty_code(
     ]
     for name in ("loom.requests", "loom.request.duration", "loom.request.errors"):
         assert not any("success" in a for a, _ in _points(reader, name))
+
+
+def test_an_ok_call_over_its_budget_carries_loom_over_budget(
+    reader: Any, emitter: _Emitter
+) -> None:
+    """`loom.over_budget` is `sli_minute.slow`'s predicate on the ledger row: an ok call
+    whose `latency_ms` passes its `budget_ms`. A refusal over it is "false", and the
+    duration histogram keeps its four attributes."""
+    budget = sli_columns("memory.get", "http")["budget_ms"]
+    _emit("memory.get", latency_ms=budget + 1)
+    _emit("memory.get", latency_ms=budget)
+    _emit("memory.get", latency_ms=budget + 1, success=False, error_code="VALIDATION_FAILED")
+    _emit(
+        "memory.get",
+        latency_ms=budget + 1,
+        success=False,
+        error_code="INTERNAL_ERROR",
+        error=RuntimeError("x"),
+    )
+    assert [row.budget_ms for row in emitter.rows] == [budget] * 4
+    counts = {
+        (a["loom.status_class"], a["loom.over_budget"]): v
+        for a, v in _points(reader, "loom.requests")
+    }
+    assert counts == {
+        ("ok", "true"): 1,
+        ("ok", "false"): 1,
+        ("client", "false"): 1,
+        ("server", "false"): 1,
+    }
+    assert all(set(a) == _DURATION_KEYS for a, _ in _points(reader, "loom.request.duration"))
 
 
 # ---------------------------------------------------------------- codes
@@ -508,7 +541,12 @@ def test_a_stopping_process_counts_its_refusals_and_spends_no_budget(
     assert _total(reader, "loom.process.refusals", stopping_code) == 2
     # Healthy traffic beside it: the drain is not a fault.
     otel.record_op(
-        "memory.set", transport="http", slo_class="write", status_class="ok", duration_ms=1
+        "memory.set",
+        transport="http",
+        slo_class="write",
+        status_class="ok",
+        duration_ms=1,
+        budget_ms=250,
     )
     assert _fault_ratio(reader) == 0.0
 
@@ -518,7 +556,12 @@ def test_the_ratio_reads_only_the_series_build_n_exports(reader: Any) -> None:
     refusals without loom.surface; the ratio reads N's points alone."""
     for status in ("ok", "ok", "ok", "server"):
         otel.record_op(
-            "memory.set", transport="http", slo_class="write", status_class=status, duration_ms=1
+            "memory.set",
+            transport="http",
+            slo_class="write",
+            status_class=status,
+            duration_ms=1,
+            budget_ms=250,
         )
     otel._request_counter.add(
         50,
@@ -555,7 +598,8 @@ def test_the_request_series_stay_under_the_per_instrument_cap() -> None:
     from server.settings import Settings
 
     cap = Settings.model_fields["otel_metrics_cardinality_limit"].default
-    assert len(OPERATIONS_BY_NAME) * 3 * 3 <= cap
+    # loom.requests: ok within its budget, ok over it, client and server.
+    assert len(OPERATIONS_BY_NAME) * 3 * 4 <= cap
     statuses = {400, 401, 402, 403, 404, 405, 408, 409, 410, 411, 412, 413, 415, 422, 423, 428, 429}
     codes = _code_literals() | {f"HTTP_{s}" for s in statuses} | {""}
     assert len(codes) * 3 * 2 <= cap

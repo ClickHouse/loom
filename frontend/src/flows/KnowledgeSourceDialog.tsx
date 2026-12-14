@@ -1,5 +1,6 @@
 /**
- * Adding, checking, syncing, rotating and retiring a namespace's document source.
+ * Adding, checking, syncing, rotating and retiring a namespace's document source, and
+ * accepting the loss of the copies an assigned source's held retirement keeps.
  * Loaded on first use, behind `lazy()`, by the Sources list (a repository card's, or the
  * Library's).
  *
@@ -24,6 +25,7 @@ import {
   parseKnowledgeSourceLinks,
   type KnowledgeSourceParsedLink,
 } from "../api/knowledgeSources";
+import { ApiError, writeWarning } from "../lib/errors";
 import { humanizeError } from "../lib/errorWords";
 import { canCallOwnConnections } from "../lib/ownConnections";
 import { useStore } from "../lib/state";
@@ -32,13 +34,21 @@ import { useSourceAccount } from "./SourceAccountField";
 import { SourceRegistrationFields, type SetField } from "./SourceRegistrationFields";
 import { SourceLinkPreview, validateSourceLinkPreview } from "./SourceLinkPreview";
 import {
+  ACCEPT_ABSENT_IGNORED,
+  ACCEPT_ABSENT_SUBMIT,
+  acceptAbsentDescription,
+  acceptAbsentOnly,
+  acceptAbsentRequested,
+  acceptAbsentTitle,
   accessRuleWords,
   actorScope,
+  copiesWords,
   credentialLabel,
   emptySourceForm,
   KIND_FORM,
   KIND_OPTIONS,
   normalisedName,
+  NOTHING_CHANGED,
   probeCount,
   retiredMessage,
   sourceFormFingerprint,
@@ -46,12 +56,14 @@ import {
   sourceFormTouched,
   sourceLinks,
   syncRequestWords,
+  WORKER_CONTROL_UNSERVED,
   type AccessRule,
   type KnowledgeSource,
   type KnowledgeSourceCheckResult,
   type KnowledgeSourceProbe,
   type PlaceNoun,
   type SourceForm,
+  type WorkerKind,
 } from "../lib/knowledgeSources";
 import { toast } from "../components/Toast";
 import { Alert } from "../components/ui/Alert";
@@ -536,33 +548,44 @@ export function CheckSourceDialog({
   );
 }
 
+/** A refused refresh in words. `SOURCE_WORKER_OWNED` on a worker source is the answer of a
+ *  replica that does not refresh one yet; any other refusal keeps the server's words. */
+function workerSourceError(e: unknown, worker: WorkerKind | null): string {
+  return worker && e instanceof ApiError && e.code === "SOURCE_WORKER_OWNED"
+    ? WORKER_CONTROL_UNSERVED
+    : humanizeError(e);
+}
+
 export function SyncNowDialog({
   open,
   onOpenChange,
   org,
   namespace,
   name,
-  assigned = false,
+  worker = null,
   onRequested,
 }: DialogProps & {
   name: string;
-  /** A worker subject syncs the source. */
-  assigned?: boolean;
+  /** The kind of a worker source: a worker subject syncs an assigned one, and a source
+   *  worker's registration has no listing, so the server ignores `full` for it. */
+  worker?: WorkerKind | null;
   onRequested: () => void;
 }) {
   const [full, setFull] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const listed = worker !== "registered";
   const submit = async () => {
     setBusy(true);
     setError(null);
     try {
-      const out = await syncKnowledgeSourceNow({ org, namespace }, name, full);
-      toast(syncRequestWords(out, assigned), "ok");
+      const out = await syncKnowledgeSourceNow({ org, namespace }, name, listed && full);
+      // The answer's word for a worker source's copies follows the start.
+      toast([syncRequestWords(out, worker), copiesWords(out)].filter(Boolean).join(" "), "ok");
       onRequested();
       onOpenChange(false);
     } catch (e) {
-      setError(humanizeError(e));
+      setError(workerSourceError(e, worker));
     } finally {
       setBusy(false);
     }
@@ -573,7 +596,12 @@ export function SyncNowDialog({
       onOpenChange={onOpenChange}
       width={460}
       title={`Sync ${name} now`}
-      description="Records a request: this source is the next one Loom syncs. Nothing is fetched while you wait."
+      // A registration's request waits for its turn in the pass and moves it ahead of no other.
+      description={
+        listed
+          ? "Records a request: this source is the next one Loom syncs. Nothing is fetched while you wait."
+          : "Records a request: Loom reads every selected resource again at this source's next turn. Nothing is fetched while you wait."
+      }
       footer={
         <>
           <CancelButton />
@@ -583,11 +611,88 @@ export function SyncNowDialog({
         </>
       }
     >
-      <Checkbox
-        label="List every document, not only those changed since the last sync"
-        checked={full}
-        onCheckedChange={(v) => setFull(v === true)}
-      />
+      {listed && (
+        <Checkbox
+          label="List every document, not only those changed since the last sync"
+          checked={full}
+          onCheckedChange={(v) => setFull(v === true)}
+        />
+      )}
+      {error && <ErrorNote>{error}</ErrorNote>}
+    </DialogFrame>
+  );
+}
+
+/** A refused acceptance in words. The server takes one only from the subject that
+ *  assigned the source and from a platform admin, and says so by its code. Any other
+ *  refusal ends "Nothing was changed." when the request cannot have been recorded: a lost
+ *  connection, a timeout and a failure the server did not mark retryable keep their own
+ *  warning and claim nothing, and the unserved sentence already begins "Not changed:". */
+function acceptAbsentError(e: unknown, managedBy: string): string {
+  const code = e instanceof ApiError ? e.code : "";
+  if (code === "SOURCE_MANAGED_BY_REGISTRANT") return `${acceptAbsentOnly(managedBy)} ${NOTHING_CHANGED}`;
+  const words = workerSourceError(e, "assigned");
+  return writeWarning(e) || code === "SOURCE_WORKER_OWNED" ? words : `${words} ${NOTHING_CHANGED}`;
+}
+
+/** Accepts the loss of the copies an assigned source's held retirement keeps: a request
+ *  for a full sync that retires every copy the source no longer lists. It names how many
+ *  copies go, as the list row counted them when the dialog opened, and sends once per
+ *  press. */
+export function AcceptAbsentDialog({
+  open,
+  onOpenChange,
+  org,
+  namespace,
+  source,
+  onRequested,
+}: DialogProps & {
+  /** The assigned source's list entry. */
+  source: KnowledgeSource;
+  /** The server recorded a request: the list is read again. */
+  onRequested: () => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  // The server that answered did not read the acceptance and recorded a plain full request.
+  const [ignored, setIgnored] = useState(false);
+  const { name } = source;
+  const submit = async () => {
+    setBusy(true);
+    setError(null);
+    setIgnored(false);
+    try {
+      const out = await syncKnowledgeSourceNow({ org, namespace }, name, true, true);
+      // A server a release behind retires nothing: no success is reported, and the row is
+      // read again for the request it did record.
+      const accepted = !out.ignored_args?.includes("accept_absent");
+      if (accepted) toast(acceptAbsentRequested(name), "ok");
+      else setIgnored(true);
+      onRequested();
+      if (accepted) onOpenChange(false);
+    } catch (e) {
+      setError(acceptAbsentError(e, source.managed_by ?? ""));
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <DialogFrame
+      open={open}
+      onOpenChange={onOpenChange}
+      width={460}
+      title={acceptAbsentTitle(source.sync)}
+      description={acceptAbsentDescription(name, source.sync)}
+      footer={
+        <>
+          <CancelButton />
+          <Button type="danger" htmlType="button" loading={busy} onClick={() => void submit()}>
+            {ACCEPT_ABSENT_SUBMIT}
+          </Button>
+        </>
+      }
+    >
+      {ignored && <Alert role="alert" state="warning" text={ACCEPT_ABSENT_IGNORED} />}
       {error && <ErrorNote>{error}</ErrorNote>}
     </DialogFrame>
   );
@@ -660,35 +765,47 @@ export function RetireSourceDialog({
   name,
   enabled,
   access,
-  assigned = false,
+  worker = null,
   onRetired,
 }: DialogProps & {
   name: string;
   enabled: boolean;
   access: KnowledgeSource["access"];
-  /** A source assigned to a worker subject: its copies always go with it. */
-  assigned?: boolean;
+  /** The kind of a worker source: its copies always go with it, whatever the request asks. */
+  worker?: WorkerKind | null;
   onRetired: () => void;
 }) {
   const [typed, setTyped] = useState("");
   const [deleteDocuments, setDeleteDocuments] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const always = access === "mirrored" || assigned;
+  const always = access === "mirrored" || worker !== null;
   const retireDocuments = always || deleteDocuments;
-  const description = assigned
-    ? "Loom stops syncing this source and removes the copies it wrote. Every reader of the namespace reads them until then."
-    : access === "mirrored"
-      ? `Loom stops pulling from this source. Mirrored copies are always queued for retirement. Only this source's imported copies are retired over future sync passes${enabled ? "." : "; retirement waits until sync is on."}`
-      : access === "namespace"
-        ? "Loom stops pulling from the source and clears any credential it stored. The documents it wrote stay unless you ask for them to go too."
-        : "Loom stops pulling from this source. Its stored access mode is one this dashboard does not know: imported copies may be retired even if you leave the retirement request unchecked.";
+  const description =
+    worker === "assigned"
+      ? "Loom stops syncing this source and removes the copies it wrote. Every reader of the namespace reads them until then."
+      : worker === "registered"
+        ? "Loom stops reading this source. Its stored copies, which only its owner reads, are removed."
+        : access === "mirrored"
+          ? `Loom stops pulling from this source. Mirrored copies are always queued for retirement. Only this source's imported copies are retired over future sync passes${enabled ? "." : "; retirement waits until sync is on."}`
+          : access === "namespace"
+            ? "Loom stops pulling from the source and clears any credential it stored. The documents it wrote stay unless you ask for them to go too."
+            : "Loom stops pulling from this source. Its stored access mode is one this dashboard does not know: imported copies may be retired even if you leave the retirement request unchecked.";
   const submit = async () => {
     setBusy(true);
     setError(null);
     try {
       const out = await removeKnowledgeSource({ org, namespace }, name, typed.trim(), retireDocuments);
-      toast(retiredMessage(name, retireDocuments, out.documents_pending, enabled, access, assigned), "ok");
+      // A worker source's answer words its copies; an answer without the word, as of any
+      // other source, keeps the sentence its kind and access give. An assigned source's
+      // answer counts the copies still live, which says more than `retiring`.
+      const said = worker === "assigned" && out.copies === "retiring" ? "" : copiesWords(out);
+      toast(
+        said
+          ? `Retired ${name}. ${said}`
+          : retiredMessage(name, retireDocuments, out.documents_pending, enabled, access, worker === "assigned"),
+        "ok",
+      );
       onRetired();
       onOpenChange(false);
     } catch (e) {

@@ -9,6 +9,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from server.knowledge.api.models_knowledge import DocumentChecksHeld
 from server.knowledge.domain.assigned_source import (
     DEFAULT_MAX_DOCUMENTS,
     MAX_ASSIGNED_ITEMS,
@@ -77,6 +78,25 @@ class KnowledgeSourceSync(BaseModel):
         default="",
         description="When the source's copies were last retired because its connection had "
         "not been verified within the bound, ISO UTC; empty when never.",
+    )
+    last_full_at: str = Field(
+        default="",
+        description="Only for a source assigned to a worker subject: when a turn that lists "
+        "every document last completed its listing, ISO UTC; empty when none has, and "
+        "while such a listing has started and not completed.",
+    )
+    absent_held: int = Field(
+        default=0,
+        description="Only for a source assigned to a worker subject: how many copies its "
+        "last full listing no longer named and did not retire, because they were more than "
+        "the share one turn may retire. They stay searchable until "
+        "`knowledge.source.sync_now` with `accept_absent` accepts the loss, or a full "
+        "listing names them again. 0 when none is held.",
+    )
+    copies: int = Field(
+        default=0,
+        description="With `absent_held` above 0: the copies the source held when that "
+        "listing was measured. 0 otherwise.",
     )
     silent: bool = Field(
         default=False,
@@ -150,6 +170,23 @@ class KnowledgeSourceSync(BaseModel):
     # an incomplete listing, an unreadable item, new files held back at the bound);
     # '' when neither.
     error: str = ""
+    checks_held: list[DocumentChecksHeld] = Field(
+        default_factory=list,
+        description="The files whose write a required regression suite holds, by address, "
+        "at most 20: each with the suite, its revision, the state and counts of the "
+        "file's text under it, and the `content_sha256` results are recorded under. A "
+        "held file of a source Loom syncs is not fetched again until the suite passes "
+        "its text or stops covering it, or the file changes; its stored copy stays "
+        "served. A source assigned to a worker subject lists the documents whose upload "
+        "the suite refused, each with the state and counts of its last refused upload. "
+        "Empty when none is held, and for a source whose copies are in a mirror.",
+    )
+    checks_held_total: int = Field(
+        default=0,
+        description="How many files a required regression suite holds, the ones "
+        "`checks_held` does not list included. 0 when none is held, and for a source "
+        "whose copies are in a mirror.",
+    )
     cut_reason: str = Field(
         default="",
         description="Which bound cut the last turn short: documents (the pass's document "
@@ -250,6 +287,10 @@ class KnowledgeSourceWorker(BaseModel):
     status: str | None = None
     last_synced_at: str | None = None
     requested_at: str | None = None
+    # When a turn last read a resource early because its server said it had changed,
+    # ISO UTC. None unless the caller is its owner with the writer role or a namespace
+    # administrator; '' to them when no turn did.
+    hinted_at: str | None = None
     # The selected resource ids in stored order, on inspect alone; None on the list and
     # unless the caller is its owner with the writer role.
     resources: list[str] | None = None
@@ -350,6 +391,8 @@ class KnowledgeSourceEntry(BaseModel):
     # shared source with mining turned off, and for a mirrored source and one assigned
     # to a worker subject, which are never mined.
     mine_decisions: bool = False
+    # The repository id the source's documents are tagged `repo:<id>` with; '' none.
+    repo: str = ""
     # A source worker's registration: how it reads and what it runs on; None for every other
     # source.
     worker: KnowledgeSourceWorker | None = None
@@ -544,6 +587,13 @@ class KnowledgeSourceAddInput(BaseModel):
         "documents for decisions; false writes the documents and mines none. Default true. "
         "A connected or crawl source is mirrored and never mined.",
     )
+    repo: str = Field(
+        "",
+        max_length=256,
+        description="Shared credential only: the repository the source's documents describe "
+        "(a repository id, `owner/name` or a remote URL you read); each document is tagged "
+        "with it, so the names it writes as code become anchors there. Default none.",
+    )
     dry_run: bool = Field(False, description="Probe and write nothing.")
 
 
@@ -568,6 +618,8 @@ class KnowledgeSourceAddOutput(BaseModel):
     dry_run: bool = False
     # Who reads the source's copies; None from a build that does not state it.
     access_rule: KnowledgeSourceAccessRule | None = None
+    # The repository id the source's documents are tagged `repo:<id>` with; '' none.
+    repo: str = ""
 
 
 class KnowledgeSourceUpdateInput(BaseModel):
@@ -644,6 +696,13 @@ class KnowledgeSourceUpdateInput(BaseModel):
         description="Worker source only: true pauses it and false resumes it; default "
         "unchanged. Sent with no other change; refused (BAD_CONFIG) for any other source.",
     )
+    repo: str | None = Field(
+        None,
+        max_length=256,
+        description="Shared source only: the repository its documents describe, as add takes "
+        "it; '' clears it and None keeps it. Its live documents are tagged again over the "
+        "next sync turns, their text untouched.",
+    )
 
 
 class KnowledgeSourceUpdateOutput(BaseModel):
@@ -661,6 +720,8 @@ class KnowledgeSourceUpdateOutput(BaseModel):
     added: list[dict[str, Any]] = Field(default_factory=list)
     # The items this call removed, as the source held them.
     removed: list[dict[str, Any]] = Field(default_factory=list)
+    # The repository id the source's documents are tagged `repo:<id>` with; '' none.
+    repo: str = ""
     # What the probe of the added items found, or with none added, of the kept file items
     # a changed `include` probes; nothing checked when neither ran.
     probe: KnowledgeSourceProbe = Field(default_factory=KnowledgeSourceProbe)
@@ -809,6 +870,8 @@ class KnowledgeSourceInspectOutput(BaseModel):
     # shared source with mining turned off, and for a mirrored source and one assigned
     # to a worker subject, which are never mined.
     mine_decisions: bool = False
+    # The repository id the source's documents are tagged `repo:<id>` with; '' none.
+    repo: str = ""
     # A source worker's registration: how it reads and what it runs on; None for every other
     # source.
     worker: KnowledgeSourceWorker | None = None
@@ -980,7 +1043,11 @@ class KnowledgeSourceSyncNowInput(BaseModel):
     copies takes it from its owner, with writer, or a namespace admin, one waiting at a
     time: its next turn in the sync worker's pass reads every selected resource once,
     `full` is ignored, and a `live` one stores nothing to refresh (BAD_CONFIG). A paused
-    worker source of either kind answers SOURCE_PAUSED."""
+    worker source of either kind answers SOURCE_PAUSED. `accept_absent` accepts the
+    retirement an assigned source's turn held (`sync.absent_held`): it always records a
+    request of its own, in place of one that waits, and only the subject that assigned
+    the source or a platform admin may send it (SOURCE_MANAGED_BY_REGISTRANT for anyone
+    else)."""
 
     org: str = Field(..., description="The org.")
     namespace: str = Field(..., description="The namespace the source's documents live in.")
@@ -989,6 +1056,13 @@ class KnowledgeSourceSyncNowInput(BaseModel):
         False,
         description="Ask for a pass that lists every document, not only those changed "
         "since the last pass.",
+    )
+    accept_absent: bool = Field(
+        False,
+        description="Ask for a full turn that may retire every copy the source's listing "
+        "no longer names, whatever share of the source they are: the one turn that starts "
+        "with this request. Default false. A source that is not assigned to a worker "
+        "subject holds no retirement and takes it as `full`.",
     )
 
 
@@ -1094,3 +1168,35 @@ class KnowledgeSourceWorkerAssignOutput(BaseModel):
     created: bool = False
     # Whether this call wrote a row; false when the assignment was already as sent.
     changed: bool = False
+
+
+class KnowledgeSourceWorkerAssignPreviewInput(KnowledgeSourceWorkerAssignInput):
+    """Preview an assignment of a document source to a worker subject and write nothing.
+    Send the exact input of knowledge.source.worker_assign: the call makes every check
+    the assignment makes, answers the refusal the assignment would, and otherwise says
+    who will read the source's copies, whether a copy is stored, whether documents that
+    match later are included and how many items are named. It takes no lease, so it
+    describes the moment it read: the assignment makes every check again."""
+
+
+class KnowledgeSourceWorkerAssignPreviewOutput(BaseModel):
+    # The source's name as the assignment would store it.
+    name: str
+    # The stored source's id when the assignment would change it or leave it as it is;
+    # '' when it would make the source, whose id the assignment makes.
+    source_id: str = ""
+    # Whether the assignment would make the source.
+    created: bool
+    # Whether the assignment would write a row; false when the stored assignment is
+    # already as sent.
+    changed: bool
+    # Who will read the copies, as knowledge.source.list and knowledge.source.inspect
+    # then answer it for the source.
+    access_rule: KnowledgeSourceAccessRule
+    # Whether a copy of each document is stored; true for an assigned source.
+    stores_copy: bool
+    # Whether documents the items do not name now are included later: true for `listed`,
+    # whose container the worker lists on each pass; false for `selected`.
+    includes_later_matches: bool
+    # How many items the assignment names.
+    item_count: int

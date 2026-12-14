@@ -1,4 +1,4 @@
-"""Knowledge client. Surface: add / search / upsert / get / list / delete +
+"""Knowledge client. Surface: add / search / upsert / get / list / grep / delete +
 bulk_add / bulk_delete (batch ops) + dedup_list / dedup_resolve (admin) +
 upload / ingest / ingest_status / ingest_cancel / wait_for_ingest / ingest_file
 (a file's bytes, extracted by the server's extractor service)."""
@@ -9,7 +9,7 @@ import asyncio
 import builtins
 import hashlib
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
@@ -44,11 +44,29 @@ class SearchHit:
 
 @dataclass(frozen=True)
 class SearchPage:
-    """One page of a search ordered by date: its hits, and the cursor that reads the
-    next page (None when no document follows)."""
+    """One answer of `knowledge.search`: its hits, and for a search ordered by date the
+    cursor that reads the next page (None when no document follows).
+
+    - `live`: what the request's `live_sources` returned (`results`, `sources`,
+      `reason`); None when it named none.
+    - `coverage`: what an answer to `known_as_of` covers; None without it. Send
+      `known_as_of` with `order="relevance"`: the server refuses it with an order by date.
+    - `vector_methods`, `lexical_methods`: what ranked each leg.
+    - `degraded`: what the read fell back on or left out.
+    - `raw`: the answer as the server sent it, for every other field (`reranked_by`,
+      `embedding_model`, `namespaces_skipped`, `stale_dropped`, `vector_index_skipped`,
+      `tie_shortlisted_legs`, `ignored_args`). `raw["results"][i]` is the wire hit that
+      `hits[i]` was built from, with its `revision`, `score`, `use_guidance` and
+      `synced_from`. Not compared and not printed."""
 
     hits: list[SearchHit]
     next_cursor: str | None = None
+    live: dict[str, Any] | None = None
+    coverage: dict[str, Any] | None = None
+    vector_methods: tuple[str, ...] = ()
+    lexical_methods: tuple[str, ...] = ()
+    degraded: tuple[str, ...] = ()
+    raw: dict[str, Any] = field(default_factory=dict, compare=False, repr=False)
 
 
 def _hit(payload: dict[str, Any]) -> SearchHit:
@@ -77,6 +95,18 @@ def _source_fields(source_link: str | None, source_modified_at: str | None) -> d
     """The source link and source date of a write, each sent only when given."""
     given = {"source_link": source_link, "source_modified_at": source_modified_at}
     return {name: value for name, value in given.items() if value}
+
+
+def _description(description: str | None) -> dict[str, str]:
+    """The `description` of a write, sent only when given; a document written without
+    one has none."""
+    return {} if description is None else {"description": description}
+
+
+def _guard(expected_revision: int | None) -> dict[str, int]:
+    """The `expected_revision` of a write, sent only when given, so an unguarded write
+    carries no field a server a release behind would name in `ignored_args`."""
+    return {} if expected_revision is None else {"expected_revision": expected_revision}
 
 
 def _date_range(since: datetime | str | None, until: datetime | str | None) -> dict[str, str]:
@@ -113,13 +143,23 @@ class KnowledgeClient:
         *,
         source_uri: str,
         title: str = "",
+        description: str | None = None,
         tags: list[str] | None = None,
         metadata: dict[str, Any] | None = None,
         source_link: str | None = None,
         source_modified_at: str | None = None,
+        expected_revision: int | None = None,
     ) -> dict[str, Any]:
-        """Add a document. `source_link` is an https link to where it came from;
-        `source_modified_at` is when its source last changed, ISO 8601 with an offset."""
+        """Add a document. `description` is stored with the title in each chunk's
+        context; `source_link` is an https link to where it came from;
+        `source_modified_at` is when its source last changed, ISO 8601 with an offset.
+        `expected_revision=0` stores only when no document is live at `source_uri`.
+
+        The answer's `outcome` says what the call did: `published`, or with
+        `expected_revision`, `unchanged` (the live document already holds this write)
+        or `conflict` (another revision is live; nothing was stored, `current` names
+        it). Raises `OlderReplicaError` when the server that answered did not check
+        `expected_revision`, and stored the write anyway."""
         payload: dict[str, Any] = self._scope()
         payload.update(
             {
@@ -130,7 +170,9 @@ class KnowledgeClient:
                 "metadata": metadata or {},
             }
         )
+        payload.update(_description(description))
         payload.update(_source_fields(source_link, source_modified_at))
+        payload.update(_guard(expected_revision))
         return await self._agent.transport.post("/v1/knowledge.add", payload)
 
     async def dedup_list(
@@ -177,15 +219,25 @@ class KnowledgeClient:
         *,
         source_uri: str,
         title: str = "",
+        description: str | None = None,
         tags: list[str] | None = None,
         metadata: dict[str, Any] | None = None,
         source_link: str | None = None,
         source_modified_at: str | None = None,
+        expected_revision: int | None = None,
     ) -> dict[str, Any]:
         """Insert (or replace) content for a source_uri. Prior chunks are
         soft-superseded; search returns the latest content by default. The title,
-        tags, metadata, `source_link` and `source_modified_at` are replaced whole: an
-        upsert that omits the link or the date stores a document with none."""
+        description, tags, metadata, `source_link` and `source_modified_at` are replaced
+        whole: an upsert that omits the description, the link or the date stores a
+        document with none.
+
+        `expected_revision` stores only over that live revision: the `revision` your
+        `get` returned (0 creates only), sent with the `title`, `description`, `tags`
+        and `metadata` it answered to keep them. `outcome` is as `add` answers it: on
+        `conflict` nothing was stored, so read the document again and redo the edit
+        on it. Raises `OlderReplicaError` when the server that answered did not check
+        `expected_revision`."""
         payload: dict[str, Any] = self._scope()
         payload.update(
             {
@@ -196,7 +248,9 @@ class KnowledgeClient:
                 "metadata": metadata or {},
             }
         )
+        payload.update(_description(description))
         payload.update(_source_fields(source_link, source_modified_at))
+        payload.update(_guard(expected_revision))
         return await self._agent.transport.post("/v1/knowledge.upsert", payload)
 
     async def bulk_delete(
@@ -228,10 +282,14 @@ class KnowledgeClient:
         `replace=True` reloads a corpus: each entry replaces the document at its
         `source_uri`, and one its live document already matches is skipped.
         `source_class` declares content that is not the writer's own (`derived`,
-        `external` or `imported`).
+        `external` or `imported`). An entry's `expected_revision` stores it only over
+        that live revision, as `upsert`'s does.
         Returns {"written": [{source_uri, doc_id, chunks_created}, ...],
-        "unchanged": [source_uri, ...]}. A result whose `ignored_args` names `replace`
-        came from a server that added the entries without replacing."""
+        "unchanged": [source_uri, ...], "outcomes": [...]}: one outcome per entry, in
+        input order (`published`, `unchanged`, `conflict` or `refused`). A result whose
+        `ignored_args` names `replace` came from a server that added the entries without
+        replacing. Raises `OlderReplicaError` when an entry sent `expected_revision` and
+        the answer has no `outcomes`: the server dropped the guard."""
         payload = self._scope()
         payload["entries"] = entries
         if replace:
@@ -248,13 +306,37 @@ class KnowledgeClient:
         source_uri: str,
         *,
         include_superseded: bool = False,
+        lines: tuple[int, int] | None = None,
+        known_as_of: datetime | str | None = None,
+        revision: int | None = None,
     ) -> dict[str, Any] | None:
-        """Fetch a single document by source_uri. Returns None when missing."""
+        """Fetch a single document by source_uri. Returns None when missing.
+
+        `lines=(start, end)` returns only those lines of the text (from 1, both
+        included, at most 2,000) in `content`, and how many lines the text holds in
+        `line_count`; `revision` and `content_sha256` stay the whole document's. Raises
+        `NotAppliedError` when the server that answered does not know `lines`.
+
+        `known_as_of` (a datetime with a zone, or ISO 8601 text with an offset) reads
+        the document as it was recorded at that instant, and `revision` at that
+        published revision. With either one the whole answer is returned, never None:
+        `as_recorded` says whether it is the current text or an earlier ingestion's
+        `passages`, and `history_coverage` what the read covers. The server refuses the
+        two together, and either one with `include_superseded` or `lines`."""
         payload = self._scope()
         payload["source_uri"] = source_uri
         payload["include_superseded"] = include_superseded
+        if lines is not None:
+            payload["lines"] = {"start": lines[0], "end": lines[1]}
+        if known_as_of is not None:
+            payload["known_as_of"] = (
+                known_as_of.isoformat() if isinstance(known_as_of, datetime) else known_as_of
+            )
+        if revision is not None:
+            payload["revision"] = revision
         result = await self._agent.transport.post("/v1/knowledge.get", payload)
-        if not result.get("found"):
+        at_a_time = known_as_of is not None or revision is not None
+        if not result.get("found") and not at_a_time:
             return None
         return result
 
@@ -334,11 +416,18 @@ class KnowledgeClient:
         expected_revision: int | None = None,
         allow_partial: bool = False,
         options: dict[str, str] | None = None,
+        source_link: str | None = None,
+        source_modified_at: str | None = None,
+        source_class: str | None = None,
     ) -> dict[str, Any]:
         """Extract an uploaded file and publish it as the next revision of
         `source_uri`, as a job: returns `{"ingestion_id", "state", "source_uri",
         "namespace"}`; `ingest_status` or `wait_for_ingest` follow it. `options`
-        holds `format`, `encoding` or `sql_dialect` when the file cannot say."""
+        holds `format`, `encoding` or `sql_dialect` when the file cannot say.
+        `source_link` is an https link to where the file came from and
+        `source_modified_at` when its source last changed, ISO 8601 with an offset;
+        `source_class` declares content that is not the writer's own (`derived`,
+        `external` or `imported`)."""
         payload: dict[str, Any] = self._scope()
         payload.update(
             {
@@ -353,6 +442,9 @@ class KnowledgeClient:
                 "options": options or {},
             }
         )
+        payload.update(_source_fields(source_link, source_modified_at))
+        if source_class is not None:
+            payload["source_class"] = source_class
         return await self._agent.transport.post("/v1/knowledge.ingest", payload)
 
     async def ingest_status(self, ingestion_id: str) -> dict[str, Any]:
@@ -394,7 +486,8 @@ class KnowledgeClient:
         """Upload a local file and ingest it, named as the ingest CLI names it:
         `source_uri` defaults to its `file://` path and `title` to its name less
         the extension. With `wait`, returns the job's final `ingest_status`;
-        without, the `ingest` answer. `ingest_args` are `ingest`'s keywords."""
+        without, the `ingest` answer. `ingest_args` are `ingest`'s keywords,
+        `source_link`, `source_modified_at` and `source_class` among them."""
         file = Path(path)
         # Read off the event loop: a large file must not stall the agent's other calls.
         data = await asyncio.to_thread(file.read_bytes)
@@ -428,6 +521,8 @@ class KnowledgeClient:
         since: datetime | str | None = None,
         until: datetime | str | None = None,
         order: Literal["ingested", "recent"] = "ingested",
+        delimiter: Literal["/"] | None = None,
+        tags_none: list[str] | None = None,
     ) -> dict[str, Any]:
         """Paginated listing of this namespace's documents, or several namespaces' as one.
 
@@ -443,7 +538,15 @@ class KnowledgeClient:
         `fields` names the row fields to return. `since` and `until` keep the
         documents dated inside them, both inclusive (a datetime with a zone, or ISO
         8601 text with an offset): a document's date is its `source_modified_at`,
-        or its write time when it has none."""
+        or its write time when it has none. `tags_none` leaves out a document
+        carrying any one of them, as written (up to 8); a server that does not
+        know it names it in the answer's `ignored_args` and leaves none out.
+
+        `delimiter="/"` lists one folder, the one `uri_prefix` (none lists the top), in
+        path order: `rows` holds the documents directly under it and `prefixes` each
+        next segment as {"namespace", "prefix", "documents"}, `limit` counting both. It
+        does not combine with `order`. Raises `NotAppliedError` when the server that
+        answered does not know `delimiter`."""
         payload = self._scope()
         payload.update(
             {
@@ -464,20 +567,72 @@ class KnowledgeClient:
             payload["fields"] = list(fields)
         if order != "ingested":
             payload["order"] = order
+        if delimiter is not None:
+            payload["delimiter"] = delimiter
+        if tags_none:
+            payload["tags_none"] = list(tags_none)
         payload.update(_date_range(since, until))
         return await self._agent.transport.post("/v1/knowledge.list", payload)
+
+    async def grep(
+        self,
+        pattern: str,
+        *,
+        mode: Literal["literal", "regex"] = "literal",
+        uri_prefix: builtins.list[str] | None = None,
+        namespaces: builtins.list[str] | None = None,
+        ignore_case: bool = False,
+        context: int = 0,
+        limit: int = 100,
+        cursor: str | None = None,
+    ) -> dict[str, Any]:
+        """One page of the lines of this namespace's documents that hold `pattern`, a
+        literal string, or an RE2 regular expression with `mode="regex"`.
+
+        Returns {"lines": [...], "truncated": bool, "scanned_documents": int,
+        "next_cursor": str | None}; each line is {"namespace", "source_uri", "line",
+        "text", "context_before", "context_after"}, in path order, then line order.
+        `uri_prefix` keeps the documents whose `source_uri` starts with one of them (up
+        to 8), `namespaces` greps those too (each must be readable), `ignore_case`
+        matches regardless of case and `context` adds up to 3 lines around each match.
+        While `truncated` is true, send `next_cursor` back as `cursor` with the same
+        pattern, mode, ignore_case, uri_prefix and namespaces: an empty page can still be
+        truncated. A server without the op answers `NotFound`."""
+        payload = self._scope()
+        payload["pattern"] = pattern
+        if mode != "literal":
+            payload["mode"] = mode
+        if uri_prefix:
+            payload["uri_prefix"] = list(uri_prefix)
+        if namespaces:
+            payload["namespaces"] = list(namespaces)
+        if ignore_case:
+            payload["ignore_case"] = True
+        if context:
+            payload["context"] = context
+        if limit != 100:
+            payload["limit"] = limit
+        if cursor is not None:
+            payload["cursor"] = cursor
+        return await self._agent.transport.post("/v1/knowledge.grep", payload)
 
     async def delete(
         self,
         source_uri: str,
+        *,
+        expected_revision: int | None = None,
     ) -> dict[str, Any]:
         """Soft-delete a document by source_uri.
 
         Tombstones live chunks; searches stop returning them immediately.
         Idempotent — calling on an already-deleted document is a no-op
-        and returns `deleted=False, chunks_tombstoned=0`."""
+        and returns `deleted=False, chunks_tombstoned=0`. `expected_revision`
+        deletes only that live revision; another one answers `outcome: conflict`
+        and is kept. Raises `OlderReplicaError` when the server that answered did
+        not check `expected_revision`."""
         payload = self._scope()
         payload["source_uri"] = source_uri
+        payload.update(_guard(expected_revision))
         return await self._agent.transport.post("/v1/knowledge.delete", payload)
 
     async def restore(
@@ -535,7 +690,10 @@ class KnowledgeClient:
         string in any case (an error code, an id, a quoted line); with
         `order="recent"` and `contains` the query may be empty. `**extra` rides
         the body as-is: any field the server accepts is reachable without an
-        SDK release; `loom.ops.KnowledgeSearchInput` names them."""
+        SDK release; `loom.ops.KnowledgeSearchInput` names them.
+
+        Returns the stored hits only: `search_page(..., order="relevance")` with
+        the same arguments returns the rest of the answer."""
         page = await self.search_page(
             query,
             tags=tags,
@@ -619,4 +777,10 @@ class KnowledgeClient:
         return SearchPage(
             hits=[_hit(r) for r in result.get("results", [])],
             next_cursor=result.get("next_cursor"),
+            live=result.get("live"),
+            coverage=result.get("coverage"),
+            vector_methods=tuple(str(x) for x in (result.get("vector_methods") or ())),
+            lexical_methods=tuple(str(x) for x in (result.get("lexical_methods") or ())),
+            degraded=tuple(str(x) for x in (result.get("degraded") or ())),
+            raw=result,
         )

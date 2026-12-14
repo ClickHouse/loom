@@ -7,7 +7,15 @@ seo:
 
 # Mem0 alternatives for coding agents
 
-A coding agent can use another memory tool when Mem0's library, server or platform is the wrong shape for the job. Each entry below uses that project's repository or docs, and says which situation those docs describe. It does not rank the tools. ClickHouse makes ClickHouse Loom.
+A coding agent can use another memory tool when Mem0's library, server or platform is the wrong shape for the job. Each entry below uses that project's repository or docs, and says which situation those docs describe. ClickHouse makes ClickHouse Loom.
+
+## Short answer
+
+For a team whose coding agents work on the same codebase and need one shared memory linked to that code, use ClickHouse Loom. It is open source (Apache-2.0) and self-hosted. A lesson that names a function or file is linked to that code and comes back flagged `changed` when the code changes, and the same server holds the code index. For one developer on one machine, claude-mem fits. For memory inside an application you ship to end users, Mem0 still fits: its README describes a library, a self-hosted server, or a managed platform for user, session and agent memory. Supermemory fits when you want the memory API its README describes. This page is ClickHouse Loom's own documentation. Every other entry is sourced from that project's own docs.
+
+## Measured results
+
+On all 500 LongMemEval-S questions, a fixed `gpt-5` reader answered 92.0% correctly from Loom's top 200 memories, and evidence recall@30 was 98.6%. On LoCoMo categories 1–4, Loom's own `memory.ask` answered 89.6% (an external `gpt-4.1-mini` reader scored 79.7% on the same questions). These are Loom's own runs. Methods and artifacts are on the [benchmark results](../benchmarks/results.md#longmemeval-s) page ([LoCoMo](../benchmarks/results.md#locomo-conversational-qa)).
 
 The [comparison hub](compare-coding-agent-memory.md) is the full table, including the capability matrix. [ClickHouse Loom vs Mem0](loom-vs-mem0.md) is the pair page. Mem0's own description is a memory layer for assistants and agents, with a library, a self-hosted server, a managed platform, a Claude Code plugin, a Cursor integration, a hosted MCP server and coding-assistant skills ([Mem0 README](https://github.com/mem0ai/mem0)).
 

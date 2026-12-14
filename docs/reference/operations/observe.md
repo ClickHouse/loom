@@ -50,7 +50,7 @@ Record one tool observation (input, output, files, error) into the episodic plan
 | `tags` | `list[str]` | *(computed)* | Extra tags added after the server's own (`observation`, the kind, file basenames); at most 32 tags are kept in all. |
 | `observation_date` | `str` | `''` | ISO YYYY-MM-DD stamped as valid_at; empty = leave NULL. |
 | `action_type` | `str` | `''` | The client's own action class (file_read, command_run, …), added as an `action:<type>` tag. |
-| `metadata` | `dict[str, Any]` | *(computed)* | Client context (project, repo, event); accepted, not stored. |
+| `metadata` | `dict[str, Any]` | *(computed)* | Client context (project, repo, event); only the call's `duration_ms`, `tool_use_id`, `agent_id` and `agent_type` are stored, in the row's value. |
 | `observed_at` | `str` | `''` | The moment the tool ran, so a capture posted later is dated when it happened. |
 
 | Output field | Type | Meaning |

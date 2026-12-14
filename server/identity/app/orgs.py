@@ -14,12 +14,13 @@ from datetime import datetime
 from typing import Any
 
 from server.auth import authz, org_claims, revocation, subject_revocation
-from server.auth.context import current_auth
+from server.auth.context import current_auth, current_caller
 from server.core import cell, org_admins, org_names
 from server.core.errors import (
     AuthInsufficientError,
     BackendUnavailableError,
     NotFoundError,
+    OrgRegistryRequiredError,
     OrgRegistryUnavailableError,
     PreconditionFailedError,
     ValidationError,
@@ -28,11 +29,13 @@ from server.identity.api.models_org import (
     Org,
     OrgClaimed,
     OrgCreateInput,
+    OrgDeleteInput,
     OrgGetInput,
     OrgListInput,
     OrgListOutput,
     OrgUpdateInput,
 )
+from server.identity.store import org_replica
 from server.memory.app.provenance import writer_actor
 from server.operations.base import Role
 from server.settings import settings
@@ -76,7 +79,8 @@ def _admin(*, any_cell: bool = False) -> str:
 
 
 def _org(row: dict[str, Any]) -> Org:
-    return Org(name=row["org"], **{k: row[k] for k in Org.model_fields if k != "name"})
+    # A router of the build before suspension answers no `suspended_at`.
+    return Org(name=row["org"], **{k: row[k] for k in Org.model_fields if k in row})
 
 
 def _claim_url(row: dict[str, Any]) -> str:
@@ -110,14 +114,30 @@ async def handle_get(inp: OrgGetInput) -> Org:
 
 
 async def handle_update(inp: OrgUpdateInput) -> OrgClaimed:
-    """At its version: rename an org's display name, reissue its owner claim, or revoke an
-    org admin a claim made, ending its org admin tokens in the org. One change a call."""
+    """At its version: rename an org's display name, reissue its owner claim, revoke an
+    org admin a claim made, ending its org admin tokens in the org, or suspend or reactivate
+    the org. One change a call."""
     actor = _admin(any_cell=bool(inp.remove_org_admin))
-    changes = [inp.display_name is not None, inp.reissue_owner_claim, bool(inp.remove_org_admin)]
+    changes = [
+        inp.display_name is not None,
+        inp.reissue_owner_claim,
+        bool(inp.remove_org_admin),
+        inp.state is not None,
+    ]
     if sum(changes) != 1:
         raise ValidationError(
-            "an update makes one change: display_name, reissue_owner_claim or remove_org_admin"
+            "an update makes one change: display_name, reissue_owner_claim, remove_org_admin "
+            "or state"
         )
+    if inp.state is not None:
+        _, token_org = current_caller()
+        if inp.state == "suspended" and token_org == inp.name:
+            raise ValidationError(
+                f"this token acts in org {inp.name!r}, so it could not reactivate it: "
+                "suspend it with a token of another org"
+            )
+        changed = await org_claims.update_row(inp.name, inp.version, actor, state=inp.state)
+        return _with_claim(changed, "")
     if inp.remove_org_admin:
         removed = await _remove_admin(inp.name, inp.version, inp.remove_org_admin, actor)
         return _with_claim(removed, "")
@@ -128,6 +148,30 @@ async def handle_update(inp: OrgUpdateInput) -> OrgClaimed:
         raise ValidationError(reason)
     answer = await org_claims.update_row(inp.name, inp.version, actor, display_name=shown)
     return _with_claim(answer, "")
+
+
+async def handle_delete(inp: OrgDeleteInput) -> Org:
+    """Start the deletion of a suspended org: it moves to `deleting`, and the org_delete
+    job of its cell (with no router, of the deployment) erases its rows and moves it to
+    `deleted` (docs/architecture/cells.md, "Deleting an org"). A resend answers the
+    deletion under way."""
+    actor = _admin()
+    reason = inp.reason.strip()
+    if inp.immediate and not reason:
+        raise ValidationError("an immediate delete states its reason")
+    # On a cell a deleted org has no live registry row, which only a required registry
+    # refuses.
+    if not org_admins.local() and (await org_replica.registry_state()).required_at is None:
+        raise OrgRegistryRequiredError(
+            f"cell {settings.cell!r}'s org registry is not required yet, so it would serve a "
+            "deleted org: make it required first"
+        )
+    grace_s = settings.org_delete_grace_days * 86400
+    # The directory writes the audit row with the state, so a resend writes none.
+    row = await org_claims.org_directory().delete(
+        inp.name, actor, grace_s=grace_s, immediate=inp.immediate, reason=reason
+    )
+    return _org(row)
 
 
 async def _remove_admin(name: str, version: int, subject: str, actor: str) -> dict[str, Any]:

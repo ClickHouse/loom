@@ -295,10 +295,22 @@ curl -s "$LOOM_BASE_URL/v1/grants.create" -H "Authorization: Bearer $ADMIN_TOKEN
   namespace, active or soft-deleted, needs an admin of it. A collection name (`col-…`, or
   `@me`) is refused, as `namespace.register` refuses one.
 - **Taking back a soft-deleted name needs its admin.** `code.repo.add`,
-  `code.repo.add_branch` and `tracker.source.add` register a soft-deleted namespace again
-  only for a caller the gate admits there at admin, as `namespace.register` does. On a
-  restricted name that is a token that names it, its own role at admin and a direct admin
-  grant; a sign-in names only active restricted namespaces, so it never takes one back.
+  `code.repo.add_branch` and `tracker.source.add` register a soft-deleted namespace of
+  their own kind again only for a caller the gate admits there at admin, as
+  `namespace.register` does; a soft-deleted namespace of another kind is in use to them,
+  as its data keeps that kind's rules. On a restricted name that is a token that names it,
+  its own role at admin and a direct admin grant. A sign-in names a soft-deleted
+  restricted namespace only where the person holds a live direct `admin` grant there, so
+  the sign-in of an org admin or platform admin who administers it takes it back; a
+  `writer` sign-in's own role stays below admin, as on a live restricted namespace.
+  The name comes back live, registered as the add asks, with the retention, review rule,
+  cost caps and capture choice it had. A restricted name stays restricted, with a `closed`
+  join rule it had: a repository is widened with `code.repo.set_access` and its `confirm`;
+  a tracker source is refused a standard namespace there (`BAD_NAMESPACE`), since a tracker
+  namespace's restriction also decides what its source reads. Its grants come back with
+  it, as they stay with a live namespace that is narrowed: an admin who takes a standard
+  name back restricted lists its members with `grants.list` and revokes those it no
+  longer wants.
 - **Service accounts inherit.** An `sa:` subject with no grant of its own on a namespace
   uses its creator's grant there, so a token minted from the dashboard follows the person
   who made it, including into namespaces they join later. Restricted namespaces are the
@@ -757,10 +769,10 @@ another org grants nothing there.
 ## Act for a service's end users
 
 A service in front of Loom, whose users have no Loom account, signs a short-lived RS256
-token per request for the user it serves. Register it in
-`LOOM_JWT_END_USER_ISSUERS_JSON`, under its issuer: the orgs it may sign for (exact names
-or `prefix*`, never `*`) and where its keys come from, a `jwks_url` (https, fetched at
-boot and every `LOOM_JWT_END_USER_JWKS_REFRESH_SECONDS`) or `keys` by `kid`:
+token per request for the user it serves. Register it in `LOOM_JWT_END_USER_ISSUERS_JSON`,
+under its issuer: the orgs it may sign for (exact names or `prefix*`, never `*`) and where
+its keys come from, a `jwks_url` (https, fetched at first use and again past
+`LOOM_JWT_END_USER_JWKS_REFRESH_SECONDS`) or `keys` by `kid`:
 
 ```bash
 LOOM_JWT_END_USER_ISSUERS_JSON='{"chat-app": {"orgs": ["acme", "team-*"], "jwks_url": "https://chat.example.com/.well-known/jwks.json"}}'
@@ -804,14 +816,37 @@ curl -s "$LOOM_BASE_URL/v1/knowledge.search" -H "Authorization: Bearer $END_USER
   every collection the user reaches. A document's `agent`, `session_id` and
   `source_class` come back on each hit.
 - To cut off one user, revoke their tokens and grants and take them out of their groups,
-  or erase them (`erasure.request` with `scope_type: user_id`, and `purge: true` to take
-  the rows off disk). An end user's tokens are revoked by subject under their org,
+  or erase them (`erasure.request` with `scope_type: user_id`, which deletes their
+  rows). An end user's tokens are revoked by subject under their org,
   `loom revoke-token --subject <org>/user:<id>`, since `user:<id>` names one person per
   org. Collections, their tree and the read cost are in
   [Sharing knowledge](../architecture/sharing.md).
 - An end-user token reads everything its user reads. When a reply goes to more people
   than the user, name the collections each search may read:
   [Choose retrieval scope from the audience](audience-scoped-retrieval.md).
+
+### An org's own issuer
+
+Under the Postgres memory authority an org's admin registers the org's own end-user issuer
+with `org.issuers.set`, with no deployment setting: its `issuer`, the https `jwks_url` its
+keys are fetched from, the `audiences` its tokens may carry (`LOOM_JWT_AUDIENCE` when it
+names none) and whether it is `enabled`. Its tokens are the end-user tokens above, for that
+org alone, and every replica takes a change within `LOOM_ORG_IDENTITY_CACHE_S`. A later
+`org.issuers.set` of the same issuer changes only the fields it names; `org.issuers.get`
+lists the org's issuers and `org.issuers.delete` removes one.
+
+```bash
+loom call org.issuers.set org=acme issuer=https://chat.acme.example \
+  jwks_url=https://chat.acme.example/.well-known/jwks.json audiences:='["chat"]'
+```
+
+An issuer the deployment already accepts (`LOOM_JWT_ISSUER`, `LOOM_JWT_TRUSTED_ISSUERS` or
+an entry of `LOOM_JWT_END_USER_ISSUERS_JSON`) is refused, and so is a `jwks_url` that is not
+https at a public address; each key fetch is vetted again. With ClickHouse alone the ops
+answer 409, and end-user issuers are the deployment's alone. Behind a router, an end user's
+token goes to the cell of the org it names, so one issuer serves orgs on every cell
+([cells](../architecture/cells.md#the-router)). The rules are in
+[security](../architecture/security.md#an-orgs-own-end-user-issuers).
 
 ## Revoke and rotate
 

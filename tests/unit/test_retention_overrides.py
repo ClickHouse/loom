@@ -40,6 +40,7 @@ class _FakeSettings:
     retention_conversations_days: int = 0
     retention_chunks_days: int = 0
     retention_documents_days: int = 0
+    retention_memory_usage_events_days: int = 0
 
     tiering_audit_log_warm_days: int = 0
     tiering_agent_events_warm_days: int = 0
@@ -561,10 +562,12 @@ async def test_a_cleared_window_removes_the_ttl_on_real_tables(tmp_path: Path) -
         namespace_overrides=[{"org": "o", "namespace": "ns1", "retention_days": 30}],
         leader=True,
     )
-    retained = [t for t in tables if t != "audit_log"]
+    # A namespace's retention reaches neither the audit log nor the usage events.
+    retained = [t for t in tables if t not in ("audit_log", "memory_usage_events")]
     assert set_ttl == len(retained)
     assert all(" TTL " in _engine_full(tmp_path, t) for t in retained)
     assert " TTL " not in _engine_full(tmp_path, "audit_log")
+    assert " TTL " not in _engine_full(tmp_path, "memory_usage_events")
 
     removed = await retention_overrides.apply(
         _FakeSettings(), ch=ch, namespace_overrides=[], leader=True
@@ -695,7 +698,8 @@ def test_every_managed_table_reads_its_own_retention_and_tiering_settings() -> N
     for target in retention_overrides.TARGETS:
         leaf = target.table.removeprefix("loom.")
         source = shared.get(leaf, leaf)
-        fake = _FakeSettings(**{f"retention_{source}_days": 30, f"tiering_{source}_warm_days": 7})
+        warm = {f"tiering_{source}_warm_days": 7} if target.per_namespace else {}
+        fake = _FakeSettings(**{f"retention_{source}_days": 30, **warm})
         plan = retention_overrides.compute_alters(fake)
         expected = {
             "agent_events": ["loom.agent_events", "loom.agent_events_private"],
@@ -705,7 +709,9 @@ def test_every_managed_table_reads_its_own_retention_and_tiering_settings() -> N
         assert [t.table for t, _, _ in plan] == expected
         assert all(p["retention_global"] == 30 for _, _, p in plan)
         assert [p["tiering_global"] for _, _, p in plan] == [
-            0 if t.table in ("loom.memory_versions", "loom.memory_vectors") else 7
+            0
+            if t.table in ("loom.memory_versions", "loom.memory_vectors") or not t.per_namespace
+            else 7
             for t, _, _ in plan
         ]
 
@@ -815,3 +821,63 @@ def test_namespace_tiering_preserves_dedicated_audit_retention() -> None:
     assert "TO VOLUME" in sql and "INTERVAL 7 DAY" in sql
     assert "INTERVAL 365 DAY DELETE" in sql
     assert "INTERVAL 1 DAY" not in sql
+
+
+# ----------------------------------------------------------------------
+# loom.memory_usage_events: one global window
+# ----------------------------------------------------------------------
+
+_NAMESPACE_DAYS = [
+    {"org": "o", "namespace": "n", "retention_days": 7, "warm_days": 0},
+    {"org": "o", "namespace": "w", "retention_days": 0, "warm_days": 3},
+]
+
+
+@pytest.mark.parametrize("postgres", [False, True])
+def test_the_usage_events_take_one_global_clause(
+    monkeypatch: pytest.MonkeyPatch, postgres: bool
+) -> None:
+    """No namespace's retention or warm days reach the table, under either authority,
+    nor its log line: its readers sum credits across namespaces under one window."""
+    from server.core import pg
+
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
+    for overrides in ([], _NAMESPACE_DAYS):
+        alters = retention_overrides.compute_alters(
+            _FakeSettings(retention_memory_usage_events_days=365),
+            namespace_overrides=overrides,
+            org_defaults={"o": 30},
+        )
+        planned = {target.table: (sql, params) for target, sql, params in alters}
+        assert planned["loom.memory_usage_events"] == (
+            "ALTER TABLE loom.memory_usage_events MODIFY TTL ts + INTERVAL 365 DAY DELETE",
+            {"retention_global": 365, "tiering_global": 0, "overrides": 0},
+        )
+    alters = retention_overrides.compute_alters(
+        _FakeSettings(), namespace_overrides=_NAMESPACE_DAYS
+    )
+    assert "loom.memory_usage_events" not in {target.table for target, _, _ in alters}
+
+
+@pytest.mark.asyncio
+async def test_a_usage_window_set_to_zero_removes_the_ttl() -> None:
+    ch = _DiffCH({"memory_usage_events": "ts + toIntervalDay(365)"})
+    await retention_overrides.apply(_FakeSettings(), ch=ch, namespace_overrides=[], leader=True)
+    assert ch.execute_calls == ["ALTER TABLE loom.memory_usage_events REMOVE TTL"]
+
+
+@pytest.mark.asyncio
+async def test_a_removed_usage_ttl_comes_back_while_the_window_is_set() -> None:
+    """A manual REMOVE TTL does not end the window: the next pass installs it again,
+    which is why a rollback sets the setting to 0 on every replica."""
+    ch = _DiffCH({})
+    await retention_overrides.apply(
+        _FakeSettings(retention_memory_usage_events_days=365),
+        ch=ch,
+        namespace_overrides=[],
+        leader=True,
+    )
+    assert ch.execute_calls == [
+        "ALTER TABLE loom.memory_usage_events MODIFY TTL ts + INTERVAL 365 DAY DELETE"
+        + retention_overrides.MATERIALIZE_OFF
+    ]

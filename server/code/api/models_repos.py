@@ -8,6 +8,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from server.code.api.models_common import _CodeIdentity
 from server.code.api.models_status import CodeTierHealth
+from server.code.domain.index.repo_documents import BodyMarks
 from server.operations.read_projection import ProjectedRow
 from server.settings.catalog import GIT_PROXY_IDENTITY
 
@@ -42,8 +43,8 @@ class CodeReposInput(_CodeIdentity):
     # how they matched (`matched_via`).
     repos: list[str] = Field(default_factory=list, max_length=8)
     # The output fields the caller reads (a whitelist resolved against the row model; an
-    # unknown name is a 422); unset, every field. `namespace` and `tier_health` are always
-    # returned. Every list operation is projectable.
+    # unknown name is a 422); unset, every field. `namespace`, `tier_health`, `groups`,
+    # `default_branch` and `documents` are always returned. Every list operation is projectable.
     fields: list[str] | None = None
 
     @field_validator("repos")
@@ -76,6 +77,15 @@ class CodeRepoDocuments(BaseModel):
     # the deployment's bound on one source's documents, counted from the end of the
     # path order.
     left_out: int = 0
+    # Whether names written as code in the documents this repository scopes become
+    # anchors (automatic anchors).
+    auto_anchors: bool = True
+    # The globs of the documents whose names written as code never become anchors, matched
+    # against a repository file's path, else the document's address.
+    auto_anchor_exclude: list[str] = Field(default_factory=list)
+    # How a body-only change of the code marks a section: `demote` ranks it below fresh
+    # ones, `label` lists and labels it and sorts it last.
+    body_marks: BodyMarks = "demote"
 
 
 class CodeRepoSummary(ProjectedRow):
@@ -89,6 +99,11 @@ class CodeRepoSummary(ProjectedRow):
     # host. Empty on a row the caller may not read.
     repo_key: str = ""
     branch: str
+    # The repository's default branch as its remote names it (the mirror's HEAD); '' when
+    # this host keeps no mirror of it, and on a row the caller may not read. The same on
+    # every branch row of one repository. The code hook falls back to this branch's index
+    # for a checkout branch that has none of its own.
+    default_branch: str = ""
     git_head: str = ""
     clone_head: str = ""
     clone_fetched_at: str = ""  # The mirror's last fetch
@@ -130,6 +145,9 @@ class CodeRepoSummary(ProjectedRow):
     # for an entry the operator indexed. `embedding` is the index built but the vector
     # leg still filling; `ready` is only written at LOOM_CODE_READY_EMBED_COVERAGE.
     my_role: str = ""
+    # The repository groups holding this namespace (code.repo_group.list), in name order;
+    # [] on a row the caller may not read.
+    groups: list[str] = Field(default_factory=list)
     source: str = "config"
     stage: str = ""
     stage_detail: str = ""
@@ -196,10 +214,12 @@ class CodeRepoAddInput(BaseModel):
     # Blank asks the remote for its symbolic default branch.
     branch: str = ""
     # `open`: any org member joins at once; `approval`: a maintainer approves each
-    # request. A `restricted` repository is always registered as `approval`.
+    # request. A `restricted` repository is registered as `approval`, or `closed` when
+    # its name is taken back from a closed one.
     join_policy: Literal["open", "approval"] = "open"
     # `standard` or `restricted` (a reader needs an approved grant and a token that
-    # names the namespace).
+    # names the namespace). A name taken back from a soft-deleted restricted row stays
+    # `restricted`.
     classification: Literal["standard", "restricted"] = "standard"
     access_token: str = Field(
         "", description="Token for a private HTTPS remote; stored encrypted, never returned."
@@ -406,6 +426,17 @@ class CodeRepoSetDocumentsInput(BaseModel):
     # `{branch}`, `{path}` and `{commit}` (the commit the file was read at), such as
     # `https://github.com/owner/name/blob/{commit}/{path}`. '' writes no link.
     link_template: str = Field(default="", max_length=2048)
+    # Whether names written as code in the documents this repository scopes become
+    # anchors, in its own documents and in every namespace's; None keeps the stored value.
+    auto_anchors: bool | None = None
+    # Globs, at most 20, of documents whose names written as code never become anchors,
+    # matched against a repository file's path, else the document's address (such as
+    # `CHANGELOG*` or `docs/adr/*`); their explicit anchors still hold. None keeps the
+    # stored list; [] excludes none.
+    auto_anchor_exclude: list[str] | None = Field(default=None, max_length=20)
+    # How a body-only change of the code marks a section: `demote` ranks it below fresh
+    # ones, `label` lists and labels it and sorts it last. None keeps the stored value.
+    body_marks: BodyMarks | None = None
 
 
 class CodeRepoSetDocumentsOutput(BaseModel):
@@ -423,6 +454,15 @@ class CodeRepoSetDocumentsOutput(BaseModel):
     previous_paths: list[str] = Field(default_factory=list)
     # The link template before this call; '' when the option was never set.
     previous_link_template: str = ""
+    # The automatic-anchor switch as stored, and before this call.
+    auto_anchors: bool = True
+    previous_auto_anchors: bool = True
+    # The exclusion globs as stored, and before this call.
+    auto_anchor_exclude: list[str] = Field(default_factory=list)
+    previous_auto_anchor_exclude: list[str] = Field(default_factory=list)
+    # How a body-only change marks a section, as stored and before this call.
+    body_marks: BodyMarks = "demote"
+    previous_body_marks: BodyMarks = "demote"
 
 
 class CodeRepoRemoveOutput(BaseModel):
@@ -457,7 +497,8 @@ class CodeRepoAddOutput(BaseModel):
     provider: str = "git"
     # The branch the new index follows.
     branch: str
-    # The join policy as registered (`approval` for a restricted repository).
+    # The join policy as registered (`approval` for a restricted repository, `closed` for
+    # a branch of a closed one or a name taken back from a closed one).
     join_policy: str
     # The classification as registered: `standard` or `restricted`.
     classification: str

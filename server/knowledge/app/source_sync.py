@@ -104,6 +104,7 @@ import base64
 import contextlib
 import dataclasses
 import functools
+import json
 import logging
 import time
 from collections import Counter, defaultdict, deque
@@ -112,6 +113,7 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
 from enum import Enum, StrEnum
 from typing import TYPE_CHECKING, Any, TypeGuard
+from uuid import UUID
 
 from server.clients import gdrive
 from server.clients._checked_access import CheckedAccess, Credential
@@ -125,19 +127,26 @@ from server.code.domain.index.repos import (
 )
 from server.core import leases, org_quota, org_registry
 from server.core.ch import sequential_reads
-from server.core.errors import OverloadedError, QuotaExceededError, ValidationError
+from server.core.errors import (
+    ChecksRequiredError,
+    OverloadedError,
+    QuotaExceededError,
+    ValidationError,
+)
 from server.core.hashing import sha256_text
 from server.core.pg_lease import PublicationPending
 from server.knowledge.api.models_knowledge import KnowledgeDeleteInput, KnowledgeUpsertInput
-from server.knowledge.app import extractors, private_sync, writes
+from server.knowledge.app import extractors, private_sync, source_retag, suite_checks, writes
 from server.knowledge.app import source_gdrive_items as gdrive_items
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.in_flight import InFlight
 from server.knowledge.domain import access_list, convert, source_fields, transcripts
-from server.knowledge.domain.mcp_worker_source import worker_copied
+from server.knowledge.domain.document_gate import SATISFIED, held_record
+from server.knowledge.domain.mcp_worker_source import HINTED_AT, worker_copied
 from server.knowledge.domain.source_exclusions import UNREADABLE as EXCLUSIONS_UNREADABLE
 from server.knowledge.domain.source_exclusions import ExclusionsUnreadable
 from server.knowledge.domain.sources import (
+    CHECKS_HELD_RECORDED,
     CUT_DOCUMENTS,
     CUT_RATE_LIMITED,
     CUT_READER_BOUND,
@@ -145,6 +154,7 @@ from server.knowledge.domain.sources import (
     GDRIVE_MIME_TYPES,
     SYNC_WORKER_ACTOR,
     KnowledgeSource,
+    checks_held_in,
     home,
     include_in,
     is_worker_source,
@@ -190,6 +200,8 @@ _LEASE_TTL_S = 120.0  # not a setting: the entry-lease shape
 # the default interval, past a restart or a redeploy of the service it needs, and
 # short enough that one file cannot hold a source's stamp for good.
 _WAIT_PASSES = 3  # not a setting: a bound on how long one file may stall a stamp
+# How a file whose write a required regression suite holds is counted.
+CHECKS_HELD_REASON = "write_refused:CHECKS_REQUIRED"
 # The sync-state key of the files the picture check flagged but found unchanged.
 _PICTURES_CHECKED = "pictures_checked"
 # Folder and drive checks a full turn has in flight at once.
@@ -328,6 +340,9 @@ class TurnResult:
     bound: int = 0
     # New files held back past the room.
     held: int = 0
+    # The repository tag every document of the source carries once the turn's retag
+    # finished, else `source_retag.UNFINISHED`; None when the turn ran none.
+    repo_applied: str | None = None
     # New files held back because the org holds its documents limit.
     quota_held: int = 0
     # Under the Postgres authority, the org's documents room as this turn read it once
@@ -339,6 +354,20 @@ class TurnResult:
     waits: dict[str, list[Any]] = field(default_factory=dict)
     # The turn read the stored waits; one that never did leaves them as stored.
     waits_read: bool = False
+    # Files whose write a required regression suite holds: id -> the record
+    # (`hold_for_checks`). Read and stored with the waits.
+    checks_held: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # The held files whose text the suite passes by now, or no longer covers: this turn
+    # fetches and writes them. Never stored (`_read_held`).
+    checks_released: set[str] = field(default_factory=set)
+    # Held files past the record's bound: counted, not recorded.
+    checks_held_over: int = 0
+    # The files the source's state holds once the turn is recorded, as its status
+    # counts them (`checks_held_in`): what the pass's result adds up.
+    checks_held_total: int = 0
+    # The files `sync_item` handled, so a full and complete turn drops the records of
+    # the files it did not see.
+    checks_seen: set[str] = field(default_factory=set)
     # The sync request whose full sync reset the waits, so it resets them once.
     waits_reset_for: str = ""
     # The full listing a periodic retry of given-up files was granted under, so the
@@ -435,6 +464,9 @@ class PassResult:
     # Sources whose turn ended with a status other than ok or failed outright, plus one
     # for each document's failed extraction try.
     failed: int = 0
+    # Files a required regression suite holds in the synced sources once their turns are
+    # recorded: the sum of what each source's status counts.
+    checks_held: int = 0
     # Per leg, what it handled and failed: sync turns that ran to an end (mirrored ones
     # included), the documents mining tried, and retirement. Each notes at most one
     # failure for the pass (`SourceTally.note`). Not in the pass summary
@@ -464,13 +496,17 @@ class PassResult:
 
 @dataclass
 class Pass:
-    """What every turn of one pass shares: the time and document budget, and per
+    """What every turn of one pass shares: the time and document budget, per
     uploaded format whether an extractor serves it (None: its service could not be
-    read this pass)."""
+    read this pass), and the source workers that gave a watch call no answer."""
 
     budget: PassBudget
     left: int
     formats: dict[str, bool | None] = field(default_factory=dict)
+    # The source workers that gave a watch call no answer in this pass, by the channel's
+    # deadline or for a failed connection: no later turn of the pass sends them one, so a
+    # worker that hangs costs the pass one deadline and not one a source.
+    unwatched: set[UUID] = field(default_factory=set)
 
     def cut_by(self) -> str:
         """Which of the pass's bounds is reached: the document bound before the time
@@ -780,7 +816,7 @@ async def _sync_turn(
                     from server.knowledge.app.source_sync_connected import ensure_current
 
                     await ensure_current(src)
-                turn = await _turn_of(src)(src, state, run)
+                turn = await _turn_of(src)(src, await _read_held(src, state), run)
                 if src.credential_mode == "connected":
                     await ensure_current(src)
             except SourceGone:
@@ -791,6 +827,7 @@ async def _sync_turn(
                     log.warning("knowledge_source_sync: %s failed: %s", _cursor_of(src), e)
                 turn = TurnResult()
                 turn.fail("failed", type(e).__name__)
+            await _retag(src, state, turn)
             await _write_state(src, state, turn)
     except leases.LeaseBusy:
         log.info("knowledge_source_sync: %s is being synced by another copy", _cursor_of(src))
@@ -830,6 +867,7 @@ def _tally(src: KnowledgeSource, turn: TurnResult, result: PassResult) -> None:
     result.removed += turn.removed
     result.unconverted += turn.unconverted
     result.skipped += turn.skipped
+    result.checks_held += turn.checks_held_total
     if turn.cut:
         result.cut_on(turn.pass_bound)
     failed = turn.status != "ok" and not (
@@ -912,7 +950,55 @@ def _turn_of(src: KnowledgeSource) -> Callable[..., Awaitable[TurnResult]]:
     return _turn
 
 
+async def _read_held(src: KnowledgeSource, state: dict[str, str]) -> dict[str, str]:
+    """The sync state a turn runs on, with its record of held files read against the
+    required regression suites once: one read for every recorded text, and none for a
+    source that holds no file. A file whose text reads `satisfied`, or that no required
+    suite covers any more, is released: the state names it in `checks_released`, which
+    is never stored, and `full_due` then answers true, since an incremental listing
+    names only files changed since the stamp and would never reach it. Each record
+    takes the suite's current revision, state and counts. A read that fails releases
+    nothing: the turn runs on the state as stored."""
+    detail = json_object(state.get("detail", ""))
+    held = detail.get("checks_held")
+    if _mirrored(src) or not isinstance(held, dict) or not held:
+        return state
+    records = {k: dict(v) for k, v in held.items() if isinstance(v, dict)}
+    pairs = {(str(r.get("source_uri")), str(r.get("content_sha256"))) for r in records.values()}
+    try:
+        with sequential_reads():
+            checks = await suite_checks.for_documents(
+                src.org, home(src)[0], pairs, required_only=True
+            )
+    except Exception as e:  # noqa: BLE001 — an unread suite releases nothing; the turn runs
+        log.warning("knowledge_source_sync: %s: held files not read: %s", _cursor_of(src), e)
+        return state
+    released = []
+    for file_id, record in records.items():
+        check = checks.get((str(record.get("source_uri")), str(record.get("content_sha256"))))
+        if check is None or check.state == SATISFIED:
+            released.append(file_id)
+        if check is not None:
+            record.update(
+                suite=check.suite,
+                suite_revision=check.revision,
+                state=check.state,
+                passed=check.passed,
+                failed=check.failed,
+                unavailable=check.unavailable,
+            )
+    detail["checks_held"] = records
+    if released:
+        detail["checks_released"] = released
+    return {**state, "detail": json.dumps(detail)}
+
+
 def full_due(detail: dict[str, Any]) -> bool:
+    """Whether the turn lists every file: the last full listing is older than the full
+    interval, or a held file was released (`_read_held`), which only a full listing
+    reaches."""
+    if detail.get("checks_released"):
+        return True
     last = str(detail.get("full_listed_at") or "")
     try:
         listed = datetime.fromisoformat(last)
@@ -1091,6 +1177,13 @@ def start_waits(turn: TurnResult, detail: dict[str, Any]) -> None:
                 waits[file_id] = [entry[0], _WAIT_PASSES - 1, entry[2]]
     turn.waits = waits
     turn.waits_read = True
+    held = detail.get("checks_held")
+    held = held if isinstance(held, dict) else {}
+    turn.checks_held = {k: dict(v) for k, v in held.items() if isinstance(v, dict)}
+    released = detail.get("checks_released")
+    turn.checks_released = {
+        k for k in (released if isinstance(released, list) else []) if k in turn.checks_held
+    }
 
 
 def capped(newest: str, listed_at: datetime) -> str:
@@ -1263,16 +1356,11 @@ def _waiting(turn: TurnResult, f: dict[str, Any]) -> list[Any] | None:
 
 async def _org_full(org: str, turn: TurnResult) -> bool:
     """Whether the org holds its documents limit, so a new item is held back unfetched:
-    under the ClickHouse authority from this process's usage, at no read, for each item;
-    under the Postgres authority from at most one read a turn, taken only for an org this
-    process saw at its limit (`org_quota.room`)."""
-    if org_quota.measure_mode():
-        room = org_quota.headroom(org, org_quota.DOCUMENTS)
-    else:
-        if turn.org_room is _Unread.UNREAD:
-            turn.org_room = await org_quota.room(org, org_quota.DOCUMENTS)
-        room = turn.org_room
-    return room is not None and room <= 0
+    from at most one read a turn, taken only for an org this process saw at its limit
+    (`org_quota.room`); never on a ClickHouse-only deployment."""
+    if turn.org_room is _Unread.UNREAD:
+        turn.org_room = await org_quota.room(org, org_quota.DOCUMENTS)
+    return turn.org_room is not None and turn.org_room <= 0
 
 
 async def sync_item(
@@ -1290,7 +1378,9 @@ async def sync_item(
     """Handle one listed item (`f`: its `id` and its revision as `modifiedTime`) at
     address `uri`; False when the turn must stop listing. In order: an item with no
     https address is unconverted; one whose stored copy has this revision and address
-    is skipped; one given up on this revision is unconverted; a new one past the
+    is skipped; one a required regression suite holds at this revision, and has not
+    released, is counted and skipped, with no fetch (`hold_for_checks`); one given up
+    on this revision is unconverted; a new one past the
     source's bound is held back (`stored_copies_with_room`), with no read; one at an
     address another writer holds, or the source's exclusion list names, is skipped (a
     list that cannot be read fails the turn and stops the listing); `before_fetch` (a
@@ -1302,8 +1392,10 @@ async def sync_item(
     the same (a kind's own conversion changed, a page read too soon after its edit)."""
     file_id = str(f["id"])
     revision = str(f.get("modifiedTime") or "")
+    turn.checks_seen.add(file_id)
     if not uri.startswith("https://"):
         turn.unconverted_for("no_address")
+        _forget_held(turn, file_id)  # nothing is written under no address
         return True
     if (
         not refetch
@@ -1312,17 +1404,30 @@ async def sync_item(
         and prior["source_uri"] == uri
     ):
         turn.waits.pop(file_id, None)
+        _forget_held(turn, file_id)
         return True  # unchanged: no fetch, no embedding
+    if (record := turn.checks_held.get(file_id)) is not None:
+        if record.get("revision") != revision:
+            _forget_held(turn, file_id)  # changed upstream: handled as any changed file
+        elif file_id not in turn.checks_released:
+            # Held at this revision: no fetch, no conversion, none of the pass bound.
+            turn.unconverted_for(CHECKS_HELD_REASON)
+            return True
     entry = _waiting(turn, f)
+    # From here a released file is any listed file: a turn that settles it without a
+    # write drops its record, so the release makes one full listing and not one a turn.
     if _spent(entry):
         # It waited its passes on this revision: unconverted until it changes.
         turn.unconverted_for(str(entry[2]))
+        _forget_held(turn, file_id)
         return True
     if prior is None and turn.room <= 0:
         turn.held += 1  # past the source's bound: it waits for room, at no read
+        _forget_held(turn, file_id)
         return True
     if prior is None and await _org_full(src.org, turn):
         turn.quota_held += 1  # the org holds its limit: nothing fetched
+        _forget_held(turn, file_id)
         return True
     # Before any fetch: an address another writer holds, or the source's exclusion
     # list names, costs nothing.
@@ -1336,8 +1441,11 @@ async def sync_item(
     if not free:
         turn.waits.pop(file_id, None)
         turn.skipped += 1
+        _forget_held(turn, file_id)
         return True
     if before_fetch is not None and not await before_fetch():
+        # The check keeps the file's books: it drops the record of a file it settles
+        # and leaves that of one whose check failed the turn, which no stamp passes.
         return True
     if bound := run.cut_by():
         turn.mark(TurnMark.PASS_BOUND, bound=bound)
@@ -1348,6 +1456,10 @@ async def sync_item(
         return False
     if outcome not in ("waiting", "given_up"):
         turn.waits.pop(file_id, None)
+    # A file still waiting keeps its record, so the next turn's release lists it
+    # again; one held again was recorded again by `hold_for_checks`.
+    if outcome not in ("waiting", "held"):
+        _forget_held(turn, file_id)
     if outcome == "written" and prior is None:
         turn.room -= 1
     if outcome == "written" and prior and prior["source_uri"] != uri:
@@ -1423,14 +1535,17 @@ async def _fetchable(f: dict[str, Any], run: Pass, turn: TurnResult) -> bool:
         if not await _servable(f, run):
             turn.waits.pop(str(f["id"]), None)
             turn.unconverted_for("no_extractor")
+            _forget_held(turn, str(f["id"]))
             return False
     except extractors.ExtractorUnavailable as e:
         # The service its format is routed to cannot be read: the whole format waits,
-        # the turn's, not this file's.
+        # the turn's, not this file's. A released file keeps its record, so the turn
+        # after lists every file and reaches it again.
         turn.fail("failed", f"extractor_unavailable: {e}"[:200])
         return False
     if _over_size(f):
         give_up(f, turn, "too_large")  # the listing says so
+        _forget_held(turn, str(f["id"]))
         return False
     return True
 
@@ -1509,6 +1624,8 @@ async def _fetch_and_write(
         turn.quota_held += 1
         turn.org_room = 0
         return "skipped"
+    except ChecksRequiredError as e:
+        return hold_for_checks(f, turn, e)
     except ValidationError as e:
         # The write refuses this file whatever the pass: it will not go through.
         if e.extra.get("reason") == "too_large":  # more chunks than one source may hold
@@ -1519,6 +1636,30 @@ async def _fetch_and_write(
             log.warning("knowledge_source_sync: writing %s failed: %s", f["id"], e)
         return wait(f, turn, f"write_failed:{type(e).__name__}", type(e).__name__)
     return counted(turn, written)
+
+
+def hold_for_checks(f: dict[str, Any], turn: TurnResult, error: ChecksRequiredError) -> str:
+    """A file whose write a required regression suite refused: `held`. It is counted
+    unconverted and recorded on its revision with the address and the hash results are
+    recorded under, from the refusal's first entry, so later turns skip it without a
+    fetch until the suite passes its text or stops covering it (`_read_held`), or the
+    file changes. It is neither a failure nor given up: no wait entry, the turn does
+    not fail and the stamp moves. Past `CHECKS_HELD_RECORDED` records a held file is
+    counted and not recorded, so a listing that names it fetches it again."""
+    file_id, entry = str(f["id"]), error.held[0]
+    turn.unconverted_for(CHECKS_HELD_REASON)
+    turn.checks_released.discard(file_id)
+    if file_id not in turn.checks_held and len(turn.checks_held) >= CHECKS_HELD_RECORDED:
+        turn.checks_held_over += 1
+        return "held"
+    turn.checks_held[file_id] = held_record(entry, revision=str(f.get("modifiedTime") or ""))
+    return "held"
+
+
+def _forget_held(turn: TurnResult, file_id: str) -> None:
+    """Drop the file's record of a held write, and its release."""
+    turn.checks_held.pop(file_id, None)
+    turn.checks_released.discard(file_id)
 
 
 def give_up(f: dict[str, Any], turn: TurnResult, reason: str) -> str:
@@ -1690,6 +1831,30 @@ async def publication_guard(src: KnowledgeSource) -> AsyncIterator[None]:
         yield
 
 
+def source_repo_tag(src: KnowledgeSource) -> str:
+    """The `repo:<id>` tag the source's documents carry: its trunk's, else its `repo`
+    setting's; '' none."""
+    return _repo_tag(src) or (f"repo:{src.repo}" if src.repo else "")
+
+
+async def _retag(src: KnowledgeSource, state: dict[str, str], turn: TurnResult) -> None:
+    """Bring a served source's documents to its repository tag (`source_retag`); what is
+    left waits for the next turn, which reads its candidates whatever the setting says by
+    then. A source never retagged was tagged by its trunk alone."""
+    if not served(src):
+        return
+    wanted = source_repo_tag(src)
+    applied = json_object(state.get("detail", "")).get("repo_applied")
+    turn.repo_applied = source_retag.UNFINISHED
+    try:
+        if await source_retag.retag_repository(
+            src, wanted, _repo_tag(src) if applied is None else str(applied)
+        ):
+            turn.repo_applied = wanted
+    except Exception as e:  # noqa: BLE001 — the retag waits for the next turn; the turn's record stands
+        log.warning("knowledge_source_sync: %s retag failed: %s", _cursor_of(src), e)
+
+
 def _repo_tag(src: KnowledgeSource) -> str:
     """`repo:<id>` for a source on a repository's trunk code namespace, else ""."""
     entries = configured_repos()  # one snapshot for both lookups
@@ -1732,7 +1897,7 @@ async def write_document(
     tags = ["source-kind:design_doc", source_tag(src.name)]
     if not served(src):
         tags.append(tag)  # its `source-id:<id>`, and no repository tag
-    elif repo := _repo_tag(src):
+    elif repo := source_repo_tag(src):
         tags.insert(1, repo)
     metadata: dict[str, Any] = {
         "source_kind": src.kind,
@@ -1835,6 +2000,8 @@ async def _write_state(src: KnowledgeSource, read: dict[str, str], turn: TurnRes
         # last turn alone (`sync_of`), and a turn that ran to its end writes it empty.
         detail["cut_reason"] = turn.cut_reason
         detail["cut_at"] = now
+        if turn.repo_applied is not None:
+            detail["repo_applied"] = turn.repo_applied
         stamp = current.get("state_value", "")
         if turn.changed or turn.removed:
             detail.pop("request_idle_at", None)
@@ -1868,7 +2035,8 @@ def _settle_request(detail: dict[str, Any], turn: TurnResult, now: str, *, again
 
 
 def _record_turn(detail: dict[str, Any], turn: TurnResult, now: str) -> None:
-    """What a turn did, into the sync state `detail` it is written with."""
+    """What a turn did, into the sync state `detail` it is written with; the turn takes
+    back how many files that state holds for a required regression suite."""
     detail.update(
         last_synced_at=now,
         status=turn.status,
@@ -1887,6 +2055,19 @@ def _record_turn(detail: dict[str, Any], turn: TurnResult, now: str) -> None:
             detail["waits_reset_for"] = turn.waits_reset_for
         if turn.retry_granted_for is not None:
             detail["retry_granted_for"] = turn.retry_granted_for
+        # A full and complete turn saw every file: a record of one it did not see says
+        # nothing any more, and only such a turn knows how many it left unrecorded.
+        whole = turn.full and turn.complete
+        held = {k: v for k, v in turn.checks_held.items() if not whole or k in turn.checks_seen}
+        detail.pop("checks_held", None)
+        if held:
+            detail["checks_held"] = held
+        if whole:
+            detail.pop("checks_held_over", None)
+            if turn.checks_held_over:
+                detail["checks_held_over"] = turn.checks_held_over
+    detail.pop("checks_released", None)  # a turn's own, never stored
+    turn.checks_held_total = checks_held_in(detail)[1]
 
 
 async def mirror_state(src: KnowledgeSource, mirror: str) -> dict[str, str]:
@@ -1906,12 +2087,17 @@ async def _write_mirrored_state(
     """`_write_state` for a mirrored source: codes in the namespace row, the rest under
     the mirror. A turn that failed before it knew its mirror, or that raised (its
     result is then a fresh one), writes the codes only: the mirror row keeps what the
-    last turn that returned recorded."""
+    last turn that returned recorded. The namespace row also keeps when a turn last
+    read a resource early on a change notice (`HINTED_AT`), a time and nothing else,
+    until a turn records a later one."""
     now = _now_iso()
     stored = json_object(current.get("detail", ""))
-    shown: dict[str, Any] = {k: stored[k] for k in ("requested_at", "full") if k in stored}
+    kept = ("requested_at", "full", HINTED_AT)
+    shown: dict[str, Any] = {k: stored[k] for k in kept if k in stored}
     asked = json_object(read.get("detail", "")).get("requested_at")
     shown.update(last_synced_at=now, status=turn.status)
+    if HINTED_AT in turn.kind_state:
+        shown[HINTED_AT] = turn.kind_state[HINTED_AT]
     if turn.complete and shown.get("requested_at") == asked:
         shown.pop("requested_at", None)
         shown.pop("full", None)
@@ -2425,6 +2611,7 @@ async def _write_mined(
 
 
 __all__ = [
+    "CHECKS_HELD_REASON",
     "REQUEST_WORKER",
     "WORKER",
     "NoPromptTurn",
@@ -2438,6 +2625,7 @@ __all__ = [
     "file_gone",
     "full_due",
     "give_up",
+    "hold_for_checks",
     "index_with_room",
     "mirror_state",
     "open_listing",

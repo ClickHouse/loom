@@ -797,16 +797,16 @@ async def test_changes_after_user_erasure_lists_nothing_of_the_user(
     assert own == never
 
 
-@pytest.mark.parametrize("purge", [False, True])
+@pytest.mark.parametrize("listed", [False, True])
 async def test_changes_after_namespace_erasure_is_empty(
     client,
     admin,  # noqa: F811 — the imported fixture
     me,
     ch_client,
-    purge: bool,
+    listed: bool,
 ) -> None:
     """After a namespace erasure, a window that ends before it has no entry and zero
-    counts, whichever way the erasure removed the rows, and names no gap an empty
+    counts, as a single namespace or a list, and names no gap an empty
     namespace would not name."""
     now = _now()
     since, tw, until = (now - timedelta(hours=h) for h in (10, 5, 1))
@@ -818,14 +818,12 @@ async def test_changes_after_namespace_erasure_is_empty(
         "erasure.request",
         {
             "org": me["org"],
-            "scope_type": "namespace_list" if purge else "namespace",
+            "scope_type": "namespace_list" if listed else "namespace",
             "scope_value": (
-                f'{{"namespaces": ["{me["namespace"]}"], "purge": true}}'
-                if purge
-                else me["namespace"]
+                f'{{"namespaces": ["{me["namespace"]}"]}}' if listed else me["namespace"]
             ),
             "requester": "ops@loom.test",
-            **({"external": False} if purge else {}),
+            **({"external": False} if listed else {}),
         },
     )
     assert r.status_code == 200, r.text

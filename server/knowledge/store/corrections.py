@@ -14,6 +14,7 @@ from datetime import datetime
 from typing import Any
 
 from server.core.repo_base import _CHClient, _default_client
+from server.knowledge.domain.corrections import RESUMED_PLAN_STATES
 
 TABLE = "loom.corrections"
 
@@ -166,5 +167,64 @@ async def list_corrections(
         f" FROM {TABLE} FINAL WHERE {' AND '.join(where)}"
         " ORDER BY updated_at DESC, correction_id DESC LIMIT {n:UInt32}" + _SEQUENTIAL,
         params=params,
+    )
+    return [dict(r) for r in rows]
+
+
+async def waiting_corrections(
+    org: str,
+    namespace: str,
+    *,
+    opened_by: str | None,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """At most `limit` of the namespace's corrections that wait for a person, the oldest
+    change first, then the id: the ones that are interrupted, and the ones whose plan is
+    in one of `RESUMED_PLAN_STATES`. Each row holds `interrupted` and `total`, the count
+    of every correction that waits, so one row answers the count. `opened_by` keeps one
+    opener's corrections. One statement over the namespace's key range, with no JSON
+    column and no scan cap."""
+    where = ["org = {org:String}", "namespace = {ns:String}"]
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "waiting": sorted(RESUMED_PLAN_STATES),
+        "n": int(limit),
+    }
+    if opened_by is not None:
+        where.append("opened_by = {actor:String}")
+        params["actor"] = opened_by
+    where.append(f"({INTERRUPTED} OR plan_state IN {{waiting:Array(String)}})")
+    rows = await (ch or _default_client()).query_all(
+        "SELECT correction_id, plan_state, plan_items, applied_items, updated_at,"
+        f" {INTERRUPTED} AS interrupted, count() OVER () AS total"
+        f" FROM {TABLE} FINAL WHERE {' AND '.join(where)}"
+        " ORDER BY updated_at ASC, correction_id ASC LIMIT {n:UInt32}" + _SEQUENTIAL,
+        params=params,
+    )
+    return [dict(r) for r in rows]
+
+
+async def newest_by_reports(
+    org: str, namespace: str, report_ids: Sequence[str], *, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """For each of `report_ids` a correction of the namespace names, the correction that
+    changed last, then the higher id: one row a report, with the report's id, the
+    correction's id, where it stands and who opened it. One statement over the
+    namespace's key range, with no JSON column and with sequential consistency, so a
+    replica behind a decision does not answer with the state before it; no statement
+    for an empty list."""
+    if not report_ids:
+        return []
+    rows = await (ch or _default_client()).query_all(
+        "SELECT arrayJoin(arrayIntersect(report_ids, {ids:Array(String)})) AS report_id,"
+        " correction_id, state, result, plan_state, opened_by, updated_at"
+        f" FROM {TABLE} FINAL"
+        " WHERE org = {org:String} AND namespace = {ns:String}"
+        " AND hasAny(report_ids, {ids:Array(String)})"
+        " ORDER BY updated_at DESC, correction_id DESC"
+        " LIMIT 1 BY report_id" + _SEQUENTIAL,
+        params={"org": org, "ns": namespace, "ids": list(report_ids)},
     )
     return [dict(r) for r in rows]

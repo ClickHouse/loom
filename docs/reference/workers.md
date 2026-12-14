@@ -66,9 +66,11 @@ starts one asyncio task per enabled spec and owns its loop:
   hour, and a leg that keeps failing reaches its third failing pass, and
   DEGRADED, about three hours after the first. The retry is the whole pass,
   work that succeeded included; the doubling bounds how often it reruns. A
-  worker whose interval is no longer than that setting keeps its interval. A
-  pass that did work in a private source scope (`private_sync.scope`) leaves
-  the failure streak as it was and is never DEGRADED.
+  worker whose interval is no longer than that setting keeps its interval, and
+  so does a pass whose worker reaches its failed legs again in its own order
+  (`pass_context.skip_partial_retry()`). A pass that did work in a private
+  source scope (`private_sync.scope`) leaves the failure streak as it was and
+  is never DEGRADED.
 - **Idle interval.** A clean pass that found nothing to do
   (`pass_context.mark_idle()`) waits the row's idle interval when it has one,
   so a worker whose work arrives in bursts polls often while there is work and
@@ -171,6 +173,14 @@ A pass that spent LLM or embedder money, or failed, also writes one
 spend appears in the same ledger as request spend. The runbook for a worker
 that keeps failing is in [Troubleshooting](../operations/troubleshooting.md).
 
+The entries a deferred extraction did not write are not on its queue row. The
+`extraction_queue` worker's log holds one `bulk_set: skipped` line for each kind, with
+the count and the keys: a pinned key, a locked key, a text a required regression suite
+holds, and a key that holds a fact where the namespace requires independent review
+([under the review rule](../features/memory/extraction.md#under-the-review-rule)). The
+counter `loom.memory.writes` counts the pinned, the locked and the review-rule skips
+under the outcome `rejected`.
+
 ## Reading the table
 
 | Column              | Meaning                                                                                                                                                                                                                                                                                |
@@ -222,6 +232,8 @@ adding its row.
 | `code_coverage_import` | Daily measured-coverage import (`server.code.app.index.coverage_import`). | `LOOM_CODE_COVERAGE_IMPORT_ENABLED` + `LOOM_CODE_INTEL_ENABLED` | False | `LOOM_CODE_COVERAGE_IMPORT_INTERVAL_SECONDS` | 86400.0 |
 | `code_coverage_notify` | Coverage-watch delivery. | `LOOM_CODE_COVERAGE_NOTIFY_ENABLED` + `LOOM_CODE_INTEL_ENABLED` | True | `LOOM_CODE_COVERAGE_NOTIFY_INTERVAL_SECONDS` | 60 |
 | `code_crossref` | SQL <-> C++ crossref for each C++ entry whose `git_head` moved since its last run: `code_test_map` rows linking test queries to the files that register the functions and settings they use. | `LOOM_CODE_CROSSREF_ENABLED` | True | `LOOM_CODE_CROSSREF_INTERVAL_SECONDS` | 1800 |
+| `code_doc_anchors` | The document anchor follow pass checks each trunk whose head moved or whose anchors a write changed, and marks the sections whose code changed (`server.knowledge.app.anchor_pass`). | `LOOM_CODE_DOC_ANCHORS_ENABLED` | True | `LOOM_CODE_DOC_ANCHORS_INTERVAL_SECONDS` | 60 |
+| `code_doc_anchors_reconcile` | The document anchor reconcile pass re-parses the documents whose parse record is behind them, a page of each org with documents a turn, until each org's cycle ends or 0.9 of its budget. | `LOOM_CODE_DOC_ANCHORS_ENABLED` | True | `LOOM_CODE_DOC_ANCHORS_INTERVAL_SECONDS` | 60 |
 | `code_embed_recovery` | Embedding recovery for the code plane (mirror of the memory plane's embedding worker). | `LOOM_CODE_EMBED_RECOVERY_ENABLED` | False | `LOOM_CODE_EMBED_RECOVERY_INTERVAL_SECONDS` | 30 |
 | `code_graph_stats` | Weekly graph statistics: PageRank over the include graph, per-file degrees, and the test↔source map. | `LOOM_CODE_GRAPH_STATS_ENABLED` | False | `LOOM_CODE_GRAPH_STATS_INTERVAL_SECONDS` | 604800 |
 | `code_ingest` | Per-merge fast-tier ingest for the code plane. | `LOOM_CODE_INGEST_ENABLED` | True | `LOOM_CODE_INGEST_INTERVAL_SECONDS` | 120 |
@@ -245,9 +257,10 @@ adding its row.
 | `erasure_reclaim` | Erasure reclaim worker: the bytes of rows an erasure or the retired-version purge deleted leave the disk. | `LOOM_ERASURE_RECLAIM_ENABLED` | True | `LOOM_ERASURE_RECLAIM_INTERVAL_SECONDS` | 3600 |
 | `erasure_recovery` | Erasure Saga recovery worker. | `LOOM_ERASURE_RECOVERY_ENABLED` | True | `LOOM_ERASURE_RECOVERY_INTERVAL_SECONDS` | 60 |
 | `extraction_queue` | Replays deferred `memory.set_from_messages` requests. | `LOOM_EXTRACTION_QUEUE_ENABLED` | True | `LOOM_EXTRACTION_QUEUE_INTERVAL_SECONDS` | 15 |
-| `graph_relink` | Relink worker: row links for the facts rows hold by their key's link alone. | always on |  | fixed | 60 |
+| `graph_relink` | Relink worker: row links for the facts rows hold by their key's link alone, and their row's sort key for the row links stored without one. | always on |  | fixed | 60 |
 | `instance_transfers` | Runs the exports, uploads and imports a platform admin queues over the API, one a pass. | always on |  | `LOOM_INSTANCE_TRANSFER_INTERVAL_SECONDS` | 30 |
 | `keeper_sweep` | Delete the KeeperMap keys a process died holding (`server.core.leases.DEAD_KEYS`): leases and claims an hour past their expiry, and graph projection slots a day old. | always on |  | `LOOM_KEEPER_SWEEP_INTERVAL_SECONDS` | 3600.0 |
+| `knowledge_chunk_terms` | Postings fill: completes each namespace's postings, checks them hourly and removes the postings of chunks that are gone. | always on |  | fixed | 60 |
 | `knowledge_gaps` | Once a day, group each namespace's recent misses into the gaps `knowledge.gaps.list` serves. | `LOOM_KNOWLEDGE_GAPS_ENABLED` | False | `LOOM_KNOWLEDGE_GAPS_INTERVAL_SECONDS` | 86400 |
 | `knowledge_ingest` | Runs ingestion jobs (`server/knowledge/app/ingest_run.py`). | `LOOM_KNOWLEDGE_INGEST_ENABLED` | True | `LOOM_KNOWLEDGE_INGEST_INTERVAL_SECONDS` | 0 |
 | `knowledge_pg_delivery` | Knowledge delivery worker: publishes the knowledge documents a request committed to the Postgres authority but did not publish to ClickHouse (`server.knowledge.app.pg_delivery`). | `LOOM_PG_DELIVERY_ENABLED` under the Postgres memory authority | True | `LOOM_PG_DELIVERY_INTERVAL_SECONDS` | 2 |
@@ -259,7 +272,7 @@ adding its row.
 | `knowledge_source_sync` | Pulls each registered document source's changed files into its namespace's documents (`server.knowledge.app.source_sync`). | `LOOM_KNOWLEDGE_SOURCE_SYNC_ENABLED` | False | `LOOM_KNOWLEDGE_SOURCE_SYNC_INTERVAL_SECONDS` | 900 |
 | `knowledge_vector_index` | Build, verify and drop the document vector index of each namespace whose method asks for one. | always on |  | fixed | 60 |
 | `mcp_session_run_sweep` | Idle run sweeper: completes an MCP session's implicit run, and a run its client opened and never completed, once no request reaches it within its idle window. | always on |  | `LOOM_MCP_SESSION_RUN_SWEEP_INTERVAL_SECONDS` | 60 |
-| `memory_code_links` | Code link pass: link the memories written since the last pass to the code they name (and, on the first pass or after falling behind the queue, the ones written before), then follow every repository's… | `LOOM_MEMORY_CODE_LINKS_ENABLED` | True | `LOOM_MEMORY_CODE_LINKS_INTERVAL_SECONDS` | 60 |
+| `memory_code_links` | Code link pass: link the memories written since the last pass to the code they name (and, on the first pass or after falling behind the queue, the ones written before) and keep the PRs and issues… | `LOOM_MEMORY_CODE_LINKS_ENABLED` | True | `LOOM_MEMORY_CODE_LINKS_INTERVAL_SECONDS` | 60 |
 | `memory_expiry_sweep` | Memory expiry sweep worker. | `LOOM_MEMORY_EXPIRY_SWEEP_ENABLED` | True | `LOOM_MEMORY_EXPIRY_SWEEP_INTERVAL_SECONDS` | 300 |
 | `memory_vector_index` | Select the namespaces whose memory vectors get an HNSW index, then build, verify and drop each namespace's index. | always on |  | fixed | 60 |
 | `memory_webhook_deliver` | Memory webhooks: POST the outbox's due events to their webhooks. | `LOOM_MEMORY_WEBHOOK_DELIVER_ENABLED` | True | `LOOM_MEMORY_WEBHOOK_DELIVER_INTERVAL_SECONDS` | 5 |
@@ -268,11 +281,12 @@ adding its row.
 | `oauth_signin_state_sweep` | Sign-in state that changes once, kept in ClickHouse Keeper. | always on |  | `LOOM_OAUTH_SIGNIN_STATE_SWEEP_INTERVAL_SECONDS` | 300 |
 | `observe_extract` | Deferred-extraction worker for the ambient-capture (observe) plane. | `LOOM_OBSERVE_EXTRACT_ENABLED` | False | `LOOM_OBSERVE_EXTRACT_INTERVAL_SECONDS` | 300 |
 | `org_backfill` | org_backfill — registers in the router's org directory the orgs placed on this cell before it, and makes the cell's org registry required (docs/architecture/cells.md, "The org directory"). | always on with LOOM_CELL set |  | fixed | 60 |
+| `org_delete` | org_delete: each pass of the job that erases the orgs org.delete moved to `deleting` (`server/erasure/app/org_delete.py`; docs/architecture/cells.md, "Deleting an org"). | always on |  | `LOOM_ORG_DELETE_INTERVAL_SECONDS` | 3600 |
 | `org_directory_sync` | org_directory_sync — a cell's copy of its orgs' rows in the router's org directory (docs/architecture/cells.md, "The org directory"). | always on with LOOM_CELL set |  | fixed | 2 |
-| `org_usage_measure` | org_usage_measure — counts every org's live memories and live knowledge sources into loom.org_usage, with the ClickHouse authority and only while some org limit is set (`server.core.org_quota`… | always on under the ClickHouse memory authority |  | `LOOM_ORG_USAGE_MEASURE_INTERVAL_S` | 300 |
 | `org_usage_recount` | org_usage_recount — counts each org's live memories and live knowledge sources under the Postgres authority and corrects its usage counters (`server.core.usage_counts`… | always on under the Postgres memory authority |  | fixed | 60 |
 | `orphan_vector_reconcile` | Orphan-vector reconcile worker. | `LOOM_ORPHAN_VECTOR_RECONCILE_ENABLED` | True | `LOOM_ORPHAN_VECTOR_RECONCILE_INTERVAL_SECONDS` | 600 |
 | `pg_delivery` | Postgres delivery worker: publishes committed revisions a request did not. | `LOOM_PG_DELIVERY_ENABLED` under the Postgres memory authority | True | `LOOM_PG_DELIVERY_INTERVAL_SECONDS` | 2 |
+| `pg_journal_partitions` | pg_journal_partitions — keeps the memory journal's hourly partitions (`loom.memory_journal`) 48 hours ahead of the Postgres clock and drops the past ones that hold no row (storage-authority.md, "The… | always on under the Postgres memory authority |  | fixed | 10 |
 | `pg_payload_clear` | Postgres payload clearing: drops the payload (`row`) of a memory revision once every ClickHouse backup a restore may use holds it. | `LOOM_PG_PAYLOAD_CLEAR_ENABLED` under the Postgres memory authority | False | `LOOM_PG_PAYLOAD_CLEAR_INTERVAL_SECONDS` | 60 |
 | `pg_retention_sweep` | Postgres retention worker for the memory plane: deletes idempotency keys past their retention, erased memories' ids past LOOM_PG_ERASURE_EVIDENCE_HOURS, and settled deliveries past the insert bound… | always on under the Postgres memory authority |  | `LOOM_PG_DELIVERY_INTERVAL_SECONDS` | 2 |
 | `profile_consolidation` | Profile-consolidation worker. | `LOOM_PROFILE_CONSOLIDATION_ENABLED` | False | `LOOM_PROFILE_CONSOLIDATION_INTERVAL_SECONDS` | 21600 |
@@ -293,6 +307,7 @@ adding its row.
 | `tracker_test_daily` | The per-test daily roll-up of the public CI history. | `LOOM_TRACKER_TEST_DAILY_ENABLED` | True | `LOOM_TRACKER_TEST_DAILY_INTERVAL_SECONDS` | 1800 |
 | `usage_fold` | Usage fold-back worker. | `LOOM_USAGE_FOLD_ENABLED` | True | `LOOM_USAGE_FOLD_INTERVAL_SECONDS` | 300 |
 | `usage_reconcile` | Usage reconcile walk: under the Postgres memory authority, raises the counter rows the usage fold passed short of their totals. | `LOOM_USAGE_FOLD_ENABLED` under the Postgres memory authority | True | fixed | 300 |
+| `worker_account_link_sweep` | Undo a person's source worker account link that did not complete in 120 seconds: the source worker deletes the connection's token, or an audit row names the connection, and the account row is removed. | always on under the Postgres memory authority |  | fixed | 60 |
 
 <!-- prettier-ignore-end -->
 <!-- END GENERATED: workers -->

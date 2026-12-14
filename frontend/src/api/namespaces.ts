@@ -1,29 +1,7 @@
 // Finding, joining and leaving a namespace, and its guide, behind the `api.ts` barrel.
 // The namespace reads the shell makes (`listMine`, `markNamespaceSeen`) stay in `api.ts`.
 import { post } from "../api";
-import type {
-  BrowseEntry,
-  GuideRevision,
-  GuideSaveResult,
-  HistoryCoverage,
-  JoinResponse,
-  NamespaceGuide,
-  RequestOpts,
-} from "../api";
-
-/** What a read of `namespace` at the times given can answer for: where its memory
- *  history starts, the retention window, whether the time is settled, and the level of
- *  each kind of content. It reads no content. With no time it answers for now. */
-export async function namespaceHistoryCoverage(
-  org: string,
-  namespace: string,
-  opts: { known_as_of?: string; as_of?: string } & RequestOpts = {},
-): Promise<HistoryCoverage> {
-  const body: Record<string, unknown> = { org, namespace };
-  if (opts.known_as_of) body["known_as_of"] = opts.known_as_of;
-  if (opts.as_of) body["as_of"] = opts.as_of;
-  return post<HistoryCoverage>("/v1/namespace.history_coverage", body, opts.signal);
-}
+import type { BrowseEntry, GuideRevision, GuideSaveResult, JoinResponse, NamespaceGuide, RequestOpts } from "../api";
 
 export async function browseNamespaces(
   org: string,

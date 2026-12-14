@@ -23,7 +23,7 @@ import json
 import time
 from collections.abc import AsyncIterator, Sequence
 from contextlib import asynccontextmanager
-from dataclasses import replace
+from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any, NamedTuple
 
@@ -71,6 +71,7 @@ from server.knowledge.domain import correction_plan as plan_rules
 from server.knowledge.domain import corrections as rules
 from server.knowledge.store import corrections as corrections_store
 from server.memory.app.provenance import acting_actor, deciding_actor
+from server.memory.domain.provenance import is_pipeline_actor
 from server.memory.domain.sensitivity import reads_high
 from server.memory.domain.trust import subject_of
 
@@ -81,7 +82,8 @@ class Caller(NamedTuple):
     """Who opens or reads a correction. `opener` is the token's principal as
     `acting_actor()` names it, the pipeline actor of a server job, or for the single user
     of a single-user server only this machine reaches `human:you` from its own HTTP call
-    and `process:you`, its agent, from any other; '' when none names a caller. `person`
+    and `process:you`, its agent, from any other; '' when none names a caller, and for a
+    token whose principal is spelled as a pipeline's actor (`_token_opener`). `person`
     is the person the token stands for, folded onto one spelling; the token's own subject
     when no person stands behind it (an agent's own account). A call without a token gets
     `you` on a single-user server only this machine reaches, unless it is an HTTP request
@@ -165,6 +167,7 @@ def _served(
         result=row["result"],
         reason=row["reason"],
         decided_by=row["decided_by"],
+        decision_reason=row["decision_reason"],
         cost_usd=float(row["cost_usd"]),
         limits=CorrectionLimits(**limits, max_idle_s=int(row["max_idle_s"])),
         inputs=[CorrectionInput(**i) for i in inputs],
@@ -315,6 +318,50 @@ async def _open(
             insert=corrections_store.insert_version,
         )
     return KnowledgeCorrectionsOpenOutput(correction=await served_to(row, caller), resumed=False)
+
+
+async def newest_attempt(
+    org: str, namespace: str, opener: str, inputs: list[str]
+) -> dict[str, Any] | None:
+    """The newest correction `opener` opened on `inputs`, as it is stored; None when
+    they opened none. The read the open makes for its attempt number: it opens nothing
+    and takes no claim, so what it answers may be replaced by the time it is used."""
+    base = rules.base_id(org, namespace, opener, inputs)
+    return await corrections_store.newest_attempt(org, namespace, *rules.attempt_range(base))
+
+
+@dataclass(frozen=True, slots=True)
+class CorrectionLink:
+    """What a row that lists a report says of the newest correction on it: the
+    correction's id, where it stands and who opened it, each as stored. No word of a
+    report, a fact or a plan."""
+
+    correction_id: str
+    state: str
+    result: str
+    plan_state: str
+    opened_by: str
+
+
+async def newest_for_reports(
+    org: str, namespace: str, report_ids: Sequence[str]
+) -> dict[str, CorrectionLink]:
+    """The correction that changed last among those that name each of `report_ids`, by
+    report id, whoever opened it; a report no correction names has no entry. It
+    authorizes nobody: the caller has authorized its own caller as an admin of the
+    `(org, namespace)` it passes, who reads every correction of the namespace. A failed
+    read raises, so a caller never shows an unread report as one with no correction."""
+    rows = await corrections_store.newest_by_reports(org, namespace, report_ids)
+    return {
+        str(r["report_id"]): CorrectionLink(
+            correction_id=str(r["correction_id"]),
+            state=str(r["state"]),
+            result=str(r["result"]),
+            plan_state=str(r["plan_state"]),
+            opened_by=str(r["opened_by"]),
+        )
+        for r in rows
+    }
 
 
 async def read_correction(
@@ -811,6 +858,13 @@ async def redact_item(
         )
 
 
+def _token_opener() -> str:
+    """The token's principal as an opener; '' when it is spelled as a pipeline's actor,
+    which only the server's own job opens and reads as."""
+    actor = acting_actor()
+    return "" if is_pipeline_actor(actor) else actor
+
+
 async def token_caller(org: str, namespace: str, *, reads: bool) -> Caller:
     """The caller from the token. A read by an admin whose person cannot be resolved goes
     on without one: an admin reads any correction, so only a filer match is lost."""
@@ -826,7 +880,7 @@ async def token_caller(org: str, namespace: str, *, reads: bool) -> Caller:
         # With no token the single user is the person the row rests on, so its erasure
         # finds it.
         person = single_user_subject()
-    return Caller(acting_actor(), person, admin)
+    return Caller(_token_opener(), person, admin)
 
 
 async def handle_knowledge_corrections_open(
@@ -850,7 +904,7 @@ async def handle_knowledge_corrections_list(
 ) -> KnowledgeCorrectionsListOutput:
     # A listing matches the principal alone: no directory read names the caller's person.
     admin = await record_writes.maintainer(input.org, input.namespace)
-    return await list_corrections(input, Caller(acting_actor(), None, admin))
+    return await list_corrections(input, Caller(_token_opener(), None, admin))
 
 
 async def handle_knowledge_corrections_cancel(

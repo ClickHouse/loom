@@ -640,6 +640,9 @@ impl Client {
                     submission.store(true, Ordering::Release);
                 }
                 let (status, headers, response) = send(request, &mut metadata).await?;
+                if status == StatusCode::UNAUTHORIZED {
+                    self.auth.reject(&token);
+                }
                 // Completion admission refusals are known before reading the body.
                 if matches!(status.as_u16(), 401 | 408 | 429) {
                     if let Some(submission) = &submission {
@@ -962,7 +965,7 @@ impl ClientBuilder {
     }
 
     pub fn build(self) -> Result<Client, Error> {
-        let api_key = self.api_key.filter(|key| !key.is_empty());
+        let api_key = self.api_key.filter(|key| !key.trim().is_empty());
         if (api_key.is_some() && (self.profile.is_some() || self.provider.is_some()))
             || (self.profile.is_some() && self.provider.is_some())
         {
@@ -1034,6 +1037,10 @@ impl ClientBuilder {
                 None
             }
         });
+        if token.is_none() && provider.is_none() {
+            provider = crate::MachineLogin::from_env(&endpoint)?
+                .map(|login| Arc::new(login) as Arc<dyn crate::CredentialProvider>);
+        }
         if token.is_none() && provider.is_none() {
             provider = crate::StoredLogin::discover(&endpoint)?
                 .map(|login| Arc::new(login) as Arc<dyn crate::CredentialProvider>);

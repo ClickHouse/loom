@@ -1,5 +1,5 @@
-# The code-index fleet. The rules group by tier only: a tenant's own failure (owner
-# tenant) never pages, and each rule fires only above a fleet-relative floor of entries
+# The code-index fleet. The rules group by tier, or not at all: a tenant's own failure
+# (owner tenant) never pages, and each rule fires only above a fleet-relative floor of entries
 # and, for failures, orgs, so one tenant's entries stay on the dashboard and in its
 # code.repos tier_health. Every replica exports the same counts, so the rules take the
 # max across instances.
@@ -92,3 +92,18 @@ groups:
           summary: "{{ $value }} more repositories' memory links trail their indexed head than an hour ago"
           description: "The memory link pass is failing, cut or skipped, so memories keep the link states of older commits. /v1/health (memory_links_behind) names the cause."
           runbook_url: __RUNBOOK_URL__#loommemorycodelinksbehindrose
+      # Entries whose last content reconciliation found more stale paths than one pass
+      # heals: their function rows carry stale line numbers though every lag reads 0.
+      - alert: LoomCodeContentDrift
+        expr: |
+          max(loom_code_entries_with_stale_files{job="__JOB__"}) >= __CODE_TIER_MIN_ENTRIES__
+          and max(loom_code_entries_with_stale_files{job="__JOB__"})
+            / max(loom_code_tier_entries{job="__JOB__",tier="ingest"}) > __CODE_TIER_BEHIND_RATIO__
+        for: 3h
+        labels:
+          severity: warning
+          job: __JOB__
+        annotations:
+          summary: "{{ $value }} code-index entries have more stale paths than a reconcile pass heals"
+          description: "Content drifts faster than the hourly reconcile repairs it, or the heal fails, so positional answers (code.symbol lines, code.enclosing) are wrong for those files. The code plane dashboard's stale-files tile tracks it; loom code reconcile lists an entry's stale paths."
+          runbook_url: __RUNBOOK_URL__#loomcodecontentdrift

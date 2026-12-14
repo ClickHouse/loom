@@ -12,15 +12,26 @@ import time
 from typing import Any
 
 from server.code.domain.extract.lang_reference import UNEMBEDDED_BY_DESIGN
+from server.code.domain.extract.lang_text import LANE_EXTENSIONS, TEXT_LANG, TEXT_SOURCE_LANGUAGES
 from server.code.domain.index.state import IndexState, StateEntry
 from server.code.store.index.base import CodeRepoBase
+from server.core.ttl_cache import TtlCache
 from server.core.vectors.code_tables import code_vector_table
+from server.settings import settings
 
 logger = logging.getLogger(__name__)
 
 
-# (org, ns) -> (state fingerprint, monotonic time, counts). See CodeRepo.table_counts.
-_COUNTS_CACHE: dict[tuple[str, str], tuple[str, float, dict[str, int]]] = {}
+def counts_kept_s() -> float:
+    """How long a namespace's counts are kept: the longer of the two max ages, since a
+    reader checks the one for the namespace's stage."""
+    return max(settings.code_status_building_counts_ttl_s, settings.code_status_steady_counts_ttl_s)
+
+
+# (org, ns) -> (state fingerprint, read at, counts). See CodeRepo.table_counts.
+_COUNTS_CACHE: TtlCache[tuple[str, str], tuple[str, float, dict[str, int]]] = TtlCache(
+    counts_kept_s, name="code.table_counts", maxsize=256
+)
 
 
 # Every compiler tier's watermark moves the symbol and edge
@@ -41,12 +52,18 @@ _FINGERPRINT_KEYS = (
 # would make every code.repos poll rescan the tables.
 _COUNTS_KEYS = ("git_head", "scip_commit", "scip_commit_py", "scip_commit_ts", "scip_commit_go")
 
+# The extensions whose text rows `coverage` counts: the source languages read as text, and
+# the lanes' own, whose rows from before their lane stay text until re-read.
+_TEXT_SOURCE_EXTS = sorted(set(TEXT_SOURCE_LANGUAGES) | set(LANE_EXTENSIONS))
+_MAX_TEXT_EXTS = 100  # not a setting: more distinct text-language extensions than the table names
+
 
 def parse_shared_coverage(
     row: StateEntry | None, fingerprint: str
 ) -> tuple[dict[str, Any], dict[str, int]] | None:
     """The published coverage and gap counts when the row's fingerprint is the
-    caller's; None otherwise (missing, stale, unparsable, or without its gap counts)."""
+    caller's; None otherwise (missing, stale, unparsable, or without its gap counts or its
+    text extensions, which a build before them did not publish)."""
     if not row or str(row.get("detail") or "") != fingerprint:
         return None
     try:
@@ -54,6 +71,8 @@ def parse_shared_coverage(
     except (TypeError, ValueError):
         return None
     if not isinstance(parsed, dict) or not isinstance(parsed.get("cov"), dict):
+        return None
+    if "text_exts" not in parsed["cov"]:
         return None
     gaps = parsed.get("gaps")
     if not isinstance(gaps, dict):
@@ -231,6 +250,28 @@ class StatusMixin(CodeRepoBase):
             """,
             p,
         )
+        # The source languages read as text, by extension (`lang_text._ext` lower-cases).
+        # The filter repeats the extension expression: a WHERE that names the `ext` alias
+        # would resolve to it ahead of any column, which `test_sql_alias_shadow` refuses.
+        text_exts = await self._ch.query_all(
+            """
+            SELECT lower(extract(path, {ext_re:String})) AS ext, count() AS files
+            FROM loom.code_files FINAL
+            WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL
+              AND lang = {text_lang:String}
+              AND lower(extract(path, {ext_re:String})) IN {exts:Array(String)}
+            GROUP BY ext
+            ORDER BY files DESC, ext
+            LIMIT {max_exts:UInt32}
+            """,
+            {
+                **p,
+                "ext_re": r"\.[^./]+$",
+                "text_lang": TEXT_LANG,
+                "exts": _TEXT_SOURCE_EXTS,
+                "max_exts": _MAX_TEXT_EXTS,
+            },
+        )
         edges = await self._ch.query_all(
             """
             SELECT toString(tier) AS tier, count() AS edges, max(created_at) AS last_at
@@ -261,6 +302,7 @@ class StatusMixin(CodeRepoBase):
         )
         return {
             "files": files,
+            "text_exts": text_exts,
             "chunks": chunks,
             "symbols": symbols,
             "edges": edges,
@@ -379,7 +421,7 @@ class StatusMixin(CodeRepoBase):
             else await self._shared_counts(org, ns)
         )
         if shared is not None:
-            _COUNTS_CACHE[key] = (fingerprint, now, dict(shared))
+            _COUNTS_CACHE.put(key, (fingerprint, now, dict(shared)))
             return dict(shared)
         return await self.refresh_table_counts(org, ns, fingerprint=fingerprint)
 
@@ -451,9 +493,7 @@ class StatusMixin(CodeRepoBase):
             if must_land:
                 raise
             logger.debug("code table_counts: shared row not written for %s/%s", org, ns)
-        if len(_COUNTS_CACHE) > 256:
-            _COUNTS_CACHE.clear()
-        _COUNTS_CACHE[(org, ns)] = (fingerprint, time.monotonic(), dict(out))
+        _COUNTS_CACHE.put((org, ns), (fingerprint, time.monotonic(), dict(out)))
         return out
 
     async def _chunk_embed_row(self, org: str, ns: str) -> dict[str, int]:

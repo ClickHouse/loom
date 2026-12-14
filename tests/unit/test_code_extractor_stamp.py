@@ -99,6 +99,42 @@ NON_EXTRACTOR_MODULES: dict[str, str] = {
         "islands — a lane module outside the stamp like lang_go.py; rows arrive by a "
         "targeted backfill"
     ),
+    "lang_csharp.py": (
+        "C# types, members, call sites, `new` and base lists — a lane module outside the "
+        "stamp like lang_ruby.py; rows arrive by `loom code backfill --languages csharp "
+        "--embed`"
+    ),
+    "lang_kotlin.py": (
+        "Kotlin types, functions, call sites, supertypes and import candidates — a lane "
+        "module outside the stamp like lang_ruby.py; rows arrive by `loom code backfill "
+        "--languages kotlin --embed`"
+    ),
+    "lang_swift.py": (
+        "Swift types, protocols, extensions, members, call sites, constructions and "
+        "inheritance clauses — a lane module outside the stamp like lang_csharp.py; rows "
+        "arrive by `loom code backfill --languages swift --embed`"
+    ),
+    "lane_tree.py": (
+        "the iterative walk the grammar lanes outside the stamp share (lang_csharp.py, "
+        "lang_kotlin.py, lang_swift.py, lang_php.py): declarations, reference sites and "
+        "include specifiers, and the route facet collector of cs_routes.py and php_routes.py; "
+        "its rows arrive with its lanes' backfills"
+    ),
+    "cs_routes.py": (
+        "ASP.NET Core attribute routes and minimal-API registrations as `http_route` facets "
+        "of the C# lane (lang_csharp.facets); rows arrive by `loom code backfill "
+        "--languages csharp --embed`, which re-reads every C# file"
+    ),
+    "php_routes.py": (
+        "Laravel route registrations and Symfony route attributes and annotations as "
+        "`http_route` facets of the PHP lane (lang_php.facets); rows arrive by `loom code "
+        "backfill --languages php --embed`, which re-reads every PHP file"
+    ),
+    "lang_php.py": (
+        "PHP types, functions, call sites, `new`, bases, trait uses and use / require "
+        "candidates — a lane module outside the stamp like lang_csharp.py; rows arrive by "
+        "`loom code backfill --languages php --embed`"
+    ),
     "lang_lua.py": (
         "lua functions, call sites and require candidates — a lane module outside the "
         "stamp like lang_proto.py; rows arrive by a targeted backfill"
@@ -266,6 +302,24 @@ NON_EXTRACTOR_MODULES: dict[str, str] = {
         "decorator and registration routers become `http_route` facet rows, dispatched from "
         "ingest.py; a stamp heal cannot add facets to rows that never carried them, so route "
         "files are re-chunked by `loom code backfill --paths-file`"
+    ),
+    "contract_facets.py": (
+        "the contract facts of a file (HTTP client calls, IDL definitions and references, "
+        "package manifests and imports) as facet rows, dispatched from ingest_chunks.py; a "
+        "stamp heal cannot add facets to rows that never carried them, so files gain them "
+        "by `loom code backfill --contract-facets`"
+    ),
+    "http_calls.py": (
+        "HTTP client call sites as `http_call` facets for TypeScript, JavaScript, Python "
+        "and Go, read by contract_facets.py; repaired by `loom code backfill --contract-facets`"
+    ),
+    "idl_keys.py": (
+        "protobuf, Thrift and GraphQL definition and reference keys as `idl_def` / `idl_ref` "
+        "facets, read by contract_facets.py; repaired by `loom code backfill --contract-facets`"
+    ),
+    "package_keys.py": (
+        "published package manifests and package imports as `pkg_export` / `pkg_import` "
+        "facets, read by contract_facets.py; repaired by `loom code backfill --contract-facets`"
     ),
     "name_scope.py": (
         "which repo-wide candidates a call site may bind to, by language class: "

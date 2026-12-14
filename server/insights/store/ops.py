@@ -119,15 +119,15 @@ async def memory_op_counts(
 async def request_errors_by_class(
     org: str, minutes: int, *, ch: _CHClient | None = None
 ) -> list[dict[str, Any]]:
-    """The org's requests and server-side failures per SLO class over the last
-    `minutes`, from the SLI rollup (`slo_class != ''` leaves out its resume marks), not
-    counting `ops.incidents`' own polls. The rollup trails the ledger by one to two
-    minutes."""
+    """The org's requests (`calls`) and server-side failures (`failed`) per SLO class
+    over the last `minutes`, from the SLI rollup (`slo_class != ''` leaves out its resume
+    marks), not counting `ops.incidents`' own polls. The rollup trails the ledger by one
+    to two minutes."""
     ch = ch or _default_client()
     return list(
         await ch.query_all(
             """
-            SELECT slo_class, sum(requests) AS requests, sum(server_errors) AS server_errors
+            SELECT slo_class, sum(requests) AS calls, sum(server_errors) AS failed
             FROM loom_telemetry.sli_minute
             WHERE slo_class != ''
               AND minute >= toStartOfMinute(now() - toIntervalMinute({minutes:UInt32}))
@@ -142,17 +142,66 @@ async def request_errors_by_class(
     )
 
 
-async def parts_lacking(
-    table: str, columns: list[str], indexes: dict[str, str], *, ch: _CHClient | None = None
-) -> dict[str, int]:
-    """name -> active parts of loom.<table> that do not store it, for each of
-    the MATERIALIZED `columns` and each text index in `indexes` (name ->
-    its expression), as `server.core.schema.build_check` tells them."""
+async def request_objectives(
+    org: str, minutes: int, *, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """`request_errors_by_class`'s counts and the objectives' in one statement, which the
+    ClickHouse-only mode runs in its place: per SLO class, `calls` and `failed` over the
+    last `minutes`, and over the last 5 and 30 minutes, hour and 6 hours the requests,
+    server-side failures, ok calls and slow calls (`calls_5m`, `failed_5m`, `ok_5m`,
+    `slow_5m`, ...). The rollup's sort key puts `org` last, so the read scans every org's
+    rows of the 6 hours, which a ClickHouse-only deployment's traffic keeps small. No
+    alias is a column's name, which would shadow the column in the other sums."""
     ch = ch or _default_client()
-    parts = await ch.query_all(build_check.PARTS_SQL, {"table": table})
-    total = sum(int(r["parts"]) for r in parts)
-    stored = await ch.query_all(build_check.COLUMN_PARTS_SQL, {"table": table, "columns": columns})
-    out = {c: total - sum(int(r["parts"]) for r in stored if r["column"] == c) for c in columns}
+    return list(
+        await ch.query_all(
+            """
+            WITH toStartOfMinute(now() - toIntervalMinute({minutes:UInt32})) AS since,
+                 toStartOfMinute(now() - toIntervalMinute(5)) AS m5,
+                 toStartOfMinute(now() - toIntervalMinute(30)) AS m30,
+                 toStartOfMinute(now() - toIntervalHour(1)) AS h1,
+                 toStartOfMinute(now() - toIntervalHour(6)) AS h6
+            SELECT slo_class,
+                   sumIf(requests, minute >= since) AS calls,
+                   sumIf(server_errors, minute >= since) AS failed,
+                   sumIf(requests, minute >= m5) AS calls_5m,
+                   sumIf(server_errors, minute >= m5) AS failed_5m,
+                   sumIf(requests - server_errors - client_errors, minute >= m5) AS ok_5m,
+                   sumIf(slow, minute >= m5) AS slow_5m,
+                   sumIf(requests, minute >= m30) AS calls_30m,
+                   sumIf(server_errors, minute >= m30) AS failed_30m,
+                   sumIf(requests - server_errors - client_errors, minute >= m30) AS ok_30m,
+                   sumIf(slow, minute >= m30) AS slow_30m,
+                   sumIf(requests, minute >= h1) AS calls_1h,
+                   sumIf(server_errors, minute >= h1) AS failed_1h,
+                   sumIf(requests - server_errors - client_errors, minute >= h1) AS ok_1h,
+                   sumIf(slow, minute >= h1) AS slow_1h,
+                   sumIf(requests, minute >= h6) AS calls_6h,
+                   sumIf(server_errors, minute >= h6) AS failed_6h,
+                   sumIf(requests - server_errors - client_errors, minute >= h6) AS ok_6h,
+                   sumIf(slow, minute >= h6) AS slow_6h
+            FROM loom_telemetry.sli_minute
+            WHERE slo_class != ''
+              AND minute >= least(since, h6)
+              AND org = {org:String}
+              AND operation != {polls:String}
+            GROUP BY slo_class
+            ORDER BY slo_class
+            LIMIT 16
+            """,
+            params={"org": org, "minutes": int(minutes), "polls": INCIDENTS_OP},
+        )
+    )
+
+
+async def parts_lacking(
+    table: str, indexes: dict[str, str], *, ch: _CHClient | None = None
+) -> dict[str, int]:
+    """index name -> active parts of loom.<table> that do not store it, for
+    each text index in `indexes` (name -> its expression), from the probe
+    `server.core.schema.build_check` describes."""
+    ch = ch or _default_client()
+    out: dict[str, int] = {}
     for name, expr in indexes.items():
         plan = await ch.query_all(
             build_check.index_probe_sql(f"loom.{table}", expr, in_partition=False)

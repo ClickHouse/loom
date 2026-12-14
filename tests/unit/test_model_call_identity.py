@@ -223,7 +223,7 @@ def test_past_its_cap_a_recent_copy_still_serves_a_failed_re_read(monkeypatch) -
 
     now = [1000.0]
     monkeypatch.setattr(time, "monotonic", lambda: now[0])
-    monkeypatch.setattr(identity._kept, "maxsize", 2)
+    monkeypatch.setattr(identity._kept, "_maxsize", 2)
 
     async def read() -> str:
         return "v"

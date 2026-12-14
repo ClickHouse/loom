@@ -12,6 +12,7 @@ from collections.abc import Sequence
 from typing import Any
 
 from server.core.repo_base import _CHClient, _default_client
+from server.memory.domain.curator import REWRITTEN_PREFIX
 from server.memory.domain.definitions import CURATOR_DRAFT_KIND, PRIVATE_CANDIDATE_KINDS
 
 
@@ -70,29 +71,102 @@ async def private_candidate_namespaces(where: str, params: dict[str, Any]) -> li
     return [str(r["namespace"]) for r in rows]
 
 
+# What an open drafted answer is, for the count and for both lists: a pending candidate
+# of the kind that still holds its text. A rejected or promoted draft is not open, and
+# neither is one an erasure blanked.
+_OPEN_DRAFT_SQL = (
+    "org = {org:String} AND namespace = {ns:String} "
+    "AND source_kind = {kind:String} AND status = 'pending' AND proposed_value != ''"
+)
+
+
 async def open_curator_drafts(
     org: str, namespace: str, *, limit: int, ch: _CHClient | None = None
 ) -> int:
-    """The curator's drafted answers of the namespace that wait for review, counted up
-    to `limit`: a pending candidate of the kind that still holds its text. A rejected or
-    promoted draft is not open, and neither is one an erasure blanked."""
+    """The curator's drafted answers of the namespace that wait for review
+    (`_OPEN_DRAFT_SQL`), counted up to `limit`."""
     from server.core.ch import sequential_reads
 
     # As of every write that landed: a draft this pass just wrote is counted.
     with sequential_reads():
         row = await (ch or _default_client()).query_one(
-            """
+            f"""
             SELECT count() AS n FROM (
                 SELECT 1 FROM loom.learnings_queue FINAL
-                WHERE org = {org:String} AND namespace = {ns:String}
-                  AND source_kind = {kind:String} AND status = 'pending'
-                  AND proposed_value != ''
-                LIMIT {lim:UInt32}
+                WHERE {_OPEN_DRAFT_SQL}
+                LIMIT {{lim:UInt32}}
             )
             """,
             params={"org": org, "ns": namespace, "kind": CURATOR_DRAFT_KIND, "lim": int(limit)},
         )
     return int(row["n"]) if row else 0
+
+
+async def open_curator_draft_rows(
+    org: str, namespace: str, *, limit: int, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """The rows `open_curator_drafts` counts, the oldest proposed first, at most `limit`:
+    each with its candidate id, key, agent and the time it was proposed. No text of a
+    draft leaves the statement."""
+    from server.core.ch import sequential_reads
+
+    # As of every write that landed: a draft just written or just decided is seen.
+    with sequential_reads():
+        return await (ch or _default_client()).query_all(
+            f"""
+            SELECT toString(candidate_id) AS candidate_id, memory_key, agent, proposed_at
+            FROM loom.learnings_queue FINAL
+            WHERE {_OPEN_DRAFT_SQL}
+            ORDER BY proposed_at ASC, candidate_id ASC
+            LIMIT {{lim:UInt32}}
+            """,
+            params={"org": org, "ns": namespace, "kind": CURATOR_DRAFT_KIND, "lim": int(limit)},
+        )
+
+
+# A decided draft is rewritten when its row is rejected and its reason is the reserved
+# prefix and the id of the fact that replaced it, the rule of `curator.rewritten_fact`:
+# the statement binds the prefix and holds no copy of it. The reason is compared in the
+# statement and no text column is returned. The read is bounded by the (org, namespace)
+# prefix of the sort key.
+_DRAFT_DECISIONS_SQL = """
+    SELECT countIf(status = 'promoted') AS accepted_30d,
+           countIf(status = 'rejected' AND rewritten) AS rewritten_30d,
+           countIf(status = 'rejected' AND NOT rewritten) AS rejected_30d
+    FROM (
+        SELECT status,
+               startsWith(decision_reason, {prefix:String})
+                 AND toUUIDOrNull(substring(decision_reason, {after:UInt32})) IS NOT NULL
+                 AS rewritten
+        FROM loom.learnings_queue FINAL
+        WHERE org = {org:String} AND namespace = {ns:String}
+          AND source_kind = {kind:String}
+          AND status != 'pending'
+          AND decided_at >= now() - INTERVAL 30 DAY
+    )
+"""
+
+
+async def curator_draft_decisions(
+    org: str, namespace: str, *, ch: _CHClient | None = None
+) -> dict[str, int]:
+    """The curator's drafted answers of the namespace decided in the last 30 days, by
+    `decided_at`: those accepted (`accepted_30d`), those their reviewer rewrote
+    (`rewritten_30d`) and every other rejected one (`rejected_30d`). A draft that
+    waits and a candidate of another kind are in none."""
+    row = await (ch or _default_client()).query_one(
+        _DRAFT_DECISIONS_SQL,
+        params={
+            "org": org,
+            "ns": namespace,
+            "kind": CURATOR_DRAFT_KIND,
+            "prefix": REWRITTEN_PREFIX,
+            "after": len(REWRITTEN_PREFIX) + 1,
+        },
+    )
+    return {
+        k: int((row or {}).get(k) or 0) for k in ("accepted_30d", "rejected_30d", "rewritten_30d")
+    }
 
 
 async def pending_curator_drafts(
@@ -122,9 +196,7 @@ async def pending_curator_drafts(
         f"""
         SELECT candidate_id, memory_key, proposed_value, source_resource_id, evidence
         FROM loom.learnings_queue FINAL
-        WHERE org = {{org:String}} AND namespace = {{ns:String}}
-          AND source_kind = {{kind:String}} AND status = 'pending'
-          AND proposed_value != ''{narrowed}
+        WHERE {_OPEN_DRAFT_SQL}{narrowed}
         ORDER BY proposed_at DESC, candidate_id
         LIMIT {{lim:UInt32}}
         """,
@@ -173,7 +245,8 @@ async def find_candidate(
 
     `seeded_from_*` is surfaced so lineage can point at the originating
     conversation turn; `supporter_count`, `confidence_avg`, `proposed_at`, `agent` and
-    `evidence` so a review's new version carries them forward.
+    `evidence` so a review's new version carries them forward; `decision_reason` so a
+    review reads the fact a rewritten draft names.
     """
     ch = ch or _default_client()
     from server.core.ch import sequential_reads
@@ -185,7 +258,7 @@ async def find_candidate(
                status, supporters, rationale, source_kind, source_resource_id, version,
                seeded_from_thread_id, seeded_from_msg_id,
                supporter_count, confidence_avg, proposed_at,
-               agent, evidence
+               agent, evidence, decision_reason
         FROM loom.learnings_queue FINAL
         WHERE org = {org:String} AND namespace = {ns:String}
           AND candidate_id = {cid:UUID}

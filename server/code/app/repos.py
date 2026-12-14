@@ -16,6 +16,8 @@ from server.code.api.models_repos import (
     CodeReposOutput,
     CodeRepoSummary,
 )
+from server.code.api.models_status import CodeIndexStatusOutput
+from server.code.app import groups
 from server.code.app.common import require_code_intel
 from server.code.app.index_status import _repo_status_cached, _s, _status_cache
 from server.code.app.spans import set_code_span_attributes
@@ -31,6 +33,13 @@ from server.operations.base import Role, grant_rank, rank_role
 from server.operations.read_projection import project_rows
 
 logger = logging.getLogger(__name__)
+
+# The keys of a `code.repos` row a `fields` list never drops. `tier_health`, `groups`,
+# `default_branch` and `documents` always: a caller asking for one by name would get a
+# 422 from a replica of the build before it during a rolling upgrade.
+CODE_REPOS_ALWAYS: frozenset[str] = frozenset(
+    {"namespace", "tier_health", "groups", "default_branch", "documents"}
+)
 
 
 def repo_slug(value: str) -> str:
@@ -60,11 +69,24 @@ async def handle_code_repos(input: CodeReposInput) -> CodeReposOutput:
         out = await _code_repo_rows(input, set(slugs) if slugs else None)
         if slugs and input.repos:
             out = await _resolve_candidates(input, slugs, out)
+    await _stamp_groups(out)
     set_code_span_attributes(results=len(out), consumer=input.consumer)
-    # tier_health always: a caller asking for it by name would get a 422 from a replica
-    # of the build before it during a rolling upgrade
-    project_rows(out, CodeRepoSummary, input.fields, always=frozenset({"namespace", "tier_health"}))
+    project_rows(out, CodeRepoSummary, input.fields, always=CODE_REPOS_ALWAYS)
     return CodeReposOutput(repos=out)
+
+
+async def _stamp_groups(rows: list[Any]) -> None:
+    """Each readable row's `groups`, from its org's cached group list; a request-only row
+    keeps none. A group read that fails leaves the org's rows without them."""
+    for org in {r.org for r in rows if r.readable}:
+        try:
+            held = await groups.holding_map(org)
+        except Exception as e:  # noqa: BLE001 — a group read must not fail the listing
+            degradations.partial("code_index", "groups_unread", e)
+            continue
+        for r in rows:
+            if r.readable and r.org == org:
+                r.groups = held.get(r.namespace, [])
 
 
 def _candidate_slugs(input: CodeReposInput) -> list[str]:
@@ -162,7 +184,8 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
             gated.append((cfg, readable))
     readable_entries = [c for c, readable in gated if readable]
     # Warm every readable entry's status concurrently (cache misses
-    # only); the loop below then reads them without a round trip each.
+    # only), and beside them its mirror's default branch; the loop below then
+    # reads both without a round trip each.
     # Every namespace's state — the shared counts
     # row included — in one statement, handed to each status computation,
     # so a cold listing issues one read for the table instead of two per
@@ -174,12 +197,22 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
             states = await CodeRepo().all_state_many([(c.org, c.namespace) for c in cold])
         except Exception as e:  # noqa: BLE001 — each status then reads its own state
             logger.debug("code.repos: batched state read failed, per-namespace reads follow: %s", e)
-    await asyncio.gather(
-        *(
-            _repo_status_cached(c, state=states.get((c.org, c.namespace)), listing=True)
-            for c in readable_entries
-        ),
-        return_exceptions=True,
+    # The rows below read the warmed statuses from here, not the cache: a listing of more
+    # entries than the cache holds would otherwise miss every one of them again, in order. A
+    # warm-up that raised leaves none, and its row asks again.
+    statuses: dict[tuple[str, str], CodeIndexStatusOutput] = {}
+
+    async def warm(c: Any) -> None:
+        key = (c.org, c.namespace)
+        statuses[key] = await _repo_status_cached(c, state=states.get(key), listing=True)
+
+    async def status_of(c: Any) -> CodeIndexStatusOutput:
+        st = statuses.get((c.org, c.namespace))
+        return st if st is not None else await _repo_status_cached(c)
+
+    _, branches = await asyncio.gather(
+        asyncio.gather(*(warm(c) for c in readable_entries), return_exceptions=True),
+        _default_branches(readable_entries),
     )
     every = list(configured_repos())  # every entry, not only the listed ones
     readable_keys = {(c.org, c.namespace) for c in readable_entries}
@@ -193,7 +226,7 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
         # None) says "maintained" so the page never offers adopt on a guess.
         has_maintainer = state.maintained is None or key in state.maintained
         if readable:
-            st = await _repo_status_cached(cfg)
+            st = await status_of(cfg)
             stage = st.state.get(STAGE_KEY) or {}
             members = repo_members(cfg.org, cfg.repo, every)
             trunk_ns = members[0].namespace if members else ""
@@ -202,7 +235,7 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
             trunk_state = (
                 st.state
                 if trunk_ns == cfg.namespace
-                else (await _repo_status_cached(members[0])).state
+                else (await status_of(members[0])).state
                 if (cfg.org, trunk_ns) in readable_keys
                 else None
             )
@@ -214,6 +247,7 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
                     repo=st.repo,
                     repo_key=repo_key(cfg.repo, cfg.git_remote),
                     branch=st.branch,
+                    default_branch=branches.get(key, ""),
                     git_head=st.git_head,
                     clone_head=st.clone_head,
                     clone_fetched_at=str(getattr(st, "clone_fetched_at", "") or ""),
@@ -271,6 +305,26 @@ async def _code_repo_rows(input: CodeReposInput, wanted: set[str] | None) -> lis
     return out
 
 
+async def _default_branches(entries: list[Any]) -> dict[tuple[str, str], str]:
+    """Each entry's `default_branch` by (org, namespace), asked once per mirror (the
+    branch entries of a repository share it), a few mirrors at a time. An entry another
+    Loom instance indexes is left out: it has no mirror here, even on a `git_dir` a local
+    entry shares."""
+    from server.code.app.index.mirrors import default_branch
+    from server.code.domain.index.repos import externally_indexed
+
+    by_mirror: dict[str, list[Any]] = {}
+    for cfg in entries:
+        if not externally_indexed(cfg):
+            by_mirror.setdefault(cfg.git_dir, []).append(cfg)
+    asked = await _a_few_at_a_time(default_branch, [cfgs[0] for cfgs in by_mirror.values()])
+    return {
+        (cfg.org, cfg.namespace): branch
+        for cfgs, branch in zip(by_mirror.values(), asked, strict=True)
+        for cfg in cfgs
+    }
+
+
 def _documents(namespace: str, state: Any) -> CodeRepoDocuments | None:
     """The repository's file documents block from its trunk's state rows (None: the
     caller does not read the trunk): the option, and what the last pass that brought
@@ -291,6 +345,9 @@ def _documents(namespace: str, state: Any) -> CodeRepoDocuments | None:
         count=was.count,
         head=was.head,
         left_out=was.left_out,
+        auto_anchors=options.auto_anchors,
+        auto_anchor_exclude=list(options.auto_anchor_exclude),
+        body_marks=options.body_marks,
     )
 
 
@@ -436,20 +493,37 @@ async def _listing_gate(auth: Any, cfg: Any, state: _DirectoryState) -> bool | N
         return False
 
 
-async def readable_namespaces(auth: Any, org: str) -> list[str]:
-    """The code namespaces of `org` this caller reads, sorted: the entries `code.repos`
-    lists to it as readable, each decided by the listing's own gate (`_listing_gate`) on
-    the listing's directory read, made for the org's entries alone: another org's entry
-    is in no statement. An entry it lists request-only, or hides, is not one. For a
-    refusal that tells a caller which namespace to name."""
+async def listing_gates(
+    auth: Any, org: str, namespaces: Collection[str] | None = None
+) -> dict[str, bool | None]:
+    """How `code.repos` lists each configured code namespace of `org` (those in
+    `namespaces`, or all) to this caller, decided by the listing's own gate
+    (`_listing_gate`) on one directory read made for those entries alone: another
+    entry is in no statement. True readable, False request-only, None hidden; a name with
+    no configured entry is absent. A gate that cannot decide lists its entry request-only
+    or hides it, as `code.repos` does, and notes `identity/listing_gate_unchecked`."""
     from server.code.app.index.repo_registry import refresh_db_repos
     from server.code.domain.index.repos import configured_repos, derived_once
 
     await refresh_db_repos()
+    wanted = None if namespaces is None else set(namespaces)
     with derived_once():  # the gate is asked of every entry
-        entries = [cfg for cfg in configured_repos() if cfg.org == org]
+        entries = [
+            c
+            for c in configured_repos()
+            if c.org == org and (wanted is None or c.namespace in wanted)
+        ]
+        if not entries:
+            return {}
         state = await _repo_directory_state(auth, entries)
-        return sorted({c.namespace for c in entries if await _listing_gate(auth, c, state)})
+        return {c.namespace: await _listing_gate(auth, c, state) for c in entries}
+
+
+async def readable_namespaces(auth: Any, org: str) -> list[str]:
+    """The code namespaces of `org` this caller reads, sorted: the entries `code.repos`
+    lists to it as readable (`listing_gates`). An entry it lists request-only, or hides,
+    is not one. For a refusal that tells a caller which namespace to name."""
+    return sorted(ns for ns, gate in (await listing_gates(auth, org)).items() if gate)
 
 
 def _known_grant_kw(
@@ -666,9 +740,9 @@ async def _inherited_roles(
     return inherited
 
 
-# Per-org reads one listing runs side by side, beside its policies and maintainers
-# statements: each holds a ClickHouse connection, and a `*` token or a platform admin
-# reads once per org.
+# Reads one listing runs side by side: per org, beside its policies and maintainers
+# statements, each holding a ClickHouse connection (a `*` token or a platform admin reads
+# once per org); per mirror, its default branch, each starting git on a cold cache.
 # not a setting: one request's fan-out; the ClickHouse pool bounds the total
 _READS_AT_ONCE = 8
 

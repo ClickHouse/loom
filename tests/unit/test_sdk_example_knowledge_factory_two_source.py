@@ -45,6 +45,7 @@ from tests.knowledge_factory_scripted import (
     scripted_server,
     stage,
     tokens,
+    tool_result,
 )
 
 GLOSSARY, PROCEDURES, PRIVATE = "metrics-glossary", "reporting-procedures", "hr-private"
@@ -96,7 +97,7 @@ def test_the_case_fixture_loads_and_names_its_required_citations(two_source: Mod
         assert held["text"] == (two_source.CASE_FOLDER / held["file"]).read_text()
         assert len(held["text"]) <= 2000
     files = ["case.json", "expected.json", "expected-source-unavailable.json"]
-    files += [held["file"] for _, held in documents.values()]
+    files += ["expected-revoked-access.json", *(held["file"] for _, held in documents.values())]
     assert sorted(f"two-source/{name}" for name in files) == sorted(two_source.FIXTURE_FILES)
 
     first, wider = case["questions"]
@@ -351,8 +352,12 @@ STAGES = ["preflight", SETUP, REPORT, WIDER]
 CREATE, LIST, DELETE = "collection.create", "collection.list", "collection.delete"
 LOAD, GRANT, GET = "knowledge.upsert", "grants.create", "knowledge.get"
 SEARCH, BEGIN, COMPLETE = "knowledge.search", "run.begin", "run.complete"
-RUN_GET, RELIANCE = "run.get", "run.reliance"
+RUN_GET, RELIANCE, REVOKE = "run.get", "run.reliance", "grants.revoke"
+# The search across sources, which the opt-in stage sends over MCP alone.
+ACROSS = "search.query"
 WRITES = (CREATE, LOAD, GRANT)
+# The opt-in stage of the case, as `--stage` and the result name it.
+REVOKED = "revoked-access"
 UNAVAILABLE = "--source-unavailable"
 FLAGGED = "two-source/expected-source-unavailable.json"
 Fault = Callable[[Any], Any]
@@ -363,7 +368,12 @@ class TwoSourceLoom(ScriptedLoom):
     collections a request names, a run's final response, and the reliance read over
     named namespaces. `read` holds the receipts filed under a collection: for each run
     that labelled a search, the versions of each item it was served, by the item's
-    kind, its collection and its key."""
+    kind, its collection and its key.
+
+    Over MCP it serves what the opt-in stage calls: a `loom_search` that names no
+    namespace reads the collections the caller's grants reach and files its receipts
+    under the session's run, and a `loom_op` call that names a collection the caller
+    cannot read is refused by the transport, with its own code and no status."""
 
     def __init__(self) -> None:
         super().__init__()
@@ -395,6 +405,50 @@ class TwoSourceLoom(ScriptedLoom):
             hits = [{**hit, "namespace": ""} for hit in hits]
         return 200, {"results": hits, "embedding_model": "scripted"}
 
+    def answer(self, op: str, who: dict[str, Any], call: dict[str, Any]) -> Any:
+        if op == ACROSS and call.get("tool") and "namespace" not in call["body"]:
+            # The transport addresses a `loom_search` to the caller's home namespace.
+            call = {**call, "body": {**call["body"], "namespace": TEAM}}
+        return super().answer(op, who, call)
+
+    def on_search_query(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
+        """The search across sources with the default scope: its knowledge section holds
+        the documents of every collection the caller's grants reach."""
+        assert "namespace_scope" not in body, body
+        every = "an MCP search reads every collection" in self.wrong
+        names = sorted(n for n in self.state["collections"] if every or self.role(who, n))
+        hits = []
+        for name in [] if "an MCP search serves no document" in self.wrong else names:
+            for key, document in self.state["documents"].items():
+                namespace, _, source_uri = key.partition("|")
+                if namespace == name:
+                    at = {"namespace": name, "source_uri": source_uri, "similarity": 0.5}
+                    text = {"content": document["content"], "revision": document["revision"]}
+                    hits.append({**at, **text})
+        for hit in hits if "an MCP search writes no receipt" not in self.wrong else []:
+            at = ("document", hit["namespace"], hit["source_uri"])
+            self.read.setdefault(call["run"], {}).setdefault(at, set()).add(hit["revision"])
+        memory = {"results": [], "term_leg": "complete"}
+        empty = {"results": []}
+        sections = {"knowledge": {"results": hits}, "conversations": empty, "profile": None}
+        return 200, {"memory": memory, **sections}
+
+    def framed(self, envelope: dict[str, Any], answer: httpx.Response) -> httpx.Response:
+        params = envelope.get("params") or {}
+        named = (params.get("arguments") or {}).get("arguments") or {}
+        name = named.get("namespace", "") if isinstance(named, dict) else ""
+        gated = answer.status_code == 403 and name in self.state["collections"]
+        try:
+            gated = gated and answer.json() == refusal("AUTH_INSUFFICIENT")
+        except ValueError:
+            gated = False
+        if gated:
+            said = f"collection {name!r} is not in your accessible list."
+            body = {"error": said, "code": "NAMESPACE_NOT_ACCESSIBLE", "namespace": name}
+            frame = {"jsonrpc": "2.0", "id": envelope["id"]}
+            return httpx.Response(200, json={**frame, "result": tool_result(body, error=True)})
+        return super().framed(envelope, answer)
+
     def on_run_complete(self, who: Any, body: Any, call: Any) -> tuple[int, Any]:
         answer: tuple[int, Any] = super().on_run_complete(who, body, call)
         self.state["runs"][body["run_id"]]["final_response"] = body.get("final_response", "")
@@ -420,12 +474,14 @@ class TwoSourceLoom(ScriptedLoom):
             return status, {**got, "ignored_args": ["namespaces"]}
         if not self.reads(who, names):
             return 403, refusal("AUTH_INSUFFICIENT")
-        filed = {} if late else self.read.get(body["run_id"], {})
-        for (kind, namespace, key), versions in filed.items():
-            if namespace in (body["namespace"], *names):
-                revisions = [{"versions": [str(v)]} for v in sorted(versions, reverse=True)]
-                item = {"namespace": namespace, "kind": kind, "key": key, "state": "returned"}
-                got["items"].append({**item, "revisions": revisions})
+        # A run begun in an MCP session also lists what was filed under the session's run.
+        session = self.state["runs"][body["run_id"]]["metadata"].get("session_run", "")
+        for under in [] if late else [body["run_id"], session]:
+            for (kind, namespace, key), versions in self.read.get(under, {}).items():
+                if namespace in (body["namespace"], *names):
+                    revisions = [{"versions": [str(v)]} for v in sorted(versions, reverse=True)]
+                    item = {"namespace": namespace, "kind": kind, "key": key, "state": "returned"}
+                    got["items"].append({**item, "revisions": revisions})
         return status, {**got, "truncated": "reliance is truncated" in self.wrong}
 
 
@@ -609,21 +665,35 @@ async def test_a_run_of_another_case_reads_the_loop_entries_not_exercised_and_qu
             assert entry["gates_qualified"] is False, name
             exercised.append(name)
             continue
-        needs = "--case correction" if "by" in declared else declared["needs"]
+        by = declared.get("by", "")
+        # An entry of another case names that case, and a flag of the loop names the loop.
+        loop = "--case correction" if by else declared["needs"]
+        needs = by if by.startswith("--case ") else loop
         assert entry == {**entry, "exercised": False, "needs": needs}, name
     assert exercised == ["two_source_report", "audience"]
     assert kf.COVERAGE["two_source_report"]["kind"] == "criterion"
     assert any(e.get("needs") == "--case correction" for e in result["coverage"].values())
     assert result["qualified"] is None and kf.qualified({**result, "status": "passed"}) is None
     *_, counted, said = capsys.readouterr().err.splitlines()
-    assert counted == "2 of 24 coverage entries exercised"
+    assert counted == "2 of 28 coverage entries exercised"
     assert said == f"case two-source: {ended}; qualified is read from a default run"
 
 
 def test_an_entry_names_a_flag_only_when_the_registry_has_that_case_or_stage(
     kf: ModuleType,
 ) -> None:
-    flags = {f"--case {name}" for name in kf.CASES}
+    # A case, the MCP transport, the agent command, or an opt-in stage.
+    flags = {f"--case {name}" for name in kf.CASES} | {f"--transport {kf.MCP}", kf.AGENT_FLAG}
+    flags |= {f"--stage {stage}" for stage, _, _ in kf.CASES[kf.DEFAULT_CASE].opt_in}
+    # An opt-in stage of another case than the loop is named with its case.
+    others = {name: case for name, case in kf.CASES.items() if name != kf.DEFAULT_CASE}
+    flags |= {
+        f"--case {name} --stage {stage}"
+        for name, case in others.items()
+        for stage, _, _ in case.opt_in
+    }
+    assert kf.COVERAGE["revoked_access"]["by"] == f"--case {CASE} --stage {REVOKED}"
+    assert kf.MCP in kf.TRANSPORTS and kf.COVERAGE["mcp_path"]["by"] == "--transport mcp"
     for name, entry in kf.COVERAGE.items():
         # One of the two: the flag that runs its checks, or the word for what is not built.
         assert ("by" in entry) != ("needs" in entry), name
@@ -634,6 +704,29 @@ def test_an_entry_names_a_flag_only_when_the_registry_has_that_case_or_stage(
     # Every stage of a case with a module is a coroutine of that module, preflight aside.
     module = kf.sibling(MODULE)
     assert all(callable(getattr(module, name)) for name in kf.CASES[CASE].stages[1:])
+
+
+async def test_a_case_without_an_mcp_stage_takes_the_transport_and_sends_nothing_over_mcp(
+    kf: ModuleType, server: TwoSourceLoom, tmp_path: Path
+) -> None:
+    code, result = await run_case(kf, tmp_path / "result.json", "--transport", "mcp")
+    plain = json.loads((kf.FIXTURE / EXPECTED[CASE]).read_text())["result"]
+    # The result says which transport was asked for, and is otherwise the case's own.
+    assert code == 0 and result["transport"] == "mcp" and not server.posts
+    assert comparable(result, CASE) == {**plain, "transport": "mcp"}
+    assert [entry["stage"] for entry in result["stages"]] == STAGES
+    assert result["reach"] == {"role": "reporter"}
+    # The entry of the MCP stage is the default loop's, as every entry of that loop is.
+    assert result["coverage"]["mcp_path"] == {
+        "kind": "criterion",
+        "exercised": False,
+        "gates_qualified": False,
+        "needs": "--case correction",
+    }
+    # Preflight asked for nothing the MCP stage alone needs.
+    assert kf.stages_of(CASE, kf.MCP) == kf.CASES[CASE].stages
+    assert kf.stages_of(kf.DEFAULT_CASE, kf.MCP) == (*kf.STAGES, "mcp_run")
+    assert kf.stages_of(kf.DEFAULT_CASE, kf.HTTP) == kf.STAGES
 
 
 async def test_a_case_that_does_not_exist_is_refused_with_the_valid_names(
@@ -647,7 +740,7 @@ async def test_a_case_that_does_not_exist_is_refused_with_the_valid_names(
     printed = capsys.readouterr()
     assert stopped.value.code == 2 and not server.calls and not path.exists()
     assert printed.err.splitlines()[-1].endswith(
-        "argument --case: not a case; valid: correction, two-source"
+        "argument --case: not a case; valid: correction, two-source, dispute"
     )
     # The word typed may be a token: no stream holds it.
     assert typed not in printed.err + printed.out
@@ -1890,7 +1983,10 @@ async def test_every_op_two_source_calls_is_registered_and_is_in_its_needs(
 ) -> None:
     path = tmp_path / "result.json"
     server.page = 2
-    await run_case(kf, path)
+    # With the opt-in stage over MCP, whose revoke and whose search across sources are
+    # the two ops the two replies do not call.
+    code, _ = await run_case(kf, path, "--stage", REVOKED, "--transport", "mcp")
+    assert code == 0
     # The cleanup reads the ledger, its one other op, when a request gets no answer.
     server.script[("erasure.request", 1)] = lost
     await clean(kf, server, path)
@@ -1907,7 +2003,7 @@ async def test_every_op_two_source_calls_is_registered_and_is_in_its_needs(
     probed = server.ops("ops.capabilities")
     setup = {CREATE, LIST, DELETE, GRANT, LOAD, GET}
     replies = {SEARCH, BEGIN, COMPLETE, RUN_GET, RELIANCE}
-    assert probed and set(kf.sibling(MODULE).NEEDS) == setup | replies
+    assert probed and set(kf.sibling(MODULE).NEEDS) == setup | replies | {REVOKE, ACROSS}
 
 
 async def test_every_call_of_two_source_stays_in_the_runs_org_and_named_scopes(
@@ -2014,7 +2110,7 @@ async def test_the_default_run_passes_when_only_an_op_of_two_source_is_missing(
     kf: ModuleType, server: TwoSourceLoom, tmp_path: Path
 ) -> None:
     only = set(kf.sibling(MODULE).NEEDS) - set(kf.NEEDS)
-    assert only == {CREATE, LIST, DELETE, GRANT, SEARCH}
+    assert only == {CREATE, LIST, DELETE, GRANT, REVOKE, SEARCH, ACROSS}
     server.lacks_ops |= only
     code, result = await run(kf, tmp_path / "result.json")
     assert code == 0 and result["status"] == "passed" and not misses(result)

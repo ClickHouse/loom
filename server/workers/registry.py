@@ -260,6 +260,13 @@ _WORKERS: tuple[_Worker, ...] = (
         "erasure_recovery_enabled",
         "erasure_recovery_interval_seconds",
     ),
+    # Erases the orgs org.delete moved to `deleting`.
+    _Worker(
+        "org_delete",
+        "server.erasure.workers.org_delete",
+        None,
+        "org_delete_interval_seconds",
+    ),
     _Worker(
         "erasure_reclaim",
         "server.erasure.workers.reclaim",
@@ -362,6 +369,16 @@ _WORKERS: tuple[_Worker, ...] = (
         "pg_payload_clear_interval_seconds",
         runs_under="postgres",
     ),
+    # Always on under the Postgres authority: the memory journal's hourly partitions, 48 h
+    # ahead, and the drop of empty past ones. Every 10 s, which is how soon a partition whose
+    # lock was refused is tried again.
+    _Worker(
+        "pg_journal_partitions",
+        "server.memory.workers.pg_journal_partitions",
+        None,
+        10,
+        runs_under="postgres",
+    ),
     _Worker(
         "usage_fold",
         "server.memory.workers.usage_fold",
@@ -412,15 +429,6 @@ _WORKERS: tuple[_Worker, ...] = (
         runs_under="cell",
     ),
     _Worker("org_backfill", "server.identity.workers.org_backfill", None, 60, runs_under="cell"),
-    # Always on under the ClickHouse authority: with no org limit set a pass runs no
-    # statement.
-    _Worker(
-        "org_usage_measure",
-        "server.identity.workers.org_usage_measure",
-        None,
-        "org_usage_measure_interval_s",
-        runs_under="clickhouse",
-    ),
     # Always on under the Postgres authority. A pass may run two timed-out recounts besides
     # its budget: the headroom is the timeout's upper bound, the pass budget (PASS_BUDGET_S)
     # and a minute for connects and locks.
@@ -519,6 +527,7 @@ _WORKERS: tuple[_Worker, ...] = (
         "entity_extract_enabled",
         "entity_extract_interval_seconds",
         idle_interval="entity_extract_idle_interval_seconds",
+        max_pass_setting="entity_extract_max_pass_seconds",
     ),
     _Worker(
         "memory_code_links",
@@ -527,6 +536,22 @@ _WORKERS: tuple[_Worker, ...] = (
         "memory_code_links_interval_seconds",
         # a recheck of a big range writes as it goes and resumes; this bounds one pass
         max_pass_setting="memory_code_links_max_pass_seconds",
+    ),
+    _Worker(
+        "code_doc_anchors",
+        "server.knowledge.workers.doc_anchors",
+        "code_doc_anchors_enabled",
+        "code_doc_anchors_interval_seconds",
+        # a follow of a big range writes as it goes and resumes from its cursors
+        max_pass_setting="code_doc_anchors_max_pass_seconds",
+    ),
+    _Worker(
+        "code_doc_anchors_reconcile",
+        "server.knowledge.workers.doc_anchors",
+        "code_doc_anchors_enabled",
+        "code_doc_anchors_interval_seconds",
+        pass_attr="run_reconcile_pass",
+        max_pass_attr="RECONCILE_PASS_S",
     ),
     _Worker(
         "memory_expiry_sweep",
@@ -673,6 +698,15 @@ _WORKERS: tuple[_Worker, ...] = (
         # the retirement queue, which stops starting sources at three quarters
         max_pass_attr="MAX_PASS_SECONDS",
     ),
+    # Always on under the Postgres authority: a pass with no link past its deadline is
+    # one read.
+    _Worker(
+        "worker_account_link_sweep",
+        "server.knowledge.workers.worker_account_links",
+        None,
+        60,
+        runs_under="postgres",
+    ),
     # Deletes the retired chunk versions of imported documents past
     # knowledge_retired_version_purge_seconds; no statement while that is 0. A pass that
     # stopped at a bound of its own is followed by the next one after the behind interval.
@@ -691,6 +725,19 @@ _WORKERS: tuple[_Worker, ...] = (
         None,
         60,
         # the work a pass starts inside its budget, and the statements that end it
+        max_pass_attr="MAX_PASS_SECONDS",
+    ),
+    # Completes each namespace's postings, checks them hourly and removes the postings
+    # of chunks that are gone; one read when no namespace holds a document chunk. A pass
+    # that stopped at its budget with postings left to write is followed by the next one
+    # after the behind interval.
+    _Worker(
+        "knowledge_chunk_terms",
+        "server.knowledge.workers.chunk_terms",
+        None,
+        60,
+        behind_interval="knowledge_chunk_terms_behind_interval_seconds",
+        # the read of every namespace, the budget, and the last batch's count and fill
         max_pass_attr="MAX_PASS_SECONDS",
     ),
     # Selects the namespaces whose memory vectors get an HNSW index, then builds,
@@ -723,6 +770,8 @@ _WORKERS: tuple[_Worker, ...] = (
         "server.memory.workers.entity_communities",
         "entity_communities_enabled",
         "entity_communities_interval_seconds",
+        # a pass that stopped at its time budget mid-walk: the rest follows soon
+        behind_interval="entity_communities_behind_interval_seconds",
     ),
     _Worker(
         "code_graph_stats",
@@ -853,10 +902,12 @@ RUNS_UNDER_TEXT: dict[Mode, str] = {
 
 def _outside_mode(row: _Worker) -> Mode | None:
     """The mode the row runs under when this process is not in it; None in its mode."""
+    from server.core import pg
+
     if row.runs_under == "cell":
         in_mode = bool(settings.cell)
     else:
-        in_mode = row.runs_under in (None, settings.storage_authority)
+        in_mode = row.runs_under in (None, pg.authority())
     return None if in_mode else row.runs_under
 
 
@@ -955,15 +1006,20 @@ ORG_FREE_WORKERS: dict[str, str] = {
     "pg_retention_sweep": "deletes rows past their retention, by age",
     "knowledge_pg_retention_sweep": "deletes rows past their retention, by age",
     "pg_payload_clear": "drops payloads ClickHouse's history holds: a deletion",
+    "pg_journal_partitions": "adds and drops the journal's empty hourly partitions; no org's rows",
     "orphan_vector_reconcile": "tombstones vectors whose memory is gone: a deletion",
     "delete_version_check": "finishes deletes their writers asked for",
     "erasure_recovery": "resumes erasures their writers asked for: a deletion",
     "knowledge_source_retire": "finishes queued source deletions",
-    "knowledge_retired_purge": "deletes replaced versions of imported-class documents, by age",
+    "worker_account_link_sweep": "undoes account links that did not complete: a deletion",
+    "knowledge_retired_purge": (
+        "deletes replaced versions of imported-class documents and old tombstones of what"
+        " documents derive, by age"
+    ),
     "oauth_signin_state_sweep": "deletes expired sign-in keys",
     "org_directory_sync": "writes the org registry itself, from the router's directory",
     "org_backfill": "registers the cell's orgs in the router's directory",
-    "org_usage_measure": "counts every org's live rows into its own table; writes no org's rows",
+    "org_delete": "erases the orgs a platform admin deleted: a deletion",
     "org_usage_recount": "corrects each org's usage counters from its live rows; no org's rows",
 }
 
@@ -1054,9 +1110,12 @@ ORG_PICKS: dict[str, OrgPicks] = {
     "memory_code_links": _picks(
         (
             "server.memory.app.code_links.link_memories",
+            "server.memory.app.event_refs.extract_memories",
             "server.memory.app.code_link_recheck.recheck_all",
         )
     ),
+    "code_doc_anchors": _picks(("server.knowledge.app.anchor_pass.follow_all",)),
+    "code_doc_anchors_reconcile": _picks(("server.knowledge.app.anchor_reconcile.reconcile",)),
     "memory_expiry_sweep": _picks(
         "server.memory.store.sweeps.find_expired_candidates", "server.memory.app.expiry.run_pass"
     ),
@@ -1080,6 +1139,7 @@ ORG_PICKS: dict[str, OrgPicks] = {
     "knowledge_source_sync": _picks("server.knowledge.app.source_sync.run_sync"),
     "knowledge_source_requests": _picks("server.knowledge.app.source_requests.run_once"),
     "knowledge_vector_index": _picks("server.core.vectors.index.build.run_once"),
+    "knowledge_chunk_terms": _picks("server.knowledge.workers.chunk_terms.run_once"),
     "memory_vector_index": _picks(
         ("server.memory.app.vector_index_build.select", "server.core.vectors.index.build.run_once")
     ),

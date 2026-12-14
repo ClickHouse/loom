@@ -9,8 +9,10 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+import secrets
 from collections.abc import Iterator
 from dataclasses import dataclass, field
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -20,8 +22,13 @@ import pytest
 import pytest_asyncio
 
 from server.auth.jwt import mint_token
-from tests.integration._eventually import eventually
-from tests.integration._resources import unique_org
+from tests.integration._eventually import eventually, overrides_adopted, term_leg_joined
+from tests.integration._resources import (
+    decided_nothing_for_a_writer,
+    memory_rows,
+    past_rate_limit,
+    unique_org,
+)
 from tests.integration._spawn import loom_server
 from tests.knowledge_factory_example import comparable, load_example
 
@@ -32,6 +39,12 @@ TEAM, OWN = "kf-team", "kf-reporter"
 ANOTHER_FORM = "Which accounts are active?"
 # The opens sent at once, and the tries each takes before it gives up.
 OPENS = 20
+# The copies of the person's turn sent at once, and the tries each takes.
+TURNS = 20
+# The tries an accept sent beside another takes before it gives up.
+ACCEPT_TRIES = 20
+# The runs opened, searched, closed and graded while the read by revision is repeated.
+RUNS_WHILE_READING = 10
 
 
 def token(org: str, subject: str, namespaces: list[str], role: str, **claims: Any) -> str:
@@ -90,7 +103,7 @@ class Setup:
     async def run(self, example: ModuleType) -> Setup:
         names = ["--org", self.org, "--team-namespace", self.team]
         names += ["--reporter-namespace", self.own]
-        chosen = ["--case", self.case, *self.options] if self.case else []
+        chosen = [*(["--case", self.case] if self.case else []), *self.options]
         self.code = await example.main(["run", *self.flags(*SUBJECTS), *names, *chosen])
         self.result = read(self.path)
         return self
@@ -109,7 +122,9 @@ class Setup:
             return await client.post(f"/v1/{op}", json={**identity, **body})
 
     async def call(self, who: str, op: str, /, **body: Any) -> dict[str, Any]:
-        got = await self.send(who, op, **body)
+        """`send`, for a call that must succeed. A run may have spent the namespace's
+        burst just before it, so a call a rate limit refuses waits and is sent again."""
+        got = await past_rate_limit(lambda: self.send(who, op, **body))
         assert got.status_code == 200, f"{op} as {who}: {got.status_code} {got.text}"
         return dict(got.json())
 
@@ -176,7 +191,10 @@ async def test_the_example_passes_against_a_live_server(
     result = first.result
     assert first.code == 0, [check for check in result["checks"] if not check["passed"]]
     assert comparable(result) == expected["result"]
-    assert result["qualified"] is False
+    # Every gating coverage entry is exercised in a run that passed.
+    assert result["qualified"] is True
+    gating = [entry for entry in result["coverage"].values() if entry["gates_qualified"]]
+    assert gating and all(entry["exercised"] for entry in gating)
     assert result["runs"]["run_2"]["report"] == expected["reports"]["week-2"]
     passed = first.checks()
     # Only an admin accepts a plan or decides a proposal, and the refusals changed nothing.
@@ -202,8 +220,20 @@ async def test_the_example_passes_against_a_live_server(
     assert passed["reopened_pass_is_the_same_correction_and_plan"]
     assert passed["second_submit_returns_the_same_report"]
     assert passed["resolve_before_publication_refused"]
-    # The rejected plan and the next attempt are two corrections.
-    assert len(set(result["ids"]["correction_ids"])) == 2
+    # An approval does not outlive the evidence it named: the accept after the source
+    # edit was refused, its plan reads stale, and the next attempt cites the new revision.
+    assert passed["source_document_edited"] and passed["accept_after_the_source_edit_refused"]
+    assert passed["plan_reads_stale_and_the_definition_is_unchanged"]
+    assert passed["next_attempt_cites_the_new_source_revision"]
+    assert passed["published_plan_cites_the_updated_source"]
+    assert result["stages"][5]["stale_reason"] == "superseded"
+    # The second accept of the applied plan published nothing and was refused.
+    assert passed["second_accept_publishes_nothing"] and passed["audit_log_holds_one_publication"]
+    assert result["stages"][6]["second_accept"]["state"] == "refused"
+    # The rejected plan, the stale plan and the applied one are three corrections.
+    states = [attempt["plan_state"] for attempt in result["stages"][5]["corrections"]]
+    assert states == ["rejected", "stale", "awaiting_review"]
+    assert len(set(result["ids"]["correction_ids"])) == 3
     # One request id per call the stages sent.
     for entry in result["stages"]:
         if entry["status"] == "passed":
@@ -223,6 +253,9 @@ async def test_the_reads_of_the_guide_show_what_the_result_says(
     reflection = f"reflection:{runs['run_1']['run_id']}"
     problem = await first.call("reporter", "memory.get", memory_key=reflection)
     assert problem["value"]["evidence"] == [example.DEFINITION_KEY]
+    # The reporter's own sentence, and not the person's turn the report holds.
+    texts = example.load_fixture()[0]["curation.json"]
+    assert problem["value"]["what_failed"] == [texts[example.OBSERVATION]]
 
     review = links["review"]["ref"]
     trace = f"correction:{review['correction_id']}:{example.PLAN_ITEM}"
@@ -256,6 +289,24 @@ async def test_the_reads_of_the_guide_show_what_the_result_says(
     listed = (await first.call("curator", "knowledge.corrections.list"))["items"]
     assert sorted(item["correction_id"] for item in listed) == sorted(ids)
     assert ids[-1] == review["correction_id"]
+    # The attempt the source edit made stale, as the reviewer reads it: the plan cites
+    # the revision before the edit, and its item's outcome carries the reason.
+    assert document["revision"] == 2
+    stale = (await first.call("reviewer", "knowledge.corrections.get", correction_id=ids[1]))[
+        "correction"
+    ]
+    assert (stale["plan_state"], stale["actions"]) == ("stale", [])
+    [cited] = stale["plan"][0]["citations"]
+    assert (cited["key"], cited["version"]) == (example.SOURCE_URI, 1)
+    assert (cited["verdict"], cited["reason"]) == ("unchecked", "superseded")
+    [outcome] = stale["outcomes"]
+    assert (outcome["item"], outcome["state"], outcome["reason"]) == (
+        "definition",
+        "stale",
+        "superseded",
+    )
+    rejected = await first.call("curator", "knowledge.corrections.get", correction_id=ids[0])
+    assert rejected["correction"]["plan_state"] == "rejected"
 
     row = await first.call("reviewer", "memory.get", **definition)
     published = links["published_revision"]["ref"]
@@ -275,8 +326,26 @@ async def test_the_reads_of_the_guide_show_what_the_result_says(
     graded = await first.call("reviewer", "audit.list", event_type="run.grade")
     assert {r["actor"] for r in graded["rows"]} == {SUBJECTS["reviewer"]}
 
+    # Every memory write of the reporter in the team namespace, by its two actors: the
+    # reflection of run 1 and nothing else, and no row of the personal request's key.
+    writer = example.spellings(SUBJECTS["reporter"], "process")
+    since = (datetime.now(UTC) - timedelta(hours=1)).isoformat()
+    by_reporter = await first.call(
+        "reviewer", "audit.list", namespace=TEAM, actor=writer, since=since, limit=500
+    )
+    assert by_reporter["next_cursor"] is None and "ignored_args" not in by_reporter
+    assert {r["actor"] for r in by_reporter["rows"]} == set(writer)
+    wrote = [r for r in by_reporter["rows"] if r["event_type"] in example.MEMORY_WRITES]
+    assert wrote and {r["actor"] for r in wrote} == {writer[1]}
+    assert {json.loads(r["subject"])["memory_key"] for r in wrote} == {reflection}
+    # The queue of each namespace, unfiltered: the one report, and none.
+    queue = (await first.call("reviewer", "knowledge.reports.list"))["reports"]
+    assert [r["report_id"] for r in queue] == [first.result["ids"]["report_id"]]
+    own = await first.call("reporter", "knowledge.reports.list", namespace=OWN)
+    assert (own["reports"], own["truncated"]) == ([], False)
+
     search = {**example.SEARCH, "query": example.QUESTION}
-    served = await first.call("reporter", "memory.search", **search)
+    served = await term_leg_joined(lambda: first.call("reporter", "memory.search", **search))
     assert served["term_leg"] == "complete" and example.governed_definition(served) == amended
     listed = (await first.call("reviewer", "memory.definitions.list"))["definitions"]
     assert [d["verdict"] for d in listed if d["memory_key"] == example.DEFINITION_KEY] == [
@@ -284,6 +353,141 @@ async def test_the_reads_of_the_guide_show_what_the_result_says(
     ]
     passed = (await first.call("reporter", "run.get", run_id=runs["run_2"]["run_id"]))["run"]
     assert (passed["grade"], passed["memories_used"]) == ("pass", used)
+
+    # The definition's runs by revision, as the reviewer reads them: run 1 failed under
+    # the revision the report names, and the fresh run passed under another, the one
+    # that resolved the report.
+    named = {"kind": "memory", "key": example.DEFINITION_KEY}
+    listing = await first.call("reviewer", "run.revision_runs", **named)
+    report_id = first.result["ids"]["report_id"]
+    (reported,) = holding(listing, runs["run_1"]["run_id"], "fail")
+    (newest,) = holding(listing, runs["run_2"]["run_id"], "pass")
+    assert reported is not newest
+    assert report_id in reported["reports"]["ids"] and reported["reports"]["closed"] >= 1
+    assert report_id in newest["resolved_reports"]
+    # The result holds the same: each version is one of the revision that lists its run.
+    outcomes = next(s for s in first.result["stages"] if s["stage"] == "evidence")[
+        "revision_outcomes"
+    ]
+    assert outcomes["read"] == "run.revision_runs: runs_listed, reports"
+    assert outcomes["reported"]["version"] in reported["versions"]
+    assert outcomes["published"]["version"] in newest["versions"]
+    assert outcomes["reported"]["report_id"] == report_id
+    # The published copy and its source row hold one content: one revision lists both.
+    assert published["version"] in newest["versions"]
+    assert outcomes["published"]["version"] != published["version"]
+    # Only an administrator of the namespace is served a revision's reports.
+    plain = await first.call("reporter", "run.revision_runs", **named)
+    assert plain["revisions"] and all(found["reports"] is None for found in plain["revisions"])
+
+
+def holding(listing: dict[str, Any], run_id: str, grade: str) -> list[dict[str, Any]]:
+    """The revisions of one `run.revision_runs` answer that list the run `run_id` with
+    the grade `grade`, after checking that no revision lists it with another."""
+    listed = [
+        (revision, found["grade"])
+        for revision in listing["revisions"]
+        for found in revision["runs_listed"]
+        if found["run_id"] == run_id
+    ]
+    assert {found for _, found in listed} <= {grade}, (run_id, listed)
+    return [revision for revision, _ in listed]
+
+
+async def searched_and_closed(setup: Setup, example: ModuleType, number: int) -> str:
+    """A run of the reader with one search of the question under its label, completed
+    with the definition as what it relied on. Returns the run's id."""
+    session = f"kf-{setup.result['run']['id']}-by-revision-{number}"
+    began = await setup.call("reporter", "run.begin", session_id=session, goal=example.GOAL)
+    run_id = str(began["run_id"])
+    identity = {"org": setup.org, "namespace": setup.team, "agent": "kf-reporter"}
+    body = {**identity, **example.SEARCH, "query": example.QUESTION}
+    headers = {"Authorization": f"Bearer {setup.keys['reporter']}", example.RUN_HEADER: run_id}
+    async with httpx.AsyncClient(base_url=setup.base, timeout=120, headers=headers) as client:
+
+        async def searched() -> dict[str, Any]:
+            got = await past_rate_limit(lambda: client.post("/v1/memory.search", json=body))
+            assert got.status_code == 200, got.text
+            return dict(got.json())
+
+        served = await term_leg_joined(searched)
+    assert served["results"][0]["governed"] is True
+    closing = {"status": "completed", "outcome": "none", "memories_used": [example.DEFINITION_KEY]}
+    await setup.call("reporter", "run.complete", session_id=session, run_id=run_id, **closing)
+    return run_id
+
+
+async def test_the_read_by_revision_counts_each_run_once_while_runs_are_graded(
+    example: ModuleType, first: Setup
+) -> None:
+    runs = first.result["runs"]
+    own = {runs["run_1"]["run_id"]: "fail", runs["run_2"]["run_id"]: "pass"}
+    named = {"kind": "memory", "key": example.DEFINITION_KEY}
+    answers: list[dict[str, Any]] = []
+    graded: dict[str, str] = {}
+    written = asyncio.Event()
+
+    async def reading() -> None:
+        # One read after another, for as long as runs are written and graded.
+        while not written.is_set():
+            answers.append(await first.call("reviewer", "run.revision_runs", **named))
+
+    async def grade(run_id: str, verdict: str) -> None:
+        async def recorded() -> bool:
+            # `run.grade` skips a run it reads as active, and then writes nothing.
+            sent = {"grade": verdict, "source": example.GRADER, "reason": "A run by revision."}
+            return (await first.call("reviewer", "run.grade", run_id=run_id, **sent))["graded"] == 1
+
+        await eventually(recorded, description=f"the grade of the run {run_id}")
+        graded[run_id] = verdict
+
+    reader = asyncio.create_task(reading())
+    try:
+        for number in range(RUNS_WHILE_READING):
+            run_id = await searched_and_closed(first, example, number)
+            await grade(run_id, "fail" if number % 2 else "pass")
+    finally:
+        written.set()
+        await reader
+    assert len(graded) == RUNS_WHILE_READING and len(answers) > 1
+
+    def consistent(answer: dict[str, Any], *, graded_meanwhile: bool = True) -> None:
+        for revision in answer["revisions"]:
+            counted = revision["grades"]
+            assert set(counted) == {"pass", "fail", "ungraded"}
+            # Every readable run is counted under one grade, whatever was graded meanwhile.
+            assert sum(counted.values()) == revision["runs_readable"], revision
+            ids = [found["run_id"] for found in revision["runs_listed"]]
+            assert len(ids) == len(set(ids)), ids
+            if graded_meanwhile:
+                # The counts are of one statement and the listed rows are read after
+                # it: a run graded between the two is counted as it was before.
+                continue
+            listed = [found["grade"] or "ungraded" for found in revision["runs_listed"]]
+            assert {name: listed.count(name) for name in counted} == counted, revision
+        # The example's two runs are each listed once, under one revision, as graded.
+        for run_id, verdict in own.items():
+            assert len(holding(answer, run_id, verdict)) == 1, run_id
+
+    for answer in answers:
+        consistent(answer)
+
+    async def settled() -> dict[str, Any] | None:
+        # A receipt is written after its search answered: read until every run is listed.
+        answer = await first.call("reviewer", "run.revision_runs", **named)
+        held = {f["run_id"] for revision in answer["revisions"] for f in revision["runs_listed"]}
+        return answer if set(graded) <= held else None
+
+    last = await eventually(settled, description="every graded run listed under a revision")
+    # No grade is in flight now: the listed rows and the counts say the same.
+    consistent(last, graded_meanwhile=False)
+    (published,) = holding(last, runs["run_2"]["run_id"], "pass")
+    for run_id, verdict in graded.items():
+        # Each run was served the published definition, and holds the grade it was given.
+        assert holding(last, run_id, verdict) == [published], run_id
+    (reported,) = holding(last, runs["run_1"]["run_id"], "fail")
+    assert reported is not published
+    assert not {found["run_id"] for found in reported["runs_listed"]} & set(graded)
 
 
 async def test_the_report_names_the_revision_read_and_the_revision_that_resolved_it(
@@ -298,14 +502,15 @@ async def test_the_report_names_the_revision_read_and_the_revision_that_resolved
     report_id = result["ids"]["report_id"]
     run_1 = result["runs"]["run_1"]["run_id"]
     published = stages["publication"]["revision"]["version"]
+    turn = example.load_fixture()[0]["curation.json"][example.PROBLEM_TURN]
     for who in ("reviewer", "reporter"):
         got = (await first.call(who, "knowledge.reports.get", report_id=report_id))["report"]
         assert (got["kind"], got["target_kind"]) == ("outdated", "memory"), who
         assert got["target_key"] == example.DEFINITION_KEY, who
         # The revision the reporter read: revision 1, as `memory.get` served its source row.
-        assert got["target_version_text"] == stages["report"]["revision"]["version"], who
+        assert got["target_version_text"] == stages["report"]["reported"]["version"], who
         assert got["target_version_text"] == stages["setup"]["revision"]["version"], who
-        assert got["problem"] == example.PROBLEM and got["run_id"] == run_1, who
+        assert got["problem"] == turn and got["run_id"] == run_1, who
         assert got["evidence"] == [f"run:{run_1}", f"reflection:{run_1}"], who
         assert (got["reporter"], got["assignee"]) == (SUBJECTS["reporter"], SUBJECTS["reviewer"])
         # Resolved with the revision the correction's promotion published, which is not
@@ -320,7 +525,7 @@ async def test_the_report_names_the_revision_read_and_the_revision_that_resolved
             "kind": "memory",
             "namespace": TEAM,
             "key": example.DEFINITION_KEY,
-            "version": stages["report"]["revision"]["version"],
+            "version": stages["report"]["reported"]["version"],
         },
     }
     # The second submit filed no second report about the definition.
@@ -339,6 +544,56 @@ async def test_the_report_names_the_revision_read_and_the_revision_that_resolved
     assert refused.json()["detail"]["code"] == "AUTH_INSUFFICIENT"
     after = (await first.call("reviewer", "knowledge.reports.get", report_id=report_id))["report"]
     assert (after["state"], after["version"]) == ("resolved", 3)
+
+
+async def test_the_person_turn_report_against_a_live_server(
+    example: ModuleType, expected: dict[str, Any], first: Setup
+) -> None:
+    """The report stage of a passing run, against what Loom holds once the run ended:
+    the problem is the person's turn, the stage printed the reported revision beside
+    the one run 1's receipt holds, and the personal request filed nothing and wrote
+    nothing to the team."""
+    result = first.result
+    assert first.code == 0, [check for check in result["checks"] if not check["passed"]]
+    stages = {entry["stage"]: entry for entry in result["stages"]}
+    filed, run_1 = stages["report"], result["runs"]["run_1"]["run_id"]
+    wanted = next(entry for entry in expected["result"]["stages"] if entry["stage"] == "report")
+    assert filed["personal_request"] == wanted["personal_request"] and filed["not_made"] == []
+    turn = (
+        "no_report_before_the_problem_turn",
+        "one_report_after_the_problem_turn",
+        "audit_log_shows_the_setup_write",
+        "reader_wrote_only_its_reflection_to_the_team",
+        "personal_request_absent_from_the_team_namespace",
+    )
+    assert [first.checks()[name] for name in turn] == [True] * len(turn)
+
+    # The reported revision is the source row's first, with its hash; the served one is
+    # the shared copy the first promotion wrote, which `run.reliance` still lists.
+    first_row = stages["setup"]["revision"]
+    reported = {name: filed["reported"][name] for name in ("version", "sha256")}
+    assert reported == {name: first_row[name] for name in reported}
+    assert filed["reported"]["read"] == example.REPORTED_READ
+    reliance = await first.call("reporter", "run.reliance", run_id=run_1)
+    assert filed["served"] == example.served_revision(reliance, TEAM, example.DEFINITION_KEY)
+    assert filed["served"] == stages["run_1"]["revision"]
+    assert filed["served"]["version"] == stages["setup"]["copy"]["version"] != reported["version"]
+
+    # The personal request is in the reporter's namespace. A read by key falls back to
+    # the row of any agent, so the stage's two reads covered every row of the key in the
+    # team namespace. Once the run ended the same reads find one row, written after the
+    # report stage: the proposal the curator wrote in `review`, which the reviewer
+    # rejected. The reporter wrote none.
+    kept = await first.call(
+        "reporter", "memory.get", namespace=OWN, memory_key=example.PERSONAL_KEY
+    )
+    assert kept["found"] is True
+    for agent in (example.AGENTS["reporter"], "-"):
+        there = await first.call(
+            "reporter", "memory.get", agent=agent, memory_key=example.PERSONAL_KEY
+        )
+        row = (there["found"], there["agent"], there["status"])
+        assert row == (True, example.AGENTS["curator"], "rejected"), agent
 
 
 async def test_a_resolution_names_a_revision_newer_than_the_reported_one(first: Setup) -> None:
@@ -457,11 +712,75 @@ async def test_history_holds_one_content_hash_per_published_plan(
     )
     stages = {entry["stage"]: entry for entry in first.result["stages"]}
     # The investigation read the first definition and wrote none: neither the rejected
-    # plan's text nor a plan that awaited review is a revision of the row.
+    # plan's text, the plan the source edit made stale nor the second accept of the
+    # applied plan is a revision of the row.
     assert stages["investigation"]["revision"]["sha256"] == stages["setup"]["revision"]["sha256"]
-    written = {stages[name]["revision"]["sha256"] for name in ("setup", "publication")}
-    assert len(written) == 2
-    assert {entry["content_sha256"] for entry in history["rows"]} == written
+    written = [stages[name]["revision"]["sha256"] for name in ("setup", "publication")]
+    assert len(set(written)) == 2
+    assert sorted(entry["content_sha256"] for entry in history["rows"]) == sorted(written)
+
+
+async def test_two_accepts_sent_at_once_publish_one_revision(
+    example: ModuleType,
+    control_plane_url: str,
+    first: Setup,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two clients of the reviewer accept the plan that awaits review at once, in an org
+    of their own. An accept that meets the other in flight is answered 503, and one past
+    the namespace's write burst 429: each names its wait and is sent again after it. One
+    accept publishes; the other is answered the same row or the applied plan's state."""
+
+    async def stopped(self: Any) -> None:
+        raise example.Stop("failed", "stopped by the test")
+
+    monkeypatch.setattr(example.Factory, "publication", stopped)
+    held = await Setup(control_plane_url, tmp_path / "accepts.json").run(example)
+    review, publication = held.result["stages"][5:7]
+    assert held.code == 1 and publication["detail"] == "stopped by the test"
+    waiting = review["corrections"][-1]
+    assert (review["status"], waiting["plan_state"]) == ("passed", "awaiting_review")
+    accept = {"correction_id": waiting["correction_id"], "approved_sha256": waiting["plan_sha256"]}
+
+    async def accepted() -> httpx.Response:
+        for _ in range(ACCEPT_TRIES):
+            got = await held.send("reviewer", "knowledge.corrections.apply", **accept)
+            if got.status_code not in (429, 503):
+                return got
+            await asyncio.sleep(got.json()["detail"]["retry_after_s"])
+        raise AssertionError("an accept was asked to wait at every try")
+
+    answers = await asyncio.gather(accepted(), accepted())
+    named = []
+    for got in answers:
+        body = got.json() if got.status_code == 200 else got.json()["detail"]
+        if got.status_code != 200:
+            # The accept that came second, once the plan is applied.
+            assert got.status_code == 409, got.text
+            assert (body["code"], body["plan_state"]) == ("PRECONDITION_FAILED", "applied")
+        names = ("state", "version_text", "content_sha256", "promotion_event")
+        named.append([tuple(outcome[name] for name in names) for outcome in body["outcomes"]])
+    assert 200 in [got.status_code for got in answers], [got.text for got in answers]
+    # Both answers name the one row the plan's item published, and it is the row served.
+    assert named[0] == named[1] and len(named[0]) == 1
+    _, version, sha256, event = named[0][0]
+    definition = {"agent": "-", "memory_key": example.DEFINITION_KEY}
+    row = await held.call("reviewer", "memory.get", **definition)
+    assert (row["version_text"], row["content_sha256"]) == (version, sha256)
+    lineage = await held.call("reviewer", "memory.lineage", **definition, scope="shared")
+    assert lineage["promotion_event"] == event
+
+    async def history(setup: Setup) -> list[str]:
+        got = await setup.call("reviewer", "memory.history", **definition)
+        return sorted(entry["content_sha256"] for entry in got["rows"])
+
+    async def listed() -> bool:
+        return sha256 in await history(held)
+
+    await eventually(listed, description="the published revision in the definition's history")
+    # A history row per content hash, as many as after a run that accepted once.
+    assert await history(held) == await history(first)
 
 
 async def test_twenty_opens_of_one_pass_at_once_are_one_correction(
@@ -502,12 +821,66 @@ async def test_twenty_opens_of_one_pass_at_once_are_one_correction(
     assert [item["correction_id"] for item in listed] == [correction_id]
 
 
+async def test_twenty_copies_of_the_problem_turn_file_one_report(
+    example: ModuleType,
+    control_plane_url: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Twenty clients with the reporter's token submit the person's turn against the
+    revision the reporter read, at once, in an org of their own. A submit that meets
+    another in flight is answered 503, and one past the namespace's write burst 429:
+    each names its wait and is sent again after it. Every answer names one report, and
+    the reviewer's queue holds one."""
+
+    async def stopped(self: Any) -> None:
+        raise example.Stop("failed", "stopped by the test")
+
+    monkeypatch.setattr(example.Factory, "report", stopped)
+    held = await Setup(control_plane_url, tmp_path / "turns.json").run(example)
+    assert held.code == 1 and held.result["stages"][3]["detail"] == "stopped by the test"
+    row = await held.call("reporter", "memory.get", agent="-", memory_key=example.DEFINITION_KEY)
+    run_1 = held.result["runs"]["run_1"]["run_id"]
+    filing = {
+        "agent": "-",
+        "run_id": run_1,
+        "kind": "outdated",
+        "target_kind": "memory",
+        "target_key": example.DEFINITION_KEY,
+        "target_version": row["version_text"],
+        "target_sha256": row["content_sha256"],
+        "problem": example.load_fixture()[0]["curation.json"][example.PROBLEM_TURN],
+        "evidence": [f"run:{run_1}", f"reflection:{run_1}"],
+    }
+
+    async def submitted() -> dict[str, Any]:
+        for _ in range(TURNS):
+            got = await held.send("reporter", "knowledge.reports.submit", **filing)
+            if got.status_code == 200:
+                return dict(got.json())
+            assert got.status_code in (429, 503), got.text
+            await asyncio.sleep(got.json()["detail"]["retry_after_s"])
+        raise AssertionError("a submit was asked to wait at every try")
+
+    answers = await asyncio.gather(*(submitted() for _ in range(TURNS)))
+    [report_id] = {answer["report_id"] for answer in answers}
+    # One submit filed the report and every other read it: none wrote a version.
+    assert {(answer["state"], answer["version"]) for answer in answers} == {("open", 1)}
+    queue = await held.call("reviewer", "knowledge.reports.list", limit=200)
+    assert [found["report_id"] for found in queue["reports"]] == [report_id]
+    assert queue["truncated"] is False
+    own = await held.call("reporter", "knowledge.reports.list", namespace=held.own, limit=200)
+    assert own["reports"] == []
+
+
 async def test_term_forms_are_served_or_miss_silently(example: ModuleType, first: Setup) -> None:
     fixture = example.load_fixture()[0]
     amended = fixture["curation.json"]["amended"]
 
     async def searched(query: str) -> dict[str, Any]:
-        return await first.call("reporter", "memory.search", **example.SEARCH, query=query)
+        return await term_leg_joined(
+            lambda: first.call("reporter", "memory.search", **example.SEARCH, query=query)
+        )
 
     alias = f"How many {amended['aliases'][0]} signed in?"
     for query in (alias, example.QUESTION.upper()):
@@ -554,7 +927,7 @@ async def test_harm_and_a_fail_grade_on_the_key_leave_the_governed_hit_first(
     assert graded["graded"] == 1
 
     search = {**example.SEARCH, "query": example.QUESTION}
-    found = await first.call("reporter", "memory.search", **search)
+    found = await term_leg_joined(lambda: first.call("reporter", "memory.search", **search))
     amended = example.load_fixture()[0]["curation.json"]["amended"]
     assert found["results"][0]["governed"] is True
     assert example.governed_definition(found) == amended
@@ -582,8 +955,11 @@ async def test_the_acceptance_the_proposer_is_refused_is_decided_for_another_adm
 
 
 async def test_the_role_alone_refuses_the_rejection_the_curator_sends(first: Setup) -> None:
-    """The example's curator rejects a proposal, which the role alone refuses: a service
-    account that holds `admin` is refused the acceptance, and its rejection is decided."""
+    """The example's curator, a writer, rejects a proposal it did not capture, and a
+    service account that holds `admin` accepts it: neither decides it, refused whole where
+    the namespace is not the caller's own, and answered `not_writer` where it is, as every
+    namespace of a server without sign-in is. The service account's rejection is
+    decided."""
     key = "note/a-proposal-to-reject"
     note = {"note": "A note nobody accepts."}
     wrote = await first.call("curator", "memory.set", memory_key=key, value=note, proposed=True)
@@ -595,8 +971,7 @@ async def test_the_role_alone_refuses_the_rejection_the_curator_sends(first: Set
 
     for who, decision in (("curator", reject), ("admin", accept)):
         refused = await first.send(who, "memory.proposal_decide", **decision)
-        assert refused.status_code == 403, f"{who}: {refused.text}"
-        assert refused.json()["detail"]["code"] == "AUTH_INSUFFICIENT"
+        assert decided_nothing_for_a_writer(refused), f"{who}: {refused.text}"
     decided = await first.call("admin", "memory.proposal_decide", **reject)
     kept = [(found["decided"], found["status"]) for found in decided["results"]]
     assert (decided["decided"], kept) == (1, [(True, "rejected")])
@@ -821,3 +1196,68 @@ async def test_cleanup_reads_an_erasure_whose_answer_was_lost_from_the_ledger(
     receipt = {"namespace": OWN, "erasure_id": erased["erasure_id"]}
     status = await partial.call("reporter", "erasure.status", **receipt)
     assert (status["found"], status["scope_value"]) == (True, OWN)
+
+
+# ---- a call the rate limiter refused ------------------------------------------------------
+
+
+async def test_a_write_a_rate_limit_refused_stores_nothing_and_is_stored_once_when_sent_again(
+    example: ModuleType, control_plane_url: str, ch_client: Any
+) -> None:
+    """A namespace's limit admits one write and refills one every ten seconds. Another
+    client's write takes it, so the write of a client with the example's options is
+    answered 429 before its handler runs, and that client sends it again after the
+    wait the refusal names. The first row is then as it was and the second holds one
+    version, and the ledger holds the second write's refusals and one success under
+    one request id. A limiter that refused after the handler ran would leave a second
+    version, and a client that reported the refusal would leave no second row."""
+    org, namespace = unique_org("kf"), f"kf-paced-{secrets.token_hex(4)}"
+    key = token(org, SUBJECTS["curator"], [namespace], "writer")
+    operator = token("*", "kf-operator", ["*"], "platform_admin")
+    limit = {"namespace": namespace, "op_class": "memory"}
+    identity = {"org": org, "namespace": namespace, "agent": "kf-curator"}
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=120) as other:
+
+        async def limited(**to: Any) -> httpx.Response:
+            headers = {"Authorization": f"Bearer {operator}"}
+            return await other.post(
+                "/v1/admin/ratelimit.set", json={**limit, **to}, headers=headers
+            )
+
+        set_to = await limited(capacity=1, rate=0.1)
+        assert set_to.status_code == 200, set_to.text
+        await overrides_adopted()
+        agent = example.Agent(
+            *identity.values(), base_url=control_plane_url, api_key=key, **example.OPTIONS
+        )
+        try:
+            one = {**identity, "memory_key": "note/one", "value": "one"}
+            bearer = {"Authorization": f"Bearer {key}"}
+            spent = await other.post("/v1/memory.set", json=one, headers=bearer)
+            assert spent.status_code == 200, spent.text
+            before = memory_rows(ch_client, org)
+            two = await agent.call_with_meta("memory.set", memory_key="note/two", value="two")
+            history = await agent.call_with_meta("memory.history", memory_key="note/two")
+        finally:
+            await agent.close()
+            await limited(clear=True)
+    # The first write landed, and the second was refused at least once.
+    assert len(before) == 1 and two.attempts > 1
+    after = memory_rows(ch_client, org)
+    assert [row for row in after if row[4] == "note/one"] == before
+    assert [row[4] for row in after] == ["note/one", "note/two"]
+    assert len(history.data["rows"]) == 1
+
+    async def ledgered() -> list[tuple[bool, str]]:
+        rows = ch_client.query(
+            "SELECT success, error_code FROM loom.agent_events"
+            " WHERE org = {org:String} AND request_id = {request_id:String}"
+            " ORDER BY success, error_code",
+            parameters={"org": org, "request_id": two.request_id},
+        ).result_rows
+        found = [(bool(success), str(code)) for success, code in rows]
+        return found if (True, "") in found else []
+
+    rows = await eventually(ledgered, description="the second write's ledger rows")
+    refusals = [row for row in rows if row == (False, "RATE_LIMITED")]
+    assert refusals and rows == [*refusals, (True, "")]

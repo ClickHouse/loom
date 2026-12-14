@@ -40,6 +40,7 @@ _CONTAINERS = frozenset(
         "memories",
         "sections",
         "listed",
+        "lines",
         "memory",
         "document",
         "unit",
@@ -103,6 +104,15 @@ def _matches(citation: Citation, receipt: Receipt) -> bool:
                     section = " > ".join(map(str, section))
                 if not citation.section or section_path(str(section)) == citation.section:
                     return True
+        # A grep line carries no section and no revision: it verifies a citation of the
+        # document alone.
+        if citation.kind == "doc" and op == "knowledge.grep":
+            if (
+                node.get("source_uri") == citation.source_uri
+                and not citation.section
+                and not citation.revision
+            ):
+                return True
         if citation.kind == "code" and op in ("code.symbol", "code.search"):
             if node.get("path") == citation.path:
                 line = int(citation.text.rsplit(":", 1)[-1][:-1])

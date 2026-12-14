@@ -17,10 +17,11 @@ import { SearchField } from "@clickhouse/click-ui/SearchField";
 import { listMine, isAuthDisabled, type MyNamespaceEntry, type WhoAmI } from "../api";
 import { invalidateShared, sharedMine } from "../lib/sharedReads";
 import { useStore } from "../lib/state";
-import { withdrawRequest } from "../lib/waitingRequests";
+import { withdrawRequest } from "../lib/membership";
 import { WILDCARD_NAMESPACE, isCollectionName, roleWord, withdrawWords, withReached } from "../lib/namespace";
 import { nameFamilies } from "../lib/nameFamilies";
-import { isSystemKind, parseChTime } from "../lib/format";
+import { isSystemKind } from "../lib/format";
+import { parseChTime } from "../lib/chTime";
 import { isNamespaceAdmin } from "../lib/role";
 import { holdsDirectRow, manageLine, ROLE_LOADING, unreadLine } from "../lib/callReason";
 import { toast, toastError } from "./Toast";
@@ -175,22 +176,20 @@ export function NamespacePickerList({
     if (!focused || focused === document.body || focused === triggerRef.current) inputRef.current?.focus();
   }, []);
 
-  // `*` is an access wildcard, never a namespace to switch into.
-  const allowed = (whoami?.namespaces || []).filter((ns) => ns !== WILDCARD_NAMESPACE);
-
-  // Fallback: when list_mine returns nothing (single-user with no
-  // memberships, just JWT access), synthesize entries from the
-  // whoami.namespaces list so the picker has SOMETHING to show.
-  const synthFromJwt: MyNamespaceEntry[] = allowed.map((ns) => ({
-    namespace: ns,
-    role: "jwt" as const,
-    visibility: "private" as const,
-    description: "",
-    joined_at: null,
-    is_new: false,
-  }));
-
-  const allRows = known && known.length > 0 ? known : known === null ? null : synthFromJwt;
+  // list_mine lists every claim the token still reaches; one it leaves out (a soft-deleted
+  // namespace a sign-in names for its take-back, one a revoked grant caps) is not offered.
+  // Only when no list could be read do the token's claims stand in for it.
+  const fromClaims: MyNamespaceEntry[] = (whoami?.namespaces || [])
+    .filter((ns) => ns !== WILDCARD_NAMESPACE) // an access wildcard, never a namespace to switch into
+    .map((ns) => ({
+      namespace: ns,
+      role: "jwt",
+      visibility: "private",
+      description: "",
+      joined_at: null,
+      is_new: false,
+    }));
+  const allRows = unread && stored === null ? fromClaims : known;
 
   // A system / bench namespace: the server's `kind` when it sends one
   // (qa, bench — kept on the namespaces row); the name-shape heuristic only for rows

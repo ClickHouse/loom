@@ -7,13 +7,14 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 from itertools import product
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.api.models_proposals import MemoryProposalsInput, MemoryProposalsOutput
-from server.memory.app import proposals, proposals_ops
+from server.memory.app import capture_review, proposals, proposals_ops
 from server.memory.domain import proposal_advice
 from server.memory.domain.proposal_advice import REASON_TITLES, STALE_AFTER_DAYS, advise
 from server.memory.domain.proposal_policy import ProposalPolicy
@@ -45,7 +46,7 @@ _READY: dict[str, Any] = {
     "ready": "accept",
     "graded_passes": 2,
     "graded_fails": 0,
-    "conflict_with": [],
+    "conflicted": False,
     "harm_count": 0,
     "used_count": 2,
     "sensitivity": "",
@@ -54,7 +55,7 @@ _READY: dict[str, Any] = {
     "now": _NOW,
 }
 _BLOCKERS = {
-    "contradicts_fact": {"conflict_with": ["m-fact"]},
+    "contradicts_fact": {"conflicted": True},
     "harm_reported": {"harm_count": 1},
     "usage_unread": {"usage_read": False, "used_count": 0},
     "sensitive": {"sensitivity": "high"},
@@ -75,18 +76,18 @@ def _every_row() -> list[dict[str, Any]]:
             "ready": ready,
             "graded_passes": passes,
             "graded_fails": fails,
-            "conflict_with": conflict,
+            "conflicted": conflicted,
             "harm_count": harm,
             "used_count": used,
             "sensitivity": sensitivity,
             "usage_read": usage_read,
             "created_at": created,
         }
-        for ready, passes, fails, conflict, harm, used, sensitivity, usage_read, created in product(
+        for ready, passes, fails, conflicted, harm, used, sensitivity, usage_read, created in product(
             ("", "accept", "reject"),
             (0, 2),
             (0, 2),
-            ([], ["m-fact"]),
+            (False, True),
             (0, 1),
             (0, 1),
             ("", "low", "high"),
@@ -129,10 +130,10 @@ def test_reasons_keep_their_order() -> None:
     for row in _every_row():
         _, codes = _codes(**row)
         assert codes == [c for c in _ORDER if c in codes], row
-    # Two conflicts in either order, and the keywords in either order: one answer.
-    row = {**_READY, "conflict_with": ["m-a", "m-b"], "harm_count": 1, "sensitivity": "high"}
+    # The keywords in either order: one answer.
+    row = {**_READY, "conflicted": True, "harm_count": 1, "sensitivity": "high"}
     row |= {"used_count": 0, "created_at": _OLD}
-    turned = dict(reversed(list((row | {"conflict_with": ["m-b", "m-a"]}).items())))
+    turned = dict(reversed(list(row.items())))
     assert advise(**row) == advise(**turned)
     assert [r.code for r in advise(**row)[1]] == [
         "policy_ready",
@@ -243,8 +244,9 @@ _PASSED = proposals.GradedCounts(passes=2)
 @pytest.fixture
 def listing(monkeypatch: pytest.MonkeyPatch) -> Any:
     """Runs the handler over located `rows` at `_NOW`: every key passed twice, the usage
-    counters as `usage` answers them (an exception fails that read), and the ids in
-    `visible` in the caller's scope."""
+    counters as `usage` answers them (an exception fails that read), the ids in
+    `visible` in the caller's scope, and every peer a row names live, so an accept flags
+    it."""
 
     async def _policy(*_a: Any, **_k: Any) -> ProposalPolicy:
         return ProposalPolicy(min_passes=2)
@@ -258,6 +260,13 @@ def listing(monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr(proposals, "graded_counts", _graded)
     no_text_history(monkeypatch)
     monkeypatch.setattr(proposals_ops, "_now", lambda: _NOW)
+
+    async def _peer_heads(_org: str, _ns: str, rows: list[Any], **_k: Any) -> dict[str, Any]:
+        named = {str(i) for r in rows for i in r.get("conflict_with") or []}
+        live = {"status": "active", "tags": [], "user_id": "u", "session_id": ""}
+        return {i: SimpleNamespace(memory_id=i, **live) for i in named}
+
+    monkeypatch.setattr(capture_review, "peer_heads", _peer_heads)
 
     async def read(
         rows: list[dict[str, Any]],
@@ -287,6 +296,7 @@ def listing(monkeypatch: pytest.MonkeyPatch) -> Any:
                     for mid, version in params["pairs"]
                 ],
             )
+            # The conflicts' scope check (`ids_in_scope`).
             .on("{ids:Array(UUID)}", [{"mid": i} for i in visible])
             # No regression suite covers a key.
             .on("FROM loom.knowledge_suites ", [])

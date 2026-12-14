@@ -5,6 +5,7 @@ import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import { TextField } from "@clickhouse/click-ui/TextField";
 import {
   GUIDE_HISTORY_LIMIT,
+  getNamespace,
   getNamespaceGuide,
   guideHistory,
   saveNamespaceGuide,
@@ -21,6 +22,8 @@ import { RestoreVersionDialog } from "./RestoreVersionDialog";
 import { relativeTime } from "../lib/format";
 import { humanizeError } from "../lib/errorWords";
 import { useAbortableEffect } from "../lib/hooks";
+import { GUIDE_NEEDS_A_PERSON, notAPerson, reviewOn } from "../lib/reviewPolicy";
+import { useStore } from "../lib/state";
 
 interface Props {
   open: boolean;
@@ -102,12 +105,26 @@ export function GuideDialog({
   const [time, setTime] = usePastTime();
   const at = time.knownAsOf;
 
+  // Under the namespace's review rule the server refuses a guide save by a writer who is
+  // not a person. Such a caller's dialog reads the namespace's row with today's guide, so
+  // the edit is not offered; a person's dialog makes no added read.
+  const whoami = useStore((s) => s.whoami);
+  const asksRule = canEdit && notAPerson(whoami);
+  const [underReview, setUnderReview] = useState(false);
+  // The edit as the dialog offers it: the caller's own, or none under the rule, with why.
+  const mayEdit = canEdit && !underReview;
+  const reason = canEdit && underReview ? GUIDE_NEEDS_A_PERSON : editReason;
+
   useAbortableEffect(
     async (signal, live) => {
       setGuide(null);
       setError(null);
       try {
-        const g = await getNamespaceGuide(org, namespace, { knownAsOf: at ?? undefined, signal });
+        // A row that cannot be read leaves the edit offered: the server refuses the save.
+        const [g, row] = await Promise.all([
+          getNamespaceGuide(org, namespace, { knownAsOf: at ?? undefined, signal }),
+          asksRule && !at ? getNamespace({ org, namespace }, { signal }).catch(() => null) : null,
+        ]);
         if (!live()) return;
         if (at) {
           // The guide of then is read, not written. An answer with no coverage is today's
@@ -117,7 +134,10 @@ export function GuideDialog({
           else setError(NOT_ANSWERED);
           return;
         }
+        const refused = reviewOn(row?.review_policy);
+        setUnderReview(refused);
         setGuide(g);
+        if (refused) return;
         // A draft opens on the editor, on top of the guide read now; one written against an
         // older revision shows that guide beside it to merge first.
         if (initialContent !== undefined && canEdit) {
@@ -131,7 +151,7 @@ export function GuideDialog({
         if (live()) setError(humanizeError(e, { read: true }));
       }
     },
-    [org, namespace, at],
+    [org, namespace, at, asksRule],
   );
 
   // A revision still being read for a restore is dropped: its confirmation would open over
@@ -157,12 +177,12 @@ export function GuideDialog({
   // A reason that appears while the editor or a restore is open closes it, and its save
   // sends nothing.
   useEffect(() => {
-    if (!canEdit || editReason) {
+    if (!mayEdit || reason) {
       setEditing(false);
       setRestoring(null);
       dropRestoreRead();
     }
-  }, [canEdit, editReason]);
+  }, [mayEdit, reason]);
 
   // The history lists a revision without its text: read it, then confirm it.
   const startRestore = async (revision: number) => {
@@ -186,7 +206,7 @@ export function GuideDialog({
   // dialog read; the summary is not sent, so the current one stays. Throws to keep the
   // confirmation open with the reason.
   const restore = async (earlier: NamespaceGuide) => {
-    if (!guide || !canEdit || editReason) return;
+    if (!guide || !mayEdit || reason) return;
     const r = await saveNamespaceGuide(org, namespace, {
       content: earlier.content,
       note: `Restored revision ${earlier.revision}`,
@@ -217,7 +237,7 @@ export function GuideDialog({
   };
 
   const save = async () => {
-    if (!base || untouched || !canEdit || editReason) return;
+    if (!base || untouched || !mayEdit || reason) return;
     setBusy(true);
     try {
       // A summary left as the saved one is not sent, so the server keeps whatever
@@ -284,8 +304,8 @@ export function GuideDialog({
                   org={org}
                   namespace={namespace}
                   current={guide.revision}
-                  restore={canEdit || editReason ? startRestore : undefined}
-                  restoreReason={canEdit ? null : editReason}
+                  restore={mayEdit || reason ? startRestore : undefined}
+                  restoreReason={mayEdit ? null : reason}
                   restoreBusy={reading}
                 />
               )}
@@ -302,8 +322,8 @@ export function GuideDialog({
             <Button type="secondary" htmlType="button" onClick={() => close(false)}>
               Close
             </Button>
-            {(canEdit || editReason) && (
-              <Unavailable reason={at ? PAST_READ_ONLY : canEdit ? null : editReason}>
+            {(mayEdit || reason) && (
+              <Unavailable reason={at ? PAST_READ_ONLY : mayEdit ? null : reason}>
                 <Button type="primary" htmlType="button" onClick={() => startEdit(guide)}>
                   {guide.found ? "Edit" : "Write the guide"}
                 </Button>

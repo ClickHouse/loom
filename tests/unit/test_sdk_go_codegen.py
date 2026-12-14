@@ -185,6 +185,19 @@ def test_retry_metadata_matches_every_registered_operation() -> None:
     }
 
 
+def test_session_content_table_matches_every_registered_operation() -> None:
+    # Fails when the generated table and the registry's session_content marks differ:
+    # the Go client would then send an op on its own that the session rule stops, or
+    # refuse one the rule lets through.
+    _, client = build_sources()
+    block = client.split("var sessionContentOperations = map[string]bool{", 1)[1].split("\n}", 1)[0]
+    names = re.findall(r'"([^"]+)": true,', block)
+    marked = {name for name, op in OPERATIONS_BY_NAME.items() if op.session_content}
+    assert marked
+    assert len(names) == len(set(names))
+    assert set(names) == marked
+
+
 def test_check_reports_stale_client_without_rewriting(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
@@ -213,5 +226,8 @@ def test_a_uint64_that_also_takes_a_decimal_string_stays_uint64_in_go() -> None:
 
     # JavaScript sends a report's target version as a string; Go's uint64 holds it exactly.
     assert field("KnowledgeReportsSubmitInput", "TargetVersion") == "*uint64"
+    # A hit of a report's search takes and serves a version over the same range.
+    assert field("KnowledgeReportSearchHit", "Version") == "*uint64"
+    assert field("KnowledgeReportSearchHitServed", "Version") == "*uint64"
     # A number-or-string field without the UInt64 mark keeps the raw JSON.
     assert field("MemoryDeleteVersionInput", "Version") == "json.RawMessage"

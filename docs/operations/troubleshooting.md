@@ -125,9 +125,11 @@ each field means is in [monitoring](./monitoring.md#health-checks).
   ([batched inserts](../architecture/clickhouse.md#batched-inserts)). `OVERLOADED` can also
   mean a statement found ClickHouse short of the server's or the ClickHouse user's memory
   (code 241, shared by every query; the server log has `ClickHouse is short of memory` with
-  ClickHouse's line, once per 5 s). From `conversation.delete` or `conversation.compact`,
-  `OVERLOADED` can also mean writes to the thread's embeddings kept landing for 8 reconcile
-  rounds; resend once the thread's writes settle.
+  ClickHouse's line, once per 5 s). From `conversation.compact`, `OVERLOADED` can also
+  mean writes to the thread's embeddings kept landing for 8 reconcile rounds; resend once
+  the thread's writes settle. From `conversation.delete`, it means a replica still runs a
+  build without session erasure (30 s) or the caller has three session deletes unfinished
+  (60 s).
 - **Check:** the slowest sources in `system.query_log` by `log_comment`
   ([monitoring](./monitoring.md#logs-traces-and-query-attribution)); `ops.health` for part
   pressure; for memory, the statements of `system.query_log` with `exception_code = 241`
@@ -198,8 +200,8 @@ lists the checks that prove a call reached the intended provider.
 - **Check:** `loom reembed --dry-run` counts off-model rows; `loom.search.top_similarity`
   shows the shift.
 - **Fix:** `loom reembed` ([maintenance](./maintenance.md#re-embed-and-re-extract)), then
-  re-baseline your alert on `loom.search.top_similarity`. With
-  `LOOM_ADAPTIVE_THRESHOLDS` on (the default) the similarity gates follow the new
+  re-baseline your alert on `loom.search.top_similarity` ([watch](monitoring.md#watch)).
+  With `LOOM_ADAPTIVE_THRESHOLDS` on (the default) the similarity gates follow the new
   embedder after the boot probe; `loom recalibrate` reruns it immediately.
 
 ### A write is missing from search, or was not stored
@@ -354,7 +356,8 @@ lists the checks that prove a call reached the intended provider.
 
     Then drop the org triggers and the `loom.tenancy` guard, in the same session and as the
     same role, after the state transaction (so a migrating boot's `ensure` does not create
-    them again); on a lock failure, `ROLLBACK` if psql is still open, then rerun the step:
+    them again); a partition's copy goes with its parent's trigger. On a lock failure,
+    `ROLLBACK` if psql is still open, then rerun the step:
 
     ```sql
     \set ON_ERROR_STOP on
@@ -365,7 +368,8 @@ lists the checks that prove a call reached the intended provider.
     FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid
     JOIN pg_namespace n ON n.oid = c.relnamespace
     WHERE n.nspname = 'loom'
-      AND t.tgname IN ('tenancy_insert', 'tenancy_update', 'tenancy_record') \gexec
+      AND t.tgname IN ('tenancy_insert', 'tenancy_update', 'tenancy_record')
+      AND t.tgparentid = 0 \gexec
     COMMIT;
     ```
 

@@ -32,21 +32,23 @@ flowchart LR
 | Memory        | `memory.search` over every author with `render="reader"`, `paging=true`, `quality_filter=true`, `short_summaries=true`; under a code scope also the `decision` memories in the scoped repository's trunk code namespace, when the caller may read it (1.5 s bound).                                                                  | The hit clears the precision floor (below).                                              |
 | Knowledge     | `knowledge.search`; under a code scope also the scoped repository's docs (1.5 s bound). Leaves out rules promoted for another agent (tagged `agent:<other>`); see [extraction](./memory/extraction.md#rules-the-assistant-states-about-itself). A [noise section](./knowledge.md#searching) ranks below the hits close to the query. | Similarity ≥ `LOOM_MCP_LOOM_SEARCH_KNOWLEDGE_MIN_SIMILARITY` (0.30).                     |
 | Profile       | Profile sections in scope, matched by words, then by cosine against `label` + value.                                                                                                                                                                                                                                                 | A word match, or cosine ≥ `LOOM_MCP_LOOM_SEARCH_PROFILE_MIN_SIMILARITY` (0.38).          |
-| Conversations | `conversation.search` over every author.                                                                                                                                                                                                                                                                                             | Cosine ≥ `LOOM_CONVERSATION_SEARCH_MIN_SIMILARITY` (0.30).                               |
+| Conversations | `conversation.search` over every author, words and meaning fused; with `phrase` the turns holding it, newest first; words alone with `recipe` `verbatim`.                                                                                                                                                                            | A word match (BM25) or cosine ≥ `LOOM_CONVERSATION_SEARCH_MIN_SIMILARITY` (0.30).        |
 | Tracker       | `tracker.similar` over readable tracker namespaces. A defect-shaped query under `X-Loom-Code-Scope` uses the duplicate check. One shared 3 s budget includes namespace discovery.                                                                                                                                                    | General matches cite their issue or PR and tracker namespace; a duplicate verdict leads. |
 
 A leg that fails returns `{"error": ...}` under its own key; the other sections still answer.
 
-| Argument  | Meaning                                                                                                                                                                     |
-| --------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `query`   | Required.                                                                                                                                                                   |
-| `top_k`   | Default 5, 1–100.                                                                                                                                                           |
-| `tags`    | Filter memory and knowledge rows carrying any of them; profile, conversations and tracker search ignore tags. Coding-session rows carry `project:<folder>` and `repo:<id>`. |
-| `recipe`  | `fast`, `balanced`, `quality`, `verbatim`, `code`, `temporal`, `graph`.                                                                                                     |
-| `bodies`  | `excerpt` (default, 200 characters; a decision or constraint row as stored), `full`, `unit`, `none`.                                                                        |
-| `page`    | A `memory.next_page` handle from an earlier response.                                                                                                                       |
-| `explain` | A `why:` note per memory hit; nothing withheld.                                                                                                                             |
-| `live`    | Default false. Add ephemeral hits from the asker's connected sources on an untagged first-page search.                                                                      |
+| Argument        | Meaning                                                                                                                                                                     |
+| --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `query`         | Required.                                                                                                                                                                   |
+| `phrase`        | Exact text every past-session turn must hold (an error string, a flag), listed newest first; a leading home fact withholds none. Other sections ignore it.                  |
+| `top_k`         | Default 5, 1–100.                                                                                                                                                           |
+| `tags`          | Filter memory and knowledge rows carrying any of them; profile, conversations and tracker search ignore tags. Coding-session rows carry `project:<folder>` and `repo:<id>`. |
+| `recipe`        | `fast`, `balanced`, `quality`, `verbatim`, `code`, `temporal`, `graph`.                                                                                                     |
+| `bodies`        | `excerpt` (default, 200 characters; a decision or constraint row as stored), `full`, `unit`, `none`.                                                                        |
+| `page`          | A `memory.next_page` handle from an earlier response.                                                                                                                       |
+| `explain`       | A `why:` note per memory hit; nothing withheld.                                                                                                                             |
+| `live`          | Default false. Add ephemeral hits from the asker's connected sources on an untagged first-page search.                                                                      |
+| `reviewed_only` | Default false. Keep only the memory rows a person other than their writer verified; the other sections are not searched ([below](#reviewed-rows-only)).                     |
 
 ### Live connected sources
 
@@ -78,7 +80,8 @@ The tool has no `namespace` argument; the server picks.
   tracker namespaces have separate legs. Tracker search reads up to `LOOM_TRACKER_DUPCHECK_FANOUT_NAMESPACES`
   readable records (default 4, general-search ceiling 8). Under a code scope (`X-Loom-Code-Scope`), the memory and
   knowledge legs also read the scoped repository's trunk decisions and documents when authorized. A
-  namespace with no recorded kind counts as memory.
+  namespace with no recorded kind counts as memory. The fan-out and the tracker sweep skip soft-deleted
+  namespaces.
 - **Home first:** the caller's own namespace leads, even when the token's first namespace is a teammate's. A
   platform admin's leads only where their claims and grants open it, as for their default namespace.
 - **Restricted** namespaces stay out unless the caller passes their read check. A restricted tracker requires its
@@ -101,7 +104,8 @@ block too. `explain=true` keeps everything these rules withhold.
 2. **Home fact first** (`explain=true` withholds nothing; the fact still goes first). When the lead memory hit is a
    home-namespace fact, or a home fact is within 0.03 similarity of the lead, that fact goes first. The response then
    drops foreign memory hits more than 0.03 below it, home hits more than 0.15 below it, quoted Loom recalls, foreign
-   knowledge hits and the conversation section. At most one transcript chunk stays as evidence. The comparison uses
+   knowledge hits and the past-session turns after the best two, which quote why the fact holds (a `phrase` or
+   `recipe` `verbatim` keeps every turn). At most one transcript chunk stays as evidence. The comparison uses
    similarity, not rank, because rank includes recency and reinforcement boosts. A fact the search ranks down because
    its code changed (moved, or left in place with nothing below it to pass) never leads, even from the top, where
    another home fact within 0.03 of it may lead instead; it withholds nothing, transcript chunks included.
@@ -152,7 +156,8 @@ definition:
 | `suspected`, `confirmed` | `DISPUTED with <key> (name "<name>"): none is preferred, so show both or ask which applies.`   |
 
 `<key>` is the served definition's key, `<name>` the first name both hold, and `<scope>` what a definition declares it
-applies to (`team=<value>, product=<value>`, or `no declared scope`). Keys, names and scope values are
+applies to (`team=<value>, product=<value>, effective_from=<day>, effective_to=<day>`, each when declared, or
+`no declared scope`; a `note` is not printed). Keys, names and scope values are
 percent-escaped, so stored text cannot close the label or add a writer. A definition served without its text reads
 `(text not shown)`. The first item of a text ends with `(every claim: memory.definitions.disputes)`, the read that
 lists every definition of the name. When the dispute object of a `suspected` or `confirmed` definition reads
@@ -204,15 +209,32 @@ conversation hit.`), then the sections with hits, then a clause for anything wit
 A knowledge hit's line names its document, so an answer can cite it:
 
 ```text
+Knowledge hits: cite a hit by its link when it has one, else by its [source_uri].
   - [<source_uri>] <title> (<source_link>, <date>) <passage>
 ```
 
 `<title>` is the document's title, `<source_link>` its https link at its source and `<date>` the UTC day that source
 last changed; each part is left out when the document has none, and the structured hit carries the three fields whole
-(`title`, `source_link`, `source_modified_at`; see [searching](./knowledge.md#searching)). The tool's description tells
-the agent to cite the link when a hit has one and its `source_uri` otherwise, on every toolset that lists the tool; the
-compact shapes (`schema_profile=compact` or `plugin`) keep a description's first paragraph, which leaves that sentence
-out, and their hit lines are the same.
+(`title`, `source_link`, `source_modified_at`; see [searching](./knowledge.md#searching)). The section's header tells
+the agent to cite the link when a hit has one and its `source_uri` otherwise, and it is part of the answer, so it
+reaches every toolset and schema profile.
+
+Past-session turns print under the header `context.pack` uses, which says the turns are quotes, not current facts, and
+names the `conversation.get` call that reads around one. Each turn is one line, and the section ends with the
+`conversation.search` call that reads more:
+
+```text
+  - [<ref> <YYYY-MM-DD>[ "<title>"][ said=assistant][ by=<writer>][ ns=<namespace>]] <excerpt>
+  More turns: loom_op {"op": "conversation.search", "arguments": {"query": "<words>", "phrase": "<exact text>", "since": "YYYY-MM-DD"}}
+```
+
+`said=assistant` marks a turn the agent wrote, `by=` a session someone else wrote, and `ns=` a turn outside the
+addressed namespace. A section with no turn prints nothing, except `Past-session turns: <note>` with the search's
+`empty_note` when the call named a `phrase` or `recipe` `verbatim`, or when the note says only the caller's own
+sessions were searched ([searching past sessions](./conversations-and-sessions.md#searching-past-sessions)). The
+structured hit keeps `ref`, `thread_id`, `said`, `ts` to the minute, `title`, `by`, `content_excerpt` and a non-home
+`namespace`, each only when set, and `msg_id` only under `bodies` `full` or `unit`. Unlike `context.pack`, the section
+can hold a turn of the current session: an MCP call carries no client session id.
 
 ### `search.query` over HTTP and the SDKs
 
@@ -253,20 +275,58 @@ check). The text of the result starts with that block's sentence. `namespace_sco
 "all_mine"`, `page`, `live` and `bodies: "unit"` are refused beside a time field
 ([past-time reads](./memory/past-time-reads.md#search-and-ask)).
 
+### Reviewed rows only
+
+`reviewed_only: true` makes `loom_search` and `search.query` answer only the memory rows
+that a person other than their writer attested at their current content
+([the rule](./memory/search-and-ask.md#reviewed-rows-only)). The memory leg runs with the
+field, so its rows are filtered before the page is cut, the scoped repository's decisions
+among them. Documents, profile sections, conversations, tracker records and live sources
+record no such review, so their legs do not run:
+
+| Section                                 | Under `reviewed_only`                                           |
+| --------------------------------------- | --------------------------------------------------------------- |
+| `memory`                                | Reviewed rows only.                                             |
+| `knowledge`, `profile`, `conversations` | `{"results": [], "skipped": "reviewed_only"}`.                  |
+| `tracker`, `live`                       | Not searched; the answer has neither key, whatever `live` says. |
+
+Over MCP the text counts the memory hits as verified by another person, and its second
+line names what was not searched:
+`Not searched (reviewed_only): knowledge, profile, conversations, tracker`, with
+`live sources` added when the call asked for them. The lean structured result keeps each
+section's `skipped`.
+
+Send the field on every `page` call: a later page checks its memory rows again, and the
+field is what keeps the other legs from running on that call. A refusal of the memory
+leg is the call's answer, a 422, where an unfiltered search reports it as that section's
+`error`: `bodies: "unit"`, `known_as_of` and `as_of` are refused beside the field. A
+search that finds nothing under the field records no
+[knowledge gap](../architecture/knowledge-gaps.md). A server that does not know the field
+answers every section unfiltered and names it in `ignored_args`.
+
+```bash
+curl -s -X POST "$LOOM_BASE_URL/v1/search.query" \
+  -H "Authorization: Bearer $LOOM_API_KEY" -H 'Content-Type: application/json' \
+  -d '{"org": "acme", "namespace": "team-a", "query": "when can we deploy?", "reviewed_only": true}'
+```
+
 ## `loom_search` or `memory.search`
 
-| You need                                      | Call                                                                          |
-| --------------------------------------------- | ----------------------------------------------------------------------------- |
-| An agent answering a user's question          | `loom_search`                                                                 |
-| One namespace, one plane, explicit filters    | `memory.search` (`namespace_scope` defaults to `this`), `knowledge.search`, … |
-| Ranking knobs (`search_mode`, weights)        | `memory.search`, with `explain=true` for each hit's breakdown                 |
-| What memory held at another time              | `loom_search` or `memory.search` with `known_as_of` or `as_of`                |
-| An answer written from memory, with citations | `memory.ask`                                                                  |
-| Code                                          | `code.search` and the other [code tools](./code-index/overview.md)            |
-| The all-plane search from HTTP or an SDK      | `search.query`                                                                |
+| You need                                      | Call                                                                             |
+| --------------------------------------------- | -------------------------------------------------------------------------------- |
+| An agent answering a user's question          | `loom_search`                                                                    |
+| One namespace, one plane, explicit filters    | `memory.search` (`namespace_scope` defaults to `this`), `knowledge.search`, …    |
+| Ranking knobs (`search_mode`, weights)        | `memory.search`, with `explain=true` for each hit's breakdown                    |
+| What memory held at another time              | `loom_search` or `memory.search` with `known_as_of` or `as_of`                   |
+| An answer written from memory, with citations | `memory.ask`                                                                     |
+| Code                                          | `code.search` and the other [code tools](./code-index/overview.md)               |
+| An exact string or a regex in documents       | `knowledge.grep`, line by line ([grepping lines](./knowledge.md#grepping-lines)) |
+| The all-plane search from HTTP or an SDK      | `search.query`                                                                   |
 
-`memory.search`, `knowledge.search` and `conversation.search` are hidden from MCP: neither listed nor callable through
-`loom_op`. Call them over HTTP or the SDKs. MCP serves `search.query` only as `loom_search`.
+`memory.search` and `knowledge.search` are hidden from MCP: neither listed nor callable through `loom_op`. Call them
+over HTTP or the SDKs. MCP serves `search.query` only as `loom_search`. `conversation.search` is not listed, and an agent
+calls it through `loom_op` to search past sessions by words, phrase or time window. An exact string or a regex in
+documents, line by line, is `knowledge.grep`, which an agent also calls through `loom_op`.
 
 ## `context.pack`
 
@@ -284,6 +344,7 @@ plugins' session primer and per-prompt recall call it.
 | `only_sections`                                                                | all         | Restrict the pack, e.g. `memories`, `decisions`, `procedures` for a per-prompt call.                                                                                                                                                                                                     |
 | `read_scope`                                                                   | `namespace` | `own_user` or `own_session`, capped by the token's claim.                                                                                                                                                                                                                                |
 | `namespace_scope`                                                              | unset       | `taken_up` adds a `taken_up_memories` section: the accepted memories that match `query` in the first three namespaces the caller took up. Any other value is a 422. Unset, the pack's memory search reads the deployment's default scope.                                                |
+| `reviewed_only`                                                                | off         | Keep only the memory rows a person other than their writer verified, and leave out every section that holds anything else ([below](#a-pack-of-reviewed-rows-only)).                                                                                                                      |
 | `deadline_ms`                                                                  | `0`         | The caller's wait in ms, up to 60,000; 0 is no deadline. A section still running after three quarters of it is left out (`partial`, `partial_reason`).                                                                                                                                   |
 
 Section order: `skills`, `other_namespaces`, `working_memory`, `profile`, `namespace_health`, `namespace_guide`,
@@ -411,6 +472,44 @@ print(team.sections.get("taken_up_memories", ""))
 From the command line the same pack is `loom call context.pack query="can I deploy on Friday" namespace_scope=taken_up`.
 Over MCP the pack tool's listing leaves the field out, as it does `deadline_ms`; a call that sends it, to the tool or
 through `loom_op` with the operation's name, gets the section in `rendered`.
+
+### A pack of reviewed rows only
+
+`reviewed_only: true` builds the pack from the memory search alone, run with the field
+([the rule](./memory/search-and-ask.md#reviewed-rows-only)). Three sections are served,
+each holding only rows a person other than their writer attested at their current content:
+
+- `memories`, the hits of the filtered search. The 20 unmatched chunks of `include_chunks`
+  are not added.
+- `decisions`, written from those hits. The decisions the pack otherwise reads by key are
+  not read.
+- `taken_up_memories`, for a pack that sends `namespace_scope: "taken_up"`: the search
+  filters the taken-up hits by the same rule.
+
+Every other section is left out, since nothing in it records a review by another person:
+`skills`, `other_namespaces`, `working_memory`, `profile`, `namespace_health`,
+`namespace_guide`, `mentor`, `memory_stack`, `procedures`, `knowledge`, `conversations`
+and `runs`. Their producers do not run. A pack with no `query` has no search to filter,
+so its `memories` section is left out too, the startup recall included.
+
+The answer names each section it left out that the request asked for (a section
+`only_sections` excludes, or an opt-in section whose flag is off, is not named):
+
+- `section_meta.<name>` is `{"skipped": "reviewed_only"}`, and the section has no entry in
+  `sections` or `blocks`.
+- The last line of `rendered` is `Left out (reviewed_only): <names>`, in section order. Its
+  length is taken from the budget, so `rendered` stays within `token_budget`. Over MCP,
+  where `rendered` is the pack's text, the line is what tells the reader the pack is not whole.
+
+When the memory search fails or is refused, `memories` and `decisions` are empty, as for
+any section that fails, and no other section answers in their place. A server that does
+not know the field builds the whole pack and names the field in `ignored_args`.
+
+```python
+pack = await agent.context.pack("can I deploy on Friday", reviewed_only=True)
+print(pack.rendered.rsplit("\n", 1)[-1])
+# Left out (reviewed_only): skills, other_namespaces, working_memory, ...
+```
 
 ## `context.offload` and `context.fetch`
 

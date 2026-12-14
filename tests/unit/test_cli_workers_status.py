@@ -45,7 +45,7 @@ def asked(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, str]]:
         return 200, json.loads(json.dumps(ANSWER))
 
     monkeypatch.setattr(cli, "get_json", get_json)
-    monkeypatch.setattr(cli, "resolve_token", lambda explicit: (explicit or "", "--token"))
+    monkeypatch.setattr(cli, "connect", lambda args: (args.token or "", "--token"))
     return seen
 
 
@@ -112,7 +112,7 @@ def test_a_refusal_exits_one_with_the_servers_line(
 ) -> None:
     """Fails when a refusal, an unreachable server or another server's page exits 0,
     prints an answer, or echoes a page that is not Loom's."""
-    monkeypatch.setattr(cli, "resolve_token", lambda explicit: ("t", "--token"))
+    monkeypatch.setattr(cli, "connect", lambda args: ("t", "--token"))
     refusal = {"detail": {"code": "AUTH_INSUFFICIENT", "message": "platform admin required"}}
     monkeypatch.setattr(cli, "get_json", lambda url, token: (403, refusal))
     assert cli._cmd_status(_args()) == 1
@@ -129,7 +129,7 @@ def test_a_refusal_exits_one_with_the_servers_line(
     shown = capsys.readouterr()
     assert "proxy" not in shown.err and "HTTP 502" in shown.err
     # An agent without a token is refused before any request.
-    monkeypatch.setattr(cli, "resolve_token", lambda explicit: ("", AGENT_SOURCE))
+    monkeypatch.setattr(cli, "connect", lambda args: ("", AGENT_SOURCE))
     monkeypatch.setattr(cli, "get_json", lambda url, token: pytest.fail("a request was made"))
     assert cli._cmd_status(_args(token=None)) == 2
 
@@ -142,3 +142,56 @@ def test_json_prints_the_answer(asked: list[Any], capsys: pytest.CaptureFixture[
     assert cli._cmd_status(_args(json=True, worker=RETIRE)) == 0
     printed = json.loads(capsys.readouterr().out)
     assert printed == {**ANSWER, "workers": {RETIRE: ANSWER["workers"][RETIRE]}}
+
+
+def test_anchor_repositories_print_under_the_worker() -> None:
+    """Each repository the document anchor worker follows prints on its own line under
+    it: its state, gate, lag, why it was skipped or failed, and a day's marks."""
+    row = {
+        **RAN,
+        "last_pass_status": "ok",
+        "repositories": [
+            {
+                "org": "acme",
+                "code_namespace": "acme-billing",
+                "state": "failed",
+                "lag_s": 90,
+                "baselined_at_head": 2,
+                "error": "boom",
+                "raised_24h": 3,
+                "cleared_24h": 1,
+            },
+            {
+                "org": "acme",
+                "code_namespace": "acme-web",
+                "state": "skipped",
+                "skipped_reason": "no git mirror on this host",
+                "gate": "documents",
+            },
+        ],
+    }
+    first, *repos = cli.worker_lines(cli.ANCHOR_WORKER, row)
+    assert first.startswith("code_doc_anchors: ")
+    assert repos == [
+        "  acme/acme-billing: failed, 90 s behind, 2 baselines taken at the head: boom;"
+        " 3 marks raised, 1 cleared in a day",
+        "  acme/acme-web: skipped, gate documents (no git mirror on this host);"
+        " 0 marks raised, 0 cleared in a day",
+    ]
+
+
+def test_a_tokenless_401_says_to_sign_in(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a 401 to a call sent without a token prints the refusal alone, or a
+    refused token is told to sign in."""
+    refusal = {"detail": {"code": "AUTH_REQUIRED", "message": "a token is required"}}
+    monkeypatch.setattr(cli, "get_json", lambda url, token: (401, refusal))
+    line = "workers.status → HTTP 401 AUTH_REQUIRED: a token is required"
+    monkeypatch.setattr(cli, "connect", lambda args: ("", "none"))
+    assert cli._cmd_status(_args(token=None)) == 1
+    shown = capsys.readouterr()
+    assert shown.err.splitlines() == [line, "not signed in; run `loom login`"] and shown.out == ""
+    monkeypatch.setattr(cli, "connect", lambda args: ("t", "--token"))
+    assert cli._cmd_status(_args()) == 1
+    assert capsys.readouterr().err.splitlines() == [line]

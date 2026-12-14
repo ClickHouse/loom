@@ -71,9 +71,10 @@ async def readable_tracker_namespaces(
     `requested` (each a tracker namespace or a code namespace bound to one) names
     the set; otherwise the trackers linked to the addressed repository
     (`linked`, already gated) come next, never cut by `cap`,
-    then every configured tracker namespace the principal may read joins up to
-    `cap`. A namespace that fails the gate is left out in silence."""
-    from server.identity.app.namespace_kinds import kind_map
+    then every configured tracker namespace the principal may read joins up to `cap`.
+    Past `bound`, a soft-deleted tracker joins only when `requested` names it. A
+    namespace that fails the gate is left out in silence."""
+    from server.identity.app.namespace_kinds import deleted, kind_map
     from server.tracker.app.binding import (
         authorized_tracker_namespace,
         operator_repositories,
@@ -82,8 +83,9 @@ async def readable_tracker_namespaces(
     from server.tracker.domain.namespaces import configured_namespaces, tracker_namespace
 
     out: list[str] = [bound] if bound else []
+    linked_gone = await deleted(org) if linked else frozenset()
     for ns in linked or []:
-        if ns and ns not in out:
+        if ns and ns not in out and ns not in linked_gone:
             out.append(ns)
     cap = max(cap, len(out))
     if cap <= 1 and out and not requested:
@@ -105,9 +107,10 @@ async def readable_tracker_namespaces(
                 out.append(ns)
         return out[: max(cap, 1)]
     kinds = await kind_map(org)
+    gone = await deleted(org)
     operator = operator_repositories()  # once for every tracker below
     for ns in sorted(configured_namespaces()):
-        if ns in out:
+        if ns in out or ns in gone:
             continue
         # hides_answer=False: Loom adds this tracker, the caller did not name it
         if await _may_read_tracker(org, ns, kinds, hides_answer=False, operator=operator):

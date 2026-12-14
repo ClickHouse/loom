@@ -107,7 +107,6 @@ DEFAULTS: dict[str, Any] = {
     "scim": False,
     "bearer_issuers": [],
     "configured_orgs": [],
-    "end_user_orgs": [],
     "deployment_id": "",
     "bucket": "",
     "bucket_prefix": "",
@@ -210,7 +209,6 @@ def configured_orgs_here() -> set[str]:
 def fingerprint_for(config: Settings, deployment_id: str, code_orgs: set[str]) -> dict[str, Any]:
     """The same fingerprint for an explicit, validated configuration."""
     public = config.public_base_url
-    end_users = config.end_user_issuers()
     bucket = config.document_s3_bucket
     configured = configured_orgs(config, code_orgs)
     return {
@@ -219,9 +217,10 @@ def fingerprint_for(config: Settings, deployment_id: str, code_orgs: set[str]) -
         "oidc_issuer": config.oidc_issuer.rstrip("/"),
         "oidc_client_id": config.oidc_client_id,
         "scim": bool(config.scim_token.strip()),
-        "bearer_issuers": sorted(config.trusted_issuers() | set(end_users)),
+        # Loom's own and the federated issuers. An end-user token goes by its `org` claim
+        # to the org's cell, so one end-user issuer may serve orgs on every cell.
+        "bearer_issuers": sorted(config.trusted_issuers()),
         "configured_orgs": sorted(configured),
-        "end_user_orgs": sorted({o for spec in end_users.values() for o in spec.orgs}),
         "deployment_id": deployment_id,
         "bucket": bucket,
         # Without a bucket the prefix stores nothing and takes part in no check.
@@ -506,7 +505,8 @@ def _judge(view: _View) -> str:
     if not (matches(fields, view.current) or matches(fields, view.next)):
         return (
             "this process's configuration matches neither value of its cell's own row "
-            f"(fingerprint {digest(fields)}); see loom doctor"
+            f"(fingerprint {digest(fields)}); stage this configuration, or a new build's "
+            "fingerprint of an unchanged one, with `loom cell update --config`; see loom doctor"
         )
     return ""
 
@@ -705,7 +705,7 @@ NEEDS_POSTGRES = "LOOM_CELL needs LOOM_STORAGE_AUTHORITY=postgres"
 def settings_problem() -> str:
     """Why this process must not start with its cell settings ('' when it may). Run in
     the lifespan."""
-    if settings.cell_probe_port and settings.storage_authority != "postgres":
+    if settings.cell_probe_port and not pg.enabled():
         return "LOOM_CELL_PROBE_PORT needs LOOM_STORAGE_AUTHORITY=postgres"
     if settings.cell_probe_port and not settings.auth_actually_required():
         # With auth off the main port answers only its own hosts (DNS rebinding), so the
@@ -717,7 +717,7 @@ def settings_problem() -> str:
             "LOOM_ORG_REGISTRY_REQUIRED needs the router's org directory: LOOM_CELL set, "
             "with LOOM_STORAGE_AUTHORITY=postgres (a single-cell router is enough)"
         )
-    if settings.self_signup_new_org and not name and settings.storage_authority == "postgres":
+    if settings.self_signup_new_org and not name and pg.enabled():
         return (
             "LOOM_SELF_SIGNUP_NEW_ORG under LOOM_STORAGE_AUTHORITY=postgres needs the router's "
             "org directory: LOOM_CELL set (a single-cell router is enough)"
@@ -726,7 +726,7 @@ def settings_problem() -> str:
         return ""
     if not NAME.fullmatch(name):
         return f"LOOM_CELL={name!r} is not 1 to 32 of a-z, 0-9 and '-'"
-    if settings.storage_authority != "postgres":
+    if not pg.enabled():
         return NEEDS_POSTGRES
     if not settings.auth_actually_required() or settings.mcp_auth_mode == "open":
         return "LOOM_CELL needs authentication on every transport (LOOM_MCP_AUTH_MODE not open)"

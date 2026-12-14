@@ -13,12 +13,12 @@ from collections.abc import Mapping, Sequence
 from typing import Any, cast
 
 from server.code.app import memory_links as code
+from server.code.app.anchor_follow import unparsed_cursor
 from server.code.domain.index.remote import repo_tag
 from server.code.domain.index.repos import RegistryUnread, configured_repos, derived_once
 from server.core.ch import sequential_reads
 from server.core.hashing import hash_text
 from server.memory.api.models_crud import CodeLink
-from server.memory.app.code_link_pass import unparsed_cursor
 from server.memory.domain import code_change
 from server.memory.domain.files import names_file
 from server.memory.domain.redaction_lineage import is_content_hash
@@ -164,7 +164,7 @@ async def _guidance_coverage(org: str, cns: str) -> tuple[str, set[str]]:
     """The head the repository's links were last checked at and the paths still owed a
     recheck."""
     checked = await code.checked_head(org, cns)
-    owed = set(await unparsed_cursor(org, cns).read()) if checked else set()
+    owed = set(await unparsed_cursor(code.MEMORY_CURSOR_NS, org, cns).read()) if checked else set()
     return checked, owed
 
 
@@ -236,7 +236,7 @@ async def _on_history(
     return kept
 
 
-def _guidance_candidates(
+def guidance_candidates(
     org: str, rows: Sequence[Mapping[str, Any]], states: list[str]
 ) -> dict[int, tuple[str, str, str, str]]:
     """The rows whose revision can have links, keyed by row index to (memory id, namespace,
@@ -267,7 +267,7 @@ def _guidance_candidates(
 async def guidance_code_states(org: str, rows: Sequence[Mapping[str, Any]]) -> list[str]:
     """Classify every readable link made from the evidence in the served memory revision."""
     states = ["unknown"] * len(rows)
-    candidates = _guidance_candidates(org, rows, states)
+    candidates = guidance_candidates(org, rows, states)
     if not candidates:
         return states
     try:
@@ -345,7 +345,7 @@ async def guidance_code_states(org: str, rows: Sequence[Mapping[str, Any]]) -> l
 
 
 def head_of(row: Any) -> dict[str, Any]:
-    """A read's memory row in the head shape `current` takes."""
+    """A read's memory row in the head shape `current` and `event_refs.marks` take."""
 
     def get(name: str, default: Any = "") -> Any:
         return getattr(row, name, None) or default
@@ -357,11 +357,14 @@ def head_of(row: Any) -> dict[str, Any]:
         "tags": list(get("tags", [])),
         "files": list(get("files", [])),
         "sha": get("content_sha256"),
+        "status": get("status"),
+        "tombstoned_at": get("tombstoned_at", None),
         "pinned": get("pinned", False),
         "lock_mode": get("lock_mode"),
         "lock_until": get("lock_until", None),
         "verified_by": get("verified_by"),
         "verified_sha256": get("verified_sha256"),
+        "verified_at": get("verified_at", None),
     }
 
 

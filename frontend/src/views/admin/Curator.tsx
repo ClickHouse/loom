@@ -7,6 +7,7 @@ import { getMemoryById, isPassRun, listRunsPage, PASS_AGENT } from "../../api";
 import {
   curatorStatus,
   type CuratorBudget,
+  type CuratorCorrectionLink,
   type CuratorDrafts,
   type CuratorFinding,
   type CuratorFindings,
@@ -21,7 +22,8 @@ import { UnmetSetup, unmetSetup } from "../../components/CuratorSetup";
 import { ListTime, Loading, Panel, SectionHeading, Stat } from "../../components/ui";
 import { ListState } from "../../components/ui/ListState";
 import { errorLine } from "../../lib/errorWords";
-import { fmtInt, listTimeTitle, parseChTime, relativeTime } from "../../lib/format";
+import { fmtInt, listTimeTitle, relativeTime, utcDay } from "../../lib/format";
+import { parseChTime } from "../../lib/chTime";
 import { isModifiedClick } from "../../lib/graphLink";
 import { useAbortableEffect } from "../../lib/hooks";
 import { isOpAbsent } from "../../lib/opAbsent";
@@ -30,6 +32,7 @@ import { stateLabel } from "../../lib/stewardship";
 import { isTaskStatus, STATUS_META } from "../../lib/tasks";
 import { useOpReason } from "../../lib/useOpReason";
 import { useRowNav } from "../../lib/useRowNav";
+import { useFindingsDraftStart, usePinnedDraftStart, type DraftStart } from "../skills/StartDraft";
 
 /** Why a section lists nothing, by the server's code. */
 const UNAVAILABLE: Record<string, string> = {
@@ -182,6 +185,15 @@ function ModelWork({ pass, budget }: { pass: CuratorLastPass; budget: CuratorBud
   );
 }
 
+/** What the correction step of a pass did with the namespace's reported facts: the
+ *  server's words for each code and its count, in the order served. A pass that took up
+ *  no reported fact, and a server that sends no such counts, draw nothing. */
+function PassCorrections({ pass }: { pass: CuratorLastPass }) {
+  const counted = pass.corrections ?? [];
+  if (counted.length === 0) return null;
+  return <Line>Corrections: {counted.map((c) => `${c.title || c.code} (${fmtInt(c.count)})`).join(", ")}.</Line>;
+}
+
 /** When the state's pass is due: relative, with the UTC time beside it. A time that is not
  *  ahead reads "now", since the worker's next tick takes the pass; `late` says how long ago
  *  it was due, which only the overdue state does. */
@@ -255,8 +267,43 @@ function ScheduledPass({ status }: { status: CuratorStatus }) {
         <UnmetSetup entries={unmetSetup(status.setup, status.mode)} />
         {last && <LastPass pass={{ startedAt: last.started_at, status: last.status, outcome: last.outcome }} />}
         {last && <ModelWork pass={last} budget={status.budget} />}
+        {last && <PassCorrections pass={last} />}
       </div>
     </Card>
+  );
+}
+
+/** The days the decided proposals and drafts are counted over, and the decisions against
+ *  the model's opinion: the server's window. */
+const DECISION_WINDOW_DAYS = 30;
+
+/** What the Proposals card says of the decisions people made against the model's opinion:
+ *  how many, and since when if the stored opinions reach back less than the window before
+ *  `now`; why they were not counted; "" for a namespace with no stored opinion. */
+function overriddenLine(proposals: CuratorProposals, now: number): string {
+  if (proposals.overridden_unavailable)
+    return proposals.overridden_unavailable === "too_large"
+      ? "Decisions against the model's opinion are not counted: there are too many to read."
+      : "Decisions against the model's opinion are not available.";
+  const against = proposals.overridden_30d ?? 0;
+  if (!proposals.overridden_since && against <= 0) return "";
+  const said = `People decided against the model's opinion ${fmtInt(against)} ${against === 1 ? "time" : "times"}`;
+  const since = parseChTime(proposals.overridden_since);
+  if (!since || since.getTime() <= now - DECISION_WINDOW_DAYS * 86_400_000) return `${said}.`;
+  return `${said} since ${utcDay(proposals.overridden_since ?? "")}, as far back as the stored opinions reach.`;
+}
+
+/** Under the queue's figures: what was accepted and rejected over 7 and 30 days, then the
+ *  decisions against the model's opinion. Nothing for a server that sends no such counts. */
+function DecidedLine({ proposals }: { proposals: CuratorProposals }) {
+  if (typeof proposals.accepted_30d !== "number") return null;
+  const against = overriddenLine(proposals, Date.now());
+  return (
+    <Line>
+      Last 7 days: {fmtInt(proposals.accepted_7d)} accepted, {fmtInt(proposals.rejected_7d)} rejected. Last{" "}
+      {DECISION_WINDOW_DAYS} days: {fmtInt(proposals.accepted_30d)} accepted, {fmtInt(proposals.rejected_30d)} rejected.
+      {against && ` ${against}`}
+    </Line>
   );
 }
 
@@ -280,54 +327,102 @@ function ProposalsCard({ proposals }: { proposals: CuratorProposals }) {
       {proposals.unavailable ? (
         <Line>{reasonOf(proposals.unavailable)}</Line>
       ) : (
-        <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
-          <Stat label="Pending" value={fmtInt(proposals.pending)} />
-          <Stat label="Oldest waiting" value={proposals.pending > 0 ? days(proposals.oldest_days) : "—"} />
-          <Stat label="Filed in 7 days" value={fmtInt(proposals.filed_7d)} />
-          <Stat label="Decided in 7 days" value={fmtInt(proposals.decided_7d)} />
+        <div className="space-y-2">
+          <div className="grid grid-cols-2 gap-3 md:grid-cols-4">
+            <Stat label="Pending" value={fmtInt(proposals.pending)} />
+            <Stat label="Oldest waiting" value={proposals.pending > 0 ? days(proposals.oldest_days) : "—"} />
+            <Stat label="Filed in 7 days" value={fmtInt(proposals.filed_7d)} />
+            <Stat label="Decided in 7 days" value={fmtInt(proposals.decided_7d)} />
+          </div>
+          <DecidedLine proposals={proposals} />
         </div>
       )}
     </Card>
   );
 }
 
+/** Under what the Drafted answers card shows: the drafts decided in the window. Nothing for
+ *  a server that sends no such counts, and nothing beside drafts that could not be read
+ *  unless a draft was decided: the counts of a failed read are zeros. */
+function DraftsDecidedLine({ drafts }: { drafts: CuratorDrafts }) {
+  if (typeof drafts.accepted_30d !== "number") return null;
+  const [accepted, rejected, rewritten] = [drafts.accepted_30d, drafts.rejected_30d ?? 0, drafts.rewritten_30d ?? 0];
+  if (drafts.unavailable && accepted + rejected + rewritten === 0) return null;
+  return (
+    <Line>
+      Last {DECISION_WINDOW_DAYS} days: {fmtInt(accepted)} accepted, {fmtInt(rejected)} rejected, {fmtInt(rewritten)}{" "}
+      rewritten.
+    </Line>
+  );
+}
+
+/** For a namespace in `assist` mode with a mirrored source: the server's note on which
+ *  searches count there, and how many questions of the newest pass wait for searches
+ *  recorded before that rule to expire. Null in another mode, without a mirrored source and
+ *  from a server that sends no note. */
+function mirroredSource(status: CuratorStatus): { note: string; waiting: number } | null {
+  const note = status.mirrored_source_note;
+  if (status.mode !== "assist" || !status.mirrored_source || !note) return null;
+  const waiting = (status.last_pass?.questions ?? [])
+    .filter((q) => q.code === "older_misses")
+    .reduce((n, q) => n + q.count, 0);
+  return { note, waiting };
+}
+
 /** The curator's drafted answers that wait for review, against the most that may, each
- *  with the way to its review in the Learnings tab. */
-function DraftedAnswersCard({ drafts }: { drafts: CuratorDrafts }) {
+ *  with the way to its review in the Learnings tab. `mirrored` adds its two lines at the
+ *  foot. */
+function DraftedAnswersCard({
+  drafts,
+  mirrored,
+}: {
+  drafts: CuratorDrafts;
+  mirrored: ReturnType<typeof mirroredSource>;
+}) {
   const navigate = useStore((s) => s.navigate);
   return (
     <Card title="Drafted answers">
-      {drafts.unavailable ? (
-        <Line>The drafted answers could not be read just now.</Line>
-      ) : drafts.open === 0 && drafts.items.length === 0 ? (
-        <Line>No drafts waiting</Line>
-      ) : (
-        <div className="space-y-2">
+      <div className="space-y-2">
+        {drafts.unavailable ? (
+          <Line>The drafted answers could not be read just now.</Line>
+        ) : drafts.open === 0 && drafts.items.length === 0 ? (
+          <Line>No drafts waiting</Line>
+        ) : (
+          <div className="space-y-2">
+            <Line>
+              {fmtInt(drafts.open)} of {fmtInt(drafts.cap)} waiting for review. The curator drafts no further answer
+              while {fmtInt(drafts.cap)} wait.
+            </Line>
+            <ul className="m-0 list-none space-y-1 p-0">
+              {drafts.items.map((draft) => (
+                <li key={draft.candidate_id} className="min-w-0">
+                  <Link
+                    component="button"
+                    type="button"
+                    size="sm"
+                    weight="mono"
+                    className="min-w-0 max-w-full break-all text-left"
+                    aria-label={`Review the draft ${draft.memory_key}`}
+                    onClick={() =>
+                      navigate("admin:review_queue", { query: { tab: "learnings", candidate: draft.candidate_id } })
+                    }
+                  >
+                    {draft.memory_key}
+                  </Link>
+                </li>
+              ))}
+            </ul>
+          </div>
+        )}
+        <DraftsDecidedLine drafts={drafts} />
+        {mirrored && <Line>{mirrored.note}</Line>}
+        {mirrored && mirrored.waiting > 0 && (
           <Line>
-            {fmtInt(drafts.open)} of {fmtInt(drafts.cap)} waiting for review. The curator drafts no further answer while{" "}
-            {fmtInt(drafts.cap)} wait.
+            Waiting for {fmtInt(mirrored.waiting)} {mirrored.waiting === 1 ? "question" : "questions"} recorded before
+            this rule to expire.
           </Line>
-          <ul className="m-0 list-none space-y-1 p-0">
-            {drafts.items.map((draft) => (
-              <li key={draft.candidate_id} className="min-w-0">
-                <Link
-                  component="button"
-                  type="button"
-                  size="sm"
-                  weight="mono"
-                  className="min-w-0 max-w-full break-all text-left"
-                  aria-label={`Review the draft ${draft.memory_key}`}
-                  onClick={() =>
-                    navigate("admin:review_queue", { query: { tab: "learnings", candidate: draft.candidate_id } })
-                  }
-                >
-                  {draft.memory_key}
-                </Link>
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
+        )}
+      </div>
     </Card>
   );
 }
@@ -437,12 +532,16 @@ function Meter({ label, text, used, budget }: { label: string; text: string; use
   );
 }
 
-/** The guide and the pinned facts, each against the startup budget it spends. */
+/** The guide and the pinned facts, each against the startup budget it spends. Its action
+ *  starts a skill draft from the pinned facts: a pinned rule is read by every session, the
+ *  same rule in a skill only by a session whose task fits. */
 function PrimerCard({ primer }: { primer: CuratorPrimer }) {
   const tokens = (used: number, budget: number) => `${fmtInt(used)} of ${fmtInt(budget)} tokens`;
   const facts = `${fmtInt(primer.pinned)} ${primer.pinned === 1 ? "fact" : "facts"}`;
+  const draft = usePinnedDraftStart(useIdentity(), primer.unavailable ? null : primer.pinned);
   return (
-    <Card title="Startup budget">
+    <Card title="Startup budget" actions={draft.control}>
+      {draft.notice}
       <div className="space-y-3">
         {primer.over && <Badge text="Over budget" state="warning" size="sm" />}
         <Meter
@@ -477,17 +576,9 @@ const reportsQuery = (count: number, ref: string | undefined, key: string): Reco
 const openReportsOn = (count: number, key: string) =>
   count === 1 ? `1 open report on ${key}` : `${fmtInt(count)} open reports on ${key}`;
 
-/** A link into the Review queue's Reports tab: a modified click opens the address in a new
+/** A link into a tab of the Review queue: a modified click opens the address in a new
  *  tab, a plain one moves there. */
-function ReportsLink({
-  query,
-  label,
-  children,
-}: {
-  query: Record<string, string>;
-  label?: string;
-  children: ReactNode;
-}) {
+function QueueLink({ query, label, children }: { query: Record<string, string>; label?: string; children: ReactNode }) {
   const navigate = useStore((s) => s.navigate);
   return (
     <Link
@@ -508,9 +599,9 @@ function ReportsLink({
 /** The open reports on a fact or a document, as the link to them. */
 function ReportCount({ count, reportId, itemKey }: { count: number; reportId: string | undefined; itemKey: string }) {
   return (
-    <ReportsLink query={reportsQuery(count, reportId, itemKey)} label={openReportsOn(count, itemKey)}>
+    <QueueLink query={reportsQuery(count, reportId, itemKey)} label={openReportsOn(count, itemKey)}>
       <span className="tabular-nums">{fmtInt(count)}</span>
-    </ReportsLink>
+    </QueueLink>
   );
 }
 
@@ -570,7 +661,7 @@ const noReports = (reports: CuratorReports | null | undefined) =>
  *  kind and the oldest report's age, and how many reported items are not listed. Reports
  *  that were not read show no number: a zero would read as no open report. */
 function ReportsLine({ reports }: { reports: CuratorReports }) {
-  const tab = <ReportsLink query={{ tab: "reports" }}>Open the Reports tab</ReportsLink>;
+  const tab = <QueueLink query={{ tab: "reports" }}>Open the Reports tab</QueueLink>;
   const code = reports.unavailable;
   if (code && code !== "too_large")
     return (
@@ -599,6 +690,65 @@ function ReportsLine({ reports }: { reports: CuratorReports }) {
   );
 }
 
+/** What a reported fact's row says of the newest correction on its report, and whether the
+ *  row links to it: the first rule that matches, by the plan's state, then the
+ *  correction's state, then how it ended. `assist` is whether a pass prepares corrections
+ *  in the namespace: where none does, the two sentences that promise the next pass end
+ *  before that clause. */
+function correctionWords(link: CuratorCorrectionLink, assist: boolean): { words: string; linked: boolean } {
+  const linked = (words: string) => ({ words, linked: true });
+  switch (link.plan_state) {
+    case "awaiting_review":
+    case "partly_applied":
+      return linked("Correction prepared");
+    case "stale":
+      return linked(assist ? "The source changed; the next pass prepares it again." : "The source changed.");
+    case "rejected":
+      return linked("A prepared correction was rejected.");
+    case "applied":
+      return linked("A correction was accepted; the report is still open.");
+  }
+  if (link.state === "open") return linked("A correction is being prepared.");
+  switch (link.result) {
+    case "evidence_unavailable":
+      // The useful act is adding a document, so the row links nowhere.
+      return {
+        words: assist
+          ? "No shared document covers this; add one and the next pass tries again."
+          : "No shared document covers this; add one.",
+        linked: false,
+      };
+    case "no_correction_needed":
+      return linked(
+        link.by_curator ? "The curator found nothing to correct." : "A correction pass found nothing to correct.",
+      );
+    case "budget_exhausted":
+      return linked("The correction stopped at its spending limit.");
+  }
+  return linked("The last try did not finish.");
+}
+
+/** Under a reported fact's reason: where the newest correction on its report stands, and
+ *  the way to it in the Review queue's Corrections tab. */
+function CorrectionLine({ finding, assist }: { finding: CuratorFinding; assist: boolean }) {
+  const link = finding.correction;
+  if (!link) return null;
+  const said = correctionWords(link, assist);
+  return (
+    <div className="text-xs text-text-muted">
+      {said.words}{" "}
+      {said.linked && (
+        <QueueLink
+          query={{ tab: "corrections", correction: link.correction_id }}
+          label={`Open the correction on ${finding.memory_key}`}
+        >
+          Open the correction
+        </QueueLink>
+      )}
+    </div>
+  );
+}
+
 /** One list of findings: each fact's key, which opens it, why it is listed in the server's
  *  words, and what the reason counts. A pin candidate says under its reason the days it was
  *  served on and the readers and sessions it was served to, and a section that leaves
@@ -608,7 +758,11 @@ function ReportsLine({ reports }: { reports: CuratorReports }) {
  *  passes: its reported documents and its line are drawn under the findings, also when the
  *  section itself lists nothing. `onServed`, which that card alone passes too, puts
  *  "Served revisions" under each key: it opens the fact on the runs its revisions were served to.
- *  `note` is drawn under the list. A section the answer does not hold draws nothing. */
+ *  `corrections`, which that card alone passes as well, puts under a reported fact's reason
+ *  where the newest correction on its report stands, with the way to it, and says under the
+ *  table when the corrections could not be read.
+ *  `note` is drawn under the list. `draft`, which the "Pins to remove" card alone passes, is
+ *  the card's action and what that action says. A section the answer does not hold draws nothing. */
 function FindingsCard({
   title,
   section,
@@ -617,6 +771,8 @@ function FindingsCard({
   unopened,
   note,
   reports,
+  corrections,
+  draft,
 }: {
   title: string;
   section: CuratorFindings | null | undefined;
@@ -625,10 +781,13 @@ function FindingsCard({
   unopened: Unopened | null;
   note?: ReactNode;
   reports?: CuratorReports | null;
+  corrections?: { assist: boolean; unread: boolean };
+  draft?: DraftStart;
 }) {
   if (!section) return null;
   return (
-    <Card title={title}>
+    <Card title={title} actions={draft?.control}>
+      {draft?.notice}
       {/* What a listed section leaves out, in the server's words. */}
       {section.partial && !section.unavailable && (
         <div className="mb-2">
@@ -689,6 +848,7 @@ function FindingsCard({
                 label: (
                   <div className="min-w-0">
                     <div>{f.title}</div>
+                    {corrections && <CorrectionLine finding={f} assist={corrections.assist} />}
                     {f.code === "served_often" && <div className="text-xs text-text-muted">{servedLine(f)}</div>}
                     {f.ref && <div className="break-all font-mono text-xs text-text-muted">{f.ref}</div>}
                   </div>
@@ -712,6 +872,11 @@ function FindingsCard({
       {section.items.length >= LISTED && (
         <p className="mt-2 text-xs text-text-muted">The first {fmtInt(LISTED)} are listed.</p>
       )}
+      {corrections?.unread && (
+        <p className="mt-2 text-xs text-text-muted">
+          The prepared corrections could not be read, so the rows show none.
+        </p>
+      )}
       {reports && <ReportedDocuments reports={reports} />}
       {reports && !noReports(reports) && (
         <div className="mt-2">
@@ -723,13 +888,20 @@ function FindingsCard({
   );
 }
 
+/** The pins worth removing, with the start of a skill draft from the facts listed. */
+function PinsToRemoveCard(props: Omit<Parameters<typeof FindingsCard>[0], "title" | "draft">) {
+  const draft = useFindingsDraftStart(useIdentity(), props.section);
+  return <FindingsCard title="Pins to remove" draft={draft} {...props} />;
+}
+
 /**
  * Curator: what in the namespace needs a person, one card per section of the report: the
  * proposal queue in counts, the drafted answers that wait for review, each with the way to
  * its review, the items under stewardship in counts with the weekly reminder,
  * the facts that need a second look, the facts out of date, the startup budget, and the
  * facts to pin or unpin. A finding's key opens the fact in the
- * memory drawer, where it is edited, pinned or unpinned; the panel writes nothing.
+ * memory drawer, where it is edited, pinned or unpinned; the panel changes no memory. The
+ * startup budget and the pins to remove each start a skill draft, which the skill editor saves.
  *
  * A key can be held by more than one agent, user or session, and the drawer reads and
  * writes one of them. So a finding opens by its id: the fact's holder is read first, and
@@ -851,12 +1023,13 @@ export function CuratorPanel() {
     <div ref={nav} className="space-y-4">
       <ScheduledPass status={status} />
       {status.proposals && <ProposalsCard proposals={status.proposals} />}
-      {status.drafts && <DraftedAnswersCard drafts={status.drafts} />}
+      {status.drafts && <DraftedAnswersCard drafts={status.drafts} mirrored={mirroredSource(status)} />}
       {status.stewardship && <StewardshipCard section={status.stewardship} />}
       <FindingsCard
         title="Needs a second look"
         section={status.flagged}
         reports={status.flagged?.reports}
+        corrections={{ assist: status.mode === "assist", unread: !!status.flagged?.corrections_unavailable }}
         onServed={(finding) => open(finding, "served")}
         {...list}
       />
@@ -868,7 +1041,7 @@ export function CuratorPanel() {
       />
       {status.primer && <PrimerCard primer={status.primer} />}
       <FindingsCard title="Worth pinning" section={status.pin} {...list} />
-      <FindingsCard title="Pins to remove" section={status.unpin} {...list} />
+      <PinsToRemoveCard section={status.unpin} {...list} />
     </div>
   );
 }

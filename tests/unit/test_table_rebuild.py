@@ -87,6 +87,9 @@ def test_the_directive_and_its_target_statement_are_parsed() -> None:
     assert tr.declared_tables("-- rebuild-if-empty a without the prefix\n") == []
     assert tr.target_table(TARGET) == "t"
     assert tr.target_table("CREATE TABLE IF NOT EXISTS loom.t (k String)") is None
+    assert tr.created_table(TARGET) == "t"
+    assert tr.created_table("CREATE TABLE IF NOT EXISTS loom.t (k String)") == "t"
+    assert tr.created_table("CREATE TABLE other.t (k String)") is None
     assert tr.targets_in(FILE, split_statements(FILE)) == {TARGET: "t"}
 
 
@@ -115,6 +118,14 @@ def test_layouts_read_the_way_system_tables_prints_them(
         f"CREATE TABLE loom.t\n(\n    `k` String\n)\nENGINE = MergeTree\n{clauses}\nSETTINGS x = 1"
     )
     assert tr.layout_of(stmt) == tr.Layout(sorting, partition)
+
+
+def test_without_partition_key_drops_the_line_layout_of_reads() -> None:
+    stmt = "CREATE TABLE loom.t\n(\n    `k` String\n)\nENGINE = MergeTree\n"
+    keyed = stmt + "PARTITION BY toYYYYMM(ts)\nORDER BY k"
+    assert tr.without_partition_key(keyed) == stmt + "ORDER BY k"
+    assert tr.layout_of(tr.without_partition_key(keyed)) == tr.Layout("k", "")
+    assert tr.without_partition_key(stmt + "ORDER BY k") == stmt + "ORDER BY k"
 
 
 def test_the_twin_statement_renames_only_the_table() -> None:

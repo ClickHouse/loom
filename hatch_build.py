@@ -28,6 +28,8 @@ SHIPPED = (
     "scripts/scip_harness",
     "skills/loom",
     "bench/fixtures/code_calibration_probes.jsonl",
+    # the code hook on its own, for a client that runs no Loom plugin
+    "integrations/code-hook",
 )
 EXTRACTOR = "extractor/loom_extractor"
 # The pages help.search reads: Markdown under docs/, outside these directories and

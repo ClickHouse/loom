@@ -40,7 +40,9 @@ from server.memory.app import blacklist_guard, suite_holds
 from server.memory.app.drops import record_drop
 from server.memory.app.for_file import value_text
 from server.memory.app.provenance import writer_actor
+from server.memory.app.review_routes import refuse_non_person
 from server.memory.app.triple_projections import link_carried_facts
+from server.memory.domain import fact_scope
 from server.memory.domain.consolidate_hash import cluster_hash
 from server.memory.domain.entity_sentinels import SENTINEL_ENTITIES
 from server.memory.domain.lock import refuses_cross_key_retirement
@@ -365,7 +367,8 @@ async def _record_consolidation_run(
         )
 
 
-_CONSOLIDATION_CANDIDATES_SQL = """
+_CONSOLIDATION_CANDIDATES_SQL = (
+    """
 SELECT
     toString(m.memory_id) AS memory_id,
     m.org,
@@ -428,9 +431,14 @@ WHERE m.org = {org:String}
   AND e.embedding_model = {model:String}
   AND length(e.embedding) > 0
   AND m.sensitivity != 'high'
+  -- a session, branch or person row is never merged: the summary is written at session '-'
+  AND NOT """
+    + fact_scope.scoped_sql("m.")
+    + """
 ORDER BY m.created_at DESC
 LIMIT {limit:UInt32}
 """
+)
 
 
 async def candidates(
@@ -678,12 +686,13 @@ def _canonical_member(cluster: list[dict[str, Any]], canonical_key: str) -> dict
 def _held_since(row: memory_repo.MemoryRow, read_sha: str) -> bool:
     """Whether `row`, a head the merge read as holding `read_sha`, holds other text now,
     is redacted (a redaction keeps the hash), is pinned or locked against a merge, or is a
-    definition now (a type-only rewrite keeps the hash too)."""
+    definition or scoped now (a type-only or tags-only rewrite keeps the hash too)."""
     return (
         hash_text(row.content_sha256) != read_sha
         or row.redacted_at is not None
         or bool(row.pinned)
         or refuses_cross_key_retirement(row)
+        or fact_scope.is_scoped(row.tags)
     )
 
 
@@ -1109,6 +1118,12 @@ async def handle_memory_consolidate(
     from server.embedding import get_embedder
     from server.llm.client import get_llm_client
 
+    if input.user_id == "-":
+        # A merge reads every session of its user and writes its summary under session '-',
+        # so a session_id does not make it private.
+        # Before the candidates are read: a merge the commit check would refuse still
+        # costs a model call a cluster, so the dry run is refused too.
+        await refuse_non_person(input.org, input.namespace)
     ch = get_client()
     embedder = get_embedder()
     llm = get_llm_client()

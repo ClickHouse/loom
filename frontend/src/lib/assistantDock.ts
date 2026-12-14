@@ -84,7 +84,9 @@ export interface DockState {
 }
 
 /** Whether this deployment's chat is off (the server's boot snippet): the panel is its
- *  starters, Loom's own reads, and nothing asks a model. A missing flag reads as on. */
+ *  starters, Loom's own reads, and nothing asks the chat's model; the tune card's entity
+ *  type drafts, which an admin turns on, still call the namespace's extraction model. A
+ *  missing flag reads as on. */
 export function chatOff(): boolean {
   return window.__LOOM_ASSISTANT === false;
 }

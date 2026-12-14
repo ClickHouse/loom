@@ -222,15 +222,28 @@ def test_a_full_request_made_during_the_turn_waits_once_its_own_is_answered() ->
     assert not {"requested_at", "full", "full_again"} & set(_ended({**own, "full_again": "yes"}))
 
 
+def test_a_count_of_absent_observations_is_read_for_its_own_turn_alone() -> None:
+    """Fails when the `absent` observations counted for one turn are read as carried by
+    another: a build without the share rule records a later turn's commit and leaves
+    the count and the turn it is of."""
+    counted = {"turn": "7.ws:abc", "absent_turn": "7.ws:abc", "absent_seen": 80}
+    assert schedule.turn_state(counted).absent_seen == 80
+    assert schedule.turn_state(counted | {"turn": "7.ws:def"}).absent_seen == 0
+
+
 def test_the_sync_block_shows_the_turn_without_its_cursor() -> None:
-    """Fails when a reader is shown the checkpoint or the turn's id, or the counts and
-    the copies the turn retired land under another name than the sync block's."""
+    """Fails when a reader is shown the checkpoint or the turn's id, the counts, the
+    copies the turn retired or the retirement it holds land under another name than the
+    sync block's, or the copies a held count was measured against are shown when
+    nothing is held."""
     detail = _ended(
         {
             "checkpoint": "cursor-1",
             "turn": "7.ws:abc",
             "counts": {"listed": 9, "uploaded": 4, "too_large": 1, "over_cap": 2, "failed": 0},
             "retired": 5,
+            "absent_held": 6,
+            "copies": 40,
         },
         listing="partial",
         error="rate_limited",
@@ -245,6 +258,9 @@ def test_the_sync_block_shows_the_turn_without_its_cursor() -> None:
         "verified_at": "",
         "verified_gap_seconds": INTERVAL,
         "copies_expired_at": "",
+        "last_full_at": "",
+        "absent_held": 6,
+        "copies": 40,
         "next_due_at": detail["not_before"],
         "documents_seen": 9,
         "changed": 4,
@@ -252,9 +268,13 @@ def test_the_sync_block_shows_the_turn_without_its_cursor() -> None:
         "unconverted": 3,
         "unconverted_reasons": {"too_large": 1, "over_cap": 2},
     }
-    waiting = _ended({}, listing="partial", error="access_revoked")
+    waiting = _ended({"copies": 40}, listing="partial", error="access_revoked")
     shown = schedule.shown(waiting, version=VERSION, interval=INTERVAL, now=NOW)
     assert (shown["next_due_at"], shown["removed"]) == ("", 0)
+    assert (shown["absent_held"], shown["copies"]) == (0, 0)
+    listed = _ended({}, listing="complete")
+    shown = schedule.shown(listed, version=VERSION, interval=INTERVAL, now=NOW)
+    assert shown["last_full_at"] == listed["last_full_at"] != ""
 
 
 @pytest.mark.parametrize(
@@ -411,3 +431,49 @@ def test_a_first_pass_of_two_turns_keeps_no_gap() -> None:
     assert "verified_gap_s" not in rest
     at = {"version": VERSION, "now": NOW}
     assert schedule.shown(rest, interval=FULL, **at)["verified_gap_seconds"] == FULL
+
+
+def _held_record() -> dict[str, Any]:
+    """A record of two held puts, the first marked by a put of a full turn, and a count
+    a full turn made past the bound."""
+    entry = {"source_uri": "source-doc:s:", "content_sha256": "c4" * 32, "suite": "handbook"}
+    return {
+        "checks_held": {
+            "aa": {**entry, "listed": True},
+            "bb": {**entry, "listed": False},
+        },
+        "checks_held_over": 5,
+        "checks_held_over_pending": 2,
+    }
+
+
+def test_ended_sweeps_the_held_record_only_for_a_completed_full_listing() -> None:
+    """Fails when a partial, a failed or a changes-only turn sweeps the record of held
+    puts, which would drop a document the listing has not reached yet, or when a
+    completed full listing keeps an entry none of its puts held."""
+    record = _held_record()
+    swept = _ended(record)  # no full listing recorded: the turn is full
+    assert swept["last_full_at"] == _iso(NOW)
+    assert swept["checks_held"] == {"aa": {**record["checks_held"]["aa"], "listed": False}}
+    assert swept["checks_held_over"] == 2 and "checks_held_over_pending" not in swept
+    for unfinished in ({"listing": "partial"}, {"error": "timeout"}, {"error": "rate_limited"}):
+        kept = _ended(record, **unfinished)
+        assert kept["last_full_at"] == ""
+        assert {k: kept[k] for k in record} == record, unfinished
+    # A turn that lists only what changed says nothing about the documents it did not name.
+    listed = {**record, "last_full_at": _iso(NOW - timedelta(hours=1)), "turn_version": VERSION}
+    assert {k: v for k, v in _ended(listed).items() if k in record} == record
+    # A source with nothing held stores no key of the record.
+    assert not {"checks_held", "checks_held_over", "checks_held_over_pending"} & _ended({}).keys()
+
+
+def test_ended_clears_the_held_record_when_access_is_revoked() -> None:
+    """Fails when a turn that ends `revoked` keeps the record: the source then reads no
+    document and every copy goes, so nothing it listed is held any more."""
+    record = _held_record()
+    revoked = _ended({**record, "checkpoint": "cursor-2"}, error="access_revoked")
+    assert revoked["status"] == schedule.REVOKED and revoked["checkpoint"] == "cursor-2"
+    assert not record.keys() & revoked.keys()
+    # A status a person ends by signing in again keeps what the source listed.
+    waiting = _ended(record, error="reconnect_required")
+    assert {k: waiting[k] for k in record} == record

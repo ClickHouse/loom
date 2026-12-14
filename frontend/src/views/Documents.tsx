@@ -32,11 +32,14 @@ import {
   bulkDeleteKnowledge,
   downloadKnowledge,
   getKnowledge,
+  liveOf,
+  liveRevision,
   fetchKnowledgePreview,
   PREVIEW_TEXT_BYTES,
   textDownloadName,
   type KnowledgeEntry,
   type KnowledgeDocument,
+  type LiveRevision,
   type InlinePreview,
   type CollectionEntry,
 } from "../api";
@@ -51,7 +54,11 @@ import { SkillsLink } from "../components/SkillsLink";
 import { toast, toastError, toastWithId } from "../components/Toast";
 import { committedAnyway, errorLine, refusedSearchControl, toastCommitted } from "../lib/errorWords";
 import { isPublicationPending } from "../lib/errors";
+import { EXCLUDE_FROM_SOURCE, excludeConfirm, sourceOfTags } from "../lib/knowledgeSources";
+import { sendExclusion } from "../lib/sourceExclusion";
 import { confirmAction } from "../components/ConfirmDialog";
+import { WriteConflictDialog } from "../components/WriteConflictNotice";
+import { CREATE_ONLY, type WriteConflict, changedSinceListed, conflictOf, overRevision } from "../lib/guardedWrite";
 import { IconButton } from "../components/IconButton";
 import { ListRow, Loading, LoadingSkeleton, PageHeader, TagList, Tip, Unavailable } from "../components/ui";
 import { needsRole, useNamespaceRoleRead } from "../lib/namespaceRole";
@@ -110,6 +117,9 @@ import { useLastPageFocus } from "../lib/useLastPageFocus";
 import { useRowSelection } from "../lib/useRowSelection";
 import { useTreeFocusHandoff } from "../lib/useTreeFocusHandoff";
 import { focusViewHeading } from "../lib/place";
+
+// The Dates button's row: the record time and the list's date range.
+const DATES_PANEL_ID = "library-dates";
 
 // Loaded with the Library's place view; SourcesList decides whether its button shows.
 const SourcesList = lazy(() => import("./SourcesList").then((m) => ({ default: m.SourcesList })));
@@ -174,6 +184,11 @@ async function findDocument(
     cursor = r.next_cursor ?? undefined;
   } while (cursor && !signal.aborted);
   return null;
+}
+
+/** What an open of a document no longer in the namespace says. */
+function sayGone(uri: string): void {
+  toast(`${uri} is no longer in this library`, "info");
 }
 
 /** What the browser tab names: the collection shown, else the namespace shown (`shelf`), else
@@ -451,6 +466,29 @@ export function Documents() {
     setReadRange("/");
     toast(RANGE_IGNORED, "info");
   };
+  // The record time and the date range wait behind the Dates button, so the first document
+  // keeps its place. Either one coming into force (a link, Back) opens them; the person
+  // folds them, the button then filled while one is in force, as a filter in force is.
+  const datesInForce = !!then || ranged;
+  const [datesOpen, setDatesOpen] = useState(datesInForce);
+  const [datesSeen, setDatesSeen] = useState({ then: !!then, ranged });
+  if (datesSeen.then !== !!then || datesSeen.ranged !== ranged) {
+    setDatesSeen({ then: !!then, ranged });
+    if ((!!then && !datesSeen.then) || (ranged && !datesSeen.ranged)) setDatesOpen(true);
+  }
+  const datesButton = (className: string) => (
+    <span className={className}>
+      <IconButton
+        icon="calendar-with-time"
+        type={datesInForce ? "secondary" : "ghost"}
+        label={datesInForce ? "Dates, some in force" : "Dates"}
+        tooltip="Document dates, and the library as recorded at another time"
+        aria-expanded={datesOpen}
+        aria-controls={datesOpen ? DATES_PANEL_ID : undefined}
+        onClick={() => setDatesOpen((v) => !v)}
+      />
+    </span>
+  );
   const [passageHitsShown, setPassageHitsShown] = useState(false);
   const [passagesOpen, setPassagesOpen] = useState(false);
   // The arrows move through the list focus was last in: the passages or the documents.
@@ -463,7 +501,11 @@ export function Documents() {
   // The preview's Tables dialog: the typed datasets its file became.
   const [tablesFor, setTablesFor] = useState<KnowledgeEntry | null>(null);
   const [showText, setShowText] = useState(false);
-  const [replaceEntry, setReplaceEntry] = useState<KnowledgeEntry | null>(null);
+  // The document a Replace writes over, with the revision the preview loaded (unset: the
+  // dialog reads it as it opens).
+  const [replacing, setReplacing] = useState<{ entry: KnowledgeEntry; live?: LiveRevision } | null>(null);
+  // A delete the document's revision refused: what is live now, over the page.
+  const [deleteConflict, setDeleteConflict] = useState<{ entry: KnowledgeEntry; conflict: WriteConflict } | null>(null);
   // The documents being moved, their source and an optional destination picked by a drop.
   // Showing another place closes the dialog.
   const [moving, setMoving] = useState<{
@@ -832,6 +874,12 @@ export function Documents() {
   }, [rows]);
   const onDelete = async (r: KnowledgeEntry) => {
     const source_uri = r.source_uri;
+    const place = placeOf(r);
+    // The revision the delete is guarded by, read while the person confirms.
+    const reading = liveRevision(place, source_uri).then(
+      (live) => ({ live }),
+      (error: unknown) => ({ error }),
+    );
     if (
       !(await confirmAction({
         title: "Delete this document?",
@@ -842,9 +890,27 @@ export function Documents() {
       }))
     )
       return;
-    const place = placeOf(r);
+    const read = await reading;
+    if ("error" in read) {
+      toastError("Delete failed", read.error, { read: true });
+      return;
+    }
+    const { live } = read;
+    // Changed since the list was read: the person chose to delete a document they never saw.
+    const changed = live && changedSinceListed(r, live);
+    if (changed) {
+      setDeleteConflict({ entry: r, conflict: changed });
+      return;
+    }
     try {
-      await deleteKnowledge(place, source_uri);
+      // With nothing live the delete retires what is left at the address, as an unguarded one
+      // does, and a document added since stays.
+      const answer = await deleteKnowledge(place, source_uri, live ? overRevision(live.revision) : CREATE_ONLY);
+      const conflict = conflictOf(source_uri, answer);
+      if (conflict) {
+        setDeleteConflict({ entry: r, conflict });
+        return;
+      }
       toast(`Deleted ${source_uri}`, "ok", undoNotice(place, source_uri));
     } catch (e) {
       if (!isPublicationPending(e)) {
@@ -861,6 +927,24 @@ export function Documents() {
     // The row and its menu leave with the next read: focus then goes to the search.
     focusSearchOnRead.current = true;
     reloadAfterWrite();
+  };
+  // Excludes a source's copy from its source: the copy is retired and later syncs skip
+  // the document, where a delete would see it imported again. The row does not say who
+  // manages its source, so the server's refusal is worded for a caller who does not.
+  const onExclude = async (r: KnowledgeEntry) => {
+    const source = sourceOfTags(r.tags);
+    const title = r.title || r.original_filename || r.source_uri;
+    if (!source || !(await confirmAction(excludeConfirm(source, title)))) return;
+    if (!(await sendExclusion(placeOf(r), source, { source_uri: r.source_uri, title }, "exclude"))) return;
+    // The row and its menu leave with the next read: focus then goes to the search.
+    focusSearchOnRead.current = true;
+    reloadAfterWrite();
+  };
+  // An assigned source's details send their reader here: the search is replaced by the
+  // source's tag, which the list reads as it does a typed one, and takes the focus.
+  const showSourceDocuments = (source: string) => {
+    setQuery(`tag:source:${source}`);
+    (searchRef.current ?? document.getElementById("main"))?.focus();
   };
 
   // The delete's Undo: the place it was deleted from, whatever the page shows now.
@@ -975,14 +1059,18 @@ export function Documents() {
     }
   };
   // A document by its address and place (the place shown unless given): from the rows
-  // loaded, else read on its own (a link or a passage past the first page), under one abort
-  // so a newer open wins; `onMissing` when the namespace does not hold it.
+  // loaded, else read on its own (a link or a passage past the first page).
   const openByUri = (uri: string, onMissing: () => void, ns = identity.namespace) => {
     const target = rows?.find((r) => r.source_uri === uri && placeOf(r).namespace === ns);
     if (target) {
       void onOpen(target);
       return;
     }
+    openRead(uri, onMissing, ns);
+  };
+  // A document with its row read on its own, as it is now, under one abort so a newer open
+  // wins; `onMissing` when the namespace `ns` does not hold it.
+  const openRead = (uri: string, onMissing: () => void, ns: string) => {
     linkRead.current?.abort();
     const ac = new AbortController();
     linkRead.current = ac;
@@ -997,12 +1085,28 @@ export function Documents() {
         if (!ac.signal.aborted) toastError("Open failed", e, { read: true });
       });
   };
+  // A conflict's Reload: the dialog closes, the list is read again and the document opens
+  // with its row as it is now, so its actions start from what is live; one no longer live
+  // only leaves the list.
+  const reloadDocument = (entry: KnowledgeEntry, live: boolean) => {
+    setReplacing(null);
+    setEditEntry(null);
+    setDeleteConflict(null);
+    reloadAfterWrite();
+    if (live) openRead(entry.source_uri, () => sayGone(entry.source_uri), placeOf(entry).namespace);
+  };
+  // A Replace from the preview writes over the revision the preview loaded: the document as
+  // it is now, not as read at a time or at a revision picked in its list.
+  const replaceFromPreview = (entry: KnowledgeEntry) => {
+    const live = previewDoc?.found && !previewDoc.history_coverage ? liveOf(previewDoc) : undefined;
+    closePreview();
+    setReplacing({ entry, live });
+  };
   const onMove = (r: KnowledgeEntry, action?: "add-to-collection") =>
     openMove(placeOf(r).namespace, [r.source_uri], { action });
   // Stable, so the passage list is not built again on each render of the page.
   const openPassage = useCallback(
-    (uri: string, ns?: string) =>
-      handlers.current.openByUri(uri, () => toast(`${uri} is no longer in this library`, "info"), ns),
+    (uri: string, ns?: string) => handlers.current.openByUri(uri, () => sayGone(uri), ns),
     [],
   );
 
@@ -1049,7 +1153,8 @@ export function Documents() {
     // A batch that has started keeps sending where it began; a dialog with nothing sent closes.
     if (!batchStarted.current) setAddOpen(false);
     setAddingSource(false);
-    setReplaceEntry(null);
+    setReplacing(null);
+    setDeleteConflict(null);
     setEditEntry(null);
     setStewardOf(null);
     setTablesFor(null);
@@ -1146,7 +1251,14 @@ export function Documents() {
   const previewLink = displayLink(previewEntry?.source_link);
   const rowByKey = useMemo(() => new Map((rows ?? []).map((r) => [rowKeyOf(r, across), r])), [rows, across]);
   const dialogOpen =
-    !!previewEntry || addOpen || addingSource || !!replaceEntry || !!editEntry || !!moving || !!stewardOf;
+    !!previewEntry ||
+    addOpen ||
+    addingSource ||
+    !!replacing ||
+    !!editEntry ||
+    !!moving ||
+    !!stewardOf ||
+    !!deleteConflict;
   const selection = useRowSelection(rowKeys, { enabled: !dialogOpen && rowKeys.length > 0 });
   const { selected } = selection;
   const clearSelection = selection.clear;
@@ -1265,8 +1377,8 @@ export function Documents() {
   };
   // The deep-link effect, the rows and the passage panel call the latest render's handlers
   // without re-firing on them or rendering every row again.
-  const handlers = useRef({ onOpen, onDownload, onDelete, openByUri, onMove, startDrag });
-  handlers.current = { onOpen, onDownload, onDelete, openByUri, onMove, startDrag };
+  const handlers = useRef({ onOpen, onDownload, onDelete, onExclude, openByUri, onMove, startDrag });
+  handlers.current = { onOpen, onDownload, onDelete, onExclude, openByUri, onMove, startDrag };
   // The open document is read again when the time changes: the panel never shows one
   // time's answer under another.
   const openAt = useRef(then);
@@ -1297,6 +1409,8 @@ export function Documents() {
   const failed = !!loadError;
   // The server refused the range itself (it ends before it starts).
   const rangeRefused = refusedSearchControl(loadError) === "range";
+  const timeShown = datesOpen || !!then;
+  const rangeShown = (datesOpen || rangeRefused) && !emptyLibrary && !resolving;
   const docCount = aggregateStats && rows ? `${rows.length.toLocaleString()}${nextCursor ? "+" : ""}` : "";
   // The tags and the two orders by time are the server's (they cover the library); the
   // words and the other sorts run here, over the rows loaded so far. While the cursor
@@ -1349,10 +1463,11 @@ export function Documents() {
     () => ({
       open: (r) => void handlers.current.onOpen(r),
       download: (r) => void handlers.current.onDownload(r),
-      replace: setReplaceEntry,
+      replace: (r) => setReplacing({ entry: r }),
       edit: setEditEntry,
       steward: setStewardOf,
       remove: (r) => void handlers.current.onDelete(r),
+      exclude: (r) => void handlers.current.onExclude(r),
       move: (r, action) => handlers.current.onMove(r, action),
       toggle: toggleRow,
       tag: (t) => setQuery((cur) => toggleQueryToken(cur, `tag:${t}`)),
@@ -1710,6 +1825,10 @@ export function Documents() {
                   panel={sourcesPanel}
                   // The add dialog lists the Library's collections as destinations.
                   destinations={{ collections, repeated, byName, onOpenPlace: goTo }}
+                  onShowDocuments={showSourceDocuments}
+                  // An exclusion made in a source's details retired a copy this list may
+                  // show. The details stay open and keep the focus.
+                  onExclusionsChanged={reloadAfterWrite}
                 />
               </Suspense>
             )}
@@ -1733,6 +1852,9 @@ export function Documents() {
                 panel={sourcesPanel}
               />
             )}
+            {/* In the header from the `sm` width up, where the toolbar beside the tree has no
+                room for it; a phone has it under the toolbar. */}
+            {datesButton("hidden sm:inline-flex")}
             {share.button}
             {/* The empty state's own Add is the one primary while it shows. */}
             {!emptyLibrary && !resolving && (
@@ -1854,42 +1976,57 @@ export function Documents() {
         {canFindPassages && passagesToggle("hidden shrink-0 sm:inline-flex")}
         {sortSelect("hidden w-40 shrink-0 sm:block")}
       </ListToolbar>
-      {/* A phone's toolbar has room for the search only; the passage toggle and the sort sit
-          under it. */}
+      {/* A phone's toolbar has room for the search only; the passage toggle, the sort and
+          the Dates button sit under it. */}
       <div className="-mt-1 mb-3 flex items-center justify-end gap-2 sm:hidden">
         {canFindPassages && passagesToggle("mr-auto")}
         {sortSelect("w-32 shrink sm:w-40")}
+        {datesButton("inline-flex shrink-0")}
       </div>
       {scopeLine}
       {readNotes}
-      <div className="mb-3">
-        {/* The list's date range sits beside the record time, in its row: it takes no
-            height from the rows where the page has the width for both. */}
-        <div className="flex flex-wrap items-end gap-x-6 gap-y-2">
-          <div className="min-w-0 flex-1 basis-64">
-            <PastTimeControl
-              recordOnly
-              time={time}
-              onChange={setTime}
-              coverage={then ? (pastDoc?.history_coverage ?? passagesCoverage) : null}
-            />
+      {/* Folding hides only a field with nothing to say: a time in force keeps its field, its
+          coverage and Today, and a refused range its fields and why. An edit in either opens
+          Dates, so the field stays, focus in it, once what kept it is gone. */}
+      {(timeShown || rangeShown) && (
+        <div id={DATES_PANEL_ID} className="mb-3">
+          {/* The list's date range sits beside the record time, in its row: it takes no
+              height from the rows where the page has the width for both. */}
+          <div className="flex flex-wrap items-end gap-x-6 gap-y-2">
+            {timeShown && (
+              <div className="min-w-0 flex-1 basis-64">
+                <PastTimeControl
+                  recordOnly
+                  time={time}
+                  onChange={(next) => {
+                    setDatesOpen(true);
+                    setTime(next);
+                  }}
+                  coverage={then ? (pastDoc?.history_coverage ?? passagesCoverage) : null}
+                />
+              </div>
+            )}
+            {/* The range narrows the list on the server; a refused one says why under its fields. */}
+            {rangeShown && (
+              <DateRange
+                label="Document dates"
+                value={{ from, to }}
+                onChange={(next) => {
+                  setDatesOpen(true);
+                  setRange(next);
+                }}
+                error={rangeRefused ? errorLine(loadError, { read: true }) : null}
+              />
+            )}
           </div>
-          {/* The range narrows the list on the server; a refused one says why under its fields. */}
-          {!emptyLibrary && !resolving && (
-            <DateRange
-              label="Document dates"
-              value={{ from, to }}
-              onChange={setRange}
-              error={rangeRefused ? errorLine(loadError, { read: true }) : null}
-            />
-          )}
         </div>
-        {then && (
-          <p className="mt-1 text-xs text-text-muted">
-            Find a passage and an opened document read at this time. The list below is today's.
-          </p>
-        )}
-      </div>
+      )}
+      {/* Said while a time is in force, the fields folded or not. */}
+      {then && (
+        <p className="-mt-1 mb-3 text-xs text-text-muted">
+          Find a passage and an opened document read at this time. The list below is today's.
+        </p>
+      )}
 
       {/* Inside the documents: a passage, cited by revision and place, opens its document. */}
       {canFindPassages && passagesOpen && (
@@ -1917,22 +2054,25 @@ export function Documents() {
         </div>
       )}
 
-      {!!replaceEntry && (
+      {replacing && (
         <AddDocumentDialog
           open
           onOpenChange={(v) => {
-            if (!v) setReplaceEntry(null);
+            if (!v) setReplacing(null);
           }}
-          identity={placeOf(replaceEntry)}
+          identity={placeOf(replacing.entry)}
           onAdded={reloadAfterWrite}
           replaceMode={{
-            sourceUri: replaceEntry.source_uri,
-            title: replaceEntry.title,
-            description: replaceEntry.description,
-            tags: replaceEntry.tags,
-            sourceLink: replaceEntry.source_link,
-            sourceModifiedAt: replaceEntry.source_modified_at,
+            sourceUri: replacing.entry.source_uri,
+            listedAt: replacing.entry.ingested_at,
+            live: replacing.live,
+            title: replacing.entry.title,
+            description: replacing.entry.description,
+            tags: replacing.entry.tags,
+            sourceLink: replacing.entry.source_link,
+            sourceModifiedAt: replacing.entry.source_modified_at,
           }}
+          onReload={(live) => reloadDocument(replacing.entry, live)}
         />
       )}
       <EditDocumentMetadataDialog
@@ -1943,7 +2083,17 @@ export function Documents() {
         identity={editEntry ? placeOf(editEntry) : { org: identity.org, namespace: identity.namespace }}
         entry={editEntry}
         onSaved={reloadAfterWrite}
+        onReload={(live) => editEntry && reloadDocument(editEntry, live)}
       />
+      {deleteConflict && (
+        <WriteConflictDialog
+          title="Not deleted"
+          act="delete"
+          conflict={deleteConflict.conflict}
+          onReload={() => reloadDocument(deleteConflict.entry, !!deleteConflict.conflict.current)}
+          onClose={() => setDeleteConflict(null)}
+        />
+      )}
       {stewardOf && (
         <Suspense fallback={null}>
           <StewardshipDialog
@@ -1951,6 +2101,9 @@ export function Documents() {
             {...placeOf(stewardOf)}
             target={{ kind: "document", uri: stewardOf.source_uri }}
             onClose={() => setStewardOf(null)}
+            // The row's own document, in the place shown: a navigation by address alone
+            // leaves a collection for the header's namespace, which does not hold it.
+            onOpenDocument={() => void onOpen(stewardOf)}
           />
         </Suspense>
       )}
@@ -2158,11 +2311,7 @@ export function Documents() {
                   type="secondary"
                   htmlType="button"
                   iconLeft="refresh"
-                  onClick={() => {
-                    const r = previewEntry;
-                    closePreview();
-                    setReplaceEntry(r);
-                  }}
+                  onClick={() => replaceFromPreview(previewEntry)}
                 >
                   Edit content
                 </Button>
@@ -2266,10 +2415,7 @@ export function Documents() {
                     htmlType="button"
                     iconLeft="refresh"
                     className="mt-4"
-                    onClick={() => {
-                      closePreview();
-                      setReplaceEntry(previewEntry);
-                    }}
+                    onClick={() => replaceFromPreview(previewEntry)}
                   >
                     Re-upload
                   </Button>
@@ -2394,6 +2540,8 @@ interface DocRowActions {
   /** Who answers for the document: a read every reader of the row can make. */
   steward: (r: KnowledgeEntry) => void;
   remove: (r: KnowledgeEntry) => void;
+  /** Exclude a source's copy from its source. */
+  exclude: (r: KnowledgeEntry) => void;
   move: (r: KnowledgeEntry, action?: "add-to-collection") => void;
   /** Selection, for the bulk writes, by the row's key; a row whose writes are unavailable has none. */
   toggle: (key: string, range?: boolean) => void;
@@ -2541,6 +2689,18 @@ const DocRow = memo(function DocRow({
         );
       },
     },
+    // Only a source's copy: a delete of one is undone by the next sync, an exclusion is not.
+    ...(sourceOfTags(r.tags)
+      ? [
+          {
+            label: EXCLUDE_FROM_SOURCE,
+            icon: "line-in-circle",
+            danger: true,
+            reason: writeReason,
+            onSelect: () => actions.exclude(r),
+          } satisfies RowMenuItem,
+        ]
+      : []),
     { label: "Delete", icon: "trash", danger: true, reason: writeReason, onSelect: () => remove(r) },
   ];
   return (

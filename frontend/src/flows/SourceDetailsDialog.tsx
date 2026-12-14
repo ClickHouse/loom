@@ -1,25 +1,55 @@
-import { useState } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { inspectKnowledgeSource } from "../api/knowledgeSources";
 import {
+  absentHeldLine,
   accessRuleWords,
+  ASSIGNED_ROWS,
+  copiesWithheld,
   detailsHidden,
+  DOCUMENTS_IN_LIBRARY,
   evidenceWords,
+  EXCLUDE,
+  EXCLUDED_HEADING,
+  excludeConfirm,
+  excludeLabel,
+  exclusionRefusal,
+  EXCLUSIONS_UNREADABLE_LINE,
+  exclusionsUnreadable,
+  hasExclusionList,
   isAssignedSource,
   isWorkerSource,
   kindLabel,
+  LAST_FULL_LISTING,
+  LET_BACK_IN,
+  letInConfirm,
+  letInLabel,
+  NO_DOCUMENT_LIMIT,
+  NONE_EXCLUDED,
+  RETIREMENT_HELD,
+  SHOW_ITS_DOCUMENTS,
+  SIGN_IN_TO_EXCLUDE,
   sourceConfigText,
   sourceItemText,
   syncBadge,
   type KnowledgeSourceDetail,
   type PlaceNoun,
+  type SourceCaller,
 } from "../lib/knowledgeSources";
 import { humanizeError } from "../lib/errorWords";
+import { fmtInt } from "../lib/format";
 import { useAbortableEffect } from "../lib/hooks";
+import { sendExclusion, type ExclusionAction } from "../lib/sourceExclusion";
+import { useStore } from "../lib/state";
+import { MORE_SHOWN, useShowMore } from "../lib/useShowMore";
 import { NameBadge } from "../components/AgentBadge";
+import { confirmAction } from "../components/ConfirmDialog";
+import { CopyButton } from "../components/CopyButton";
+import { BusyButton } from "../components/ui/BusyButton";
 import { Modal, ModalFooter } from "../components/ui/Modal";
-import { Alert, ListTime, Loading, MetaList, MetaRow, SectionHeading } from "../components/ui";
+import { Alert, ListTime, Loading, MetaList, MetaRow, SectionHeading, Unavailable } from "../components/ui";
+import { heldWords } from "../views/admin/ProposalChecksCell";
 
 const UNAVAILABLE = "Not available to you";
 const WORKER = "Not shown for worker sources";
@@ -28,13 +58,63 @@ const WORKER = "Not shown for worker sources";
 const UNVERIFIED = "Your access to this source could not be verified";
 const OWNER_LIVE = "As its owner you also get live results from the provider in your own searches.";
 
+/** A long list drawn a step at a time (`useShowMore`). The last press removes the button,
+ *  and the first row it added takes the focus. */
+function CutList<T>({
+  items,
+  keyOf,
+  className,
+  rowClassName,
+  children,
+}: {
+  items: T[];
+  keyOf: (item: T) => string;
+  className?: string;
+  rowClassName?: string;
+  children: (item: T) => ReactNode;
+}) {
+  const more = useShowMore(items, MORE_SHOWN, {
+    key: keyOf,
+    rows: (ul) =>
+      [...(ul?.querySelectorAll<HTMLLIElement>(":scope > li") ?? [])].map((li) => [li.dataset.key ?? "", li]),
+  });
+  return (
+    <>
+      <ul ref={more.list} className={className}>
+        {more.shown.map((item) => (
+          <li key={keyOf(item)} data-key={keyOf(item)} tabIndex={-1} className={rowClassName}>
+            {children(item)}
+          </li>
+        ))}
+      </ul>
+      {more.moreLabel && (
+        <Button type="secondary" htmlType="button" className="mt-1" onClick={more.showMore}>
+          {more.moreLabel}
+        </Button>
+      )}
+    </>
+  );
+}
+
+/** A button's key among the dialog's exclusion buttons: what it does and to which address. */
+function buttonKey(action: ExclusionAction, uri: string): string {
+  return `${action}:${uri}`;
+}
+
 /** One document source as knowledge.source.inspect answers it: its settings, who reads
- *  its copies as the server states it, its last sync and the documents it wrote. */
+ *  its copies as the server states it, its last sync, the documents it wrote and the
+ *  documents its exclusion list keeps out. A source assigned to a worker subject shows
+ *  who syncs it, what it reads and where its copies are stored. Where the source keeps an
+ *  exclusion list, a listed document is excluded and an excluded one let back in: each
+ *  change is confirmed, sent once, and moves the row in place without a second read. */
 export function SourceDetailsDialog({
   org,
   namespace,
   name,
   noun,
+  caller,
+  onChanged,
+  onShowDocuments,
   onClose,
 }: {
   org: string;
@@ -42,6 +122,13 @@ export function SourceDetailsDialog({
   name: string;
   /** What the copy calls the place the source lives on. */
   noun: PlaceNoun;
+  /** Who looks at the source: decides which exclusion buttons carry a reason. */
+  caller: SourceCaller;
+  /** The server took a change of the exclusion list. */
+  onChanged: () => void;
+  /** Lists an assigned source's documents where the dialog was opened; absent where no
+   *  list of them is on the page. */
+  onShowDocuments?: (source: string) => void;
   onClose: () => void;
 }) {
   const [detail, setDetail] = useState<KnowledgeSourceDetail | null>(null);
@@ -54,14 +141,33 @@ export function SourceDetailsDialog({
     },
     [org, namespace, name],
   );
+  const expired = useStore((s) => s.sessionExpired);
+  // The exclusion button whose call is in flight; every other one waits for it.
+  const [pending, setPending] = useState<string | null>(null);
+  // Whether the server took a change of the list since the details opened.
+  const [written, setWritten] = useState(false);
+  // Where the focus goes once the lists are drawn again after a change: an exclusion
+  // button by its key, or the Excluded heading for null.
+  const [focusTo, setFocusTo] = useState<{ key: string | null } | null>(null);
+  const buttons = useRef(new Map<string, HTMLButtonElement>());
+  const excludedId = useId();
+  useEffect(() => {
+    if (!focusTo) return;
+    const button = focusTo.key ? buttons.current.get(focusTo.key) : undefined;
+    (button ?? document.getElementById(excludedId))?.focus();
+  }, [focusTo, excludedId]);
+  // "Show its documents" closed the dialog: the page that lists them takes the focus.
+  const toLibrary = useRef(false);
   const okTurn = detail?.sync.status === "ok";
-  // The server shows a connected source's details only to its verified owner, and a
-  // worker source's to nobody.
+  // The server shows a connected source's details only to its verified owner, a source
+  // worker's registration's to nobody, and an assigned source's to every reader of its
+  // namespace.
   const worker = !!detail && isWorkerSource(detail);
-  const hidden = !!detail && (detailsHidden(detail) || worker);
+  const assigned = !!detail && isAssignedSource(detail);
+  const hidden = !!detail && !assigned && (detailsHidden(detail) || worker);
   const unavailable = worker ? WORKER : detail?.owned_by_caller ? UNVERIFIED : UNAVAILABLE;
   // A source worker's registration reads selected resources, live or from a copy.
-  const rule = accessRuleWords(detail?.access_rule, noun, worker && !!detail && !isAssignedSource(detail));
+  const rule = accessRuleWords(detail?.access_rule, noun, worker && !assigned);
   const evidence = detail ? evidenceWords(detail) : null;
   // The provider answers a connected source's owner live only when the server verified
   // them and the source is served, which is when the provider's permissions decide who
@@ -69,8 +175,87 @@ export function SourceDetailsDialog({
   const ownerLive =
     !hidden && detail?.credential_mode === "connected" && detail.owned_by_caller === true && rule.token !== "";
   const copies = [rule.copy, rule.later].filter(Boolean);
+  // The files a required regression suite holds, as the server listed them to this caller;
+  // a source whose copies are in a mirror, and an older server, answer none.
+  const held = detail?.sync.checks_held ?? [];
+  const heldTotal = detail?.sync.checks_held_total ?? 0;
+  // A mirrored source and a source worker's registration keep no exclusion list, and an
+  // older server answers none: no exclusion control is drawn for any of them.
+  const exclusions = detail && hasExclusionList(detail) ? detail.exclusions : undefined;
+  // The server answers an unreadable list as an empty one: it is never shown as empty. A
+  // change the server took wrote the list again, so it reads from then on, whatever the
+  // sync block read when the details opened says.
+  const unreadable =
+    !written && !!detail && !!exclusions && exclusions.length === 0 && exclusionsUnreadable(detail.sync);
+  // Why this caller's exclusion buttons send nothing; null when they do.
+  const reason = detail ? (exclusionRefusal(detail, caller, noun) ?? (expired ? SIGN_IN_TO_EXCLUDE : null)) : null;
+  // An assigned source's copies are withheld: its badge says so, as its list row does.
+  const withheld = assigned && detail ? copiesWithheld(detail.sync, detail.created_at) : "";
+
+  const change = async (action: ExclusionAction, uri: string, title: string) => {
+    if (!detail || pending) return;
+    const asked = action === "exclude" ? excludeConfirm(name, title) : letInConfirm(name, title);
+    if (!(await confirmAction(asked))) return;
+    setPending(buttonKey(action, uri));
+    const done = await sendExclusion({ org, namespace }, name, { source_uri: uri, title }, action);
+    setPending(null);
+    if (!done) return;
+    setWritten(true);
+    // The lists are changed in place, as the server changed them: the dialog reads
+    // nothing again. The focus goes to the row that followed, else to the heading.
+    const rows = action === "exclude" ? detail.documents : (detail.exclusions ?? []);
+    const next = rows[rows.findIndex((row) => row.source_uri === uri) + 1];
+    setDetail((d) => {
+      if (!d) return d;
+      const listed = d.exclusions ?? [];
+      if (action === "let-in") return { ...d, exclusions: listed.filter((e) => e.source_uri !== uri) };
+      const doc = d.documents.find((x) => x.source_uri === uri);
+      // The server keeps an entry it already holds for the address.
+      const entry = { source_uri: uri, document_id: doc?.document_id || uri, title: doc?.title ?? "" };
+      return {
+        ...d,
+        documents: d.documents.filter((x) => x.source_uri !== uri),
+        exclusions: listed.some((e) => e.source_uri === uri) ? listed : [...listed, entry],
+      };
+    });
+    setFocusTo({ key: next ? buttonKey(action, next.source_uri) : null });
+    onChanged();
+  };
+  const changeButton = (action: ExclusionAction, uri: string, title: string) => {
+    const key = buttonKey(action, uri);
+    return (
+      <Unavailable reason={reason}>
+        <BusyButton
+          ref={(el) => {
+            if (el) buttons.current.set(key, el);
+            else buttons.current.delete(key);
+          }}
+          type="secondary"
+          htmlType="button"
+          className="shrink-0"
+          aria-label={action === "exclude" ? excludeLabel(title) : letInLabel(title)}
+          busy={pending === key}
+          disabled={pending !== null && pending !== key}
+          onClick={() => void change(action, uri, title)}
+        >
+          {action === "exclude" ? EXCLUDE : LET_BACK_IN}
+        </BusyButton>
+      </Unavailable>
+    );
+  };
+
   return (
-    <Modal open onOpenChange={(v) => !v && onClose()} title={name} className="w-full max-w-[640px]">
+    <Modal
+      open
+      onOpenChange={(v) => !v && onClose()}
+      title={name}
+      className="w-full max-w-[640px]"
+      onCloseAutoFocus={(event) => {
+        if (!toLibrary.current) return;
+        event.preventDefault();
+        onShowDocuments?.(name);
+      }}
+    >
       {!!error && <Alert role="alert" state="danger" text={humanizeError(error, { read: true })} />}
       {!error && detail === null && <Loading label="Loading the source" />}
       {detail && (
@@ -105,8 +290,37 @@ export function SourceDetailsDialog({
               </MetaRow>
             )}
             {/* What it reads: its items; a recording source's config, or an older
-                server's, which answers no items. */}
-            {hidden ? (
+                server's, which answers no items. An assigned source: who syncs it, with
+                which reader, what it reads and keeps at most, who assigned it, and the
+                start of the address of each copy. Its items carry an id and no type. */}
+            {assigned ? (
+              <>
+                <MetaRow label={ASSIGNED_ROWS.worker}>
+                  <NameBadge name={detail.worker_subject ?? ""} quiet />
+                </MetaRow>
+                <MetaRow label={ASSIGNED_ROWS.reader}>{detail.reader}</MetaRow>
+                <MetaRow label={ASSIGNED_ROWS.reads} mono>
+                  <CutList
+                    items={(detail.items ?? []).map((item) => String(item.id ?? ""))}
+                    keyOf={(id) => id}
+                    rowClassName="break-all"
+                  >
+                    {(id) => id}
+                  </CutList>
+                </MetaRow>
+                <MetaRow label={ASSIGNED_ROWS.limit}>
+                  {detail.max_documents ? fmtInt(detail.max_documents) : NO_DOCUMENT_LIMIT}
+                </MetaRow>
+                <MetaRow label={ASSIGNED_ROWS.manager}>
+                  <NameBadge name={detail.managed_by ?? ""} quiet />
+                </MetaRow>
+                {!!detail.uri_prefix && (
+                  <MetaRow label={ASSIGNED_ROWS.prefix} mono className="break-all">
+                    {detail.uri_prefix}
+                  </MetaRow>
+                )}
+              </>
+            ) : hidden ? (
               <MetaRow label="Reads">{unavailable}</MetaRow>
             ) : detail.items?.length ? (
               <MetaRow label="Reads" mono>
@@ -129,7 +343,7 @@ export function SourceDetailsDialog({
                 <NameBadge name={detail.owner_subject} quiet />
               </MetaRow>
             )}
-            <MetaRow label="Added by">{hidden ? unavailable : detail.created_by || "—"}</MetaRow>
+            {!assigned && <MetaRow label="Added by">{hidden ? unavailable : detail.created_by || "—"}</MetaRow>}
             <MetaRow label="Last sync">
               {hidden && unavailable}
               {!hidden && detail.sync.last_synced_at && (
@@ -138,8 +352,20 @@ export function SourceDetailsDialog({
                   {" · "}
                 </>
               )}
-              {!hidden && syncBadge(detail.sync, detail.credential_mode).text}
+              {!hidden && syncBadge(detail.sync, detail.credential_mode, detail.max_documents, withheld).text}
             </MetaRow>
+            {/* An assigned source's sync block is answered to every reader of the namespace,
+                so the row does not follow `hidden`. */}
+            {(detail.sync.absent_held ?? 0) > 0 && (
+              <MetaRow label={RETIREMENT_HELD} tone="warn">
+                <div>{absentHeldLine(detail.sync)}</div>
+                {detail.sync.last_full_at && (
+                  <div>
+                    {LAST_FULL_LISTING} <ListTime time={detail.sync.last_full_at} />
+                  </div>
+                )}
+              </MetaRow>
+            )}
             {/* A failed turn's error, or why an ok turn stopped early. */}
             {detail.sync.error && (
               <MetaRow label={okTurn ? "Note" : "Error"} tone={okTurn ? undefined : "danger"}>
@@ -147,9 +373,71 @@ export function SourceDetailsDialog({
               </MetaRow>
             )}
           </MetaList>
+          {heldTotal > 0 && (
+            <section>
+              <SectionHeading label="Held by a required regression suite" level={3} count={heldTotal} />
+              <p className="text-sm text-text-muted">
+                These files changed at the source and wait for passing results. The stored revision of each stays
+                served.
+              </p>
+              <ul className="mt-1 max-h-64 overflow-y-auto divide-y divide-border">
+                {held.map((h) => {
+                  const words = heldWords(h);
+                  return (
+                    <li key={h.source_uri} className="space-y-1 py-1.5 text-xs">
+                      <div className="break-all font-mono">{h.source_uri}</div>
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                        <span>
+                          Suite <span className="break-all font-mono">{h.suite}</span>, revision {fmtInt(h.revision)}
+                        </span>
+                        {words && <Badge text={words.text} state={words.state} size="sm" ellipsisContent={false} />}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-x-2 gap-y-1">
+                        <span className="break-all font-mono">{h.content_sha256}</span>
+                        <CopyButton
+                          text={h.content_sha256}
+                          label="Copy hash"
+                          ariaLabel={`Copy hash of ${h.source_uri}`}
+                          className="shrink-0"
+                        />
+                      </div>
+                    </li>
+                  );
+                })}
+              </ul>
+              {heldTotal > held.length && (
+                <p className="mt-1 text-xs text-text-muted">and {fmtInt(heldTotal - held.length)} more</p>
+              )}
+              <p className="mt-1 text-xs text-text-muted">
+                An administrator of the namespace records passing results for a hash from a runner, under the document's
+                address; the next sync writes the file.
+              </p>
+            </section>
+          )}
           <section>
-            <SectionHeading label="Documents" level={3} count={hidden ? undefined : detail.documents.length} />
-            {hidden ? (
+            <SectionHeading
+              label="Documents"
+              level={3}
+              count={hidden || assigned ? undefined : detail.documents.length}
+            />
+            {assigned && onShowDocuments ? (
+              // The server lists an assigned source's documents in no answer of its
+              // details: the page that opened the dialog lists them.
+              <>
+                <p className="text-sm text-text-muted">{DOCUMENTS_IN_LIBRARY}</p>
+                <Button
+                  type="secondary"
+                  htmlType="button"
+                  className="mt-1"
+                  onClick={() => {
+                    toLibrary.current = true;
+                    onClose();
+                  }}
+                >
+                  {SHOW_ITS_DOCUMENTS}
+                </Button>
+              </>
+            ) : hidden || assigned ? (
               <p className="text-sm text-text-muted">
                 {worker
                   ? "A worker source's documents are not shown."
@@ -165,11 +453,45 @@ export function SourceDetailsDialog({
                   <li key={d.source_uri} className="flex items-center gap-2 py-1.5 text-xs">
                     <span className="min-w-0 flex-1 truncate">{d.title || d.source_uri}</span>
                     <ListTime time={d.ingested_at} quiet />
+                    {exclusions && changeButton("exclude", d.source_uri, d.title || d.source_uri)}
                   </li>
                 ))}
               </ul>
             )}
           </section>
+          {exclusions && (
+            <section>
+              <SectionHeading
+                label={EXCLUDED_HEADING}
+                level={3}
+                count={unreadable ? undefined : exclusions.length}
+                id={excludedId}
+                focusable
+              />
+              {unreadable ? (
+                <p className="text-sm text-text-muted">{EXCLUSIONS_UNREADABLE_LINE}</p>
+              ) : exclusions.length === 0 ? (
+                <p className="text-sm text-text-muted">{NONE_EXCLUDED}</p>
+              ) : (
+                <CutList
+                  items={exclusions}
+                  keyOf={(e) => e.source_uri}
+                  className="mt-1 max-h-64 overflow-y-auto divide-y divide-border"
+                  rowClassName="flex items-center gap-2 py-1.5 text-xs"
+                >
+                  {(e) => (
+                    <>
+                      <span className="min-w-0 flex-1">
+                        <span className="block break-words">{e.title || e.document_id}</span>
+                        {e.title && <span className="block break-all font-mono text-text-muted">{e.document_id}</span>}
+                      </span>
+                      {changeButton("let-in", e.source_uri, e.title || e.document_id)}
+                    </>
+                  )}
+                </CutList>
+              )}
+            </section>
+          )}
         </div>
       )}
       <ModalFooter>

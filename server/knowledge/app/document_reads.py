@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from contextlib import nullcontext
+from contextlib import nullcontext, suppress
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, cast
@@ -19,7 +19,11 @@ from server.core.cursors import (
     encode_cursor,
 )
 from server.core.diagnostics import private_work
-from server.core.errors import CursorOrderChangedError, ValidationError
+from server.core.errors import (
+    CursorOrderChangedError,
+    PastTimeUnsupportedError,
+    ValidationError,
+)
 from server.core.tag_sql import list_tag_filter
 from server.embedding import get_embedder
 from server.knowledge.api.models_knowledge import (
@@ -29,21 +33,24 @@ from server.knowledge.api.models_knowledge import (
     KnowledgeListOutput,
     KnowledgeOutlineInput,
     KnowledgeOutlineOutput,
+    LineRange,
     _KnowledgeListEntry,
     _OutlineEntry,
 )
-from server.knowledge.app import copy_freshness, pg_serving, source_publication
+from server.knowledge.app import anchor_views, copy_freshness, pg_serving, source_publication
 from server.knowledge.app.readable import readable_namespaces
 from server.knowledge.app.source_access import ReadPlan
 from server.knowledge.app.source_corpus import LostCorpus, Proofs
 from server.knowledge.app.source_list_proofs import ListProofs
-from server.knowledge.domain import list_order, source_fields
+from server.knowledge.domain import doc_lines, list_filters, list_order, source_fields
 from server.knowledge.domain.chunk_metadata import read_structure
 from server.knowledge.domain.chunking import Chunk
 from server.knowledge.domain.date_range import date_range
 from server.knowledge.domain.document_access import public_tags
+from server.knowledge.domain.frontmatter import read_frontmatter
 from server.knowledge.domain.list_order import Position
 from server.knowledge.domain.sources import json_object
+from server.knowledge.store import document_parses
 from server.memory.app.read_receipts import note_document
 from server.operations.read_projection import resolve as _resolve_projection
 
@@ -52,10 +59,11 @@ if TYPE_CHECKING:
     from server.memory.domain.corpus_synthesis import CorpusChunk
 
 _LIST_ALWAYS = frozenset({"namespace", "source_uri"})
-# A link or a date the document has comes with its list row whatever `fields` names: a
-# reader that asked for one by name would get a 422 from a replica still on a build
-# without it. A projected row of a document without one carries no key for it.
-_LIST_WHEN_SET = ("source_link", "source_modified_at")
+# A link, a date, anchor warnings and the properties come with a list row whatever
+# `fields` names: a reader that asked for one by name would get a 422 from a replica still
+# on a build without it. A projected row carries no key for one that is None or a count of
+# 0; `properties` is `{}`, not None, for a document parsed with no property.
+_LIST_WHEN_SET = ("source_link", "source_modified_at", "anchor_warnings", "properties")
 
 
 async def document_tally(org: str, namespace: str) -> tuple[int, datetime | None]:
@@ -75,15 +83,14 @@ async def has_shared_document(org: str, namespace: str) -> bool:
 async def document_heads(
     org: str, namespace: str, source_uris: list[str]
 ) -> dict[str, DocumentHead]:
-    """Each live document's row version, stored `content_sha256` and user, read where
-    its last write is and without its title or text; a source with no live document is
-    absent, and so is a copy of an assigned source nobody verified within the bound."""
-    from server.core.ch import own_write_reads
+    """Each live document's row version, stored `content_sha256`, user and revision,
+    read where its last write is and without its title or text; a source with no live
+    document is absent, and so is a copy of an assigned source nobody verified within
+    the bound."""
     from server.knowledge.store import documents as documents_repo
 
     served = await copy_freshness.served(org, namespace, source_uris)
-    with own_write_reads():
-        return await documents_repo.document_heads(org, namespace, served)
+    return await documents_repo.document_heads(org, namespace, served, own_write=True)
 
 
 async def document_counts(org: str, namespaces: list[str]) -> dict[str, int]:
@@ -131,11 +138,12 @@ async def resolve_list(input: KnowledgeListInput) -> ListRequest:
 @dataclass(frozen=True)
 class _ListRenderer:
     request: ListRequest
+    parsed: document_parses.PageParses = field(default_factory=document_parses.PageParses)
 
     def render(
         self, ordinary: list[DocumentListRow], mirrored: list[DocumentListRow]
     ) -> KnowledgeListOutput:
-        return _list_output(self.selected(ordinary, mirrored), self.request)
+        return _list_output(self.selected(ordinary, mirrored), self.request, self.parsed)
 
     def selected(
         self, ordinary: list[DocumentListRow], mirrored: list[DocumentListRow]
@@ -203,9 +211,31 @@ class CheckedList:
 
 
 async def handle_knowledge_list(input: KnowledgeListInput) -> KnowledgeListOutput:
+    fault = list_filters.combination_fault(_set_fields(input))
+    if fault is not None:
+        raise ValidationError(
+            list_filters.combination_message(*fault),
+            reason="filter_combination",
+            fields=list(fault),
+        )
+    if input.delimiter is not None:
+        from server.knowledge.app import list_directory
+
+        return await list_directory.list_directory(input)
     checked = await checked_knowledge_list(input)
     source_publication.retain(checked.proofs)
     return checked.output
+
+
+def _set_fields(input: KnowledgeListInput) -> frozenset[str]:
+    """The request's fields that hold a value other than their default: an `order` sent
+    as the default is not a filter."""
+    fields = type(input).model_fields
+    return frozenset(
+        name
+        for name in input.model_fields_set
+        if getattr(input, name) != fields[name].get_default(call_default_factory=True)
+    )
 
 
 async def checked_knowledge_list(input: KnowledgeListInput) -> CheckedList:
@@ -241,7 +271,9 @@ async def run_checked_list(request: ListRequest, plan: ReadPlan) -> CheckedList:
                 cursor=request.cursor,
                 limit=input.limit + 1,
                 exclude=withheld.sql,
+                property_equals=input.property_equals,
             )
+            parsed = await list_parses(input.org, ordinary)
         proofs = None
         mirrored = []
         if plan.marked:
@@ -250,7 +282,7 @@ async def run_checked_list(request: ListRequest, plan: ReadPlan) -> CheckedList:
             )
             mirrored = listing.rows
             proofs = listing.proofs if listing.proofs.mirrored else None
-        renderer = _ListRenderer(request)
+        renderer = _ListRenderer(request, parsed)
         if proofs is not None:
             mirrored_rows = {id(row) for row in mirrored}
             proofs = proofs.selected(
@@ -273,11 +305,34 @@ async def run_checked_list(request: ListRequest, plan: ReadPlan) -> CheckedList:
         return CheckedList(output, proofs, plan.marked, renderer, ordinary, lost=lost)
 
 
-def _list_output(raw_rows: list[DocumentListRow], request: ListRequest) -> KnowledgeListOutput:
-    input = request.input
-    has_more = len(raw_rows) > input.limit
-    page = raw_rows[: input.limit]
+async def list_parses(org: str, rows: list[DocumentListRow]) -> document_parses.PageParses:
+    """What the parse records of the live rows of `rows` add to them, read whatever
+    `fields` names (`_LIST_WHEN_SET`): the anchor warning counts, of the warnings each
+    outline serves the caller, and the properties."""
+    live = [r for r in rows if r["superseded_at"] is None]
+    heads = {(r["namespace"], r["source_uri"]): (r["content_sha256"], r["version"]) for r in live}
+    parsed = await document_parses.page_parses(org, heads, warnings=True)
+    return await anchor_views.warning_counts(org, parsed)
 
+
+def _list_output(
+    raw_rows: list[DocumentListRow], request: ListRequest, parsed: document_parses.PageParses
+) -> KnowledgeListOutput:
+    input = request.input
+    page = raw_rows[: input.limit]
+    next_cursor = (
+        _list_cursor(page[-1], input.org, list(request.namespaces), input.order)
+        if page and len(raw_rows) > input.limit
+        else None
+    )
+    return KnowledgeListOutput(rows=list_entries(page, input, parsed), next_cursor=next_cursor)
+
+
+def list_entries(
+    page: list[DocumentListRow], input: KnowledgeListInput, parsed: document_parses.PageParses
+) -> list[_KnowledgeListEntry]:
+    """The answer rows of `page`, in its order, each kept to the fields `input` names,
+    with what `parsed` (`list_parses`) adds to them."""
     served = [source_fields.served(r.get("source_link"), r.get("source_modified_at")) for r in page]
     rows = [
         _KnowledgeListEntry(
@@ -296,20 +351,17 @@ def _list_output(raw_rows: list[DocumentListRow], request: ListRequest) -> Knowl
             content_preview=(r.get("content_preview") or "").strip(),
             source_link=link,
             source_modified_at=date,
+            anchor_warnings=parsed.anchor_warnings.get((r["namespace"], r["source_uri"]), 0),
+            properties=parsed.properties.get((r["namespace"], r["source_uri"])),
         )
         for r, (link, date) in zip(page, served, strict=True)
     ]
-    next_cursor = (
-        _list_cursor(page[-1], input.org, list(request.namespaces), input.order)
-        if rows and has_more
-        else None
-    )
     # The caller's field whitelist, resolved once.
     keep = _resolve_projection(_KnowledgeListEntry, input.fields, always=_LIST_ALWAYS)
     if keep is not None:
         for e in rows:
-            e._projection = keep | {f for f in _LIST_WHEN_SET if getattr(e, f) is not None}
-    return KnowledgeListOutput(rows=rows, next_cursor=next_cursor)
+            e._projection = keep | {f for f in _LIST_WHEN_SET if getattr(e, f) not in (None, 0)}
+    return rows
 
 
 def _list_cursor(
@@ -350,6 +402,15 @@ def _list_position(
         raise
 
 
+def time_cursor_reads(cursor: str, org: str, namespaces: list[str]) -> bool:
+    """Whether `cursor` is one of a list by time, in either order, of these namespaces."""
+    for order in ("ingested", "recent"):
+        with suppress(ValidationError):
+            _read_cursor(cursor, org, namespaces, order)
+            return True
+    return False
+
+
 def _read_cursor(cursor: str, org: str, namespaces: list[str], order: str) -> Position:
     if order == "ingested" and len(namespaces) == 1:
         at, uri = decode_cursor(cursor)
@@ -381,12 +442,19 @@ async def handle_knowledge_outline(input: KnowledgeOutlineInput) -> KnowledgeOut
         with own_write_reads():
             doc = await documents_repo.get_one(input.org, input.namespace, input.source_uri)
     if doc is not None:
-        listed = await knowledge_repo.list_for_doc(
-            input.org, input.namespace, input.source_uri, embedding_model=get_embedder().model_name
+        listed, anchors = await asyncio.gather(
+            knowledge_repo.list_for_doc(
+                input.org,
+                input.namespace,
+                input.source_uri,
+                embedding_model=get_embedder().model_name,
+            ),
+            anchor_views.read(doc),
         )
         rows, _ = await pg_serving.keep_served(input.org, listed)
         chunks = [_outline_chunk(r.chunk_idx, r.content, r.chunk_metadata) for r in rows]
-        return _outline_output(input, doc.title or "", chunks)
+        output = _outline_output(input, doc.title or "", chunks)
+        return await anchor_views.outline(output, doc, chunks, anchors)
     if not plan.marked:
         return KnowledgeOutlineOutput(found=False, source_uri=input.source_uri)
     checked = await source_documents.get(plan, input.namespace, input.source_uri)
@@ -470,12 +538,17 @@ def _outline_output(
 
 
 async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
-    """Fetch an ordinary document or one current, admitted source copy; with
-    `known_as_of` or `revision`, the namespace's own document as recorded then
-    (`past_time.get_past`)."""
+    """Fetch an ordinary document or one current, admitted source copy, whole or the
+    `lines` asked; with `known_as_of` or `revision`, the namespace's own document as
+    recorded then (`past_time.get_past`)."""
     from server.knowledge.app import past_time, source_access, source_documents
 
-    if input.known_as_of is not None or input.revision is not None:
+    past = input.known_as_of is not None or input.revision is not None
+    if input.lines is not None:
+        if past:
+            raise PastTimeUnsupportedError(doc_lines.LINES_PAST_TIME)
+        doc_lines.check_range(input.lines.start, input.lines.end)
+    if past:
         return await past_time.get_past(input)
     plan = await source_access.prepare(input.org, [input.namespace])
     row = await _ordinary_get_row(input)
@@ -485,12 +558,15 @@ async def handle_knowledge_get(input: KnowledgeGetInput) -> KnowledgeGetOutput:
             note_document(
                 input.namespace, input.source_uri, revision=row.revision, doc_version=row.version
             )
-        return _get_output(row, input.source_uri)
+        return _get_output(row, input.source_uri, lines=input.lines)
     checked = await source_documents.get(plan, input.namespace, input.source_uri)
     if checked is not None:
         source_publication.retain_document(plan, checked)
     return _get_output(
-        checked.row if checked else None, input.source_uri, mirrored=checked is not None
+        checked.row if checked else None,
+        input.source_uri,
+        mirrored=checked is not None,
+        lines=input.lines,
     )
 
 
@@ -565,25 +641,33 @@ async def _ordinary_get_row(input: KnowledgeGetInput) -> DocumentRow | None:
     """The namespace's own document at the address; None for an address that holds
     nothing, and for a copy of an assigned source nobody verified within the bound,
     which is not read."""
-    from server.core.ch import own_write_reads
     from server.knowledge.store import documents as documents_repo
 
     if await copy_freshness.hidden(input.org, input.namespace, input.source_uri):
         return None
-    with own_write_reads():  # a get right after an add must see it
-        return await documents_repo.get_one(
-            input.org,
-            input.namespace,
-            input.source_uri,
-            include_superseded=input.include_superseded,
-        )
+    # A get right after an add must see it.
+    return await documents_repo.get_one(
+        input.org,
+        input.namespace,
+        input.source_uri,
+        include_superseded=input.include_superseded,
+        own_write=True,
+    )
 
 
 def _get_output(
-    row: DocumentRow | None, source_uri: str, *, mirrored: bool = False
+    row: DocumentRow | None,
+    source_uri: str,
+    *,
+    mirrored: bool = False,
+    lines: LineRange | None = None,
 ) -> KnowledgeGetOutput:
     if row is None:
         return KnowledgeGetOutput(found=False, source_uri=source_uri)
+    content = row.content
+    line_count: int | None = None
+    if lines is not None:
+        content, line_count = doc_lines.select_lines(row.content, lines.start, lines.end)
     metadata = json_object(row.metadata)
     link, date = source_fields.served(
         metadata.get(source_fields.LINK_KEY), metadata.get(source_fields.DATE_KEY)
@@ -592,7 +676,10 @@ def _get_output(
         found=True,
         source_uri=source_uri,
         title=row.title,
-        content=row.content,
+        description=row.description,
+        content=content,
+        line_count=line_count,
+        properties=None if mirrored else dict(read_frontmatter(row.content).properties),
         tags=public_tags(row.tags) if mirrored else row.tags,
         metadata=metadata,
         ingested_at=row.ingested_at,

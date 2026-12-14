@@ -17,6 +17,8 @@ interface Window {
   /** Whether the assistant panel's chat is set up; missing reads as on. */
   __LOOM_ASSISTANT?: boolean;
   __LOOM_SSO?: boolean;
+  /** The org of the org host the page is on; '' on the deployment's own host. */
+  __LOOM_HOST_ORG?: string;
   __LOOM_DEFAULT_NAMESPACE?: string;
   /** With auth off: the single user's subject and org, the ones every call without a token acts as. */
   __LOOM_AUTH_OFF_SUBJECT?: string;

@@ -135,29 +135,39 @@ empty, so an install without one refuses to start. The cell's name and the route
 are set per cell ([attaching a cell](cell-attach.md)). A ClickHouse-only deployment that
 holds many orgs with no router ([with no router](../architecture/cells.md#with-no-router))
 takes the overlay over the EKS one alone and names its bucket the same way; the router's
-limit, the Postgres parameter and payload clearing below do not apply to it.
+limit, the Postgres parameter, payload clearing and the extractor's and the embedding
+worker's sizes below do not apply to it.
 
-ClickHouse advises keeping a table under about 1,000 partitions, and the tables that
-partition by org (`namespaces`, `user_state`, `namespace_grants` and the rest) hold one
-partition an org. `chunk_vectors` partitions by namespace too, so
-`knowledge_vector_index_max_namespaces_per_org: 1` keeps it at one partition an org;
-`memory_vectors` holds no partition while `memory_vector_index_max_namespaces_per_org`
-keeps its default, 0 ([partitioning](../architecture/clickhouse.md#partitioning-and-ttl)).
-`shared` and `working_memory` partition by `(org, namespace)`, and no value here bounds
-them: each namespace that holds a row is a partition, so 500 orgs with three namespaces
-that share memory give `shared` 1,500. Watch their partition counts in `system.parts`:
-they pass the advice first where orgs keep many namespaces.
+ClickHouse advises keeping a table under about 1,000 partitions. A cell runs under the
+Postgres authority, and there the runner creates the memory tables and the tables
+`schemas/schema.sql` partitions by tenant (`namespaces`, `user_state`, `shared`,
+`working_memory` and the rest) with no partition key
+([partitioning](../architecture/clickhouse.md#partitioning-and-ttl)). The index tables keep
+their tenant partitions: `knowledge_vector_index_max_namespaces_per_org: 1` keeps
+`chunk_vectors` at one partition an org, and `memory_vectors` holds no partition while
+`memory_vector_index_max_namespaces_per_org` keeps its default, 0.
+
+A ClickHouse-only deployment, and a cell whose ClickHouse already held those tables, keep
+their partitions: one an org in the tables that partition by org, and one for each namespace
+that holds a row in `shared` and `working_memory`. No value here bounds the last two: 500
+orgs with three namespaces that share memory give `shared` 1,500. Watch their partition
+counts in `system.parts`: they pass the advice first where orgs keep many namespaces.
+
+Before the cell takes its first org, load it with document indexes of the size it will hold,
+search them, and run the document half of the [vector index
+check](deployment.md#check-the-vector-indexes-at-cell-scale): every replica's cache must
+hold the cell's document graphs.
 
 Originals go to the bucket, so no ClickHouse backup carries their bytes: the pod role needs
 S3 rights on `document_s3_prefix`, and the bucket versioning with a
 `NoncurrentVersionExpiration` rule ([backup and
 recovery](backup-and-recovery.md#the-portable-dump)). Sign-up stays off, both for
 namespaces and for new orgs: an org a sign-up makes is one no operator chose, and the org
-count is what keeps the tables that partition by org within the advice, on a cell through
-the placement limit below ([storage layout](../architecture/storage-layout.md#cells)).
-`cache.cloneMirrors: false` leaves the git mirrors to the workers pods' claims, so a rollout
-of the web pods loses no clone
-([cache and git mirrors](kubernetes.md#cache-and-git-mirrors)).
+count is what keeps `chunk_vectors` and any table that still partitions by org within the
+advice, on a cell through the placement limit below ([storage
+layout](../architecture/storage-layout.md#cells)). `cache.cloneMirrors: false` leaves the
+git mirrors to the workers pods' claims, so a rollout of the web pods loses no clone ([cache
+and git mirrors](kubernetes.md#cache-and-git-mirrors)).
 
 The overlay keeps `agent_events` and `agent_events_private`, one row per op, for 90 days
 (`retention_agent_events_days`), in both modes. The 90 days are the tables' default, not
@@ -196,6 +206,23 @@ SELECT count() FROM loom.namespaces FINAL WHERE retention_days > 0 OR warm_days 
 
 Under the Postgres memory authority the TTLs read each row's stamps once the
 `retention_backfill` worker has run, and their size does not grow with that count.
+
+Under the Postgres memory authority the overlay also sizes the entity extractor for a cell's
+write rate, through `settingsFileWithPostgres` ([settings file](kubernetes.md#install)):
+passes of 2,000 rows 1 s apart, with up to 32 model calls of 20 values in flight and a 600 s
+deadline (`entity_extract_max_pass_seconds`). A pass sends new groups of values to the model
+in the first half of its deadline, cuts the calls still running at three quarters and writes
+what the finished ones extracted; the rows of a cut call wait for a later pass. It raises
+`default_daily_cost_cap_usd` to $5.00, a namespace's model spend over the last day with
+every model call counted. A pass reads the cap before its calls; the rows of a namespace
+past it wait for a later pass, and a namespace with its own `daily_cost_cap_usd` keeps that
+cap. A ClickHouse-only deployment keeps the defaults: 40 rows a pass 60 s apart, one call at
+a time, and $1.00.
+
+It sizes the embedding worker for re-embedding after a restore: passes of 4,000 stubs back
+to back with four embedding calls in flight, where the defaults embed 100 stubs a pass 5 s
+apart, one call at a time
+([sizing](cell-administration.md#size-a-hosted-cells-re-embedding)).
 
 Two settings are not the chart's. After attach, bound the cell at half of that advice with
 the router operator credential:

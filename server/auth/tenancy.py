@@ -2,13 +2,16 @@
 "The tenancy check and placement").
 
 The transports call `acted_for_and_held` for the org a verified call acts in, before
-anything is written: it checks the subject the token acts for (`authz.check_acted_for`) on
-every deployment, then the cell (`ensure_held`, which passes every org with `LOOM_CELL`
-unset). Only callers with no verified principal (the sign-ups, the agent claim, JIT
-sign-in, the CLI) call `ensure_held` alone, and `authz._check_restricted`, which runs after
-the gate's acted-for check. A route that admits only an org the cell holds (`is_held`)
-and then writes for it calls `check_registry` too. With `LOOM_CELL` set, `ensure_held`
-decides:
+anything is written: it draws the call's write deadline (`server.core.write_deadline`),
+then checks the subject the token acts for (`authz.check_acted_for`) on every deployment,
+then the cell (`ensure_held`). Only callers with no verified principal (the sign-ups, the
+agent claim, JIT sign-in, the CLI) call `ensure_held` alone, and `authz._check_restricted`,
+which runs after the gate's acted-for check. A route that admits only an org the cell
+holds (`is_held`) and then writes for it calls `check_registry` too. A request route that
+calls either alone draws the deadline first itself; the CLI and a worker draw none. With
+`LOOM_CELL` unset, under the ClickHouse authority with auth on, `ensure_held` refuses only
+an org the deployment's own directory suspended (403 `ORG_SUSPENDED`). With `LOOM_CELL`
+set, it decides:
 
 - a principal that may not act in the org (a token of another org) is refused first,
   as the gate would refuse it, so it records, places and learns nothing;
@@ -44,15 +47,18 @@ import time
 from collections.abc import Callable, Coroutine
 from typing import TYPE_CHECKING, Any, NoReturn
 
-from server.core import cell, cell_router, org_registry
+from server.core import cell, cell_router, org_registry, write_deadline
 from server.core.cell import ORG_FREE, TENANCY_ADD
 from server.core.errors import (
     BackendUnavailableError,
     CellFullError,
     DirectoryReconcilingError,
     NotFoundError,
+    OrgDeleteGraceError,
     OrgExistsError,
+    OrgNameRetiredError,
     OrgNotFoundError,
+    OrgNotSuspendedError,
     OrgSuspendedError,
     OwnerClaimSpentError,
     PreconditionFailedError,
@@ -62,7 +68,7 @@ from server.core.errors import (
     caller_text,
 )
 from server.core.logging_config import log_value
-from server.core.ttl_cache import RECENT_USE_S, TtlCache
+from server.core.ttl_cache import TtlCache
 from server.settings import settings
 
 if TYPE_CHECKING:
@@ -76,9 +82,7 @@ _held: set[str] = set()
 # Orgs the router answered are placed in another cell, and where: a placement never
 # changes, so a client calling the wrong cell costs no router call after the first.
 # Past the cap the least recently used is forgotten and asked for again.
-_elsewhere: TtlCache[str, str] = TtlCache(
-    math.inf, name="auth.tenancy_elsewhere", maxsize=10_000, fresh_s=RECENT_USE_S
-)
+_elsewhere: TtlCache[str, str] = TtlCache(math.inf, name="auth.tenancy_elsewhere", maxsize=10_000)
 # Orgs `is_held` read as not held, and when (monotonic): read again after
 # LOOM_TENANCY_MODE_CACHE_S, so a caller acting in another org reads it once a window.
 _not_held: TtlCache[str, float] = TtlCache(
@@ -106,10 +110,13 @@ _RECORD = (
 
 
 def attributable(org: str) -> bool:
-    """Whether a request's telemetry may name `org`: always outside a cell; in one,
-    only an org this process has seen held, so a call refused for another cell's org,
-    or before its org was checked, leaves no row keyed by that org here."""
-    return not settings.cell or org in ORG_FREE or org in _held
+    """Whether a request row may name `org`: never a deleting or deleted org, and on a cell
+    only an org this process has seen held."""
+    if org in ORG_FREE:
+        return True
+    if org_registry.retired(org):
+        return False
+    return not settings.cell or org in _held
 
 
 async def is_held(org: str, *, unread_raises: bool = False) -> bool:
@@ -174,9 +181,11 @@ async def acted_for_and_held(
     (`authz.check_acted_for`), then this cell's check (`ensure_held`), so a refused subject
     learns nothing of where the org is placed, and places or records nothing for it.
     `principal=False` checks the cell with no principal, as for a sign-up: the org is
-    recorded or refused, never placed."""
+    recorded or refused, never placed. The call's write deadline is drawn first, so never
+    after the check that admits it (`server.core.write_deadline`)."""
     from server.auth.authz import check_acted_for
 
+    write_deadline.start()
     await check_acted_for(auth, org)
     await ensure_held(org, auth if principal else None)
 
@@ -200,16 +209,17 @@ async def ensure_held(org: str | None, auth: AuthorizationClaims | None) -> None
     `ValidationError` (422) for a new org longer than `cell.ORG_MAX_BYTES`,
     `BackendUnavailableError` (503) when the cell cannot tell, `TenancyRefusedError` (503,
     not retried) when the `loom.tenancy` guard refuses its row because this process's
-    sessions lost the marker. Nothing is written for an org refused."""
-    if not settings.cell or org is None or org in ORG_FREE:
+    sessions lost the marker. Nothing is written for an org refused. With `LOOM_CELL`
+    unset only an org the deployment's own directory suspended is refused
+    (`org_registry.gates_locally`)."""
+    if org is None or org in ORG_FREE:
         return
+    if not settings.cell:
+        return await _refuse_suspended(org, auth)
     # A principal that may not act in the org is refused first, as the gate would, so
     # it records, places and learns nothing: not whether this cell holds the org, nor
     # where it is placed.
-    from server.auth.authz import may_act_in_org
-
-    if auth is not None and not may_act_in_org(auth, org):
-        raise PermissionError("token is for another org")
+    _refuse_another_org(org, auth)
     # An org with a row is judged by its state, held or not: a row that is not active is
     # refused here. A cell's registry holds only the orgs placed on it, so an org with no
     # row is refused below only where this cell would serve, record or place it.
@@ -293,6 +303,24 @@ def _refuse_remembered(
         raise WrongCellError(org, cell=winner)
     if found.missing and scoped_to(auth, org) and _read_lately(_absent, org):
         raise OrgNotFoundError(org)
+
+
+async def _refuse_suspended(org: str, auth: AuthorizationClaims | None) -> None:
+    """With no router: refuse an org the deployment's own directory does not hold active,
+    a principal of another org first, so it learns nothing of the org's state."""
+    if not org_registry.gates_locally():
+        return
+    found = await org_registry.lookup(org)
+    if found.suspended:
+        _refuse_another_org(org, auth)
+        raise OrgSuspendedError(org, str(found.state))
+
+
+def _refuse_another_org(org: str, auth: AuthorizationClaims | None) -> None:
+    from server.auth.authz import may_act_in_org
+
+    if auth is not None and not may_act_in_org(auth, org):
+        raise PermissionError("token is for another org")
 
 
 async def _require_admitted(org: str, found: org_registry.RegistryAnswer) -> None:
@@ -507,18 +535,24 @@ def _raise_router_refusal(
 ) -> None:
     """Raise the caller's error for a router refusal a resend does not change, matched by
     its code: a new org past the length limit or outside the name rule, a name the org
-    directory holds, a full cell, a stale version, an org the directory has no row or
-    placement for, a spent owner claim, and a cell still reading its feed (retried after
-    its Retry-After)."""
+    directory holds or retired, an org.delete of an org not suspended or in its grace, a
+    full cell, a stale version, an org the directory has no row or placement for, a spent
+    owner claim, and a cell still reading its feed (retried after its Retry-After)."""
     code, reason = answer.get("code"), str(answer.get("error", ""))
     if status == 400 and code in ("ORG_TOO_LONG", "VALIDATION_FAILED"):
         raise ValidationError(reason)
     if status == 409 and code == "ORG_EXISTS":
         raise OrgExistsError(reason, org)
+    if status == 409 and code == "ORG_NAME_RETIRED":
+        raise OrgNameRetiredError(org)
+    if status == 409 and code == "ORG_NOT_SUSPENDED":
+        raise OrgNotSuspendedError(reason, org)
+    if status == 409 and code == "ORG_DELETE_GRACE":
+        raise OrgDeleteGraceError(reason, org, str(answer.get("deletable_at", "")))
     if status == 409 and code == "CELL_FULL":
         raise CellFullError(reason)
     if status == 409 and code == "PRECONDITION_FAILED":
-        raise PreconditionFailedError(reason, reason="version")
+        raise PreconditionFailedError(reason, reason=str(answer.get("reason") or "version"))
     if status == 409 and code == "OWNER_CLAIM_SPENT":
         raise OwnerClaimSpentError(reason)
     if status == 409 and code == "DIRECTORY_RECONCILING":

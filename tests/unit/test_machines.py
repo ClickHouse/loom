@@ -14,7 +14,7 @@ import pytest
 from cryptography.hazmat.primitives.asymmetric import rsa
 from fastapi.testclient import TestClient
 
-from server.auth import agents, attempts, machines, oauth, oidc, revocation
+from server.auth import agents, attempts, issuer_keys, machines, oauth, revocation
 from server.core import grant_cache
 from server.core.errors import BackendUnavailableError
 from tests.unit.clock_fake import ManualClock
@@ -24,6 +24,28 @@ pytestmark = pytest.mark.filterwarnings("default")
 ENDPOINT = "http://testserver/oauth/token"
 CI = "https://ci.example"
 _ENSURE_NAMESPACE = agents.ensure_namespace  # the fixture stands in for it
+
+
+def _key_source(monkeypatch: pytest.MonkeyPatch, pick: Any) -> None:
+    """The issuers' key source answering each JWKS URL with `pick(url)`'s public key, or
+    the error `pick` raises."""
+
+    async def key_for(url: str, kid: str, **kw: Any) -> issuer_keys.Key:
+        return issuer_keys.Key(pick(url))
+
+    monkeypatch.setattr(issuer_keys, "key_for", key_for)
+
+
+def _keys_away_at(monkeypatch: pytest.MonkeyPatch, host: str) -> None:
+    """The key source as it stands, with `host`'s keys unreadable."""
+    real = issuer_keys.key_for
+
+    async def key_for(url: str, kid: str, **kw: Any) -> issuer_keys.Key | None:
+        if host in url:
+            raise issuer_keys.KeysUnavailable("down")
+        return await real(url, kid, **kw)
+
+    monkeypatch.setattr(issuer_keys, "key_for", key_for)
 
 
 @pytest.fixture
@@ -114,7 +136,7 @@ def bots(monkeypatch, auth_attempts) -> dict[str, Any]:
     monkeypatch.setattr(grant_cache, "grant_map", grant_map)
     monkeypatch.setattr(agents, "ensure_namespace", ensure_namespace)
     monkeypatch.setattr(machines, "_jwks_uri", jwks_uri)
-    monkeypatch.setattr(oidc, "signing_key", lambda uri, token: ci_key.public_key())
+    _key_source(monkeypatch, lambda uri: ci_key.public_key())
     monkeypatch.setattr(oauth.audit, "emit", emit)
     monkeypatch.setattr(revocation, "subjects_revoked", not_revoked)
     return {
@@ -670,13 +692,13 @@ def test_a_trust_with_its_keys_address_skips_discovery(bots, monkeypatch) -> Non
     async def no_discovery(issuer: str) -> str:
         raise AssertionError("discovery was asked")
 
-    def signing_key(uri: str, token: str) -> Any:
+    def signing_key(uri: str) -> Any:
         fetched.append(uri)
         return bots["ci_key"].public_key()
 
     bots["registered"]["fleet"]["jwks_uri"] = "https://keys.example/jwks.json"
     monkeypatch.setattr(machines, "_jwks_uri", no_discovery)
-    monkeypatch.setattr(oidc, "signing_key", signing_key)
+    _key_source(monkeypatch, signing_key)
     r = _exchange(TestClient(oauth_app()), _ci_token(bots, agent_id="a1"), client_id="fleet")
     assert r.status_code == 200 and fetched == ["https://keys.example/jwks.json"]
 
@@ -684,17 +706,16 @@ def test_a_trust_with_its_keys_address_skips_discovery(bots, monkeypatch) -> Non
 @pytest.mark.parametrize("raw", [False, True])
 def test_unreadable_keys_refuse_without_naming_their_address(bots, monkeypatch, raw) -> None:
     """`/oauth/token` answers without a token: the keys' URL and the network error
-    are logged, never quoted. A reset while PyJWT reads the body is not wrapped."""
+    are logged, never quoted, whether the key source says so or the network error
+    reaches the check unwrapped."""
 
-    def signing_key(uri: str, token: str) -> Any:
+    def signing_key(uri: str) -> Any:
         if raw:
             raise ConnectionResetError(f"{uri} reset (10.0.0.7:8443)")
-        raise pyjwt.PyJWKClientConnectionError(
-            f"Fail to fetch data from the url, err: {uri} refused (10.0.0.7:8443)"
-        )
+        raise issuer_keys.KeysUnavailable(f"the keys at {uri} could not be fetched (10.0.0.7)")
 
     bots["registered"]["fleet"]["jwks_uri"] = "https://keys.internal/jwks.json"
-    monkeypatch.setattr(oidc, "signing_key", signing_key)
+    _key_source(monkeypatch, signing_key)
     r = _exchange(TestClient(oauth_app()), _ci_token(bots, agent_id="a1"), client_id="fleet")
     assert r.json()["error"] == "temporarily_unavailable"
     assert r.json()["error_description"] == "the issuer's keys could not be read; retry"
@@ -762,7 +783,7 @@ def test_a_control_planes_per_agent_token_is_taken_as_issued(bots, monkeypatch) 
         "max_access_token_s": 3600,
         "platform_admin": False,
     }
-    monkeypatch.setattr(oidc, "signing_key", lambda uri, token: key.public_key())
+    _key_source(monkeypatch, lambda uri: key.public_key())
     now = int(time.time())
     claims = {
         "iss": issuer,
@@ -862,14 +883,7 @@ def test_a_trust_whose_keys_are_away_does_not_refuse_one_that_takes_the_token(
         "claims": {"repository": "acme/other"},
         "jwks_uri": "https://down.example/jwks.json",
     }
-    real = oidc.signing_key
-
-    def signing_key(uri: str, token: str) -> Any:
-        if "down.example" in uri:
-            raise pyjwt.PyJWKClientConnectionError("down")
-        return real(uri, token)
-
-    monkeypatch.setattr(oidc, "signing_key", signing_key)
+    _keys_away_at(monkeypatch, "down.example")
     assert exchange(_ci_token(bots, agent_id="a1")).status_code == 200
 
 
@@ -884,10 +898,13 @@ def test_many_trusts_of_one_issuer_check_the_signature_once(bots, monkeypatch) -
         }
     bots["registered"]["fleet"]["claims"] = {"tenant_id": "mine"}
     keys: list[str] = []
-    real = oidc.signing_key
-    monkeypatch.setattr(
-        oidc, "signing_key", lambda uri, token: keys.append(uri) or real(uri, token)
-    )
+    real = issuer_keys.key_for
+
+    async def key_for(url: str, kid: str, **kw: Any) -> issuer_keys.Key | None:
+        keys.append(url)
+        return await real(url, kid, **kw)
+
+    monkeypatch.setattr(issuer_keys, "key_for", key_for)
     assert exchange(_ci_token(bots, agent_id="a1", tenant_id="mine")).status_code == 200
     assert len(keys) == 1
 
@@ -911,14 +928,7 @@ def test_a_trust_whose_keys_are_away_and_would_take_the_token_makes_it_wait(
         "name": "twin",
         "jwks_uri": "https://down.example/jwks.json",
     }
-    real = oidc.signing_key
-
-    def signing_key(uri: str, token: str) -> Any:
-        if "down.example" in uri:
-            raise pyjwt.PyJWKClientConnectionError("down")
-        return real(uri, token)
-
-    monkeypatch.setattr(oidc, "signing_key", signing_key)
+    _keys_away_at(monkeypatch, "down.example")
     assert exchange(_ci_token(bots, agent_id="a1")).status_code == 503
 
 

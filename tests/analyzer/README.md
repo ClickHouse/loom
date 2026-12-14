@@ -21,8 +21,8 @@ cases/               one module per plane; each exposes cases() -> list[Case]
   legs.py            chunk leg stages, lexical union, key-match arm, graph/summary
                      fetches, memory store readers/finders/worker scans, deep evidence
   code.py            CodeRepo: search legs, edges, PR readers, point readers
-  erasure.py         every saga step (namespace / list / user, tombstone / purge,
-                     lightweight / rewrite), census, exports, ledger reads
+  erasure.py         every saga step (namespace / list / user, lightweight /
+                     rewrite), census, exports, ledger reads
   planes.py          handlers through their Input models (`filled` axis fills every
                      optional field with a typed dummy) + the plane repositories
   knowledge_sources.py
@@ -62,7 +62,9 @@ test_corpus.py       the tests CI runs
    `server/core/ch.py` does at run time.
 4. `shapes.txt` is the review surface: `test_shapes_file_matches_builders`
    fails when the rendered set differs from the file, so a PR that changes a
-   statement's shape shows the new head in its diff.
+   statement's shape shows the new head in its diff. `render_all` pins
+   `auth_required` off, the value of the CI step, so the file is the same
+   whatever `LOOM_AUTH_REQUIRED` the environment sets.
 
 Three more tests keep the case set honest, and none of them needs ClickHouse:
 

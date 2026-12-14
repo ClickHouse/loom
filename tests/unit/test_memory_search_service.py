@@ -376,7 +376,9 @@ async def test_semantic_mode_orders_by_bare_cosine() -> None:
     # pinned per request).
     await vector_search(_q(search_mode="semantic", key_axis=True), ch=ch)
     sql, _ = ch.query_all_calls[0]
-    assert "cosineDistance(e.embedding, {q:Array(Float32)}) AS value_distance" in sql
+    assert (
+        "cosineDistance(e.embedding, {q:Array(Float32)} AS query_vector) AS value_distance" in sql
+    )
     assert "ORDER BY value_distance ASC" in sql
     assert "ORDER BY distance ASC" not in sql
     assert "least(" in sql
@@ -415,6 +417,7 @@ async def test_vector_search_trace_exposes_entity_boost_and_rank_score() -> None
                 "entity_boost": 0.5,
                 "rank_score": 1.62,
                 "version": 7,
+                "content_sha256": "c" * 64,
                 "agent": "a",
                 "user_id": "u",
                 "session_id": "s",
@@ -428,9 +431,9 @@ async def test_vector_search_trace_exposes_entity_boost_and_rank_score() -> None
     assert h.entity_boost == 0.5
     assert h.rank_score == 1.62
     # What the Postgres authority's check reads (`trace._served`).
-    assert (h.version, h.identity) == (7, ("a", "u", "s"))
+    assert (h.version, h.content_sha256, h.identity) == (7, "c" * 64, ("a", "u", "s"))
     sql = " ".join(ch.query_all_calls[0][0].split())
-    for column in ("agent", "user_id", "session_id"):
+    for column in ("version", "content_sha256", "agent", "user_id", "session_id"):
         assert f"e.{column} AS {column}" in sql
 
 
@@ -1020,8 +1023,26 @@ async def test_key_axis_off_never_names_the_key_vector_column() -> None:
     sql, _ = ch.query_all_calls[0]
     assert "memory_key_embedding" not in sql
     assert "least(" not in sql.split("AS distance")[0]
-    assert "cosineDistance(e.embedding, {q:Array(Float32)}) AS distance" in sql
+    assert "value_distance AS distance" in sql
     assert "ORDER BY value_distance ASC" in sql
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "mode", ["semantic", "hybrid", "bm25_hybrid", "rrf", "graph", "temporal", "lexical", "related"]
+)
+@pytest.mark.parametrize("key_axis", [False, True])
+async def test_the_fact_statement_names_the_query_vector_once(mode: str, key_axis: bool) -> None:
+    """Every mode selects `value_distance`, the one place the vector is named; the key
+    distance and bm25_hybrid's neighbour filter read the aliases."""
+    ch = StubCH()
+    await vector_search(_q(search_mode=mode, key_axis=key_axis, query_text="deploy"), ch=ch)
+    sql = next(s for s, _ in ch.query_all_calls if "{internal_limit:UInt32}" in s)
+    assert sql.count("{q:Array(Float32)}") == 1
+    assert "AS value_distance," in sql
+    assert sql.count("cosineDistance(") == (2 if key_axis else 1)
+    if mode == "bm25_hybrid":
+        assert "OR value_distance < 0.6)" in sql
 
 
 @pytest.mark.asyncio

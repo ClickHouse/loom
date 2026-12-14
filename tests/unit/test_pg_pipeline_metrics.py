@@ -123,7 +123,7 @@ def test_the_barrier_records_a_wait_only_when_something_was_behind(
     monkeypatch.setattr(pg_pipeline, "_search_wait", waits)
     monkeypatch.setattr(pg, "enabled", lambda: True)
 
-    async def unsearchable(org: str, namespaces: Any, owed: int, window_s: float) -> Any:
+    async def unsearchable(org: str, namespaces: Any, owed: int, window_s: float, **_: Any) -> Any:
         return pg_memory.Barrier(behind, False)
 
     async def wait(*a: Any, **k: Any) -> None:
@@ -161,6 +161,7 @@ def test_the_error_code_goes_on_the_error_counter_only(monkeypatch: pytest.Monke
         slo_class="search",
         status_class="server",
         duration_ms=3.0,
+        budget_ms=200,
         error_code="PROJECTION_BEHIND",
     )
     assert errors.points[0][1]["loom.error_code"] == "PROJECTION_BEHIND"

@@ -12,7 +12,10 @@ from __future__ import annotations
 
 from server.assistant.api import ops as assistant
 from server.code.api import ops as code
+from server.code.api import ops_agent_use as code_agent_use
 from server.code.api import ops_coverage_watch as code_watch
+from server.code.api import ops_diagram as code_diagram
+from server.code.api import ops_repo_groups as code_repo_groups
 from server.erasure.api import ops as erasure
 from server.help.api import ops as help_docs
 from server.identity.api import ops_admin_users as admin_users
@@ -22,7 +25,9 @@ from server.identity.api import ops_instance as instance
 from server.identity.api import ops_model_calls as model_calls
 from server.identity.api import ops_namespace as namespace
 from server.identity.api import ops_org as org_admin
+from server.identity.api import ops_org_issuers as org_issuers
 from server.identity.api import ops_org_retention as org_retention
+from server.identity.api import ops_org_sso as org_sso
 from server.identity.api import ops_policy as policy
 from server.identity.api import ops_skills as skills
 from server.insights.api import ops_agents as agents
@@ -31,12 +36,14 @@ from server.insights.api import ops_audit as audit
 from server.insights.api import ops_cost as cost
 from server.insights.api import ops_mentor as mentor
 from server.insights.api import ops_ops as ops
+from server.insights.api import ops_sql_access as sql_access
 from server.insights.api import ops_ui as ui
 from server.knowledge.api import ops_citations as knowledge_citations
 from server.knowledge.api import ops_connections as connections
 from server.knowledge.api import ops_conversations as conversations
 from server.knowledge.api import ops_corrections as knowledge_corrections
 from server.knowledge.api import ops_gaps as knowledge_gaps
+from server.knowledge.api import ops_grep as knowledge_grep
 from server.knowledge.api import ops_knowledge as knowledge
 from server.knowledge.api import ops_query_history as query_history
 from server.knowledge.api import ops_reports as knowledge_reports
@@ -69,6 +76,7 @@ from server.memory.api import ops_profile as profile
 from server.memory.api import ops_records as memory_records
 from server.memory.api import ops_session_brief as session_brief
 from server.memory.api import ops_stewardship as stewardship
+from server.memory.api import ops_user_corrections as user_corrections
 from server.memory.api import ops_webhook as webhook
 from server.memory.api import ops_working_memory as working_memory
 from server.operations.base import Operation
@@ -108,6 +116,7 @@ _OPERATION_MODULES = (
     erasure,
     cost,
     analysis,
+    sql_access,
     assistant,
     decision,
     demonstrate,
@@ -123,6 +132,8 @@ _OPERATION_MODULES = (
     org_admin,
     model_calls,
     org_retention,
+    org_sso,
+    org_issuers,
     facts,
     profile,
     working_memory,
@@ -135,6 +146,9 @@ _OPERATION_MODULES = (
     calibration,
     code,
     code_watch,
+    code_repo_groups,
+    code_diagram,
+    code_agent_use,
     policy,
     tracker,
     task,
@@ -144,6 +158,8 @@ _OPERATION_MODULES = (
     stewardship,
     knowledge_suites,
     knowledge_vector_search,
+    knowledge_grep,
+    user_corrections,
 )
 
 

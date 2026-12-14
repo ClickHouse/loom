@@ -59,12 +59,13 @@ from server.erasure.app.saga_steps import (
     NAMESPACE_STEPS,
     PG_AUTHORITY_STEPS,
     PG_ONLY_STEPS,
+    SESSION_STEPS,
     USER_STEPS,
     ErasureStepError,
     erased_scope,
 )
 from server.erasure.domain.failure_reason import REPLAY_PENDING_REASON
-from server.erasure.domain.scopes import shown_scope
+from server.erasure.domain.scopes import parse_session_scope, shown_scope
 from server.erasure.store import ledger as erasure_ledger
 from server.erasure.store import pg_ledger
 from server.erasure.store.rows import RequestRow
@@ -100,10 +101,20 @@ PG_STEPS = PG_ONLY_STEPS | {"idempotency.delete"}
 _CAPTURES = frozenset({"memory.refusals", "memory.refusals.delivered"})
 
 
+def _saga_steps(scope_type: str) -> tuple[tuple[str, Any], ...]:
+    """The Loom steps of a scope's saga, in saga order."""
+    if scope_type == "user_id":
+        return USER_STEPS
+    if scope_type == "session":
+        return SESSION_STEPS
+    return NAMESPACE_STEPS
+
+
 def _replayed(scope_type: str, restored: Restored) -> list[tuple[str, Any]]:
     """The Loom steps a replay runs on the restored store, in saga order (the external
-    backends and the census are never among them)."""
-    steps = USER_STEPS if scope_type == "user_id" else NAMESPACE_STEPS
+    backends and the census are never among them). A session saga's steps all reach
+    ClickHouse only, so a Postgres restore replays none of them."""
+    steps = _saga_steps(scope_type)
     if restored == "clickhouse":
         left_out = PG_AUTHORITY_STEPS | CH_AUTHORITY_STEPS
         return [(n, step) for n, step in steps if n not in left_out]
@@ -119,7 +130,6 @@ def _request(
         scope_value=entry["scope_value"],
         requester=str(entry.get("requester") or REPLAY_ACTOR),
         urgency="urgent" if entry.get("urgency") == "urgent" else "normal",
-        purge=bool(entry.get("purge")),
     )
     row = request_row_template(
         erasure_id=str(entry["id"]),
@@ -186,7 +196,7 @@ async def replay(entry: Mapping[str, Any], restored: Restored, point: datetime) 
     )
     steps = [s for s in _replayed(input.scope_type, restored) if s[0] not in done]
     await _run_steps(input, erasure_id, steps, row)
-    names = [n for n, _ in (USER_STEPS if input.scope_type == "user_id" else NAMESPACE_STEPS)]
+    names = [n for n, _ in _saga_steps(input.scope_type)]
     await checkpoint(
         row=row,
         status="completed",
@@ -217,19 +227,17 @@ async def _run_steps(
     """`steps` in order over the erasure's scope, as its saga runs them: each under its
     name in the mutation tag, its failure an `ErasureStepError` naming it."""
     from server.core import namespace_write_marks as marks
-    from server.erasure.domain.scopes import applied_purge, parse_namespace_list
+    from server.erasure.domain.scopes import parse_namespace_list
     from server.erasure.store import mutations as erasure_mutations
 
     # As `run_saga` sets them.
     scope: str | list[str] = input.scope_value
-    purge = applied_purge(input.scope_type, input.scope_value, bool(input.purge))
     if input.scope_type == "namespace_list":
         scope = parse_namespace_list(input.scope_value)
     if input.scope_type == "user_id":
         await marks.bump(input.org, marks.ORG_WIDE, "erasure")
     with (
         erasure_mutations.saga_scope(erasure_id),
-        erasure_mutations.purge_scope(purge),
         erasure_mutations.recorded_scope(row["requested_at"]),
     ):
         for name, step in steps:
@@ -237,6 +245,10 @@ async def _run_steps(
                 try:
                     if input.scope_type == "user_id":
                         await step(input.org, scope)
+                    elif input.scope_type == "session":
+                        # One session of one namespace: it names no mirror.
+                        session = parse_session_scope(input.scope_value)
+                        await step(input.org, session.namespace, session.session_id)
                     else:
                         async with erased_scope(input.org, "namespace", scope) as expanded:
                             if not row.get("mirror_marked") and any(

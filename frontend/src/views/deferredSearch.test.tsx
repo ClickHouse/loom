@@ -192,7 +192,7 @@ describe("the count and the no-match state follow the rows, not the box", () => 
   it("Repositories: the count and the no-match row follow the cards, not the box", async () => {
     stubCodeFetch(() => [codeRepoFixture]);
     render(<CodeView />);
-    expect((await screen.findAllByText("acme/app", {}, { timeout: 2000 })).length).toBeGreaterThan(0);
+    expect((await screen.findAllByText("acme/app")).length).toBeGreaterThan(0);
     const box = screen.getByLabelText("Filter repositories");
     await typeHeld(box, "zzz");
     expect(toolbar()).toHaveTextContent("1 repository · 1 branch");

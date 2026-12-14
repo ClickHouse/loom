@@ -16,6 +16,8 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, get_args
 
 if TYPE_CHECKING:
+    from pydantic import BaseModel
+
     from server.operations.base import Operation
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -117,6 +119,57 @@ def past_time_ops() -> dict[str, tuple[tuple[str, ...], str]]:
         fields += [name for name in _OTHER_STATE_FIELDS.get(op.name, ()) if name in asked]
         out[op.name] = (tuple(fields), block)
     return out
+
+
+def session_content_ops() -> list[str]:
+    """The names of the served ops the registry marks `session_content`, sorted: the
+    ops a client that holds a session protection store refuses to send on its own once
+    the store reads protected."""
+    from server.operations.registry import ALL_OPERATIONS
+
+    return sorted(op.name for op in ALL_OPERATIONS if op.session_content)
+
+
+# How `APPLIED_FIELDS` writes a field of each item of a request's `entries` list.
+_EACH_ENTRY = "entries[]."
+
+
+def _entry_model(op: Operation) -> type[BaseModel]:
+    """The model of each item of the op's `entries` request field."""
+    from pydantic import BaseModel
+
+    entries = op.input_model.model_fields.get("entries")
+    if entries is not None:
+        for arg in get_args(entries.annotation):
+            if isinstance(arg, type) and issubclass(arg, BaseModel):
+                return arg
+    raise ValueError(f"APPLIED_FIELDS: {op.name} has no `entries` list of models")
+
+
+def applied_fields() -> dict[str, dict[str, str]]:
+    """`server.operations.applied_fields.APPLIED_FIELDS`, checked against the registry:
+    each op is served, each field is one of its input's (`entries[].f` one of each
+    entry's), each proof is one of its output's, and a field of each entry names a proof,
+    since a server that does not know it drops it without naming it. ValueError names the
+    first entry that is not so."""
+    from server.operations.applied_fields import APPLIED_FIELDS
+    from server.operations.registry import OPERATIONS_BY_NAME
+
+    for name, fields in APPLIED_FIELDS.items():
+        op = OPERATIONS_BY_NAME.get(name)
+        if op is None:
+            raise ValueError(f"APPLIED_FIELDS: no op is named {name}")
+        for field, proof in fields.items():
+            model, key = op.input_model, field
+            if field.startswith(_EACH_ENTRY):
+                if not proof:
+                    raise ValueError(f"APPLIED_FIELDS: {name} {field} names no proof field")
+                model, key = _entry_model(op), field.removeprefix(_EACH_ENTRY)
+            if key not in model.model_fields:
+                raise ValueError(f"APPLIED_FIELDS: {name} takes no request field {field}")
+            if proof and proof not in op.output_model.model_fields:
+                raise ValueError(f"APPLIED_FIELDS: {name} answers no field {proof}")
+    return APPLIED_FIELDS
 
 
 def running_checkout() -> Path | None:

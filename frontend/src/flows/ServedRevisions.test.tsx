@@ -2,6 +2,9 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import {
   ApiError,
+  type CompareRevisionsResponse,
+  type CompareRevisionsSide,
+  type CompareRevisionsValues,
   type MyNamespaceEntry,
   type RevisionRunsListedRun,
   type RevisionRunsResponse,
@@ -18,11 +21,13 @@ import { ServedRevisions, ServedRevisionsSection } from "./ServedRevisions";
 // one standing line and the two lines on the namespaces it read runs from.
 
 const getRevisionRuns = vi.fn<typeof import("../api").getRevisionRuns>();
+const compareRevisions = vi.fn<typeof import("../api").compareRevisions>();
 vi.mock("../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api")>();
   return {
     ...actual,
     getRevisionRuns: (...args: Parameters<typeof actual.getRevisionRuns>) => getRevisionRuns(...args),
+    compareRevisions: (...args: Parameters<typeof actual.compareRevisions>) => compareRevisions(...args),
   };
 });
 
@@ -482,5 +487,688 @@ describe("ServedRevisions", () => {
     show();
     expect(await screen.findByText(/^Needs viewer on team/)).toBeVisible();
     expect(getRevisionRuns).not.toHaveBeenCalled();
+  });
+});
+
+// The comparison of two served revisions: a checkbox on each row, the Compare button and
+// the panel under the table. The page orders the two versions and formats numbers; every
+// figure, sentence and suite count on the panel is the server's.
+
+// One nanosecond apart: as JavaScript numbers the two are equal.
+const OLDER = "1796308329123456789";
+const NEWER = "1796308329123456790";
+const NOTE =
+  "The counts describe the runs listed. A difference between the two sides is an association, not a cause: the runs differ in more than the revision they were served.";
+const STATEMENT = "Baseline: 10 runs, 6 passed and 2 failed. Compared: 5 runs, 4 passed and 1 failed.";
+const NOT_COMPARABLE = "This revision has no recorded version, so it cannot be compared.";
+const SHARED_VERSIONS = "Another revision in this window holds each version of this one, so it cannot be compared.";
+const MORE_SUITES = "More suite revisions hold a result set than are listed here.";
+const TWO_SELECTED = "Two revisions are selected. Clear one to pick another.";
+const SELECT_TWO = "Select two revisions to compare.";
+const NEEDS_TWO = "A comparison needs two revisions with a recorded version.";
+const CANNOT_COMPARE = "This server cannot compare revisions.";
+const DIFFERS = "Differs between the sides";
+const NO_SET = "no set under this revision's stored hash";
+const TOO_WIDE =
+  "the query needs more rows, time or memory than this deployment allows one request; narrow it (a shorter window or a narrower task set)";
+const NO_FILTER = { agent: [], environment: [], model: [], consumer: [] };
+
+const values = (top: [string, number][] = [], other = 0): CompareRevisionsValues => ({
+  top: top.map(([value, runs]) => ({ value, runs })),
+  other,
+});
+
+const side = (over: Partial<CompareRevisionsSide> = {}): CompareRevisionsSide => ({
+  versions: [OLDER],
+  runs: 10,
+  grades: { pass: 6, fail: 2, ungraded: 2 },
+  pass_share: 0.75,
+  pass_share_interval: { low: 0.4093, high: 0.9285 },
+  reported: 4,
+  retrieved_only: 5,
+  reliance_unknown: 1,
+  duration_ms_p50: 42_000,
+  duration_ms_p90: 95_000,
+  runs_without_duration: 1,
+  values: {
+    agent: values([["coder", 10]]),
+    environment: values(),
+    model: values([
+      ["m-large", 7],
+      ["m-small", 3],
+    ]),
+    consumer: values(),
+  },
+  runs_examined: 10,
+  runs_elsewhere: 0,
+  runs_ambiguous: 0,
+  session_runs: 0,
+  cost: { agent_execution_usd: 1.25, turns: 40, runs_with_cost: 8, runs_cost_unknown: 2 },
+  ...over,
+});
+
+/** The compared side: the newer revision, with fewer runs. */
+const newer = (over: Partial<CompareRevisionsSide> = {}): CompareRevisionsSide =>
+  side({
+    versions: [NEWER],
+    runs: 5,
+    grades: { pass: 4, fail: 1, ungraded: 0 },
+    pass_share: 0.8,
+    pass_share_interval: { low: 0.3755, high: 0.9638 },
+    reported: 3,
+    retrieved_only: 2,
+    reliance_unknown: 0,
+    duration_ms_p50: 30_000,
+    duration_ms_p90: 61_000,
+    runs_without_duration: 0,
+    values: {
+      agent: values([["coder", 5]]),
+      environment: values(),
+      model: values([
+        ["m-large", 4],
+        ["m-tiny", 1],
+      ]),
+      consumer: values(),
+    },
+    runs_examined: 5,
+    cost: { agent_execution_usd: 0.5, turns: 12, runs_with_cost: 5, runs_cost_unknown: 0 },
+    ...over,
+  });
+
+const comparison = (over: Partial<CompareRevisionsResponse> = {}): CompareRevisionsResponse => ({
+  found: true,
+  kind: "memory",
+  key: "deploy_window",
+  since: "2026-11-10T00:00:00Z",
+  until: "2026-12-10T00:00:00Z",
+  baseline: side(),
+  compared: newer(),
+  missing: [],
+  truncated: false,
+  served_both: 3,
+  outside_task_set: 0,
+  differs: [],
+  cost_not_included: ["capture", "extraction", "curation", "embedding", "indexing", "serving"],
+  shared_preparation: "not attributed",
+  suites: null,
+  suites_note: "",
+  suites_truncated: false,
+  statement: STATEMENT,
+  note: NOTE,
+  ...over,
+});
+
+const box = (versions: string) => screen.getByRole("checkbox", { name: `Compare the revision at ${versions}` });
+const compareButton = () => screen.getByRole("button", { name: "Compare" });
+const windowButton = (label: string) =>
+  within(screen.getByRole("group", { name: "Window" })).getByRole("button", { name: label });
+const panel = () => screen.findByRole("table", { name: "Comparison" });
+/** What the nth comparison sent. */
+const asked = (n: number) => must(compareRevisions.mock.calls[n], `comparison ${n}`)[1];
+/** The cells of the comparison's row `name`: the baseline's, then the compared side's. */
+const figure = (name: string) => {
+  const head = within(screen.getByRole("table", { name: "Comparison" })).getByRole("rowheader", { name });
+  return within(must(head.closest("tr"), `the row ${name}`))
+    .getAllByRole("cell")
+    .map((cell) => cell.textContent);
+};
+/** The chips of one filter group, as text. */
+const chips = (group: string) =>
+  within(screen.getByRole("group", { name: group }))
+    .getAllByRole("button")
+    .map((chip) => chip.textContent);
+
+/** Fails unless `control` is unavailable as the design guide has it: marked, described by
+ *  `reason`, still focusable and never natively disabled. */
+function expectUnavailable(control: HTMLElement, reason: string) {
+  expect(control).toHaveAttribute("aria-disabled", "true");
+  expect(control).toHaveAccessibleDescription(reason);
+  expect(control).not.toBeDisabled();
+  control.focus();
+  expect(control).toHaveFocus();
+}
+
+/** Lists the newer revision over the older, ticks both and presses Compare. */
+async function openComparison(props: Partial<Parameters<typeof ServedRevisions>[0]> = {}) {
+  getRevisionRuns.mockResolvedValue(
+    answer([revision({ versions: [NEWER] }), revision({ versions: [OLDER] })], { kind: props.kind ?? "memory" }),
+  );
+  const view = show(props);
+  await table();
+  fireEvent.click(box(NEWER));
+  fireEvent.click(box(OLDER));
+  fireEvent.click(compareButton());
+  return view;
+}
+
+describe("ServedRevisions comparison", () => {
+  beforeEach(() => {
+    getRevisionRuns.mockReset();
+    compareRevisions.mockReset();
+    localStorage.clear();
+    signIn();
+  });
+  afterEach(() => {
+    cleanup();
+    useStore.setState({ identity: null, myNamespaces: null, whoami: null });
+  });
+
+  // Fails when `baseline` is not the lower version, when a version is sent as a number,
+  // when `since`, `until` or the run namespaces differ from the listing's, or when a
+  // revision is named by a version another listed revision holds.
+  it("compares two selected revisions with the older as baseline", async () => {
+    signIn(others(2));
+    compareRevisions.mockResolvedValue(comparison());
+    await openComparison();
+    await panel();
+    expect(compareRevisions).toHaveBeenCalledTimes(1);
+    expect(compareRevisions.mock.calls[0][0]).toEqual({ org: "dev", namespace: "team" });
+    expect(asked(0)).toEqual({
+      kind: "memory",
+      key: "deploy_window",
+      baseline: OLDER,
+      compared: NEWER,
+      taskSet: NO_FILTER,
+      runNamespaces: ["ns-000", "ns-001"],
+      since: "2026-11-10T00:00:00Z",
+      until: "2026-12-10T00:00:00Z",
+    });
+    expect(asked(0).runNamespaces).toEqual(sent(0).runNamespaces);
+    // The sides are named as the section prints a revision.
+    expect(screen.getByText("Baseline:").parentElement?.textContent).toBe(`Baseline: ${OLDER}`);
+    expect(screen.getByText("Compared:").parentElement?.textContent).toBe(`Compared: ${NEWER}`);
+    cleanup();
+
+    // The older revision listed and ticked first: the order on the page decides nothing.
+    compareRevisions.mockClear();
+    getRevisionRuns.mockResolvedValue(answer([revision({ versions: [OLDER] }), revision({ versions: [NEWER] })]));
+    show();
+    await table();
+    fireEvent.click(box(OLDER));
+    fireEvent.click(box(NEWER));
+    fireEvent.click(compareButton());
+    await panel();
+    expect(asked(0)).toMatchObject({ baseline: OLDER, compared: NEWER });
+    cleanup();
+
+    // A revision of several versions is named by its lowest. After the listing fell back to
+    // the item's namespace alone, the comparison names no other namespace either.
+    const EARLIER = "1796308320000000000";
+    compareRevisions.mockClear();
+    getRevisionRuns.mockReset();
+    getRevisionRuns
+      .mockRejectedValueOnce(refusal(403, "the caller may not read namespace ns-001"))
+      .mockResolvedValue(answer([revision({ versions: [OLDER, NEWER] }), revision({ versions: [EARLIER] })]));
+    show();
+    await table();
+    fireEvent.click(box(`${OLDER}, ${NEWER}`));
+    fireEvent.click(box(EARLIER));
+    fireEvent.click(compareButton());
+    await panel();
+    expect(asked(0)).toMatchObject({ baseline: EARLIER, compared: OLDER, runNamespaces: [] });
+    cleanup();
+
+    // Two revisions that share their lowest version: each is named by the lowest version
+    // it alone holds, since the server refuses a version that two revisions hold.
+    compareRevisions.mockClear();
+    getRevisionRuns.mockReset();
+    getRevisionRuns.mockResolvedValue(
+      answer([revision({ versions: [EARLIER, NEWER] }), revision({ versions: [EARLIER, OLDER] })]),
+    );
+    show();
+    await table();
+    fireEvent.click(box(`${EARLIER}, ${NEWER}`));
+    expect(box(`${EARLIER}, ${NEWER}`)).toBeChecked();
+    expect(box(`${EARLIER}, ${OLDER}`)).not.toBeChecked();
+    fireEvent.click(box(`${EARLIER}, ${OLDER}`));
+    fireEvent.click(compareButton());
+    await panel();
+    expect(asked(0)).toMatchObject({ baseline: OLDER, compared: NEWER });
+    expect(screen.getByText("Baseline:").parentElement?.textContent).toBe(`Baseline: ${EARLIER}, ${OLDER}`);
+    cleanup();
+
+    // Two revisions that hold one version and no other: no version names either.
+    compareRevisions.mockClear();
+    getRevisionRuns.mockResolvedValue(answer([revision({ versions: [OLDER] }), revision({ versions: [OLDER] })]));
+    show();
+    await table();
+    const twins = screen.getAllByRole("checkbox", { name: `Compare the revision at ${OLDER}` });
+    expect(twins).toHaveLength(2);
+    for (const twin of twins) {
+      expectUnavailable(twin, SHARED_VERSIONS);
+      fireEvent.click(twin);
+    }
+    for (const twin of twins) expect(twin).not.toBeChecked();
+    expectUnavailable(compareButton(), SELECT_TWO);
+    fireEvent.click(compareButton());
+    expect(compareRevisions).not.toHaveBeenCalled();
+  });
+
+  // Fails when the checkbox of a revision with no version can be pressed, is natively
+  // disabled or carries no reason; the same for a third row once two are selected and for
+  // the button before two are.
+  it("disables the control of a revision that cannot be compared", async () => {
+    const THIRD = "1796308320000000000";
+    getRevisionRuns.mockResolvedValue(
+      answer([
+        revision({ versions: [NEWER] }),
+        revision({ versions: [OLDER] }),
+        revision({ versions: [THIRD] }),
+        revision({ versions: [], written_at: null, comparable: false }),
+        revision({ versions: [], written_at: null, comparable: false, revision_recorded: false }),
+      ]),
+    );
+    show();
+    const rows = within(await table()).getAllByRole("row");
+    expect(rows[0].textContent).toMatch(/^CompareVersions/);
+    const hashOnly = screen.getByRole("checkbox", { name: "Compare the revision with no recorded version" });
+    expectUnavailable(hashOnly, NOT_COMPARABLE);
+    // The focused checkbox shows its reason: a keyboard reaches it.
+    expect(await screen.findByRole("tooltip")).toHaveTextContent(NOT_COMPARABLE);
+    fireEvent.click(hashOnly);
+    expect(hashOnly).not.toBeChecked();
+    expectUnavailable(
+      screen.getByRole("checkbox", { name: "Compare the reads with no recorded revision" }),
+      NOT_COMPARABLE,
+    );
+
+    // The button before two are selected.
+    expectUnavailable(compareButton(), SELECT_TWO);
+    fireEvent.click(box(NEWER));
+    expect(box(NEWER)).toBeChecked();
+    expectUnavailable(compareButton(), SELECT_TWO);
+    fireEvent.click(compareButton());
+    expect(compareRevisions).not.toHaveBeenCalled();
+    fireEvent.click(box(OLDER));
+    expect(compareButton()).not.toHaveAttribute("aria-disabled");
+
+    // A third row once two are selected.
+    expectUnavailable(box(THIRD), TWO_SELECTED);
+    fireEvent.click(box(THIRD));
+    expect(box(THIRD)).not.toBeChecked();
+    expect(box(NEWER)).toBeChecked();
+    expect(box(OLDER)).toBeChecked();
+    // Clearing one frees it.
+    fireEvent.click(box(OLDER));
+    expect(box(THIRD)).not.toHaveAttribute("aria-disabled");
+    fireEvent.click(box(THIRD));
+    expect(box(THIRD)).toBeChecked();
+    expect(screen.queryByText(NEEDS_TWO)).toBeNull();
+    cleanup();
+
+    // Fewer than two revisions with a version: no checkbox, no button, one line.
+    getRevisionRuns.mockResolvedValue(
+      answer([revision(), revision({ versions: [], written_at: null, comparable: false })]),
+    );
+    show();
+    expect((await rowTexts())[0]).toMatch(/^Versions/);
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Compare" })).toBeNull();
+    expect(screen.getByText(NEEDS_TWO)).toBeVisible();
+  });
+
+  // Fails when a side with no known cost shows an amount.
+  it("shows unknown cost as unknown, never as zero", async () => {
+    compareRevisions.mockResolvedValue(
+      comparison({
+        compared: newer({ cost: { agent_execution_usd: null, turns: 0, runs_with_cost: 0, runs_cost_unknown: 5 } }),
+      }),
+    );
+    await openComparison();
+    const shown = await panel();
+    expect(figure("Agent execution cost")).toEqual(["$1.25", "unknown"]);
+    expect(figure("Turns")).toEqual(["40", "0"]);
+    expect(figure("Runs with a cost")).toEqual(["8", "0"]);
+    expect(figure("Runs with unknown cost")).toEqual(["2", "5"]);
+    expect(shown.textContent).not.toContain("$0");
+  });
+
+  // Fails on "0%" or on an interval for a side whose share is null.
+  it("shows no share for a side with no graded run", async () => {
+    compareRevisions.mockResolvedValue(
+      comparison({
+        compared: newer({ grades: { pass: 0, fail: 0, ungraded: 5 }, pass_share: null, pass_share_interval: null }),
+      }),
+    );
+    await openComparison();
+    await panel();
+    expect(figure("Runs")).toEqual(["10", "5"]);
+    expect(figure("Passed")).toEqual(["6", "0"]);
+    expect(figure("Failed")).toEqual(["2", "0"]);
+    expect(figure("Ungraded")).toEqual(["2", "5"]);
+    expect(figure("Pass share")).toEqual(["75% (40.93% to 92.85%)", "no graded run"]);
+    cleanup();
+
+    // A side with no duration says so, where the other prints the Runs page's durations.
+    compareRevisions.mockResolvedValue(
+      comparison({ compared: newer({ duration_ms_p50: null, duration_ms_p90: null, runs_without_duration: 5 }) }),
+    );
+    await openComparison();
+    await panel();
+    expect(figure("Median duration")).toEqual(["42s", "no duration recorded"]);
+    expect(figure("90th percentile duration")).toEqual(["1m 35s", "no duration recorded"]);
+    expect(figure("Runs with no duration")).toEqual(["1", "5"]);
+  });
+
+  // Fails when a sentence of the server's is reworded or missing, a figure that belongs to
+  // neither column is, or the table gains a column that ranks the sides.
+  it("shows the server's note and statement verbatim", async () => {
+    compareRevisions.mockResolvedValue(comparison({ outside_task_set: 2 }));
+    await openComparison();
+    const shown = await panel();
+    expect(screen.getByText(NOTE)).toBeVisible();
+    expect(screen.getByText(STATEMENT)).toBeVisible();
+    expect(screen.getByText("Runs served both revisions: 3")).toBeVisible();
+    expect(screen.getByText("Runs outside the filters: 2")).toBeVisible();
+    expect(
+      screen.getByText("Not in the cost: capture, extraction, curation, embedding, indexing, serving"),
+    ).toBeVisible();
+    expect(screen.getByText("Shared preparation: not attributed")).toBeVisible();
+    const head = within(shown).getAllByRole("row")[0];
+    expect(
+      within(head)
+        .getAllByRole("columnheader")
+        .map((th) => th.textContent),
+    ).toEqual(["Baseline", "Compared"]);
+  });
+
+  // Fails when the second request's task set lacks the value, when the chip is gone after
+  // the filtered answer, or when a field the answer says differs carries no badge.
+  it("filters by a task-set value and reads again", async () => {
+    const MODELS = [
+      "m-large · Baseline 7 · Compared 4",
+      "m-small · Baseline 3 · Compared —",
+      "m-tiny · Baseline — · Compared 1",
+    ];
+    const none = { agent: values(), environment: values(), model: values(), consumer: values() };
+    const unfiltered = comparison({
+      baseline: side({
+        values: {
+          ...none,
+          agent: values([["coder", 10]]),
+          model: values(
+            [
+              ["m-large", 7],
+              ["m-small", 3],
+            ],
+            2,
+          ),
+        },
+      }),
+      differs: ["model"],
+    });
+    const filtered = comparison({
+      baseline: side({ runs: 7, values: { ...none, agent: values([["coder", 7]]), model: values([["m-large", 7]]) } }),
+      compared: newer({ runs: 4, values: { ...none, agent: values([["coder", 4]]), model: values([["m-large", 4]]) } }),
+      outside_task_set: 4,
+    });
+    compareRevisions.mockResolvedValueOnce(unfiltered).mockResolvedValueOnce(filtered).mockResolvedValue(unfiltered);
+    await openComparison();
+    await panel();
+    expect(chips("Model")).toEqual(MODELS);
+    expect(chips("Agent")).toEqual(["coder · Baseline 10 · Compared 5"]);
+    const models = () => screen.getByRole("group", { name: "Model" });
+    // The runs past the ten values listed are text, not a chip.
+    expect(within(models()).getByText("Other values: Baseline 2, Compared 0")).toBeVisible();
+    expect(within(models()).getByText(DIFFERS)).toBeVisible();
+    expect(within(screen.getByRole("group", { name: "Agent" })).queryByText(DIFFERS)).toBeNull();
+    // A field with no value on either side draws no group.
+    expect(screen.queryByRole("group", { name: "Environment" })).toBeNull();
+    expect(screen.queryByRole("group", { name: "Client" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Clear filters" })).toBeNull();
+
+    const chip = (value: string) => screen.getByRole("button", { name: new RegExp(`^${value} `) });
+    expect(chip("m-large")).toHaveAttribute("aria-pressed", "false");
+    fireEvent.click(chip("m-large"));
+    await waitFor(() => expect(compareRevisions).toHaveBeenCalledTimes(2));
+    expect(asked(1)).toEqual({ ...asked(0), taskSet: { ...NO_FILTER, model: ["m-large"] } });
+    await waitFor(() => expect(figure("Runs")).toEqual(["7", "4"]));
+    // The filtered answer lists one model; the chips stay the unfiltered answer's.
+    expect(chips("Model")).toEqual(MODELS);
+    expect(chip("m-large")).toHaveAttribute("aria-pressed", "true");
+    expect(chip("m-small")).toHaveAttribute("aria-pressed", "false");
+    // The filtered sides hold the same model, as their answer says.
+    expect(within(models()).queryByText(DIFFERS)).toBeNull();
+    expect(screen.getByText("Runs outside the filters: 4")).toBeVisible();
+
+    // A second value joins the field's list; Clear filters empties all four.
+    fireEvent.click(chip("m-tiny"));
+    await waitFor(() => expect(compareRevisions).toHaveBeenCalledTimes(3));
+    expect(asked(2).taskSet).toEqual({ ...NO_FILTER, model: ["m-large", "m-tiny"] });
+    fireEvent.click(screen.getByRole("button", { name: "Clear filters" }));
+    await waitFor(() => expect(compareRevisions).toHaveBeenCalledTimes(4));
+    expect(asked(3).taskSet).toEqual(NO_FILTER);
+    expect(chip("m-large")).toHaveAttribute("aria-pressed", "false");
+    // The button left with the filters: the focus is on the panel's heading.
+    expect(screen.getByRole("heading", { name: "Comparison" })).toHaveFocus();
+  });
+
+  // Fails when a side with no result set reads as a row of zeros or as nothing recorded,
+  // or when a list the server cut reads as every suite revision that holds a set.
+  it("says no set under the stored hash, not none recorded", async () => {
+    const SUITES_NOTE =
+      "Result sets are matched by the content hash the read record stored, so a set recorded under another hash of the same value is not shown.";
+    const held = comparison({
+      suites: [
+        {
+          suite: "finance",
+          revision: 2,
+          baseline: { sets: 3, passed: 5, failed: 1, unavailable: 0 },
+          compared: null,
+        },
+      ],
+      suites_note: SUITES_NOTE,
+    });
+    // More suite revisions hold a set than the answer lists: a line under the table says so.
+    compareRevisions.mockResolvedValue({ ...held, suites_truncated: true });
+    await openComparison();
+    await screen.findByRole("table", { name: "Regression suites" });
+    expect(screen.getByText(MORE_SUITES)).toBeVisible();
+    cleanup();
+
+    compareRevisions.mockResolvedValue(held);
+    await openComparison();
+    const suites = await screen.findByRole("table", { name: "Regression suites" });
+    expect(screen.getByRole("heading", { name: "Regression suites" })).toBeVisible();
+    expect(screen.getByText(SUITES_NOTE)).toBeVisible();
+    const row = within(suites).getAllByRole("row")[1];
+    expect(within(row).getByRole("link", { name: "finance" })).toHaveAttribute(
+      "href",
+      "/admin/suites?namespace=team&suite=finance",
+    );
+    expect(
+      within(row)
+        .getAllByRole("cell")
+        .map((cell) => cell.textContent),
+    ).toEqual(["2", "Sets 3Passed 5Failed 1Unavailable 0", NO_SET]);
+    // The whole list: no line says more exist.
+    expect(screen.queryByText(MORE_SUITES)).toBeNull();
+    cleanup();
+
+    // No suite holds a set for either content: the block says so, with no table.
+    compareRevisions.mockResolvedValue(comparison({ suites: [], suites_note: SUITES_NOTE }));
+    await openComparison();
+    expect(await screen.findByText("No suite has a result set for either revision.")).toBeVisible();
+    expect(screen.queryByRole("table", { name: "Regression suites" })).toBeNull();
+  });
+
+  // Fails when a caller the server sent no suites to sees the block.
+  it("shows suite sets only when the server sent them", async () => {
+    compareRevisions.mockResolvedValue(comparison({ suites: null }));
+    const { container } = await openComparison();
+    await panel();
+    expect(screen.queryByRole("heading", { name: "Regression suites" })).toBeNull();
+    expect(container.textContent).not.toMatch(/suite/i);
+  });
+
+  // Fails when a version the record does not hold reads as a side with no runs.
+  it("names the side the record does not hold", async () => {
+    const missing = (sides: string[]) =>
+      comparison({ found: false, baseline: null, compared: null, missing: sides, served_both: 0, statement: "" });
+    compareRevisions.mockResolvedValue(missing(["compared"]));
+    await openComparison();
+    expect(await screen.findByText("The record holds no read of the compared revision in this window.")).toBeVisible();
+    expect(screen.queryByText(/of the baseline revision/)).toBeNull();
+    expect(screen.queryByRole("table", { name: "Comparison" })).toBeNull();
+    cleanup();
+
+    compareRevisions.mockResolvedValue(missing(["baseline", "compared"]));
+    await openComparison();
+    expect(await screen.findByText("The record holds no read of the baseline revision in this window.")).toBeVisible();
+    expect(screen.getByText("The record holds no read of the compared revision in this window.")).toBeVisible();
+  });
+
+  // Fails when a refused read takes the chips or the window control with it, or reads as
+  // a failure to try again.
+  it("keeps the window and the filters usable after a refusal", async () => {
+    compareRevisions
+      .mockResolvedValueOnce(comparison())
+      .mockRejectedValueOnce(refusal(422, TOO_WIDE))
+      .mockResolvedValue(comparison());
+    await openComparison();
+    await panel();
+    const large = () => screen.getByRole("button", { name: /^m-large / });
+    fireEvent.click(large());
+    expect((await screen.findByRole("alert")).textContent).toBe(TOO_WIDE);
+    expect(screen.queryByRole("table", { name: "Comparison" })).toBeNull();
+    // The same read answers the same: narrowing it is what there is to do.
+    expect(screen.queryByRole("button", { name: "Try again" })).toBeNull();
+    expect(large()).toHaveAttribute("aria-pressed", "true");
+    expect(large()).not.toHaveAttribute("aria-disabled");
+    fireEvent.click(large());
+    await panel();
+    expect(compareRevisions).toHaveBeenCalledTimes(3);
+    expect(asked(2).taskSet).toEqual(NO_FILTER);
+    fireEvent.click(windowButton("7 days"));
+    await waitFor(() => expect(getRevisionRuns).toHaveBeenCalledTimes(2));
+    cleanup();
+
+    // A first read that is refused: its words, under a window control that still reads.
+    getRevisionRuns.mockReset();
+    compareRevisions.mockReset();
+    compareRevisions.mockRejectedValue(refusal(422, TOO_WIDE));
+    await openComparison();
+    expect((await screen.findByRole("alert")).textContent).toBe(TOO_WIDE);
+    fireEvent.click(windowButton("7 days"));
+    await waitFor(() => expect(getRevisionRuns).toHaveBeenCalledTimes(2));
+    cleanup();
+
+    // Any other failure is the read's to try again.
+    getRevisionRuns.mockReset();
+    compareRevisions.mockReset();
+    compareRevisions.mockRejectedValueOnce(refusal(500, "the store did not answer")).mockResolvedValue(comparison());
+    await openComparison();
+    expect((await screen.findByRole("alert")).textContent).toMatch(
+      /^Couldn't load the comparison: .*the store did not answer/,
+    );
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }));
+    await panel();
+    expect(compareRevisions).toHaveBeenCalledTimes(2);
+  });
+
+  // Fails when a server a release behind shows an error, keeps a control that cannot
+  // answer, or brings it back with the next listing.
+  it("withdraws the control on a server that cannot compare", async () => {
+    compareRevisions.mockRejectedValue(refusal(404, "Not Found"));
+    await openComparison();
+    expect(await screen.findByText(CANNOT_COMPARE)).toBeVisible();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(screen.queryByRole("heading", { name: "Comparison" })).toBeNull();
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Compare" })).toBeNull();
+    // The listing stays, and the next one does not bring the control back.
+    expect((await rowTexts())[0]).toMatch(/^Versions/);
+    fireEvent.click(windowButton("7 days"));
+    await waitFor(() => expect(getRevisionRuns).toHaveBeenCalledTimes(2));
+    await table();
+    expect(screen.queryByRole("checkbox")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Compare" })).toBeNull();
+    expect(screen.getByText(CANNOT_COMPARE)).toBeVisible();
+    expect(compareRevisions).toHaveBeenCalledTimes(1);
+  });
+
+  // Fails when a document's comparison draws rows the server answers null for.
+  it("hides the reliance rows for a document", async () => {
+    const document = { reported: null, retrieved_only: null, reliance_unknown: null };
+    compareRevisions.mockResolvedValue(
+      comparison({ kind: "document", key: "docs://runbook", baseline: side(document), compared: newer(document) }),
+    );
+    await openComparison({ kind: "document", itemKey: "docs://runbook" });
+    const shown = await panel();
+    expect(asked(0)).toMatchObject({ kind: "document", key: "docs://runbook" });
+    expect(within(shown).queryByRole("rowheader", { name: "Reported as relied on" })).toBeNull();
+    expect(within(shown).queryByRole("rowheader", { name: "Retrieved only" })).toBeNull();
+    expect(within(shown).queryByRole("rowheader", { name: "Reliance unknown" })).toBeNull();
+    expect(figure("Runs")).toEqual(["10", "5"]);
+    cleanup();
+
+    // A memory's comparison has the three.
+    compareRevisions.mockResolvedValue(comparison());
+    await openComparison();
+    await panel();
+    expect(figure("Reported as relied on")).toEqual(["4", "3"]);
+    expect(figure("Retrieved only")).toEqual(["5", "2"]);
+    expect(figure("Reliance unknown")).toEqual(["1", "0"]);
+  });
+
+  // Fails when another window keeps the panel of the earlier one, drops a selected
+  // revision it still lists, or keeps one it no longer does.
+  it("keeps a selected revision the new listing still holds", async () => {
+    const LATER = "1796308331000000000";
+    compareRevisions.mockResolvedValue(comparison());
+    await openComparison();
+    await panel();
+    // Seven days hold the newer revision and one served since; the older is gone.
+    getRevisionRuns.mockResolvedValue(answer([revision({ versions: [LATER] }), revision({ versions: [NEWER] })]));
+    fireEvent.click(windowButton("7 days"));
+    await table();
+    expect(screen.queryByRole("heading", { name: "Comparison" })).toBeNull();
+    expect(box(NEWER)).toBeChecked();
+    expect(box(LATER)).not.toBeChecked();
+    expect(box(LATER)).not.toHaveAttribute("aria-disabled");
+    expectUnavailable(compareButton(), SELECT_TWO);
+    expect(compareRevisions).toHaveBeenCalledTimes(1);
+    // The pair is made up again, in the new window.
+    fireEvent.click(box(LATER));
+    fireEvent.click(compareButton());
+    await panel();
+    expect(asked(1)).toMatchObject({ baseline: NEWER, compared: LATER });
+  });
+
+  // Fails on an unnamed checkbox or chip, an unavailable control with no description, or
+  // a table without headers.
+  it("passes the accessibility check with the comparison open", async () => {
+    compareRevisions.mockResolvedValue(
+      comparison({
+        differs: ["model"],
+        suites: [
+          {
+            suite: "finance",
+            revision: 2,
+            baseline: { sets: 3, passed: 5, failed: 1, unavailable: 0 },
+            compared: null,
+          },
+        ],
+        suites_note: "Result sets are matched by the content hash the read record stored.",
+      }),
+    );
+    getRevisionRuns.mockResolvedValue(
+      answer([
+        revision({ versions: [NEWER] }),
+        revision({ versions: [OLDER] }),
+        revision({ versions: ["1796308320000000000"] }),
+        revision({ versions: [], written_at: null, comparable: false }),
+      ]),
+    );
+    const { container } = show();
+    await table();
+    fireEvent.click(box(NEWER));
+    fireEvent.click(box(OLDER));
+    fireEvent.click(compareButton());
+    await panel();
+    fireEvent.click(screen.getByRole("button", { name: /^m-large / }));
+    await waitFor(() => expect(compareRevisions).toHaveBeenCalledTimes(2));
+    await panel();
+    expect(await axeViolations(container)).toEqual([]);
   });
 });

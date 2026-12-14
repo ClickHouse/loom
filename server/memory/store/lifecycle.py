@@ -51,7 +51,7 @@ from server.memory.store.rows import (
     row_field,
     version_over,
 )
-from server.memory.store.sql import _SEQUENTIAL
+from server.memory.store.sql import _MEMORY_FINAL_PROJECTION, _SEQUENTIAL
 from server.observability import degradations
 from server.observability.budget_shape import current_budget_shape, note_budget_shape
 from server.settings import settings
@@ -189,10 +189,26 @@ async def served_rows[R](
     ClickHouse, the rows."""
     if not pg.enabled() or not rows:
         return rows
+    return [r for r, _ in await _served_heads(rows, still)]
+
+
+_USAGE_COUNTERS = ("evidence_count", "recall_count", "last_recalled_at")
+
+
+async def served_rows_counted(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Under Postgres, `served_rows` of row dicts, each with the usage counters its head
+    read carries (`pg_memory._counted`, one fold pass behind) in place of its own."""
+    return [r | {c: h[c] for c in _USAGE_COUNTERS} for r, h in await _served_heads(rows, None)]
+
+
+async def _served_heads[R](
+    rows: list[R], still: Callable[[R, dict[str, Any]], bool] | None
+) -> list[tuple[R, dict[str, Any]]]:
+    """Each row `served_rows` keeps, with its head."""
     keys = [identity_key(r) for r in rows]
     heads = await pg_memory.heads_by_keys(keys)
     return [
-        r
+        (r, h)
         for r, k in zip(rows, keys, strict=True)
         if (h := heads.get(k)) is not None
         and (h.get("redacted_at") is None) == (row_field(r, "redacted_at") is None)
@@ -1034,8 +1050,10 @@ async def _tombstone_ch_heads(
                 "{after:Tuple(String,String,String,String)}"
             )
         )
+        # The full projection, as the read under the fence: `value_json` is JSON text, which
+        # the tombstone's insert parses.
         page = await ch.query_all(
-            f"SELECT * FROM loom.memory FINAL WHERE {where} "
+            f"{_MEMORY_FINAL_PROJECTION} WHERE {where} "
             f"AND version < {{clear_version:UInt64}} {cursor} "
             "ORDER BY agent, user_id, session_id, memory_key LIMIT {clear_limit:UInt32}",
             params={**params, "after": after, "clear_limit": CLEAR_PAGE_ROWS},

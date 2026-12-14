@@ -29,7 +29,7 @@ flowchart LR
   that option, `document_count` is null. Only namespaces authorized for the returned
   page are counted, in one grouped query.
   `collection.delete` takes one out of the directory and the tree (its children become
-  top-level) once a purging erasure of it has taken what it holds off disk
+  top-level) once an erasure of it has taken what it holds off disk
   (`namespace.delete` refuses a collection). A
   deleted collection's name is never used again, and no grant reaches it any more. A
   document lives in one collection and follows its grants from the moment it is written;
@@ -161,13 +161,15 @@ signed claim because an agent's grants widen what the request reaches; the servi
 decides who may use which agent before it signs one in, so Loom keeps no copy of that.
 
 An issuer's `orgs` are exact names or `prefix*` patterns, never `*`: one issuer serves the
-orgs of its own deployment, and a stolen key reaches no other. A `jwks_url` is fetched by
-every process at boot and every `LOOM_JWT_END_USER_JWKS_REFRESH_SECONDS` (5 min); a failed
-fetch keeps the last keys, and until the first fetch lands the issuer's tokens are
-answered 503, never admitted, and its fetch is retried every 2 s. A key is never both an
-end user's and a federated one (`LOOM_JWT_PUBLIC_KEYS_JSON`), compared by key, not kid: a
-federated key verifies Loom-shaped tokens. An issuer rotates by publishing the new key one
-refresh before it signs with it.
+orgs of its own deployment, and a stolen key reaches no other. A process fetches a
+`jwks_url` at the first token it sees from the issuer, and again at a use past
+`LOOM_JWT_END_USER_JWKS_REFRESH_SECONDS` (5 min) while the old keys serve; a token whose
+`kid` the keys lack fetches again at most every 30 s, so a key the issuer rotates in
+verifies within that. When a fetch fails the last keys serve until
+`LOOM_IDENTITY_PROVIDER_KEYS_STALE_S` after the last fetch that worked; with none, the
+issuer's tokens are answered 503, never admitted (`server/auth/issuer_keys.py`). A key is
+never both an end user's and a federated one (`LOOM_JWT_PUBLIC_KEYS_JSON`), compared by key,
+not kid: a federated key verifies Loom-shaped tokens.
 
 Ids are lowercase (`server/core/principals.py`), so two spellings never name one user; a
 SCIM member is the service's own lowercase user id, not an identity provider's. Of the
@@ -440,12 +442,11 @@ and `knowledge.search` returns all of them on each hit and filters on the sessio
 class. A rewrite of the same text keeps them; new text, or a new original, takes the
 writer's.
 
-A user erasure (`scope_type = user_id`) supersedes the documents and chunks that user
-wrote in any namespace of the org (an end-user token, or a token minted with
-`--read-user-id`, stamps its `user_id`), or, with `purge`, deletes every
-version of them from disk, after superseding another writer's versions that one of theirs
-replaced, so none reads as live again. It deletes their uploaded originals that no other
-writer's live document shares (each upload by an end user is recorded in
+A user erasure (`scope_type = user_id`) deletes every version of the documents and chunks
+that user wrote in any namespace of the org (an end-user token, or a token minted with
+`--read-user-id`, stamps its `user_id`), after superseding another writer's versions that
+one of theirs replaced, so none reads as live again. It deletes their uploaded originals
+that no other writer's live document shares (each upload by an end user is recorded in
 `loom.blob_uploads`, because the document version that named it may have been replaced and
 merged away since), revokes and then deletes every grant naming `user:<id>`, blanks their
 id as the issuer of the grants they gave others (those grants stay) and as the maker of

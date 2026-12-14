@@ -1,0 +1,955 @@
+"""`loom ingest-transcript` over the sessions on this machine, `--file x.jsonl`, and
+`--undo`: mode and dry-run resolution, the per-session pipeline, the listing, the import
+with its batch id, and the undo of a batch."""
+
+from __future__ import annotations
+
+import argparse
+import hashlib
+import math
+import re
+import secrets
+import shutil
+import sys
+import tempfile
+import threading
+import time
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field, replace
+from datetime import UTC, datetime, timedelta
+from functools import cached_property
+from pathlib import Path
+from typing import Final, TextIO
+
+from server.cli._client import NOT_SIGNED_IN, connect, jwt_claims, refused_for_agent
+from server.cli._ingest_http import (
+    NamespacePolicy,
+    OpReply,
+    Readers,
+    check_op,
+    ledger_reader,
+    namespace_policy,
+    post_op,
+    post_turn,
+    readers,
+)
+from server.cli._ingest_off_record import (
+    LedgerMark,
+    LedgerScope,
+    OffView,
+    kept_turns,
+    ledger_scope,
+    off_view,
+)
+from server.cli._transcript_exports import (
+    ExportTurn,
+    _parse_iso_ts,
+    normalize_turn_timestamps,
+    parse_date_bound,
+    redact_secrets,
+    sanitize_display_title,
+)
+from server.cli._transcripts import (
+    CLIENT_IDS,
+    checkout_root,
+    client,
+    parse_jsonl_file,
+    scan_sessions,
+    select_sessions,
+    summarize,
+)
+from server.cli._transcripts.model import (
+    ScanContext,
+    SessionInfo,
+    SessionTurn,
+    _try_parse_iso_ts,
+    filter_by_retention,
+    format_bytes,
+    read_or_reason,
+    session_sort_key,
+    turn_msg_ids,
+)
+
+BATCH_RE: Final = re.compile(r"^imp_[0-9a-f]{16}$")
+# not a setting: a scan or check that ends sooner needs no status line
+STATUS_AFTER_S: Final = 2.0
+# not a setting: a scan finds thousands of files a second; the next draw shows the text
+_REDRAW_S: Final = 0.1
+# not a setting: a call waits on <=10 thread leases and one mutation; a rerun continues
+UNDO_TIMEOUT_S: Final = 120.0
+# not a setting: a busy thread lease answers 503 "retry"
+UNDO_BUSY_RETRIES: Final = 3
+# not a setting: millions of turns at up to 1,000 per call
+_MAX_UNDO_CALLS: Final = 10_000
+# not a setting: conversation.threads lists 30 days unless asked for more
+_THREADS_WINDOW_DAYS: Final = 30
+# not a setting: the import throttle: a pause after every 30 posts of a run
+_THROTTLE_EVERY: Final = 30
+_UNDO_ALONE: Final = (
+    "file",
+    "project",
+    "discover",
+    "client",
+    "thread_id",
+    "since",
+    "until",
+    "newest",
+    "list",
+    "title",
+    "select",
+)
+NO_TOKEN = f"ERROR: {NOT_SIGNED_IN}, or pass --token or set LOOM_API_KEY."
+EXPORT_ONLY = "ERROR: --list, --title, --since, --until and --select require a .zip export."
+
+
+def new_batch_id() -> str:
+    return "imp_" + secrets.token_hex(8)
+
+
+def undo_line(batch: str, namespace: str) -> str:
+    return f"undo: loom ingest-transcript --undo {batch} --namespace {namespace}"
+
+
+# ---- the status line -------------------------------------------------------------------
+
+
+def _isatty(stream: object) -> bool:
+    try:
+        return bool(stream.isatty())  # type: ignore[attr-defined]
+    except (AttributeError, OSError, ValueError):
+        return False
+
+
+class StatusLine:
+    """One stderr line rewritten in place while a scan or a ledger check runs, only on a
+    terminal and only from STATUS_AFTER_S on; cleared before any other line is printed,
+    so a pipe, a file or a hook reads exactly what it would without it."""
+
+    def __init__(
+        self, stream: TextIO | None = None, *, clock: Callable[[], float] | None = None
+    ) -> None:
+        self._stream = stream if stream is not None else sys.stderr
+        self._clock = clock or time.monotonic
+        self._quiet_until = self._clock() + STATUS_AFTER_S
+        self._tty = _isatty(self._stream)
+        self._text = ""
+        self._drawn = 0  # the longest text drawn since the last clear
+        self._up = False
+        self._last_draw = -math.inf
+        self._lock = threading.Lock()
+
+    def _draw(self, now: float) -> None:
+        width = max(1, shutil.get_terminal_size().columns - 1)
+        text = self._text[:width]
+        self._drawn = max(self._drawn, len(text))
+        self._stream.write("\r" + text.ljust(self._drawn))
+        self._stream.flush()
+        self._up = True
+        self._last_draw = now
+
+    def _blank(self) -> None:
+        if self._up:
+            self._stream.write("\r" + " " * self._drawn + "\r")
+            self._stream.flush()
+        self._up = False
+        self._drawn = 0
+
+    def show(self, text: str) -> None:
+        with self._lock:
+            self._text = text
+            now = self._clock()
+            if not self._tty or now < self._quiet_until:
+                return
+            if self._up and now - self._last_draw < _REDRAW_S:
+                return
+            self._draw(now)
+
+    def show_now(self, text: str) -> None:
+        """Draw at once and end the quiet period: a 429 wait is itself the delay."""
+        with self._lock:
+            self._text = text
+            self._quiet_until = -math.inf
+            if self._tty:
+                self._draw(self._clock())
+
+    def clear(self) -> None:
+        with self._lock:
+            self._text = ""
+            self._blank()
+
+    def _print(self, text: str, out: TextIO) -> None:
+        with self._lock:
+            was_up = self._up
+            self._blank()
+            print(text, file=out, flush=True)
+            if was_up and self._text:
+                self._draw(self._clock())
+
+    def emit(self, text: str) -> None:
+        """Print `text` on stdout below no status, and redraw the status after it."""
+        self._print(text, sys.stdout)
+
+    def say(self, text: str) -> None:
+        """Print `text` on stderr (terminal or not) below no status, and redraw it."""
+        self._print(text, self._stream if self._tty else sys.stderr)
+
+
+# ---- arguments ---------------------------------------------------------------------------
+
+
+def _arg(args: argparse.Namespace, name: str, default: object = None) -> object:
+    return getattr(args, name, default)
+
+
+def _strs(args: argparse.Namespace, name: str) -> list[str]:
+    """A repeatable flag's values; [] when it is unset."""
+    value = getattr(args, name, None)
+    return [str(v) for v in value] if isinstance(value, (list, tuple)) else []
+
+
+def ingest_mode(args: argparse.Namespace) -> str:
+    """`undo`, `file` or `sessions`."""
+    if _arg(args, "undo"):
+        return "undo"
+    return "file" if _arg(args, "file") else "sessions"
+
+
+def _usage(text: str, rc: int = 2) -> int:
+    print(f"ERROR: {text}", file=sys.stderr)
+    return rc
+
+
+def prepare_args(args: argparse.Namespace) -> int | None:
+    """Refuse a flag that does not fit the mode (exit 2, or 4 for an export-only flag),
+    then resolve the dry run: --file writes unless --dry-run; every other mode is a dry
+    run unless --apply. None to go on."""
+    file = str(_arg(args, "file") or "")
+    zip_file = file.lower().endswith(".zip")
+    if _arg(args, "undo"):
+        if any(_arg(args, n) for n in _UNDO_ALONE) or _arg(args, "retention_days") is not None:
+            return _usage("--undo takes only --namespace and --apply")
+        if not BATCH_RE.match(str(_arg(args, "undo"))):
+            return _usage("--undo needs an imp_… batch id")
+    if file and (_arg(args, "project") or _arg(args, "discover") or _arg(args, "client")):
+        return _usage("--file names one file; --project, --client and --discover find sessions")
+    if _arg(args, "thread_id") and not file:
+        return _usage("--thread-id names the thread of one --file")
+    if file and _arg(args, "retention_days") is not None:
+        return _usage("--retention-days applies to session imports, not to --file")
+    export_only = _arg(args, "list") or any(str(_arg(args, n) or "") for n in ("title", "select"))
+    dated = any(str(_arg(args, n) or "").strip() for n in ("since", "until"))
+    if (export_only and not zip_file) or (dated and file and not zip_file):
+        print(EXPORT_ONLY, file=sys.stderr)
+        return 4
+    if ingest_mode(args) == "file":
+        args.dry_run, args.apply_gated = bool(_arg(args, "dry_run")), False
+    else:
+        args.dry_run, args.apply_gated = _arg(args, "dry_run") is not False, True
+    return None
+
+
+def _nothing_to_apply(args: argparse.Namespace) -> None:
+    """--apply would write nothing either: no `re-run with --apply` hint after the run."""
+    args.apply_gated = False
+
+
+# ---- one import -------------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ImportTarget:
+    base: str
+    headers: dict[str, str] = field(repr=False)
+    org: str
+    namespace: str
+    agent: str
+    batch: str
+    token: str = field(default="", repr=False)
+
+
+def import_target(args: argparse.Namespace, token: str, batch: str) -> ImportTarget:
+    headers = {"Content-Type": "application/json"}
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    return ImportTarget(
+        base=str(args.server_url).rstrip("/"),
+        headers=headers,
+        # The token's org: authz checks the body's org against it.
+        org=str(_arg(args, "org") or "") or str(jwt_claims(token).get("org") or "") or "dev",
+        namespace=str(_arg(args, "namespace") or ""),
+        agent=str(_arg(args, "agent") or "ingest-cli"),
+        batch=batch,
+        token=token,
+    )
+
+
+@dataclass
+class Tally:
+    """One run's posts, shared by every thread it writes, so the throttle spans threads."""
+
+    sent: int = 0  # posts sent, answered or not
+    written: int = 0
+    duplicate: int = 0
+    deleted: int = 0
+    # Stored turns, new or duplicate, with no search vector because their embed failed.
+    # Not counted: a system, tool or high-sensitivity turn, which is never embedded.
+    unembedded: int = 0
+    logging_off: bool = False
+    rc: int = 0
+
+
+def unembedded_line(tally: Tally, *, use_import: bool) -> str:
+    """The line naming the stored turns whose embed failed, "" for none: found by words,
+    not by meaning. A re-sent conversation.import embeds such a turn while the
+    namespace's retention keeps it; a re-sent conversation.append never does."""
+    if not tally.unembedded:
+        return ""
+    rerun = (
+        "run the same command again, within the namespace's retention, to embed them"
+        if use_import
+        else "a re-run does not embed them"
+    )
+    n = tally.unembedded
+    return f"{n} turn(s) not searchable by meaning (embed failed), only by words: {rerun}"
+
+
+def import_turns(
+    target: ImportTarget,
+    *,
+    thread_id: str,
+    turns: Sequence[ExportTurn],
+    source: str,
+    use_import: bool,
+    tally: Tally,
+) -> None:
+    """Post the turns in order, each carrying the run's batch id, counting into `tally`
+    as each answer arrives; stop at the first error, at an ignored `ts`/`source_class`
+    (exit 4) or when recording is off."""
+    meta: dict[str, str] = {"import_batch": target.batch} | ({"source": source} if source else {})
+    for i, t in enumerate(turns):
+        body: dict[str, object] = {
+            "org": target.org,
+            "namespace": target.namespace,
+            "agent": target.agent,
+            "thread_id": thread_id,
+            "msg_id": t.msg_id,
+            "role": t.role,
+            "content": t.content,
+            "metadata": meta,
+        }
+        if use_import:
+            body["source_class"] = "imported"
+            if t.ts is not None:
+                body["ts"] = t.ts.isoformat()
+        tally.sent += 1
+        rc, resp = post_turn(
+            target.base,
+            target.headers,
+            body,
+            use_import=use_import,
+            thread_id=thread_id,
+            index=i,
+            written=tally.written,
+        )
+        if rc:
+            tally.rc = rc
+            break
+        if use_import and {"ts", "source_class"} & {str(x) for x in resp.get("ignored_args") or []}:
+            print(
+                "ERROR: server ignored ts/source_class on conversation.import; aborting import",
+                file=sys.stderr,
+            )
+            tally.rc = 4
+            break
+        reason = str(resp.get("reason") or "")
+        if resp.get("stored") is False and reason == "logging_disabled":
+            tally.logging_off = True
+            break
+        if resp.get("stored") is False:
+            tally.deleted += 1
+        elif reason == "duplicate":
+            tally.duplicate += 1
+        else:
+            tally.written += 1
+        if resp.get("stored") is not False and resp.get("not_indexed") == "embed_failed":
+            tally.unembedded += 1
+        if tally.sent % _THROTTLE_EVERY == 0:
+            time.sleep(0.5)
+
+
+def _native_msg_id(client_id: str, turn: SessionTurn) -> str:
+    """Stable while the source edits a message in place: its own id, not its text."""
+    if not turn.native_id:
+        return ""
+    key = f"{client_id}\n{turn.native_id}\n{turn.role}"
+    return hashlib.sha256(key.encode()).hexdigest()[:32]
+
+
+def session_export_turns(
+    info: SessionInfo, turns: list[SessionTurn], *, token: str, view: OffView
+) -> tuple[list[ExportTurn], int]:
+    """The turns to send, redacted, with their msg ids and source times, and how many
+    were kept off the record. Ids are taken before anything is left out, so they match
+    earlier imports; the off filter reads source times, before normalisation moves any."""
+    contents = [redact_secrets(t.content, token) for t in turns]
+    hashed = turn_msg_ids([(t.role, body) for t, body in zip(turns, contents, strict=True)])
+    c = client(info.client)
+    # The plugin clients keep the content-derived ids their earlier imports used.
+    ids = (
+        hashed
+        if c.plugin
+        else [_native_msg_id(c.id, t) or h for t, h in zip(turns, hashed, strict=True)]
+    )
+    export = [
+        ExportTurn(t.role, body, mid, _parse_iso_ts(t.timestamp))
+        for t, body, mid in zip(turns, contents, ids, strict=True)
+    ]
+    off = 0
+    if c.plugin:
+        export, off = kept_turns(export, view)
+    export = normalize_turn_timestamps(export, conv_ts=_parse_iso_ts(info.first_ts))
+    return [t for t in export if t.content.strip()], off
+
+
+def recording_off_line(
+    org: str, namespace: str, policy: NamespacePolicy | None, who: Readers | None
+) -> str:
+    """Recording is off: who turns it on, and how."""
+    head = f"Record conversations is off for {namespace}, so nothing is stored."
+    call = f"loom call conversation.set_logging org={org} namespace={namespace} enabled=true"
+    if policy is not None and policy.own:
+        return f"{head} Turn it on: {call}"
+    known = (policy.owner_email if policy else "", *(who.admins if who else ()))
+    names = list(dict.fromkeys(n for n in known if n))[:3]
+    named = f" ({', '.join(names)})" if names else ""
+    return (
+        f"{head} A namespace admin{named} turns it on on the dashboard's Conversations page, "
+        f"or with {call} and an admin token."
+    )
+
+
+def interrupted(target: ImportTarget, tally: Tally) -> int:
+    """Ctrl-C: the turns written and, once a post was sent, the undo line, since the
+    post in flight may have been stored (exit 130)."""
+    print(f"interrupted after {tally.written} new turn(s)")
+    if tally.sent:
+        print(undo_line(target.batch, target.namespace))
+    return 130
+
+
+def finish_import(target: ImportTarget, tally: Tally, done: str, *, use_import: bool) -> int:
+    """The end of a file or export import: its error, the recording-off stop, or `done`,
+    then the turns whose embed failed (`unembedded_line`, `use_import` saying the turns
+    went through conversation.import) and the undo line when anything was written."""
+    if tally.logging_off:
+        print(recording_off_line(target.org, target.namespace, None, None))
+        print(f"stopped after {tally.written} turn(s)")
+    elif not tally.rc:
+        print(done)
+    if unembedded := unembedded_line(tally, use_import=use_import):
+        print(unembedded)
+    if tally.written:
+        print(undo_line(target.batch, target.namespace))
+    return tally.rc
+
+
+def ingest_jsonl_file(
+    args: argparse.Namespace,
+    src: Path,
+    token: str,
+    *,
+    thread_id: str,
+    home: Path,
+    env: Mapping[str, str],
+) -> int:
+    """`--file x.jsonl`: a Claude Code or Codex transcript, imported like a session of
+    this machine (source times, off-the-record turns left out); writes unless --dry-run."""
+    parsed = parse_jsonl_file(src)
+    if parsed is None or not parsed[1]:
+        print(
+            f"ERROR: no valid turns parsed from {src}. "
+            "Expected a Claude Code or Codex JSONL session file.",
+            file=sys.stderr,
+        )
+        return 5
+    info, raw = parsed
+    target = import_target(args, token, new_batch_id())
+    status = StatusLine()
+    try:
+        ledger = None
+        if token:
+            scope = ledger_scope(target.namespace, home=home, env=env, claims=jwt_claims(token))
+            ledger = ledger_reader(
+                target.base,
+                target.org,
+                scope.namespaces(info.project),
+                target.headers,
+                on_wait=status.show_now,
+            )
+        view = off_view(info.session_id, home=home, tmp=Path(tempfile.gettempdir()), ledger=ledger)
+    finally:
+        status.clear()
+    if view.skip_reason:
+        print(f"skipped {src}: {view.skip_reason}")
+        return 0
+    turns, off = session_export_turns(info, raw, token=token, view=view)
+    kept_note = f" ({off} kept off the record)" if off else ""
+    if args.dry_run:
+        unchecked = "" if view.ledger_checked else "; run ledger not checked without a token"
+        print(f"would ingest {len(turns)} turns into thread {thread_id}{kept_note}{unchecked}")
+        for i, t in enumerate(turns):
+            print(f"  [{i}] {len(t.content.encode('utf-8'))} bytes")
+        return 0
+    rc = check_op(target.base, target.headers, "conversation.import", "importing sessions")
+    if rc:
+        return rc
+    tally = Tally()
+    try:
+        import_turns(
+            target,
+            thread_id=thread_id,
+            turns=turns,
+            source=info.client,
+            use_import=True,
+            tally=tally,
+        )
+    except KeyboardInterrupt:
+        return interrupted(target, tally)
+    done = f"✓ ingested {tally.written} turns into thread {thread_id} on {target.namespace}"
+    return finish_import(target, tally, done + kept_note, use_import=True)
+
+
+# ---- the sessions on this machine -----------------------------------------------------
+
+
+@dataclass
+class _Run:
+    """One session-mode run: what every step reads."""
+
+    args: argparse.Namespace
+    home: Path
+    env: Mapping[str, str]
+    status: StatusLine
+    ctx: ScanContext
+    target: ImportTarget
+    policy: NamespacePolicy | None = None
+    who: Readers | None = None
+    plugin_sessions: int = 0
+    checked: int = 0
+
+    @property
+    def ledger_on(self) -> bool:
+        return bool(self.target.token and self.target.namespace)
+
+    @cached_property
+    def ledgers(self) -> LedgerScope:
+        """Resolved once: the token's claims and the plugin's config file are read here."""
+        return ledger_scope(
+            self.target.namespace,
+            home=self.home,
+            env=self.env,
+            claims=jwt_claims(self.target.token),
+        )
+
+    def ledger_for(self, info: SessionInfo) -> Callable[[str], LedgerMark | None] | None:
+        if not self.ledger_on:
+            return None
+        return ledger_reader(
+            self.target.base,
+            self.target.org,
+            self.ledgers.namespaces(info.project),
+            self.target.headers,
+            on_wait=self.status.show_now,
+        )
+
+
+@dataclass(frozen=True)
+class _Prepared:
+    turns: list[ExportTurn]
+    off: int = 0
+    skip: str = ""
+
+
+def _prepare(run: _Run, info: SessionInfo) -> _Prepared:
+    """One session's turns to send, or why it is skipped whole."""
+    c = client(info.client)
+    view = OffView()
+    if c.plugin:
+        run.checked += 1
+        check = f"checking off-the-record marks: {run.checked}/{run.plugin_sessions} sessions"
+        if run.ledger_on:
+            run.status.show(check)
+        view = off_view(
+            info.session_id,
+            home=run.home,
+            tmp=Path(tempfile.gettempdir()),
+            ledger=run.ledger_for(info),
+        )
+        if run.ledger_on:
+            run.status.show(check)  # a 429 wait drew its own text
+        if view.skip_reason:
+            return _Prepared([], skip=view.skip_reason)
+    raw, reason = read_or_reason(info.path, c.label, lambda: c.turns(info, run.ctx))
+    if reason:
+        return _Prepared([], skip=reason)
+    turns, off = session_export_turns(info, raw or [], token=run.target.token, view=view)
+    return _Prepared(turns, off)
+
+
+def _find(run: _Run, cwd: Path) -> list[SessionInfo] | int:
+    """The sessions the mode names, or the exit code when none matched."""
+    args = run.args
+    clients = _strs(args, "client") or list(CLIENT_IDS)
+    sessions = scan_sessions(run.ctx, clients)
+    run.status.clear()
+    projects = _strs(args, "project")
+    if _arg(args, "discover"):
+        found, scope = sessions, "any project"
+    elif projects:
+        found, scope = select_sessions(sessions, projects=projects), ", ".join(projects)
+    else:
+        root = checkout_root(cwd)
+        print(
+            f"importing sessions of {root} (--project chooses another, --discover lists every "
+            "project)"
+        )
+        found, scope = select_sessions(sessions, under=root), str(root)
+    if found:
+        return found
+    ids = ", ".join(clients)
+    if _arg(args, "discover"):
+        print(f"No sessions found (clients: {ids}).")
+        _nothing_to_apply(args)
+        return 0
+    print(
+        f"ERROR: no sessions matched {scope} (clients: {ids}); --discover lists every project",
+        file=sys.stderr,
+    )
+    return 3
+
+
+def _narrow(run: _Run, sessions: list[SessionInfo]) -> tuple[list[SessionInfo], int] | int:
+    """The sessions within retention (the tighter of the flag and the namespace's),
+    `--since`, `--until` and `--newest`, and how many retention dropped."""
+    args = run.args
+    cli = max(0, int(_arg(args, "retention_days") or 0))  # type: ignore[call-overload]
+    ns = run.policy.retention_days if run.policy else 0
+    kept, past = filter_by_retention(sessions, min(cli, ns) if cli and ns else cli or ns)
+    try:
+        since_raw = str(_arg(args, "since") or "").strip()
+        until_raw = str(_arg(args, "until") or "").strip()
+        since = parse_date_bound(since_raw) if since_raw else None
+        until = parse_date_bound(until_raw, end_of_day=True) if until_raw else None
+    except ValueError as e:
+        return _usage(str(e), 4)
+    if since is not None:
+        kept = [s for s in kept if session_sort_key(s) >= since]
+    if until is not None:
+        kept = [s for s in kept if (_try_parse_iso_ts(s.first_ts) or session_sort_key(s)) <= until]
+    newest = int(_arg(args, "newest") or 0)  # type: ignore[call-overload]
+    return (kept[:newest] if newest > 0 else kept), past
+
+
+def _who(run: _Run) -> str:
+    ns, token = run.target.namespace, run.target.token
+    if not token:
+        return f"who reads {ns} is not checked without a token"
+    if run.policy is not None and run.policy.own:
+        return "your own namespace: only you read these sessions"
+    if run.policy is None or run.who is None:
+        return f"who reads {ns} could not be read"
+    count = "500 or more" if run.who.truncated else str(run.who.count)
+    return f"{count} people and agents with access read every imported session"
+
+
+def _ledger_line(run: _Run) -> str:
+    ns, plugin = run.target.namespace, run.ledgers.plugin
+    if not plugin:
+        return f"off-the-record marks: run ledgers of {ns} and of each session's project namespace"
+    if plugin == ns:
+        return f"off-the-record marks: run ledger of {ns}"
+    return (
+        f"off-the-record marks: run ledgers of {ns} and {plugin} "
+        "(where the coding-agent plugin records)"
+    )
+
+
+def _read_target(run: _Run) -> int | None:
+    """The target's policy and readers, the target line and, when recording is off, the
+    line that says who turns it on (exit 0). None to go on."""
+    t = run.target
+    if t.token and t.namespace:
+        run.policy = namespace_policy(t.base, t.org, t.namespace, t.headers)
+        if run.policy is None and not run.args.dry_run:
+            print(
+                f"ERROR: could not verify recording/retention policy for namespace "
+                f"{t.namespace}; aborting import",
+                file=sys.stderr,
+            )
+            return 1
+        if run.policy is not None and not run.policy.own:
+            run.who = readers(t.base, t.org, t.namespace, t.headers)
+    if not t.namespace:
+        print("target: none (--namespace chooses one)")
+        return None
+    print(f"target: namespace {t.namespace}: {_who(run)}")
+    if run.policy is not None and not run.policy.recording:
+        print(recording_off_line(t.org, t.namespace, run.policy, run.who))
+        _nothing_to_apply(run.args)
+        return 0
+    return None
+
+
+def _session_line(info: SessionInfo, p: _Prepared) -> str:
+    day = session_sort_key(info).date().isoformat()
+    line = (
+        f"  {info.client}  {sanitize_display_title(info.session_id)}  {day}  "
+        f"{len(p.turns)} turns  {format_bytes(info.size_bytes)}"
+    )
+    if p.off:
+        line += f"  ({p.off} kept off the record)"
+    if p.skip:
+        line += f"  (skipped: {p.skip})"
+    return line
+
+
+def _old_sessions_hint(sessions: Sequence[SessionInfo]) -> None:
+    cutoff = datetime.now(UTC) - timedelta(days=_THREADS_WINDOW_DAYS)
+    old = sum(1 for s in sessions if session_sort_key(s) < cutoff)
+    if old:
+        print(
+            f"{old} session(s) ended more than {_THREADS_WINDOW_DAYS} days ago: "
+            "conversation.threads lists them only with a wider window_days (up to 365); "
+            "conversation.search and conversation.get find them."
+        )
+
+
+def _list_sessions(run: _Run, sessions: list[SessionInfo], past: int) -> int:
+    """The dry run: each project's sessions with what an import would send."""
+    total_turns = total_off = skipped = 0
+    listed: list[SessionInfo] = []
+    for block in summarize(sessions):
+        name = sanitize_display_title(block.project) if block.project else "(project unknown)"
+        run.status.emit(f"{name}  ({len(block.sessions)} sessions)")
+        for info in block.sessions:
+            p = _prepare(run, info)
+            run.status.emit(_session_line(info, p))
+            if p.skip:
+                skipped += 1
+                continue
+            listed.append(info)
+            total_turns += len(p.turns)
+            total_off += p.off
+    run.status.clear()
+    into = f" into {run.target.namespace}" if run.target.namespace else ""
+    unchecked = ""
+    if run.plugin_sessions and not run.target.token:
+        unchecked = "; run ledger not checked without a token"
+    elif run.plugin_sessions and not run.target.namespace:
+        unchecked = "; run ledger not checked without --namespace"
+    print(
+        f"would import {len(listed)} session(s) ({total_turns} turns; {total_off} kept off the "
+        f"record; {skipped} skipped; {past} past retention){into}{unchecked}"
+    )
+    _old_sessions_hint(listed)
+    if not total_turns:
+        _nothing_to_apply(run.args)
+    return 0
+
+
+def _import_sessions(run: _Run, sessions: list[SessionInfo], past: int) -> int:
+    """The apply: every session in turn, its progress line after it."""
+    t = run.target
+    rc = check_op(t.base, t.headers, "conversation.import", "importing sessions")
+    if rc:
+        return rc
+    print(f"importing {len(sessions)} session(s) into {t.namespace} ({past} past retention)")
+    # One tally for the run, so a Ctrl-C mid-session counts what that session stored; a
+    # session's line shows what it added.
+    total, stored, imported = Tally(), 0, []
+    try:
+        for i, info in enumerate(sessions, 1):
+            p = _prepare(run, info)
+            run.status.clear()
+            head = f"[{i}/{len(sessions)}] {info.client} {sanitize_display_title(info.session_id)}"
+            if p.skip:
+                print(f"{head}: skipped: {p.skip}")
+                continue
+            before = replace(total)
+            import_turns(
+                t,
+                thread_id=info.session_id,
+                turns=p.turns,
+                source=info.client,
+                use_import=True,
+                tally=total,
+            )
+            if total.rc or total.logging_off:
+                if total.logging_off:
+                    print(recording_off_line(t.org, t.namespace, run.policy, run.who))
+                    print(f"stopped after {total.written} turn(s)")
+                if total.written:
+                    print(undo_line(t.batch, t.namespace))
+                return total.rc
+            new = total.written - before.written
+            stored += new > 0
+            imported.append(info)
+            line = f"{head}: {new} new, {total.duplicate - before.duplicate} already stored, "
+            line += f"{total.deleted - before.deleted} skipped"
+            line += f", {p.off} kept off the record" if p.off else ""
+            if unembedded := total.unembedded - before.unembedded:
+                line += f", {unembedded} not searchable by meaning (embed failed)"
+            print(line)
+    except KeyboardInterrupt:
+        run.status.clear()
+        return interrupted(t, total)
+    print(f"✓ imported {stored} session(s) ({total.written} new turns) into {t.namespace}")
+    if unembedded_note := unembedded_line(total, use_import=True):
+        print(unembedded_note)
+    if total.written:
+        print(undo_line(t.batch, t.namespace))
+    _old_sessions_hint(imported)
+    return 0
+
+
+def run_sessions(
+    args: argparse.Namespace, *, home: Path, env: Mapping[str, str], platform: str, cwd: Path
+) -> int:
+    """`--discover`, `--project`, `--client` or the current checkout: list what an
+    import would send (the default), or import it with `--apply`."""
+    token, source = connect(args)
+    # An agent gets no token: its dry run checks the local records only, as one without.
+    if not args.dry_run and refused_for_agent(source):
+        return 2
+    if not args.dry_run and not token:
+        print(NO_TOKEN, file=sys.stderr)
+        return 2
+    if not args.dry_run and not _arg(args, "namespace"):
+        return _usage("--apply needs --namespace")
+    status = StatusLine()
+    ctx = ScanContext(home, env, platform, [], say=status.say, show=status.show)
+    target = import_target(args, token, new_batch_id())
+    run = _Run(args, home, env, status, ctx, target)
+    try:
+        return _run_sessions(run, cwd)
+    finally:
+        ctx.copies.close()
+        status.clear()
+        for skipped in ctx.skipped:
+            print(f"skipped {skipped.path}: {skipped.reason}", file=sys.stderr)
+
+
+def _run_sessions(run: _Run, cwd: Path) -> int:
+    found = _find(run, cwd)
+    if isinstance(found, int):
+        return found
+    stop = _read_target(run)
+    if stop is not None:
+        return stop
+    narrowed = _narrow(run, found)
+    if isinstance(narrowed, int):
+        return narrowed
+    sessions, past = narrowed
+    run.plugin_sessions = sum(1 for s in sessions if client(s.client).plugin)
+    if run.ledger_on and run.plugin_sessions:
+        print(_ledger_line(run))
+    if run.args.dry_run:
+        return _list_sessions(run, sessions, past)
+    return _import_sessions(run, sessions, past)
+
+
+# ---- undo ---------------------------------------------------------------------------------
+
+
+def _undo_call(target: ImportTarget, body: dict[str, object]) -> OpReply:
+    r = post_op(
+        target.base, target.headers, "conversation.undo_import", body, timeout=UNDO_TIMEOUT_S
+    )
+    for _ in range(UNDO_BUSY_RETRIES):
+        if r.status != 503:
+            break
+        print(f"the server is busy (503); retrying in {r.retry_after_s:g} s", file=sys.stderr)
+        time.sleep(r.retry_after_s)
+        r = post_op(
+            target.base, target.headers, "conversation.undo_import", body, timeout=UNDO_TIMEOUT_S
+        )
+    return r
+
+
+def _undo_error(total: int, error: str, rc: int) -> int:
+    if total:
+        print(f"removed {total} turns before the error", file=sys.stderr)
+    print(
+        f"ERROR: undo failed: {error}; run the same command again to remove what is left",
+        file=sys.stderr,
+    )
+    return rc
+
+
+def _undo_failed(r: OpReply, total: int) -> int | None:
+    """The exit code of a failed undo call, its line printed; None when it answered."""
+    if r.status == 404:
+        print(
+            "ERROR: a server replica does not serve conversation.undo_import yet; "
+            "run the same command again",
+            file=sys.stderr,
+        )
+        return 6
+    return _undo_error(total, r.error, r.rc) if r.rc else None
+
+
+def run_undo(args: argparse.Namespace) -> int:
+    """`--undo imp_…`: count the batch's live turns (the default), or remove them page by
+    page with `--apply`; a rerun after any failure continues with what is left."""
+    token, source = connect(args)
+    if refused_for_agent(source):
+        return 2
+    if not token:
+        print(NO_TOKEN, file=sys.stderr)
+        return 2
+    target = import_target(args, token, str(args.undo))
+    ns, batch = target.namespace, target.batch
+    if not ns:
+        return _usage("--undo needs --namespace")
+    rc = check_op(target.base, target.headers, "conversation.undo_import", "undoing an import")
+    if rc:
+        return rc
+    body: dict[str, object] = {"org": target.org, "namespace": ns, "batch_id": batch}
+    nothing = f"batch {batch} holds no live turns you wrote in {ns}"
+    if args.dry_run:
+        r = _undo_call(target, {**body, "dry_run": True})
+        if (failed := _undo_failed(r, 0)) is not None:
+            return failed
+        n, threads = int(r.body.get("turns_removed") or 0), int(r.body.get("threads") or 0)
+        if not n:
+            print(nothing)
+            _nothing_to_apply(args)
+            return 0
+        print(
+            f"would remove {n} turns in {threads} threads of batch {batch} from {ns}; turns "
+            "removed this way are not imported again by a later run"
+        )
+        return 0
+    total = 0
+    try:
+        for _ in range(_MAX_UNDO_CALLS):
+            r = _undo_call(target, body)
+            if (failed := _undo_failed(r, total)) is not None:
+                return failed
+            n, more = int(r.body.get("turns_removed") or 0), r.body.get("more") is True
+            total += n
+            if n:
+                print(f"removed {total} turns…")
+            if not more:
+                print(f"✓ removed {total} turns of batch {batch} from {ns}" if total else nothing)
+                return 0
+            # A call that blanks titles an earlier call left removes no turn.
+            if not n and not r.body.get("threads"):
+                return _undo_error(total, "the server removed nothing this call", 6)
+        return _undo_error(total, f"turns remain after {_MAX_UNDO_CALLS} calls", 6)
+    except KeyboardInterrupt:
+        print(
+            f"interrupted after removing {total} turns; "
+            "run the same command again to remove the rest"
+        )
+        return 130

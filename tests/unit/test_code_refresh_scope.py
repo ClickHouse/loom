@@ -42,9 +42,6 @@ def _scalars(monkeypatch: pytest.MonkeyPatch):
         '[{"namespace": "code-clickhouse"},'
         ' {"namespace": "code-clickhouse-25-8", "git_branch": "25.8"}]',
     )
-    # per-test lock table: a leaked lock from one test must not coalesce
-    # another test's trigger into already_running
-    monkeypatch.setattr(handler_mod, "_REFRESH_LOCKS", {})
     monkeypatch.setattr(handler_mod, "_take_lease", _no_lease)
     # no ClickHouse here: no memory links to the repository, unless a test says so
     monkeypatch.setattr(code_link_recheck, "recheck_repository", _no_lease)

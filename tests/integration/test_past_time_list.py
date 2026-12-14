@@ -402,7 +402,9 @@ async def test_list_high_key_carries_no_value(client, me, ch_client) -> None:
     assert entry["entities"] == [] and "labelled later" not in str(out)
     # The label is on the entry whatever `fields` names, so a reader that asks for the
     # value and not the label is still told why the value is absent. These are the
-    # fields the dashboard's list at another time asks for.
+    # fields the dashboard's list at another time asks for. `said_by` and `stage` ride
+    # every entry too: both are "" for a row with no speaker tag that is neither a coding
+    # capture nor a decision.
     page_fields = ["memory_key", "memory_type", "value", "agent", "user_id", "session_id"]
     cut = await _list(
         client, me, known_as_of=t1 + timedelta(minutes=30), fields=[*page_fields, "recorded_at"]
@@ -417,6 +419,8 @@ async def test_list_high_key_carries_no_value(client, me, ch_client) -> None:
         "user_id": "-",
         "session_id": "-",
         "sensitivity": "high",
+        "said_by": "",
+        "stage": "",
         "verdict": "value",
         "withheld": None,
         "since": "current",
@@ -446,6 +450,8 @@ async def test_list_refused_value_withheld(client, me) -> None:
     assert cut["entries"][0] == {
         "memory_key": "copy",
         "sensitivity": "",
+        "said_by": "",
+        "stage": "",
         "verdict": "value",
         "withheld": "refused",
         "since": "changed",
@@ -549,16 +555,16 @@ async def test_list_user_erasure_then_read_before_it(
     assert own == await _list(client, me, user_id=f"never-{uuid.uuid4().hex[:6]}", known_as_of=k)
 
 
-@pytest.mark.parametrize("purge", [False, True])
+@pytest.mark.parametrize("listed", [False, True])
 async def test_list_namespace_erasure_then_read_before_it(
     client,
     admin,  # noqa: F811 — the imported fixture
     me,
     ch_client,
-    purge: bool,
+    listed: bool,
 ) -> None:
-    """After a namespace erasure, a list at a time before it is empty, whichever way
-    the erasure removed the rows, and names no gap."""
+    """After a namespace erasure, a list at a time before it is empty, as a single
+    namespace or a list, and names no gap."""
     now = _now()
     k = now - timedelta(hours=2)
     _put(ch_client, me, "k", "erased with the namespace", now - timedelta(hours=3))
@@ -568,14 +574,12 @@ async def test_list_namespace_erasure_then_read_before_it(
         "erasure.request",
         {
             "org": me["org"],
-            "scope_type": "namespace_list" if purge else "namespace",
+            "scope_type": "namespace_list" if listed else "namespace",
             "scope_value": (
-                f'{{"namespaces": ["{me["namespace"]}"], "purge": true}}'
-                if purge
-                else me["namespace"]
+                f'{{"namespaces": ["{me["namespace"]}"]}}' if listed else me["namespace"]
             ),
             "requester": "ops@loom.test",
-            **({"external": False} if purge else {}),
+            **({"external": False} if listed else {}),
         },
     )
     assert r.status_code == 200, r.text

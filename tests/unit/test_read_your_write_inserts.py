@@ -37,6 +37,7 @@ from server.core.ch_writes import (  # noqa: E402
     batched_insert_settings,
     committed_insert_settings,
     mirrored_insert_settings,
+    unawaited_insert_settings,
 )
 from server.settings import settings  # noqa: E402
 
@@ -44,7 +45,7 @@ from server.settings import settings  # noqa: E402
 def _insert_settings(path: Path, table: str) -> list[dict[str, int]]:
     """Every `settings=` passed to a `ch.insert` for `table`, in one module or in
     every module of a package directory: a dict literal, `committed_insert_settings()`,
-    `mirrored_insert_settings()`,
+    `mirrored_insert_settings()`, `unawaited_insert_settings()`,
     `batched_insert_settings()` resolved to its value under the current switch and
     `async_insert_settings()` (a `background=` that is not a constant reads as False),
     the session defaults for an insert that passes none, and `{"unresolved": 1}` for any
@@ -111,6 +112,9 @@ def _module_insert_settings(tree: ast.Module, table: str) -> list[dict[str, int]
             if name == "mirrored_insert_settings":
                 found.append(mirrored_insert_settings())
                 continue
+            if name == "unawaited_insert_settings":
+                found.append(unawaited_insert_settings())
+                continue
             if not isinstance(value, ast.Dict):
                 # A name or another call: unknown here, so it fails every check.
                 found.append({"unresolved": 1})
@@ -145,11 +149,12 @@ def test_default_read_path_tables_are_written_synchronously(rel_path: str, table
 
 
 # (module, table, window). "switched": batched_insert_settings(), committed with the switch
-# off. The others are waited async inserts whether or not batching is on
+# off; "audit" adds an op's audit row, which nobody waits for (unawaited_insert_settings).
+# The others are waited async inserts whether or not batching is on
 # (async_insert_settings): "request" takes the short window, "background" the long one,
 # "either" is written with both (a request's flush and the timer's).
 BATCHED_TABLES = [
-    ("server/observability/audit.py", "loom.audit_log", "switched"),
+    ("server/observability/audit.py", "loom.audit_log", "audit"),
     ("server/observability/events.py", "loom.agent_events", "switched"),
     ("server/memory/store/webhooks.py", "loom.memory_webhook_outbox", "switched"),
     ("server/memory/store/refusals.py", "loom.memory_evidence", "switched"),
@@ -164,7 +169,9 @@ BATCHED_TABLES = [
     ("server/memory/app/projection_failures.py", "loom.memory_projection_failures", "request"),
     ("server/memory/app/projections.py", "loom.entity_edge_rows", "request"),
     ("server/memory/app/projections.py", "loom.entity_triple_rows", "request"),
+    ("server/memory/store/entity_type_rows.py", "loom.entity_type_rows", "request"),
     ("server/memory/store/read_receipts.py", "loom.read_receipts", "background"),
+    ("server/memory/store/exposure_ledger.py", "loom.memory_exposures", "background"),
     ("server/memory/store/served.py", "loom.memory_served_daily", "background"),
     ("server/memory/store/usage.py", "loom.memory_usage_events", "either"),
 ]
@@ -186,6 +193,9 @@ def test_tables_written_on_every_request_are_batched(
     if window == "switched":
         allowed = [batched_insert_settings()]
         expected = "batched_insert_settings()"
+    elif window == "audit":
+        allowed = [batched_insert_settings(), unawaited_insert_settings()]
+        expected = "batched_insert_settings() or unawaited_insert_settings()"
     elif window == "request":
         allowed = [async_insert_settings()]
         expected = "async_insert_settings()"
@@ -199,6 +209,22 @@ def test_tables_written_on_every_request_are_batched(
         assert s in allowed, (
             f"{table} in {rel_path} is written with {s}; pass `settings={expected}`."
         )
+
+
+def test_only_the_op_audit_row_is_unawaited() -> None:
+    """The "audit" window above lets audit.py send `unawaited_insert_settings()`; only the
+    op's audit row may (`_insert_unawaited`). `emit`, `emit_many` and the rest write their
+    rows before the call answers, and some are read right after it."""
+    tree = ast.parse((ROOT / "server/observability/audit.py").read_text())
+    users = [
+        fn.name
+        for fn in ast.walk(tree)
+        if isinstance(fn, ast.FunctionDef | ast.AsyncFunctionDef)
+        for node in ast.walk(fn)
+        if isinstance(node, ast.Call)
+        and getattr(node.func, "id", "") == "unawaited_insert_settings"
+    ]
+    assert users == ["_insert_unawaited"], f"unawaited_insert_settings() is called in {users}"
 
 
 class _WriteMarksCH:

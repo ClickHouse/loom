@@ -23,16 +23,29 @@ from pydantic import (
 
 from server.core.naming import NAMESPACE_MAX_LEN
 from server.core.past_time import Coverage
+from server.knowledge.api.models_anchors import AnchorOut, AnchorWarningOut, AutomaticOut
 from server.knowledge.api.models_live_search import KnowledgeLiveResults, LiveSourceRef
 from server.knowledge.api.models_query import (
     MAX_DATASETS,
     KnowledgeQueryOutput,
     QueryDataset,
 )
+from server.knowledge.domain.anchor_grammar import ScopeVia
 from server.knowledge.domain.answer_plan import CALCULATION_SOURCE
 from server.knowledge.domain.datasets import DatasetType
 from server.knowledge.domain.documents import MAX_SEARCH_TOP_K
+from server.knowledge.domain.frontmatter import (
+    PROPERTY_FILTERS_MAX,
+    PROPERTY_KEY_CHARS_MAX,
+    PROPERTY_VALUE_CHARS_MAX,
+)
 from server.knowledge.domain.source_fields import MAX_DATE_CHARS, MAX_LINK_CHARS
+from server.knowledge.domain.write_outcome import (
+    REVISION_MAX,
+    BulkOutcome,
+    DocumentCurrent,
+    Outcome,
+)
 from server.memory.domain.rerank_names import RerankName
 from server.memory.domain.use_guidance import UseGuidance
 from server.operations.base import MCP_HIDDEN
@@ -92,10 +105,47 @@ class KnowledgeAddInput(BaseModel):
     # wrote it from other content), `external` (fetched: a page, a tool's
     # result) or `imported`. The server decides every other class.
     source_class: str | None = None
+    # Store only over this live revision, the `revision` knowledge.get answered: 0 stores
+    # only when no document is live at `source_uri`, another number only when the live
+    # revision is that number. A mismatch stores nothing and answers `outcome: conflict`
+    # with `current`. No value names a live document at revision 0, which no write
+    # numbered: write it once without the field, which numbers it. None (the default)
+    # writes over whatever is live.
+    expected_revision: int | None = Field(default=None, ge=0, le=REVISION_MAX)
 
 
-class KnowledgeAddOutput(BaseModel):
-    # Id of the document version this call wrote (a fresh UUID per write).
+# ---- Safe concurrent writes (FR-25..FR-28) ----
+
+
+class _DocumentWriteAnswer(BaseModel):
+    # What the call did: `published` (a new revision is live), `unchanged` (the live
+    # document already held what was sent; nothing was stored), `conflict` (the live
+    # revision is not `expected_revision`; nothing was stored, see `current`), `deleted`,
+    # or `updated` (the title, description or tags changed, or `reindex` rewrote it).
+    # Null from a server that does not report it, as `revision` and `written` are.
+    outcome: Outcome | None = None
+    # The live revision after the call; 0 when no document is live.
+    revision: int | None = None
+    # True when the call stored something (outcome `published`, `deleted` or `updated`),
+    # as skill.save's.
+    written: bool | None = None
+    # True when the live revision was not `expected_revision`: nothing was stored and
+    # `current` names the live revision, as skill.save's.
+    conflict: bool = False
+    # With `conflict`: the live revision, its content hash, who wrote it and when; null
+    # otherwise.
+    current: DocumentCurrent | None = None
+
+
+class _TextWriteAnswer(_DocumentWriteAnswer):
+    # One sentence for the agent when the call stored nothing because of a conflict: why,
+    # and what to do; '' otherwise.
+    note: str = ""
+
+
+class KnowledgeAddOutput(_TextWriteAnswer):
+    # Id of the document version this call wrote (a fresh UUID per write); with
+    # `unchanged` or `conflict`, the live document's ('' when none is live).
     doc_id: str
     # How many chunks the content was split into and embedded.
     chunks_created: int
@@ -107,6 +157,11 @@ class KnowledgeAddOutput(BaseModel):
     namespace: str = ""
     # Echo of the input `source_uri`.
     source_uri: str = ""
+    # Anchors the write could not track; the document is stored either way.
+    anchor_warnings: list[AnchorWarningOut] = Field(default_factory=list)
+    # Frontmatter values not served as properties, each `key: why`; the document is
+    # stored either way.
+    properties_skipped: list[str] = Field(default_factory=list)
 
 
 class KnowledgeUpsertInput(KnowledgeAddInput):
@@ -116,8 +171,9 @@ class KnowledgeUpsertInput(KnowledgeAddInput):
     content while the rows stay for audit and time-travel."""
 
 
-class KnowledgeUpsertOutput(BaseModel):
-    # Id of the document version this call wrote (a fresh UUID per write).
+class KnowledgeUpsertOutput(_TextWriteAnswer):
+    # Id of the document version this call wrote (a fresh UUID per write); with
+    # `unchanged` or `conflict`, the live document's ('' when none is live).
     doc_id: str
     # How many chunks the new content was split into and embedded.
     chunks_created: int
@@ -136,6 +192,11 @@ class KnowledgeUpsertOutput(BaseModel):
     namespace: str = ""
     # Echo of the input `source_uri`.
     source_uri: str = ""
+    # Anchors the write could not track; the document is stored either way.
+    anchor_warnings: list[AnchorWarningOut] = Field(default_factory=list)
+    # Frontmatter values not served as properties, each `key: why`; the document is
+    # stored either way.
+    properties_skipped: list[str] = Field(default_factory=list)
 
 
 class _SyncedFrom(BaseModel):
@@ -456,9 +517,9 @@ class KnowledgeSearchOutput(BaseModel):
     # Namespaces of the caller an all_mine search did not read because it stops
     # at `memory_search_fanout_max_namespaces`; address one by name to search it.
     namespaces_skipped: list[str] = Field(default_factory=list)
-    # Under the Postgres authority: the candidates left out because their document's
-    # current version does not serve them (an older version still being retired, a
-    # deleted document, a write not committed); 0 otherwise.
+    # Candidates left out as not served: under the Postgres authority an older version
+    # being retired, a deleted document or a write not committed; under the ClickHouse
+    # authority the older version of a document being replaced.
     stale_dropped: int = 0
     # The methods that ranked the vector leg: `brute_force` (exact), `hnsw` (a
     # namespace's vector index, approximate) or both; empty when no vector leg ran.
@@ -467,6 +528,14 @@ class KnowledgeSearchOutput(BaseModel):
     # force, as `{namespace, reason}` with the reason `building`, `merging`, `filtered`,
     # `page_size`, `requested`, `unverified` or `failed`; empty when there is none.
     vector_index_skipped: list[VectorIndexSkip] = Field(default_factory=list)
+    # What ranked the lexical leg: `postings` (a namespace's stored term counts), `text`
+    # (its chunks' text) or both, when the search read namespaces in both states; empty
+    # when no lexical leg ranked (`semantic` mode, `order: "recent"`).
+    lexical_methods: list[str] = Field(default_factory=list)
+    # The legs (`lexical`) whose chunks of one score at the end of the page outnumbered
+    # the rows the ranking read, so the vector read's short list chose which of them the
+    # page holds; empty when there is none.
+    tie_shortlisted_legs: list[str] = Field(default_factory=list)
     # With `order: "recent"`: the `cursor` that reads the next page, or null when no
     # document follows this page. A page can hold fewer than `top_k` hits and still
     # have one. Absent in relevance order, which is not paged.
@@ -505,16 +574,20 @@ class _KnowledgeBulkEntry(BaseModel):
     source_link: str | None = Field(default=None, max_length=MAX_LINK_CHARS)
     # As `knowledge.add`'s: when the document's source last changed, with an offset.
     source_modified_at: str | None = Field(default=None, max_length=MAX_DATE_CHARS)
+    # As `knowledge.add`'s, for this entry: a mismatch answers `conflict` in its
+    # `outcomes` entry, and the other entries are written.
+    expected_revision: int | None = Field(default=None, ge=0, le=REVISION_MAX)
 
 
 class KnowledgeBulkAddInput(BaseModel):
     """Batched ingestion: many documents in one CH round-trip.
 
-    Same per-doc behavior as `knowledge.add`: under the ClickHouse authority no
-    supersede; under the Postgres authority a source's earlier chunk versions are retired.
-    With `replace` each entry replaces the document at its `source_uri` under both
-    authorities, as `knowledge.upsert` does, and an entry its live document already
-    matches is not written. Chunking still applies per-doc per the configured policy.
+    Same per-doc behavior as `knowledge.add`: each entry replaces the document at its
+    `source_uri`, whose earlier chunk versions are retired, under both authorities, as
+    `knowledge.upsert` does. With `replace` an entry its live document already matches
+    is not written. Chunking still applies per-doc per the configured policy.
+    An entry with `expected_revision` is written only over that live revision; a
+    conflicting entry is answered in `outcomes` and the others are written.
     """
 
     org: str
@@ -532,10 +605,9 @@ class KnowledgeBulkAddInput(BaseModel):
     # wrote it from other content), `external` (fetched: a page, a tool's
     # result) or `imported`. The server decides every other class.
     source_class: str | None = None
-    # True replaces the document at each entry's `source_uri`: its earlier versions stop
-    # being searched, and an entry whose live document has the same title, description,
-    # content, tags and metadata is skipped and named in `unchanged`. False (the default)
-    # adds each entry as `knowledge.add` does.
+    # True skips an entry whose live document has the same title, description, content,
+    # tags and metadata and names it in `unchanged`; with or without it an entry
+    # replaces the document at its `source_uri`. False (the default) writes every entry.
     replace: bool = False
 
 
@@ -545,6 +617,57 @@ class _KnowledgeBulkEntryResult(BaseModel):
     chunks_created: int
 
 
+class _KnowledgeEntryRefusal(BaseModel):
+    # The error code the entry would have answered alone: `CHECKS_REQUIRED` for a text a
+    # required regression suite holds.
+    code: str
+    # That error's `reason`; '' when it has none.
+    reason: str = ""
+
+
+class _KnowledgeBulkEntryOutcome(BaseModel):
+    source_uri: str
+    # As `knowledge.add`'s `outcome`, or `refused`: the entry was not written, and
+    # `refused` says why.
+    outcome: BulkOutcome
+    # The entry's live revision after the call; 0 when none is live.
+    revision: int
+    # True when this entry was written.
+    written: bool
+    # True when the entry's `expected_revision` was not its live revision.
+    conflict: bool = False
+    # With `conflict`: the live revision, its content hash, who wrote it and when.
+    current: DocumentCurrent | None = None
+    # With `refused`: why.
+    refused: _KnowledgeEntryRefusal | None = None
+    # Anchors the written entry could not track; the entry is stored either way.
+    anchor_warnings: list[AnchorWarningOut] = Field(default_factory=list)
+    # Frontmatter values of the written entry not served as properties, each `key: why`;
+    # the entry is stored either way.
+    properties_skipped: list[str] = Field(default_factory=list)
+
+
+class DocumentChecksHeld(BaseModel):
+    """A document text a required regression suite holds.
+
+    The entry a 409 `CHECKS_REQUIRED` of a document write lists for the address."""
+
+    source_uri: str
+    # The required suite that covers the address, and its current revision.
+    suite: str
+    revision: int
+    # The state of the text under that revision; '' for a token narrowed below the
+    # namespace, which also reads no counts (null).
+    state: str = ""
+    # The deciding result set's cases by outcome.
+    passed: int | None = None
+    failed: int | None = None
+    unavailable: int | None = None
+    # The hash of the document's title and text, to record results under with
+    # knowledge.suites.submit_results (`source_uri`); the same write is then stored.
+    content_sha256: str = ""
+
+
 class KnowledgeBulkAddOutput(BaseModel):
     # One result per entry written, in input order: its `source_uri`, new `doc_id` and
     # chunk count.
@@ -552,10 +675,28 @@ class KnowledgeBulkAddOutput(BaseModel):
     # With `replace`: the `source_uri` of each entry skipped because its live document
     # already matches it, in input order. Empty without `replace`.
     unchanged: list[str] = Field(default_factory=list)
+    # The entries not written because a required regression suite holds their text, in
+    # input order; the other entries are written. Once an administrator of the
+    # namespace records passing results for an entry's `content_sha256`, the same entry
+    # is written.
+    skipped_checks_required: list[DocumentChecksHeld] = Field(default_factory=list)
+    # One per entry, in input order: what was done with it. Null from a server that does
+    # not report it.
+    outcomes: list[_KnowledgeBulkEntryOutcome] | None = None
     # Embedding model that produced the chunk vectors.
     embedding_model: str
     # Dimension of the chunk vectors.
     embedding_dim: int
+
+
+class LineRange(BaseModel):
+    """A range of a document's lines, both ends included, counted from 1."""
+
+    # The first line to return, from 1.
+    start: int = Field(ge=1)
+    # The last line to return; a range holds at most 2,000 lines (end - start < 2,000).
+    # Past the document's end the range stops there.
+    end: int = Field(ge=1)
 
 
 class KnowledgeGetInput(BaseModel):
@@ -580,6 +721,11 @@ class KnowledgeGetInput(BaseModel):
     # ingestion that records it, with a `history_coverage` block. Not with `known_as_of`
     # or `include_superseded`. None = the document as it is now.
     revision: int | None = Field(default=None, ge=1, json_schema_extra=MCP_HIDDEN)
+    # Only these lines of the text (from 1, at most 2,000), split at each line feed, with
+    # the text's `line_count`. The answer's `revision` and `content_sha256` stay the whole
+    # document's: never write a range back as the whole text. Not with `known_as_of` or
+    # `revision` (PAST_TIME_UNSUPPORTED). None reads the whole text.
+    lines: LineRange | None = None
 
 
 class DocumentPassage(BaseModel):
@@ -624,6 +770,16 @@ class _OutlineEntry(BaseModel):
     depth: int
     chunk_idxs: list[int]
     chars: int
+    # The section's stable key, which survives a rename of its heading; '' when the
+    # document has no current parse record.
+    section_key: str = ""
+    # How to name the section to Loom: its title when no other heading has it, else its
+    # heading path, with ` [n]` for the n-th of same-named siblings.
+    address: str = ""
+    # The hash of the section's text as the parse record holds it.
+    section_sha256: str = ""
+    # The anchors this section declares.
+    anchors: list[AnchorOut] = Field(default_factory=list)
 
 
 class KnowledgeOutlineOutput(BaseModel):
@@ -644,6 +800,23 @@ class KnowledgeOutlineOutput(BaseModel):
     section_content: str | None = None
     # Chunk indices `section_content` was assembled from; empty when none matched.
     section_chunk_idxs: list[int] = Field(default_factory=list)
+    # The anchors of the whole document, of its preamble and of sections no entry of
+    # `sections` lists, each naming its `section`.
+    document_anchors: list[AnchorOut] = Field(default_factory=list)
+    # What is wrong with the anchors the document's last write declared.
+    anchor_warnings: list[AnchorWarningOut] = Field(default_factory=list)
+    # Where the document's repository scope comes from: its namespace's repository
+    # (`trunk`), a `repo:` tag (`tag`), its `loom-repo:` frontmatter (`frontmatter`), its
+    # namespace's default repository (`default`), or none (`none`).
+    scope_via: ScopeVia = "none"
+    # The names of the scope's repositories the caller reads.
+    repositories: list[str] = Field(default_factory=list)
+    # True when the anchors were recorded from the document's current text; False while
+    # its parse is behind, or for a document read from a source.
+    anchors_current: bool = False
+    # Whether the names the document writes as code become anchors and what turned them
+    # off, for a caller who reads every repository of its scope; None otherwise.
+    automatic: AutomaticOut | None = None
 
 
 class KnowledgeSynthesizeInput(BaseModel):
@@ -763,8 +936,13 @@ class KnowledgeGetOutput(BaseModel):
     source_uri: str
     # Document title.
     title: str | None = None
-    # The document's full extracted text.
+    # The document's description; '' when it has none. An upsert replaces it whole: send
+    # it back with the title, tags and metadata to keep it.
+    description: str | None = None
+    # The document's full extracted text; with `lines`, only those lines, joined by "\n".
     content: str | None = None
+    # With `lines`: how many lines the document's text holds; null otherwise.
+    line_count: int | None = None
     # The document's tags.
     tags: list[str] | None = None
     # The document's metadata JSON; `{}` when it was empty or unreadable.
@@ -784,9 +962,9 @@ class KnowledgeGetOutput(BaseModel):
     # For an extracted file: what was extracted (unit, total, extracted, failed, lost).
     coverage: dict[str, Any] | None = None
     # The hash the document's row stores for its title and text, unchanged by an edit
-    # to spacing or line breaks alone. Opaque: send it back as `if_match_sha256` of
-    # stewardship.review and compare it with no other hash. None on a row stored
-    # without one.
+    # to spacing or line breaks alone; the whole text's, also with `lines`. Opaque: send it
+    # back as `if_match_sha256` of stewardship.review and compare it with no other hash.
+    # None on a row stored without one.
     content_sha256: str | None = None
     # The https link to where the document came from, as its `metadata` holds it under
     # `source_link`; None when it holds none, or one that is not such a link.
@@ -794,9 +972,13 @@ class KnowledgeGetOutput(BaseModel):
     # When the document's source last changed, ISO 8601 in UTC, as its `metadata` holds
     # it under `source_modified_at`; None when it holds none, or no such time.
     source_modified_at: str | None = None
+    # The scalar values of the document's YAML frontmatter, as text, by key: up to 32
+    # keys of 64 characters, values of up to 256. None for a copy of a source and on an
+    # `identified` answer, which returns no text.
+    properties: dict[str, str] | None = None
     # With `known_as_of` or `revision`: `exact` when the answer is the document's current
-    # row, unchanged since the time asked; `identified` when it is the passages an
-    # earlier ingestion wrote, with today's title, tags and metadata. '' otherwise.
+    # row, unchanged since the time asked; `identified` when it is an earlier ingestion's
+    # passages, with today's title, description, tags and metadata; else ''.
     as_recorded: Literal["", "exact", "identified"] = ""
     # On an `identified` answer: the passages in document order. `content`, `format`,
     # `parser`, `coverage` and `content_sha256` are then null: the full text of an
@@ -851,19 +1033,35 @@ class KnowledgeListInput(BaseModel):
     uri_prefix: list[str] = Field(default_factory=list, max_length=8)
     # Also list soft-deleted and superseded documents (their `superseded` is True).
     include_superseded: bool = False
+    # Only documents whose frontmatter property equals the value exactly, for every pair
+    # (up to 4); reads no document text. Empty (the default) filters nothing. Does not
+    # combine with `delimiter`.
+    property_equals: dict[
+        Annotated[str, Field(min_length=1, max_length=PROPERTY_KEY_CHARS_MAX)],
+        Annotated[str, Field(min_length=1, max_length=PROPERTY_VALUE_CHARS_MAX)],
+    ] = Field(default_factory=dict, max_length=PROPERTY_FILTERS_MAX)
     # Newest first by write time (`ingested`, the default) or by the date `since` compares
     # (`recent`), so an import written in one hour lists by its sources' dates.
     order: Literal["ingested", "recent"] = "ingested"
-    # At most this many rows per page (1-500); `next_cursor` fetches the next page.
+    # At most this many rows per page (1-500), with `delimiter` rows and prefixes together;
+    # `next_cursor` fetches the next page.
     limit: int = Field(default=50, ge=1, le=500)
-    # The `next_cursor` of the page before, sent with the same `order` and namespaces;
-    # one made under the other order is refused (CURSOR_ORDER_CHANGED).
+    # The `next_cursor` of the page before, sent with the same `order`, namespaces and,
+    # with `delimiter`, `uri_prefix`; one made under the other order, or one of a list by
+    # time sent with `delimiter`, is refused (CURSOR_ORDER_CHANGED).
     cursor: str | None = None
+    # "/" lists one folder: the documents directly under `uri_prefix` (one prefix; none
+    # lists the top) and, in `prefixes`, each next path segment with its document count,
+    # in path order and cursor pages. Combines with the tag, date, namespace and
+    # include_superseded filters, not with `order` or `property_equals`
+    # (filter_combination).
+    delimiter: Literal["/"] | None = None
     # The output fields the caller reads (a whitelist
     # resolved against the row model, as memory.list's is); unset,
     # every field. `namespace` and `source_uri` always ride, and so do the
-    # `source_link` and `source_modified_at` a document has. The Library page names the
-    # eleven fields its rows render and drops the 24 kB of content_preview.
+    # `source_link`, `source_modified_at`, `anchor_warnings` and `properties` a document
+    # has. The Library page names the eleven fields its rows render and drops the 24 kB of
+    # content_preview.
     fields: list[str] | None = None
 
 
@@ -891,12 +1089,36 @@ class _KnowledgeListEntry(ProjectedRow):
     # When the document's source last changed, ISO 8601 in UTC; None when it has no
     # source date.
     source_modified_at: str | None = None
+    # How many anchor warnings the document's latest parse record holds, 0 without one;
+    # the record can be of an older text (knowledge.outline's `anchors_current`).
+    anchor_warnings: int = 0
+    # The document's frontmatter properties, as `knowledge.get` serves them, `{}` when it
+    # has none; None while its text is not parsed yet (written by an older server), for a
+    # deleted document and for a copy of a source. Rides whatever `fields` names unless
+    # None.
+    properties: dict[str, str] | None = None
+
+
+class DirectoryPrefix(BaseModel):
+    """One next path segment of a folder listing."""
+
+    # The namespace that holds the documents under it.
+    namespace: str
+    # The listed prefix plus the next segment, ending in "/": send it as `uri_prefix` to
+    # list it.
+    prefix: str
+    # How many documents the request's filters keep under it, at any depth.
+    documents: int
 
 
 class KnowledgeListOutput(BaseModel):
     # Documents, newest first by the request's `order`: by `ingested_at`, or with
-    # `order: "recent"` by the date `since` compares.
+    # `order: "recent"` by the date `since` compares. With `delimiter`: the documents
+    # directly under `uri_prefix`, in path order (namespace, then address).
     rows: list[_KnowledgeListEntry]
+    # With `delimiter`: each next path segment under `uri_prefix`, in path order; empty
+    # otherwise.
+    prefixes: list[DirectoryPrefix] = Field(default_factory=list)
     # Pass as `cursor` for the next page; None when this is the last page.
     next_cursor: str | None = None
 
@@ -917,14 +1139,19 @@ class KnowledgeDeleteInput(BaseModel):
     namespace: str
     # The document to soft-delete.
     source_uri: str
+    # Delete only this live revision, the `revision` knowledge.get answered; a document
+    # at another revision answers `outcome: conflict` with `current` and is kept. No value
+    # names a live document at revision 0, which no write numbered. None (the default)
+    # deletes whatever is live.
+    expected_revision: int | None = Field(default=None, ge=0, le=REVISION_MAX)
 
 
-class KnowledgeDeleteOutput(BaseModel):
+class KnowledgeDeleteOutput(_DocumentWriteAnswer):
     # True when a live document was tombstoned, or leftover chunks of a deleted or never
     # committed source were retired.
     deleted: bool
     # The chunks the delete retired; 0 when it had none, or when a deleted source was
-    # restored or written again before the delete took its claim. For a live document,
+    # written again while the delete ran. For a live document,
     # those it held when the delete read it and, under the ClickHouse authority, those a
     # write that stamped an older version stored while the delete ran; with no document
     # row, those older than the orphan age; already deleted, those up to its tombstone.
@@ -1004,7 +1231,7 @@ class KnowledgeRestoreOutput(BaseModel):
 
 
 class KnowledgeUpdateMetadataInput(BaseModel):
-    """Edit doc-level metadata (title, description, tags). Leaves chunk
+    """Edit doc-level metadata (title, description, tags, automatic anchors). Leaves chunk
     embeddings and stored context alone unless reindex=True. To change content, use
     knowledge.upsert; to rename the URI, delete + re-add — source_uri is
     the stable identifier the agent cites and isn't editable.
@@ -1021,17 +1248,26 @@ class KnowledgeUpdateMetadataInput(BaseModel):
     description: str | None = None
     # New tag list, replacing the old one; None leaves it unchanged, `[]` clears it.
     tags: list[str] | None = None
+    # Whether names this document writes as code become anchors where its repository and
+    # namespace allow them; false turns them off for this document until set true again,
+    # through every later write and sync. None leaves it unchanged.
+    auto_anchors: bool | None = None
     # When True, rewrite every chunk with the new title + description in its
     # context (re-embedded, re-scored by the lexical leg), routed through the upsert
     # flow for identical supersession semantics (same content, fresh chunks). It runs
     # also when the metadata is already current. A document ingested from a file is
     # refused (422): ingest it again instead.
     reindex: bool = False
+    # Edit only this live revision, the `revision` knowledge.get answered; a document at
+    # another revision answers `outcome: conflict` with `current` and is left as it is.
+    # No value names a live document at revision 0, which no write numbered (an edit does
+    # not number it). None (the default) edits whatever is live.
+    expected_revision: int | None = Field(default=None, ge=0, le=REVISION_MAX)
 
 
-class KnowledgeUpdateMetadataOutput(BaseModel):
-    # True when the title, description or tags changed; a reindex's rewrite shows in
-    # chunks_reindexed.
+class KnowledgeUpdateMetadataOutput(_DocumentWriteAnswer):
+    # True when the title, description, tags or automatic-anchor switch changed; a
+    # reindex's rewrite shows in chunks_reindexed.
     updated: bool
     # Echo the post-update state so the client doesn't need to refetch.
     title: str = ""
@@ -1039,6 +1275,8 @@ class KnowledgeUpdateMetadataOutput(BaseModel):
     description: str = ""
     # The document's tags after the call.
     tags: list[str] = Field(default_factory=list)
+    # The document's automatic-anchor switch after the call.
+    auto_anchors: bool = True
     # Count of chunks re-embedded when reindex=True; 0 otherwise.
     chunks_reindexed: int = 0
 
@@ -1051,8 +1289,8 @@ class KnowledgeBulkDeleteInput(BaseModel):
     uri held when the delete read it and, under the ClickHouse authority, those a write
     that stamped an older version stored while the delete ran (for one with no document
     row, only those older than the orphan age; for one already deleted, only those up
-    to its tombstone), 0 for one restored or written again before the delete took its
-    claim. A write that stamped a later version keeps its own chunks.
+    to its tombstone), 0 for one written again while the delete ran. A write that
+    stamped a later version keeps its own chunks.
     """
 
     org: str
@@ -1063,8 +1301,8 @@ class KnowledgeBulkDeleteInput(BaseModel):
 
 class _KnowledgeBulkDeleteResult(BaseModel):
     source_uri: str
-    # The chunks the delete retired, counted as `knowledge.delete`'s; 0 if restored or
-    # written again before the delete took its claim.
+    # The chunks the delete retired, counted as `knowledge.delete`'s; 0 if written again
+    # while the delete ran.
     chunks_tombstoned: int
 
 

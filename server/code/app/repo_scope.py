@@ -10,8 +10,12 @@ repository's documents and decisions are as restricted as its code.
 from __future__ import annotations
 
 import logging
+from collections.abc import Sequence
+from dataclasses import dataclass
 
 from server.auth.authz import row_reach
+from server.code.domain.index import repo_documents
+from server.code.domain.index.remote import repo_id_of
 from server.code.domain.index.repos import (
     RegistryUnread,
     configured_repos,
@@ -128,3 +132,73 @@ async def repo_namespace_in_scope(org: str) -> str:
     if not scope or scope[0] != org:
         return ""
     return await readable_repo_namespace(org, scope[1])
+
+
+@dataclass(frozen=True)
+class Repository:
+    repo_id: str  # 10 hex
+    name: str  # owner/name as code.repos shows it
+    code_namespace: str  # trunk
+
+
+@dataclass(frozen=True)
+class AnchorTarget:
+    repository: Repository
+    head: str  # the indexed commit (git_head); '' before the first index
+    tip: str  # the fetched tip the index pass published; '' none
+    options: repo_documents.Options
+
+
+def repositories_by_id(org: str) -> dict[str, Repository]:
+    """Every configured repository of `org` by id, from one snapshot of the registry.
+    RegistryUnread propagates."""
+    return {
+        tag.removeprefix("repo:"): Repository(tag.removeprefix("repo:"), name, trunk)
+        for tag, (name, trunk) in repo_names(org).items()
+        if trunk
+    }
+
+
+def resolve_repository(org: str, ref: str) -> Repository | None:
+    """The configured repository `ref` names: an id form (`repo:<id>`, `<id>`, a git
+    remote URL, `host/owner/name`), an owner/name, or one of its code namespaces. None
+    when none does. No access check: a caller acting for a principal gates the answer.
+    RegistryUnread propagates, so an unread registry never reads as an unknown name."""
+    ref = ref.strip()
+    if not ref:
+        return None
+    by_id = repositories_by_id(org)
+    if (rid := repo_id_of(ref)) and rid in by_id:
+        return by_id[rid]
+    trunk, tag = repo_trunk(org, ref)
+    if not trunk:
+        trunk, tag = trunk_namespace_of(org, ref), namespace_repo_tag(org, ref)
+    return by_id.get(tag.removeprefix("repo:")) if trunk and tag else None
+
+
+async def anchor_targets(org: str, repo_ids: Sequence[str]) -> dict[str, AnchorTarget]:
+    """The configured repositories among `repo_ids` with their indexed head, their fetched
+    tip and their `repo_documents` option, in one state read. Unknown ids are absent; the
+    registry is not read for none."""
+    from server.code.app.index_status import published_clone_head
+    from server.code.store.index import CodeRepo
+
+    if not repo_ids:
+        return {}
+    by_id = repositories_by_id(org)
+    known = [by_id[rid] for rid in dict.fromkeys(repo_ids) if rid in by_id]
+    if not known:
+        return {}
+    states = await CodeRepo().all_state_many([(org, r.code_namespace) for r in known])
+    targets: dict[str, AnchorTarget] = {}
+    for r in known:
+        state = states.get((org, r.code_namespace), {})
+        cfg = repo_for_namespace(org, r.code_namespace)
+        head = str((state.get("git_head") or {}).get("value") or "")
+        tip = published_clone_head(state, cfg.git_branch) if cfg is not None else ""
+        documents = state.get(repo_documents.STATE_KEY) or {}
+        options = repo_documents.parse(str(documents.get("detail") or "")) or (
+            repo_documents.Options()
+        )
+        targets[r.repo_id] = AnchorTarget(r, head, tip, options)
+    return targets

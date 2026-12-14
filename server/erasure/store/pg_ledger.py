@@ -36,12 +36,14 @@ _COLUMNS = (
     "mirror_marked",
 )
 # ClickHouse's ledger rows in this ledger's shape: a terminal state only when it is one.
+# `abandoned_at` names the column by its table: a bare `completed_at` there reads the
+# alias before it, which is NULL for a failed row.
 _CH_ROWS = (
     "SELECT org, id, scope_type, scope_value, purge, requester, toString(urgency) AS urgency, "
     "requested_at, mirror_marked, "
     "if(status = 'completed', completed_at, NULL) AS completed_at, "
-    "if(status = 'failed' AND startsWith(failure_reason, {abandoned:String}), completed_at, "
-    "NULL) AS abandoned_at FROM loom.erasure_requests FINAL "
+    "if(status = 'failed' AND startsWith(failure_reason, {abandoned:String}), "
+    "erasure_requests.completed_at, NULL) AS abandoned_at FROM loom.erasure_requests FINAL "
 )
 # A row still open here this long is checked against ClickHouse's ledger by `backfill`:
 # a terminal state this ledger failed to record.
@@ -237,13 +239,15 @@ async def still_open() -> list[dict[str, Any]]:
 
 async def open_namespace_scopes_on(conn: Any, org: str, namespace: str, limit: int) -> list[Any]:
     """Up to `limit` of the org's unfinished erasures, on the caller's transaction, whose
-    scope is not a user's and may name `namespace`: a namespace list is judged by the
-    caller, and an unknown scope type is returned."""
+    scope is not a user's or a session's (neither deletes a collection-owned row) and may
+    name `namespace`: a namespace list is judged by the caller, and an unknown scope type
+    is returned."""
     return list(
         await conn.fetch(
             "SELECT scope_type, scope_value FROM loom.erasure_ledger "
             "WHERE org = $1 AND completed_at IS NULL AND abandoned_at IS NULL "
-            "AND scope_type <> 'user_id' AND (scope_type <> 'namespace' OR scope_value = $2) "
+            "AND scope_type NOT IN ('user_id', 'session') "
+            "AND (scope_type <> 'namespace' OR scope_value = $2) "
             "LIMIT $3",
             org,
             namespace,

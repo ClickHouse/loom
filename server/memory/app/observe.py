@@ -21,7 +21,7 @@ from __future__ import annotations
 import itertools
 import re
 from datetime import datetime
-from typing import Any
+from typing import Any, NamedTuple
 
 from server.core.ch import get_client
 from server.core.ch_params import FIELD_BYTES, chunks
@@ -60,6 +60,14 @@ _NARRATIVE_LIMIT = 2000
 _INPUT_LIMIT = 800
 _OUTPUT_LIMIT = 800
 _ERROR_LIMIT = 600
+
+# The call fields a client may send in `metadata`: they are kept in the row's value,
+# and every other metadata key is dropped. A duration is a non-negative whole number of
+# milliseconds (at most a week); an id is a non-empty string of at most 200 characters.
+# A field of the wrong kind or size is left out, never cut: a shortened id names no call.
+_DURATION_MS_MAX = 7 * 24 * 3600 * 1000  # not a setting: the range of a stored field
+_CALL_ID_MAX = 200  # not a setting: the size of a stored field
+_CALL_ID_KEYS = ("tool_use_id", "agent_id", "agent_type")
 
 # Heuristic tool-name → (observation_kind, extra_tags). Substring match,
 # case-insensitive — harnesses name tools inconsistently. First match wins,
@@ -229,20 +237,72 @@ def _build_narrative(
     return narrative
 
 
+def _call_fields(metadata: dict[str, Any]) -> dict[str, Any]:
+    """The `duration_ms`, `tool_use_id`, `agent_id` and `agent_type` the client sent, as
+    far as each is valid; empty when it sent none."""
+    fields: dict[str, Any] = {}
+    duration = metadata.get("duration_ms")
+    if (
+        isinstance(duration, int)
+        and not isinstance(duration, bool)
+        and 0 <= duration <= _DURATION_MS_MAX
+    ):
+        fields["duration_ms"] = duration
+    for key in _CALL_ID_KEYS:
+        ident = metadata.get(key)
+        if isinstance(ident, str) and 0 < len(ident) <= _CALL_ID_MAX:
+            fields[key] = ident
+    return fields
+
+
 def _observation_memory_key(session_id: str, content_sha: str) -> str:
     """Idempotent RMT key for one observation. A re-fired hook for the same
     tool call (same session, same content) collapses onto this key."""
     return f"obs:{session_id}:{content_sha[:8]}"
 
 
-async def _step_content(input: ObserveRecordInput, kind: str) -> tuple[str, list[str], str]:
-    """(narrative, file paths, skipped reason) the row stores for one tool call.
-    A self-referential tool (loom itself, a harness meta tool: the input of a
-    memory tool IS a memory) and content a blacklist pattern matches keep the
-    step, not the content."""
+async def _blacklisted(input: ObserveRecordInput, texts: tuple[str, ...]) -> bool:
+    """True when a blacklist pattern of the namespace matches one of `texts`; the hit is
+    counted. A text is the narrative (at most _NARRATIVE_LIMIT characters) or an id
+    (at most _CALL_ID_MAX), well inside one request's regex budget."""
+    from server.memory.app import blacklist_guard
+
+    for text in texts:
+        hit = await blacklist_guard.find_match(org=input.org, namespace=input.namespace, value=text)
+        if hit is not None:
+            await blacklist_guard.note_hit(hit.pattern_id)
+            return True
+    return False
+
+
+class _Step(NamedTuple):
+    """What one tool call stores, and what a build without the call fields would have
+    stored for it: the observation key is taken from the second."""
+
+    narrative: str
+    paths: list[str]
+    skipped: str
+    key_narrative: str
+    key_paths: list[str]
+    key_skipped: bool
+
+
+async def _step_content(input: ObserveRecordInput, kind: str) -> _Step:
+    """The step one tool call stores. A self-referential tool (loom itself, a harness meta
+    tool: the input of a memory tool IS a memory) and content a blacklist pattern matches
+    keep the step, not the content. The content is the narrative and the ids the client
+    sent in `metadata`, which the row stores too: a self-referential tool stores the ids
+    but no narrative, so the ids alone are checked for it, and the ids are checked only
+    after the narrative. An id a pattern matches alone leaves the narrative and paths out
+    of the row, but the `key_*` fields keep them: the build before the call fields never
+    read `metadata`, so it keyed the whole narrative."""
     step_only = f"[{kind}] tool={input.tool_name}"
+    call_ids = tuple(v for v in _call_fields(input.metadata).values() if isinstance(v, str))
     if is_self_referential(input.tool_name):
-        return step_only, [], SELF_REFERENTIAL_REASON
+        skipped = (
+            BLACKLISTED_REASON if await _blacklisted(input, call_ids) else SELF_REFERENTIAL_REASON
+        )
+        return _Step(step_only, [], skipped, step_only, [], True)
     narrative = _build_narrative(
         tool_name=input.tool_name,
         kind=kind,
@@ -250,17 +310,12 @@ async def _step_content(input: ObserveRecordInput, kind: str) -> tuple[str, list
         tool_output=input.tool_output,
         error=input.error,
     )
-    from server.memory.app import blacklist_guard
-
-    hit = await blacklist_guard.find_match(
-        org=input.org, namespace=input.namespace, value=narrative
-    )
-    if hit is not None:
-        # A match: the narrative is at most _NARRATIVE_LIMIT characters, well inside one
-        # request's regex budget.
-        await blacklist_guard.note_hit(hit.pattern_id)
-        return step_only, [], BLACKLISTED_REASON
-    return narrative, _extract_paths(input.tool_input, input.file_paths, narrative), ""
+    if await _blacklisted(input, (narrative,)):
+        return _Step(step_only, [], BLACKLISTED_REASON, step_only, [], True)
+    paths = _extract_paths(input.tool_input, input.file_paths, narrative)
+    if await _blacklisted(input, call_ids):
+        return _Step(step_only, [], BLACKLISTED_REASON, narrative, paths, False)
+    return _Step(narrative, paths, "", narrative, paths, False)
 
 
 async def handle_observe_record(input: ObserveRecordInput) -> ObserveRecordOutput:
@@ -276,9 +331,11 @@ async def handle_observe_record(input: ObserveRecordInput) -> ObserveRecordOutpu
     error = input.error
     has_error = bool(error and str(error).strip())
     kind, kind_tags = _classify_tool(input.tool_name, has_error)
-    narrative, paths, skipped = await _step_content(input, kind)
+    step = await _step_content(input, kind)
+    narrative, paths, skipped = step.narrative, step.paths, step.skipped
     self_referential = skipped == SELF_REFERENTIAL_REASON
     blacklisted = skipped == BLACKLISTED_REASON
+    key_error = _coerce_str(error, _ERROR_LIMIT) if has_error else None
     if skipped:
         has_error = False
 
@@ -292,9 +349,21 @@ async def handle_observe_record(input: ObserveRecordInput) -> ObserveRecordOutpu
     }
     if has_error:
         value["error"] = _coerce_str(error, _ERROR_LIMIT)
-
+    # The key hashes the value as it was before the call fields existed, so a request
+    # lands on the same key on a build without them: a replay across a rolling upgrade is
+    # one observation. `content_sha256` is the hash of the whole stored value, which is
+    # what memory.get serves and a write precondition compares.
+    key_value = {
+        **value,
+        "narrative": step.key_narrative,
+        "file_paths": step.key_paths,
+    }
+    if key_error is not None and not step.key_skipped:
+        key_value["error"] = key_error
+    memory_key = _observation_memory_key(input.session_id, _content_sha256(key_value))
+    if not blacklisted:
+        value.update(_call_fields(input.metadata))
     content_sha = _content_sha256(value)
-    memory_key = _observation_memory_key(input.session_id, content_sha)
 
     # Marker + kind + kind-tags + file basenames (so search-by-tag finds
     # "everything that touched config.py") + caller tags. PENDING by default.

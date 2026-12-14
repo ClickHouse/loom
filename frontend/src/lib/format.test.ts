@@ -2,11 +2,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   _formatterCacheSize,
   absoluteTime,
+  clockTime,
   dayLabel,
   daysLeftToRestore,
-  displaySubject,
+  hoursSince,
   formatBytesShort,
-  isServiceSubject,
   relativeTime,
   restoreText,
   timeOfDay,
@@ -15,31 +15,6 @@ import {
   andList,
   utcDay,
 } from "./format";
-
-describe("displaySubject", () => {
-  it("shows a dash for nothing", () => {
-    expect(displaySubject(null)).toBe("—");
-    expect(displaySubject(undefined)).toBe("—");
-    expect(displaySubject("")).toBe("—");
-  });
-
-  it("leaves human subjects alone", () => {
-    expect(displaySubject("alice@example.com")).toBe("alice@example.com");
-    expect(displaySubject("personal-alice")).toBe("personal-alice");
-    expect(isServiceSubject("alice@example.com")).toBe(false);
-  });
-
-  it("turns a service-account subject into `<Client> bot`", () => {
-    expect(isServiceSubject("sa:reporter-a1b2c3")).toBe(true);
-    expect(displaySubject("sa:reporter-a1b2c3")).toBe("Reporter bot");
-    expect(displaySubject("sa:data_sync-bot-0123456789ab")).toBe("Data Sync Bot bot");
-  });
-
-  it("falls back to `Service account` when no client name is left", () => {
-    expect(displaySubject("sa:")).toBe("Service account");
-    expect(displaySubject("sa:-abcdef")).toBe("Service account");
-  });
-});
 
 describe("truncate", () => {
   it("returns short and exact-length strings unchanged", () => {
@@ -116,6 +91,19 @@ describe("date formatters are built once", () => {
       relativeTime("2019-06-01T00:00:00Z");
     }
     expect(_formatterCacheSize()).toBe(n);
+  });
+
+  // Fails when a time given in seconds is read as milliseconds, or when each render of a
+  // held preview builds a formatter.
+  it("clockTime reads Unix seconds and reuses its formatter", () => {
+    const at = 1_790_000_000;
+    const clock = new Intl.DateTimeFormat(undefined, { hour: "numeric", minute: "2-digit" });
+    const before = _formatterCacheSize();
+    expect(clockTime(at)).toBe(clock.format(at * 1000));
+    // The first call puts its one formatter in the cache; one built per call would add none.
+    expect(_formatterCacheSize()).toBe(before + 1);
+    for (let i = 1; i < 50; i++) expect(clockTime(at + i * 60)).toBe(clock.format((at + i * 60) * 1000));
+    expect(_formatterCacheSize()).toBe(before + 1);
   });
 });
 
@@ -237,5 +225,20 @@ describe("utcDay", () => {
     expect(utcDay("2026-01-01")).toBe("Jan 1");
     expect(utcDay("2026-12-31")).toBe("Dec 31");
     expect(utcDay("not a day")).toBe("not a day");
+  });
+});
+
+describe("hoursSince", () => {
+  const now = Date.parse("2026-12-10T12:00:00Z");
+  it("spans the whole hours since a time and the hour under way", () => {
+    expect(hoursSince("2026-12-10T11:30:00Z", now)).toBe(2);
+    expect(hoursSince("2026-12-10 09:00:00", now)).toBe(4);
+    expect(hoursSince(new Date(now - 200 * 86_400_000).toISOString(), now)).toBe(4801);
+  });
+
+  it("is 1 for a time to come or none", () => {
+    expect(hoursSince("2026-12-10T15:00:00Z", now)).toBe(1);
+    expect(hoursSince("", now)).toBe(1);
+    expect(hoursSince("soon", now)).toBe(1);
   });
 });

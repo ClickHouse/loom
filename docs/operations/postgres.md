@@ -26,14 +26,14 @@ ClickHouse.
 
 ## Settings
 
-| Setting                                                                 | Value                                                                                                                                                                               |
-| ----------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `LOOM_STORAGE_AUTHORITY`                                                | `postgres`                                                                                                                                                                          |
-| `LOOM_PG_DSN`                                                           | `postgres://loom:<password>@<host>:5432/<database>?sslmode=verify-full&sslrootcert=<CA file>`, the direct endpoint, never a transaction pooler                                      |
-| `LOOM_PG_POOL_MIN_SIZE`, `LOOM_PG_POOL_MAX_SIZE`                        | pooled connections per Loom process (0 and 20); count them with the sessions below in the [connection budget](#connection-budget)                                                   |
-| `LOOM_PG_DEDICATED_MAX_SESSIONS`, `LOOM_PG_DEDICATED_LONG_MAX_SESSIONS` | sessions per process outside the pool (4 and 1): request-bounded ones (a source write's lock, a capacity read), and ones with no statement timeout (an erasure, the boot migration) |
-| `LOOM_PG_ACQUIRE_WAIT_MS`                                               | how long a request waits for a pooled connection or a session (250) before it answers 503 `OVERLOADED`                                                                              |
-| `LOOM_PG_DURABILITY`                                                    | `synchronous` (refuse to start without a synchronous standby) or `local`                                                                                                            |
+| Setting                                                                 | Value                                                                                                                                                                                                                   |
+| ----------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `LOOM_STORAGE_AUTHORITY`                                                | `postgres`                                                                                                                                                                                                              |
+| `LOOM_PG_DSN`                                                           | `postgres://loom:<password>@<host>:5432/<database>?sslmode=verify-full&sslrootcert=<CA file>`, the direct endpoint, never a transaction pooler                                                                          |
+| `LOOM_PG_POOL_MIN_SIZE`, `LOOM_PG_POOL_MAX_SIZE`                        | pooled connections per Loom process (0 and 20); count them with the sessions below in the [connection budget](#connection-budget)                                                                                       |
+| `LOOM_PG_DEDICATED_MAX_SESSIONS`, `LOOM_PG_DEDICATED_LONG_MAX_SESSIONS` | sessions per process outside the pool (4 and 1): request-bounded ones (a source write's lock, on a session kept for later writes; a capacity read), and ones with no statement timeout (an erasure, the boot migration) |
+| `LOOM_PG_ACQUIRE_WAIT_MS`                                               | how long a request waits for a pooled connection or a session (250) before it answers 503 `OVERLOADED`                                                                                                                  |
+| `LOOM_PG_DURABILITY`                                                    | `synchronous` (refuse to start without a synchronous standby) or `local`                                                                                                                                                |
 
 Name the server's certificate authority and require `sslmode=verify-full`: it checks
 the certificate and the host name, so nothing on the path can pose as the authority and
@@ -86,20 +86,36 @@ one request can hold at once.
 
 Sessions outside the pool take a place of their class first, waiting as above:
 
-| Class | Cap                                   | Sessions                                                                                                                                 |
-| ----- | ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| short | `LOOM_PG_DEDICATED_MAX_SESSIONS`      | a document source write's lock, the capacity read, a CLI command's sessions                                                              |
-| long  | `LOOM_PG_DEDICATED_LONG_MAX_SESSIONS` | an erasure's steps, an erasure's or redaction's removal from a pre-copy and its census count, the boot migration, a pre-copy pass's lock |
-| proof | 1                                     | the participant retirement proof, at shutdown and for a stopped process                                                                  |
+| Class | Cap                                   | Sessions                                                                                                                                                                                                                                             |
+| ----- | ------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| short | `LOOM_PG_DEDICATED_MAX_SESSIONS`      | a document source write's lock, on a session kept idle for up to 5 minutes after the write unless a task needs its place; a regression suite write (publish, submit_results, add_draft, dismiss_drafts); the capacity read; a CLI command's sessions |
+| long  | `LOOM_PG_DEDICATED_LONG_MAX_SESSIONS` | an erasure's steps (the regression suites' step included), an erasure's or redaction's removal from a pre-copy and its census count, the boot migration and its copy of the regression suites, a pre-copy pass's lock                                |
+| proof | 1                                     | the participant retirement proof, at shutdown and for a stopped process                                                                                                                                                                              |
 
 Work with no statement timeout takes the long class, except in a CLI process: nothing
 else in it competes for its short places, so the reads and copies of a `loom authority
 migrate` pre-copy take short ones. The pass holds its lock on a long place, so they
 still open under a short cap of 1.
 
+A regression suite write holds its short place for its namespace lock's wait (2 s at
+most) and its Postgres reads and insert. A publish that changes a suite's requirement
+also waits there for its audit row's ClickHouse insert, so a slow ClickHouse holds that
+one longer. Suite writes and document source writes share the short places, and nothing
+reserves one for either: the chart's three are sized for a source write beside two suite
+writes, and a request that finds all of them in use waits `pg_acquire_wait_ms` and
+answers 503 `OVERLOADED`. A suite write refused this way sends nothing.
+
 `loom.pg.overloaded_total` counts each wait that ran out by `kind`: `pool` and a class
 name for requests and background work, and `proof` for a retirement proof that waited
 past its deadline, which answers no request.
+
+A source write's lock session is reused: once every advisory lock on it is released, it
+stays open on its short place for the next write, for 5 minutes at most. A task that needs a
+short place ends an idle one at once, and a release that finds a task waiting for a place
+closes its session instead, so the cap and the waits above do not change. The backends open
+do: a process that wrote a document source in the last 5 minutes keeps one or more open.
+`loom.pg.dedicated.idle_locks` counts these idle sessions, which `loom.pg.dedicated.in_use`
+includes.
 
 The `loom.pg.*` gauges are exported whenever `LOOM_PG_DSN` is set, under either
 authority.
@@ -135,7 +151,7 @@ The chart sets every size and counts what the release can open:
 
 | Value                                                                           | Default | For                                                                     |
 | ------------------------------------------------------------------------------- | ------- | ----------------------------------------------------------------------- |
-| `postgres.poolMaxSize`, `postgres.dedicatedMax`, `postgres.dedicatedLongMax`    | 4, 2, 1 | each web process and the chart's Job pods: 8 connections                |
+| `postgres.poolMaxSize`, `postgres.dedicatedMax`, `postgres.dedicatedLongMax`    | 4, 3, 1 | each web process and the chart's Job pods: 9 connections                |
 | `workers.pgPoolMaxSize`, `workers.pgDedicatedMax`, `workers.pgDedicatedLongMax` | 8, 2, 2 | each workers process, a workers pod's or the web leader's child: 13     |
 | `postgres.connectionBudget`                                                     | unset   | the connections the release may open; set, the render checks it         |
 | `postgres.operatorReserve`                                                      | 16      | `kubectl exec` commands, each at its pod's values                       |
@@ -178,8 +194,8 @@ connection and is not counted. The chart reads them with `lookup`, which needs t
 list the namespace's Deployments, ReplicaSets, StatefulSets and Pods.
 
 With `webWorkers: 8` and the other defaults (3 pods, the workers child, one hook Job and
-the reserve) the release opens 3 x 8 x 8 + 13 = 205, and needs 2 x 205 + 8 + 16 = 434. A
-budget of 900 holds 6 such pods. With nothing changed, the two totals are equal.
+the reserve) the release opens 3 x 8 x 9 + 13 = 229, and needs 2 x 229 + 9 + 16 = 483. A
+budget of 900 holds 5 such pods. With nothing changed, the two totals are equal.
 
 With a set budget the chart also refuses `LOOM_WEB_WORKERS`, `LOOM_BACKGROUND_WORKERS`
 and `LOOM_WORKERS_PROCESS` in `env`, `extraEnv`, `secrets.extra` and `settingsFile`,
@@ -345,6 +361,11 @@ commits a transactional logical message with the prefix `loom.durable`, so a
 change-data-capture consumer of the database receives one per such read; the boot
 refuses a role that may not write one.
 
+Every Loom connection to this database also turns `jit` off. Its statements are index
+lookups that run in milliseconds, and one that binds a page's worth of users or
+fingerprints is estimated past `jit_above_cost`: compiling it would take longer than
+running it.
+
 `GET /v1/health` reports `storage_authority` and, under Postgres, `pg_ok`; with
 `?include=postgres` also a `postgres` block of `standby`, `parked_deliveries`,
 `parked_audits`, `parked_knowledge_deliveries` and `backlog` (each source's pending
@@ -376,8 +397,17 @@ ClickHouse (its search document too when it gets one), its audit row there or in
 replaced, which search still finds until they are retired (for a `high` row, its fence
 hides the served model's vectors meanwhile). One out of attempts is not retried; its
 `last_error` in `loom.memory_deliveries` holds the error's type and its ClickHouse code,
-HTTP status or Postgres SQLSTATE, never its text, which may quote the memory. This
-statement retries one (never a reconcile hold, which `loom reconcile` releases itself):
+HTTP status or Postgres SQLSTATE, never its text, which may quote the memory. Until it is
+retried or released, one that still owes its memory row (`targets` holds 1) and has a
+payload to send starts every `graph_relink` sweep no later than its commit, so each sweep
+reads every row written since then
+([delivery](../architecture/storage-authority.md#delivery)). While one owes its memory row
+or search document (`targets` holds 1 or 2) and its revision is its key's live head, a
+`memory.search` of its namespace answers with `memory.search: writes_parked` in `degraded`;
+a search with a time field does so for any revision that owes its memory row (`targets`
+holds 1) and whose payload is not cleared
+([search](../architecture/storage-authority.md#search)). This statement retries one (never a
+reconcile hold, which `loom reconcile` releases itself):
 
 ```sql
 UPDATE loom.memory_deliveries SET attempts = 0, held = false, lease_until = now() WHERE …
@@ -473,14 +503,14 @@ passes `autovacuum_freeze_max_age` (200,000,000 by default) about daily and ever
 of the database, `memory_revisions` included, takes an anti-wraparound vacuum that often.
 Postgres stops taking writes when the database's transaction id age nears 2^31. The
 retention workers read the ages (`loom.pg.database.xid_age`, `mxid_age`,
-`loom.pg.table.xid_age`), alerting above 1,000,000,000; a healthy database stays under
-about 400,000,000 at the default freeze age. They also read what holds the xmin horizon
-(`loom.pg.database.oldest_xmin_age` by `holder`), alerting above 10,000,000: a long
-transaction, an inactive replication slot or a forgotten prepared transaction stops
-vacuum from removing dead rows in every table and, held long enough, from freezing.
-End the transaction, drop or advance the slot, or commit or roll back the prepared
-transaction. A running VACUUM and a logical walsender are not counted. The reads need no
-grant beyond the server's role.
+`loom.pg.table.xid_age`), and `LoomTransactionIdWraparound` fires above 1,000,000,000; a
+healthy database stays under about 400,000,000 at the default freeze age. They also read
+what holds the xmin horizon (`loom.pg.database.oldest_xmin_age` by `holder`), and
+`LoomXminHorizonHeld` fires above 10,000,000: a long transaction, an inactive replication
+slot or a forgotten prepared transaction stops vacuum from removing dead rows in every table
+and, held long enough, from freezing. End the transaction, drop or advance the slot, or
+commit or roll back the prepared transaction. A running VACUUM and a logical walsender are
+not counted. The reads need no grant beyond the server's role.
 
 ## Rolling upgrades and rollback
 

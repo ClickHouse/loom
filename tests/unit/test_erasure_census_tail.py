@@ -1,11 +1,14 @@
 """The residue census runs whether or not the steps did, a
 failed saga names its step, the recovery worker's terminal row keeps both,
-and `loom.entity_vectors` joins the saga and the census. CH-free."""
+and `loom.entity_vectors` joins the saga and the census. CH-free, but for the count
+of a curator's draft whose report is gone, which runs the census's statement on
+clickhouse-local."""
 
 from __future__ import annotations
 
 import argparse
 import json
+from datetime import datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -18,9 +21,14 @@ from server.erasure.store import census as erasure_census
 from server.erasure.store import health as erasure_health
 from server.erasure.store import ledger as erasure_ledger
 from server.erasure.store import mutations as erasure_mutations
+from server.erasure.store import stamped as stamped_rows
 from server.erasure.store import steps_graph as graph_steps
 from server.erasure.store import steps_ledgers as ledger_steps
+from server.erasure.store import steps_living_documents as living_steps
 from server.erasure.store import steps_memory as memory_steps
+from server.memory.domain import curator as curator_codes
+from server.memory.domain.definitions import CURATOR_DRAFT_KIND
+from tests.unit.clickhouse_local import CLICKHOUSE, ddl, run
 
 pytestmark = pytest.mark.usefixtures("no_mirrors")
 
@@ -58,7 +66,7 @@ async def _run(
     *,
     saga,
     scope_type="namespace_list",
-    scope_value='{"namespaces": ["lme-1", "lme-2"], "purge": true}',
+    scope_value='{"namespaces": ["lme-1", "lme-2"]}',
     census=None,
     audits: list[dict[str, Any]] | None = None,
 ):
@@ -77,7 +85,7 @@ async def _run(
             audits.append(kw)
 
     async def fake_census(org, st, sv, *, ch=None, spellings=()):
-        calls.append(f"census:{st}:{'purge' if erasure_mutations.purge_mode() else 'live'}")
+        calls.append(f"census:{st}")
         if census is not None:
             return census(org, st, sv)
         return {"loom.memory": 0, "loom.entity_edges": 177999, "loom.entity_vectors": 12}
@@ -136,7 +144,7 @@ async def test_the_census_runs_after_a_step_failure_and_before_the_failed_checkp
         "saga",
         "checkpoint:in_progress",
         "checkpoint:in_progress",
-        "census:namespace:purge",  # a purge saga's tail counts every row, not only live ones
+        "census:namespace",
         "checkpoint:failed",
         "audit:erasure.failed",
     ]
@@ -196,9 +204,7 @@ async def test_the_tail_does_not_rerun_a_census_the_verify_step_already_did(monk
         ]
 
     out, calls, checkpoints = await _run(monkeypatch, saga=saga)
-    assert (
-        calls.count("census:namespace:purge") == 1
-    )  # once, by the step; the tail saw a full holder
+    assert calls.count("census:namespace") == 1  # once, by the step; the tail saw a full holder
     assert checkpoints[-1]["failure_reason"].startswith(
         "verify.residue: ErasureResidueError: residue after erasure"
     )
@@ -213,7 +219,6 @@ async def test_a_census_that_fails_in_the_tail_leaves_the_step_reason_alone(monk
     assert out.status == "failed"
     assert checkpoints[-1]["failure_reason"] == "external.delete_namespace: RuntimeError"
     assert checkpoints[-1]["extra"] == {} and out.verified_at is None
-    assert erasure_mutations.purge_mode() is False  # the tail's purge token was reset
 
 
 async def test_a_completed_saga_reports_its_completed_steps(monkeypatch) -> None:
@@ -243,7 +248,7 @@ async def test_a_user_scope_tail_counts_by_user(monkeypatch) -> None:
         return []
 
     async def fake_census(org, st, sv, *, ch=None, spellings=()):
-        calls.append(f"{st}:{sv}:{erasure_mutations.purge_mode()}")
+        calls.append(f"{st}:{sv}")
         counted_to.append(erasure_mutations.recorded_at())
         return {"loom.memory": 0}
 
@@ -271,7 +276,7 @@ async def test_a_user_scope_tail_counts_by_user(monkeypatch) -> None:
         requested_at=recorded,
         previously_completed=set(),
     )
-    assert out.status == "failed" and calls == ["user_id:alice:False"]
+    assert out.status == "failed" and calls == ["user_id:alice"]
     # The census counts a user's read receipts up to when the erasure was recorded.
     assert counted_to == [recorded]
 
@@ -289,7 +294,7 @@ def _ledger_row(**over) -> dict[str, Any]:
         "id": "e9",
         "org": "o",
         "scope_type": "namespace_list",
-        "scope_value": '{"namespaces": ["lme-1"], "purge": true, "external": true}',
+        "scope_value": '{"namespaces": ["lme-1"], "external": true}',
         "requester": "cli",
         "actor": "",
         "urgency": "normal",
@@ -622,19 +627,73 @@ def test_the_stuck_scan_reads_the_ledgers_reason() -> None:
 def test_entity_vectors_is_in_the_census_for_both_scopes() -> None:
     assert "loom.entity_vectors" in erasure_census.census_tables("namespace")
     assert "loom.entity_vectors" in erasure_census.census_tables("user_id")
-    live = {s.table: s.live for s in erasure_census._CENSUS}["loom.entity_vectors"]
-    assert live == "tombstoned_at IS NULL"  # the boost's own predicate; FINAL follows from it
-    # every table the purge deletes lightweight and reads by namespace is counted
+    # every table an erasure deletes lightweight and reads by namespace is counted
     for t in erasure_mutations.LIGHTWEIGHT_PURGE_TABLES - {
         "loom.chunks",
         "loom.code_chunks",
         "loom.code_summaries",
         "loom.conversation_embeddings",
+        "loom.document_rules",  # configuration its step deletes, uncounted (STEP_ONLY_TABLES)
         "loom.embedding_cache",  # deleted org-wide, uncounted: traffic refills it
         "loom.instance_transfer_parts",  # dropped with its transfer, counted by its org rows
         "loom.instance_transfers",
     }:
         assert t in erasure_census.census_tables("namespace"), t
+
+
+def test_code_hook_events_are_counted_in_both_scopes_and_deleted_lightweight() -> None:
+    assert "loom.code_hook_events" in erasure_census.census_tables("namespace")
+    assert "loom.code_hook_events" in erasure_census.census_tables("user_id")
+    assert "loom.code_hook_events" in erasure_mutations.LIGHTWEIGHT_PURGE_TABLES
+    # the two code telemetry MergeTree tables keep their mutation
+    assert not {"loom.code_search_trace", "loom.code_search_outcome"} & (
+        erasure_mutations.LIGHTWEIGHT_PURGE_TABLES
+    )
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_the_census_counts_a_draft_of_an_erased_report(tmp_path) -> None:
+    """Fails when a draft stored by a pass that raced the erasure is not residue: the
+    census would pass with the answer to an erased report still in the review queue,
+    and no step would be reopened to remove it. A draft whose report is held, and a
+    decided one that already lost its text, are not counted."""
+
+    def draft(n: int, report_id: str, value: str = '"a drafted answer"') -> str:
+        return (
+            f"('o', 'ns', '00000000-0000-0000-0000-00000000000{n}', '{value}', "
+            f"'{CURATOR_DRAFT_KIND}', '{curator_codes.report_source(report_id)}', 'pending', 1)"
+        )
+
+    run(
+        [
+            ddl("learnings_queue"),
+            ddl("learnings_supporters"),
+            ddl("knowledge_reports"),
+            "INSERT INTO loom.learnings_queue (org, namespace, candidate_id, proposed_value, "
+            "source_kind, source_resource_id, status, version) VALUES "
+            + ", ".join([draft(1, "erased"), draft(2, "held"), draft(3, "erased-before", "")]),
+            "INSERT INTO loom.knowledge_reports (org, namespace, report_id, version, kind) "
+            "VALUES ('o', 'ns', 'held', 1, 'missing')",
+        ],
+        "SELECT 1",
+        path=tmp_path,
+    )
+
+    class _Local(_CH):
+        """The census's count of the review queue runs on the tables above; every
+        other table counts none."""
+
+        async def query_one(self, sql, params=None):
+            if "FROM loom.learnings_queue" not in sql:
+                return {"n": 0}
+            named = {k: v for k, v in (params or {}).items() if f"{{{k}:" in sql}
+            return run([], sql, named, path=tmp_path)[0]
+
+    residue = await erasure_census.table_residue(
+        "o", "user_id", "alice", ch=_Local(rows=[]), spellings=["alice"]
+    )
+    assert residue["loom.learnings_queue"] == 1
+    assert "learnings_queue.delete" in erasure_census.steps_to_reopen(residue, "user_id")
 
 
 def test_the_namespace_census_counts_a_code_answer_row_holding_only_its_question() -> None:
@@ -643,7 +702,7 @@ def test_the_namespace_census_counts_a_code_answer_row_holding_only_its_question
     assert sub.ns_pred is not None and "question != ''" in sub.ns_pred
 
 
-async def test_entity_vectors_delete_is_lightweight_in_every_mode() -> None:
+async def test_entity_vectors_delete_is_lightweight() -> None:
     ch = _CH(count=7)
     n = await graph_steps.delete_entity_vectors_by_namespace("o", ["lme-1", "lme-2"], ch=ch)
     assert n == 7
@@ -654,16 +713,8 @@ async def test_entity_vectors_delete_is_lightweight_in_every_mode() -> None:
     )
     assert "FINAL" not in csql and cparams["ns"] == ["lme-1", "lme-2"]
     msql, _ = ch.commands[0]
-    assert msql.startswith("DELETE FROM loom.entity_vectors")  # not a purge, still lightweight
+    assert msql.startswith("DELETE FROM loom.entity_vectors")
     assert "namespace IN {ns:Array(String)}" in msql and "ALTER TABLE" not in msql
-
-    ch = _CH(count=1)
-    with erasure_mutations.purge_scope(True):
-        await graph_steps.delete_entity_vectors_by_namespace("o", "lme-1", ch=ch)
-    assert (
-        ch.commands[0][0].startswith("DELETE FROM loom.entity_vectors")
-        and "namespace = {ns:String}" in ch.commands[0][0]
-    )
 
     ch = _CH(count=0)
     assert (
@@ -687,7 +738,7 @@ async def test_entity_vectors_delete_by_user_reaches_both_identities() -> None:
     assert params["uid"] == "alice" and params["keys"] == []
 
 
-async def test_other_deletes_stay_alter_delete_outside_a_purge() -> None:
+async def test_the_graph_deletes_of_narrow_tables_stay_alter_delete() -> None:
     ch = _CH(count=2)
     await graph_steps.delete_entity_graph_by_namespace("o", "lme-1", ch=ch)
     assert all(c[0].startswith("ALTER TABLE") for c in ch.commands)
@@ -737,12 +788,8 @@ def test_re_verify_input_rewrites_external_only_for_a_namespace_list() -> None:
 
     row = _ledger_row()
     inp = hygiene._re_verify_input(row, skip_external=True)
-    assert inp.external is False and inp.purge is True
-    assert json.loads(inp.scope_value) == {
-        "namespaces": ["lme-1"],
-        "purge": True,
-        "external": False,
-    }
+    assert inp.external is False
+    assert json.loads(inp.scope_value) == {"namespaces": ["lme-1"], "external": False}
     kept = hygiene._re_verify_input(row, skip_external=False)
     assert kept.external is True and kept.scope_value == row["scope_value"]
     with pytest.raises(ValueError, match="namespace_list"):
@@ -752,15 +799,10 @@ def test_re_verify_input_rewrites_external_only_for_a_namespace_list() -> None:
     assert hygiene._re_verify_scope(_ledger_row(scope_type="user_id", scope_value="alice")) == (
         "user_id",
         "alice",
-        False,
         True,
     )
-    # a user saga's purge is its ledger row's column: a resumed purge keeps purging
-    purged = _ledger_row(scope_type="user_id", scope_value="alice", purge=1)
-    assert hygiene._re_verify_scope(purged) == ("user_id", "alice", True, True)
-    assert hygiene._re_verify_input(purged, skip_external=False).purge is True
-    one_ns = _ledger_row(scope_type="namespace", scope_value="ns", purge=1)
-    assert hygiene._re_verify_scope(one_ns) == ("namespace", "ns", False, True)
+    one_ns = _ledger_row(scope_type="namespace", scope_value="ns")
+    assert hygiene._re_verify_scope(one_ns) == ("namespace", "ns", True)
 
 
 async def test_re_verify_run_lists_censuses_and_resumes_from_the_checkpoint(monkeypatch) -> None:
@@ -776,8 +818,7 @@ async def test_re_verify_run_lists_censuses_and_resumes_from_the_checkpoint(monk
         return [row]
 
     async def fake_census(org, st, sv, *, ch=None, spellings=()):
-        mode = (erasure_mutations.purge_mode(), erasure_mutations.recorded_at())
-        calls.append(("census", st, sv, *mode))
+        calls.append(("census", st, sv, erasure_mutations.recorded_at()))
         return {"loom.entity_edges": 3, "loom.memory": 0}
 
     async def fake_counts(*, ch=None):
@@ -814,11 +855,12 @@ async def test_re_verify_run_lists_censuses_and_resumes_from_the_checkpoint(monk
         batch=200,
         show=20,
         requester="t",
+        purge=False,
         completed_since=None,
     )
     assert await hygiene._re_verify_run(object(), args) == 1  # residue found, nothing resumed
-    # as the saga counted: purging, and up to when the erasure was recorded
-    assert calls == [("list", "o"), ("census", "namespace", ["lme-1"], True, recorded)]
+    # as the saga counted: up to when the erasure was recorded
+    assert calls == [("list", "o"), ("census", "namespace", ["lme-1"], recorded)]
 
     calls.clear()
     args.resume = True
@@ -831,7 +873,6 @@ async def test_re_verify_run_lists_censuses_and_resumes_from_the_checkpoint(monk
         ["memory.tombstone"],
         False,
     )  # past the worker's budget, loom-only
-    assert erasure_mutations.purge_mode() is False
 
 
 async def test_re_verify_run_fails_when_a_store_cannot_be_read(monkeypatch, capsys) -> None:
@@ -865,14 +906,15 @@ async def test_re_verify_run_fails_when_a_store_cannot_be_read(monkeypatch, caps
         batch=200,
         show=20,
         requester="t",
+        purge=False,
         completed_since=None,
     )
     assert await hygiene._re_verify_run(object(), args) == 1
     assert "postgres: could not be read (ConnectionError" in capsys.readouterr().out
 
 
-async def test_re_verify_orphan_graph_lists_and_erases_in_loom_only_purge_sagas(
-    monkeypatch,
+async def test_re_verify_orphan_graph_lists_and_erases_in_loom_only_sagas(
+    monkeypatch, capsys
 ) -> None:
     from server.cli import hygiene
 
@@ -888,7 +930,7 @@ async def test_re_verify_orphan_graph_lists_and_erases_in_loom_only_purge_sagas(
         return {"orphan_entity_vectors": 5, "orphan_graph_namespaces": 3}
 
     async def fake_erase(inp):
-        calls.append((inp.scope_type, json.loads(inp.scope_value), inp.purge, inp.external))
+        calls.append((inp.scope_type, json.loads(inp.scope_value), inp.external))
         return SimpleNamespace(erasure_id="x", status="completed", steps=[], residue_count=0)
 
     monkeypatch.setattr(erasure_ledger, "list_failed_requests", fake_list)
@@ -905,25 +947,20 @@ async def test_re_verify_orphan_graph_lists_and_erases_in_loom_only_purge_sagas(
         batch=2,
         show=20,
         requester="t",
+        purge=False,
         completed_since=None,
     )
-    assert await hygiene._re_verify_run(object(), args) == 1  # dry run with orphans → non-zero
+    # Ordinary deletes leave orphan graphs too: the listing is no failure and no prompt.
+    assert await hygiene._re_verify_run(object(), args) == 0
     assert calls == []
+    out = capsys.readouterr().out
+    assert "nobody asked to erase" in out
+    assert "restorable memories" in out
     args.erase = True
     assert await hygiene._re_verify_run(object(), args) == 0
     assert calls == [
-        (
-            "namespace_list",
-            {"namespaces": ["lme-0", "lme-1"], "purge": True, "external": False},
-            True,
-            False,
-        ),
-        (
-            "namespace_list",
-            {"namespaces": ["lme-2"], "purge": True, "external": False},
-            True,
-            False,
-        ),
+        ("namespace_list", {"namespaces": ["lme-0", "lme-1"], "external": False}, False),
+        ("namespace_list", {"namespaces": ["lme-2"], "external": False}, False),
     ]
     args.org = ""
     assert await hygiene._re_verify_run(object(), args) == 2
@@ -940,6 +977,7 @@ def _completed_args(since: Any, *, resume: bool = False) -> argparse.Namespace:
         batch=200,
         show=20,
         requester="t",
+        purge=False,
         completed_since=since,
     )
 
@@ -968,6 +1006,15 @@ def _no_shared_history(monkeypatch) -> None:
     monkeypatch.setattr(memory_steps, "delete_shared_versions_by_user", none_deleted)
 
 
+def _no_living_documents(monkeypatch) -> None:
+    """The scope holds no parse record or anchor written before the census."""
+
+    async def none_counted(org, st, sv, *, spellings, verified_at, ch=None):
+        return 0
+
+    monkeypatch.setattr(living_steps, "count_before", none_counted)
+
+
 async def _zero_gauges(*, ch=None):
     return {"orphan_entity_vectors": 0, "orphan_graph_namespaces": 0}
 
@@ -990,7 +1037,7 @@ async def test_completed_since_deletes_only_what_the_saga_left_before_its_census
     clean = _ledger_row(
         id="c2",
         verified_at=since,
-        scope_value='{"namespaces": ["lme-2"], "purge": true, "external": true}',
+        scope_value='{"namespaces": ["lme-2"], "external": true}',
         steps_completed=done,
         failure_reason="",
     )
@@ -1054,6 +1101,7 @@ async def test_completed_since_deletes_only_what_the_saga_left_before_its_census
     monkeypatch.setattr(ledger_steps, "delete_read_receipts_by_namespace", fake_ns_step)
     monkeypatch.setattr(ledger_steps, "delete_read_receipts_by_user", no_user_step)
     monkeypatch.setattr(memory_steps, "count_shared_versions_before", fake_history)
+    _no_living_documents(monkeypatch)
     monkeypatch.setattr(memory_steps, "delete_shared_versions_by_namespace", fake_history_step)
     monkeypatch.setattr(memory_steps, "delete_shared_versions_by_user", no_user_history_step)
     monkeypatch.setattr(erasure_census, "residue_census", no_census)
@@ -1138,6 +1186,7 @@ async def test_completed_since_bounds_a_users_late_receipts_by_the_recorded_seco
         return 0
 
     monkeypatch.setattr(memory_steps, "count_shared_versions_before", fake_history)
+    _no_living_documents(monkeypatch)
     monkeypatch.setattr(memory_steps, "delete_shared_versions_by_user", fake_history_step)
     monkeypatch.setattr(memory_steps, "delete_shared_versions_by_namespace", no_ns_step)
     monkeypatch.setattr(erasure_ledger, "list_completed_requests", fake_completed)
@@ -1187,6 +1236,7 @@ async def test_completed_since_exits_1_while_late_receipts_are_left(monkeypatch)
         return 2
 
     _no_shared_history(monkeypatch)
+    _no_living_documents(monkeypatch)
     monkeypatch.setattr(erasure_ledger, "list_completed_requests", fake_completed)
     monkeypatch.setattr(graph_steps, "count_orphan_row_links", _no_orphan_links)
     monkeypatch.setattr(ledger_steps, "count_late_read_receipts", fake_late)
@@ -1241,6 +1291,7 @@ async def test_completed_since_reports_an_unread_directory_and_deletes_nothing(
         raise AssertionError("the namespace step deleted nothing: no recount")
 
     _no_shared_history(monkeypatch)
+    _no_living_documents(monkeypatch)
     monkeypatch.setattr(erasure_ledger, "list_completed_requests", fake_completed)
     monkeypatch.setattr("server.erasure.app.saga_steps.folded_spellings", directory_down)
     monkeypatch.setattr(graph_steps, "count_orphan_row_links", fake_orphans)
@@ -1273,6 +1324,9 @@ async def test_completed_since_refuses_a_row_with_no_census_time(monkeypatch) ->
     monkeypatch.setattr(memory_steps, "count_shared_versions_before", no_store_call)
     monkeypatch.setattr(memory_steps, "delete_shared_versions_by_namespace", no_store_call)
     monkeypatch.setattr(memory_steps, "delete_shared_versions_by_user", no_store_call)
+    monkeypatch.setattr(living_steps, "count_before", no_store_call)
+    monkeypatch.setattr(living_steps, "delete_by_namespace", no_store_call)
+    monkeypatch.setattr(living_steps, "delete_by_user", no_store_call)
     monkeypatch.setattr("server.erasure.app.saga_steps.folded_spellings", no_store_call)
     for row in (
         _ledger_row(verified_at=None),
@@ -1280,6 +1334,84 @@ async def test_completed_since_refuses_a_row_with_no_census_time(monkeypatch) ->
     ):
         with pytest.raises(ValueError, match="e9 has no census time"):
             await hygiene._re_verify_completed(object(), row, resume=True)
+
+
+@pytest.mark.parametrize("scope_type", ["namespace", "user"])
+async def test_completed_since_deletes_parse_records_and_anchors_up_to_the_census(
+    monkeypatch, capsys, scope_type
+) -> None:
+    """A saga a build with no step for them completed left the parse records, anchors and
+    marks in its scope: a namespace's and a user's go up to the census under the saga's
+    step name, then a recount."""
+    from datetime import datetime
+
+    from server.cli import hygiene
+
+    since = datetime(2026, 10, 17, 8, 0)
+    scope: Any = ["lme-1"] if scope_type == "namespace" else "alice"
+    spellings = [] if scope_type == "namespace" else ["alice", "alice@example.com"]
+    counts = iter([5, 0])
+    steps: list[Any] = []
+
+    async def counted(org, st, sv, *, spellings: list[str], verified_at, ch=None):
+        assert (org, st, sv, verified_at) == ("o", scope_type, scope, since)
+        return next(counts)
+
+    async def by_namespace(org, namespace, *, before=None, ch=None):
+        steps.append((org, namespace, before, erasure_mutations.current_saga()))
+        return 5
+
+    async def by_user(org, folded, *, before=None, ch=None):
+        steps.append((org, list(folded), before, erasure_mutations.current_saga()))
+        return 5, {("docs", "doc://a.md")}
+
+    focused: list[Any] = []
+
+    async def focus(org, *, documents, live_only=False):
+        focused.append((org, list(documents), live_only))
+
+    from server.knowledge.app import anchor_reconcile
+
+    monkeypatch.setattr(living_steps, "count_before", counted)
+    monkeypatch.setattr(living_steps, "delete_by_namespace", by_namespace)
+    monkeypatch.setattr(living_steps, "delete_by_user", by_user)
+    monkeypatch.setattr(anchor_reconcile, "focus", focus)
+    row = {"org": "o", "id": "c1"}
+    left = await hygiene._living_documents_left(
+        object(), row, scope_type, scope, spellings, since, resume=True
+    )
+    assert left == 0
+    named = scope if scope_type == "namespace" else spellings
+    assert steps == [("o", named, since, ("c1", "living_documents.delete"))]
+    # a user's repair has the reconcile parse the touched documents still live again
+    want = [("o", [("docs", "doc://a.md")], True)] if scope_type == "user" else []
+    assert focused == want
+    assert "parse records, anchors and marks before the census: deleted 5; left 0" in (
+        capsys.readouterr().out
+    )
+    assert erasure_mutations.current_saga() == ("", "")
+
+
+async def test_completed_since_only_counts_parse_records_and_anchors_without_resume(
+    monkeypatch,
+) -> None:
+    from datetime import datetime
+
+    from server.cli import hygiene
+
+    async def counted(*a, **k):
+        return 2
+
+    async def no_step(*a, **k):
+        raise AssertionError("read-only without --resume")
+
+    monkeypatch.setattr(living_steps, "count_before", counted)
+    monkeypatch.setattr(living_steps, "delete_by_namespace", no_step)
+    since = datetime(2026, 10, 17, 8, 0)
+    left = await hygiene._living_documents_left(
+        object(), {"org": "o", "id": "c1"}, "namespace", ["lme-1"], [], since, resume=False
+    )
+    assert left == 2
 
 
 async def test_completed_since_takes_only_completed_sagas(monkeypatch, capsys) -> None:
@@ -1312,6 +1444,7 @@ async def test_completed_since_takes_only_completed_sagas(monkeypatch, capsys) -
         return {"orphan_entity_vectors": 0, "orphan_graph_namespaces": 0}
 
     _no_shared_history(monkeypatch)
+    _no_living_documents(monkeypatch)
     monkeypatch.setattr(erasure_ledger, "list_failed_requests", fake_failed)
     monkeypatch.setattr(erasure_ledger, "list_completed_requests", fake_completed)
     monkeypatch.setattr(graph_steps, "count_orphan_row_links", fake_orphans)
@@ -1328,6 +1461,7 @@ async def test_completed_since_takes_only_completed_sagas(monkeypatch, capsys) -
         batch=200,
         show=20,
         requester="t",
+        purge=False,
         completed_since=datetime(2026, 10, 17, 8, 0),
     )
     assert await hygiene._re_verify_run(object(), args) == 0
@@ -1357,6 +1491,7 @@ async def test_completed_since_refuses_skip_external(monkeypatch, capsys) -> Non
         batch=200,
         show=20,
         requester="t",
+        purge=False,
         completed_since=datetime(2026, 10, 17, 8, 0),
     )
     assert await hygiene._re_verify_run(object(), args) == 2
@@ -1736,8 +1871,194 @@ async def test_re_verify_run_reports_an_unread_directory_and_goes_on(monkeypatch
         batch=200,
         show=20,
         requester="t",
+        purge=False,
         completed_since=None,
     )
     assert await hygiene._re_verify_run(object(), args) == 1
     out = capsys.readouterr().out
     assert "e1 o/user_id: directory unreadable" in out and "e2 o/namespace_list" in out
+
+
+_SESSION = '{"namespace": "team", "session_id": "s1"}'
+
+
+async def test_re_verify_counts_session_tables(monkeypatch) -> None:
+    """A failed session saga is counted by its session, as its saga counted."""
+    from server.cli import hygiene
+
+    row = _ledger_row(scope_type="session", scope_value=_SESSION, purge=1)
+    assert hygiene._re_verify_scope(row) == ("session", _SESSION, True)
+    counted: list[Any] = []
+
+    async def fake_list(*, org=None, ch=None):
+        return [row]
+
+    async def fake_census(org, st, sv, *, ch=None, spellings=()):
+        counted.append((st, sv, list(spellings)))
+        return {"loom.memory_evidence": 2}
+
+    async def fake_counts(*, ch=None):
+        return {"orphan_entity_vectors": 0, "orphan_graph_namespaces": 0}
+
+    monkeypatch.setattr(erasure_ledger, "list_failed_requests", fake_list)
+    monkeypatch.setattr(erasure_census, "table_residue", fake_census)
+    monkeypatch.setattr(erasure_health, "integrity_counts", fake_counts)
+    args = argparse.Namespace(
+        org="o",
+        id=None,
+        resume=False,
+        skip_external=False,
+        orphan_graph=False,
+        erase=False,
+        batch=200,
+        show=20,
+        requester="t",
+        purge=False,
+        completed_since=None,
+    )
+    assert await hygiene._re_verify_run(object(), args) == 1
+    assert counted == [("session", _SESSION, [])]
+
+
+async def test_re_verify_completed_skips_session_saga(capsys) -> None:
+    """A completed session saga is never re-checked: its checks are of tables a session
+    saga never reaches, and its session may hold turns written after it."""
+    from server.cli import hygiene
+
+    row = _ledger_row(scope_type="session", scope_value=_SESSION, status="completed")
+    assert await hygiene._re_verify_completed(object(), row, resume=True) == 0
+    assert "o/session completed: nothing to re-check" in capsys.readouterr().out
+
+
+def _purge_args(*, resume: bool) -> argparse.Namespace:
+    return argparse.Namespace(
+        org="o",
+        id=None,
+        resume=resume,
+        skip_external=False,
+        orphan_graph=False,
+        erase=False,
+        batch=200,
+        show=20,
+        requester="t",
+        purge=True,
+        completed_since=None,
+    )
+
+
+def _purge_world(monkeypatch, *, stamped: dict[str, int]) -> tuple[list[Any], list[Any], list[Any]]:
+    """Four completed sagas: one an older build tombstoned (its row says no delete), one
+    that deleted, a single-namespace one an older build recorded as deleting but
+    tombstoned (no census column), and a single-namespace one this build ran. Each scope
+    holds `stamped` rows stamped at or before its census until a delete takes them."""
+    cut = datetime(2026, 1, 2, 3, 4, 5)
+    tombstoned = _ledger_row(
+        id="t1", steps_completed=["memory.tombstone"], failure_reason="", verified_at=cut
+    )
+    tombstoned["purge"] = False
+    deleted = _ledger_row(id="d1", failure_reason="", verified_at=cut, purge=True)
+    one_ns = _ledger_row(
+        id="n1",
+        scope_type="namespace",
+        scope_value="lme-9",
+        failure_reason="",
+        verified_at=cut,
+        purge=True,
+    )
+    one_ns_new = {**one_ns, "id": "n2", "census": '{"loom.memory": 0}'}
+    asked: list[Any] = []
+    counted: list[Any] = []
+    deletes: list[Any] = []
+    left = {"t1": dict(stamped), "n1": dict(stamped)}
+
+    async def fake_completed(*, since, org=None, ch=None):
+        asked.append(since)
+        return [tombstoned, deleted, one_ns, one_ns_new]
+
+    async def no_mirrors(org, names, *, live_only=False, ch=None):
+        return {}
+
+    async def count(org, scope_type, scope_value, *, before, ch=None):
+        counted.append((scope_type, scope_value, before))
+        return dict(left["t1" if scope_value == ["lme-1"] else "n1"])
+
+    async def delete(org, scope_type, scope_value, *, before, ch=None):
+        saga = erasure_mutations.current_saga()
+        deletes.append((saga, scope_type, scope_value, before))
+        left[saga[0]] = dict.fromkeys(stamped, 0)
+        return sum(stamped.values())
+
+    monkeypatch.setattr(erasure_ledger, "list_completed_requests", fake_completed)
+    monkeypatch.setattr("server.erasure.app.saga_steps._mirrors_of", no_mirrors)
+    monkeypatch.setattr(stamped_rows, "count_stamped", count)
+    monkeypatch.setattr(stamped_rows, "delete_stamped", delete)
+    monkeypatch.setattr(erasure_health, "integrity_counts", _zero_gauges)
+    return asked, counted, deletes
+
+
+async def test_purge_deletes_what_the_sagas_an_older_build_tombstoned_stamped(
+    monkeypatch, capsys
+) -> None:
+    from server.cli import hygiene
+
+    stamped = {"loom.memory": 4, "loom.memory_embeddings": 4, "loom.entity_summaries": 0}
+    asked, counted, deletes = _purge_world(monkeypatch, stamped=stamped)
+    cut = datetime(2026, 1, 2, 3, 4, 5)
+    # read-only: counted and listed, nothing deleted, exit 1 while rows are left
+    assert await hygiene._re_verify_run(object(), _purge_args(resume=False)) == 1
+    assert deletes == [] and asked[0].year == 1970  # every completed saga the ledger holds
+    # the two an older build may have tombstoned, each by its own census time
+    assert counted == [("namespace", ["lme-1"], cut), ("namespace", "lme-9", cut)]
+    out = capsys.readouterr().out
+    assert "2 completed saga(s) an older build may have tombstoned" in out
+    line = 'completed: 8 stamped by 2026-01-02 03:04:05 {"memory": 4, "memory_embeddings": 4}'
+    assert line in out
+    assert "d1" not in out and "n2" not in out
+    # resumed: each saga's own id names its deletes, bounded by its census time
+    assert await hygiene._re_verify_run(object(), _purge_args(resume=True)) == 0
+    assert deletes == [
+        (("t1", "stamped.delete"), "namespace", ["lme-1"], cut),
+        (("n1", "stamped.delete"), "namespace", "lme-9", cut),
+    ]
+    assert "deleted 8; left 0" in capsys.readouterr().out
+
+
+async def test_purge_exits_1_while_stamped_rows_are_left(monkeypatch, capsys) -> None:
+    from server.cli import hygiene
+
+    _, _, deletes = _purge_world(monkeypatch, stamped={"loom.memory": 5})
+
+    async def stuck(org, scope_type, scope_value, *, before, ch=None):
+        deletes.append(scope_value)
+        return 0
+
+    monkeypatch.setattr(stamped_rows, "delete_stamped", stuck)
+    assert await hygiene._re_verify_run(object(), _purge_args(resume=True)) == 1
+    assert len(deletes) == 2
+    assert "deleted 0; left 5" in capsys.readouterr().out
+
+
+async def test_purge_leaves_a_scope_with_nothing_stamped_alone(monkeypatch) -> None:
+    from server.cli import hygiene
+
+    _, counted, deletes = _purge_world(monkeypatch, stamped={"loom.memory": 0})
+    assert await hygiene._re_verify_run(object(), _purge_args(resume=True)) == 0
+    assert len(counted) == 2 and deletes == []
+
+
+async def test_purge_refuses_a_row_with_no_census_time(monkeypatch) -> None:
+    from server.cli import hygiene
+
+    _purge_world(monkeypatch, stamped={"loom.memory": 1})
+    row = _ledger_row(id="t9", failure_reason="", verified_at=None, purge=False)
+    with pytest.raises(ValueError, match="no census time"):
+        await hygiene._re_verify_purge(object(), row, resume=True)
+
+
+async def test_purge_takes_no_skip_external(monkeypatch, capsys) -> None:
+    from server.cli import hygiene
+
+    args = _purge_args(resume=True)
+    args.skip_external = True
+    assert await hygiene._re_verify_run(object(), args) == 2
+    assert "not --completed-since or --purge" in capsys.readouterr().err

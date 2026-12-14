@@ -16,6 +16,7 @@ import server.memory.store as memory_repo
 from server.core import lease_writes, leases, rmt_carry
 from server.core.datetimes import naive_utc_now
 from server.core.errors import BackendUnavailableError, OverloadedError
+from server.erasure.domain.step_claims import StepClaimBusy, step_holder
 from server.memory.api.models_crud import MemorySetInput
 from server.memory.api.models_graph import MemoryLinkInput
 from server.memory.api.models_procedure import ProcedureRecordRunInput
@@ -167,26 +168,18 @@ def _claim_name(org: str, namespace: str) -> str:
     return f"run.retract_credit/{org}/{namespace}"
 
 
-# What an erasure step's claim holder starts with (`erasure/<erasure_id>/<process>`). A
-# retraction's is the process's own (`leases.default_holder`, `<host>:<pid>:<nonce>`),
-# and a host name holds no `/`, so it never starts this way.
-_ERASURE_HOLDER = "erasure/"
-
-
-class ClaimBusyError(BackendUnavailableError):
+class ClaimBusyError(StepClaimBusy):
     """A namespace's credit-retraction claim stayed taken past an erasure step's wait
-    (`retractions_held`), judged by the holder the step's last attempt read.
-    `by_erasure`: another erasure's step holds it, for at most one mutation wait.
-    `same_saga`: that step is another run of this step's own saga, still working, so the
-    run that raised leaves the saga's row to it."""
+    (`retractions_held`). Another erasure's step keeps it for at most one mutation wait;
+    a retraction's holder is the process's own (`leases.default_holder`)."""
 
     def __init__(self, namespace: str, *, holder: str | None, saga: str) -> None:
         super().__init__(
             f"namespace {namespace}: a credit retraction or another erasure holds its claim; "
-            "recovery retries"
+            "recovery retries",
+            holder=holder,
+            saga=saga,
         )
-        self.by_erasure = bool(holder and holder.startswith(_ERASURE_HOLDER))
-        self.same_saga = bool(saga and holder and holder.startswith(f"{_ERASURE_HOLDER}{saga}/"))
 
 
 @asynccontextmanager
@@ -201,7 +194,7 @@ async def retractions_held(
     and the step fails. Each claim's holder names `saga` (the erasure id; '' outside a
     saga), so the step that finds a claim held can tell an erasure's step, and another
     run of its own saga, from a retraction."""
-    holder = f"{_ERASURE_HOLDER}{saga}/{leases.default_holder()}"
+    holder = step_holder(saga, leases.default_holder())
     async with AsyncExitStack() as stack:
         for ns in sorted(set(namespaces)):
             try:

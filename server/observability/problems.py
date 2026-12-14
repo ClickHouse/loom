@@ -130,6 +130,17 @@ class HealthState:
     # link pass may take (`server.memory.app.code_link_lag.behind`): None = not read
     # here, or linking is off.
     memory_links_behind: int | None = None
+    document_anchors_behind: int | None = None
+    # Why out-of-date checks do not run for the repositories whose memories name a PR or
+    # issue, one row per cause (`server.memory.app.event_coverage_gaps.gaps`): cause, word,
+    # reason (with `{host}` unfilled), hosts, setting, action, names. None = not read here.
+    out_of_date_gaps: tuple[Mapping[str, Any], ...] | None = None
+    # Whether the `out_of_date_checks_*` problems name the repositories and forge hosts and
+    # give the operator's own fix (`loom doctor`), or carry counts only (`/v1/health`).
+    out_of_date_names: bool = False
+    # Rows of this process's fail-open audit writes that raised, by event type
+    # (`audit.stats()["by_event_type"]`); None = not a server process.
+    audit_dropped: Mapping[str, int] | None = None
     env: Mapping[str, str] = field(default_factory=lambda: os.environ)
     # Saved keys take precedence over the environment, including explicit empty keys.
     saved_keys: Mapping[str, bool] = field(default_factory=saved_key_presence)
@@ -1073,8 +1084,10 @@ def _participant_problems(state: HealthState) -> list[Problem]:
             "and `queries_running` ones did so with a query still running.",
             "Run `loom participant retire --participant <id>` from the participant's "
             "recorded host name, kernel boot and PID namespace, such as the container that "
-            "still runs; once that PID namespace is gone or the host rebooted, the command "
-            "cannot verify the process and the participant still blocks reconfiguration "
+            "still runs; once that container was removed or replaced, run it as root from "
+            "the host's PID namespace (the Compose override in docs/operations/replicas.md) "
+            "before the host reboots. After a reboot the command cannot verify the process "
+            "and the participant still blocks reconfiguration "
             "('Where a stopped participant can be retired' in "
             "docs/architecture/provider-reconfiguration.md). Expiry or a deleted pod object "
             "does not prove death.",
@@ -1178,6 +1191,103 @@ def _memory_link_problems(st: HealthState) -> list[Problem]:
     ]
 
 
+def _document_anchor_problems(st: HealthState) -> list[Problem]:
+    """One `document_anchors_behind` warning for the repositories whose document anchors
+    trail their indexed head: a count, since `/v1/health` answers anyone."""
+    count = st.document_anchors_behind
+    if not count:
+        return []
+    noun = "repository" if count == 1 else "repositories"
+    return [
+        Problem(
+            "document_anchors_behind",
+            "warn",
+            f"The document anchors of {count} {noun} have trailed the indexed code for longer "
+            "than an anchor pass may take: sections there may be stale and not yet marked.",
+            "Read the code_doc_anchors worker's last passes in /v1/admin/workers.status: a "
+            "failed repository names its error, `skipped` names one whose git mirror is not "
+            "on the worker's host, and `gate: documents` one whose repository documents are "
+            "not written yet. When repositories trail with none of these, raise "
+            "LOOM_CODE_DOC_ANCHORS_FOLLOW_CONCURRENCY; if they still trail, the deployment "
+            "follows more repositories than its one worker process can parse.",
+            source="workers",
+        )
+    ]
+
+
+# How many repositories and forge hosts the doctor's `out_of_date_checks_*` problem names,
+# and how many event types the `audit_writes_dropped` problem names.
+_OUT_OF_DATE_NAMED = 5
+
+
+def _first_few(items: tuple[str, ...]) -> str:
+    """Up to `_OUT_OF_DATE_NAMED` items joined with commas, then `, …` for the rest."""
+    more = ", …" if len(items) > _OUT_OF_DATE_NAMED else ""
+    return ", ".join(items[:_OUT_OF_DATE_NAMED]) + more
+
+
+def _out_of_date_problems(st: HealthState) -> list[Problem]:
+    """One `out_of_date_checks_<cause>` problem per row of the coverage gaps. Every one is
+    `info`: a coverage switch left off is a configuration choice, and `warn` would put a
+    banner on every signed-in user's dashboard. `/v1/health` answers anyone, so only the
+    doctor (`out_of_date_names`) names the repositories and forge hosts; elsewhere
+    `{host}` reads `their`, after the count it refers to. The doctor grades `info` as
+    PASS, so its message starts `(optional) `, which keeps a line that starts
+    `unavailable:` from reading as working."""
+    named = st.out_of_date_names
+    problems = []
+    for row in st.out_of_date_gaps or ():
+        names, hosts = tuple(row["names"]), tuple(row["hosts"])
+        reason = str(row["reason"]).replace(
+            "{host}", _first_few(hosts) if named and hosts else "their"
+        )
+        if names:
+            noun = "repository" if len(names) == 1 else "repositories"
+            message = (
+                f"{row['word']}: out-of-date checks — {len(names)} {noun} whose memories "
+                f"name a PR or issue: {reason}"
+            )
+        else:  # the link worker is off: no repository is read
+            message = f"{row['word']}: out-of-date checks — {reason}, so no memory is checked"
+        if named:
+            message = f"(optional) {message}" + (f" ({_first_few(names)})" if names else "")
+        if row["setting"]:
+            fix = f"set {row['setting']}" if named else f"the Loom operator sets {row['setting']}"
+        else:
+            fix = str(row["action"])
+        problems.append(
+            Problem(f"out_of_date_checks_{row['cause']}", "info", message, fix, source="workers")
+        )
+    return problems
+
+
+def _audit_problems(st: HealthState) -> list[Problem]:
+    """One `audit_writes_dropped` warning while this process counts a fail-open audit
+    write that raised: the total and the event types with the most rows, which the server
+    names itself, and no tenant, since `/v1/health` answers anyone. A `warn`: the
+    operations succeeded, and an `error` would fail every health gate over a past loss."""
+    dropped = st.audit_dropped or {}
+    total = sum(dropped.values())
+    if not total:
+        return []
+    by_rows = sorted(dropped.items(), key=lambda item: (-item[1], item[0]))
+    types = _first_few(tuple(f"{event_type} {rows}" for event_type, rows in by_rows))
+    noun = "audit row" if total == 1 else "audit rows"
+    return [
+        Problem(
+            "audit_writes_dropped",
+            "warn",
+            f"This process could not write {total} {noun} since it started ({types}): each "
+            "operation succeeded and its row may be missing from the audit log.",
+            "Read this process's log for the `audit.emit` failure lines, which name the "
+            "event type and the error, and ClickHouse's system.asynchronous_insert_log for "
+            "rows that failed after ClickHouse queued them, which this count leaves out. "
+            "The count returns to 0 when the process restarts.",
+            source="runtime",
+        )
+    ]
+
+
 # Problems about the data a deployment holds, not the deployment: they are listed, and
 # never make `status` degraded (a repository's failing code-index tier would otherwise
 # fail `loom up`, `helm test` and every health gate over a missing token).
@@ -1209,6 +1319,9 @@ def collect_problems(settings: Any, state: HealthState | None = None) -> list[Pr
         + _participant_problems(st)
         + _code_tier_problems(st)
         + _memory_link_problems(st)
+        + _document_anchor_problems(st)
+        + _out_of_date_problems(st)
+        + _audit_problems(st)
     )
     # within a severity, the deployment's own problems first
     return sorted(

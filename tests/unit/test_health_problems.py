@@ -630,6 +630,52 @@ def test_a_keyed_embedder_without_its_key_is_a_degraded_fake(
     assert body["fake_embedding"] is True and body["providers_degraded"] is True
 
 
+def test_health_lists_out_of_date_gaps_as_counts_at_info(
+    health_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """`/v1/health` answers anyone: the gaps carry counts, never a repository or a forge
+    host, and as `info` they leave `status` alone and raise no dashboard banner."""
+    from server.memory.app import event_coverage_gaps
+
+    rows = (
+        {
+            "cause": "forge_unsupported",
+            "word": "unavailable",
+            "reason": "{host} remotes have no PR history in Loom",
+            "hosts": ("git.example.internal",),
+            "setting": "",
+            "action": "nothing to do",
+            "names": ("git.example.internal/o/u",),
+        },
+        {
+            "cause": "pr_history_off",
+            "word": "unavailable",
+            "reason": "PR history is off",
+            "hosts": (),
+            "setting": "LOOM_CODE_PR_HISTORY_ENABLED=true",
+            "action": "",
+            "names": ("github.com/o/r", "github.com/o/s"),
+        },
+    )
+    monkeypatch.setattr(event_coverage_gaps, "gaps", lambda: rows)
+    body = health_client.get("/v1/health").json()
+    gaps = {p["code"]: p for p in body["problems"] if p["code"].startswith("out_of_date_checks_")}
+    assert set(gaps) == {
+        "out_of_date_checks_forge_unsupported",
+        "out_of_date_checks_pr_history_off",
+    }
+    assert {p["severity"] for p in gaps.values()} == {"info"}
+    assert body["status"] == "ok"
+    assert "example.internal" not in json.dumps(gaps) and "o/r" not in json.dumps(gaps)
+    assert gaps["out_of_date_checks_pr_history_off"]["message"] == (
+        "unavailable: out-of-date checks — 2 repositories whose memories name a PR or issue: "
+        "PR history is off"
+    )
+    assert gaps["out_of_date_checks_pr_history_off"]["fix"] == (
+        "the Loom operator sets LOOM_CODE_PR_HISTORY_ENABLED=true"
+    )
+
+
 # --- loom doctor -----------------------------------------------------------
 
 
@@ -883,3 +929,92 @@ def test_health_and_its_gauge_show_the_lease_the_beat_read(
     for problems in (body["problems"], health.health_problems()):
         severities = [p["severity"] for p in problems if p["code"] == "workers_lease_absent"]
         assert severities == ([shown] if shown else [])
+
+
+def test_document_anchors_behind_is_a_warning_naming_where_to_look(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Repositories whose document anchors trail their indexed head are one warning, a
+    count only (health answers anyone), with the fix that names the worker's status and
+    the concurrency setting; none trailing (or not read: None) is no problem."""
+    s = _settings(monkeypatch)
+    for unread in (None, 0):
+        problems = collect_problems(s, HealthState(env={}, document_anchors_behind=unread))
+        assert "document_anchors_behind" not in _codes(problems)
+    p = _by_code(
+        collect_problems(s, HealthState(env={}, document_anchors_behind=2)),
+        "document_anchors_behind",
+    )
+    assert (p.severity, p.source) == ("warn", "workers")
+    assert p.message.startswith("The document anchors of 2 repositories have trailed")
+    assert "workers.status" in p.fix and "LOOM_CODE_DOC_ANCHORS_FOLLOW_CONCURRENCY" in p.fix
+    one = _by_code(
+        collect_problems(s, HealthState(env={}, document_anchors_behind=1)),
+        "document_anchors_behind",
+    )
+    assert "of 1 repository have" in one.message
+
+
+_AUDIT_TAIL = ": each operation succeeded and its row may be missing from the audit log."
+
+
+def test_audit_rows_a_process_could_not_write_are_a_warn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A fail-open audit write that raised leaves only this process's count: without the
+    problem, nothing on the banner or in the doctor says the audit log may lack a row."""
+    s = _settings(monkeypatch)
+    problems = collect_problems(s, HealthState(audit_dropped={"namespace.register": 1}, env={}))
+    assert _codes(problems).count("audit_writes_dropped") == 1
+    p = _by_code(problems, "audit_writes_dropped")
+    assert (p.severity, p.source) == ("warn", "runtime")
+    assert p.message == (
+        "This process could not write 1 audit row since it started (namespace.register 1)"
+        + _AUDIT_TAIL
+    )
+    assert "`audit.emit`" in p.fix and "system.asynchronous_insert_log" in p.fix
+    # The operations succeeded and the deployment serves: a past loss fails no health gate.
+    assert derive_status(True, [p]) == "ok"
+
+
+def test_no_audit_problem_before_boot_or_with_nothing_dropped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The doctor's process is not a server (None), and a server that lost no row reports
+    none: a warning on every healthy process would be read past."""
+    s = _settings(monkeypatch)
+    for state in (
+        HealthState(env={}),
+        HealthState(audit_dropped={}, env={}),
+        HealthState(audit_dropped={"memory.set": 0}, env={}),
+    ):
+        assert "audit_writes_dropped" not in _codes(collect_problems(s, state))
+
+
+def test_the_audit_problem_names_five_event_types_and_counts_them_all(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One problem whatever the number of event types, so its code is one fixed string:
+    most rows first, five named, the total over all of them, a tie by event type."""
+    s = _settings(monkeypatch)
+    dropped = {
+        "skill.save": 2,
+        "blacklist.add": 1,
+        "memory.pin": 12,
+        "namespace.register": 3,
+        "memory.set": 20,
+        "audit.list": 1,
+        "grants.create": 5,
+    }
+    problems = collect_problems(s, HealthState(audit_dropped=dropped, env={}))
+    assert _codes(problems).count("audit_writes_dropped") == 1
+    assert _by_code(problems, "audit_writes_dropped").message == (
+        "This process could not write 44 audit rows since it started (memory.set 20, "
+        "memory.pin 12, grants.create 5, namespace.register 3, skill.save 2, …)" + _AUDIT_TAIL
+    )
+    tied = {"memory.set": 2, "skill.save": 3, "grants.create": 2}
+    message = _by_code(
+        collect_problems(s, HealthState(audit_dropped=tied, env={})), "audit_writes_dropped"
+    ).message
+    assert "7 audit rows" in message
+    assert "(skill.save 3, grants.create 2, memory.set 2)" in message

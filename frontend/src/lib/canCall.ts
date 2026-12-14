@@ -79,8 +79,9 @@ export const OP_MIN_ROLE = {
   "code.repo.set_documents": ADMIN,
   // The Library's gaps tile lists other people's questions.
   "knowledge.gaps.list": ADMIN,
-  // Proposal acceptance requires an authenticated human administrator.
-  "memory.proposal_decide": ADMIN,
+  // A writer decides the session memories it wrote in a namespace that is its own; an
+  // administrator decides the rest, and acceptance needs a human one.
+  "memory.proposal_decide": WRITER,
   // The Review queue badge counts the skill drafts that wait only for a role that decides
   // on them, and the queue's Skills tab lists them for the same role.
   "skill.decide": ADMIN,

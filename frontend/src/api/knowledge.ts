@@ -90,6 +90,69 @@ export async function listKnowledge(
   return post<KnowledgeListResponse>("/v1/knowledge.list", body, opts.signal);
 }
 
+/** The live document a guarded write found in place of the revision it named. */
+export interface DocumentCurrent {
+  /** 0 when no document is live at the address. */
+  revision: number;
+  content_sha256: string;
+  /** Who wrote that revision: `human:…` a person, `process:…` an agent, `worker:…` Loom
+   *  itself; "" when the row records no writer. */
+  actor: string;
+  /** When that revision's text was written; null when no document is live. */
+  written_at: string | null;
+}
+
+/** What a document write says it did. A server a release behind sends none of it. */
+export interface DocumentWriteAnswer {
+  outcome?: "published" | "unchanged" | "conflict" | "deleted" | "updated" | null;
+  /** The live revision after the call. */
+  revision?: number | null;
+  /** With `conflict`: the live document, which the write left as it was. */
+  current?: DocumentCurrent | null;
+  /** A text write's sentence on why it stored nothing; "" otherwise. */
+  note?: string;
+}
+
+/** Store only over this live revision: 0 only when no document is live, unset over any. */
+export interface RevisionGuard {
+  expected_revision?: number;
+}
+
+/** The guard as the request carries it: no key when unset, the request an unguarded
+ *  write sends. */
+function guardOf(guard: RevisionGuard): RevisionGuard {
+  return guard.expected_revision === undefined ? {} : { expected_revision: guard.expected_revision };
+}
+
+/** A live document's revision, when its text was written, and its title and tags: a write
+ *  of its text renews `ingested_at`, an edit of its details keeps it. */
+export interface LiveRevision {
+  revision: number;
+  ingested_at: string;
+  title: string;
+  tags: string[];
+}
+
+/** What a read of the live document, `d`, says of its revision. */
+export function liveOf(d: KnowledgeDocument): LiveRevision {
+  return { revision: d.revision ?? 0, ingested_at: d.ingested_at ?? "", title: d.title ?? "", tags: d.tags ?? [] };
+}
+
+/** The live revision of the document at `sourceUri`, or null when none is live: a
+ *  `knowledge.get` of its first line, so only that line of its text is sent. */
+export async function liveRevision(
+  id: Pick<Identity, "org" | "namespace">,
+  sourceUri: string,
+  signal?: AbortSignal,
+): Promise<LiveRevision | null> {
+  const d = await post<KnowledgeDocument>(
+    "/v1/knowledge.get",
+    { org: id.org, namespace: id.namespace, source_uri: sourceUri, lines: { start: 1, end: 1 } },
+    signal,
+  );
+  return d.found ? liveOf(d) : null;
+}
+
 /** Edit doc-level metadata (title / description / tags) without
  *  re-chunking or re-embedding the body unless `reindex` is set. Without
  *  it, cheap (single doc-row insert). Returns the post-update state so the
@@ -105,8 +168,16 @@ export async function updateKnowledgeMetadata(
      *  its context (re-embedded and re-scored by the lexical leg), as a full
      *  content re-upload would, without re-uploading the file. */
     reindex?: boolean;
-  },
-): Promise<{ updated: boolean; title: string; description: string; tags: string[]; chunks_reindexed: number }> {
+  } & RevisionGuard,
+): Promise<
+  {
+    updated: boolean;
+    title: string;
+    description: string;
+    tags: string[];
+    chunks_reindexed: number;
+  } & DocumentWriteAnswer
+> {
   return post("/v1/knowledge.update_metadata", {
     org: id.org,
     namespace: id.namespace,
@@ -115,14 +186,20 @@ export async function updateKnowledgeMetadata(
     ...(patch.description !== undefined ? { description: patch.description } : {}),
     ...(patch.tags !== undefined ? { tags: patch.tags } : {}),
     ...(patch.reindex ? { reindex: true } : {}),
+    ...guardOf(patch),
   });
 }
 
-export async function deleteKnowledge(id: Pick<Identity, "org" | "namespace">, sourceUri: string): Promise<void> {
-  await post<void>("/v1/knowledge.delete", {
+export async function deleteKnowledge(
+  id: Pick<Identity, "org" | "namespace">,
+  sourceUri: string,
+  guard: RevisionGuard = {},
+): Promise<DocumentWriteAnswer> {
+  return post<DocumentWriteAnswer>("/v1/knowledge.delete", {
     org: id.org,
     namespace: id.namespace,
     source_uri: sourceUri,
+    ...guardOf(guard),
   });
 }
 
@@ -375,7 +452,7 @@ export async function knowledgeReads(
   );
 }
 
-export interface KnowledgeAddResponse {
+export interface KnowledgeAddResponse extends DocumentWriteAnswer {
   doc_id: string;
   chunks_created: number;
   embedding_model: string;
@@ -401,7 +478,7 @@ export async function addKnowledge(
      *  the document without it, so a replace sends back what it read. */
     source_link?: string;
     source_modified_at?: string;
-  },
+  } & RevisionGuard,
 ): Promise<KnowledgeAddResponse> {
   const body: Record<string, unknown> = {
     org: id.org,
@@ -413,6 +490,7 @@ export async function addKnowledge(
     tags: opts.tags || [],
     ...(opts.source_link ? { source_link: opts.source_link } : {}),
     ...(opts.source_modified_at ? { source_modified_at: opts.source_modified_at } : {}),
+    ...guardOf(opts),
   };
   // knowledge.upsert replaces existing chunks for the same source_uri;
   // knowledge.add is add-only and 409s on duplicates. Default to upsert.
@@ -478,8 +556,8 @@ export interface VectorIndexSkip {
   reason: string;
 }
 
-/** What `knowledge.search` answers: the passages, best first, and how their vector leg
- *  was ranked. */
+/** What `knowledge.search` answers: the passages, best first, and how their vector and
+ *  lexical legs were ranked. */
 export interface KnowledgeSearchResult {
   results: KnowledgeHit[];
   // A server older than the two fields sends neither.
@@ -487,6 +565,13 @@ export interface KnowledgeSearchResult {
    *  vector leg ran. */
   vector_methods?: string[];
   vector_index_skipped?: VectorIndexSkip[];
+  // A server older than the two fields sends neither.
+  /** What ranked the lexical leg: `postings` (a namespace's stored term counts), `text`
+   *  (its chunks' text) or both; empty when no lexical leg ranked. */
+  lexical_methods?: string[];
+  /** The legs (`lexical`) whose chunks of one score at the end of the page were chosen
+   *  through the vector read's short list; empty when none was. */
+  tie_shortlisted_legs?: string[];
   /** What the answer covers, on a search at a record time; an answer to one without it
    *  is from a server that did not read the time. */
   coverage?: Coverage | null;
@@ -739,8 +824,9 @@ export interface KnowledgeIngestJob {
   source_uri: string;
 }
 
-/** What `knowledge.ingest` publishes an upload as. */
-export interface KnowledgeIngestFields {
+/** What `knowledge.ingest` publishes an upload as. A job whose guard does not hold when it
+ *  publishes fails `revision_conflict`. */
+export interface KnowledgeIngestFields extends RevisionGuard {
   source_uri: string;
   title?: string;
   description?: string;
@@ -749,9 +835,6 @@ export interface KnowledgeIngestFields {
   /** The document's source link and source date, as `addKnowledge` takes them. */
   source_link?: string;
   source_modified_at?: string;
-  /** Publish only over this revision (0: only when none is live, else `revision_conflict`);
-   *  unset publishes over any. */
-  expected_revision?: number;
 }
 
 /** Have the server's extractor parse an upload and publish it as `source_uri`'s next revision. */
@@ -770,7 +853,7 @@ export async function ingestKnowledge(
     allow_partial: !!opts.allow_partial,
     ...(opts.source_link ? { source_link: opts.source_link } : {}),
     ...(opts.source_modified_at ? { source_modified_at: opts.source_modified_at } : {}),
-    ...(opts.expected_revision === undefined ? {} : { expected_revision: opts.expected_revision }),
+    ...guardOf(opts),
   });
 }
 

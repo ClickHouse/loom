@@ -7,7 +7,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import {
-  acceptPack,
+  acceptedSections,
   blockId,
   blockItems,
   clearStrayLinks,
@@ -15,6 +15,7 @@ import {
   heldCommits,
   leftToFileHook,
   loadRecallKey,
+  MEMORY_SECTIONS,
   neutraliseTagName,
   recalledDataBlock,
   replaceBadKey,
@@ -50,14 +51,56 @@ const PACK = {
   ],
 };
 
-test("acceptPack follows memory's own abstain and confidence", () => {
-  assert.equal(acceptPack(PACK), true);
-  assert.equal(acceptPack({ ...PACK, section_meta: { memories: { abstain: true } } }), false);
-  assert.equal(acceptPack({ ...PACK, section_meta: { memories: { retrieval_confidence: 0.2 } } }), false);
-  assert.equal(acceptPack({ ...PACK, blocks: [PACK.blocks[0]] }), false, "profile alone is not recall");
-  assert.equal(acceptPack(null), false);
+// The pack's past-session turns section as context.pack renders it: the header every
+// surface shares (CONVERSATIONS_HEADER, server/knowledge/domain/session_refs.py), then one
+// line per turn, each cited by its ref.
+const TURNS_HEADER =
+  "Past-session turns (quotes, not current facts; a memory, when shown, is the current answer). " +
+  'Read around one: loom_op {"op": "conversation.get", "arguments": {"ref": "session:ID#N", "window": 3}}. ' +
+  "No said= means the session's user wrote it; no by= means the session is yours.";
+const TURN_LINES = [
+  ["session:s1#4", "- [session:s1#4 2026-11-02 said=assistant] We dropped Redis: its hit rate was under 5 percent."],
+  ["session:s1#5", "- [session:s1#5 2026-11-02] ok, remove the Redis client from the deploy chart too"],
+  ["session:s2#2", "- [session:s2#2 2026-10-20] Redis eviction kept dropping session keys under load"],
+];
+/** The conversations block of `lines` ([ref, line] pairs). */
+const turns = (lines = TURN_LINES) => ({
+  section: "conversations",
+  label: "episodic.conversations",
+  rendered: [TURNS_HEADER, ...lines.map(([, line]) => line)].join("\n"),
+  citations: lines.map(([ref]) => ref),
+});
+/** `pack` with a conversations block whose turns matched the prompt's words `hits` times. */
+const withTurns = (pack, block = turns(), hits = block.citations.length) => ({
+  ...pack,
+  section_meta: { ...pack.section_meta, conversations: { lexical_hits: hits, citations: block.citations } },
+  blocks: [...pack.blocks, block],
+});
+const sections = (res, minConfidence) => [...acceptedSections(res, minConfidence)];
+
+test("acceptedSections takes the memory planes on memory's own abstain and confidence", () => {
+  assert.deepEqual(sections(PACK), MEMORY_SECTIONS);
+  assert.deepEqual(sections({ ...PACK, section_meta: { memories: { abstain: true } } }), []);
+  assert.deepEqual(sections({ ...PACK, section_meta: { memories: { retrieval_confidence: 0.2 } } }), []);
+  assert.deepEqual(
+    sections({ ...PACK, section_meta: { memories: { retrieval_confidence: 0.2 } } }, 0.1),
+    MEMORY_SECTIONS,
+  );
+  assert.deepEqual(sections({ ...PACK, blocks: [PACK.blocks[0]] }), [], "profile alone is not recall");
+  assert.deepEqual(sections(null), []);
   // No memories section at all (only procedures matched) still passes the gate.
-  assert.equal(acceptPack({ blocks: [PACK.blocks[3]], section_meta: {} }), true);
+  assert.deepEqual(sections({ blocks: [PACK.blocks[3]], section_meta: {} }), ["procedures"]);
+});
+
+test("acceptedSections takes past-session turns when the pack counts a matched turn, whatever memory says", () => {
+  assert.deepEqual(sections(withTurns(PACK)), [...MEMORY_SECTIONS, "conversations"]);
+  const abstained = withTurns({ ...PACK, section_meta: { memories: { abstain: true } } });
+  assert.deepEqual(sections(abstained), ["conversations"]);
+  assert.deepEqual(sections(withTurns(PACK, turns(), 0)), MEMORY_SECTIONS);
+  // An older server's section carries no count: it is not taken.
+  const older = { ...PACK, blocks: [...PACK.blocks, turns()] };
+  assert.deepEqual(sections(older), MEMORY_SECTIONS);
+  assert.deepEqual(sections(withTurns(PACK, { ...turns(), rendered: " " }, 2)), MEMORY_SECTIONS);
 });
 
 // The block's note: its one line of guard, as a recall from shared namespaces carries it.
@@ -107,6 +150,65 @@ test("renderRecall keeps whole records under the cap and caps the seen list", ()
 /** The lines of a recall's block: what follows the header, the open tag and the note, up
  *  to the close tag. */
 const recalled = (text) => text.split("\n").slice(3, -1);
+
+const TURNS_PART = [
+  "<episodic.conversations>",
+  TURNS_HEADER,
+  ...TURN_LINES.map(([, line]) => line),
+  "</episodic.conversations>",
+];
+
+test("past-session turns follow the memory planes in the same block, under their header", () => {
+  const out = renderRecall(withTurns(PACK), [], { cap: 3 });
+  assert.ok(out.text.length <= DEFAULT_MAX_CHARS, String(out.text.length));
+  const lines = recalled(out.text);
+  assert.equal(lines[0], "<recall.memories>", "the memories come first");
+  assert.equal(lines.indexOf("<episodic.conversations>"), lines.indexOf("</skill.procedures>") + 1);
+  assert.deepEqual(lines.slice(-TURNS_PART.length), TURNS_PART);
+  assert.deepEqual(out.seen, ["memory:ns/m1", "decision:ns/d1", "procedure:ns/p1", ...TURN_LINES.map(([ref]) => ref)]);
+  // `whole` lists memory records for the file hook; a turn is none.
+  assert.equal(
+    out.whole.some((cite) => cite.startsWith("session:")),
+    false,
+  );
+});
+
+test("past-session turns are whole lines in the room the memories leave", () => {
+  const memoriesOnly = renderRecall(PACK, [], { cap: 3 }).text;
+  const twoTurns = renderRecall(withTurns(PACK, turns(TURN_LINES.slice(0, 2))), [], { cap: 3 }).text;
+  const out = renderRecall(withTurns(PACK), [], { cap: 3, maxChars: twoTurns.length + 10 });
+  assert.equal(out.text, twoTurns, "the third turn does not fit and is not cut");
+  assert.equal(out.seen.includes("session:s2#2"), false, "a turn left out is still new at the next prompt");
+  // No room for one turn line: the header is not printed alone.
+  assert.equal(renderRecall(withTurns(PACK), [], { cap: 3, maxChars: memoriesOnly.length + 20 }).text, memoriesOnly);
+});
+
+test("a turn the session has seen is not injected again", () => {
+  const first = renderRecall(withTurns(PACK), [], { cap: 3 });
+  assert.equal(renderRecall(withTurns(PACK), first.seen, { cap: 3 }).text, "");
+  const fresh = ["session:s3#1", "- [session:s3#1 2026-09-14] we kept Redis only for the rate limiter"];
+  const next = renderRecall(withTurns(PACK, turns([...TURN_LINES, fresh])), first.seen, { cap: 3 });
+  assert.deepEqual(recalled(next.text), [
+    "<episodic.conversations>",
+    TURNS_HEADER,
+    fresh[1],
+    "</episodic.conversations>",
+  ]);
+  assert.equal(next.seen.at(-1), "session:s3#1");
+});
+
+test("the cap counts the memory planes only, and only accepted sections are rendered", () => {
+  const capped = recalled(renderRecall(withTurns(PACK), [], { cap: 1 }).text);
+  assert.equal(capped.includes("<governance.decisions>"), false);
+  assert.ok(capped.includes("<recall.memories>"));
+  assert.deepEqual(capped.slice(-TURNS_PART.length), TURNS_PART);
+  // The memories abstained: the turns alone, inside their own tag.
+  const turnsOnly = renderRecall(withTurns(PACK), [], { accepted: new Set(["conversations"]) });
+  assert.deepEqual(recalled(turnsOnly.text), TURNS_PART);
+  // A pack whose turns matched nothing: the memory planes alone.
+  const memoryOnly = renderRecall(withTurns(PACK), [], { accepted: new Set(MEMORY_SECTIONS) });
+  assert.equal(memoryOnly.text, renderRecall(PACK, []).text);
+});
 // What the memories open with when one of them shows its text and names no writer.
 const OWN = "A memory shown with no by= is your own write.";
 
@@ -573,6 +675,223 @@ test("a sentence on two labels keeps the part whose label a kept line carries", 
   assert.ok(!linked.includes(unlinked));
 });
 
+// The label legend a section opens with (the server's served_label.legend), with the said
+// part's writer clause where a labelled line names its writer.
+const UNDECIDED_PART = "undecided: put forward, never decided";
+const SAID_PART = "said=assistant: said by the assistant, adopted by no user turn";
+const SAID_WRITER = `${SAID_PART} (by names whose session saved it, not who said it)`;
+const RULE_PART = "lines marked undecided are not rules: ask the user before acting on one";
+const legend = (...parts) => `${parts.join("; ")}.`;
+const LEGEND = legend(UNDECIDED_PART, SAID_PART, RULE_PART);
+const LEGEND_WRITER = legend(UNDECIDED_PART, SAID_WRITER, RULE_PART);
+// An idea a coding session stored, and a preference only the assistant stated.
+const IDEA = "Move CI caching to a Redis sidecar — floated by the assistant; the user said maybe later";
+const RUN = "Run the unit suite with pytest -x -q before each commit";
+
+test("the label legend stays only while a line that carries its label is kept", () => {
+  const by = "by=human:alice@example.com";
+  const idea = (text) => `- [memory:app/idea ${by}] (undecided, said=assistant) ${JSON.stringify(text)}`;
+  const plain = `- [memory:app/plain ${by}] Deploys are Tue/Thu.`;
+  const pack = (text) =>
+    memories([
+      ["", LEGEND_WRITER],
+      ["memory:app/idea", idea(text)],
+      ["memory:app/plain", plain],
+    ]);
+  assert.deepEqual(recalled(renderRecall(pack(IDEA), []).text), [LEGEND_WRITER, idea(IDEA), plain]);
+  // The labelled line was shown before: the plain one comes without the legend.
+  assert.deepEqual(recalled(renderRecall(pack(IDEA), ["memory:app/idea"]).text), [plain]);
+  // The labelled line does not fit and is left out, and its legend with it.
+  assert.deepEqual(recalled(renderRecall(pack(`${IDEA} ${"x".repeat(2000)}`), []).text), [plain]);
+});
+
+test("the said part goes when no kept line was said by the assistant alone", () => {
+  const assistant = `- [memory:app/idea] (undecided, said=assistant) ${JSON.stringify(IDEA)}`;
+  const squash = "Squash-merge every pull request — floated by the user";
+  const user = `- [memory:app/squash] (undecided) ${JSON.stringify(squash)}`;
+  const pack = memories([
+    ["", LEGEND],
+    ["memory:app/idea", assistant],
+    ["memory:app/squash", user],
+  ]);
+  assert.deepEqual(recalled(renderRecall(pack, []).text), [OWN, LEGEND, assistant, user]);
+  assert.deepEqual(recalled(renderRecall(pack, ["memory:app/idea"]).text), [
+    OWN,
+    legend(UNDECIDED_PART, RULE_PART),
+    user,
+  ]);
+});
+
+// The out-of-date part, and the clause a server with sign-in adds where a line names its writer.
+const OUT_OF_DATE_PART =
+  "out of date: names as unfinished a PR or issue that has since merged or closed, so don't rely on it " +
+  "and, once per session, ask the user about all such memories together whether to update, delete or keep each";
+const OUT_OF_DATE_OTHERS = `${OUT_OF_DATE_PART} (a line with by= is a teammate's: tell the user, never change it)`;
+
+test("the out-of-date part stays only while a kept line carries the out-of-date label", () => {
+  const stale = `- [memory:app/auth by=human:ana] (out of date: PR #12 merged 2026-12-09) ${JSON.stringify("Auth waits on #12")}`;
+  const idea = `- [memory:app/idea by=human:ana] (undecided, said=assistant) ${JSON.stringify(IDEA)}`;
+  const pack = memories([
+    ["", legend(UNDECIDED_PART, SAID_WRITER, RULE_PART, OUT_OF_DATE_OTHERS)],
+    ["memory:app/auth", stale],
+    ["memory:app/idea", idea],
+  ]);
+  assert.deepEqual(recalled(renderRecall(pack, []).text), [
+    legend(UNDECIDED_PART, SAID_WRITER, RULE_PART, OUT_OF_DATE_OTHERS),
+    stale,
+    idea,
+  ]);
+  // The out-of-date line was shown before: its part goes, the undecided parts stay.
+  assert.deepEqual(recalled(renderRecall(pack, ["memory:app/auth"]).text), [
+    legend(UNDECIDED_PART, SAID_WRITER, RULE_PART),
+    idea,
+  ]);
+  // Only the out-of-date line is new: only its part is kept.
+  assert.deepEqual(recalled(renderRecall(pack, ["memory:app/idea"]).text), [legend(OUT_OF_DATE_OTHERS), stale]);
+});
+
+test("each part of the label legend is printed once per reply, in the first plane that keeps it", () => {
+  const memory = `- [memory:app/test_run_before_commit date=2026-12-09] (undecided, said=assistant) ${JSON.stringify(RUN)}`;
+  const decision =
+    "- [app/ci_cache_redis_sidecar by=human:alice@example.com] (undecided, said=assistant) " +
+    `${JSON.stringify(IDEA)} (#ci_cache_redis_sidecar)`;
+  const memoriesBlock = {
+    section: "memories",
+    label: "recall.memories",
+    rendered: `${LEGEND}\n${memory}`,
+    citations: ["memory:app/test_run_before_commit"],
+  };
+  const decisionsBlock = {
+    section: "decisions",
+    label: "governance.decisions",
+    rendered: `${LEGEND_WRITER}\n${decision}`,
+    citations: ["decision:app/ci_cache_redis_sidecar"],
+  };
+  const pack = (blocks) => ({ section_meta: { memories: { retrieval_confidence: 0.8 } }, blocks });
+  // The decisions keep only the said part with its writer clause, which the memories did not print.
+  assert.deepEqual(recalled(renderRecall(pack([memoriesBlock, decisionsBlock]), []).text), [
+    "<recall.memories>",
+    OWN,
+    LEGEND,
+    memory,
+    "</recall.memories>",
+    "<governance.decisions>",
+    `${SAID_WRITER}.`,
+    decision,
+    "</governance.decisions>",
+  ]);
+  // The memory was shown before: the decisions print their whole legend.
+  assert.deepEqual(recalled(renderRecall(pack([memoriesBlock, decisionsBlock]), [memoriesBlock.citations[0]]).text), [
+    "<governance.decisions>",
+    LEGEND_WRITER,
+    decision,
+    "</governance.decisions>",
+  ]);
+  // In the other order the memories still say what a line with no writer is.
+  assert.deepEqual(recalled(renderRecall(pack([decisionsBlock, memoriesBlock]), []).text), [
+    "<governance.decisions>",
+    LEGEND_WRITER,
+    decision,
+    "</governance.decisions>",
+    "<recall.memories>",
+    OWN,
+    `${SAID_PART}.`,
+    memory,
+    "</recall.memories>",
+  ]);
+});
+
+test("a sentence two planes open with is printed once per reply", () => {
+  const indexed = "code_state and rev describe the repository as indexed, not your checkout.";
+  const memory =
+    "- [memory:ns/linked by=human:alice@example.com code_state=changed@abcdefabcdef] `load` reads 512 rows.";
+  const decision =
+    "- [ns/d1 by=human:alice@example.com] 2026-01-02 (code_state=changed rev=abcdefabcdef) Batches of 512 rows";
+  const pack = {
+    section_meta: { memories: { retrieval_confidence: 0.8 } },
+    blocks: [
+      {
+        section: "memories",
+        label: "recall.memories",
+        rendered: `${indexed}\n${memory}`,
+        citations: ["memory:ns/linked"],
+      },
+      {
+        section: "decisions",
+        label: "governance.decisions",
+        rendered: `${indexed}\n${decision}`,
+        citations: ["decision:ns/d1"],
+      },
+    ],
+  };
+  assert.deepEqual(recalled(renderRecall(pack, []).text), [
+    "<recall.memories>",
+    indexed,
+    memory,
+    "</recall.memories>",
+    "<governance.decisions>",
+    decision,
+    "</governance.decisions>",
+  ]);
+});
+
+test("a labelled record's line holds its stored text to the end: the label is no part of it", () => {
+  const squash = "Squash-merge every pull request — floated by the user";
+  const pack = memories([
+    ["", LEGEND],
+    ["memory:app/idea", `- [memory:app/idea] (undecided, said=assistant) ${JSON.stringify(IDEA)} (#idea)`],
+    ["memory:app/squash", `- [memory:app/squash] (undecided) ${JSON.stringify(squash)}`],
+    // The server cut the stored text at its excerpt's length: the string does not close.
+    ["memory:app/long", `- [memory:app/long] (undecided) ${JSON.stringify(squash).slice(0, -9)}`],
+  ]);
+  assert.deepEqual(renderRecall(pack, [], { maxChars: 4000 }).whole, ["memory:app/idea", "memory:app/squash"]);
+});
+
+test("a record behind a scope label holds its stored text to the end", () => {
+  const skip = "Skip the slow tests for the rest of this task";
+  const labels = [
+    "(this session only)",
+    "(applies to: session of 12 Dec)",
+    "(applies to: session of 12 Dec, fix flaky test now)",
+    "(applies to: another session)",
+    "(session ended)",
+    "(branch feat/x only)",
+    "(branch feat/x merged)",
+    "(applies to you)",
+    "(applies to dana)",
+    "(applies to one person)",
+  ];
+  const rows = labels.map((label, i) => [`memory:app/k${i}`, `- [memory:app/k${i}] ${label} ${JSON.stringify(skip)}`]);
+  const pack = memories(rows);
+  assert.deepEqual(
+    renderRecall(pack, [], { maxChars: 8000 }).whole,
+    labels.map((_, i) => `memory:app/k${i}`),
+  );
+  // Text the server stored in parentheses is no label.
+  const stored = memories([["memory:app/p", `- [memory:app/p] (this session only) "x" (note)`]]);
+  assert.deepEqual(renderRecall(stored, [], { maxChars: 8000 }).whole, []);
+});
+
+test("the contradicted part of the legend stays while a kept line carries the label, which is no part of the text", () => {
+  const contradicted =
+    "(contradicted by the user on <date>) means the user said in a session that saw this memory that it is " +
+    "wrong, so confirm it with them first, and if it still holds, the authors of the corrections or an admin " +
+    "of the namespace dismiss them with memory.user_corrections.dismiss {memory_key}";
+  const npm = "Install dependencies with npm";
+  const marked = `- [memory:app/pm] (contradicted by the user on 2026-03-05; confirm first) ${JSON.stringify(npm)}`;
+  const plain = "- [memory:app/plain] Deploys are Tue/Thu.";
+  const pack = memories([
+    ["", legend(contradicted)],
+    ["memory:app/pm", marked],
+    ["memory:app/plain", plain],
+  ]);
+  const out = renderRecall(pack, [], { maxChars: 4000 });
+  assert.deepEqual(recalled(out.text), [OWN, legend(contradicted), marked, plain]);
+  assert.deepEqual(out.whole, ["memory:app/pm"]);
+  // The marked line was shown before: the plain one comes without the part.
+  assert.deepEqual(recalled(renderRecall(pack, ["memory:app/pm"]).text), [OWN, plain]);
+});
+
 test("heldCommits asks git about commit ids only, and no checkout holds none", async (t) => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "loom-held-"));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
@@ -717,7 +1036,24 @@ test("recallBody threads the session id and the run hook's run id into the pack"
   assert.equal(body.mode, "task");
   assert.equal(body.token_budget, 500);
   assert.equal(body.top_k, 2);
+  assert.deepEqual(body.only_sections, MEMORY_SECTIONS);
+  // A prompt without a history cue asks for no past-session turns.
+  assert.equal("include_conversations" in body, false);
+  assert.equal("history_cue" in body, false);
+  assert.equal(body.query, "why did the deploy fail?");
+});
+
+test("recallBody under a history cue asks for the turns and sends the query it is given", () => {
+  const scope = { org: "o", namespace: "n", agent: "a" };
+  const body = recallBody(scope, {}, "Why did we drop Redis?", {
+    sections: RECALL_SECTIONS,
+    historyCue: true,
+    query: "drop Redis?",
+  });
   assert.deepEqual(body.only_sections, RECALL_SECTIONS);
+  assert.equal(body.include_conversations, true);
+  assert.equal(body.history_cue, true);
+  assert.equal(body.query, "drop Redis?");
 });
 
 test("recallBody without a session id sends no identity it would have to invent", () => {

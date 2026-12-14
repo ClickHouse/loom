@@ -1270,6 +1270,8 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # (`identity: <gate>_unverified`, no namespace).
         ("server/code/app/search_fanout.py", "readable_subset", never),
         ("server/memory/app/code_link_reads.py", "readable_namespaces", never),
+        # (the session start's out-of-date slot: none, and every memory stays in the pack)
+        ("server/memory/app/event_ref_reads.py", "out_of_date_slot", never),
         # The memory is readable without guidance about its supporting source.
         ("server/memory/app/use_guidance.py", "_readable_documents", never),
         ("server/code/app/repo_scope.py", "readable_repo_namespace", never),
@@ -1300,8 +1302,14 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # again: an unverified verdict marks.
         ("server/memory/app/id_namespace.py", "namespace_for_id", cond),
         ("server/memory/app/handlers.py", "_history_namespace_of_id", cond),
+        # The namespace an apply everywhere names with a key: an unverified verdict marks.
+        ("server/memory/app/apply_everywhere.py", "_resolve", cond),
         ("server/identity/app/registration.py", "refused_as_in_use", cond),
         ("server/identity/app/registration.py", "namespace_claimable", cond),
+        # A namespace a sync records in or names as unwritable: an unverified verdict marks.
+        ("server/memory/app/instructions.py", "_reaches", cond),
+        # Who may switch a namespace's recording: an unread admin check marks.
+        ("server/identity/app/conversation_logging.py", "check_may_set_logging", cond),
         # The wording of a refusal another check decided.
         ("server/memory/app/decision_extract.py", "_readable_names", never),
         # (the ADMIN check refused the link; this picks 403 or NOT_A_TRACKER_NAMESPACE)
@@ -1321,6 +1329,29 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # A requested run of a copy rule is made and answered either way; this picks
         # whether the counts of its source namespace are shown.
         ("server/memory/app/copy_rules.py", "_run_on_request", never),
+        # A repository group is listed either way; this picks whether its maintainer
+        # flag is set.
+        ("server/code/app/repo_groups.py", "handle_code_repo_group_list", never),
+        # The code namespaces of an org a caller reads, each checked for admin without
+        # the caller naming it: an unread check counts as not admin and is named in
+        # `degraded` (`identity: code_reach_unverified`, no namespace).
+        ("server/code/app/reach.py", "code_reach", never),
+        ("server/code/app/reach.py", "admin", never),
+        # Who may delete a session: an unread admin check marks where the delete is
+        # refused, and marks nothing where the caller wrote every row.
+        ("server/knowledge/app/conversations.py", "_authorize_session_delete", cond),
+        # A session's turns are served either way; this picks whether its `deletable`
+        # flag is set.
+        ("server/knowledge/app/conversations.py", "deletable_sessions", never),
+        # A document's anchors are stored and served either way; this picks whether a
+        # repository's code is read for them (`knowledge: code_reader_unverified`).
+        ("server/knowledge/app/code_readers.py", "reads", never),
+        # A namespace's user-correction totals are answered either way; this picks whether
+        # every author's events are listed with them.
+        ("server/memory/app/user_corrections_ops.py", "_shown", never),
+        # A user correction is dismissed either way when it is the caller's own; this picks
+        # whether another author's is dismissed too.
+        ("server/memory/app/user_corrections_ops.py", "handle_user_corrections_dismiss", never),
         # One namespace of a tracker source: marked when the source is refused.
         ("server/tracker/app/sources.py", "_admits", never),
         # An unread grant refuses with a 503 (BACKEND_UNAVAILABLE), which the request's
@@ -1331,6 +1362,9 @@ def test_only_answers_whole_without_the_namespace_leave_an_unverified_refusal_un
         # A worker registration the op's gate admitted the caller to read: list and
         # inspect show it either way; this picks whether its binding is shown.
         ("server/knowledge/app/sources.py", "_role", never),
+        # The SQL users whose grant covers a namespace are listed either way; this picks
+        # whether their names are shown.
+        ("server/insights/app/sql_access.py", "handle_insights_sql_access", never),
     }
 
 

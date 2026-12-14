@@ -42,12 +42,21 @@ are marked `binding`, to be left in.
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import (
+    BaseModel,
+    Field,
+    SerializerFunctionWrapHandler,
+    model_serializer,
+    model_validator,
+)
 
+from server.memory.api.models_common import without_unscoped_fields
 from server.memory.api.models_crud import CodeLink
 from server.memory.domain.code_change import CodeState
+from server.memory.domain.event_refs import EventFlag
+from server.memory.domain.fact_scope import FactScope, wire_of
 from server.memory.domain.trust import VerificationState
 from server.memory.domain.use_guidance import UseGuidance
 
@@ -132,6 +141,25 @@ class _MemoryForFileHit(BaseModel):
     # was written against, each with where the code is and what the row's text still calls
     # it (`was_path`, `was_symbol`); `rendered` names them on the row's line.
     code_moved: list[CodeLink] = Field(default_factory=list)
+    # The PR or issue whose merge or close makes the row out of date; off the wire when
+    # none does.
+    event: EventFlag | None = None
+    # Where the row applies, from its tags, as on memory.get; only on a scoped row.
+    fact_scope: FactScope = "everywhere"
+    # The branch a branch row is kept for; only on a branch row.
+    fact_branch: str = ""
+
+    @model_validator(mode="after")
+    def _scope(self) -> _MemoryForFileHit:
+        self.fact_scope, self.fact_branch = wire_of(self.tags)
+        return self
+
+    @model_serializer(mode="wrap")
+    def _omit_unset(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
+        data: dict[str, Any] = handler(self)
+        if self.event is None:
+            data.pop("event", None)
+        return without_unscoped_fields(data)
 
 
 class _MemoryForFilePrintedRow(BaseModel):
@@ -147,6 +175,17 @@ class _MemoryForFilePrintedRow(BaseModel):
 
 
 class MemoryForFileOutput(BaseModel):
+    @model_serializer(mode="wrap")
+    def _omit_zero_instruction_drops(
+        self, handler: SerializerFunctionWrapHandler
+    ) -> dict[str, Any]:
+        # A request that names no repository, or whose repository's instruction files
+        # carry none of these rows, pays no tokens for the count.
+        data: dict[str, Any] = handler(self)
+        if not self.in_instruction_file_dropped:
+            data.pop("in_instruction_file_dropped", None)
+        return data
+
     # The path matched, normalised to repo-relative form.
     path: str
     # Number of `hits` returned (after the `top_k` cut, with the taken-up rows).
@@ -182,6 +221,10 @@ class MemoryForFileOutput(BaseModel):
     # read (rewritten, retired, deleted, redacted or expired since): dropped with no
     # refill, so a short answer says why. 0 with ClickHouse as the only authority.
     stale_dropped: int = 0
+    # Rows left out because an instruction file of the request's repository (the
+    # `X-Loom-Repo` header) already carries them, at their current text, in a file the
+    # request's client loads. Absent when 0.
+    in_instruction_file_dropped: int = 0
     # The memory namespaces the caller took up that `include_taken_up` left unread: the
     # read stops at three.
     namespaces_skipped: list[str] = Field(default_factory=list)

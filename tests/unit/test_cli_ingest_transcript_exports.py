@@ -16,58 +16,7 @@ import pytest
 
 from server.cli import shell
 from server.cli._transcript_exports import read_export_zip, redact_head, redact_secrets
-
-
-class _Resp:
-    def __init__(self, body: dict[str, Any]) -> None:
-        self._raw = json.dumps(body).encode("utf-8")
-
-    def __enter__(self) -> _Resp:
-        return self
-
-    def __exit__(self, *a: Any) -> None:
-        return None
-
-    def read(self) -> bytes:
-        return self._raw
-
-
-class _Server:
-    """Fake conversation.import endpoint with idempotency, capability, and recording switch."""
-
-    def __init__(
-        self,
-        *,
-        logging_on: bool = True,
-        advertise_import_op: bool = True,
-        has_import_op: bool = True,
-    ) -> None:
-        self.logging_on = logging_on
-        self.advertise_import_op = advertise_import_op
-        self.has_import_op = has_import_op
-        self.rows: dict[tuple[str, str], dict[str, Any]] = {}
-        self.calls: list[dict[str, Any]] = []
-
-    def urlopen(self, req: Any, timeout: float = 0) -> _Resp:
-        url = getattr(req, "full_url", "")
-        if url.endswith("/v1/ops.capabilities"):
-            ops = [{"name": "conversation.append", "request_fields": ["org", "namespace", "agent"]}]
-            if self.advertise_import_op:
-                ops.append(
-                    {"name": "conversation.import", "request_fields": ["ts", "source_class"]}
-                )
-            return _Resp({"ops": ops})
-        if url.endswith("/v1/conversation.import") and not self.has_import_op:
-            raise urllib.error.HTTPError(url, 404, "Not Found", {}, None)  # type: ignore[arg-type]
-        body = json.loads(req.data)
-        self.calls.append(body)
-        if not self.logging_on:
-            return _Resp({"msg_id": body["msg_id"], "stored": False, "reason": "logging_disabled"})
-        key = (body["thread_id"], body["msg_id"])
-        if key in self.rows:
-            return _Resp({"msg_id": body["msg_id"], "stored": True, "reason": "duplicate"})
-        self.rows[key] = body
-        return _Resp({"msg_id": body["msg_id"], "stored": True, "reason": ""})
+from tests.unit.transcript_fakes import Server as _Server
 
 
 def _args(src: Path, **kw: Any) -> argparse.Namespace:
@@ -231,6 +180,26 @@ def test_claude_list_filter_select_and_idempotent_reimport(
     assert hashlib.sha256(src.read_bytes()).hexdigest() == before_hash
 
 
+def test_an_export_import_names_the_turns_whose_embed_failed_and_the_rerun(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when an export import hides the turns it stored without a search vector, or
+    does not say that the same command embeds them."""
+    src = tmp_path / "claude_export.zip"
+    _make_zip(src, _claude_export())
+    server = _Server()
+    server.not_indexed = {"assistant": "embed_failed"}
+    monkeypatch.setattr(urllib.request, "urlopen", server.urlopen)
+    assert shell._cmd_ingest_transcript(_args(src, select="all")) == 0
+    out = capsys.readouterr().out.splitlines()
+    done = next(i for i, x in enumerate(out) if x.startswith("✓ ingested 3 turns"))
+    assert out[done + 1] == (
+        "1 turn(s) not searchable by meaning (embed failed), only by words: "
+        "run the same command again, within the namespace's retention, to embed them"
+    )
+    assert out[done + 2].startswith("undo: ")
+
+
 def test_chatgpt_active_branch_and_dry_run(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -291,7 +260,9 @@ def test_recording_disabled_stops_without_storing(
     monkeypatch.setattr(urllib.request, "urlopen", server.urlopen)
     assert shell._cmd_ingest_transcript(_args(src, select="all")) == 0
     assert len(server.rows) == 0
-    assert "recording is disabled" in capsys.readouterr().out
+    out = capsys.readouterr().out.splitlines()
+    assert out[0].startswith("Record conversations is off for n, so nothing is stored.")
+    assert out[1:] == ["stopped after 0 turn(s)"]
 
 
 @pytest.mark.asyncio
@@ -631,7 +602,7 @@ def test_listing_an_archive_needs_no_token_or_namespace(
     assert len(capsys.readouterr().out.strip().splitlines()) == 2
     # Importing still asks for the token first.
     assert shell._cmd_ingest_transcript(_args(src, select="1", token=None, namespace=None)) == 2
-    assert "--token is required" in capsys.readouterr().err
+    assert "not signed in; run `loom login`, or pass --token" in capsys.readouterr().err
 
 
 def test_chatgpt_one_ms_gap_missing_timestamp_preserves_branch_order(tmp_path: Path) -> None:

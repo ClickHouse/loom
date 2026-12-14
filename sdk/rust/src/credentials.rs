@@ -227,6 +227,16 @@ impl StoredLogin {
             write(&self.path, &data, &lock, &claim)?;
             return Err(login_required());
         }
+        if status.as_u16() == 403 && answer["error"] == "access_denied" {
+            // Refused while it lasts, such as a suspended org: signing in again is refused too.
+            let why = answer["error_description"]
+                .as_str()
+                .unwrap_or("access_denied");
+            return Err(Error::Credentials {
+                message: format!("refreshing the login session was refused: {why}"),
+                retryable: false,
+            });
+        }
         if status.as_u16() != 200 {
             return Err(login_required());
         }

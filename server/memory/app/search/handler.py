@@ -13,7 +13,7 @@ from server.core.ch import sequential_reads
 from server.embedding import get_embedder
 from server.identity.domain.read_scope import pin_read_filters
 from server.memory.api.models_search import MemorySearchInput, MemorySearchOutput
-from server.memory.app import scan_ceiling
+from server.memory.app import scan_ceiling, serve_line
 from server.memory.app.search import past_time, pg_validation, review_filter, taken_up, term_leg
 from server.memory.app.search.anchor_pool import _run_anchor_pool
 from server.memory.app.search.assemble import _assemble_final_hits
@@ -42,6 +42,7 @@ from server.memory.app.search.output import (
     _select_served_hits,
     _serve_parked_page,
     _shape_final_hits,
+    render_reader_block_again,
 )
 from server.memory.app.search.plan import (
     _collect_set_expansion,
@@ -187,12 +188,17 @@ async def handle_memory_search_op(input: MemorySearchInput) -> MemorySearchOutpu
     `search_scope_ceiling_rows` is refused before any slot or model call. Only the op is
     bounded; the ops that search inside call `handle_memory_search`. A parked page serves
     kept hits and reads no vectors. The filters are judged as the read settles them: a
-    `-` or empty user or session names none."""
+    `-` or empty user or session names none. A session or branch hit off the request's
+    line is labelled ended when it has (`scope_ended.mark_ended`), in `reader_block` too."""
     if not input.page:
         settled, _ = pin_read_filters(input, current_auth())
         if reads_whole_namespace(settled):
             scan_ceiling.refuse_search(input.org, input.namespace)
-    return await handle_memory_search(input)
+    out = await handle_memory_search(input)
+    hits = [*out.results, *(out.taken_up_results or [])]
+    if await serve_line.mark_ended(input.org, input.namespace, hits, op="memory.search"):
+        render_reader_block_again(out)
+    return out
 
 
 async def handle_memory_search(input: MemorySearchInput) -> MemorySearchOutput:
@@ -448,9 +454,10 @@ async def _admit(
     """The Postgres barrier (`pg_validation.admit`), then the term leg's launch. A
     re-entrant pass (a fallback, a re-read) waits no longer than its parent's time left, a
     first pass the barrier's own bound. The rest of the pass reads sequentially when the
-    barrier's statement found a delivery owed or a write stamp within the window."""
+    barrier's statement found a delivery owed or a write stamp within the window; a parked
+    delivery it found is named in `degraded`."""
     cap_s = search_budget.wall_left_s() if getattr(input, "_pass_depth", 0) else None
-    if await pg_validation.admit(input.org, run.namespaces, cap_s):
+    if await pg_validation.admit(input.org, run.namespaces, cap_s, parked="heads"):
         run.sequential_scope.enter_context(sequential_reads())
     # Launched here, so its reads are sequential when the barrier says so.
     run.term_task = term_leg.launch(input, query_vec, model)

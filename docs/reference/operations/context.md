@@ -96,7 +96,8 @@ Retrieve task context by passing the task as `query`.
 | `namespace_scope` | `Literal['taken_up'] \| None` | `None` | 'taken_up': the memories recalled for `query` come with a `taken_up_memories` section, the matching accepted memories of the first three namespaces the caller took up; at most 300 tokens on top of token_budget. |
 | `mode` | `Literal['startup', 'task', 'debug', 'handoff']` | `'task'` | Section budgets and search recipe, with no LLM call in any mode: `startup` (fast recall; with no query it serves pins and recent memories), `task` and `handoff` (balanced), `debug` (quality). |
 | `include_knowledge` | `bool` | `False` | Add a `knowledge` section of matching document chunks; needs a `query`. |
-| `include_conversations` | `bool` | `False` | Add a `conversations` section of matching past messages; needs a `query`. |
+| `include_conversations` | `bool` | `False` | Add a `conversations` section of past-session turns that match the query's rare words (two in one turn, one with `history_cue`); needs a `query`. |
+| `history_cue` | `bool` | `False` | The query asks about past sessions ("why did we", "last time"): the `conversations` section drops the cue's own words and needs one rare word in a turn, not two. |
 | `include_runs` | `bool` | `False` | The runs manifest — one line per recent session of this identity (date, run status and goal, tool calls by kind with errors, files touched, digest), newest first, `runs_limit` rows. |
 | `runs_limit` | `int` | `12` | How many recent sessions the runs manifest lists when `include_runs` is set (1-50). |
 | `include_chunks` | `bool` | `False` | Widen the memories search's reranker pool with 20 recent candidates; no effect without a reranker. |
@@ -105,7 +106,10 @@ Retrieve task context by passing the task as `query`.
 | `session_block` | `str` | `''` | The caller's own session bookmark (`session:<project>`, the plugin's Stop-hook note). |
 | `only_sections` | `list[Literal['working_memory', 'memory_stack', 'profile', 'memories', 'procedures', 'decisions', 'knowledge', 'conversations', 'runs', 'namespace_health', 'namespace_guide', 'mentor', 'other_namespaces', 'skills']]` | *(computed)* | Restrict the pack to these sections. |
 | `include_decisions` | `bool` | `True` | Decision-typed hits leave the memories block and render as their own tagged <decisions> section carrying the structured record (scenario, outcome, realized outcome). |
+| `reviewed_only` | `bool` | `False` | Keep only memory rows that a person other than their writer attested at their current content. |
 | `deadline_ms` | `int` | `0` | How long the caller waits for the answer, in ms (0 = no deadline): a section still running after three quarters of it is left out, and the answer says `partial`. |
+| `scoped_ended_since` | `datetime \| None` | `None` | A startup pack also counts the caller's memories kept for one session or branch of this repository (`x-loom-repo`) that ended since this time (`scoped_ended`): the plugin sends when it last printed that count or was answered none. |
+| `attention_slot` | `bool` | `False` | Set only by a session-start hook that prints the "Loom: needs attention" section. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -127,5 +131,7 @@ Retrieve task context by passing the task as `query`.
 | `procedure_keys_withheld` | `list[str]` | Procedures the pack matched and deliberately withheld: the "not shown" side of the same ledger. |
 | `partial` | `bool` | True when `deadline_ms` stopped a section: the pack holds the sections that finished by then. |
 | `partial_reason` | `str` | The deadline and the sections it left out (`deadline 3000 ms: procedures not finished`); empty when `partial` is false. |
+| `scoped_ended` | `ScopedEnded \| None` | The caller's session and branch memories that ended since `scoped_ended_since`; None when the request sent no such time, is not a startup pack, or the count was not read in time. |
+| `out_of_date` | `OutOfDateSlot \| None` | Slot 1 of the plugins' "Loom: needs attention" section: set only on a startup pack that sets `attention_slot` and carries an X-Loom-Repo header; null otherwise. |
 
 <!-- prettier-ignore-end -->

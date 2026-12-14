@@ -78,8 +78,12 @@ pub(super) fn conversation_cases() -> Vec<(&'static str, Value, Value)> {
         ),
         (
             "conversation.get",
-            serde_json::to_value(clickhouse_loom::ConversationGetInput::new("thread").agent("*"))
-                .unwrap(),
+            serde_json::to_value(
+                clickhouse_loom::ConversationGetInput::new()
+                    .thread_id("thread")
+                    .agent("*"),
+            )
+            .unwrap(),
         ),
         (
             "conversation.list",

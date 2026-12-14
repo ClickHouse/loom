@@ -409,13 +409,16 @@ async def backout(owner: Owner, call: Call, row: dict[str, Any]) -> None:
     await owner.transaction(clear_state)
 
     # Once state is open, a migrating boot cannot recreate the org triggers. The same
-    # session still holds ATTACH; a retry repeats the durable state cleanup first.
+    # session still holds ATTACH; a retry repeats the durable state cleanup first. A
+    # partition's clone is left out: Postgres refuses to drop it, and dropping its
+    # parent's trigger drops it.
     async def clear_triggers() -> None:
         await conn.execute("SELECT pg_advisory_xact_lock($1)", pg_migrate.LOCK_KEY)
         triggers = await conn.fetch(
             "SELECT t.tgname, c.relname FROM pg_trigger t JOIN pg_class c ON c.oid = t.tgrelid "
             "JOIN pg_namespace n ON n.oid = c.relnamespace WHERE n.nspname = 'loom' "
-            "AND t.tgname IN ('tenancy_insert', 'tenancy_update', 'tenancy_record')"
+            "AND t.tgname IN ('tenancy_insert', 'tenancy_update', 'tenancy_record') "
+            "AND t.tgparentid = 0"
         )
         for trigger in triggers:
             name, table = (str(trigger[k]).replace('"', '""') for k in ("tgname", "relname"))

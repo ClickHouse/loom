@@ -27,9 +27,14 @@ anchor matched. The hashing therefore grows with the write and the anchors it ma
 not with how many values its scope deleted: one run per token for each short length
 deleted, one for the anchors, and one full-length hash per anchor match. A long literal
 without the mark is looked for at every position. Each run is hashed from one encoding of
-the string, and the work bound counts hash calls, a long run as several. The policy reads
-still scan the scope's literal rows, so their cost grows with the values the scope
-deleted.
+the string, and the work bound counts hash calls, a long run as several. With ClickHouse
+alone the policy reads scan the scope's literal rows, so their cost grows with the values
+the scope deleted. Under Postgres a write's check runs inside the commit's locks and uses
+the lookups of the batched reads of the past, below, for its one key. Its policy read
+finds which of its scopes hold a row, with their lengths, and the unfinished erasures; a
+write whose scopes hold none sends nothing more. Otherwise one statement looks up the
+write's hashes and its anchors together, only in the scopes that hold a row, and a second
+looks up the full-length hashes where an anchor matched.
 
 Under Postgres a long literal stored without its mark also has a hint row: the literal's
 own row with kind `unmarked`. Builds before the mark recorded long literals without one,
@@ -41,6 +46,23 @@ key and digest and refuses nothing on its own; it records which long lengths of 
 must be looked for at every position. An instance export leaves hints out, since the
 importer writes its own. A hint can outlive its literal's unmarked state, when the mark
 is stored later, and then only widens that scope's scan by one length.
+
+Under Postgres a read of the past by key, a list page, a search at a time and a read of
+named versions check the refusal scopes of all the keys they serve in one batch on one
+connection (`refused_values_many` in `server/memory/store/refusals.py`); `memory.history`
+and shared copies still probe one group of keys at a time. The batch first reads which of
+those scopes hold a row, and looks fingerprints up only in them. Each lookup is an index
+equality. A user's own scopes are read through the primary key. A deletion of a user
+everywhere and a namespace's scope record each captured row under that row's own user, so
+they are read through `memory_refusals_by_fingerprint`, keyed by scope, kind, length and
+digest without the user. Anchors are read through `memory_refusals_by_anchor`, which holds
+the anchor rows alone, keyed by scope, digest, user and length, since a lookup knows an
+anchor's digest but bounds its length only from above. Each literal length of a scope
+costs one index descent: every length up to eight tokens, and a longer one only where a
+hint says the scope holds such a literal without its mark. The batch's reads therefore
+grow with the distinct lengths and the fingerprints it looks up, not with how many values
+a scope deleted. With ClickHouse alone a read of the past folds the sizes of its scopes
+into the erasure ledger read ([reads of the past](../features/memory/past-time-reads.md)).
 
 ClickHouse writers share admission leases with deletion and erasure. A successful delete
 records refusal under the exact head's write fence and every admission stripe of its user,
@@ -58,12 +80,15 @@ search documents again, so a send that lands after the first capture is refused 
 An unfinished erasure blocks the new intake it may reach until it completes or is
 abandoned. A namespace erasure blocks writes to its own namespaces. A user erasure
 blocks every namespace of the organization: its refusals also bind the writers of
-derived copies, which its capture finds only as it runs. The policy read leaves out
-erasures of other single namespaces; a scope it cannot parse, or a full page of 100 of
-the remaining unfinished erasures, blocks the organization too. A failed policy read
-refuses intake. Raw evidence, deferred extraction, canonical writes, embeddings and
-shared promotion use the same policy. A delayed projection rechecks its source under
-admission before publishing.
+derived copies, which its capture finds only as it runs. A session erasure blocks only
+intake of its own session's rows. The policy read leaves out erasures of other single
+namespaces and other namespaces' sessions; a scope it cannot parse, or a full page of 100
+of the remaining unfinished erasures, blocks the organization too. It filters the
+organization and scope in `PREWHERE`, before `FINAL`, so a write reads its organization's
+ledger rows and only the `org` column of the others. A failed policy read refuses
+intake. Raw evidence, deferred extraction, canonical writes, embeddings and shared
+promotion use the same policy. A delayed projection rechecks its source under admission
+before publishing.
 
 Erasure captures ClickHouse revision history under either storage authority. A native
 revision whose payload was cleared still supplies its typed identity for raw dependent
@@ -100,9 +125,13 @@ present. Missing heads, erased content and unproven legacy sources are removed b
 retirement version without inserting plaintext or a marker. Definition promotion and
 demotion acquire the namespace claim before borrowing a source connection.
 
-Deferred extraction checks caller data in current and prior messages, names, instructions,
-schema enums and pipeline arguments. Standard protocol fields do not become refusal
-patterns. Enqueue, claim and every payload-carrying transition share this admission.
+A capture, inline or deferred, checks the caller data that `refusals.transcript_content`
+reads before it extracts or queues anything: the content, name and any non-standard role
+of current and prior messages, session values, tags, served keys, changed files,
+instructions, schema names and enums, pipeline arguments, the observation date and the
+record key. A capture with one match is refused whole with 422 and the reason
+`forgotten`. Standard protocol fields do not become refusal patterns. Enqueue, claim and
+every payload-carrying transition share this admission.
 A transition also requires its exact source revision and payload hash to remain present.
 A refused job ends through a control-only update bound to that same source; its transcript
 is never copied into the terminal update. A missing source cannot be recreated.
@@ -127,8 +156,9 @@ collision cannot turn a different fact into the target of permanent refusal.
 
 Vector maintenance reports only acknowledged replacements. A legacy vector without a
 source hash stays held when its complete source cannot be proved; `--delete-old` keeps
-that organization's old vectors. Run `memory.reindex` with `force=true` to rebuild such
-vectors from the complete authoritative values.
+that organization's old vectors. Run `memory.reindex` with `force=true`, passing each
+call's `next_cursor` back until it is null, to rebuild such vectors from the complete
+authoritative values.
 
 Permanent refusal also applies to `memory.restore` and snapshot restoration. Automatic
 retirement can still be undone when the content has not been refused. Keeping the

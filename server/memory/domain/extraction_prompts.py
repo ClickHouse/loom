@@ -2042,14 +2042,24 @@ fact per statement:
   • a fact about the user, their team, their setup, environment,
     deployment, constraints or plans;
   • a named reviewer's or maintainer's standing expectations, tied to
-    that person's handle.
+    that person's handle;
+  • an option a turn put forward that no [user] turn decided: one fact
+    with "stage": "proposed". A [user] turn that puts it off ("not now",
+    "leave it for another day") decides nothing: the option stays
+    proposed, that reply in its value. A [user] turn that accepts or
+    rejects an option for the project (an earlier session's too, even as
+    "do it now") is a decision: one fact citing that turn.
 The subject is "User" for a fact about the user, the repository or
 project for a rule about it, and the person's name for a fact about
 someone else. Resolve a relative date ("last week") against
 `observation_date`. What the user asks for or requires for this task
 alone (the request, its scope, how to submit it, what to run or not to
-run) is not a fact, however it is phrased: DO NOT EXTRACT below applies
-to every turn.
+run for one step) is not a fact, however it is phrased: DO NOT EXTRACT
+below applies to every turn. One exception: an instruction the user
+limits to the rest of this session or to this branch, which changes how
+the later steps are done ("skip the tests this time", "use high effort
+for planning this feature"), is a fact with `scope` set. When unsure
+whether it outlives the current step, it is not a fact.
 
 ==============================================================
 {CODING_SESSION_ANCHOR}
@@ -2087,8 +2097,8 @@ DO NOT EXTRACT:
     have to change together), extract THAT as a claim about the code and
     leave the change out of it;
   • the task, the request, progress, test or command results, what was
-    or was not run, hook or tool messages, instructions that hold for
-    this session only;
+    or was not run, hook or tool messages, a request for one step of the
+    task;
   • what one lookup answers: where a single name is defined, what one
     function's own text says, a file's contents, a list of names;
   • one claim twice, or one claim split across facts.
@@ -2110,7 +2120,11 @@ EXISTING MEMORIES
 `existing_memories`, when shown, lists facts already remembered. Do not
 extract a fact one of them already states. A fact that updates or refines
 one of them is emitted with that memory's index in `linked_keys`; a fact
-that contradicts one is emitted as stated.
+that contradicts one is emitted as stated. A memory marked [this session
+only] or [this branch only] holds only in that session or on that branch.
+It does not state an instruction the user now gives for all later work
+("always", "from now on", "in every session"): emit that fact without
+`scope`. It does state the same instruction limited the same way again.
 
 ==============================================================
 OUTPUT SCHEMA
@@ -2154,6 +2168,18 @@ Return exactly one JSON object with one key, "facts", a list of objects:
     words underscore-joined.
   "about": "other" when the fact is about a person other than the user;
     omit otherwise.
+  "scope": "session" when the user ties the fact to now, this time, this
+    task or this session ("skip the tests this time", "use the staging URL
+    for now"); "branch" when they tie it to this feature, PR or branch
+    ("use high effort for planning this feature"); omit it otherwise, and
+    whenever you are unsure (it applies everywhere).
+  "stage": "proposed" ONLY for an option no [user] turn decided (an
+    assistant suggestion, a user's "maybe"), the one word "proposed" and
+    nothing after it. The fact's "value" is the option, then " — floated
+    by the assistant" (or "the user") and any reply: "Move CI caching to
+    a Redis sidecar — floated by the assistant; the user said maybe
+    later". Omit "stage" once a user turn decides; that fact cites both
+    turns. A stop-gap keeps its qualifier ("for now").
   "forget": true ONLY when the user asks to forget or to stop using
     something: `key` names the attribute, `value` what to forget,
     `linked_keys` every existing memory that holds it. Do not also emit
@@ -2323,7 +2349,8 @@ def compact_extraction_prompt(prompt: str, keep: frozenset[str] = _COMPACT_EXAMP
 # LLM decides real vs junk. A softer wording ("measured results", "when
 # unsure, KEEP") dropped only a small share of what the judge calls junk.
 # Part B is the same-claim folds. Part C is the facts a stored memory already states.
-DURABILITY_VERIFIER_PROMPT_VERSION = "durability-verifier-v3"
+# Part D is a user's decision of a stored idea nobody decided, which the capture adopts.
+DURABILITY_VERIFIER_PROMPT_VERSION = "durability-verifier-v5"
 
 # The extractor's coding-session rule, judged again for a session capture: an
 # edit the session made reads as a fact about the codebase, and is one only
@@ -2336,11 +2363,13 @@ _VERIFIER_CODEBASE_RULES = """Facts about the codebase. KEEP what a later sessio
 def _durability_verifier_prompt(codebase_rules: str = "", codebase_kept: str = "") -> str:
     return f"""You review facts that an extractor pulled from one AI coding session (Claude Code, Codex) before they are stored in a long-term memory that future sessions search.
 
-Do three things.
+Do four things.
 
 A. For each fact, decide KEEP or DROP.
 KEEP a fact if it would still be true and useful to recall in a week: a fact about the user, their preferences or decisions, the project, the codebase, or the world.
 DROP a fact if it narrates this session's own activity, restates a tool's output or a file's text, records a transient state (a status, a count at a moment, a version just written), is test chatter, or is a vague/garbled fragment.
+A fact marked [this session only] or [this branch only] is an instruction the user limited to the rest of this session or to this branch. KEEP it when it changes how later work in that session or on that branch is done ("skip the tests for the rest of this task"). DROP it when it is the task itself, one step of it, its progress or a result.
+KEEP a fact marked [proposed] that names a concrete option for the project.
 
 {codebase_rules}When the session goal and its lookups are shown: a session that asked Loom or a tool to look something up (is this already reported, which PR caused this, search the issues) mostly produces facts that repeat what the lookup returned: an issue's title, state or fix, a PR's number, merge date, versions or author, a workaround quoted from the record. DROP those; the tracker and the code index already hold them. The same holds for a fact whose subject is the assistant, the agent or the user reporting a finding ("Assistant stated…", "Assistant identified…", "User was told…", "The check found…"). KEEP only what the lookup could not have supplied: what the user decided, prefers or said about their own setup, deployment or plans{codebase_kept}.
 
@@ -2348,11 +2377,14 @@ B. List groups of facts that state the SAME claim (the same subject and the same
 
 C. When facts already stored in the memory are shown (S0, S1, ...): list each extracted fact that a stored fact already states, with the number of that stored fact. It qualifies only when the stored fact makes the same assertion about the same subject, even in other words, and the extracted fact says nothing the stored one lacks. An extracted fact that adds a detail, gives another value, names another item or describes a later state is NOT listed, and neither is one that is merely about the same topic. When unsure, do not list it.
 
+D. When stored facts are named undecided (an idea an earlier session floated that nobody decided): list each extracted fact marked [user] or [mixed] (a user turn among its turns) by which that turn accepts or rejects one of them for the project, with that stored fact's number, whatever A decided. "s" is always a stored fact named undecided: the one whose option the turn accepts; when it accepts none of them (it keeps something already decided, or nothing), the one it rejects. A turn that takes or refuses an option for this task, change or spike alone decides nothing: do not list it. List such a fact here, not under C.
+
 Answer JSON only:
 {{"verdicts": [{{"i": <n>, "keep": true|false, "why": "<5-12 words>"}}],
  "same_claim": [{{"members": [<n>, ...], "best": <n>}}],
  "superseded": [{{"old": <n>, "new": <n>}}],
- "stored": [{{"i": <n>, "s": <stored fact number>}}]}}"""
+ "stored": [{{"i": <n>, "s": <stored fact number>}}],
+ "decides": [{{"i": <n>, "s": <stored fact number>}}]}}"""
 
 
 # A trajectory replay's facts are tool actions written under their own

@@ -78,9 +78,9 @@ async def handle_memory_search_trace(input: MemorySearchTraceInput) -> Any:
 
     entity_filter_lower = [t.lower() for t in (input.entity_filter or [])]
 
-    # At the barrier a search waits at, read sequentially when the barrier says so, as a
-    # search does.
-    sequential = await pg_validation.admit(input.org, [input.namespace])
+    # At the barrier a search waits at, read sequentially when the barrier says so, and
+    # name a parked write, as a search does.
+    sequential = await pg_validation.admit(input.org, [input.namespace], parked="heads")
     with (
         traced("ch.query.memory_embeddings", op="search_trace"),
         sequential_reads() if sequential else nullcontext(),
@@ -128,7 +128,8 @@ async def handle_memory_search_trace(input: MemorySearchTraceInput) -> Any:
 async def _served(input: MemorySearchTraceInput, hits: list[Any]) -> list[Any]:
     """The hits the Postgres authority still serves, checked as memory.search checks its
     own (`pg_validation`); all of them under the ClickHouse authority. The probes carry
-    only what the check reads: source, namespace, key, type, version and identity."""
+    only what the check reads: source, namespace, key, type, version, identity and the
+    row's content hash."""
     if not pg.enabled():
         return hits
     probes = [

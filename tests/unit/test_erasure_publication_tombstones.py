@@ -127,14 +127,18 @@ async def test_native_committed_history_delivers_after_point_deletion_but_not_er
         async def execute(self, *args):
             return None
 
-        async def fetch(self, *args):
-            return [{"units": 3}]
+        async def fetch(self, sql, *args):
+            if "AS found" in sql:
+                # A match wherever the probe binds a fingerprint ($3-$14).
+                return [{"found": True}] if any(args[2:14]) else []
+            # The policy read: `scope` holds a deleted value of the row's user ($3).
+            if not scope:
+                return []
+            holder = "" if scope == "namespace" else args[2][0]
+            return [{"held_kind": scope, "holder": holder, "kind": "value", "units": 0}]
 
         async def fetchval(self, sql, *args):
-            if "pg_try_advisory" in sql:
-                return True
-            erasure_only = "('identity','erased_identity')" not in sql
-            return bool(scope and (not erasure_only or scope != "identity"))
+            return "pg_try_advisory" in sql
 
     conn = Connection()
 
@@ -170,16 +174,54 @@ async def test_native_committed_history_delivers_after_point_deletion_but_not_er
                 {"messages": [{"role": "user", "content": "retired copper lark"}]}
             ),
         }
-        for table in ("loom.memory_evidence", "loom.memory_chunks", "queue"):
+        # A user correction holds the refused text in its claim alone.
+        event = {**rows[0], "claim": "retired copper lark"}
+        tables = ("loom.memory_evidence", "loom.memory_chunks", "loom.memory_user_corrections")
+        for table in (*tables, "queue"):
             ch = CH(None)
             with pytest.raises(ValidationError, match="refused"):
                 if table == "queue":
                     await extraction_queue._insert_rows(ch, [raw], skip_refused=False, create=True)
+                elif table == "loom.memory_user_corrections":
+                    await refusals.insert_content_rows(ch, table, [event])
                 else:
                     await refusals.insert_content_rows(ch, table, [raw])
             assert ch.inserts == []
     else:
         await refusals.check_postgres(conn, rows)
+
+
+async def test_correction_insert_waits_for_erasure(monkeypatch):
+    """A capture's user-correction rows wait for the erasure holding their scope's lease;
+    the erasure's refusals are in place when it lets go, so the fence refuses the rows."""
+    import asyncio
+    from contextlib import asynccontextmanager
+
+    from server.core import lease_writes
+    from server.memory.store import user_corrections
+
+    released = asyncio.Event()
+    waited = []
+
+    @asynccontextmanager
+    async def fenced_many(names, *, ch=None, wait_s=0.0):
+        waited.append(names)
+        await released.wait()
+        yield lambda uncertain: None
+
+    monkeypatch.setattr(lease_writes, "fenced_many", fenced_many)
+    ch = CH(None)
+    event = user_corrections.event_row(
+        org="o", namespace="n", user_id="u", kind="correction", claim="retired copper lark"
+    )
+    insert = asyncio.create_task(user_corrections.insert([event], ch=ch))
+    await asyncio.sleep(0)
+    assert waited and not insert.done()
+    ch.scope = "private"  # the erasure recorded the text's refusal before it let go
+    released.set()
+    with pytest.raises(ValidationError, match="refused"):
+        await insert
+    assert ch.inserts == []
 
 
 @pytest.mark.parametrize("scope", ["private", "shared"])
@@ -380,19 +422,20 @@ async def test_shared_canonical_retirement_cannot_recreate_erased_plaintext(
             async def execute(self, *args):
                 assert borrowed
 
-            async def fetch(self, *args):
+            async def fetch(self, sql, *args):
                 assert borrowed
-                return [{"units": 3}] if args[3] == (user or "-") else []
+                if "AS found" in sql:
+                    # A match wherever the probe binds a fingerprint ($3-$14).
+                    return [{"found": True}] if any(args[2:14]) else []
+                # The policy read: `scope` holds a deleted value of the row's user ($3).
+                if not scope or args[2] != [user or "-"]:
+                    return []
+                holder = "" if scope == "namespace" else user or "-"
+                return [{"held_kind": scope, "holder": holder, "kind": "value", "units": 0}]
 
-            async def fetchval(self, *args):
+            async def fetchval(self, sql, *args):
                 assert borrowed
-                if "pg_try_advisory" in args[0]:
-                    return True
-                return args[3] == (user or "-") and scope in {
-                    "namespace",
-                    "user_id",
-                    "erased_identity",
-                }
+                return "pg_try_advisory" in sql
 
         @asynccontextmanager
         async def transaction():

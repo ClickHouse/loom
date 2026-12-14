@@ -22,6 +22,7 @@ The design, its invariants and the code paths are in [memory architecture](../..
 - `memory.set` / `memory.update_by_id` honour `if_match_sha256`; the current hash rides `memory.get` / `memory.get_by_id`.
 - `namespace.snapshot` / `restore` carry `version`, `content_sha256` and the attestation columns; a restore never strips `verified_by`.
 - Working memory (`working_memory.*`) is not embedded or ranked; a durable fact goes through `memory.set`.
+- A change to `server/memory/domain/extraction_prompts.py`, `server/memory/domain/durable_facts.py`, `server/memory/app/durability_verifier.py` or `server/memory/app/extract/` pastes a `make bench-capture-precision` report (before and after) in its PR body; the run spends provider money, so ask the owner first (`loom-bench`).
 
 ## Ranking
 

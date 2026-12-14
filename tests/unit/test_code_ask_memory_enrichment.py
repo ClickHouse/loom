@@ -211,3 +211,36 @@ async def test_a_fact_whose_tags_the_search_could_not_read_names_no_erasure_key(
     monkeypatch.setattr("server.memory.app.search.handle_memory_search", fake_search)
     memory = await ca._inject_memory_context("why does the guard exist?", "o")
     assert [key for *_, key in memory.items] == ["", "note"]
+
+
+@pytest.mark.asyncio
+async def test_undecided_hit_left_out(monkeypatch) -> None:
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "code_ask_memory_namespace", "support-bot", raising=False)
+
+    async def fake_search(inp):
+        return SimpleNamespace(
+            abstain=False,
+            results=[
+                SimpleNamespace(
+                    memory_key="idea",
+                    memory_type="decision",
+                    content_excerpt="Move CI caching to a Redis sidecar",
+                    stage="undecided",
+                ),
+                SimpleNamespace(
+                    memory_key="pinned_idea",
+                    memory_type="decision",
+                    content_excerpt="Pin exact versions — floated by the assistant",
+                    stage="decided",
+                ),
+            ],
+        )
+
+    monkeypatch.setattr("server.memory.app.search.handle_memory_search", fake_search)
+    memory = await ca._inject_memory_context("why is CI cached like this?", "o")
+    # an idea nobody decided is no reason the code is as it is; a decided one prints alone
+    assert [(key, text) for key, text, *_ in memory.items] == [
+        ("pinned_idea", "Pin exact versions")
+    ]

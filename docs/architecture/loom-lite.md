@@ -58,10 +58,13 @@ partial copy and starts again.
   its statement killed (`KILL QUERY` by its `loom_query_id`, from a connection kept for
   kills), and a statement that has not started never runs. Its slot frees when the
   statement ends.
-- **Async inserts.** chDB starts no asynchronous insert queue. An `async_insert=1`
-  insert is written before it returns and makes a part of its own, and a
-  fire-and-forget write (`wait_for_async_insert=0`) waits for its insert. The rebuild
-  tools skip the queue flush (`server.core.schema.table_rebuild.flush_async_queue`).
+- **Async inserts.** chDB starts no asynchronous insert queue. An `async_insert=1` insert is
+  written before it returns and makes a part of its own, and a fire-and-forget write
+  (`wait_for_async_insert=0`) waits for its insert. So an op's audit row, which a server
+  queues without waiting for its flush, is written in a task after the answer
+  (`audit.emit_unawaited`); with 256 such tasks in flight the next call waits for its row,
+  and shutdown waits up to 5 s for the rest. The rebuild tools skip the queue flush
+  (`server.core.schema.table_rebuild.flush_async_queue`).
 - **Running statements.** The provider-switch drain counts a participant's running
   statements by the tag in their HTTP `User-Agent`, which chDB has none of. On Lite,
   every statement in `system.processes` but the engine's refreshes of refreshable
@@ -211,6 +214,17 @@ above 1, naming the full server.
   memory unless `metadata/system.sql` exists, so a fresh directory gets that file with
   an `Atomic` engine, and the logs persist across restarts like a server's. It also
   admits the `loom_` custom settings that carry [statement ids](#one-code-path).
+- **Background pools.** The same file sets `background_pool_size` and
+  `background_schedule_pool_size` to 16; chDB alone runs 2 of each. The first sizes the
+  merge pool, which rewrites every part of each table an erasure's mutations change; a
+  ClickHouse server runs 16 from 4 GiB of memory up. The second runs periodic tasks,
+  among them each table's task that hands its next merge or mutation to the merge pool.
+  One mutation over 52 parts took 7-9 s with both pools at 2 and under 1 s at 16. More
+  merge threads hold more parts in memory at once, so Lite needs a machine with at least
+  4 GiB, as any deployment's ClickHouse does
+  ([ClickHouse requirements](../operations/deployment.md#clickhouse-requirements)).
+  `prepare` rewrites a `loom-lite.xml` that differs, so a directory made by an earlier
+  release takes the pools at its next start.
 - **Temporary files.** clickhouse-connect's chDB client writes each insert to a
   temporary file that the engine reads (`INSERT ... FROM INFILE`). They go in `tmp`
   under the directory (`0700`), which is the process's temporary directory, so what a

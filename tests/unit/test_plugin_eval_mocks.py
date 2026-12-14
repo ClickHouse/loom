@@ -515,7 +515,9 @@ def test_the_report_case_and_the_stand_in_name_one_fact() -> None:
 
     replays = {
         name: [
-            rec for rec in se.load_replay(se.REPLAYS_DIR / f"{name}_agent.jsonl") if "task" in rec
+            rec
+            for rec in se.load_replay(se.REPLAYS_DIR / f"{name}_agent.jsonl", _REPORT_CASE)
+            if "task" in rec
         ]
         for name in ("good", "bad")
     }

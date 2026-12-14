@@ -51,7 +51,7 @@ _SINGLE = (
     "sdk/typescript/src/session.ts",
     "sdk/typescript/src/runtime.ts",
     "frontend/src/lib/vitals.ts",
-    "server/cli/shell.py",
+    "server/cli/_ingest_http.py",
 )
 
 
@@ -155,14 +155,10 @@ def _chain(node: ast.AST) -> list[str]:
 
 
 def python_sites(text: str, path: str, classes, attrs) -> set[Site]:
-    tree = ast.parse(text)
+    tree = ast.parse(text, filename=path)
     nodes = list(ast.walk(tree))
-    if path in {"server/cli/shell.py", "sdk/python/loom/memory.py"}:
-        entry_names = (
-            {"_cmd_ingest_transcript", "_post_conversation_turn"}
-            if path.endswith("shell.py")
-            else {"_SetCoalescer"}
-        )
+    if path in {"server/cli/_ingest_http.py", "sdk/python/loom/memory.py"}:
+        entry_names = {"post_turn"} if path.endswith("_ingest_http.py") else {"_SetCoalescer"}
         entries = [
             n
             for n in nodes
@@ -171,7 +167,7 @@ def python_sites(text: str, path: str, classes, attrs) -> set[Site]:
         ]
         if not entries:
             raise ValueError(
-                "automatic sender entry point changed: " + ", ".join(sorted(entry_names))
+                "automatic sender entry point not found: " + ", ".join(sorted(entry_names))
             )
         nodes = [child for entry_node in entries for child in ast.walk(entry_node)]
     parents = {child: parent for parent in nodes for child in ast.iter_child_nodes(parent)}
@@ -240,18 +236,21 @@ def collect(root: Path) -> set[Site]:
     sites = set()
     for path in sorted(paths):
         rel = path.relative_to(root).as_posix()
-        text = path.read_text(encoding="utf-8")
-        if path.suffix == ".sh":
-            code = "\n".join(
-                line
-                for line in text.splitlines()
-                if line.strip() and not line.lstrip().startswith("#")
-            )
-            sites.add(Site(rel, "<shell-entry>", _digest(code), 1))
-        else:
-            sites.update(
-                python_sites(text, rel, classes, attrs)
-                if path.suffix == ".py"
-                else javascript_sites(text, rel)
-            )
+        try:
+            text = path.read_text(encoding="utf-8")
+            if path.suffix == ".sh":
+                code = "\n".join(
+                    line
+                    for line in text.splitlines()
+                    if line.strip() and not line.lstrip().startswith("#")
+                )
+                sites.add(Site(rel, "<shell-entry>", _digest(code), 1))
+            else:
+                sites.update(
+                    python_sites(text, rel, classes, attrs)
+                    if path.suffix == ".py"
+                    else javascript_sites(text, rel)
+                )
+        except ValueError as e:
+            raise ValueError(f"{rel}: {e}") from e
     return sites

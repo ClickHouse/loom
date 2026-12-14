@@ -1,6 +1,6 @@
 // How the dashboard words a failure: one line that says what happened and what to do
-// (docs/development/dashboard-design.md, errors). Kept out of lib/format.ts so the boot
-// chunk does not carry it: the toast viewport loads it soon after the shell paints, and
+// (docs/development/dashboard-design.md, errors). Kept out of the modules the shell imports,
+// so the boot chunk does not carry it: the toast viewport loads it soon after the shell paints, and
 // toastError falls back to its context alone if it cannot. lib/staleChunk.ts does not reload
 // when this chunk fails to load, where the browser names the file (Chrome, Firefox).
 // The order a line is built in:
@@ -18,8 +18,8 @@ import {
   mayHaveSaved,
   PUBLICATION_PENDING,
   TIMED_OUT,
+  errorRequestId,
 } from "./errors";
-import { errorRequestId } from "./format";
 import { toastError, toastWithId, type ToastOpts } from "../components/Toast";
 
 /** Sentences for the server's error codes (`server/core/errors.py` and the
@@ -74,6 +74,8 @@ export const ERROR_CODE_PREFIXES: Record<string, string> = {
   SANDBOX_UNAVAILABLE: "Adding repositories is turned off on this deployment:",
   // Shared by repositories, tracker sources and document sources: the server's words name the action.
   SELF_SERVICE_OFF: "The operator turned this off:",
+  // A refresh of a worker source that was paused after the list was read.
+  SOURCE_PAUSED: "Paused: resume it first.",
   REPO_EXISTS: "This repository is already indexed:",
   REPO_QUOTA: "The repository limit is reached:",
   QUOTA_EXCEEDED: "This org holds as much as its limit allows:",

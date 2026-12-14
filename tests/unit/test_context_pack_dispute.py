@@ -15,6 +15,7 @@ from server.memory.api.models_context import ContextPackInput
 from server.memory.api.models_search import _MemorySearchHit
 from server.memory.app import context_pack, read_receipts
 from server.memory.app.context_pack import _PackState, _render_checked_pack
+from server.memory.app.search_tag_filter import stamp_row_tags
 from server.memory.domain.context_layout import (
     _DEFAULT_SECTION_TOKENS,
     DISPUTE_READ,
@@ -72,14 +73,17 @@ def _hit(
     key: str, detail: DefinitionDisputeDetail | None = None, *, text: str = "thirty days"
 ) -> _MemorySearchHit:
     """A definition a search served, marked with `detail` when it has one."""
-    hit = _MemorySearchHit(
-        memory_key=key,
-        memory_type="definition",
-        content_excerpt=text,
-        distance=0,
-        similarity=1,
-        version=1,
-        status="active",
+    hit = stamp_row_tags(
+        _MemorySearchHit(
+            memory_key=key,
+            memory_type="definition",
+            content_excerpt=text,
+            distance=0,
+            similarity=1,
+            version=1,
+            status="active",
+        ),
+        (),
     )
     guidance = guidance_for_row({"status": "active"})
     resolved = "none" if detail is None or detail.state in ("alternatives", "allowed") else None
@@ -181,6 +185,20 @@ async def test_alternatives_print_both_scopes_and_never_the_word_disputed(
     # A definition that declares no scope says so.
     [bare] = dispute_items(A, _detail(_other(B), state="alternatives"))
     assert bare.lead.endswith(
+        "this one applies to no declared scope, definition/a applies to no declared scope."
+    )
+    # A period is named like a team is, and the note is the reviewer's reason, not a scope.
+    ended = {"effective_to": "2024-12-31", "note": "Replaced by the longer window."}
+    since = {"team": "Growth", "effective_from": "2025-01-01", "note": "why"}
+    [dated] = dispute_items(
+        A, _detail(_other(B, applies_to=ended), state="alternatives", applies_to=since)
+    )
+    assert dated.lead.endswith(
+        "this one applies to effective_to=2024-12-31, "
+        "definition/a applies to team=Growth, effective_from=2025-01-01."
+    )
+    [noted] = dispute_items(A, _detail(_other(B, applies_to={"note": "why"}), state="alternatives"))
+    assert noted.lead.endswith(
         "this one applies to no declared scope, definition/a applies to no declared scope."
     )
 

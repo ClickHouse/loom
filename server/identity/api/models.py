@@ -10,6 +10,7 @@ from typing import Annotated, Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from server.core.past_time import Coverage
+from server.knowledge.api.models_anchors import DocumentRulesOut
 from server.memory.api.models_common import ChecksHeld
 from server.memory.domain import curator
 from server.memory.domain.classify_endpoints import ClassifyEndpoint
@@ -144,6 +145,9 @@ class NamespaceRegisterInput(BaseModel):
     # None = the density gates decide per ingest; True/False override them.
     # Omitted keeps the stored choice; an explicit null returns it to the gates.
     coverage_sweep: bool | None = None
+    # False records no user correction from this namespace's session captures; None keeps
+    # the stored value (a fresh row counts them).
+    user_corrections: bool | None = None
     consolidation_enabled: bool | None = None  # background memory.consolidate
     # 0.0 inherits the global cap.
     daily_cost_cap_usd: float | None = Field(default=None, ge=0.0)
@@ -209,6 +213,13 @@ class NamespaceRegisterInput(BaseModel):
     captured_conflict_policy: Literal["manual_review", "resolver_update"] = "manual_review"
     # The least resolver confidence `resolver_update` retires at.
     captured_conflict_confidence: float = Field(default=0.98, ge=0.5, le=1.0)
+    # The repository this namespace's documents describe when they name none themselves
+    # (no `repo:` tag, no `loom-repo:` frontmatter): a repository id, `owner/name` or a
+    # remote URL the caller reads. '' clears it; None keeps the stored value.
+    document_repo: str | None = Field(default=None, max_length=256)
+    # Whether names written as code in this namespace's documents become anchors
+    # (automatic anchors). None keeps the stored value; a fresh namespace has them on.
+    document_auto_anchors: bool | None = None
 
     @field_validator("captured_conflict_policy", "captured_conflict_confidence", mode="before")
     @classmethod
@@ -245,8 +256,9 @@ class NamespaceRegisterInput(BaseModel):
             "none does under `off` (a fresh row), a pass under `findings` reports what "
             "`curator.status` reports and calls no model, and a pass under `assist` "
             "also asks a model whether each pending proposal fits the namespace's guide, "
-            "and to draft an answer to a question people keep asking from a shared "
-            "document that answers it, as a candidate an administrator reviews. "
+            "and to draft an answer to a question people keep asking, or to an open "
+            "missing-knowledge report, from a shared document that answers it, as a "
+            "candidate an administrator reviews. "
             "None keeps the stored mode."
         ),
     )
@@ -278,6 +290,9 @@ class NamespaceRegisterOutput(BaseModel):
     retention_applies_by: datetime | None = None
     # The review rule stored by this write: `off`, or the stored word.
     review_policy: str = "off"
+    # The namespace's document rules as stored, when the call named `document_repo` or
+    # `document_auto_anchors`; None otherwise.
+    document_rules: DocumentRulesOut | None = None
 
 
 class NamespaceListInput(BaseModel):
@@ -314,6 +329,8 @@ class _NamespaceEntry(BaseModel):
     # Whether new shared memory from a writer who is not a person is refused: `off` for
     # a row that never set the rule, else the stored word (`independent`).
     review_policy: str = "off"
+    # False when user-correction counting is off here; None when never set.
+    user_corrections: bool | None = None
     created_at: datetime
     updated_at: datetime
 
@@ -333,7 +350,8 @@ class NamespaceGetInput(BaseModel):
 
 
 class NamespaceGetOutput(BaseModel):
-    # False when the namespace has no registry row; every other field is then None.
+    # False when the namespace has no registry row; every other field is then None, or
+    # 0 and false for the recording change time and the ownership fields.
     found: bool
     namespace: str
     # `memory`, `code` (an indexed repository branch) or `bench` (a throwaway harness).
@@ -348,10 +366,27 @@ class NamespaceGetOutput(BaseModel):
     active: bool | None = None
     # True when conversation transcripts are captured; false when off or never set.
     conversation_logging_enabled: bool | None = None
+    # When a build that records it last changed `conversation_logging_enabled`, or sent it
+    # false where no change time was stored, in epoch milliseconds; 0 when no such build did.
+    conversation_logging_set_at: int = 0
+    # True only when the namespace is `own`, its recording is off and nobody ever set the
+    # switch: the one case a coding-agent plugin may turn recording on by itself.
+    logging_never_set: bool = False
+    # True when this namespace is the caller's own: a personal or sign-up namespace this
+    # credential's person owns, an agent sign-up's namespace to its agent, or any namespace
+    # of a server without sign-in. Every session is readable in an own namespace.
+    own: bool = False
+    # True when `own` is false but the person who made this token (or whom a default
+    # `loom mint-token` token names) owns the namespace: a "My coding agent" token would be
+    # own here. Grants nothing.
+    own_with_personal_token: bool = False
     # Whether prompt/completion text goes to Langfuse; None inherits the server default.
     capture_generation_io: bool | None = None
     # Forces the extraction coverage sweep on or off; None lets the density gates decide.
     coverage_sweep: bool | None = None
+    # False when an administrator turned user-correction counting off here; None when never
+    # set (counted while the server setting is on).
+    user_corrections: bool | None = None
     # True when background `memory.consolidate` runs on this namespace.
     consolidation_enabled: bool | None = None
     # Upstream spend cap over the current hour and the 24 before it, in USD; 0 inherits
@@ -423,6 +458,9 @@ class NamespaceGetOutput(BaseModel):
     guide_revision: int | None = None
     # The guide's one-line summary; empty when there is no guide or it was cleared.
     guide_summary: str | None = None
+    # The repository the namespace's documents describe when they name none, and whether
+    # their names written as code become anchors. None when not found.
+    document_rules: DocumentRulesOut | None = None
     # When the namespace was first registered (UTC).
     created_at: datetime | None = None
     # When the registry row was last written (UTC).

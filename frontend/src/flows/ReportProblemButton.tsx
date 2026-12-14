@@ -2,7 +2,7 @@ import { lazy, Suspense, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Unavailable } from "../components/ui/Unavailable";
 import { useOpReason } from "../lib/useOpReason";
-import type { ReportProblemProps } from "./ReportProblemDialog";
+import type { ReportMissingProps, ReportProblemProps } from "./ReportProblemDialog";
 
 // The dialog loads when a control first opens it: a list that is only read never fetches it.
 const ReportProblemDialog = lazy(() =>
@@ -11,8 +11,12 @@ const ReportProblemDialog = lazy(() =>
 
 /** "Report a problem…" on one row of a list: it opens the report dialog for the row's item.
  *  It stays in view for a person who cannot write the namespace that holds the item,
- *  unavailable with the role a report needs there. */
-export function ReportProblemButton(report: Omit<ReportProblemProps, "onClose">) {
+ *  unavailable with the role a report needs there. `onClosed` hears the dialog close, for a
+ *  list that shows the item's reports. */
+export function ReportProblemButton({
+  onClosed,
+  ...report
+}: Omit<ReportProblemProps, "onClose"> & { onClosed?: () => void }) {
   const { target } = report;
   const reason = useOpReason("knowledge.reports.submit", report.place.namespace);
   const [open, setOpen] = useState(false);
@@ -22,6 +26,34 @@ export function ReportProblemButton(report: Omit<ReportProblemProps, "onClose">)
         <Button type="empty" htmlType="button" onClick={() => setOpen(true)}>
           Report a problem…
           <span className="sr-only">{`: ${report.name ?? (target.kind === "document" ? target.uri : target.key)}`}</span>
+        </Button>
+      </Unavailable>
+      {open && (
+        <Suspense fallback={null}>
+          <ReportProblemDialog
+            {...report}
+            onClose={() => {
+              setOpen(false);
+              onClosed?.();
+            }}
+          />
+        </Suspense>
+      )}
+    </>
+  );
+}
+
+/** "Report missing knowledge…" under a search that abstained or found nothing: it opens
+ *  the report dialog with no item, for the namespace the search read. It stays in view for
+ *  a person who cannot write that namespace, unavailable with the role a report needs. */
+export function ReportMissingButton(report: Omit<ReportMissingProps, "onClose">) {
+  const reason = useOpReason("knowledge.reports.submit", report.place.namespace);
+  const [open, setOpen] = useState(false);
+  return (
+    <>
+      <Unavailable reason={reason}>
+        <Button type="empty" htmlType="button" onClick={() => setOpen(true)}>
+          Report missing knowledge…
         </Button>
       </Unavailable>
       {open && (

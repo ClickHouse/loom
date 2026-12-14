@@ -105,9 +105,7 @@ describe("Recent card renders", () => {
     const box = screen.getByLabelText("Search memories");
     fireEvent.change(box, { target: { value: "milk" } });
     // Both rows show a "Why this result": the keyword row and the ranked one.
-    await waitFor(() => expect(screen.getAllByRole("button", { name: "Why this result" })).toHaveLength(2), {
-      timeout: 3000,
-    });
+    await waitFor(() => expect(screen.getAllByRole("button", { name: "Why this result" })).toHaveLength(2));
     renders.count = 0;
     // The next search waits out its debounce; until then the results on screen stand.
     act(() => {
@@ -121,9 +119,7 @@ describe("Recent card renders", () => {
     await screen.findByText("coffee_pref");
     const box = screen.getByLabelText("Search memories");
     fireEvent.change(box, { target: { value: "milk" } });
-    await waitFor(() => expect(screen.getAllByRole("button", { name: "Why this result" })).toHaveLength(2), {
-      timeout: 3000,
-    });
+    await waitFor(() => expect(screen.getAllByRole("button", { name: "Why this result" })).toHaveLength(2));
     renders.count = 0;
     // The cards stay on screen until the typed filter is read: a list that unmounted them
     // would render no card either.
