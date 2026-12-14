@@ -468,7 +468,7 @@ function branchMenu(b: CodeRepoSummary, actions: CodeActions, busy: boolean, del
   if (reindex && st === "member" && b.my_role === "admin")
     items.push({ label: "Re-index after a commit…", icon: "history", onSelect: () => reindex(b) });
   const remove = actions.onRemove;
-  if (remove && b.my_role === "admin" && actions.selfService !== false)
+  if (remove && b.my_role === "admin" && !maintainsOutOfScope(b) && actions.selfService !== false)
     items.push({ label: "Remove branch", icon: "trash", danger: true, onSelect: () => remove(b) });
   return items.map((item) => ({ ...item, disabled: busy }));
 }

@@ -904,6 +904,13 @@ describe("RepositoryCard: the branch table", () => {
     expect(within(menu).queryByRole("menuitem", { name: "Remove branch" })).toBeNull();
   });
 
+  it("offers no Remove branch on a branch this token does not name, which the server refuses", async () => {
+    const user = userEvent.setup();
+    mount([branch({ my_status: "member", my_role: "admin", unreadable_reason: "token_scope" })], []);
+    const menu = await openBranchMenu(user, "master");
+    expect(within(menu).queryByRole("menuitem", { name: "Remove branch" })).toBeNull();
+  });
+
   it("a maintainer of any branch removes the whole repository from the card's menu", async () => {
     const user = userEvent.setup();
     const a = actions();

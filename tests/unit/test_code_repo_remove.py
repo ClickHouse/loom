@@ -910,6 +910,29 @@ def _links_emptied(plane) -> list[tuple[str, ...]]:
 
 
 @pytest.mark.asyncio
+async def test_the_mirror_goes_only_after_the_erasure_is_registered(widgets, monkeypatch) -> None:
+    """A process that dies between the directory delete and the saga's ledger row leaves a
+    retired namespace that nothing erases, so no slower step sits in between: each op
+    removes the mirror after the saga is registered."""
+    sagas_at_mirror: list[int] = []
+
+    async def _mirror(cfg: Any, repos: Any) -> bool:
+        sagas_at_mirror.append(len(widgets.sagas))
+        return True
+
+    monkeypatch.setattr(retire, "remove_mirror_if_orphaned", _mirror)
+    one = await admin.handle_code_repo_remove(
+        CodeRepoRemoveInput(org=ORG, namespace="code-widgets-1-2", confirm="code-widgets-1-2")
+    )
+    assert one.mirror_removed and sagas_at_mirror == [1]
+    out = await admin.handle_code_repo_remove_all(
+        _remove_all(["code-widgets", "code-widgets-26-1"])
+    )
+    assert [r.mirror_removed for r in out.removed] == [True, True]
+    assert sagas_at_mirror == [1, 2, 2]
+
+
+@pytest.mark.asyncio
 async def test_remove_all_needs_the_repository_name(widgets) -> None:
     with pytest.raises(ValidationError) as ei:
         await admin.handle_code_repo_remove_all(_remove_all(confirm="code-widgets"))

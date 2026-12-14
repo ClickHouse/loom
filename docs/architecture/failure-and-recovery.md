@@ -69,9 +69,10 @@ far, and the recovery worker resumes the erasure from its last checkpoint once i
 stale. The minute left is for the writes that follow the steps: the erasure's terminal rows
 when its steps ended, `collection.delete`'s removal of the collection, and the audit and
 replay rows. For the same reason `code.repo.remove` answers 504 with a minute or less left,
-before it retires the repository's registry row: past that row a retry would find no
+before its first write: past the repository's registry row a retry would find no
 repository, so the namespace delete and the purge's registration after it must not be
-refused. `memory.reindex` stops embedding its page a minute before the deadline too, and
+refused. `code.repo.remove_all` checks each branch the same way and answers a branch it
+reaches too late in `refused` with `REQUEST_DEADLINE`, untouched. `memory.reindex` stops embedding its page a minute before the deadline too, and
 with a minute or less left does not start it and answers 504. A page it stops writes the
 memories embedded by then and answers a `next_cursor` at the last memory it embedded or
 left out, so the next call goes on from there instead of failing the same page again; one
@@ -79,8 +80,8 @@ that neither embedded nor left out a memory answers 504.
 
 Three writes are not held to the deadline (`write_deadline.lifted`):
 
-- the registration of the purge `code.repo.remove` starts after retiring the repository,
-  since a retry would find no repository to purge; it writes only the erasure's ledger rows
+- the registration of the purge `code.repo.remove` or `code.repo.remove_all` starts after
+  retiring the repository or its branches, since a retry would find no repository to purge; it writes only the erasure's ledger rows
   and audit row, which an org's deletion keeps;
 - a marked call's own ledger row, which its answer waits for;
 - the process's carry acknowledgement, a row of the process rather than of the call.

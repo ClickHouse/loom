@@ -369,7 +369,7 @@ export function primaryAction(card: Pick<RepositoryCard, "code" | "record">): Pr
  *  say so (`unreadable_reason`). The UI never offers to adopt a repository: whoever adds
  * one is its maintainer, and an indexer-registered one
  *  gets its first maintainer from an operator. */
-export function maintainsOutOfScope(b: Pick<CodeRepoSummary, "unreadable_reason" | "my_role">): boolean {
+export function maintainsOutOfScope(b: { unreadable_reason?: string | null; my_role?: string }): boolean {
   return b.unreadable_reason === "token_scope" && b.my_role === "admin";
 }
 
@@ -409,10 +409,9 @@ export function retireAllTargets<
   T extends { repo: string; my_role?: string; unreadable_reason?: string | null },
 >(branches: readonly T[], selfService = true): T[] {
   // With `self_service` off `code.repos` lists only configured branches, which the server
-  // refuses to retire (REPO_FROM_CONFIG). A branch this token does not name is refused too
-  // (`maintainsOutOfScope`).
+  // refuses to retire (REPO_FROM_CONFIG). A branch this token does not name is refused too.
   const mine = selfService
-    ? branches.filter((b) => b.my_role === "admin" && b.unreadable_reason !== "token_scope")
+    ? branches.filter((b) => b.my_role === "admin" && !maintainsOutOfScope(b))
     : [];
   const anchor = mine[0];
   return anchor ? mine.filter((b) => b.repo === anchor.repo) : [];

@@ -634,6 +634,7 @@ async def handle_code_repo_remove(input: CodeRepoRemoveInput) -> CodeRepoRemoveO
     out.erasure_id = await erase_namespaces_detached(
         cfg.org, [cfg.namespace], requester=requester, external=False
     )
+    out.mirror_removed = await _remove_mirror(cfg)
     return out
 
 
@@ -704,6 +705,9 @@ async def handle_code_repo_remove_all(input: CodeRepoRemoveAllInput) -> CodeRepo
         out.removed.append(done)
     if out.removed:
         await _erase_retired(out, requester=requester)
+    by_namespace = {b.namespace: b for b in mine}
+    for r in out.removed:
+        r.mirror_removed = await _remove_mirror(by_namespace[r.namespace])
     return out
 
 
@@ -828,20 +832,19 @@ async def _deactivate_branch(cfg: Any, *, requester: str) -> tuple[bool, list[st
 async def _finish_retirement(
     cfg: Any, registry_off: bool, sources_off: list[str], purged_tables: int
 ) -> CodeRepoRemoveOutput:
-    """After `_deactivate_branch`: this replica's snapshot drops the entry, the directory
-    row goes inactive, so readers are refused, and the mirror goes when nothing else uses
-    it. The rows then leave through an erasure saga the caller starts over the namespaces
-    it retired (`namespace_list`, loom-only, checkpointed, resumed by erasure_recovery if
-    the process dies, and proven by the residue census), setting `erasure_id`."""
-    from server.code.app.index import retire
-    from server.code.domain.index.repos import configured_repos
+    """After `_deactivate_branch`: this replica's snapshot drops the entry and the directory
+    row goes inactive, so readers are refused. The rows then leave through an erasure saga
+    the caller starts over the namespaces it retired (`namespace_list`, loom-only,
+    checkpointed, resumed by erasure_recovery if the process dies, and proven by the
+    residue census), setting `erasure_id`; only then does it remove the mirror
+    (`_remove_mirror`), so nothing slower stands between the directory delete and the
+    saga's ledger row."""
     from server.identity.api.models import NamespaceDeleteInput
     from server.identity.app.namespace import handle_namespace_delete
 
     org, namespace = cfg.org, cfg.namespace
     await reg.refresh_db_repos(force=True)
     directory = await handle_namespace_delete(NamespaceDeleteInput(org=org, namespace=namespace))
-    mirror_removed = await retire.remove_mirror_if_orphaned(cfg, configured_repos())
     return CodeRepoRemoveOutput(
         org=org,
         namespace=namespace,
@@ -851,10 +854,19 @@ async def _finish_retirement(
         directory_deactivated=bool(directory.deleted),
         purged_tables=purged_tables,
         erasure_id="",
-        mirror_removed=mirror_removed,
+        mirror_removed=False,
         # The namespace delete retires a source added after the lease above was released.
         sources_deactivated=sorted({*sources_off, *directory.sources_retired}),
     )
+
+
+async def _remove_mirror(cfg: Any) -> bool:
+    """Remove a retired entry's mirror when no listed entry uses it, after its erasure is
+    registered."""
+    from server.code.app.index import retire
+    from server.code.domain.index.repos import configured_repos
+
+    return await retire.remove_mirror_if_orphaned(cfg, configured_repos())
 
 
 def inherited_rules(src: Any) -> dict[str, Any]:
