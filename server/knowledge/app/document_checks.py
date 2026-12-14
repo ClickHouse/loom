@@ -49,7 +49,7 @@ from server.knowledge.api.models_inspect import (
     RepoPrecision,
 )
 from server.knowledge.app import link_targets, marks_read, near_duplicates
-from server.knowledge.app.anchor_views import anchor_out, in_text_order
+from server.knowledge.app.anchor_views import anchor_out, visible_in_text_order
 from server.knowledge.app.anchoring import (
     DryRun,
     WaveReads,
@@ -1220,7 +1220,7 @@ def _text_anchors(dry: DryRun, where: SectionLookup) -> list[CheckTextAnchor]:
     declared = {d.anchor_key: d for d in dry.parsed.explicit}
     on, off = automatic_allowed(dry.parsed), dry.parsed.auto_off_sections
     out = []
-    for row in in_text_order(dry.anchors, where, dry.readable):
+    for row in visible_in_text_order(dry.anchors, where, dry.readable):
         d = declared.get(row["anchor_key"])
         reader = row["code_namespace"] in dry.readable
         auto_seen = on and row["section_key"] not in off

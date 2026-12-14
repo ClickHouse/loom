@@ -196,6 +196,22 @@ async def test_automatic_anchors_turned_off_on_the_stored_row_stay_off(
     assert off.anchors == []
 
 
+async def test_a_file_anchor_in_a_section_a_marker_turns_off_reads_auto_off(
+    world: _World, caller: _Caller
+) -> None:
+    """Fails when the check reads a file anchor's coverage otherwise than the outline of
+    the stored document does: `auto_off` in a section a marker turns automatic anchors
+    off in, `file_no_names` where its section cites no name."""
+    text = (
+        "# Guide\n\n## Billing\n\n<!-- loom:covers src/billing.py -->\n\nIt pays.\n\n"
+        "## Refunds\n\n<!-- loom:auto-anchors off -->\n<!-- loom:covers src/refund.py -->\n\n"
+        "It refunds.\n"
+    )
+    (result,) = await _check(_text(text))
+    coverage = {a.anchor.declared: a.anchor.coverage_only for a in result.anchors}
+    assert coverage == {"src/billing.py": "file_no_names", "src/refund.py": "auto_off"}
+
+
 async def test_invalid_declarations_are_warned(world: _World, caller: _Caller) -> None:
     text = "# Guide\n\n<!-- loom:covers src/billing.py#not-a-name -->\n"
     (result,) = await _check(_text(text))

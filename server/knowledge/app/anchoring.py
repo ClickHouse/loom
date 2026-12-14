@@ -264,8 +264,8 @@ async def rules_now(org: str, namespace: str, repo_ids: Sequence[str]) -> Anchor
 @dataclass(frozen=True)
 class _Setting:
     """What a revision is parsed in: its stored record, its frontmatter, what decides its
-    repository scope, the scope, and the scope's repositories, all and those the writer
-    reads."""
+    repository scope, the scope, the anchor rules it is parsed under, and the scope's
+    repositories, all and those the writer reads."""
 
     rec: ParseRow | None
     fm: Frontmatter

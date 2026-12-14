@@ -30,7 +30,9 @@ from server.identity.api.models_namespace_catalog import (
     NamespaceAuditInput,
     NamespaceValidateInput,
 )
+from server.knowledge.app.copy_freshness import Withheld
 from server.knowledge.domain import check_rules
+from server.knowledge.domain.assigned_source import assigned_uri
 from server.memory.api.models_curator import CuratorReportedDocument, CuratorReports
 from server.memory.app import curator_gates as gates
 from server.memory.app import curator_opinions, curator_status, finding_counts
@@ -72,6 +74,7 @@ from tests.unit.test_finding_counts import (
     validate_answer,
     waiting_answer,
 )
+from tests.unit.withheld_copies import SOURCE_ID
 
 needs_clickhouse = pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
 
@@ -87,6 +90,8 @@ COUNTS = {"proposals": 3, "flagged": 2, "stale": 1, "pin": 4, "primer": 0, "unpi
 FOUND = finding_counts.fold(audit_answer(), validate_answer(), waiting_answer(), knowledge_answer())
 REPORTS = ("audit", "validate", "worklist", "knowledge")
 ADMIN = Caller("admin", "")
+# A copy of an assigned source past the withhold bound in every namespace the fixture asks.
+WITHHELD_COPY = assigned_uri(SOURCE_ID, "doc-1")
 
 
 class _Ledger:
@@ -224,6 +229,8 @@ class _World:
         self.worklist_reads: list[tuple[Any, ...]] = []
         # The namespaces each read barrier was opened for.
         self.barriers: list[tuple[str, list[str]]] = []
+        # The namespaces of each read of the withheld copies, in order.
+        self.withheld_reads: list[list[str]] = []
         # The rows of `loom.namespace_finding_counts`, as inserted.
         self.stored: list[dict[str, Any]] = []
         self.insert_fails = False
@@ -278,8 +285,17 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
         # Every code, counted and not listed, over the whole namespace.
         assert (org, codes, sample_limit, full) == (ORG, check_rules.CODES, 0, True)
         answer = await report("knowledge", namespace, knowledge_answer())
-        assert mark_namespaces.org == ORG and not await hides("docs/a.md")
+        assert mark_namespaces.org == ORG
+        # A withheld copy is left out as for every reader, read once for the pass.
+        before = len(w.withheld_reads)
+        assert await hides(WITHHELD_COPY) and not await hides("docs/a.md")
+        assert w.withheld_reads[before:] == [[namespace]]
         return answer
+
+    async def withheld(org: str, namespaces: list[str]) -> Withheld:
+        assert org == ORG
+        w.withheld_reads.append(list(namespaces))
+        return Withheld(pairs=frozenset((ns, SOURCE_ID) for ns in namespaces))
 
     async def waiting(
         org: str,
@@ -377,6 +393,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> _World:
     monkeypatch.setattr(finding_counts, "handle_namespace_audit", audit_report)
     monkeypatch.setattr(finding_counts, "handle_namespace_validate", validate_report)
     monkeypatch.setattr(finding_counts.document_checks, "run_checks", knowledge_report)
+    monkeypatch.setattr(finding_counts.copy_freshness, "withheld", withheld)
     monkeypatch.setattr(finding_counts.worklist, "waiting", waiting)
     monkeypatch.setattr(finding_counts.pg_validation, "published_reads", published_reads)
     monkeypatch.setattr(counts_store, "get_client", _CountsTable)

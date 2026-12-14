@@ -123,7 +123,7 @@ def served(
     """The live `rows` as served to a caller who reads the code namespaces `readable` and
     sees automatic anchors on (`auto_seen`) outside the sections a marker turns them off
     in (`off_sections`, keys), each section named by `where`, in text order
-    (`in_text_order`)."""
+    (`visible_in_text_order`)."""
     return [
         anchor_out(
             r,
@@ -131,11 +131,11 @@ def served(
             reader=r["code_namespace"] in readable,
             auto_seen=auto_seen and r["section_key"] not in off_sections,
         )
-        for r in in_text_order(rows, where, readable)
+        for r in visible_in_text_order(rows, where, readable)
     ]
 
 
-def in_text_order(
+def visible_in_text_order(
     rows: Sequence[AnchorRow], where: SectionLookup, readable: Collection[str]
 ) -> list[AnchorRow]:
     """The live `rows` served to a caller who reads the code namespaces `readable` (no
