@@ -5369,9 +5369,10 @@ behind does not check:
      head's history and compare live and deleted file rows against its tree.
      `heads_stable=true` reports agreement of the available checks. An older write
      without a cursor or observable evidence can escape the fence. N-1 records no
-     `repair_done` row for a heal or repair, so an N-1 repair's tombstones keep the pair
-     unstable until an N repair or a new commit. N's row names the paths the repair
-     reached, and a tombstone is settled only by a repair that names its path.
+     `repair_done:<path>` row for a heal or repair, so an N-1 repair's tombstones keep the
+     pair unstable until an N repair or a new commit. N writes one such row for each path
+     a repair reached, and a tombstone is settled only by the row of its own path. A
+     reconcile that left a path missing or gone settles nothing.
      Examples include
      a partial replacement before either read, a legacy file row without a chunk
      count and, without a usable mirror, a deletion that has already retired the

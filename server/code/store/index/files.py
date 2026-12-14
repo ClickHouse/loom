@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from typing import Any
 
-from server.code.domain.index.state import REPAIR_DONE_KEY, repair_cover
+from server.code.domain.index.state import REPAIR_DONE_PREFIX
 from server.code.domain.index.test_gate import TEST_PATH_PATTERN
 from server.code.store.index.base import CodeRepoBase
 from server.code.store.index.sql import _batched, _gather_batched, _hex
@@ -468,18 +468,20 @@ class FilesMixin(CodeRepoBase):
         itself (a heal) is not counted. A tombstone keeps the `indexed_commit` of the row it
         retires, which can be `head`, so every tombstone after the head counts, until a
         repair at that head records that it finished after it, for its path. A heal or a
-        `--paths-file` repair that ran to its end with no failed file records `repair_done`
-        with the head as its value and the paths it reached, each with the clock it finished
-        at, in its detail (the `name_table` row an aborted repair also writes is not read): a
-        tombstone is settled when its own path is named by a record of the head and the
-        record's clock for it is past the tombstone, so a repair of `src/b.py` leaves a
-        tombstone of `src/a.py` counted. A reconcile pass records `reconcile` with the head's
-        first twelve characters in its detail, and covers every path, only when its heal
-        failed no file, left no stale path unhealed (its value, `0`) and did not truncate its
-        scan. Each is written after the rows its repair wrote, so an idle branch settles
-        without a new commit. A repair still running, aborted or failed in a file, or none,
-        leaves its tombstones counted, as does a tombstone written after the record, a path
-        the record does not name (or names past its bound) and a record of another head. A
+        `--paths-file` repair that ran to its end with no failed file writes one
+        `repair_done:<path>` row per path it reached, with the head as its value (the
+        `name_table` row an aborted repair also writes is not read): a tombstone is settled
+        when its own path has such a row for the head, written after the tombstone, so a
+        repair of `src/b.py` leaves a tombstone of `src/a.py` counted and a repair of any
+        number of paths evicts no other's evidence. A reconcile pass records `reconcile` with
+        the head's first twelve characters in its detail, and covers every path, only when its
+        heal failed no file, left no stale path unhealed (its value, `0`), did not truncate
+        its scan and left no path missing (not backfilled) or gone (not tombstoned): a pass
+        whose budget ran out with a path owed repaired nothing for that path. Each is written
+        after the rows its repair wrote, so an idle branch settles without a new commit. A
+        repair still running, aborted or failed in a file, or none, leaves its tombstones
+        counted, as does a tombstone written after the record, a path no record names and a
+        record of another head. A
         chunk an embedding pass rewrites after the head keeps the commit it was written at,
         which can be an older one, so it reads as unstable until the next commit, and no
         repair record settles it.
@@ -491,7 +493,8 @@ class FilesMixin(CodeRepoBase):
         fences the same window by reading again the rows it founded the answer on
         (`definition_capture`) and by asking the head's tree about the live files and the
         deleted ones (`_holds_tree`), which no clock can fake. Two reads: the head's version
-        and the newest repair's, then one count over the three tables. `code_files` and
+        and the newest settling reconcile's, then one count over the three tables, which
+        reads the per-path repair rows as a map once. `code_files` and
         `code_chunks` are ranges of their keys. `code_symbols` is ordered (org, namespace,
         tier, qualified_name, symbol_id), so the prefix does not narrow it: the count scans
         the namespace's tree-sitter rows (three columns), once per call and side, and not
@@ -509,27 +512,28 @@ class FilesMixin(CodeRepoBase):
                  AND state_value = '0'
                  AND JSONExtractString(detail, 'head') = {short:String}
                  AND JSONExtractUInt(detail, 'heal_errors') = 0
-                 AND JSONExtractBool(detail, 'truncated') = 0) AS r,
-              (SELECT argMax(detail, version) FROM loom.code_index_state FINAL
-               WHERE org = {org:String} AND namespace = {ns:String}
-                 AND state_key = {done_key:String} AND state_value = {head:String}) AS done
+                 AND JSONExtractBool(detail, 'truncated') = 0
+                 AND JSONExtractUInt(detail, 'missing') = 0
+                 AND JSONExtractUInt(detail, 'gone') <= JSONExtractUInt(detail, 'gone_tombstoned')
+              ) AS r
             """,
-            {
-                "org": org,
-                "ns": ns,
-                "head": head,
-                "short": head[:12],
-                "done_key": REPAIR_DONE_KEY,
-            },
+            {"org": org, "ns": ns, "head": head, "short": head[:12]},
         )
-        cover = repair_cover(str((marks or {}).get("done") or ""))
         counted = (
             "version > {v:UInt64} AND ((tombstoned_at IS NULL AND indexed_commit != {head:String})"
-            " OR (tombstoned_at IS NOT NULL AND version > greatest({r:UInt64},"
-            " mapFromArrays({cover_paths:Array(String)}, {cover_at:Array(UInt64)})[path])))"
+            " OR (tombstoned_at IS NOT NULL AND version > greatest({r:UInt64}, cover[path])))"
         )
         row = await self._ch.query_one(
             f"""
+            WITH (
+              SELECT mapFromArrays(groupArray(p), groupArray(s)) FROM (
+                SELECT substring(state_key, length({{done_prefix:String}}) + 1) AS p,
+                       version AS s
+                FROM loom.code_index_state FINAL
+                WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                  AND startsWith(state_key, {{done_prefix:String}})
+                  AND state_value = {{head:String}})
+            ) AS cover
             SELECT
               (SELECT count() FROM loom.code_files
                WHERE org = {{org:String}} AND namespace = {{ns:String}}
@@ -553,8 +557,7 @@ class FilesMixin(CodeRepoBase):
                 "head": head,
                 "v": int((marks or {}).get("v") or 0),
                 "r": int((marks or {}).get("r") or 0),
-                "cover_paths": list(cover),
-                "cover_at": list(cover.values()),
+                "done_prefix": REPAIR_DONE_PREFIX,
             },
         )
         return bool(row and int(row["n"] or 0))

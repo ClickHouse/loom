@@ -37,8 +37,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from server.code.domain.extract.extractor_stamp import STAGES
 from server.code.domain.index.state import (
     NAME_TABLE_KEY,
-    REPAIR_DONE_KEY,
-    repair_cover_detail,
+    REPAIR_DONE_PREFIX,
 )
 from server.core.background import gather_or_cancel
 from server.core.errors import caller_text
@@ -547,20 +546,14 @@ async def record_name_table(
 
 
 async def record_repair_done(repo: Any, org: str, ns: str, head: str, paths: list[str]) -> None:
-    """Record that a repair of `paths` at `head` ran to its end with no failed file. Written
-    after the repair's rows and its `name_table` row, it is the record `rows_after_head`
-    reads to settle the tombstones a repair wrote, and only the tombstones of the paths it
-    names: the detail keeps them with the clock they finished at, added to the paths
-    earlier repairs at this head named (`repair_cover_detail`). Two repairs that finish
-    together can each drop the other's paths, which leaves a tombstone counted, never one
-    settled."""
+    """Record that a repair of `paths` at `head` ran to its end with no failed file: one
+    `repair_done:<path>` row per path, its value `head`, written after the repair's rows and
+    its `name_table` row. `rows_after_head` reads them to settle the tombstones a repair
+    wrote, each by its own path's row, so no repair's size or order loses another's
+    evidence. A path an earlier repair named has its row replaced at a newer version."""
     if not paths:
         return
-    prior = (await repo.all_state(org, ns)).get(REPAIR_DONE_KEY) or {}
-    held = str(prior.get("detail") or "") if prior.get("value") == head else ""
-    await repo.set_state(
-        org, ns, REPAIR_DONE_KEY, head, detail=repair_cover_detail(held, paths, time.time_ns())
-    )
+    await repo.set_states(org, ns, {f"{REPAIR_DONE_PREFIX}{p}": head for p in set(paths)})
 
 
 async def _record_heal(repo: Any, cfg: Any, head: str, out: HealResult, *, raising: bool) -> None:
