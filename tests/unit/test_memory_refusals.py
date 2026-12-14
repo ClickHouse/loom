@@ -396,14 +396,18 @@ async def test_native_erasure_keeps_cleared_revision_identity_without_fingerprin
     from server.erasure.store import consent, refusals, steps_pg
 
     identity = {"org": "o", "namespace": "n", "agent": "a", "user_id": "alice", "memory_key": "k"}
-    payload = {**identity, "value": '"current fact"', "value_json": "{}"}
+    # A head's identity is in its typed columns, whether or not its row repeats it.
+    head = {**identity, "session_id": "s", "memory_id": "m", "version": 3, "content_sha256": "c"}
+    payload = {"value": '"current fact"', "value_json": "{}"}
     recorded, dependents = [], []
 
     class Connection:
         async def cursor(self, sql, *args):
-            assert "coalesce(r.memory_key, r.row->>'memory_key'" in sql
-            yield {**identity, "row": None}
-            yield {**identity, "row": payload}
+            if "loom.memory_revisions" in sql:
+                assert "coalesce(r.memory_key, r.row->>'memory_key'" in sql
+                yield {**identity, "row": None}
+            else:
+                yield {**head, "row": payload}
 
     async def record(conn, rows, **kwargs):
         assert all(isinstance(row, dict) for row in rows)
@@ -416,8 +420,8 @@ async def test_native_erasure_keeps_cleared_revision_identity_without_fingerprin
     monkeypatch.setattr(consent, "current_policy", lambda: SimpleNamespace(record_postgres=record))
     monkeypatch.setattr(refusals, "capture_native_chunks", capture)
     await steps_pg._capture_history(Connection(), "r.org=$1", "org=$1", ["o"], user_id)
-    assert recorded == [payload]
-    assert dependents == ([identity, identity] if user_id else [])
+    assert recorded == [{**payload, **head}]
+    assert dependents == ([identity, head] if user_id else [])
 
 
 @pytest.mark.parametrize("value", [None, "", 0, False, {"b": 2, "a": 1}, [1, 2]])

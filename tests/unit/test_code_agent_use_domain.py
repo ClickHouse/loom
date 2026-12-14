@@ -11,7 +11,7 @@ from hypothesis import HealthCheck, given, settings
 from hypothesis import strategies as st
 
 from server.code.domain import agent_use as au
-from server.code.domain.clients import CLIENT_IDS, HOOK_CLIENTS
+from server.code.domain.clients import ALLOW_UNVERIFIED, CLIENT_IDS, HOOK_CLIENTS
 from server.code.domain.hook_events import FOLLOWS
 from server.code.domain.units import TOKENIZER_NOTE
 
@@ -360,24 +360,42 @@ def test_no_hook_events_names_every_hook_client_and_how_to_install() -> None:
     (note,) = au.build_notes(rows, totals, facts())
     assert note.code == "no_hook_events"
     assert "Claude Code and Codex: install or enable the Loom plugin" in note.text
-    assert "loom install --client cursor|copilot|gemini|opencode" in note.text
+    assert (
+        "GitHub Copilot CLI, Gemini CLI and OpenCode: loom install --client copilot|gemini|opencode;"
+        in note.text
+    )
+    # `loom install --client cursor` writes no code hook while Cursor's allow output waits.
+    assert note.text.endswith(f"; Cursor (Grok Build): {ALLOW_UNVERIFIED}.")
     assert _codes([], [], reachable=False) == []
 
 
 def test_mcp_without_hook_names_the_plugin_or_the_install_command() -> None:
     direct = [
         au.DirectCalls("", "codex", WEEK, 4, 0, 0, 1, (0, 0, 0)),
-        au.DirectCalls("", "cursor", WEEK, 2, 0, 0, 1, (0, 0, 0)),
+        au.DirectCalls("", "gemini", WEEK, 2, 0, 0, 1, (0, 0, 0)),
         au.DirectCalls("", "sdk", WEEK, 2, 0, 0, 1, (0, 0, 0)),
     ]
     rows, totals = fold(funnel=[funnel("answered")], direct=direct)
     notes = [n for n in au.build_notes(rows, totals, facts()) if n.code == "mcp_without_hook"]
     assert [(n.client, n.detail) for n in notes] == [
         ("codex", {"calls": "4"}),
-        ("cursor", {"calls": "2"}),
+        ("gemini", {"calls": "2"}),
     ]
     assert "install or enable the Loom plugin" in notes[0].text
-    assert "loom install --client cursor" in notes[1].text
+    assert notes[1].text.endswith("no code hook reported: loom install --client gemini.")
+
+
+def test_mcp_without_hook_names_no_command_for_a_client_whose_hook_waits() -> None:
+    assert not HOOK_CLIENTS["cursor"].allow_verified
+    direct = [au.DirectCalls("", "cursor", WEEK, 3, 0, 0, 1, (0, 0, 0))]
+    rows, totals = fold(funnel=[funnel("answered")], direct=direct)
+    (note,) = [n for n in au.build_notes(rows, totals, facts()) if n.code == "mcp_without_hook"]
+    assert (note.client, note.detail) == ("cursor", {"calls": "3"})
+    assert note.text == (
+        "Cursor (Grok Build) calls the index over MCP, but no code hook reported: "
+        f"{ALLOW_UNVERIFIED}."
+    )
+    assert "loom install" not in note.text
 
 
 def test_events_of_old_plugins_and_legacy_rows_are_noted() -> None:

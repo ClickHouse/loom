@@ -443,6 +443,51 @@ def _doctor_block_columns_check(settings: Any) -> tuple[str, str, str]:
     )
 
 
+# An `ops.health` check's status as a doctor grade. A probe that cannot read the parts
+# (`fail`) is a WARN, as every other ClickHouse read of the doctor is: session search
+# still answers, and a FAIL makes the doctor's exit code fail a deployment.
+_GRADE_BY_STATUS = {"ok": PASS, "warn": WARN, "fail": WARN}
+_SESSION_SEARCH_READ_S = 10.0  # not a setting: a bound on one diagnostic read, not on serving
+
+
+def _doctor_session_search_checks() -> list[tuple[str, str, str]]:
+    """The `session_search` lines `ops.health` reports, each with its fix: one WARN per
+    gap in past-session search (the extraction worker off, no embedder, old parts
+    without the text indexes, which `scripts/ops/materialize_partitions.py` builds), or
+    one PASS line when there is none."""
+    import asyncio
+
+    from server.core.ch import get_client
+    from server.insights.app.ops import session_search_checks
+
+    async def read() -> list[Any]:
+        client = get_client()
+        try:
+            await connect_declared(client, org_free=reads("loom doctor reads session search"))
+            return await session_search_checks(client)
+        finally:
+            first = sys.exception()
+            try:
+                await disconnect(client)
+            except BaseException:  # keep the diagnostic failure when close also fails
+                if first is None:
+                    raise
+
+    try:
+        checks = asyncio.run(asyncio.wait_for(read(), timeout=_SESSION_SEARCH_READ_S))
+    except Exception as e:  # noqa: BLE001 — a doctor line must never crash the doctor
+        reason = str(e) or f"no answer within {_SESSION_SEARCH_READ_S:g} s"
+        return [("session_search", WARN, f"not checked: {type(e).__name__}: {reason}")]
+    return [
+        (
+            check.name,
+            _GRADE_BY_STATUS[check.status],
+            f"{check.detail} Fix: {check.repair}" if check.repair else check.detail,
+        )
+        for check in checks
+    ]
+
+
 def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
     """The doctor lines that read ClickHouse; skipped (`settings` None) when it
     did not answer."""
@@ -456,6 +501,7 @@ def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
                 "keeper",
                 "replica_consistency",
                 "block_number_columns",
+                "session_search",
             )
         ]
     return [
@@ -465,6 +511,7 @@ def _doctor_ch_read_checks(settings: Any | None) -> list[tuple[str, str, str]]:
         _doctor_keeper_check(settings),
         _doctor_replica_consistency_check(settings),
         _doctor_block_columns_check(settings),
+        *_doctor_session_search_checks(),
     ]
 
 
@@ -780,6 +827,26 @@ def _client_checks(args: argparse.Namespace) -> list[tuple[str, str, str]]:
         return [("client", FAIL, f"client checks crashed: {type(e).__name__}: {e}")]
 
 
+def _without_repeated_problems(
+    checks: list[tuple[str, str, str]], client: list[tuple[str, str, str]]
+) -> list[tuple[str, str, str]]:
+    """The client lines without each `client:server:<code>` whose code the host's own
+    list prints as a `problem:<code>` line graded WARN or FAIL: on the server's host both
+    lists hold it. A host PASS (an `info` there) hides nothing, or a server's warning
+    would be lost. The whole code is compared: a code can hold a colon."""
+    printed = {
+        name.removeprefix("problem:")
+        for name, grade, _ in checks
+        if name.startswith("problem:") and grade in (WARN, FAIL)
+    }
+    return [
+        line
+        for line in client
+        if not line[0].startswith("client:server:")
+        or line[0].removeprefix("client:server:") not in printed
+    ]
+
+
 def _client_machine_grades(
     checks: list[tuple[str, str, str]], client: list[tuple[str, str, str]]
 ) -> list[tuple[str, str, str]]:
@@ -823,6 +890,7 @@ def _cmd_doctor(_args: argparse.Namespace) -> int:
         checks += _stray_org_checks(_args.stray_orgs_budget)
     # The client's side of the same picture, when asked.
     client = _client_checks(_args) if getattr(_args, "client", False) else []
+    client = _without_repeated_problems(checks, client)
     checks = _client_machine_grades(checks, client) + client
     failed = [name for name, grade, _ in checks if grade == FAIL]
     warned = [name for name, grade, _ in checks if grade == WARN]

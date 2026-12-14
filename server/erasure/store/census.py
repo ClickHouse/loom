@@ -600,6 +600,17 @@ _CENSUS: tuple[Substrate, ...] = (
     # keys go whole, so every version counts.
     Substrate("loom.document_parses", UID, "living_documents.delete", "living_documents.delete"),
     Substrate("loom.document_anchors", UID, "living_documents.delete", "living_documents.delete"),
+    # The marks of sections that may be stale: their parts hold declarations (document
+    # text) and commit authors. A user's open keys and episodes go whole; the events hold
+    # no text and go by the user's rows.
+    *(
+        Substrate(table, UID, "living_documents.delete", "living_documents.delete")
+        for table in (
+            "loom.document_open_marks",
+            "loom.document_marks",
+            "loom.document_mark_events",
+        )
+    ),
     # Who uploaded each original: a user's rows go with their originals.
     Substrate("loom.blob_uploads", UID, "documents.tombstone", "documents.tombstone"),
     # Server-side ingestion: an upload names its file and its uploader; a job holds
@@ -1177,7 +1188,7 @@ def census_tables(scope_type: str) -> list[str]:
 # by org; a code link goes with its loom.memory row, and so does an event ref; an upload
 # records who uploaded which original, and a usage event a request's use of a memory,
 # with no content; a document's anchors go with its loom.documents row (and are ordered
-# by code namespace).
+# by code namespace), and so do its mark events (ordered by repository).
 _BESIDE_OTHER_ROWS = frozenset(
     {
         "loom.memory_code_link_queue",
@@ -1187,6 +1198,7 @@ _BESIDE_OTHER_ROWS = frozenset(
         "loom.blob_uploads",
         "loom.memory_usage_events",
         "loom.document_anchors",
+        "loom.document_mark_events",
     }
 )
 

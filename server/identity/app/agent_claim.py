@@ -142,6 +142,10 @@ async def agent_claim(request: Request) -> Response:
     if proven is None:
         return _form(namespace, "That code does not claim this namespace, or it was used.", 400)
     org, code_hash = proven
+    from server.auth import org_connections
+
+    if await org_connections.sso_only(org):  # its people sign in through the org's own IdP
+        return _closed()
     # The namespace's rows are this cell's, so its org is held; checked anyway, so
     # a claim never writes for an org the cell does not hold (no principal: no
     # placement).

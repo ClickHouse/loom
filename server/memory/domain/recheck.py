@@ -28,7 +28,7 @@ from server.memory.domain.temporal_sql import SERVED_STATUSES
 RecheckState = Literal["due", "not_due", "not_set"]
 
 # The migration that adds the two columns: tests/unit/test_memory_recheck.py ties it to the file.
-MIGRATION = 221
+MIGRATION = 224
 
 # The longest cadence a writer may set: ten years.
 MAX_RECHECK_SECONDS = 10 * 365 * 86_400

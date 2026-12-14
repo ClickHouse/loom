@@ -10,11 +10,15 @@ own sets.
 
 A row is only inserted, and a read names memory keys or addresses, the head of the sort
 key. The sets of a key are read as one aggregate per content hash and revision: the
-newest set's columns are taken together, as a tuple, so no read mixes two sets."""
+newest set's columns are taken together, as a tuple, so no read mixes two sets.
+
+Under the Postgres authority the sets live in Postgres alone
+(`server/knowledge/app/suite_stores.py`); `in_slices` and `split_sets` serve its reads
+too."""
 
 from __future__ import annotations
 
-from collections.abc import Collection
+from collections.abc import Awaitable, Callable, Collection
 from typing import Any
 
 from server.core import ch_params
@@ -64,12 +68,12 @@ class GroupBoundError(RuntimeError):
     reads."""
 
 
-async def insert_set(row: dict[str, Any], *, ch: _CHClient | None = None) -> None:
-    """Write one result set, committed before it returns (the answer states it)."""
+async def insert_rows(rows: list[dict[str, Any]], *, ch: _CHClient | None = None) -> None:
+    """Write result sets, committed before it returns (the answer states them)."""
     ch = ch or _default_client()
     await ch.insert(
         "loom.knowledge_suite_results",
-        [row],
+        rows,
         settings={"async_insert": 0, "wait_for_async_insert": 1},
     )
 
@@ -104,6 +108,13 @@ async def sets_for(
             "rev": revision,
         },
     )
+    return split_sets(rows, content_sha256, revision)
+
+
+def split_sets(
+    rows: list[dict[str, Any]], content_sha256: str, revision: int
+) -> tuple[dict[str, Any] | None, bool]:
+    """`sets_for`'s answer from its rows, the asked group's and at most one other."""
     asked = (content_sha256, revision)
     deciding = next(
         (r for r in rows if (r["content_sha256"], int(r["suite_revision"])) == asked), None
@@ -126,22 +137,27 @@ async def newest_counts(
     bound a slice at a time, each under the field limit. A slice with more groups than
     one statement reads is read again in two halves, and one key with more raises: a
     cut read could drop the group that decides a state."""
-    ch = ch or _default_client()
+    client = ch or _default_client()
+
+    async def read(part: list[str], lim: int) -> list[dict[str, Any]]:
+        params = {"org": org, "ns": namespace, "keys": part, "kind": target_kind, "lim": lim}
+        rows: list[dict[str, Any]] = await client.query_all(_COUNTS, params=params)
+        return rows
+
+    return await in_slices(keys, read)
+
+
+async def in_slices(
+    keys: Collection[str], read: Callable[[list[str], int], Awaitable[list[dict[str, Any]]]]
+) -> list[dict[str, Any]]:
+    """`read(slice, limit)` over `keys` a slice at a time, a slice past `_MAX_GROUPS`
+    groups read again in halves, as `newest_counts` reads; also the Postgres read's."""
     out: list[dict[str, Any]] = []
     # The slices still to read, the next one last.
     slices = list(ch_params.chunks(sorted(set(keys))))[::-1]
     while slices:
         part = slices.pop()
-        rows: list[dict[str, Any]] = await ch.query_all(
-            _COUNTS,
-            params={
-                "org": org,
-                "ns": namespace,
-                "keys": part,
-                "kind": target_kind,
-                "lim": _MAX_GROUPS + 1,
-            },
-        )
+        rows = await read(part, _MAX_GROUPS + 1)
         if len(rows) <= _MAX_GROUPS:
             out += rows
         elif len(part) == 1:

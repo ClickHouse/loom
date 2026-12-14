@@ -1,7 +1,8 @@
 """The row a usage credit or a served row lands on, read from the Postgres authority's
 heads (`pg_memory.newest_live_ids`): the newest live head of each asked pair inside the
 reader's scope. A namespace-wide pick reads one entry of `memory_current_newest_live` per
-pair, never a scan of the namespace or of a key's copies."""
+pair, never a scan of the namespace or of a key's copies; without that index it reads the
+key's copies through `memory_current_by_key`."""
 
 from __future__ import annotations
 
@@ -62,6 +63,10 @@ async def _head(
     return str(memory_id)
 
 
+def ids(rows: list[dict[str, Any]]) -> dict[tuple[str, str], str]:
+    return {(r["namespace"], r["memory_key"]): r["memory_id"] for r in rows}
+
+
 async def test_the_newest_live_head_of_each_pair_inside_the_scope(conn: Any) -> None:
     # the newer head commits first, so seq alone would pick the older one
     newest = await _head(conn, "n", ("a", "u2", "s2"), "k", "2026-01-01T11:00:00")
@@ -80,11 +85,11 @@ async def test_the_newest_live_head_of_each_pair_inside_the_scope(conn: Any) -> 
     expired = await _head(
         conn, "n", ("a", "u2", "s6"), "e", "2026-01-01T10:00:00", expires_at="2026-01-01T11:00:00"
     )
-
-    def ids(rows: list[dict[str, Any]]) -> dict[tuple[str, str], str]:
-        return {(r["namespace"], r["memory_key"]): r["memory_id"] for r in rows}
-
-    pairs = [("n", "k"), ("m", "j"), ("n", "t"), ("n", "e")]
+    # a key with only a deleted copy has no row to land on
+    await _head(
+        conn, "n", ("a", "u1", "s1"), "d", "2026-01-01T10:00:00", tombstoned_at="2026-01-01"
+    )
+    pairs = [("n", "k"), ("m", "j"), ("n", "t"), ("n", "e"), ("n", "d")]
     assert ids(await pg_memory.newest_live_ids("o", pairs, scope=WHOLE_NAMESPACE)) == {
         ("n", "k"): newest,
         ("m", "j"): other,
@@ -102,11 +107,15 @@ async def test_the_newest_live_head_of_each_pair_inside_the_scope(conn: Any) -> 
 
 
 async def _scans(
-    conn: Any, sql: str, plan: str, arg_types: str, arg_sql: str
+    conn: Any,
+    sql: str,
+    plan: str,
+    arg_types: str,
+    arg_sql: str,
+    index: str = "memory_current_newest_live",
 ) -> list[dict[str, Any]]:
     """The plan nodes that read `memory_current` when `sql`, prepared with `arg_types`, runs on
-    the SQL literals `arg_sql` under `plan`, checked to be index scans of
-    `memory_current_newest_live`."""
+    the SQL literals `arg_sql` under `plan`, checked to be index scans of `index`."""
     await conn.execute(f"SET plan_cache_mode = {plan}")
     await conn.execute(f"PREPARE q({arg_types}) AS {sql}")
     (plan_json,) = await conn.fetchval(f"EXPLAIN (ANALYZE, FORMAT JSON) EXECUTE q({arg_sql})")
@@ -120,7 +129,8 @@ async def _scans(
         stack.extend(node.get("Plans", []))
     scans = [n for n in nodes if n.get("Relation Name") == "memory_current"]
     assert scans and not [n for n in scans if n["Node Type"] == "Seq Scan"], scans
-    assert {n["Index Name"] for n in nodes if "Index Name" in n} == {"memory_current_newest_live"}
+    assert {n["Index Name"] for n in nodes if "Index Name" in n} == {index}
+    await conn.execute("DEALLOCATE q")
     return scans
 
 
@@ -184,3 +194,32 @@ async def test_a_scoped_pick_passes_newer_copies_on_the_index_alone(
     assert sum(n["Actual Rows"] * n["Actual Loops"] for n in scans) == 1
     # the user and session are checked on the index: no head is read and then dropped
     assert not [n for n in scans if n.get("Rows Removed by Filter")], scans
+
+
+@pytest.mark.parametrize("plan", ["force_custom_plan", "force_generic_plan"])
+async def test_without_the_live_index_the_pick_reads_each_copy_through_the_key_index(
+    conn: Any, plan: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Dropping memory_current_newest_live re-plans the pick onto memory_current_by_key, which
+    reads every copy of each asked key and lands on the same heads."""
+    sent = await _ten_copies_of_each_key(conn, monkeypatch)
+    pairs = [("n", "k1"), ("n", "k2")]
+    picked = ids(await pg_memory.newest_live_ids("o", pairs, scope=WHOLE_NAMESPACE))
+    assert len(picked) == 2
+    tx = conn.transaction()
+    await tx.start()
+    try:
+        await conn.execute("DROP INDEX loom.memory_current_newest_live")
+        assert ids(await pg_memory.newest_live_ids("o", pairs, scope=WHOLE_NAMESPACE)) == picked
+        scans = await _scans(
+            conn,
+            sent[0],
+            plan,
+            "text, text[], text[]",
+            "'o', ARRAY['n', 'n'], ARRAY['k1', 'k2']",
+            index="memory_current_by_key",
+        )
+    finally:
+        await tx.rollback()
+    # the ten copies of each asked key
+    assert sum(n["Actual Rows"] * n["Actual Loops"] for n in scans) == 20

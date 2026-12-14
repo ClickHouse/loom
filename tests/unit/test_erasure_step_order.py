@@ -84,10 +84,16 @@ _CODE_LINKS = (
     (D, "loom._migration_lock"),
 )
 
-# The parse records and anchors, lightweight deletes: a user's by whole key.
+# The parse records, anchors and marks, lightweight deletes: a user's by whole key.
 _LIVING_DOCUMENTS = (
     "living_documents.delete",
-    ((L, "loom.document_parses"), (L, "loom.document_anchors")),
+    (
+        (L, "loom.document_parses"),
+        (L, "loom.document_anchors"),
+        (L, "loom.document_open_marks"),
+        (L, "loom.document_marks"),
+        (L, "loom.document_mark_events"),
+    ),
 )
 
 # The stub answers one namespace that holds sources: its lease taken and released (every

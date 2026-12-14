@@ -277,6 +277,12 @@ Ranking and the excerpt length are in
   text you edited in the file. Delete the session first
   ([`conversation.delete`](../reference/operations/conversation.md#conversationdelete),
   as the writer who imported it or an admin) if you need to load a corrected copy.
+- **A turn whose embed failed is found by its words only.** The import still stores it,
+  and prints `N turn(s) not searchable by meaning (embed failed)` after its summary (and
+  in the line of each session). A session or zip import, or a `.jsonl` file, embeds those
+  turns when you run the same command again within the namespace's retention. A markdown
+  or JSON file goes through `conversation.append`, which does not embed a turn it
+  already stored.
 - **Codex archived sessions are not read.** Codex moves an archived session out of
   `sessions/`; import one with `--file`.
 - **cursor-agent records no time per message.** Its turns start at the time the chat was

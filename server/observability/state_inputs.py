@@ -89,6 +89,10 @@ class StateInputs:
     # (repositories whose memory links trail their indexed head, code namespaces the
     # link pass follows), each None before the first read and with linking off
     code_link_counts: Callable[[], tuple[int | None, int | None]]
+    # (repositories whose document anchors trail their indexed head, repositories whose
+    # last anchor pass failed, the p95 seconds from the index reaching a commit to the
+    # marks it raised), each None before the first read and with the worker off
+    doc_anchor_counts: Callable[[], tuple[int | None, int | None, float | None]]
 
 
 _inputs: StateInputs | None = None

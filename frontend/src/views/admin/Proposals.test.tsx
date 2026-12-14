@@ -946,7 +946,7 @@ describe("ProposalsPanel", () => {
     await open();
     const reason = screen.getByRole("textbox", { name: "Reason for rejecting" });
     expect(reason).toHaveAccessibleDescription(
-      "Optional. Kept on the rejected fact. A rejection cannot be undone: the fact has to be proposed again.",
+      "Optional. Kept on the rejected fact. This tab cannot undo a rejection: an API call puts a rejected fact back in the queue.",
     );
     expect(reason).toHaveAttribute("maxlength", "512");
     await userEvent.type(reason, "  Out of date ");
@@ -1308,7 +1308,7 @@ describe("a batch of proposals", () => {
     expect(item(dialog, "standup_time")).toHaveTextContent("bob@example.com");
     expect(within(dialog).queryByText("rollback_rule")).toBeNull();
     expect(
-      within(dialog).getByText("A rejection cannot be undone: a rejected fact has to be proposed again."),
+      within(dialog).getByText("This tab cannot undo a rejection: an API call puts a rejected fact back in the queue."),
     ).toBeInTheDocument();
     const reason = within(dialog).getByRole("textbox", { name: "Reason for rejecting" });
     expect(reason).toHaveAccessibleDescription("Optional. Kept on each rejected fact.");
@@ -3510,6 +3510,57 @@ describe("the session memories waiting for the caller's review", () => {
     expect(said(item(accept, CAPTURE.memory_key))).toEqual(lines);
   });
 
+  it("says which keeps record a memory as the keeper's decision, in its review and the plan", async () => {
+    // Fails when a keep that turns the assistant's words, or an idea nobody decided, into the
+    // person's decision says nothing of it, or when a keep that records no such thing (a
+    // session memory a user said, or any keep where the namespace is not the caller's own)
+    // says it does.
+    const DECIDES = "Keeping this records it as your decision.";
+    const undecided: MemoryProposal = { ...CAPTURE, stage: "undecided", said_by: "user" };
+    const assistantSaid: MemoryProposal = {
+      ...CAPTURE,
+      memory_id: "c2",
+      memory_key: "lint_rule",
+      content_sha256: "e".repeat(64),
+      stage: "decided",
+      said_by: "assistant",
+    };
+    const userSaid: MemoryProposal = {
+      ...CAPTURE,
+      memory_id: "c3",
+      memory_key: "ci_cache",
+      content_sha256: "d".repeat(64),
+      stage: "decided",
+      said_by: "user",
+    };
+    ownIs(true);
+    await show([undecided, assistantSaid, userSaid]);
+    let dialog = await open(undecided.memory_key);
+    expect(within(dialog).getByText(DECIDES)).toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
+    dialog = await open(userSaid.memory_key);
+    expect(within(dialog).queryByText(DECIDES)).toBeNull();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
+
+    await pick(undecided.memory_key, assistantSaid.memory_key, userSaid.memory_key);
+    await userEvent.click(screen.getByRole("button", { name: "Keep…" }));
+    const keep = await screen.findByRole("dialog", { name: "Keep memories" });
+    await within(keep).findAllByText("The complete proposal text");
+    expect(within(item(keep, undecided.memory_key)).getByText(DECIDES)).toBeInTheDocument();
+    expect(within(item(keep, assistantSaid.memory_key)).getByText(DECIDES)).toBeInTheDocument();
+    expect(within(item(keep, userSaid.memory_key)).queryByText(DECIDES)).toBeNull();
+    cleanup();
+    window.history.replaceState(null, "", HOME);
+
+    // Where the namespace is not the caller's own, a keep leaves who said it as it is.
+    ownIs(false);
+    await show([undecided]);
+    dialog = await open(undecided.memory_key);
+    expect(within(dialog).queryByText(DECIDES)).toBeNull();
+  });
+
   it("marks a proposal in the accept plan by the memories an accept flags", async () => {
     // Fails when the plan reads `conflict_with` where the server counted what an accept
     // flags: a peer that retired since is flagged by nothing.
@@ -3597,5 +3648,69 @@ describe("the session memories waiting for the caller's review", () => {
     await userEvent.click(screen.getByRole("button", { name: "Load more" }));
     await screen.findAllByText(next.memory_key);
     expect(vi.mocked(api.listProposals).mock.calls[1][1]).toMatchObject({ mine: true, cursor: "c1" });
+  });
+});
+
+describe("an undecided proposal's labels", () => {
+  // The server's legend for a page whose proposals carry both labels.
+  const LEGEND =
+    "undecided: put forward, never decided; said=assistant: said by the assistant, adopted by no user turn; lines marked undecided are not rules: ask the user before acting on one.";
+  const rowOf = (key: string) => screen.getByRole("button", { name: key }).closest("tr") as HTMLElement;
+
+  it("labels each undecided row and its review, and says once under the list what the labels mean", async () => {
+    // Fails when a proposal nobody decided reads like any other, when said=assistant shows on
+    // a row a user said or on a decided row, or when the legend is missing or repeated.
+    const assistant: MemoryProposal = { ...P, stage: "undecided", said_by: "assistant" };
+    const user: MemoryProposal = { ...SECOND, stage: "undecided", said_by: "user" };
+    const decided: MemoryProposal = { ...THIRD, stage: "decided", said_by: "assistant" };
+    listed = [assistant, user, decided];
+    vi.mocked(api.listProposals).mockResolvedValueOnce({ proposals: listed, total: 3, legend: LEGEND });
+    render(<ProposalsPanel />);
+    await screen.findAllByText(P.memory_key);
+
+    expect(within(rowOf(P.memory_key)).getByText("Undecided")).toBeInTheDocument();
+    expect(within(rowOf(P.memory_key)).getByText("said=assistant")).toBeInTheDocument();
+    expect(within(rowOf(SECOND.memory_key)).getByText("Undecided")).toBeInTheDocument();
+    expect(within(rowOf(SECOND.memory_key)).queryByText("said=assistant")).toBeNull();
+    expect(within(rowOf(THIRD.memory_key)).queryByText(/Undecided|said=assistant/)).toBeNull();
+    expect(screen.getAllByText(LEGEND)).toHaveLength(1);
+    expect(screen.getByRole("table", { name: "Proposals" })).not.toHaveTextContent(LEGEND);
+    expect(await axeViolations(rowOf(P.memory_key))).toEqual([]);
+
+    let dialog = await open();
+    expect(within(fact(dialog, "Stage")).getByText("Undecided")).toBeInTheDocument();
+    expect(within(fact(dialog, "Stage")).getByText("said=assistant")).toBeInTheDocument();
+    await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(dialog).not.toBeInTheDocument());
+    dialog = await open(THIRD.memory_key);
+    expect(within(dialog).queryByText("Stage", { selector: "dt" })).toBeNull();
+  });
+
+  it("a page with no label, and a server a release behind, show no label and no legend", async () => {
+    // Fails when a legend shows over rows that carry no label.
+    await show([P, SECOND]);
+    expect(screen.queryByText("Undecided")).toBeNull();
+    expect(screen.queryByText(/never decided/)).toBeNull();
+  });
+
+  it("Load more joins the next page's legend to the list's, each part once", async () => {
+    // Fails when a later page's legend replaces the one the rows above need, or repeats it.
+    const first: MemoryProposal = { ...P, stage: "undecided", said_by: "user" };
+    const later: MemoryProposal = { ...SECOND, stage: "undecided", said_by: "assistant" };
+    const firstLegend =
+      "undecided: put forward, never decided; lines marked undecided are not rules: ask the user before acting on one.";
+    listed = [first, later];
+    vi.mocked(api.listProposals)
+      .mockResolvedValueOnce({ proposals: [first], total: 2, next_cursor: "c1", legend: firstLegend })
+      .mockResolvedValueOnce({ proposals: [later], total: 1, legend: LEGEND });
+    render(<ProposalsPanel />);
+    expect(await screen.findByText(firstLegend)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Load more" }));
+    await screen.findAllByText(SECOND.memory_key);
+    expect(
+      screen.getByText(
+        "undecided: put forward, never decided; lines marked undecided are not rules: ask the user before acting on one; said=assistant: said by the assistant, adopted by no user turn.",
+      ),
+    ).toBeInTheDocument();
   });
 });

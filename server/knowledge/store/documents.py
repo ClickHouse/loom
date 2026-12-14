@@ -20,7 +20,8 @@ from pydantic import BaseModel, ConfigDict
 from server.core.ch import own_write_reads, plain_reads, sequential_reads
 from server.core.errors import BackendUnavailableError
 from server.core.hashing import hash_text, sha256_document_text
-from server.core.repo_base import _CHClient, _default_client
+from server.core.key_range import after_key_params, after_key_sql
+from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.core.rmt_carry import register
 from server.core.tag_sql import TagFilter, tag_where
 from server.knowledge.domain import list_order
@@ -1422,9 +1423,7 @@ class OlderNotRetired(BackendUnavailableError):
     published, and the old one serves beside it until the retirement runs again (a
     repeat of the write, or the delivery worker under the Postgres authority). Or of
     the write's own, which it retires where it finds a newer tombstone once its row is
-    in: a write that retires no older version (an add, a load without `replace`, under
-    the ClickHouse authority) stores a further version beside the first when repeated.
-    `cause` is the error."""
+    in. `cause` is the error."""
 
     def __init__(self, cause: Exception) -> None:
         super().__init__(
@@ -1526,3 +1525,92 @@ async def agent_opens(
             "uris": source_uris,
         },
     )
+
+
+async def document_orgs(*, ch: _CHClient | None = None) -> list[str]:
+    """Every org with a row in loom.documents, tombstones included: the LowCardinality
+    org column only, no FINAL."""
+    rows = await (ch or _default_client()).query_all(
+        "SELECT DISTINCT org FROM loom.documents ORDER BY org LIMIT 100000", {}
+    )
+    return [str(r["org"]) for r in rows]
+
+
+class ReconcileRow(TypedDict):
+    """A document as the anchor reconcile pages it: no text, the text's size."""
+
+    namespace: str
+    source_uri: str
+    version: int
+    revision: int
+    content_sha256: str
+    tags: list[str]
+    actor: str
+    superseded_at: datetime | None
+    content_bytes: int
+
+
+_RECONCILE_COLUMNS = (
+    "namespace, source_uri, version, revision, content_sha256, tags, actor, superseded_at,"
+    " content.size AS content_bytes"
+)
+
+
+async def reconcile_page(
+    org: str,
+    after: tuple[str, str] | None,
+    *,
+    batch: int,
+    namespaces: Sequence[str] | None = None,
+    ch: _CHClient | None = None,
+) -> list[ReconcileRow]:
+    """Up to `batch` of the org's documents (of `namespaces` only, when given),
+    tombstones included, in (namespace, source_uri) order after `after`. `content.size`
+    reads the text's size stream, never the text: under FINAL `length(content)` would
+    read every document's text."""
+    since = (
+        f" AND {after_key_sql(('namespace', 'source_uri'), ('String', 'String'))}" if after else ""
+    )
+    if namespaces is not None:
+        since += " AND namespace IN {nss:Array(String)}"
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT {_RECONCILE_COLUMNS} FROM loom.documents FINAL WHERE org = {{org:String}}{since}"
+        " ORDER BY namespace, source_uri LIMIT {batch:UInt32}",
+        {
+            "org": org,
+            "batch": int(batch),
+            "nss": list(namespaces or ()),
+            **after_key_params(after or ()),
+        },
+    )
+    return [cast(ReconcileRow, r) for r in rows]
+
+
+async def reconcile_rows(
+    org: str, keys: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
+) -> list[ReconcileRow]:
+    """`reconcile_page`'s rows of the documents `keys`, tombstones included, in key order:
+    the keys are bound a slice at a time (a probe's are wider than one form field)."""
+    wanted = sorted(set(keys))
+    rows = await query_all_sliced(
+        ch or _default_client(),
+        f"SELECT {_RECONCILE_COLUMNS} FROM loom.documents FINAL WHERE org = {{org:String}}"
+        " AND (namespace, source_uri) IN {keys:Array(Tuple(String, String))}"
+        " ORDER BY namespace, source_uri LIMIT {n:UInt32}",
+        {"org": org, "keys": wanted, "n": len(wanted)},
+        "keys",
+    )
+    return [cast(ReconcileRow, r) for r in rows]
+
+
+async def written_since(
+    org: str, version: int, *, limit: int, ch: _CHClient | None = None
+) -> list[tuple[str, str, int]]:
+    """(namespace, source_uri, version) of the org's rows written past `version`, oldest
+    first, at most `limit`: candidate keys (no FINAL)."""
+    rows = await (ch or _default_client()).query_all(
+        "SELECT namespace, source_uri, version FROM loom.documents"
+        " WHERE org = {org:String} AND version > {v:UInt64} ORDER BY version LIMIT {lim:UInt32}",
+        {"org": org, "v": int(version), "lim": int(limit)},
+    )
+    return [(str(r["namespace"]), str(r["source_uri"]), int(r["version"])) for r in rows]

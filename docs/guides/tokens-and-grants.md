@@ -769,10 +769,10 @@ another org grants nothing there.
 ## Act for a service's end users
 
 A service in front of Loom, whose users have no Loom account, signs a short-lived RS256
-token per request for the user it serves. Register it in
-`LOOM_JWT_END_USER_ISSUERS_JSON`, under its issuer: the orgs it may sign for (exact names
-or `prefix*`, never `*`) and where its keys come from, a `jwks_url` (https, fetched at
-boot and every `LOOM_JWT_END_USER_JWKS_REFRESH_SECONDS`) or `keys` by `kid`:
+token per request for the user it serves. Register it in `LOOM_JWT_END_USER_ISSUERS_JSON`,
+under its issuer: the orgs it may sign for (exact names or `prefix*`, never `*`) and where
+its keys come from, a `jwks_url` (https, fetched at first use and again past
+`LOOM_JWT_END_USER_JWKS_REFRESH_SECONDS`) or `keys` by `kid`:
 
 ```bash
 LOOM_JWT_END_USER_ISSUERS_JSON='{"chat-app": {"orgs": ["acme", "team-*"], "jwks_url": "https://chat.example.com/.well-known/jwks.json"}}'

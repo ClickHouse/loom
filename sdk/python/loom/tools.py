@@ -77,7 +77,11 @@ _RECALL_HIT_FIELDS = (
     "source",
     "parent_memory_key",
     "derived_from",
+    "event",
 )
+# Who said a memory and its stage ride only on an undecided one, the one that asks something
+# of the reader, as on MCP (server/transport/lean_results.py).
+_UNDECIDED_HIT_FIELDS = ("said_by", "stage")
 
 LOOM_TOOL_SPECS: tuple[dict[str, Any], ...] = (
     {
@@ -129,7 +133,10 @@ LOOM_TOOL_SPECS: tuple[dict[str, Any], ...] = (
             "call before answering anything the user may have told you earlier. A result too long "
             "to return leaves out its lowest-ranked memories and counts them in omitted. "
             "Respect abstention, below_threshold, code_state and provenance; verified requires attestation. "
-            "retrieval_risk and retrieval_confidence apply only to non-governed hits."
+            "retrieval_risk and retrieval_confidence apply only to non-governed hits. "
+            "A memory with stage undecided was put forward and never decided: ask the user before acting on it. "
+            "A memory with an event names as unfinished a PR or issue that has since merged or closed: "
+            "ask the user before relying on it, and never change one whose event.writer is set."
         ),
         "parameters": {
             "type": "object",
@@ -453,6 +460,7 @@ class AgentTools:
                 "memories": [
                     {
                         **{k: h[k] for k in _RECALL_HIT_FIELDS if k in h},
+                        **_undecided_label(h),
                         "memory_key": h.get("memory_key"),
                         "content": h.get("content_excerpt"),
                         "similarity": round(float(h.get("similarity") or 0.0), 3),
@@ -491,6 +499,13 @@ class AgentTools:
             r = await call("working_memory.append", {"addition": _str(a, "addition")})
             return {"noted": True, "version": r.get("version"), "fill_ratio": r.get("fill_ratio")}
         raise LoomError(f"unknown tool {name}")
+
+
+def _undecided_label(hit: Mapping[str, Any]) -> dict[str, Any]:
+    """`said_by` and `stage` of an undecided hit; nothing for any other."""
+    if hit.get("stage") != "undecided":
+        return {}
+    return {k: hit[k] for k in _UNDECIDED_HIT_FIELDS if k in hit}
 
 
 def _parse_args(args: str | Mapping[str, Any] | None) -> dict[str, Any]:

@@ -1126,11 +1126,12 @@ export interface LoginResponse {
   expires_at: string | null;
 }
 
-export async function loginWithPassword(identifier: string, password: string): Promise<LoginResponse> {
+/** `org`: the org whose account signs in; empty for the org host's, else the default org. */
+export async function loginWithPassword(identifier: string, password: string, org = ""): Promise<LoginResponse> {
   const r = await fetch("/v1/auth/login", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ identifier, password }),
+    body: JSON.stringify(org ? { identifier, password, org } : { identifier, password }),
     signal: boundedSignal(),
   });
   if (!r.ok) throw await apiErrorFromResponse(r);

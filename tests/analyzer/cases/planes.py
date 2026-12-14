@@ -2607,6 +2607,24 @@ async def _suite_drafts(ch: RecordingCH, c: dict[str, Any]) -> None:
     await suite_drafts.pending_ids(ORG, NS, "billing", ids, ch=ch)
 
 
+async def _suite_copies(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The reads of the boot's copy of a ClickHouse-only deployment's suite rows into
+    Postgres: the namespaces that hold one, and a page of a namespace's rows."""
+    from server.knowledge.store import suite_copies
+
+    await suite_copies.namespaces(("", ""), ch=ch)
+    await suite_copies.namespaces((ORG, NS), ch=ch)
+    at = _dt.datetime(2026, 1, 1)
+    after = {
+        "loom.knowledge_suites": ("billing", 3),
+        "loom.knowledge_suite_results": ("billing/refunds", "billing", at),
+        "loom.knowledge_suite_drafts": ("billing", "draft-0123456789ab", at),
+    }
+    for table in suite_copies.TABLES:
+        await suite_copies.page(table, ORG, NS, None, ch=ch)
+        await suite_copies.page(table, ORG, NS, after[table], ch=ch)
+
+
 def cases() -> list[Case]:
     out = [
         Case(
@@ -3061,6 +3079,7 @@ def cases() -> list[Case]:
         Case("regression_suites", "server.knowledge.store.suites", _regression_suites, {}),
         Case("suite_results", "server.knowledge.store.suite_results", _suite_results, {}),
         Case("suite_drafts", "server.knowledge.store.suite_drafts", _suite_drafts, {}),
+        Case("suite_copies", "server.knowledge.store.suite_copies", _suite_copies, {}),
         Case("ledger_repos", "server.insights.store.audit", _ledgers, {"filters": (False, True)}),
         Case(
             "plane_services",

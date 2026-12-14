@@ -536,7 +536,9 @@ class MemorySearchHit:
     session_id: str = ""
     speaker: str = ""
     about_other: bool = False
-    # The source roles in the content and whether the row records a decision.
+    # Who said it (`user`, `assistant`, `mixed`, or "" from the source_role tags), and its
+    # stage: `undecided` for an idea put forward and never decided, `decided` for any other
+    # coding capture or decision, "" otherwise.
     said_by: str = field(default="", kw_only=True)
     stage: str = field(default="", kw_only=True)
     # The day (YYYY-MM-DD) of the newest user correction that says this revision is wrong,
@@ -1994,10 +1996,18 @@ class MemoryClient:
 
         At least one of `query` / `since` / `until` / `thread` is required
         (server refuses an unscoped read with 400 RECALL_REQUIRES_FILTER).
-        `match="all"` needs every query token in a turn; `"any"` admits a
-        turn carrying any of them, ranked by how many. `order="auto"` is
-        relevance with a query and newest-first without one; newest-first
-        pages by `cursor`, relevance by `offset`.
+        The query is matched as lowercased words of 3 or more characters,
+        stop words dropped, so a query of short words alone is unscoped too.
+        `match="all"` needs every query word in a turn; `"any"` admits a
+        turn carrying any of them. Relevance is BM25 over the kept turns.
+        `order="auto"` is relevance with a query and newest-first without
+        one; newest-first pages by `cursor`, relevance by `offset`.
+
+        A turn several extraction windows kept is one row. Only turns inside
+        the namespace's retention window are read, and in a namespace that
+        is not the caller's own and does not record conversations, only the
+        caller's own sessions. Agents on MCP read the same turns through
+        `conversation.search` or `loom_search`; this op is not on MCP.
 
         Returns `{"turns": [...], "total_matched": int, "has_more": bool,
         "next_cursor": str, "next_offset": int, ...}`.

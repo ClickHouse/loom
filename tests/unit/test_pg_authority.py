@@ -7048,7 +7048,7 @@ async def test_a_commit_owes_the_retirement_from_the_head_it_locks(
             if "loom.memory_refusals" in sql:
                 return []
             if "loom.memory_current c" in sql:
-                return [{**row, "row": pg_memory.encode_row(head)}]
+                return [{**head, "content_sha256": "", "row": pg_memory.encode_row(head)}]
             return [{"org": "o", "scope": "n", "generation": 5}]
 
         async def fetchval(self, sql: str, *args: Any) -> bool:

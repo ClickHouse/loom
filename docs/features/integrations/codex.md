@@ -91,14 +91,11 @@ http_headers_helper = '''node -e "const f=require('fs'),p=require('path');if(pro
 [mcp_servers.loom.tools.loom_code_read]
 output_token_limit = 25000
 
-[mcp_servers.loom.tools.loom_code_rename_plan]
-output_token_limit = 25000
-
 [mcp_servers.loom.tools.loom_op]
 output_token_limit = 25000
 ```
 
-Without the three `tools` tables, Codex cuts a long reply of those tools to its default
+Without the `tools` tables, Codex cuts a long reply of those tools to its default
 output limit.
 
 Codex runs the helper through `sh -c` on macOS and Linux and through `cmd.exe` on

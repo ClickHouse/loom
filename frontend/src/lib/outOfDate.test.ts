@@ -1,10 +1,10 @@
 import { describe, expect, it } from "vitest";
 import type { EventRef, MemoryDetail } from "../api";
 import type { EventCoverage, MemoryHealth } from "../api/maintenance";
+import { eventPhrase } from "./eventPhrase";
 import {
   coverageLine,
   coverageTip,
-  eventPhrase,
   NO_EVENT_REFS,
   OUT_OF_DATE_UNREAD,
   outOfDateChip,

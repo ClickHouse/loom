@@ -36,6 +36,7 @@ from typing import Any
 from server.cli._client import (
     AGENT_SOURCE,
     CONFIG_SOURCE,
+    DEFAULT_BASE_URL,
     agent_mode,
     jwt_claims,
     loom_config,
@@ -149,6 +150,29 @@ def session_gap_checks(health: dict[str, Any]) -> list[Check]:
     if health.get("fake_embedding") is True:
         gaps.append(GAP_NO_EMBEDDER)
     return [("client:session_search", WARN, gap) for gap in gaps]
+
+
+def server_warning_checks(health: dict[str, Any]) -> list[Check]:
+    """The problems of the server's `/v1/health` body that the `client:server` line does
+    not name, one `client:server:<code>` WARN line each, in the body's order, with the
+    server's own fix: every `warn`, and an `error` that does not degrade `status`
+    (`NOT_DEPLOYMENT_FAULTS`), which the host doctor grades WARN too. An entry without a
+    `code` and a `message`, both text, gives no line."""
+    from server.observability.problems import NOT_DEPLOYMENT_FAULTS
+
+    problems = health.get("problems")
+    checks: list[Check] = []
+    for p in problems if isinstance(problems, list) else []:
+        if not isinstance(p, dict):
+            continue
+        code, message, fix = p.get("code"), p.get("message"), p.get("fix")
+        if not (isinstance(code, str) and code and isinstance(message, str) and message):
+            continue
+        severity = p.get("severity")
+        if severity == "warn" or (severity == "error" and code in NOT_DEPLOYMENT_FAULTS):
+            detail = f"{message} Fix: {fix}" if isinstance(fix, str) and fix else message
+            checks.append((f"client:server:{code}", WARN, detail))
+    return checks
 
 
 _ON_WORDS = frozenset({"on", "true", "1", "yes"})
@@ -772,23 +796,53 @@ def codex_checks(
     if not (home / ".codex").is_dir():
         return []
     out: list[Check] = []
-    text = _read(cfg)
+    try:
+        config = tomllib.loads(_read(cfg))
+    except tomllib.TOMLDecodeError as e:
+        # tomllib reads TOML 1.0 and Codex reads 1.1 too, so a file only this parser
+        # refuses can still work: the checks are skipped, not failed.
+        return [
+            (
+                "client:codex:config",
+                WARN,
+                f"~/.codex/config.toml does not parse as TOML 1.0 ({e}), so the Codex "
+                "checks are skipped. Fix: if `codex mcp list` fails on it too, correct "
+                "that line.",
+            )
+        ]
+    # With the `loom` marketplace added (a deployment's own included), the
+    # plugin add alone installs or turns on the plugin; a cached copy outlives
+    # `codex plugin marketplace remove`, so it is no sign of one.
+    marketplace = _codex_has_loom(config, "marketplaces")
+    marketplace_step = "" if marketplace else "codex plugin marketplace add ClickHouse/loom && "
+    plugin = codex_plugin_enabled(config) and any(
+        p.is_dir() for p in _codex_plugin_cache(home).glob("*")
+    )
     env = dict(os.environ if env is None else env)
-    plugin_url = codex_plugin_mcp_url(home, text)
-    if re.search(r"^\[mcp_servers\.[^\]]+\]", text, re.M) and _same_server(
-        _toml_url(text), base_url
-    ):
+    plugin_url = codex_plugin_mcp_url(home, config)
+    # Codex starts each [mcp_servers.*] entry not marked `enabled = false` on its own,
+    # so any of them that reaches this server serves it, with its own bearer variable.
+    here = [
+        (name, e)
+        for name, e in _object(config, "mcp_servers").items()
+        if isinstance(e, dict) and _same_server(str(e.get("url") or ""), base_url)
+    ]
+    name, entry = next(((n, e) for n, e in here if e.get("enabled") is not False), ("", None))
+    # A disabled `loom` first: it is the one that replaces the plugin's entry.
+    offs = [n for n, e in here if e.get("enabled") is False]
+    off = "loom" if "loom" in offs else next(iter(offs), "")
+    if entry is not None:
         out.append(
             (
                 "client:codex:mcp",
                 PASS,
-                f"[mcp_servers] in ~/.codex/config.toml points at {base_url}",
+                f"[mcp_servers.{name}] in ~/.codex/config.toml points at {base_url}",
             )
         )
         # Codex reads the bearer from the variable the entry NAMES, in the
         # shell Codex starts from.
-        var = _toml_str(text, "bearer_token_env_var")
-        if var:
+        var = entry.get("bearer_token_env_var")
+        if isinstance(var, str) and var:
             value = env.get(var, "").strip()
             if not value:
                 out.append(
@@ -824,19 +878,38 @@ def codex_checks(
                 "resolved by its header helper from `client:token`).",
             )
         )
+    elif off and (off == "loom" or not plugin):
+        # Checked after the plugin: beside a plugin that serves this server, an entry
+        # turned off is harmless. Beside an enabled plugin, only `loom` replaces the
+        # plugin's entry, so turning on another name would list every tool twice: that
+        # case takes the override fix below.
+        out.append(
+            (
+                "client:codex:mcp",
+                WARN,
+                f"[mcp_servers.{off}] in ~/.codex/config.toml points at {base_url} but is "
+                "marked `enabled = false`, so Codex does not start it. Fix: set "
+                "`enabled = true` or delete the `enabled` key.",
+            )
+        )
     else:
+        # The plugin add helps only where the plugin it turns on reaches base_url: an
+        # enabled one's URL is the one found wrong, an [mcp_servers.loom] entry
+        # replaces the plugin's, and the plugin from ClickHouse/loom (the one the add
+        # brings when no other `loom` marketplace is added) uses DEFAULT_BASE_URL.
+        # Another marketplace's URL is unknown, so the add is offered there.
+        ours = not marketplace or _codex_marketplace_is_ours(config)
+        reaches = not ours or _same_server(DEFAULT_BASE_URL, base_url)
+        offer = not plugin and not _codex_has_loom(config, "mcp_servers") and reaches
+        add = f"`{marketplace_step}codex plugin add loom@loom`, or " if offer else ""
         out.append(
             (
                 "client:codex:mcp",
                 WARN,
                 f"neither an enabled loom plugin MCP entry nor a [mcp_servers.*] entry "
-                f"points at {base_url}. Fix: enable `loom@loom`, or configure "
-                "[mcp_servers.loom] for a different server.",
+                f"points at {base_url}. Fix: {add}configure [mcp_servers.loom] for {base_url}.",
             )
         )
-    plugin = codex_plugin_enabled(text) and any(
-        p.is_dir() for p in _codex_plugin_cache(home).glob("*")
-    )
     out.append(
         ("client:codex:plugin", PASS, "the loom plugin (hooks + skills) is present")
         if plugin
@@ -844,30 +917,38 @@ def codex_checks(
             "client:codex:plugin",
             WARN,
             "the loom plugin is not installed or enabled: no hooks, no primer, no capture. "
-            "Fix: `codex plugin marketplace add ClickHouse/loom && codex plugin add loom@loom`.",
+            f"Fix: `{marketplace_step}codex plugin add loom@loom`.",
         )
     )
     return out
 
 
-def codex_plugin_enabled(config_text: str) -> bool:
-    try:
-        config = tomllib.loads(config_text)
-        plugins = config.get("plugins", {})
-        entry = plugins.get("loom@loom", {}) if isinstance(plugins, dict) else {}
-        return isinstance(entry, dict) and entry.get("enabled") is True
-    except tomllib.TOMLDecodeError:
+def _codex_has_loom(config: dict[str, Any], table: str) -> bool:
+    """Whether `table` (`marketplaces`, `mcp_servers`) has a `loom` entry."""
+    return "loom" in _object(config, table)
+
+
+def _codex_marketplace_is_ours(config: dict[str, Any]) -> bool:
+    """Whether the added `loom` marketplace comes from ClickHouse/loom: the
+    `owner/name` given, or the git URL Codex records for it."""
+    source = _object(_object(config, "marketplaces"), "loom").get("source")
+    if not isinstance(source, str):
         return False
+    name = source.strip().lower().removesuffix("/").removesuffix(".git")
+    return name.removeprefix("https://github.com/") == "clickhouse/loom"
 
 
-def codex_plugin_mcp_url(home: Path, config_text: str) -> str:
+def codex_plugin_enabled(config: dict[str, Any]) -> bool:
+    return _object(_object(config, "plugins"), "loom@loom").get("enabled") is True
+
+
+def codex_plugin_mcp_url(home: Path, config: dict[str, Any]) -> str:
     """Codex mounts a plugin's .mcp.json only while that plugin is enabled."""
-    if not codex_plugin_enabled(config_text):
+    if not codex_plugin_enabled(config):
         return ""
-    config = tomllib.loads(config_text)
     # An explicit entry replaces the bundled entry, including when it points
     # at another server. The caller checks that entry separately.
-    if "loom" in config.get("mcp_servers", {}):
+    if _codex_has_loom(config, "mcp_servers"):
         return ""
     cache = _codex_plugin_cache(home)
     versions = sorted(
@@ -956,11 +1037,6 @@ def _bearer_from_headers(headers: Any) -> str:
             m = re.match(r"^\s*Bearer\s+(\S+)\s*$", v, re.I)
             return m.group(1) if m else ""
     return ""
-
-
-def _toml_str(text: str, key: str) -> str:
-    m = re.search(rf'^\s*{re.escape(key)}\s*=\s*"([^"]*)"', text, re.M)
-    return m.group(1) if m else ""
 
 
 # The hook bounds derive from a measured round trip; these env values
@@ -1334,14 +1410,17 @@ def _claude_install(endpoint: str) -> str:
 
 
 def _claude_reinstall(plugin_id: str, endpoint: str = "<endpoint>") -> str:
-    """The command that replaces `plugin_id`. Installing `clickhouse-loom@loom`
-    beside a `loom@loom` that still loads runs both, so the old id is removed first, and a
-    marketplace cloned before it listed `clickhouse-loom` is refreshed. Options
-    are stored per plugin id, so `server_url` is given again."""
+    """The fix text that replaces `plugin_id`: the command, then the options to
+    give again. Installing `clickhouse-loom@loom` beside a `loom@loom` that
+    still loads runs both, so the old id is removed first, and a marketplace
+    cloned before it listed `clickhouse-loom` is refreshed. The uninstall
+    deletes the plugin's options, its token included, so `server_url` is given
+    again and so is each other option that was set."""
     return (
         "`claude plugin marketplace update loom && claude plugin uninstall "
         f"{plugin_id} && claude plugin install clickhouse-loom@loom "
-        f'--config "server_url={endpoint}"`'
+        f'--config "server_url={endpoint}"`, with a `--config` for each other option '
+        "that was set, `token=…` too if one was set"
     )
 
 
@@ -1376,7 +1455,10 @@ def node_checks(home: Path, env: dict[str, str], project: Path | None = None) ->
     cached = [p for p in _codex_plugin_cache(home).glob("*") if p.is_dir()]
     launched = [p for p in cached if (p / "bin" / "loom-node").is_file()]
     codex = max(launched or cached, key=lambda p: _plugin_version(p.name), default=None)
-    enabled = codex_plugin_enabled(_read(home / ".codex" / "config.toml"))
+    try:
+        enabled = codex_plugin_enabled(tomllib.loads(_read(home / ".codex" / "config.toml")))
+    except tomllib.TOMLDecodeError:  # codex_checks reports it
+        enabled = False
     # On Windows, Codex runs hooks and the helper through cmd.exe, not the launcher.
     if codex is not None and enabled and not WINDOWS:
         out.append(_codex_node_check(env, codex))
@@ -1554,9 +1636,9 @@ def client_checks(
     tmp: Path | None = None,
     now: float | None = None,
 ) -> list[Check]:
-    """Every client-side line, in reading order: server, token, auth,
-    namespace, the two clients' wiring, the hooks' Node, stranded captures,
-    the native memory beside Loom."""
+    """Every client-side line, in reading order: server and the warnings it
+    reports, token, auth, namespace, the two clients' wiring, the hooks' Node,
+    stranded captures, the native memory beside Loom."""
     home = home or Path.home()
     env = dict(os.environ if env is None else env)
     tmp = tmp or Path(env.get("TMPDIR") or "/tmp")
@@ -1568,6 +1650,7 @@ def client_checks(
     checks: list[Check] = []
     server, health = server_check(base_url, url_src, get_json)
     checks.append(server)
+    checks.extend(server_warning_checks(health))
     checks.extend(session_gap_checks(health))
     agent = agent_mode(env)
     checks.append(token_check(token, tok_src, claims, now, base_url, agent=agent))
@@ -1647,11 +1730,6 @@ def _read(p: Path) -> str:
 def _mentions(p: Path, *needles: str) -> bool:
     text = _read(p)
     return any(n in text for n in needles)
-
-
-def _toml_url(text: str) -> str:
-    m = re.search(r'^\s*url\s*=\s*"([^"]+)"', text, re.M)
-    return m.group(1) if m else ""
 
 
 def _same_server(url: str, base_url: str) -> bool:
