@@ -38,6 +38,12 @@ type AnalysisColumn = wire.AnalysisColumn
 // AnchorOut is a model used by Loom operations.
 type AnchorOut = wire.AnchorOut
 
+// AnchorStateCount is a model used by Loom operations.
+type AnchorStateCount = wire.AnchorStateCount
+
+// AnchorTotals is a model used by Loom operations.
+type AnchorTotals = wire.AnchorTotals
+
 // AnchorWarningOut is a model used by Loom operations.
 type AnchorWarningOut = wire.AnchorWarningOut
 
@@ -2477,6 +2483,9 @@ type MarkOut = wire.MarkOut
 // MarkRef is a model used by Loom operations.
 type MarkRef = wire.MarkRef
 
+// MarkTrendDay is a model used by Loom operations.
+type MarkTrendDay = wire.MarkTrendDay
+
 // MemoryAgentsListInput is the request to memory.agents_list.
 type MemoryAgentsListInput = wire.MemoryAgentsListInput
 
@@ -3962,6 +3971,9 @@ type RelatedGrepEvidence = wire.RelatedGrepEvidence
 // ReplacedMemory is a model used by Loom operations.
 type ReplacedMemory = wire.ReplacedMemory
 
+// RepoAnchorTotals is a model used by Loom operations.
+type RepoAnchorTotals = wire.RepoAnchorTotals
+
 // RepoGroup is a model used by Loom operations.
 type RepoGroup = wire.RepoGroup
 
@@ -3970,6 +3982,12 @@ type ReportCoverage = wire.ReportCoverage
 
 // RepositoryDocumentsOut is a model used by Loom operations.
 type RepositoryDocumentsOut = wire.RepositoryDocumentsOut
+
+// Requirement is a model used by Loom operations.
+type Requirement = wire.Requirement
+
+// RequirementView is a model used by Loom operations.
+type RequirementView = wire.RequirementView
 
 // ResourceIdentity is a model used by Loom operations.
 type ResourceIdentity = wire.ResourceIdentity
@@ -4093,6 +4111,9 @@ type RunRevisionRunsRevision = wire.RunRevisionRunsRevision
 
 // RunRow is a model used by Loom operations.
 type RunRow = wire.RunRow
+
+// RunSummary is a model used by Loom operations.
+type RunSummary = wire.RunSummary
 
 // SQLAccessGrant is a model used by Loom operations.
 type SQLAccessGrant = wire.SQLAccessGrant

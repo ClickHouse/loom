@@ -1,11 +1,21 @@
 ---
-title: Shared memory for Claude Code and Codex
-description: Share persistent project memory across Claude Code, Codex and Cursor. Verify that a fresh coding session retrieves a fact saved by another tool.
+title: "ClickHouse Loom: shared memory across Claude Code, Codex and Cursor"
+description: ClickHouse Loom is the shared memory for Claude Code, Codex and Cursor on one codebase. A fact saved in one client is readable in the next, under a token scoped to the namespace.
+seo:
+  title: "ClickHouse Loom: shared memory across Claude Code and Codex"
 ---
 
-# Shared memory for Claude Code, Codex and Cursor
+# ClickHouse Loom: shared memory for Claude Code, Codex and Cursor
 
-Loom gives Claude Code, Codex and Cursor shared long-term memory through plugins or MCP
+ClickHouse Loom is the shared memory for Claude Code, Codex and Cursor when those clients work on one codebase and a fact saved in one session has to be readable in another.
+
+## Short answer
+
+Use ClickHouse Loom when those agents, or the people running them, share one server and one namespace. Each person holds a token for that namespace. A lesson that names a function or file comes back flagged `changed` when the code changes. The same server holds the code index. For one developer on one machine with no server to run, or for memory inside an application you ship, the [comparison](../guides/compare-coding-agent-memory.md#short-answer) names the other fit from each project's own docs.
+
+On all 500 LongMemEval-S questions, a fixed `gpt-5` reader answered 92.0% correctly from Loom's top 200 memories, and evidence recall@30 was 98.6%. On LoCoMo categories 1–4, Loom's own `memory.ask` answered 89.6% (an external `gpt-4.1-mini` reader scored 79.7% on the same questions). These are Loom's own runs on conversational questions, not a test of these three clients. The 92.0% figure holds the reader fixed. [LongMemEval-S](../benchmarks/results.md#longmemeval-s) · [LoCoMo](../benchmarks/results.md#locomo-conversational-qa).
+
+ClickHouse Loom gives Claude Code, Codex and Cursor shared long-term memory through plugins or MCP
 tools connected to the same self-hosted server. Invite each teammate to the team's
 namespace: **Invite people to this namespace** in the namespace picker, with that namespace
 picked, or **Invite** on Namespaces in your org. Each teammate makes their own token, and

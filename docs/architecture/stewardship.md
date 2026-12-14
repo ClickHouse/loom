@@ -328,16 +328,20 @@ and `counts.nobody_to_act`): the list and the pass share one derivation.
 Work that waits for a decision is counted beside the items, in the brief's `waiting`
 map, zeros included:
 
-| Key                     | Counts                                                                       | Posts a reminder    |
-| ----------------------- | ---------------------------------------------------------------------------- | ------------------- |
-| `proposals_pending`     | The namespace's pending proposals, as `curator.status` counts them.          | Never by itself.    |
-| `proposals_oldest_days` | The whole days the oldest pending proposal has waited, by the store's clock. | At 14 days or more. |
-| `reports_open`          | The open [problem reports](../features/knowledge.md) of the three kinds.     | At one or more.     |
-| `drafts_pending`        | The pending definition drafts and the curator's drafted answers.             | At one or more.     |
+| Key                          | Counts                                                                                                                    | Posts a reminder    |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------------------- | ------------------- |
+| `proposals_pending`          | The namespace's pending proposals, as `curator.status` counts them.                                                       | Never by itself.    |
+| `proposals_oldest_days`      | The whole days the oldest pending proposal has waited, by the store's clock.                                              | At 14 days or more. |
+| `reports_open`               | The open [problem reports](../features/knowledge.md) of the three kinds.                                                  | At one or more.     |
+| `drafts_pending`             | The pending definition drafts and the curator's drafted answers.                                                          | At one or more.     |
+| `stale_sections`             | The open marks on the namespace's document sections ([stale documents](../features/living-documents.md#the-stale-list)).  | Never by itself.    |
+| `stale_sections_oldest_days` | The whole days since the oldest of them opened a part that is not back to the text the section was written against, or 0. | At 14 days or more. |
 
 A queue in daily use always holds some proposal, so the number of pending proposals
 is shown and causes no post; the oldest one causes a post once it has waited the 14
-days a review is due in.
+days a review is due in. Open marks are counted the same way: the number holds moved
+code and labelled body changes too, so the objective words it as "3 document sections to
+recheck (oldest 15 days)", and only the age of the oldest mark that alarms causes a post.
 
 Three more keys come from the newest row of
 [the finding counts](curator.md#the-finding-counts) the curator's scheduled pass stored

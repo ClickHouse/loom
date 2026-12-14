@@ -27,8 +27,9 @@ lands on another replica than the last write still reads it.
 
 from __future__ import annotations
 
+import asyncio
 from collections import Counter
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
@@ -38,6 +39,7 @@ from server.auth.single_user import acting_subject, single_user_person
 from server.core import pg
 from server.core.ch import get_client, own_write_reads
 from server.core.datetimes import as_aware_utc, naive_utc_now, to_naive_utc
+from server.core.error_summary import error_summary
 from server.core.errors import (
     AuthInsufficientError,
     LoomServerError,
@@ -51,7 +53,7 @@ from server.identity.app import scim_groups
 from server.identity.app.direct_roles import direct_roles
 from server.identity.app.reviewers import person
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
-from server.knowledge.app import document_reads
+from server.knowledge.app import document_reads, marks_read
 from server.memory.api.models_crud import MemoryVerifyInput
 from server.memory.api.models_stewardship import (
     StewardshipAssignInput,
@@ -75,6 +77,7 @@ from server.memory.domain import trust
 from server.memory.store import pg_memory
 from server.memory.store import stewardship as store
 from server.memory.store.reads import live_revisions
+from server.observability import degradations
 from server.operations.base import Role
 from server.operations.read_projection import project_rows
 
@@ -297,11 +300,13 @@ def _item(
     standing: _Standing,
     fallback: str,
     now: datetime,
+    open_marks: Mapping[str, int] | None,
 ) -> StewardshipItem:
     """The target as every op serves it. An item not under stewardship and the
     namespace row have no state. The namespace row's steward is the fallback itself; an
     item not under stewardship names nobody responsible, because its steward's standing
-    is not read."""
+    is not read. `open_marks` counts the open marks of document targets by address; None
+    when they could not be read."""
     kind, key, agent = target
     steward, days = assignment.steward, assignment.review_every_days
     under = head is not None and days > 0
@@ -330,7 +335,25 @@ def _item(
         rewritten_since_review=(
             head is not None and under and rules.rewritten_since(kind, head, review)
         ),
+        open_marks=open_marks.get(key, 0)
+        if kind == "document" and open_marks is not None
+        else None,
     )
+
+
+async def _open_marks(
+    org: str, namespace: str, targets: Sequence[_Target]
+) -> dict[str, int] | None:
+    """The open marks of each document target by address; None, with a note, when they
+    could not be read."""
+    documents = [key for kind, key, _ in targets if kind == "document"]
+    if not documents:
+        return {}
+    try:
+        return await marks_read.open_counts(org, namespace, documents)
+    except Exception as e:  # noqa: BLE001 — a count must not sink the stewardship list or the reminder
+        degradations.partial("stewardship", "open_marks_unread", error_summary(e))
+        return None
 
 
 @dataclass(frozen=True)
@@ -365,10 +388,21 @@ async def attention(org: str, namespace: str, now: datetime) -> Attention:
     targets: list[_Target] = [
         (r["target_kind"], str(r["target_key"]), str(r["agent"])) for r in listed
     ]
-    heads = await _heads(org, namespace, targets)
+    heads, counts = await asyncio.gather(
+        _heads(org, namespace, targets), _open_marks(org, namespace, targets)
+    )
     standing = await _standing(org, namespace, [fallback, *(str(r["steward"]) for r in listed)])
     items = tuple(
-        _item(target, _assignment(r), _newest_review(r), heads[target], standing, fallback, now)
+        _item(
+            target,
+            _assignment(r),
+            _newest_review(r),
+            heads[target],
+            standing,
+            fallback,
+            now,
+            counts,
+        )
         for r, target in zip(listed, targets, strict=True)
     )
     return Attention(
@@ -411,7 +445,7 @@ async def handle_stewardship_list(input: StewardshipListInput) -> StewardshipLis
     org, ns = input.org, input.namespace
     derived = await listed_attention(org, ns, naive_utc_now())
     items = derived.items
-    mine = await _caller_spellings(org) if input.mine else frozenset()
+    mine = await caller_spellings(org) if input.mine else frozenset()
     matched = sorted((i for i in items if _matches(i, input, mine)), key=listing_key)
     return StewardshipListOutput(
         items=project_rows(matched[: input.limit], StewardshipItem, input.fields, always=_ALWAYS),
@@ -432,10 +466,17 @@ def _matches(item: StewardshipItem, input: StewardshipListInput, mine: frozenset
         return False
     if input.problems_only and item.problem is None:
         return False
-    return not input.mine or item.responsible in mine
+    return not input.mine or is_mine(item, mine)
 
 
-async def _caller_spellings(org: str) -> frozenset[str]:
+def is_mine(item: StewardshipItem, spellings: frozenset[str]) -> bool:
+    """Whether the item is the caller's to act on: the account that should act is one of
+    the caller's `spellings` (`caller_spellings`). The one meaning of `mine`, for
+    stewardship.list and knowledge.list."""
+    return item.responsible in spellings
+
+
+async def caller_spellings(org: str) -> frozenset[str]:
     """The caller's subject (`acting_subject`) and its other spellings, lower-cased;
     empty for a caller with none."""
     subject = acting_subject()
@@ -459,12 +500,21 @@ async def _read_target(org: str, namespace: str, target: _Target) -> Stewardship
         return StewardshipGetOutput(found=False)
     fallback = _fallback(rows)
     reviews = [_event_review(r) for r in own if r["event"] == "review"]
-    head = None
-    if target[0] != "namespace":
-        head = (await _heads(org, namespace, [target]))[target]
+    # A namespace target has no head and no marks: each read answers {} without a query.
+    heads, counts = await asyncio.gather(
+        _heads(org, namespace, [target]), _open_marks(org, namespace, [target])
+    )
+    head = heads.get(target)
     standing = await _standing(org, namespace, [assigned.steward, fallback])
     item = _item(
-        target, assigned, reviews[0] if reviews else None, head, standing, fallback, naive_utc_now()
+        target,
+        assigned,
+        reviews[0] if reviews else None,
+        head,
+        standing,
+        fallback,
+        naive_utc_now(),
+        counts,
     )
     live = head.content_sha256 if head is not None and head.unavailable is None else ""
     return StewardshipGetOutput(
@@ -673,8 +723,10 @@ async def handle_stewardship_review(input: StewardshipReviewInput) -> Stewardshi
     if live.unavailable is not None:
         raise ValidationError(_UNAVAILABLE.format(key=key))
     fallback = _fallback(rows)
-    # Read before the writes: the answer needs it, and no read follows the insert.
-    standing = await _standing(org, ns, [assigned.steward, fallback])
+    # Read before the writes: the answer needs them, and no read follows the insert.
+    standing, counts = await asyncio.gather(
+        _standing(org, ns, [assigned.steward, fallback]), _open_marks(org, ns, [target])
+    )
     # A document's review stores the revision it read; a memory has none.
     revision = -1
     if target[0] == "document":
@@ -695,7 +747,7 @@ async def handle_stewardship_review(input: StewardshipReviewInput) -> Stewardshi
     # document's head), at the version that holds it and, for a document, the revision
     # the row stores, so the item answered never reads as rewritten since this review.
     head = rules.Head(content_sha256=review.sha256, version=version, revision=live.revision)
-    item = _item(target, assigned, review, head, standing, fallback, naive_utc_now())
+    item = _item(target, assigned, review, head, standing, fallback, naive_utc_now(), counts)
     await store.insert_event(
         store.review_row(
             org,

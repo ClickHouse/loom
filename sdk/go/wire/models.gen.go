@@ -124,6 +124,22 @@ type AnchorOut struct {
 	CheckedCommit  *string `json:"checked_commit,omitempty"`
 }
 
+// AnchorStateCount is a model used by Loom operations.
+type AnchorStateCount struct {
+	State    string `json:"state"`
+	Channel  string `json:"channel"`
+	Anchors  int64  `json:"anchors"`
+	Tracking int64  `json:"tracking"`
+}
+
+// AnchorTotals is a model used by Loom operations.
+type AnchorTotals struct {
+	AnchoredDocuments Optional[int64]     `json:"anchored_documents,omitempty"`
+	Anchors           *[]AnchorStateCount `json:"anchors,omitempty"`
+	OpenMarks         Optional[int64]     `json:"open_marks,omitempty"`
+	OpenMarksByState  *map[string]int64   `json:"open_marks_by_state,omitempty"`
+}
+
 // AnchorWarningOut is a model used by Loom operations.
 type AnchorWarningOut struct {
 	Code     string          `json:"code"`
@@ -6881,6 +6897,8 @@ type InspectDocument struct {
 	DeletedAt        Optional[string]             `json:"deleted_at,omitempty"`
 	StaleHistory     Optional[[]MarkOut]          `json:"stale_history,omitempty"`
 	StaleHistoryMore *bool                        `json:"stale_history_more,omitempty"`
+	Anchors          Optional[[]AnchorOut]        `json:"anchors,omitempty"`
+	Marks            Optional[[]MarkOut]          `json:"marks,omitempty"`
 }
 
 // InspectRow is a model used by Loom operations.
@@ -7890,6 +7908,8 @@ type KnowledgeInspectOutput struct {
 	Extraction     ExtractionTotals        `json:"extraction"`
 	IngestFindings *[]IngestFinding        `json:"ingest_findings,omitempty"`
 	MemoryFindings *[]MemoryFindingRef     `json:"memory_findings,omitempty"`
+	Anchors        *AnchorTotals           `json:"anchors,omitempty"`
+	Repositories   *[]RepoAnchorTotals     `json:"repositories,omitempty"`
 	Skipped        *[]string               `json:"skipped,omitempty"`
 }
 
@@ -7912,6 +7932,11 @@ type KnowledgeListEntry struct {
 	SourceModifiedAt Optional[string]            `json:"source_modified_at,omitempty"`
 	AnchorWarnings   *int64                      `json:"anchor_warnings,omitempty"`
 	Properties       Optional[map[string]string] `json:"properties,omitempty"`
+	TextOwner        Optional[TextOwner]         `json:"text_owner,omitempty"`
+	Marks            *[]MarkOut                  `json:"marks,omitempty"`
+	TracksCodeIn     *[]string                   `json:"tracks_code_in,omitempty"`
+	Steward          Optional[string]            `json:"steward,omitempty"`
+	Responsible      Optional[string]            `json:"responsible,omitempty"`
 }
 
 // KnowledgeListInput is the request to knowledge.list.
@@ -7932,6 +7957,9 @@ type KnowledgeListInput struct {
 	Cursor            Optional[string]   `json:"cursor,omitempty"`
 	Delimiter         Optional[string]   `json:"delimiter,omitempty"`
 	Fields            Optional[[]string] `json:"fields,omitempty"`
+	Stale             *bool              `json:"stale,omitempty"`
+	Repo              *string            `json:"repo,omitempty"`
+	Mine              *bool              `json:"mine,omitempty"`
 }
 
 // KnowledgeListOutput is the response from knowledge.list.
@@ -7943,6 +7971,8 @@ type KnowledgeListOutput struct {
 	Rows        []KnowledgeListEntry `json:"rows"`
 	Prefixes    *[]DirectoryPrefix   `json:"prefixes,omitempty"`
 	NextCursor  Optional[string]     `json:"next_cursor,omitempty"`
+	Checked     *[]CheckStateOut     `json:"checked,omitempty"`
+	MineNote    *string              `json:"mine_note,omitempty"`
 }
 
 // KnowledgeLiveHit is a model used by Loom operations.
@@ -9667,6 +9697,14 @@ type MarkRef struct {
 	Section string    `json:"section"`
 	Cause   string    `json:"cause"`
 	Parts   *[]string `json:"parts,omitempty"`
+}
+
+// MarkTrendDay is a model used by Loom operations.
+type MarkTrendDay struct {
+	Day     string `json:"day"`
+	Open    int64  `json:"open"`
+	Raised  int64  `json:"raised"`
+	Cleared int64  `json:"cleared"`
 }
 
 // MemoryAgentsListInput is the request to memory.agents_list.
@@ -15924,6 +15962,14 @@ type ReplacedMemory struct {
 	KeptTags      *[]string `json:"kept_tags,omitempty"`
 }
 
+// RepoAnchorTotals is a model used by Loom operations.
+type RepoAnchorTotals struct {
+	Repo      string          `json:"repo"`
+	Checked   CheckStateOut   `json:"checked"`
+	OpenMarks *int64          `json:"open_marks,omitempty"`
+	Trend     *[]MarkTrendDay `json:"trend,omitempty"`
+}
+
 // RepoGroup is a model used by Loom operations.
 type RepoGroup struct {
 	RepoGroup     string    `json:"repo_group"`
@@ -15955,6 +16001,19 @@ type RepositoryDocumentsOut struct {
 	AgentNote string `json:"agent_note"`
 }
 
+// Requirement is a model used by Loom operations.
+type Requirement struct {
+	ID   string  `json:"id"`
+	Text *string `json:"text,omitempty"`
+}
+
+// RequirementView is a model used by Loom operations.
+type RequirementView struct {
+	ID      string  `json:"id"`
+	Text    *string `json:"text,omitempty"`
+	Covered *bool   `json:"covered,omitempty"`
+}
+
 // ResourceIdentity is a model used by Loom operations.
 type ResourceIdentity struct {
 	Type string `json:"type"`
@@ -15979,6 +16038,7 @@ type RunBeginInput struct {
 	Metadata        *map[string]json.RawMessage `json:"metadata,omitempty"`
 	BudgetUsd       *float64                    `json:"budget_usd,omitempty"`
 	BudgetSeconds   *int64                      `json:"budget_seconds,omitempty"`
+	Requirements    *[]Requirement              `json:"requirements,omitempty"`
 }
 
 // RunBeginOutput is the response from run.begin.
@@ -16133,6 +16193,7 @@ type RunCompleteInput struct {
 	Metadata          *map[string]json.RawMessage `json:"metadata,omitempty"`
 	Reflection        Optional[RunReflection]     `json:"reflection,omitempty"`
 	Retain            *string                     `json:"retain,omitempty"`
+	Summary           Optional[RunSummary]        `json:"summary,omitempty"`
 }
 
 // RunCompleteOutput is the response from run.complete.
@@ -16168,21 +16229,24 @@ type RunGetInput struct {
 
 // RunGetOutput is the response from run.get.
 type RunGetOutput struct {
-	IgnoredArgs     *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean      *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored        *bool              `json:"mirrored,omitempty"`
-	Degraded        *[]string          `json:"degraded,omitempty"`
-	Found           bool               `json:"found"`
-	Run             Optional[RunRow]   `json:"run,omitempty"`
-	Recalled        *int64             `json:"recalled,omitempty"`
-	RecalledKeys    *[]string          `json:"recalled_keys,omitempty"`
-	MemoriesWritten *[]string          `json:"memories_written,omitempty"`
-	Observations    *int64             `json:"observations,omitempty"`
-	Turns           *int64             `json:"turns,omitempty"`
-	UnpricedTurns   *int64             `json:"unpriced_turns,omitempty"`
-	CostUsd         *float64           `json:"cost_usd,omitempty"`
-	ElapsedSeconds  *int64             `json:"elapsed_seconds,omitempty"`
-	OverBudget      *[]string          `json:"over_budget,omitempty"`
+	IgnoredArgs     *[]string            `json:"ignored_args,omitempty"`
+	DidYouMean      *map[string]string   `json:"did_you_mean,omitempty"`
+	Mirrored        *bool                `json:"mirrored,omitempty"`
+	Degraded        *[]string            `json:"degraded,omitempty"`
+	Found           bool                 `json:"found"`
+	Run             Optional[RunRow]     `json:"run,omitempty"`
+	Recalled        *int64               `json:"recalled,omitempty"`
+	RecalledKeys    *[]string            `json:"recalled_keys,omitempty"`
+	MemoriesWritten *[]string            `json:"memories_written,omitempty"`
+	Observations    *int64               `json:"observations,omitempty"`
+	Turns           *int64               `json:"turns,omitempty"`
+	UnpricedTurns   *int64               `json:"unpriced_turns,omitempty"`
+	CostUsd         *float64             `json:"cost_usd,omitempty"`
+	ElapsedSeconds  *int64               `json:"elapsed_seconds,omitempty"`
+	OverBudget      *[]string            `json:"over_budget,omitempty"`
+	Summary         Optional[RunSummary] `json:"summary,omitempty"`
+	Requirements    *[]RequirementView   `json:"requirements,omitempty"`
+	Decisions       *[]DecisionRow       `json:"decisions,omitempty"`
 }
 
 // RunGradeInput is the request to run.grade.
@@ -16486,6 +16550,12 @@ type RunRow struct {
 	Metadata        *map[string]json.RawMessage `json:"metadata,omitempty"`
 	BudgetUsd       *float64                    `json:"budget_usd,omitempty"`
 	BudgetSeconds   *int64                      `json:"budget_seconds,omitempty"`
+}
+
+// RunSummary is a model used by Loom operations.
+type RunSummary struct {
+	Done    *string   `json:"done,omitempty"`
+	Dropped *[]string `json:"dropped,omitempty"`
 }
 
 // SQLAccessGrant is a model used by Loom operations.
@@ -17636,6 +17706,7 @@ type StewardshipItem struct {
 	NextReviewAt         Optional[string]            `json:"next_review_at,omitempty"`
 	LastReview           Optional[StewardshipReview] `json:"last_review,omitempty"`
 	RewrittenSinceReview *bool                       `json:"rewritten_since_review,omitempty"`
+	OpenMarks            Optional[int64]             `json:"open_marks,omitempty"`
 }
 
 // StewardshipListInput is the request to stewardship.list.

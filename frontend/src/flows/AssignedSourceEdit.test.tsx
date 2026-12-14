@@ -287,7 +287,7 @@ describe("AssignedSourceEditDialog", () => {
     open();
     await review();
     expect(screen.getByRole("status")).toHaveTextContent(
-      "This source no longer exists. Close this and assign it again with `loom knowledge source assign`.",
+      "This source no longer exists. Close this and assign it again from Add a source.",
     );
     expect(screen.getByRole("status")).not.toHaveTextContent(EVERYONE);
     expect(button("Save")).toBeDisabled();
@@ -405,7 +405,7 @@ describe("AssignedSourceEditDialog", () => {
   });
 
   // Fails when a server that knows no preview is asked to save, or the list keeps the item.
-  it("an unknown preview operation says nothing was written and offers no save", async () => {
+  it("an unknown preview operation says the server is a release behind and offers no save", async () => {
     serve({
       preview: () => {
         throw new ApiError({ status: 404, message: "Not Found" });
@@ -415,7 +415,9 @@ describe("AssignedSourceEditDialog", () => {
     await type("page-2\npage-3");
     fireEvent.click(button("Review"));
     expect(
-      await screen.findByText("This server cannot preview an assignment. Nothing was written."),
+      await screen.findByText(
+        "This server is a release behind and cannot take an assignment yet. Try again after the upgrade. Nothing was saved.",
+      ),
     ).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
     expect(button("Review")).toBeDisabled();
@@ -423,6 +425,25 @@ describe("AssignedSourceEditDialog", () => {
     expect(onUnserved).toHaveBeenCalledTimes(1);
     expect(onSaved).not.toHaveBeenCalled();
     expect(sent(ASSIGN)).toEqual([]);
+  });
+
+  // Fails when the server's answer that the namespace is missing is read as a server that
+  // knows no preview: the list would stop offering the dialog, with a sentence that is false.
+  it("a review answered that the place is missing is a refusal, not a release behind", async () => {
+    const missing = "namespace 'docs' not found";
+    serve({
+      preview: () => {
+        throw new ApiError({ status: 404, code: "RESOURCE_NOT_FOUND", message: missing });
+      },
+    });
+    const { onUnserved } = open();
+    await type("page-2\npage-3");
+    fireEvent.click(button("Review"));
+    expect(await screen.findByRole("alert")).toHaveTextContent(missing);
+    expect(screen.queryByText(/release behind/)).toBeNull();
+    expect(button("Save")).toBeDisabled();
+    expect(button("Review")).toBeEnabled();
+    expect(onUnserved).not.toHaveBeenCalled();
   });
 
   // Fails when a refusal loses what was typed, or the dialog words it in place of the server.

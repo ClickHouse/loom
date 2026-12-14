@@ -421,3 +421,26 @@ async def covering_candidates(
             },
         )
     )
+
+
+async def totals(
+    org: str, namespace: str, code_namespaces: Sequence[str], *, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """The live anchors of the namespace's documents in `code_namespaces` ('' for those
+    that found no repository) by state and channel, with how many track code and how many
+    documents hold them, and one row more (`rolled` = 1) over all of them."""
+    if not code_namespaces:
+        return []
+    return await (ch or _default_client()).query_all(
+        f"""
+        SELECT toString(state) AS state, toString(channel) AS channel,
+               count() AS anchors, countIf(tracks = 1) AS tracking,
+               uniqExact(source_uri) AS documents, grouping(state, channel) AS rolled
+        FROM {TABLE} FINAL
+        WHERE org = {{org:String}} AND code_namespace IN {{cns:Array(String)}}
+          AND namespace = {{ns:String}} AND tombstoned_at IS NULL
+        GROUP BY GROUPING SETS ((state, channel), ())
+        LIMIT 64
+        """,
+        {"org": org, "ns": namespace, "cns": sorted(set(code_namespaces))},
+    )

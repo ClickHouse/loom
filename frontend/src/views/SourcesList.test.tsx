@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen, waitFor, within } from "../test/rtl";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { ConfirmViewport } from "../components/ConfirmDialog";
@@ -656,7 +656,9 @@ describe("SourcesList", () => {
     await userEvent.type(await within(dialog).findByRole("textbox", { name: "Documents" }), "{Enter}page-2");
     await userEvent.click(within(dialog).getByRole("button", { name: "Review" }));
     expect(
-      await within(dialog).findByText("This server cannot preview an assignment. Nothing was written."),
+      await within(dialog).findByText(
+        "This server is a release behind and cannot take an assignment yet. Try again after the upgrade. Nothing was saved.",
+      ),
     ).toBeInTheDocument();
     expect(within(dialog).queryByRole("button", { name: "Save" })).toBeNull();
     await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
@@ -2571,6 +2573,75 @@ describe("SourcesList", () => {
     const { addTo, added } = library({ enabled: false, policy: "collection_wide" });
     await addTo("Team library");
     expect(added()).toEqual({ message: "Added design-docs", action: undefined });
+  });
+
+  const ASSIGNED_TOAST = "Assigned notes to sa:fleet:scout. It imports at the worker's next turn.";
+
+  /** In the open add dialog: chooses the worker subject's connection, fills its form,
+   *  reviews and saves, and waits for the dialog to close. */
+  async function assign() {
+    sources.previewAssignment.mockResolvedValue({ ...NOTES_PREVIEW, created: true, item_count: 1 });
+    sources.assignSource.mockResolvedValue({
+      name: "notes",
+      source_id: NOTES_PREVIEW.source_id,
+      created: true,
+      changed: true,
+    });
+    await userEvent.click(await screen.findByRole("radio", { name: "A worker subject's connection" }));
+    await screen.findByLabelText("Worker subject");
+    // One input event a field: each typed key would draw the dialog again.
+    const fields: [string | RegExp, string][] = [
+      [/^Name/, "notes"],
+      ["Worker subject", "sa:fleet:scout"],
+      ["Reader", "wiki_pages"],
+      ["Connection reference", "conn-7"],
+      ["Generation", "3"],
+      ["Profile digest", "ab".repeat(32)],
+      ["Items", "page-1"],
+    ];
+    for (const [label, value] of fields) fireEvent.change(screen.getByLabelText(label), { target: { value } });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Review" })).toBeEnabled());
+    await userEvent.click(screen.getByRole("button", { name: "Review" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Save" })).toBeEnabled());
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+  }
+
+  // Fails when a saved assignment leaves the list as it was, or leaves the focus on the
+  // button that opened the dialog, away from the row that appeared.
+  it("an assignment saved here reads the list again and puts the focus on the new row's name", async () => {
+    // A service account has no connected account of its own: the form opens on a shared credential.
+    useStore.setState({
+      whoami: { authenticated: true, subject: "sa:loader", org: "acme", roles: ["admin"], is_service_account: true },
+    });
+    sources.listKnowledgeSources.mockReset();
+    sources.listKnowledgeSources
+      .mockResolvedValueOnce({ enabled: true, sources: [] })
+      .mockResolvedValue({ enabled: true, sources: [LISTED.sources[0]!, ASSIGNED_NOTES] });
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    await userEvent.click(await screen.findByRole("button", { name: "Add a source" }));
+    await assign();
+    expect(sources.assignSource.mock.calls.map(([id]) => id)).toEqual([{ org: "acme", namespace: "docs" }]);
+    expect(toast).toHaveBeenCalledWith(ASSIGNED_TOAST, "ok");
+    await waitFor(() => expect(sources.listKnowledgeSources).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(screen.getByRole("button", { name: "notes" })).toHaveFocus());
+  });
+
+  // Fails when a source assigned in another collection makes the list in view read again,
+  // or moves the focus to a row that is not the new source's.
+  it("an assignment saved to another place leaves this list alone", async () => {
+    const { listed } = library();
+    await userEvent.click(await screen.findByRole("button", { name: "Add a source" }));
+    await userEvent.click(await screen.findByRole("button", { name: /Destination/ }));
+    const research = () =>
+      [...document.querySelectorAll<HTMLElement>("[cui-select-item]")].find((i) => i.textContent === "Research");
+    await waitFor(() => expect(research()).toBeTruthy());
+    await userEvent.click(research() as HTMLElement);
+    await assign();
+    expect(sources.assignSource.mock.calls.map(([id]) => id.namespace)).toEqual(["col-research"]);
+    expect(toast).toHaveBeenCalledWith(ASSIGNED_TOAST, "ok");
+    await waitFor(() => expect(screen.getByRole("button", { name: "Add a source" })).toHaveFocus());
+    expect(listed("col-team")).toBe(1);
   });
 });
 

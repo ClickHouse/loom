@@ -2,10 +2,11 @@
 `take_ordered`, server/core/lease_writes.py `fenced_many`).
 
 A deletion takes its scopes' gates, then every stripe in one sorted order, holding what
-it has while it waits; a publisher takes the stripes its rows hash to. These cases run
-against a ClickHouse with Keeper: deletions under publisher load, the two builds of
-a rolling upgrade against each other, and a deletion that meets a stripe left to expire.
-Each case uses an organization of its own and deletes its lease names at the end.
+it has while it waits; a publisher takes one free stripe of each of its scopes, and none
+while a deletion holds the scope's gate. These cases run against a ClickHouse with
+Keeper: publishers below and above a scope's 32 stripes, deletions under that load, the
+two builds of a rolling upgrade against each other, and a stripe left to expire. Each
+case uses an organization of its own and deletes its lease names at the end.
 """
 
 from __future__ import annotations
@@ -16,6 +17,7 @@ import json
 import logging
 import time
 import uuid
+from collections import Counter
 from collections.abc import AsyncIterator, Mapping, Sequence
 from contextlib import AbstractAsyncContextManager
 from typing import Any
@@ -24,7 +26,7 @@ import pytest
 import pytest_asyncio
 
 from server.core import lease_writes, leases
-from server.core.ch import CHClient, write_limit_s
+from server.core.ch import CHClient, set_query_tag, write_limit_s
 from server.memory.store import refusals, write_fence
 from server.memory.store.rows import identity_key
 
@@ -33,6 +35,18 @@ pytestmark = pytest.mark.usefixtures("ch_target_required")
 _NAMESPACES = [f"ns{n}" for n in range(8)]
 _DELETE = f"ALTER TABLE {leases.LOCK_TABLE} DELETE WHERE name IN {{names:Array(String)}}"
 _HELD = f"SELECT name FROM {leases.LOCK_TABLE} WHERE name IN {{names:Array(String)}}"
+
+# The lease statements of the requests tagged `tag`: those that finished, and the strict
+# inserts that found a key another holder took since their read ("Node exists").
+_LOCK_STATEMENTS = """
+SELECT countIf(type = 'QueryFinish') AS finished,
+       countIf(type != 'QueryFinish' AND exception_code = 999) AS raced
+FROM system.query_log
+WHERE event_date >= yesterday()
+  AND type IN ('QueryFinish', 'ExceptionBeforeStart', 'ExceptionWhileProcessing')
+  AND log_comment LIKE {tag:String}
+  AND position(query, '_migration_lock') > 0
+"""
 
 Interval = tuple[float, float]
 
@@ -89,6 +103,30 @@ async def _hold(fence: AbstractAsyncContextManager[Any], hold_s: float) -> Inter
         return admitted, time.monotonic()
 
 
+async def _publisher(
+    ch: CHClient,
+    org: str,
+    task: int,
+    calls: int,
+    published: list[tuple[str, Interval]],
+    stagger_s: float = 0.02,
+) -> None:
+    """`calls` publications of 36 rows at user '-', each in the next namespace, each
+    block 0.2 s long; task `i` starts at `i * stagger_s`, so they do not all read at once."""
+    await asyncio.sleep(task * stagger_s)
+    for call in range(calls):
+        ns = _NAMESPACES[(task + call) % len(_NAMESPACES)]
+        rows = _rows(org, ns, f"t{task}c{call}", 36)
+        published.append((ns, await _hold(refusals.publication(ch, rows), 0.2)))
+
+
+async def _at_half_second(fence: AbstractAsyncContextManager[Any]) -> tuple[float, Interval]:
+    """A deletion asked for at 0.5 s: when it was asked for, and when its block ran."""
+    await asyncio.sleep(0.5)
+    started = time.monotonic()
+    return started, await _hold(fence, 0.05)
+
+
 def _drain(ch: CHClient, org: str, ns: str, wait_s: float) -> AbstractAsyncContextManager[Any]:
     """A namespace erasure's drain, as `erasure.store.refusals._drain` takes it."""
     fence = refusals.erasure_fence(org, "namespace", ns)
@@ -130,36 +168,94 @@ def _previous_fence_names(rows: Sequence[Mapping[str, Any]]) -> list[str]:
 
 
 @pytest.mark.asyncio
-async def test_deletions_under_publisher_load_hold_their_scopes_alone(ch: CHClient) -> None:
-    """12 publishers of 36 rows each at user '-' over 8 namespaces; at 0.5 s a drain of
-    ns0 and a forget in ns1. Each deletion finishes within 2 s, and no publication of its
-    namespace runs while it holds its fences."""
+async def test_publications_below_saturation_do_not_wait_for_each_other(ch: CHClient) -> None:
+    """12 publishers of 5 publications each hold at most 12 of a scope's 32 stripes, so
+    none finds a scope full: all 60 finish in under half their serialized 12 s. Each
+    takes one read, one insert and one release; two picks of one stripe cost the loser a
+    release and a read more, and are rare among 20 free stripes or more."""
+    org = _org()
+    tag = f"test.fence_admission {org}"
+    published: list[tuple[str, Interval]] = []
+    try:
+        started = time.monotonic()
+        set_query_tag(tag)
+        try:
+            await asyncio.gather(*(_publisher(ch, org, task, 5, published) for task in range(12)))
+        finally:
+            set_query_tag("")
+        assert time.monotonic() - started < 6.0
+        assert len(published) == 60
+        assert await _held_names(ch, _scope_names(org)) == []
+    finally:
+        await _delete(ch, _scope_names(org))
+    await ch.execute("SYSTEM FLUSH LOGS query_log")
+    counts = await ch.query_one(_LOCK_STATEMENTS, {"tag": f"{tag}%"})
+    assert counts is not None
+    finished, raced = int(counts["finished"]), int(counts["raced"])
+    assert 3 * 60 <= finished <= 3 * 60 + 2 * raced, (finished, raced)
+    assert raced <= 60 / 4
+
+
+@pytest.mark.asyncio
+async def test_deletions_under_publisher_load_hold_their_scopes_alone(
+    ch: CHClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The same 12 publishers; at 0.5 s a drain of ns0 and a forget in ns1. Each deletion
+    finishes within 2 s, and no publication of its namespace runs while it holds its
+    fences. The publication attempts each deletion's gate turned back are printed, with
+    no bound: a gated publisher reads again after each pause."""
     org = _org()
     published: list[tuple[str, Interval]] = []
+    gated: Counter[str] = Counter()
+    take_one_of_each = leases.take_one_of_each
 
-    async def publisher(task: int) -> None:
-        await asyncio.sleep(task * 0.02)
-        for call in range(5):
-            ns = _NAMESPACES[(task + call) % len(_NAMESPACES)]
-            rows = _rows(org, ns, f"t{task}c{call}", 36)
-            published.append((ns, await _hold(refusals.publication(ch, rows), 0.2)))
+    async def counted(*args: Any, **kwargs: Any) -> list[leases.Lease] | None:
+        try:
+            return await take_one_of_each(*args, **kwargs)
+        except leases.Gated as e:
+            gated[e.name] += 1
+            raise
 
-    async def timed(fence: AbstractAsyncContextManager[Any]) -> tuple[float, Interval]:
-        await asyncio.sleep(0.5)
-        started = time.monotonic()
-        return started, await _hold(fence, 0.05)
-
+    monkeypatch.setattr(leases, "take_one_of_each", counted)
     forget_rows = _rows(org, "ns1", "forget", 1)
     try:
         *_, drained, forgot = await asyncio.gather(
-            *(publisher(task) for task in range(12)),
-            timed(_drain(ch, org, "ns0", write_limit_s())),
-            timed(_forget(ch, forget_rows)),
+            *(_publisher(ch, org, task, 5, published) for task in range(12)),
+            _at_half_second(_drain(ch, org, "ns0", write_limit_s())),
+            _at_half_second(_forget(ch, forget_rows)),
         )
         for (started, held), ns in ((drained, "ns0"), (forgot, "ns1")):
             assert held[1] - started < 2.0, f"the {ns} deletion took {held[1] - started:.2f} s"
             assert not [p for n, p in published if n == ns and _overlap(p, held)]
         assert len(published) == 60
+        assert await _held_names(ch, _scope_names(org)) == []
+    finally:
+        await _delete(ch, _scope_names(org))
+    gates = {ns: refusals._gate(refusals._scope("namespace", org, ns)) for ns in ("ns0", "ns1")}
+    gated_by_ns = {ns: gated[gate] for ns, gate in gates.items()}
+    logging.getLogger(__name__).warning("publication attempts gated: %s", gated_by_ns)
+
+
+@pytest.mark.asyncio
+async def test_deletions_under_saturation_still_exclude_every_publication(
+    ch: CHClient,
+) -> None:
+    """40 publishers of 3 publications each, more than a scope's 32 stripes, with the ns0
+    drain and the ns1 forget at 0.5 s: every publication is admitted within its wait,
+    both deletions finish, and none of their namespace's publications runs while they
+    hold their fences."""
+    org = _org()
+    published: list[tuple[str, Interval]] = []
+    forget_rows = _rows(org, "ns1", "forget", 1)
+    try:
+        *_, drained, forgot = await asyncio.gather(
+            *(_publisher(ch, org, task, 3, published, stagger_s=0.0) for task in range(40)),
+            _at_half_second(_drain(ch, org, "ns0", write_limit_s())),
+            _at_half_second(_forget(ch, forget_rows)),
+        )
+        for (_, held), ns in ((drained, "ns0"), (forgot, "ns1")):
+            assert not [p for n, p in published if n == ns and _overlap(p, held)]
+        assert len(published) == 120
         assert await _held_names(ch, _scope_names(org)) == []
     finally:
         await _delete(ch, _scope_names(org))
@@ -191,6 +287,40 @@ async def test_each_build_s_deletion_excludes_the_other_build_s_publication(
         assert await _held_names(ch, _scope_names(org)) == []
     finally:
         await _delete(ch, _scope_names(org))
+
+
+@pytest.mark.asyncio
+async def test_a_previous_build_s_promotion_keeps_a_write_of_its_key_out_by_its_key_fence(
+    ch: CHClient,
+) -> None:
+    """A promotion of the build before this one that holds its source key's
+    `memory_insert/` fence beside its hashed stripes refuses a value write of this build
+    to that key. One that holds the hashed stripes alone does not: the write takes other
+    free stripes and is admitted. So this build's writes ship after a release whose
+    promotions take the key fence."""
+    org = _org()
+    row = _rows(org, "ns0", "promoted", 1)[0]
+    key = write_fence.lease_name(identity_key(row))
+    names = [*_scope_names(org), key]
+
+    def value_write() -> AbstractAsyncContextManager[Any]:
+        """As `checked_write` takes its fences, with no wait."""
+        return lease_writes.fenced_many([key], slots=refusals.fence_slots([row]), ch=ch, wait_s=0)
+
+    try:
+        promotion = sorted([*_previous_fence_names([row]), key])
+        async with lease_writes.fenced_many(promotion, ch=ch, wait_s=write_limit_s()):
+            with pytest.raises(lease_writes.FenceUnavailableError) as refused:
+                await _hold(value_write(), 0.0)
+        # A fence id names a stripe or a gate; the key fence has none.
+        assert (refused.value.kind, refused.value.fence) == ("busy", "")
+
+        promotion = _previous_fence_names([row])
+        async with lease_writes.fenced_many(promotion, ch=ch, wait_s=write_limit_s()):
+            await _hold(value_write(), 0.0)
+        assert await _held_names(ch, names) == []
+    finally:
+        await _delete(ch, names)
 
 
 @pytest.fixture
@@ -251,8 +381,9 @@ async def test_a_drain_waits_out_a_stripe_left_to_expire_or_answers_when_it_free
 ) -> None:
     """At 3 s a drain meets the publication's stripe left to expire: with a 1 s wait it
     answers `left_to_expire` at once, and with the write limit it releases everything,
-    sleeps until the stripe expires and takes it over. One started after the stripe
-    expired takes it over in its first pass."""
+    sleeps until the stripe expires and takes it over. A following publication takes
+    another stripe meanwhile, at once. A drain started after the stripe expired takes it
+    over in its first pass."""
     org = _org()
     caplog.set_level(logging.WARNING, logger=lease_writes.__name__)
     try:
@@ -264,6 +395,12 @@ async def test_a_drain_waits_out_a_stripe_left_to_expire_or_answers_when_it_free
         assert time.monotonic() - started < 1.0
         assert refused.value.kind == "left_to_expire"
         assert refused.value.to_detail()["retry_after_s"] in (1, 2, 3)
+
+        started = time.monotonic()
+        following = refusals.publication(ch, _rows(org, "ns0", "following", 1))
+        admitted, _ = await _hold(following, 0.0)
+        assert admitted - started < 1.0
+        assert admitted < left_at + 5.0  # while the stripe was still left to expire
 
         caplog.clear()
         admitted, _ = await _hold(_drain(ch, org, "ns0", write_limit_s()), 0.05)

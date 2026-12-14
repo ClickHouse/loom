@@ -172,8 +172,9 @@ def test_assign_then_list_reads_back_every_field(control_plane_url: str, mint_te
         "problem": None,
         "next_review_at": None,
         "last_review": None,
-        # The mark is a document's: a memory never carries it.
+        # The mark and the count are a document's: a memory never carries them.
         "rewritten_since_review": False,
+        "open_marks": None,
     }
     again = team.assign("glossary/sla", steward="ana@example.com")
     assert again["changed"] is False

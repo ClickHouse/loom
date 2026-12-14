@@ -1,6 +1,6 @@
 """`loom login | logout | whoami | call | token | connect | pointers | curator | skill |
 copy-rule | proposals | history | corrections | reports | worklist | memory | namespace |
-instructions | repo-group | docs | agent-use | suites | definitions | stewardship`:
+instructions | repo-group | docs | agent-use | suites | definitions | learnings | stewardship`:
 use the dashboard's API from a terminal or an agent's shell. `python -m loom …` runs it
 with only the SDK installed; the server's `loom` command hands these commands to it.
 
@@ -95,6 +95,11 @@ went for one content and `loom suites submit` records a result set
 two texts read, that two definitions both apply or that they disagree, and
 `loom definitions withdraw` removes such a record (`loom definitions --help`).
 
+`loom learnings list` prints the candidates that wait for review in a namespace,
+`loom learnings show` prints one whole with the hash the server serves for a curator's
+draft, and `loom learnings accept`, `reject` and `rewrite` decide a pending one, a draft
+by that hash (`loom learnings --help`).
+
 `loom stewardship list` prints who answers for a namespace's shared memories and
 documents, `loom stewardship show` prints one item with its reviews and the content
 under review, `loom stewardship assign` names a steward and a review interval, and
@@ -163,6 +168,7 @@ from loom import (
     cli_fields,
     cli_history,
     cli_instructions,
+    cli_learnings,
     cli_memory,
     cli_namespace,
     cli_output,
@@ -218,6 +224,7 @@ FAMILIES: tuple[tuple[str, _Family], ...] = (
     ("agent-use", cli_agent_use),
     ("suites", cli_suites),
     ("definitions", cli_definitions),
+    ("learnings", cli_learnings),
     ("stewardship", cli_stewardship),
 )
 

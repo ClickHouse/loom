@@ -280,8 +280,9 @@ and [tool design guidance](https://www.anthropic.com/research/writing-tools-for-
 3. **Session run.** One implicit run per (org, token subject, `Mcp-Session-Id`), filed in the
    caller's default namespace: a write that names no run gets the session's `run_id`,
    except `run.*`, which names its own run, `code.*`, which acts as the deployment's
-   code identity, and `working_memory.*` and `conversation.update`, where `run_id` scopes
-   or binds the row. A read is labelled with it. A call that takes no run still carries
+   code identity, `working_memory.*` and `conversation.update`, where `run_id` scopes
+   or binds the row, and `session.brief_save`, where it names the run whose summary the
+   save fills. A read is labelled with it. A call that takes no run still carries
    the id the session's reads are labelled with (`session_label` in `mcp_runs.py`), which
    `run.begin` records on the run it opens.
 4. **Idempotency key.** An idempotent tool takes `_idempotency_key` (or `idempotency_key`)
