@@ -219,6 +219,10 @@ export const PAGE_OP_MIN_ROLE = {
   // assigned an assigned source or a platform admin, a namespace administrator for a
   // source added with a shared credential.
   "knowledge.source.exclude": "writer",
+  // Add a source's worker-subject choice and a row's Edit assignment review an assignment
+  // and save it. The server also refuses the caller's own subject as the worker subject.
+  "knowledge.source.worker_assign": "admin",
+  "knowledge.source.worker_assign_preview": "admin",
 } as const satisfies Record<string, MinRole>;
 
 /** A namespace-gated op a control can be gated on: canCall.ts's table, or the page's own. */

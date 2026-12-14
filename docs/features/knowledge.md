@@ -251,8 +251,11 @@ Sync now, Rotate credential and Retire. A writer gets them for the sources they 
 from their own connected account, without Rotate credential, and with Manage connection,
 which opens their connected account: reconnecting it retires the sources that use it. A
 namespace admin can also check, sync and retire those. Add a source takes a name, a kind
-and the account: your connected account, where you can use one, or a shared credential
-for an admin. For every kind but `recording`, Select content then takes pasted links or
+and the account: your connected account, where you can use one, a shared credential for
+an admin, or, for an admin, a worker subject's connection, which takes the assignment's
+fields in place of a kind and content
+([a source assigned to a worker subject](#a-source-assigned-to-a-worker-subject)). For
+every kind but `recording`, Select content then takes pasted links or
 ids: a `gdrive` folder or a `notion` page or database may be given as a link. A
 `recording` source takes Zoom meeting ids instead. With pasted links, Check first shows
 what each one resolves to, then checks access. Edit items adds pasted links to a source
