@@ -2,8 +2,9 @@
 reads to tell from when the log holds every row.
 
 A part keeps the expiry recorded when it was written and drops whole once that passes:
-the reconcile pass's ALTER changes the clause and no part's recorded expiry, which only a
-TTL merge recomputes under the clause installed then. So a row is held only while it is
+the reconcile pass's ALTER changes the clause and no part's recorded expiry, which a TTL
+merge, or the `MATERIALIZE TTL` a lowered default starts, recomputes under the clause
+installed then. So a row is held only while it is
 younger than the shortest retention the TTL carried from its time on, and a longer
 retention keeps what the shorter one would have dropped only for rows written after it.
 The store keeps no history of its TTL, so the pass writes one in `retention.audit_log_ttl`
@@ -213,7 +214,7 @@ def _named(proved: int | None, held: list[Note]) -> list[int | None]:
     for n in held:
         explained = not known or n.before in known
         out += [n.before if explained else None, n.after]
-        known += [n.before, n.after]
+        known += [n.before, n.after] if explained else [n.after]
     return out
 
 

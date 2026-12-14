@@ -377,3 +377,29 @@ async def test_an_alter_that_failed_leaves_its_stretch_open_not_unknown(
     assert [(n.step, n.before, n.after) for n in rows] == [(ISSUED, 14, 30)]
     at = rows[0].at + DAY
     assert audit_retention.kept_from(rows, 14, at) == at - 14 * DAY
+
+
+@needs_clickhouse
+@pytest.mark.stamp_clauses  # the real record of the table defaults and of the audit log
+@pytest.mark.asyncio
+async def test_days_two_rows_read_where_nothing_named_them_get_a_seen_row(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On clickhouse-local: 30 days proved, then 14 set by hand, which two `issued` rows
+    read before any pass checked the TTL. Neither explains it: a `seen` row follows."""
+    _audit_log_alone(monkeypatch)
+    ch = KeptCH(tmp_path, ddl("audit_log"), ddl("retention_tables"))
+    await retention_overrides.apply(
+        _Settings(retention_audit_log_days=30), ch, namespace_overrides=[], leader=True
+    )
+    await ch.execute("ALTER TABLE loom.audit_log MODIFY TTL ts + INTERVAL 14 DAY")
+    await audit_retention.note_issued(ch, 30)
+    await audit_retention.note_issued(ch, 30)
+    await audit_retention.note_seen(ch)
+    rows = await audit_retention.notes(ch)
+    assert [(n.step, n.before, n.after) for n in rows[1:]] == [
+        (LANDED, None, 30),
+        (ISSUED, 14, 30),
+        (ISSUED, 14, 30),
+        (SEEN, None, 14),
+    ]
