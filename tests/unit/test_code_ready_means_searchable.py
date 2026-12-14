@@ -276,14 +276,14 @@ def test_the_ingest_pass_moves_embedding_to_ready_when_covered() -> None:
     assert len(repo.stages) == n
 
 
-def test_the_ingest_pass_settles_a_queued_entry_only_when_it_has_a_watermark() -> None:
+def test_the_ingest_pass_leaves_a_queued_entry_alone() -> None:
+    """With or without a watermark: the first build or a full backfill owns it."""
     repo = _Repo(embeddable=100, embedded=100)
     repo.state[bs.STAGE_KEY] = "queued"
     assert asyncio.run(bs.maybe_finish_embedding(_cfg(), repo)) == ""
-    assert repo.state[bs.STAGE_KEY] == "queued" and not repo.stages  # the first build owns it
     repo.state["git_head"] = "f" * 40
-    assert asyncio.run(bs.maybe_finish_embedding(_cfg(), repo)) == "ready"
-    assert repo.state[bs.STAGE_KEY] == "ready"
+    assert asyncio.run(bs.maybe_finish_embedding(_cfg(), repo)) == ""
+    assert repo.state[bs.STAGE_KEY] == "queued" and not repo.stages
 
 
 # ---- recovery batch ------------------------------------------------------------

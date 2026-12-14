@@ -850,32 +850,32 @@ async def _write_embed_stage(repo: Any, org: str, ns: str, **detail: Any) -> str
     return reached
 
 
-async def settle_queued_stage(repo: Any, org: str, ns: str) -> str:
-    """After a backfill wrote the first watermark: an entry still `queued` takes
-    the stage the first-build slices end on, `ready` or `embedding`, because no
-    slice will run to write it. Any other stage is left to its writer. Returns
-    the stage written, "" when none. The coverage is read with sequential
-    consistency: a replica that has not seen the run's writes shows no chunks,
-    which would count as full coverage."""
+async def mark_queued_embedding(repo: Any, org: str, ns: str) -> bool:
+    """A full backfill has ended its index phase: an entry still `queued` is `embedding`
+    from here. Written BEFORE the first watermark, so a run that ends after the watermark
+    leaves a stage `maybe_finish_embedding` finishes; a `queued` entry with a watermark
+    and no such write is what an older build's `--limit` sample leaves, and no pass may
+    certify it. Any other stage is left to its writer. Returns whether the stage moved."""
+    if await repo.get_state(org, ns, STAGE_KEY) != "queued":
+        return False
+    await set_stage(repo, org, ns, "embedding")
+    return True
+
+
+async def settle_embedding_stage(repo: Any, org: str, ns: str) -> str:
+    """The stage the first-build slices end on, `ready` or `embedding`, from the vector
+    coverage. It is read with sequential consistency: a replica that has not seen the
+    run's writes shows no chunks, which would count as full coverage."""
     with sequential_reads():
-        if await repo.get_state(org, ns, STAGE_KEY) != "queued":
-            return ""
         return await _write_embed_stage(repo, org, ns)
 
 
 async def maybe_finish_embedding(cfg: Any, repo: Any) -> str:
     """Called by the ingest pass for a self-service entry whose first index is
     built: while the stage is `embedding`, re-read the coverage and either
-    move to `ready` or refresh the percentage the card shows. A `queued` entry
-    that has a watermark is one a backfill wrote it for and did not settle (the
-    run ended between the two writes): it takes the stage the backfill would
-    have written. Returns the stage after the call ("" when the entry is not in
-    one of those stages)."""
+    move to `ready` or refresh the percentage the card shows. Returns the stage
+    after the call ("" when the entry is not in that stage)."""
     stage = await repo.get_state(cfg.org, cfg.namespace, STAGE_KEY)
-    if stage == "queued":
-        if not await repo.get_state(cfg.org, cfg.namespace, "git_head"):
-            return ""
-        return await settle_queued_stage(repo, cfg.org, cfg.namespace)
     if stage != "embedding":
         return ""
     new_stage = await _write_embed_stage(repo, cfg.org, cfg.namespace)

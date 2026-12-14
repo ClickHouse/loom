@@ -132,7 +132,7 @@ def test_the_coverage_is_read_with_sequential_consistency(
 
 
 @pytest.mark.parametrize(("embedded", "stage"), [(10, "ready"), (0, "embedding")])
-def test_a_worker_pass_settles_the_stage_a_failed_coverage_read_left_queued(
+def test_a_worker_pass_finishes_the_embedding_stage_a_failed_coverage_read_left(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any, embedded: int, stage: str
 ) -> None:
     from server.code.app.index.bootstrap import maybe_finish_embedding
@@ -153,8 +153,65 @@ def test_a_worker_pass_settles_the_stage_a_failed_coverage_read_left_queued(
     with pytest.raises(RuntimeError, match="replica unavailable"):
         _backfill()
     assert store.state["git_head"] == "f" * 40
-    assert store.state[STAGE_KEY] == "queued"
+    assert store.state[STAGE_KEY] == "embedding"
 
     cfg = repo_config(org="acme", namespace="code-x", git_dir="/nowhere.git", path_prefixes=())
     assert asyncio.run(maybe_finish_embedding(cfg, store)) == stage
     assert store.state[STAGE_KEY] == stage
+
+
+def _worker_pass(store: Any) -> str:
+    from server.code.app.index.bootstrap import maybe_finish_embedding
+    from tests.unit.code_fixtures import repo_config
+
+    cfg = repo_config(org="acme", namespace="code-x", git_dir="/nowhere.git", path_prefixes=())
+    return asyncio.run(maybe_finish_embedding(cfg, store))
+
+
+def test_a_worker_pass_does_not_certify_a_sample_an_older_build_left_queued(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    """An older build's `--limit 1` run wrote `git_head` and left the stage `queued`. The
+    checkout holds two files and only the first is indexed and embedded, so the coverage
+    of the rows that exist reads as full: the worker must not call that `ready`."""
+    store, _plan = _harness(monkeypatch, tmp_path, ["a.py", "b.py"])
+    store.state["git_head"] = "f" * 40
+    store.state[STAGE_KEY] = "queued"
+    _coverage(store, embeddable=10, embedded=10)
+    assert _worker_pass(store) == ""
+    assert store.state[STAGE_KEY] == "queued"
+
+
+def test_a_full_backfill_settles_the_entry_an_older_sample_left_queued(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    store, plan = _harness(monkeypatch, tmp_path, ["a.py", "b.py"])
+    _sample_of_two_files(monkeypatch)
+    store.state["git_head"] = "e" * 40
+    store.state[STAGE_KEY] = "queued"
+    _coverage(store, embeddable=10, embedded=10)
+    assert _worker_pass(store) == ""
+    assert store.state[STAGE_KEY] == "queued"
+    assert _backfill() == 0
+    assert plan["batches"] == ["a.py"]  # one batch holds both files
+    assert store.state["git_head"] == "f" * 40
+    assert store.state[STAGE_KEY] == "ready"
+
+
+def test_a_full_backfill_publishes_the_stage_before_the_watermark(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Any
+) -> None:
+    store, _plan = _harness(monkeypatch, tmp_path, ["a.py"])
+    store.state[STAGE_KEY] = "queued"
+    seen: list[str] = []
+    write = store.set_state
+
+    async def _set_state(org: str, ns: str, key: str, value: str, **k: Any) -> None:
+        if key == "git_head":
+            seen.append(store.state.get(STAGE_KEY, ""))
+        await write(org, ns, key, value, **k)
+
+    store.set_state = _set_state
+    _coverage(store, embeddable=10, embedded=10)
+    assert _backfill() == 0
+    assert seen == ["embedding"]
