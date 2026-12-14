@@ -5,11 +5,12 @@ export interface RowSelection {
   /** The selected keys among the rows on the page, in no particular order. */
   selected: ReadonlySet<string>;
   /** Toggle one row; with `range` (a Shift-click), select every row from the last one
-   *  toggled to this one instead. */
+   *  toggled to this one instead, with `groupOf` one of each group. */
   toggle: (key: string, range?: boolean) => void;
   /** Every row on the page is selected (and there is one); with `groupOf`, one of each group. */
   allSelected: boolean;
-  /** Select every row on the page, or clear them all once they are. */
+  /** Select every row on the page, with `groupOf` one of each group, or clear them all once
+   *  they are. */
   toggleAll: () => void;
   clear: () => void;
   /** Unselect these rows, the rest staying selected (a bulk write that went through for some). */

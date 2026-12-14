@@ -820,7 +820,7 @@ namespace it came from with the copy rule and revision that proposed it, the sou
 writer stated and whether it can still be read, the proposer, the
 agent, when the fact was first proposed, its graded runs, which are the runs that started
 after this text was written, with the number of earlier runs set aside, and the advice above the complete
-text, and holds both decisions: the tab supplies the displayed hash when an administrator accepts,
+text, and holds both decisions: the tab supplies the displayed hash with either decision,
 and a rejection can carry a reason. The tab does not undo a rejection:
 `memory.proposal_decide` with `decision` `reopen` and the hash of the rejected text puts
 the proposal back in the queue, waiting again from that moment.
@@ -832,7 +832,8 @@ the key, also for a writer, whose decision the server makes among their own sess
 memories alone. Accepting a proposal that recorded a contradiction while on trial stores it
 `conflicted`, and it waits on the **Conflicts** tab, unless every row it contradicted has
 been retired since.
-An administrator can also tick rows and decide them in one call. **Reject…** takes any
+An administrator, and a writer in a namespace that is their own, can also tick rows and
+decide them in one call. **Reject…** takes any
 number of the listed rows: its plan shows each row's key, proposer and preview, takes one
 optional reason for all of them, and sends the hashes the list served. **Accept…** takes
 at most 20: its plan reads each text whole, shows it with format and bidirectional

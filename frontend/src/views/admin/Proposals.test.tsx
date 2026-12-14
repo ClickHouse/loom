@@ -2709,6 +2709,21 @@ describe("more pages of proposals", () => {
     });
   }
 
+  it("a proposal of a selected row's key that Load more appends cannot be selected", async () => {
+    // Fails when the one-row-per-key rule compares only the rows of the first page.
+    await firstPage([row(1), row(2)], 3, "c1");
+    await userEvent.click(screen.getByRole("checkbox", { name: "Select key_1" }));
+    nextPage([{ ...row(3), memory_key: "key_1", content_sha256: "d".repeat(64) }]);
+    await userEvent.click(more());
+    await waitFor(() => expect(screen.getAllByRole("checkbox", { name: "Select key_1" })).toHaveLength(2));
+    const [ticked, sibling] = screen.getAllByRole("checkbox", { name: "Select key_1" });
+    expect(ticked).toBeChecked();
+    expect(sibling).toBeDisabled();
+    expect(sibling).toHaveAccessibleDescription(
+      "Another proposal of this key is selected; decide them one batch at a time.",
+    );
+  });
+
   it("Load more appends the next page", async () => {
     // Fails when the next page replaces the rows, is asked with another cursor or order
     // than the list's, when the count stops saying that more wait, when the button stays

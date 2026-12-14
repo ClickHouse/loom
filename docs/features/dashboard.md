@@ -2408,21 +2408,23 @@ the table reads the next 100 and appends them; past the count the first read too
 toolbar says "the newest 300 proposals, more below". A change of order and a decision read
 the first page again. A server a release behind serves the first page only: the tab
 appends nothing and says "More proposals wait. This deployment lists only the first page
-for now." The checks on a key that several proposals hold, below, compare the rows loaded: a
-proposal on a page not yet loaded is not compared, and a decision whose hash it also lists
-lands on it, or on neither. For an administrator of the namespace, and for a writer in a
-namespace that is their own, each row has a checkbox, except a sensitive row, which says why
-and is decided from its own review. Each of several pending proposals under one key is
-decided from its own row, in its review or in a batch, and the decision names the row by the
-hash of the text read. When another listed proposal of the key lists that hash, the decision
-would land on that proposal, or on neither: the review offers no decision and says why, and
-an **Accept…** plan leaves the text out. The check compares every listed proposal of the
-key, also for a writer, whose decision the server makes among their own session memories
-alone. A batch holds one row of a key: while one proposal of a key is selected, the checkbox
-of another proposal of that key is unavailable and says why, and the select-all checkbox
-takes one row of each key. A link that names such a key opens none of its proposals and says
-how many hold it. While rows are selected the toolbar holds **Reject…** and **Accept…**, and
-each opens a plan before anything is sent:
+for now." For an administrator of the namespace, and for a writer in a namespace that is
+their own, each row has a checkbox, except a sensitive row, which says why and is decided
+from its own review. Each of several pending proposals under one key is decided from its own
+row, in its review or in a batch: a review and an acceptance name the row by the hash of the
+full read, a batch rejection by the hash the list served. When another listed proposal of
+the key lists the hash of the full read, the decision would land on that proposal, or on
+neither: the review offers no decision and says why, and an **Accept…** plan leaves the text
+out. The check compares every loaded proposal of the key, also for a writer, whose decision
+the server makes among their own session memories alone; a proposal on a page not yet loaded
+is not compared, and a decision whose hash it also lists lands on it, or on neither. A text
+whose full-read hash differs from the hash the list served, such as an object with a null
+field, is answered `changed` from its review while another proposal holds its key; the row's
+checkbox rejects it with the listed hash. A batch holds one row of a key: while one proposal
+of a key is selected, the checkbox of another proposal of that key is unavailable and says
+why, and the select-all checkbox takes one row of each key. A link that names such a key
+opens none of its proposals and says how many hold it. While rows are selected the toolbar
+holds **Reject…** and **Accept…**, and each opens a plan before anything is sent:
 
 - **Reject…** lists every selected row's key, proposer and preview, takes one optional reason
   kept on each rejected fact, and rejects the rows as listed. Each row shows the hash its

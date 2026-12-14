@@ -142,15 +142,15 @@ interface Review extends Read {
 interface Batch {
   decision: "accept" | "reject";
   proposals: MemoryProposal[];
-  listed: MemoryProposal[];
+  rows: MemoryProposal[];
 }
 
-/** Whether a row of `listed` other than `proposal` holds its key and lists `sha`, the hash
+/** Whether a row of `rows` other than `proposal` holds its key and lists `sha`, the hash
  *  of the full read of `proposal`: a decision sent with it lands on that row, or on neither. */
-function listedElsewhere(listed: MemoryProposal[], proposal: MemoryProposal, sha: string | undefined): boolean {
+function listedElsewhere(rows: MemoryProposal[], proposal: MemoryProposal, sha: string | undefined): boolean {
   return (
     !!sha &&
-    listed.some(
+    rows.some(
       (p) => p.memory_id !== proposal.memory_id && p.memory_key === proposal.memory_key && p.content_sha256 === sha,
     )
   );
@@ -705,7 +705,7 @@ export function ProposalsPanel() {
     if (!retryShown && lost && focused.current?.isConnected === false) panel.current?.focus({ preventScroll: true });
   }, [retryShown]);
   const openBatch = (decision: Batch["decision"]) => {
-    setBatch({ decision, proposals: (rows ?? []).filter((p) => selected.has(p.memory_id)), listed: rows ?? [] });
+    setBatch({ decision, proposals: (rows ?? []).filter((p) => selected.has(p.memory_id)), rows: rows ?? [] });
     setBatchNo((n) => n + 1);
   };
   const batchAnswered = (decided: string[]) => {
@@ -1408,7 +1408,7 @@ function BatchDialog({
     let live = true;
     for (const p of plan.proposals)
       void readProposal({ org, namespace }, p).then((read) => {
-        const error = read.error ?? (listedElsewhere(plan.listed, p, read.row?.content_sha256) ? SAME_TEXT : undefined);
+        const error = read.error ?? (listedElsewhere(plan.rows, p, read.row?.content_sha256) ? SAME_TEXT : undefined);
         if (live) setReads((prev) => ({ ...prev, [p.memory_id]: { ...read, error } }));
       });
     return () => {
