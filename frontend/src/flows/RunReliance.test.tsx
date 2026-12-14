@@ -23,12 +23,14 @@ import "./ReportProblemDialog";
 
 const getRunReliance = vi.fn<typeof import("../api").getRunReliance>();
 const getRunAsServed = vi.fn<typeof import("../api").getRunAsServed>();
+const getRequestServed = vi.fn<typeof import("../api").getRequestServed>();
 vi.mock("../api", async (importOriginal) => {
   const actual = await importOriginal<typeof import("../api")>();
   return {
     ...actual,
     getRunReliance: (...args: Parameters<typeof actual.getRunReliance>) => getRunReliance(...args),
     getRunAsServed: (...args: Parameters<typeof actual.getRunAsServed>) => getRunAsServed(...args),
+    getRequestServed: (...args: Parameters<typeof actual.getRequestServed>) => getRequestServed(...args),
   };
 });
 
@@ -345,6 +347,30 @@ describe("RunReliance", () => {
     expect(useStore.getState().view).toBe("knowledge");
   });
 
+  // Fails when a served skill is a static chip, or its address leaves out the namespace that
+  // holds it: the Skills page would then look for the name in the page's namespace.
+  it("a skill opens its page on Skills, of another namespace too", async () => {
+    window.history.replaceState(null, "", "/runs?namespace=team&run=r1");
+    useStore.setState({ myNamespaces: [mine("team"), mine("platform")] });
+    getRunReliance.mockResolvedValue(
+      answer([
+        item({ kind: "skill", key: "deploy-notes" }),
+        item({ kind: "skill", key: "release-steps", namespace: "platform" }),
+      ]),
+    );
+    render(<RunReliance identity={identity} runId="r1" />);
+    const own = await rowOf("deploy-notes");
+    // The kind stays beside the name.
+    expect(within(own).getByText("skill")).toBeInTheDocument();
+    fireEvent.click(within(own).getByRole("button", { name: "deploy-notes" }));
+    expect(useStore.getState().view).toBe("skills");
+    expect(window.location.pathname).toBe("/skills");
+    expect(new URLSearchParams(window.location.search).get("skill")).toBe("team/deploy-notes");
+    expect((window.history.state as { loomBack?: string }).loomBack).toBe("the run");
+    fireEvent.click(within(await rowOf("release-steps")).getByRole("button", { name: "release-steps" }));
+    expect(new URLSearchParams(window.location.search).get("skill")).toBe("platform/release-steps");
+  });
+
   it("an item of a kind it does not know opens nothing and shows its kind", async () => {
     getRunReliance.mockResolvedValue(answer([item({ kind: "ticket", key: "T-1", revisions: [] })]));
     render(<RunReliance identity={identity} runId="r1" />);
@@ -511,6 +537,89 @@ describe("RunReliance", () => {
     await waitFor(() => expect(container).toBeEmptyDOMElement());
     expect(screen.queryByRole("heading")).toBeNull();
     expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  describe("of a request", () => {
+    const REQUEST = "req-0123456789";
+    const NAME = "Served by request req-0123…";
+    const requestTable = () => screen.findByRole("table", { name: NAME });
+
+    // Fails when a request's panel says what a run's list covers, or offers a search as of
+    // a run it does not have.
+    it("a request's panel draws no sentence about a run and no search as of it", async () => {
+      getRequestServed.mockResolvedValue(answer([item()], { truncated: true, coverage: coverage() }));
+      render(<RunReliance identity={identity} requestId={REQUEST} />);
+      await requestTable();
+      expect(getRequestServed).toHaveBeenCalledWith(identity, REQUEST, false);
+      expect(getRunReliance).not.toHaveBeenCalled();
+      expect(screen.getByRole("heading", { level: 2, name: NAME })).toBeInTheDocument();
+      expect(screen.getByText(REQUEST)).toBeInTheDocument();
+      expect(screen.queryByText(new RegExp(NOT_LISTED.slice(0, 40)))).toBeNull();
+      expect(screen.queryByText(/under this run/)).toBeNull();
+      expect(screen.queryByRole("button", { name: "Search as of this run" })).toBeNull();
+      expect(screen.queryByRole("table", { name: "What this run read" })).toBeNull();
+      // The cut sentence and the coverage line are about the list, not a run: they stay.
+      expect(screen.getByText(CUT_NOTE)).toBeInTheDocument();
+      expect(screen.getByText(coverage().summary)).toBeInTheDocument();
+      // A skill the request served says Back to the request.
+      cleanup();
+      window.history.replaceState(null, "", "/runs?namespace=team");
+      getRequestServed.mockResolvedValue(answer([item({ kind: "skill", key: "deploy-notes" })]));
+      render(<RunReliance identity={identity} requestId={REQUEST} />);
+      fireEvent.click(within(await requestTable()).getByRole("button", { name: "deploy-notes" }));
+      expect((window.history.state as { loomBack?: string }).loomBack).toBe("the request");
+    });
+
+    // Fails when the text is read through a run's read, which a request has none of.
+    it("Show as served on a request reads its text", async () => {
+      getRequestServed.mockImplementation(async (_id, _request, text) =>
+        answer(
+          [
+            item({
+              revisions: [
+                text
+                  ? { versions: [V1], match: "hash", served: { value: "ship on Tuesday", since: "current" } }
+                  : { versions: [V1] },
+              ],
+            }),
+          ],
+          { coverage: coverage() },
+        ),
+      );
+      render(<RunReliance identity={identity} requestId={REQUEST} />);
+      await requestTable();
+      fireEvent.click(screen.getByRole("checkbox", { name: "Show as served" }));
+      expect(await screen.findByText("ship on Tuesday")).toBeInTheDocument();
+      expect(getRequestServed).toHaveBeenLastCalledWith(identity, REQUEST, true);
+      expect(getRunAsServed).not.toHaveBeenCalled();
+      // An answer with no coverage is not drawn as the text the request was served.
+      getRequestServed.mockResolvedValue(answer([item()]));
+      fireEvent.click(screen.getByRole("checkbox", { name: "Show as served" }));
+      await requestTable();
+      fireEvent.click(screen.getByRole("checkbox", { name: "Show as served" }));
+      expect(await screen.findByRole("alert")).toHaveTextContent("its answer carries no coverage");
+      expect(screen.queryByRole("table", { name: NAME })).toBeNull();
+    });
+
+    // Fails when a server that does not know the read draws no panel for a request, which
+    // reads as the request leaving the page, or draws a line in a run's detail.
+    it("a server that does not know the op says so for a request, and draws nothing for a run", async () => {
+      getRequestServed.mockRejectedValue(new ApiError({ status: 404 }));
+      render(<RunReliance identity={identity} requestId={REQUEST} />);
+      expect(
+        await screen.findByText(
+          "This server is a release behind and cannot show what a request served yet. Try again after the upgrade.",
+        ),
+      ).toBeInTheDocument();
+      expect(screen.getByRole("heading", { name: NAME })).toBeInTheDocument();
+      expect(screen.queryByRole("alert")).toBeNull();
+      expect(screen.queryByRole("button", { name: "Retry" })).toBeNull();
+      cleanup();
+      getRunReliance.mockRejectedValue(new ApiError({ status: 404 }));
+      const { container } = render(<RunReliance identity={identity} runId="r1" />);
+      await waitFor(() => expect(getRunReliance).toHaveBeenCalled());
+      await waitFor(() => expect(container).toBeEmptyDOMElement());
+    });
   });
 
   it("draws ten of twelve items, then the rest on Show more", async () => {
@@ -923,6 +1032,23 @@ describe("RunReliance", () => {
     });
 
     // Fails when a report is offered where it could name no revision of a memory or document.
+    // Fails when a report filed from a request's row names a run: the request has none, and
+    // the server would refuse an id that is no run of the namespace.
+    it("a request's rows report a problem that names no run", async () => {
+      serve({ "memory.get": memoryNow(V1), "knowledge.reports.submit": filed });
+      getRequestServed.mockResolvedValue(answer([item()]));
+      render(<RunReliance identity={identity} requestId="req-0123456789" />);
+      const table = await screen.findByRole("table", { name: "Served by request req-0123…" });
+      const user = userEvent.setup();
+      await user.click(within(table).getByRole("button", { name: "Report a problem…: deploy_window" }));
+      await screen.findByRole("dialog", { name: "Report a problem · deploy_window" });
+      await file(user);
+      expect(await screen.findByText("Problem report filed")).toBeVisible();
+      const [sent] = sentTo("knowledge.reports.submit");
+      expect(sent).toMatchObject({ target_kind: "memory", target_key: "deploy_window", target_version: V1 });
+      expect(sent).not.toHaveProperty("run_id");
+    });
+
     it("offers no report on a skill row", async () => {
       serve({});
       getRunReliance.mockResolvedValue(

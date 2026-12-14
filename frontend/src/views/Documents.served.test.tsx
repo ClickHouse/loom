@@ -28,6 +28,9 @@ const RUNBOOK = {
   has_blob: false,
   namespace: "kb",
 };
+// A row of the page's namespace, and one whose address is longer than a served key run.list takes.
+const HANDBOOK = { ...RUNBOOK, source_uri: "notes/handbook.md", title: "Handbook", namespace: "team" };
+const LONG = { ...HANDBOOK, source_uri: `notes/${"x".repeat(2043)}`, title: "Long address" };
 const STATEMENT = "The record holds reads of 1 revision of this document.";
 // How long a wait on an element may take: the list and the preview each make a read.
 const WAIT = { timeout: 10_000 };
@@ -114,6 +117,40 @@ describe("Served revisions in the document preview", () => {
     expect(api.getRevisionRuns.mock.calls[0][1]).toMatchObject({ kind: "document", key: "notes/runbook.md" });
     // The page's namespace is another the person reads: its runs are read too, the document's own is not named.
     expect(api.getRevisionRuns.mock.calls[0][1].runNamespaces).toEqual(["team"]);
+  });
+
+  // Fails when a document the Runs page can list has no way to its runs, when the link
+  // names another kind, key or namespace, or when a document the page cannot list (a row
+  // of another place, an address over the op's bound) gets a link that opens on nothing.
+  it("an opened document of the page's namespace links to the runs that were served it; a collection's document does not", async () => {
+    expect(LONG.source_uri).toHaveLength(2049);
+    api.listKnowledge.mockResolvedValue({ rows: [RUNBOOK, HANDBOOK, LONG], total: 3, next_cursor: null });
+    const NAME = "Runs that were served this";
+    render(<Documents />);
+    fireEvent.click(await screen.findByRole("button", { name: "Preview Handbook" }, WAIT));
+    const own = await screen.findByRole("dialog", { name: "Handbook" }, WAIT);
+    const link = await within(own).findByRole("link", { name: NAME }, WAIT);
+    const to = new URL(link.getAttribute("href") ?? "", window.location.origin);
+    expect(to.pathname).toBe("/runs");
+    expect(Object.fromEntries(to.searchParams)).toEqual({
+      namespace: "team",
+      served_kind: "document",
+      served_key: "notes/handbook.md",
+    });
+    cleanup();
+
+    for (const [title, name] of [
+      ["Runbook", "Runbook"],
+      ["Long address", "Long address"],
+    ]) {
+      render(<Documents />);
+      fireEvent.click(await screen.findByRole("button", { name: `Preview ${title}` }, WAIT));
+      const dialog = await screen.findByRole("dialog", { name }, WAIT);
+      // The section stands where the link would follow it.
+      await within(dialog).findByRole("button", { name: "Served revisions" }, WAIT);
+      expect(within(dialog).queryByRole("link", { name: NAME })).toBeNull();
+      cleanup();
+    }
   });
 
   it("is not offered for a document whose text could not be read", async () => {

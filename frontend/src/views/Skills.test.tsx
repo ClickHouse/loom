@@ -1234,6 +1234,38 @@ describe("Skills", () => {
     expect(vi.mocked(skillUsage).mock.calls[0][1]).not.toHaveProperty("bySubject");
   });
 
+  /** The link under the Fetches tab, as the page it opens and its query; null for none. */
+  async function runsLink(address: string) {
+    vi.mocked(getLatestSkill).mockResolvedValue(MISSING);
+    vi.mocked(getSkill).mockResolvedValue({ ...SERVED, namespace: address.split("/")[0] });
+    vi.mocked(skillUsage).mockResolvedValue(stale([]));
+    at(`/skills?skill=${address}`);
+    const user = userEvent.setup();
+    render(<Skills />);
+    await screen.findByRole("heading", { level: 1, name: "deploy-notes" });
+    await user.click(screen.getByRole("tab", { name: "Fetches" }));
+    await screen.findByText("Counts cover the last 30 days and are lower bounds.");
+    const link = screen.queryByRole("link", { name: "Runs that were served this" });
+    if (!link) return null;
+    const to = new URL(link.getAttribute("href") ?? "", window.location.origin);
+    return [to.pathname, Object.fromEntries(to.searchParams)];
+  }
+
+  // Fails if a skill's page has no way to the runs that were served it, or the link names
+  // another kind, name or namespace.
+  it("the Fetches tab links to the runs that were served the skill", async () => {
+    expect(await runsLink("ns/deploy-notes")).toEqual([
+      "/runs",
+      { namespace: "ns", served_kind: "skill", served_key: "deploy-notes" },
+    ]);
+  });
+
+  // Fails if a skill of another namespace links to the Runs page, which lists the header's
+  // namespace: the name there is another skill, or none.
+  it("a skill of another namespace has no such link", async () => {
+    expect(await runsLink("other/deploy-notes")).toBeNull();
+  });
+
   // Fails if an archived skill's page has a control that serves it again without a review,
   // offers no review of its latest revision, or offers one to a person who wrote it.
   it("an archived skill offers a review, not a restore", async () => {

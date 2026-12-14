@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Link } from "@clickhouse/click-ui/Link";
@@ -12,11 +12,15 @@ import { errorLine } from "../../lib/errorWords";
 import { useAbortableEffect } from "../../lib/hooks";
 import { focusViewHeading } from "../../lib/place";
 import { kindLabel, noItemWords, stateLabel, stateTone } from "../../lib/reportWords";
+import { REVISION_RUNS_RELEASE_BEHIND, RUNS_OF_REVISION } from "../../lib/runsWords";
 import { useStore } from "../../lib/state";
 import { versionTime } from "../../lib/versionTime";
 import { ReportActions } from "./ReportActions";
 import { ReportCorrections, useReportCorrections } from "./ReportCorrections";
 import { ReportSearch } from "./ReportSearch";
+
+// The served revisions of the item a report is about load when the section first opens.
+const ServedRevisions = lazy(() => import("../../flows/ServedRevisions").then((m) => ({ default: m.ServedRevisions })));
 
 // The server withholds the words written about an item, which may quote it, in two cases:
 // the caller cannot read the item now, or it is a mirrored document that changed since the
@@ -254,6 +258,47 @@ function resolvedBy(report: ReportDetail, open: (() => void) | null): ReactNode 
   );
 }
 
+/** The runs that were served the revisions of the item a report names, folded until a person
+ *  opens it and folded again for every report: the read is made on the first open, by the
+ *  report's id. A server that does not know the read says so under the heading, which stays
+ *  since the person pressed it. */
+function RevisionRuns({ namespace, reportId }: { namespace: string; reportId: string }) {
+  const [open, setOpen] = useState(false);
+  // The body stays mounted once opened: folding the section again keeps its answer.
+  const [opened, setOpened] = useState(false);
+  const [absent, setAbsent] = useState(false);
+  const heading = useId();
+  const body = useId();
+  return (
+    <section aria-labelledby={heading} className="space-y-1">
+      <SectionHeading
+        id={heading}
+        level={3}
+        label={RUNS_OF_REVISION}
+        fold={{
+          open,
+          onToggle: () => {
+            setOpened(true);
+            setOpen(!open);
+          },
+          controls: body,
+        }}
+      />
+      <div id={body} hidden={!open}>
+        {absent ? (
+          <p className="m-0 text-sm text-text-muted">{REVISION_RUNS_RELEASE_BEHIND}</p>
+        ) : (
+          opened && (
+            <Suspense fallback={null}>
+              <ServedRevisions namespace={namespace} reportId={reportId} onAbsent={() => setAbsent(true)} />
+            </Suspense>
+          )
+        )}
+      </div>
+    </section>
+  );
+}
+
 function ReportBody({
   report,
   org,
@@ -402,7 +447,7 @@ function ReportBody({
           <p className={TEXT}>{report.suggested_correction}</p>
         </section>
       )}
-      {report.search && <ReportSearch search={report.search} />}
+      {report.search && <ReportSearch search={report.search} namespace={namespace} />}
       {(evidence.length > 0 || !!report.run_id) && (
         <section className="space-y-1">
           <SectionHeading label="Evidence" level={3} />
@@ -433,6 +478,9 @@ function ReportBody({
           </ul>
         </section>
       )}
+      {/* One report's section is not another's: a report opened in this one's place starts folded.
+          The key is not the actions' above: two children of one parent share no key. */}
+      {reported && <RevisionRuns key={`runs:${report.report_id}`} namespace={namespace} reportId={report.report_id} />}
       {related.length > 0 && (
         <section className="space-y-1">
           <SectionHeading label="Related reports" level={3} />

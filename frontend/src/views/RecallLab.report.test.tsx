@@ -167,6 +167,35 @@ describe("Recall Lab: reporting missing knowledge", () => {
     });
   });
 
+  // Fails when the id of the search on screen is not shown, or its link opens another page,
+  // another namespace or another request; a search with no id has no line.
+  it("the request id links to what the request served", async () => {
+    answers({ results: [hit("refunds/monthly")], retrieval_risk: "low" });
+    render(<RecallLab />);
+    ask();
+    await screen.findByRole("table", { name: "Recall scores" });
+    expect(screen.getByText(REQUEST_ID)).toHaveClass("font-mono");
+    const link = screen.getByRole("link", { name: "What this request served" });
+    const to = new URL(link.getAttribute("href") ?? "", window.location.origin);
+    expect(to.pathname).toBe("/runs");
+    expect(Object.fromEntries(to.searchParams)).toEqual({ namespace: "ns", request: REQUEST_ID });
+    cleanup();
+
+    answers({ results: [hit("refunds/monthly")], retrieval_risk: "low" }, "");
+    render(<RecallLab />);
+    ask();
+    await screen.findByRole("table", { name: "Recall scores" });
+    expect(screen.queryByRole("link", { name: "What this request served" })).toBeNull();
+    cleanup();
+
+    // A search that found no row draws no line: the report entry is the way on there.
+    answers({ abstain: true, abstain_code: "no_match" });
+    render(<RecallLab />);
+    ask();
+    expect(await screen.findByText("No candidates")).toBeVisible();
+    expect(screen.queryByRole("link", { name: "What this request served" })).toBeNull();
+  });
+
   // Fails when a search with a usable answer offers a report, or one is offered with no
   // request id to name.
   it("offers no report under a usable answer, and none without a request id", async () => {

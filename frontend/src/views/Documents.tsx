@@ -36,6 +36,7 @@ import {
   liveRevision,
   fetchKnowledgePreview,
   PREVIEW_TEXT_BYTES,
+  RUN_LIST_MAX_SERVED_KEY,
   textDownloadName,
   type KnowledgeEntry,
   type KnowledgeDocument,
@@ -44,6 +45,8 @@ import {
   type CollectionEntry,
 } from "../api";
 import { setViewParam, useStore, useIdentity } from "../lib/state";
+import { RUNS_SERVED_THIS } from "../lib/runsWords";
+import { PageLink } from "../components/PageLink";
 import { invalidateSharedCollections } from "../lib/collectionPlaces";
 import { InYourSessions } from "../components/InYourSessions";
 import { docsText } from "../lib/docsText";
@@ -2523,6 +2526,23 @@ export function Documents() {
               />
             </Suspense>
           )}
+          {/* The Runs page lists the header's namespace: a collection holds no run, and a key
+              over the op's bound would open the page on a refusal. */}
+          {previewEntry &&
+            previewDoc?.found &&
+            placeOf(previewEntry).namespace === picked.namespace &&
+            previewEntry.source_uri.length <= RUN_LIST_MAX_SERVED_KEY && (
+              <div>
+                <PageLink
+                  view="runs"
+                  query={{ served_kind: "document", served_key: previewEntry.source_uri }}
+                  namespace={picked.namespace}
+                  mono={false}
+                >
+                  {RUNS_SERVED_THIS}
+                </PageLink>
+              </div>
+            )}
         </div>
         {previewEntry && (
           <DocumentRevisions

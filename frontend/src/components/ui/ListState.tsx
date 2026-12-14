@@ -35,6 +35,9 @@ export interface ListFilteredProps {
   /** The rows the filter ran over when they are not the whole list ("the first 50 loaded"). */
   among?: string;
   onClear: () => void;
+  /** Another way on from the empty search, after Clear filters. The caller moves the focus:
+   *  the button leaves with this state. */
+  action?: { label: string; onClick: () => void };
 }
 
 /** The read failed. Never an empty state or a zero count. */
@@ -58,7 +61,7 @@ export type ListStateProps = ListEmptyProps | ListFilteredProps | ListErrorProps
  * - `empty`: `EmptyState`, one action (hide the page header's duplicate primary while it shows).
  * - `filtered`: an inline row, "No documents match tag:billing" (with `among`, "… in the first
  *   50 loaded"), and a `Clear filters` button that hands focus to the list's search, else
- *   the page's heading.
+ *   the page's heading; with `action`, a second button after it.
  * - `error`: `EmptyState` with the warning icon, "Couldn't load <things>", the humanized
  *   message, the request id in muted mono and a secondary `Retry` that hands focus to the
  *   page's heading.
@@ -118,7 +121,7 @@ export function ListState(props: ListStateProps) {
   );
 }
 
-function FilteredState({ things, filter, among, onClear }: ListFilteredProps) {
+function FilteredState({ things, filter, among, onClear, action }: ListFilteredProps) {
   // A live region announces a change to its text, not the text it mounts with: it mounts
   // empty and takes its text once it is on the page.
   const [said, setSaid] = useState(false);
@@ -145,6 +148,11 @@ function FilteredState({ things, filter, among, onClear }: ListFilteredProps) {
       >
         Clear filters
       </Button>
+      {action && (
+        <Button type="empty" htmlType="button" onClick={action.onClick}>
+          {action.label}
+        </Button>
+      )}
     </div>
   );
 }
