@@ -147,7 +147,8 @@ async def _deliver_claimed(
         return False
     try:
         if await store.event_seqs(warning.org, warning.inbox, key):
-            # Stored before the claim, or by a send whose reply was lost: the claim stays.
+            # Already stored, by an earlier send or one whose reply was lost: a claim, if
+            # any, stays.
             _settled.put(key, True)
             return False
         row = _event_row(warning, key, await repo.server_version())

@@ -394,11 +394,9 @@ class _Claims:
 
     def __init__(self) -> None:
         self.rows: set[tuple[Any, ...]] = set()
-        self.log: list[str] = []
 
     async def fetchval(self, sql: str, *args: Any) -> Any:
         assert "INSERT INTO loom.budget_warning_claims" in sql
-        self.log.append("claim")
         # Every sender in flight reaches its claim before any claim lands.
         await asyncio.sleep(0)
         if args in self.rows:
@@ -422,21 +420,30 @@ def claims(monkeypatch: pytest.MonkeyPatch) -> _Claims:
 
 
 async def test_two_senders_past_an_expired_writer_lease_send_one_warning(
-    warning: BudgetWarning, delivery: dict[str, Any], claims: _Claims
+    warning: BudgetWarning,
+    delivery: dict[str, Any],
+    claims: _Claims,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Under Postgres, two processes that both hold the writer lease (one took it over
     once the other's expired) and both pass the inbox and erasure checks before either
     claims send one warning: one claim row admits one sender, and only it reads the
     event."""
+    order: list[str] = []
+
+    async def claim(sql: str, *args: Any) -> Any:
+        order.append("claim")
+        return await claims.fetchval(sql, *args)
 
     async def insert(row: dict[str, Any]) -> bool:
-        claims.log.append("insert")
+        order.append("insert")
         return True
 
+    monkeypatch.setattr(pg, "fetchval", claim)
     delivery["insert"].side_effect = insert
     sent = await asyncio.gather(alerts.deliver(warning), alerts.deliver(warning))
     assert sorted(sent) == [False, True]
-    assert claims.log == ["claim", "claim", "insert"]
+    assert order == ["claim", "claim", "insert"]
     delivery["exists"].assert_awaited_once()
     assert len(claims.rows) == 1
     # The next day is another window.
