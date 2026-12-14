@@ -78,8 +78,9 @@ creates a group or sets or changes its members, and `loom repo-group delete` del
 `loom docs ls` lists a folder of a namespace's documents, `loom docs cat` prints a
 document or a range of its lines, and `loom docs grep` prints the lines that match a
 pattern as `path:line:text`. `loom docs stale` lists the sections whose code changed since
-they were written, `loom docs confirm` records that one still holds, and `loom docs
-enable` turns a repository's Markdown files into documents (`loom docs --help`).
+they were written, `loom docs confirm` records that one still holds, `loom docs enable`
+turns a repository's Markdown files into documents, and `loom docs check` checks stored
+documents, or a branch's Markdown files before they merge (`loom docs --help`).
 
 `loom agent-use` prints how coding agents used the code index, one line per repository,
 for every repository you can read, a repository group or one repository

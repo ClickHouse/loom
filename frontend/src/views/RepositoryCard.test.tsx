@@ -1841,7 +1841,8 @@ describe("RepositoryCard — sources", () => {
 });
 
 // Both facets offer their verbs on the rule the server gates the ops on (`canCallOn`):
-// Writers add documents and their own connected sources; shared-source actions need admin.
+// readers check the documents, writers add documents and their own connected sources;
+// shared-source actions need admin.
 describe("RepositoryCard — who gets the Docs and Sources verbs", () => {
   afterEach(() => {
     useStore.setState({ whoami: null });
@@ -1867,6 +1868,7 @@ describe("RepositoryCard — who gets the Docs and Sources verbs", () => {
     const docs = screen.getByRole("group", { name: "Docs" });
     await within(docs).findByText(/No documents yet/);
     const out = {
+      checkDocuments: within(docs).queryByRole("button", { name: "Check documents" }) !== null,
       addDocument: within(docs).queryByRole("button", { name: "Add a document" }) !== null,
       addSource: within(sources).queryByRole("button", { name: "Add a source" }) !== null,
       sourceMenu: within(sources).queryByRole("button", { name: "Actions for design-docs" }) !== null,
@@ -1874,9 +1876,10 @@ describe("RepositoryCard — who gets the Docs and Sources verbs", () => {
     cleanup();
     return out;
   }
-  const none = { addDocument: false, addSource: false, sourceMenu: false };
-  const writer = { addDocument: true, addSource: true, sourceMenu: false };
-  const all = { addDocument: true, addSource: true, sourceMenu: true };
+  const none = { checkDocuments: false, addDocument: false, addSource: false, sourceMenu: false };
+  const reader = { ...none, checkDocuments: true };
+  const writer = { checkDocuments: true, addDocument: true, addSource: true, sourceMenu: false };
+  const all = { checkDocuments: true, addDocument: true, addSource: true, sourceMenu: true };
 
   it("auth off and an admin claim get every verb without a grant", async () => {
     expect(await verbs({ my_role: "" }, token(["PLATFORM_ADMIN"], ["local"]), true)).toEqual(all);
@@ -1896,7 +1899,7 @@ describe("RepositoryCard — who gets the Docs and Sources verbs", () => {
 
   it("an admin claim on a token that does not cover the namespace, or is held to a lower grant, gets none", async () => {
     expect(await verbs({ my_role: "" }, token(["ADMIN"], ["team-x"]))).toEqual(none);
-    expect(await verbs({ my_role: "viewer" }, token(["ADMIN"], ["code-clickhouse"]))).toEqual(none);
+    expect(await verbs({ my_role: "viewer" }, token(["ADMIN"], ["code-clickhouse"]))).toEqual(reader);
     expect(await verbs({ my_role: "writer" }, token(["ADMIN"], ["code-clickhouse"]))).toEqual(writer);
   });
 
@@ -1904,9 +1907,9 @@ describe("RepositoryCard — who gets the Docs and Sources verbs", () => {
     const flat = token(["WRITER"], ["team-x"]);
     expect(await verbs({ my_role: "admin" }, flat)).toEqual(all);
     expect(await verbs({ my_role: "writer" }, flat)).toEqual(writer);
-    expect(await verbs({ my_role: "viewer" }, flat)).toEqual(none);
+    expect(await verbs({ my_role: "viewer" }, flat)).toEqual(reader);
     expect(await verbs({ my_role: "" }, flat)).toEqual(none);
-    expect(await verbs({ my_role: "" }, token(["VIEWER"]))).toEqual(none);
+    expect(await verbs({ my_role: "" }, token(["VIEWER"]))).toEqual(reader);
     expect(await verbs({ my_role: "" }, null)).toEqual(none);
   });
 
@@ -1915,6 +1918,7 @@ describe("RepositoryCard — who gets the Docs and Sources verbs", () => {
     async (over) => {
       const principal = { ...token(["WRITER"]), ...over };
       expect(await verbs({ my_role: "writer" }, principal)).toEqual({
+        checkDocuments: true,
         addDocument: true,
         addSource: false,
         sourceMenu: false,

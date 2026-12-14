@@ -12,8 +12,8 @@ from loom.cli_docs import CLI_TEXT
 
 from tests.unit.docs_cli import ScriptedServer, Wire, docs, wiring
 
-# The catalogue: the keys of the commands that read, list and confirm documents (pages
-# built from other documents included), find the documents covering code and turn
+# The catalogue: the keys of the commands that read, list, confirm and check documents
+# (pages built from other documents included), find the documents covering code and turn
 # repository documents on, with what they share.
 KEYS = {
     "cli.refused",
@@ -33,7 +33,7 @@ KEYS = {
     "cli.location_repository",
     "cli.location",
     "cli.location_document",
-    "cli.stale_scope_usage",
+    "cli.scope_usage",
     "cli.stale_ahead",
     "cli.stale_refresh_hint",
     "cli.stale_refresh_refused",
@@ -87,6 +87,8 @@ KEYS = {
     "cli.confirm_commit_what.returned",
     "cli.files.ls_stopped",
     "cli.files.grep_stopped",
+    "cli.files.replaced",
+    "cli.files.replaced_unreadable",
     "cli.hidden.counts",
     "cli.hidden.effect",
     "cli.hidden.skipped",
@@ -94,6 +96,51 @@ KEYS = {
     "cli.hidden.replaced",
     "cli.hidden.progress",
     "cli.hidden.left",
+    "cli.check.usage",
+    "cli.check.checkout_usage",
+    "cli.check.checkout_codes",
+    "cli.check.code_missing",
+    "cli.check.header",
+    "cli.check.finding",
+    "cli.check.finding_repositories",
+    "cli.check.counts",
+    "cli.check.not_counted",
+    "cli.check.place",
+    "cli.check.place_group",
+    "cli.check.place_boilerplate",
+    "cli.check.low",
+    "cli.check.remedy",
+    "cli.check.note",
+    "cli.check.not_checked",
+    "cli.check.precision",
+    "cli.check.confirms",
+    "cli.check.anchor",
+    "cli.check.anchor_totals",
+    "cli.check.state.missing",
+    "cli.check.state.unresolved",
+    "cli.check.state.ambiguous",
+    "cli.check.state.repository_unknown",
+    "cli.check.state.not_indexed",
+    "cli.check.state.no_repository_scope",
+    "cli.check.summary",
+    "cli.check.summary_clean",
+    "cli.check.no_checkout",
+    "cli.check.no_base",
+    "cli.check.local_no_base",
+    "cli.check.git_failed",
+    "cli.check.no_files",
+    "cli.check.outside",
+    "cli.check.dangling",
+    "cli.check.too_large",
+    "cli.check.checkout_header",
+    "cli.check.not_indexed",
+    "cli.check.file",
+    "cli.check.file_not_selected",
+    "cli.check.text_anchor",
+    "cli.check.text_resolves",
+    "cli.check.text_warning",
+    "cli.check.text_link",
+    "cli.check.text_note",
 }
 
 

@@ -989,14 +989,16 @@ async def acted_pass(
     new_pairs = [pair for bucket in pending.values() for pair, _mark in bucket]
     ids_by_org = await _lookup_org_ids(ch, new_pairs, pass_budget_s)
     # An org's pairs without ids stay unmarked for the next pass, which re-reads only
-    # ACTED_WRITE_LAG_SECONDS back: its pairs older than that are lost.
+    # past the new watermark (ACTED_WRITE_LAG_SECONDS back, or a full page's last second):
+    # its older pairs are lost.
     seen_now -= {pair for pair in new_pairs if pair[0] not in ids_by_org}
-    # A leader stopped during the lookups writes no mark and no event.
-    pass_context.check_stop()
     # The marks are read after the lookups, so they also hold what a leader overlapping
     # this one marked meanwhile: those credits are its own.
     taken = await _credited_pairs(ch, since) if ids_by_org else set()
     marks, emits = _credits_to_give(pending, ids_by_org, taken)
+    # A leader stopped during the lookups or the marks read writes no mark and no event:
+    # the read fails open, so a stale leader past it could credit a new leader's pairs.
+    pass_context.check_stop()
     if marks:
         await _record_credits(ch, marks)
     # A pass that stops between the marks and the events loses those credits.
@@ -1004,16 +1006,14 @@ async def acted_pass(
         result.acted_emitted += await record_usage_for_rows(
             org, ids, event_type="acted", agent=agent, ch=ch
         )
-    full = len(rows) >= settings.memory_usage_fold_acted_max_rows_per_pass
-    if full:
-        # A full page: hold the watermark at the last write credited so the
-        # next pass continues from there (the remembered pairs stop the
-        # overlap from double-crediting).
-        last_write = max((_utc(r.get("first_write")) for r in rows), default=since)
-        new_wm = last_write - timedelta(seconds=ACTED_WRITE_LAG_SECONDS)
-        _acted_watermark = new_wm if new_wm > since else since
-    else:
-        _acted_watermark = max(since, now - timedelta(seconds=ACTED_WRITE_LAG_SECONDS))
+    lagged = now - timedelta(seconds=ACTED_WRITE_LAG_SECONDS)
+    if len(rows) >= settings.memory_usage_fold_acted_max_rows_per_pass:
+        # Every pair before the last write's second is on the page; that second may be cut,
+        # and a page that one second fills moves past it, leaving its rest uncredited.
+        last_write = max(_utc(r.get("first_write")) for r in rows)
+        cut = last_write - timedelta(seconds=1)
+        lagged = min(lagged, cut if cut > since else last_write)
+    _acted_watermark = max(since, lagged)
     _acted_recent = seen_now
     result.acted_ms = int((time.monotonic() - started) * 1000)
     return result
