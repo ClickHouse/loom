@@ -561,12 +561,12 @@ moves](#how-a-table-moves)), and the KeeperMap `task_leases` and `agent_run_clai
 become columns and keys of the rows they guard ([merges and
 deletions](#merges-and-deletions)). Requirements:
 
-- a take is one upsert on the database clock: it writes nothing while the row is live,
-  draws its token from a sequence, so no holder ever reuses one and a later holder's is
-  larger, and writes the lease's random nonce; a renewal is one update keyed by that nonce,
-  which keeps the token, and one that finds no such row is a lost lease;
-- a release deletes only `WHERE nonce`, which a take whose answer was lost knows too; a
-  sweep deletes rows an hour past their expiry;
+- a take is one upsert on the database clock that writes nothing while the row is live;
+  otherwise it draws its token from a sequence (so no holder reuses one and a later holder's
+  is larger) and writes the lease's random nonce; a renewal is one update keyed by name and
+  nonce, which keeps the token, and one that finds no such row is a lost lease;
+- a release deletes only `WHERE name AND nonce`, which a take whose answer was lost knows
+  too; a sweep deletes rows an hour past their expiry;
 - a lease bounds its holder by time, as today; work that must be fenced against a later
   holder runs as a job and names the job's token;
 - a claim that guards one row's change becomes a row lock, a claim that guards a set
