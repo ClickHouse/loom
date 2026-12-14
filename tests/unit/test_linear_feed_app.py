@@ -539,3 +539,27 @@ async def test_a_version_4_record_holds_a_linear_teams_issues_as_private_documen
     assert len(ch.statements(looked)) == 4
     assert not ch.statements("INSERT INTO feed_documents")
     assert not ch.unused_routes()
+
+
+async def _provider(repo="acme/ENG", owner_uuid=OWNER):
+    return await app.feed_provider(object(), org="team", owner_uuid=owner_uuid, repo=repo)
+
+
+@pytest.mark.asyncio
+async def test_feed_provider_names_a_known_provider_or_none(env):
+    """What a feed report names: the provider the repository is configured for, and no
+    other text of the record's marker."""
+    # Not configured: no row and no marker.
+    assert await _provider() == ""
+    await configure()
+    assert await _provider() == "linear"
+    # A repository configured without a marker predates the markers: GitHub.
+    env.provider = None
+    env.markers.clear()
+    assert env.row is not None and await _provider() == "github"
+    # The marker is the team's own row: a value that names no provider is not copied.
+    env.provider = "other"
+    assert await _provider() == ""
+    # Another deployment's record answers nothing.
+    with pytest.raises(FeedInputError, match="another deployment"):
+        await _provider(owner_uuid=TARGET)

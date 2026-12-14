@@ -14,11 +14,13 @@ import {
   bindableRecords,
   contractRows,
   defaultNamespaceFor,
+  FILLS_NOTE,
   parseClickHouseUrl,
   sourceAddBody,
   sourceFormProblems,
   templatesFile,
   trackerStatus,
+  UNFILLED_NOTE,
   type InspectedTable,
   type SourceMapping,
   type TrackerContractCatalogue,
@@ -393,6 +395,31 @@ describe("Add a tracker", () => {
     expect(await axeViolations(document.body)).toEqual([]);
   });
 
+  it("connect: says what fills the database and links to the docs", async () => {
+    render(
+      <RegisterTrackerSourceDialog
+        open
+        org="dev"
+        repo="Acme/kj"
+        takenNames={[]}
+        onOpenChange={() => {}}
+        onRegistered={() => {}}
+      />,
+    );
+    const d = await screen.findByRole("dialog");
+    expect(within(d).getByText(FILLS_NOTE)).toBeInTheDocument();
+    // The sentence describes the field; the link is its own stop after it.
+    expect(within(d).getByLabelText(/^Database/)).toHaveAccessibleDescription(FILLS_NOTE);
+    const link = within(d).getByRole("link", { name: "Set up a feed (opens in a new tab)" });
+    expect(link).toHaveAttribute(
+      "href",
+      "https://loom.clickhouse.com/docs/features/tracker/overview#what-fills-a-tracker",
+    );
+    expect(link).toHaveAttribute("target", "_blank");
+    expect(unlabeledControls(document.body)).toEqual([]);
+    expect(await axeViolations(document.body)).toEqual([]);
+  });
+
   it("connect: the proposed name follows the repository chips", async () => {
     render(
       <RegisterTrackerSourceDialog
@@ -701,6 +728,44 @@ describe("the Trackers list", () => {
       expect(screen.queryByRole("button", { name })).toBeNull();
     fireEvent.click(screen.getByRole("button", { name: "Check now" }));
     await waitFor(() => expect(checkTrackerSource).toHaveBeenCalledWith("dev", "kj"));
+  });
+
+  const panel = (s: TrackerSource) =>
+    render(
+      <main>
+        <TrackersPanel org="dev" sources={[s]} selfService loading={false} onAdd={() => {}} onChanged={() => {}} />
+      </main>,
+    );
+  const EMPTY = { issues: 0, prs: 0, last_refresh_at: "" };
+
+  it("a tracker with no rows and no reported feed run says nothing fills it yet; axe-clean", async () => {
+    panel(src({ feed: null, freshness: EMPTY }));
+    const row = screen.getByRole("listitem");
+    expect(within(row).getByText("Nothing fills it yet")).toBeInTheDocument();
+    expect(within(row).getByText(UNFILLED_NOTE)).toBeInTheDocument();
+    // The state and the counts stay as they were.
+    expect(within(row).getByText("ready")).toBeInTheDocument();
+    expect(within(row).getByText(/0 issues · 0 PRs/)).toBeInTheDocument();
+    expect(await axeViolations(document.body)).toEqual([]);
+  });
+
+  it.each([
+    [
+      "a reported run",
+      { feed: { provider: "github", last_run_at: "2026-09-16T17:27:00+00:00", ok: true, error: "" }, freshness: EMPTY },
+    ],
+    ["rows", { feed: null }],
+  ] as const)("a tracker with %s shows no warning", (_, over) => {
+    panel(src(over));
+    expect(screen.queryByText("Nothing fills it yet")).toBeNull();
+    expect(screen.queryByText(UNFILLED_NOTE)).toBeNull();
+  });
+
+  it("a server that sends no feed report shows no warning on an empty tracker", () => {
+    panel(src({ freshness: EMPTY }));
+    expect(screen.getByText(/0 issues · 0 PRs/)).toBeInTheDocument();
+    expect(screen.queryByText("Nothing fills it yet")).toBeNull();
+    expect(screen.queryByText(UNFILLED_NOTE)).toBeNull();
   });
 
   it("with none connected, says how and offers the one button", () => {

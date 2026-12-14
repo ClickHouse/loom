@@ -195,7 +195,8 @@ async def create(
     answers the row it made, at any age; a name with another row answers 409 `ORG_EXISTS`,
     as a name in use does unless a platform admin creates it."""
     digest = org_names.request_hash(name, display_name, origin, nonce).hex()
-    if reason := org_names.refusal(name, org_names.reserved(), reserved_ok=origin == "admin"):
+    taken = org_names.reserved()
+    if reason := org_names.chosen_refusal(name, taken, reserved_ok=origin == "admin"):
         raise ValidationError(reason)
     async with _changing(name) as row:
         if row is not None:

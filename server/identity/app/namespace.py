@@ -13,13 +13,14 @@ import asyncio
 import logging
 import time
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
 
 from clickhouse_connect.driver.exceptions import ClickHouseError
 
+from server.auth import identity_index
 from server.auth.aliases import lowered, subject_aliases
 from server.auth.claim_codes import CLAIMED_TAG
 from server.auth.grant_claims import account_change, retention_clauses_change
@@ -690,6 +691,14 @@ def _forget_cached_settings(org: str, namespace: str) -> None:
     budget.forget(org, namespace)
 
 
+def _reactivated(existing: dict[str, Any] | None, row: dict[str, Any]) -> dict[str, Any] | None:
+    """The stored row of an account with a contact email that a register puts back to
+    active (`active=True` on a soft-deleted row), else None."""
+    if existing is None or existing.get("active") or not row["active"]:
+        return None
+    return existing if existing.get("contact_email") else None
+
+
 async def handle_namespace_register(
     input: NamespaceRegisterInput,
 ) -> NamespaceRegisterOutput:
@@ -753,7 +762,13 @@ async def handle_namespace_register(
             await document_rules.admit_rules_change(
                 input.org, input.namespace, change, actor=setter
             )
-        async with retention_admitted(row, existing, lengthens, ch):
+        # An account this call reactivates gets its row of the router's email-to-org index
+        # first, and one it deactivates loses it after (`identity_index.account_gone`).
+        revived = _reactivated(existing, row)
+        indexed = identity_index.bounded() if revived else nullcontext()
+        async with retention_admitted(row, existing, lengthens, ch), indexed:
+            if revived:
+                await identity_index.account_reactivated(revived, input.org)
             with identity_write(input.org):
                 # A changed rule is in the table before the call answers: the next
                 # write, through any replica, reads it.
@@ -776,6 +791,8 @@ async def handle_namespace_register(
     retention_stamp.forget(input.org, input.namespace)
     # The claim cap reads which accounts tie a person's spellings from this table.
     await grant_cache.changed(input.org)
+    if existing is not None and existing.get("active") and not row["active"]:
+        await identity_index.account_gone(str(existing.get("contact_email") or ""), input.org)
     # The class this row implies is what the next request in this process runs as — no
     # re-read.
     from server.identity.app.traffic_class_registry import note_registered
@@ -1187,6 +1204,7 @@ async def delete_namespace(org: str, namespace: str) -> NamespaceDeleteOutput:
             )
     # The claim cap reads which accounts tie a person's spellings from this table.
     await grant_cache.changed(org)
+    await identity_index.account_gone(str(existing.get("contact_email") or ""), org)
     return NamespaceDeleteOutput(
         deleted=True, namespace=namespace, updated_at=now, sources_retired=retired
     )

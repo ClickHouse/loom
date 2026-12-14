@@ -217,11 +217,18 @@ async def store_grant(
     target and a group's claim, then the row under the subject's canonical spelling.
     Returns when it was granted and the subject the row is stored under, which
     `grants.create` does not answer. `issuer` is stamped as `granted_by` in place of the
-    caller: the maker of an invitation the caller accepts."""
+    caller: the maker of an invitation the caller accepts. A row stored under an email,
+    which no account of the org verified, gets its invited row in the router's email-to-org
+    index after it (best effort)."""
+    from server.auth import identity_index
+
     await _enforce_code_ceiling(input.org, input.namespace, input.role)
     enforce_principal_target(input.namespace, input.subject)
     async with _group_held(input.org, input.subject):
-        return await _create_grant(input, may_replace, issuer)
+        granted, subject = await _create_grant(input, may_replace, issuer)
+    if "@" in subject:
+        await identity_index.invited(subject, input.org)
+    return granted, subject
 
 
 async def _create_grant(
@@ -534,9 +541,34 @@ async def revoke_grant(
     finally:
         if taken:  # the rows that went, even when a later one refused
             await _cascade(input, tuple(taken), unheld=unheld)
+    for subject in sorted({s for s in taken if "@" in s}):
+        await _invitation_gone(input.org, subject)
     if revoked_at is None:
         return GrantsRevokeOutput(revoked=False)
     return GrantsRevokeOutput(revoked=True, revoked_at=revoked_at)
+
+
+async def _invitation_gone(org: str, email: str) -> None:
+    """After a grant stored under `email` was revoked: its row of the router's
+    email-to-org index goes, unless an active account of the org names the email or another
+    live grant of the org is stored under it (best effort)."""
+    from server.auth import identity_index
+    from server.core.ch import get_client, own_write_reads
+    from server.core.grant_sql import LIVE_GRANT
+
+    if not identity_index.on():
+        return
+    try:
+        with own_write_reads():
+            grant = await get_client().query_one(
+                "SELECT 1 AS x FROM loom.namespace_grants FINAL WHERE org = {org:String} "
+                f"AND lower(subject) = {{email:String}} AND {LIVE_GRANT} LIMIT 1",
+                params={"org": org, "email": email.strip().lower()},
+            )
+        if grant is None:
+            await identity_index.account_gone(email, org)
+    except Exception as e:  # noqa: BLE001 — the revoke stands; the reconcile repairs
+        log.warning("grants: the index row of a revoked email grant was left: %s", e)
 
 
 async def audit_stored_row(

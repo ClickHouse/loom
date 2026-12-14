@@ -11,9 +11,10 @@ served key is one run.list takes, its Served revisions panel asks for no more re
 than run.revision_runs lists, a hit it names in a report's search reference has a key
 knowledge.reports.submit takes, its passage search's folder is one `uri_prefix` entry
 knowledge.search takes, its add dialog sends a document date only inside the range a write
-stores, its confirms keep to the note and entry bounds of knowledge.update_metadata, a
-skill's note and cited entries are within what skill.save takes, and its Fetches windows
-are days skill.usage reports.
+stores, its Curator tab asks for the most findings curator.status lists a section, its
+confirms keep to the note and entry bounds of knowledge.update_metadata, a skill's note
+and cited entries are within what skill.save takes, and its Fetches windows are days
+skill.usage reports.
 Each constant in frontend/src/api, the session id pattern in frontend/src/lib/sessionId.ts,
 the folder's length in frontend/src/views/LibraryPassageFilters.tsx and the date range in
 frontend/src/flows/AddDocumentDialog.tsx must equal the server's bound, or the request is
@@ -48,6 +49,7 @@ from server.knowledge.api.models_reports import (
 )
 from server.knowledge.domain.source_fields import stored_date
 from server.memory.api.models_apply import ApplyLabel
+from server.memory.api.models_curator import CuratorStatusInput
 from server.tasks.api.models_revision import RunRevisionRunsInput
 from server.tasks.api.models_run import RunListInput, RunRelianceInput
 
@@ -233,3 +235,9 @@ def test_the_document_date_range_is_what_a_write_stores() -> None:
     assert stored_date((first - millisecond).isoformat()) is None
     assert stored_date(end.isoformat()) is None
     assert stored_date((end - millisecond).isoformat()) is not None
+
+
+def test_the_curator_tab_asks_for_the_most_findings_curator_status_lists() -> None:
+    assert _constant("curator.ts", "CURATOR_FINDINGS_MAX") == _bound(
+        CuratorStatusInput, "limit", "le"
+    )

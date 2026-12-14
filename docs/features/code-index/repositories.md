@@ -116,14 +116,16 @@ Rules:
   setting. A branch inherits it, so `code.repo.add_branch` on such an index takes a
   platform admin too
   ([git through a forward proxy](../../operations/code-index-operations.md#git-through-a-forward-proxy)).
-- A branch is indexed the way the index it is added from is: it takes that index's path
-  rules (`path_prefixes`, `exclude`, `embed_exclude`, `exclude_generated`), its compiler
+- A branch is indexed the way the index it is added from is when it is added: it takes
+  that index's path rules (`path_prefixes`, `exclude`, `embed_exclude`, `exclude_generated`), its compiler
   tiers (`scip_producer`, `scip_extra_producers`, `scip_ts_projects`), what it takes in
   (`include_contrib`, `include_contrib_paths`, `ignore_file`), `depends_on` and `forge`.
-  A tier switched off on the entry stays off on its branches. The row says all of it,
-  so a branch is indexed the way its entry is even where a worker of an earlier build
-  bootstraps it first: the next ingest pass of a current worker, once the branch's first
-  index exists, retires each path the rules refuse, with reconciliation on or off.
+  A tier switched off on the entry stays off on its branches; a later change to the
+  entry's rules does not reach its branches. The row says all of it. Where a worker of
+  an earlier build bootstraps the branch first under fewer rules, a current worker's
+  retirement scan, once the branch's first index exists, retires each path the rules
+  refuse, with reconciliation on or off; a path that build left out arrives with the
+  reconcile's backfill, which runs only while reconciliation is on.
 - Admin grants flow between a repository's branches in one direction. The operator's
   entries pass their admins to every branch of the repository, and a branch added here
   passes its admins only to other standard branches added here. A restricted branch
@@ -170,9 +172,11 @@ Rules:
 - A private repository's token is stored encrypted with a key derived from
   `LOOM_JWT_SECRET` and never returned. Rotating that secret makes stored tokens
   unusable until a maintainer enters them again.
-- `code.repo.remove` retires the registry rows, deletes the namespace and erases
-  everything in it, the `code_*` rows and any memories and documents stored there,
-  through a resumable erasure saga. The mirror is deleted when no other branch uses it.
+- `code.repo.remove` retires the registry rows, deletes the namespace and erases what
+  Loom stores in it, the `code_*` rows and any memories and documents, through a
+  resumable erasure saga. Copies an external trace backend holds are not erased; an
+  `erasure.request` with scope `namespace` erases them. The mirror is deleted when no
+  other branch uses it.
 - An admin of an operator-configured entry (`LOOM_CODE_REPOS_JSON` or `LOOM_CODE_REPO`)
   retires it the same way. The retirement is a removed page row for the namespace in
   `loom.code_repos`, so every replica stops listing, indexing and serving the entry

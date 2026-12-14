@@ -275,17 +275,19 @@ async def link_account(
     SSO sign-in makes a second account for it meanwhile. Returns the address it
     had, the namespaces carried, and whether that address is another account's
     verified email, as read under the account and email claims."""
+    from server.auth import identity_index
     from server.auth.authz import identity_write
     from server.auth.self_signup import CLAIM_TTL_S, email_claim
     from server.core import leases
     from server.core.ch import get_client
 
     email = email.strip().lower()
+    # The claim JIT takes for this address in the org it would provision in: the linked
+    # account's own org under `personal`, oidc_jit_org under `fixed`.
+    jit_org = org if identity_index.personal() else settings.oidc_jit_org
     async with (
         account_change(org, namespace),
-        leases.holding(
-            email_claim(settings.oidc_jit_org, email), ttl_s=CLAIM_TTL_S, wait_s=10.0
-        ) as held,
+        leases.holding(email_claim(jit_org, email), ttl_s=CLAIM_TTL_S, wait_s=10.0) as held,
     ):
         if not held:
             raise GrantBusyError(f"a sign-in for {email} is running; retry shortly")
@@ -295,6 +297,8 @@ async def link_account(
         now = datetime.now(UTC).replace(tzinfo=None, microsecond=0)
         if was:  # first, so a link stopped part way leaves no link a re-run can't redo
             await sso_links.unlink(was, [(org, namespace)], by)
+        old = str(row.get("contact_email") or "")
+        await identity_index.account_added(email, org, role="member", verified=True)
         # Insert-as-replace carrying every other column forward.
         with identity_write(org):
             await get_client().insert(
@@ -302,6 +306,8 @@ async def link_account(
                 [{**row, "contact_email": email, "updated_at": max(now, row["updated_at"])}],
             )
         await sso_links.link(email, [(org, namespace)], by)
+    if old and old != email:
+        await identity_index.account_gone(old, org)
     await audit.emit(
         "auth.sso_linked",
         org=org,

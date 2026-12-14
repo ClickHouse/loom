@@ -17,7 +17,9 @@
 // entry, claude-code otherwise), so the server attributes the agent's code
 // calls to it, and the session it serves (`X-Loom-Conversation-Id`) when the
 // session's context resolves, unless LOOM_SHUNT_REPORT is off: that switch
-// ties none of the developer's lookups to the session. Where the listing
+// ties none of the developer's lookups to the session. Claude Code's entry
+// also names the session's run (`X-Loom-Run-Id: cc-<session>`), whatever that
+// switch says: the run is the session's own. Where the listing
 // holds memory tools it also names the checkout's repository (`X-Loom-Repo`),
 // so the agent's own memory searches leave out what the repository's
 // instruction file already says, as the hooks' requests do (`repoHeader`,
@@ -64,6 +66,7 @@ import {
 } from "../lib/loom-client.mjs";
 import { claudeEndpoint, claudeEndpointOrNull } from "../lib/mcp-endpoint.mjs";
 import { entryIsFixed, projectContextOn, repoContextOn } from "../lib/plugin-options.mjs";
+import { runIdFor } from "../lib/run-hook.mjs";
 import { CONTEXT_WAIT_MS, projectReceiptKey, sessionProject } from "../lib/mcp-project.mjs";
 import { noteHeaderScope, resolveIndexedRepo, scopeHeader, scopeKey } from "../lib/repo-scope.mjs";
 
@@ -94,6 +97,15 @@ export function conversationHeader(project, env = process.env) {
   return session && ID_RE.test(session) && envSwitch("LOOM_SHUNT_REPORT", true, env)
     ? { "X-Loom-Conversation-Id": session }
     : {};
+}
+
+/** `X-Loom-Run-Id` with the run the plugin's hooks open for the session of
+ *  `project` (helperProject), `cc-<session>`; {} for the fixed entry (Codex's
+ *  connection has no session context), without a session or for an id the
+ *  server does not store. */
+export function runHeader(project, { fixed = entryIsFixed() } = {}) {
+  const session = String(project?.session || "");
+  return !fixed && session && ID_RE.test(session) ? { "X-Loom-Run-Id": runIdFor(session, "claude-code") } : {};
 }
 
 /** `X-Loom-Tool-Loading: on-demand` for Claude Code's endpoint on the plugin
@@ -198,13 +210,17 @@ export async function connectionScope(project, { token, fixed = entryIsFixed(), 
 }
 
 /** The connection's headers for the session context `project` (null: none):
- *  the bearer, the checkout's code scope, its repository, the client and the
- *  session. */
+ *  the bearer, the checkout's code scope, its repository, the client, the
+ *  session and its run. */
 export async function connectionHeaders(token, project, { fixed = entryIsFixed(), env = process.env } = {}) {
   const scope = await connectionScope(project, { token, fixed, env });
   const dir = repoDir(project, { fixed, env });
   const repo = dir ? repoIdentity(resolveRemote(dir)) : null;
-  return { ...headersFor(token, scope, repo, { fixed }), ...conversationHeader(project, env) };
+  return {
+    ...headersFor(token, scope, repo, { fixed }),
+    ...conversationHeader(project, env),
+    ...runHeader(project, { fixed }),
+  };
 }
 
 async function main() {

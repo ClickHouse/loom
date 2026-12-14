@@ -5,6 +5,7 @@ import { ProgressBar } from "@clickhouse/click-ui/ProgressBar";
 import { Table } from "@clickhouse/click-ui/Table";
 import { getMemoryById, isPassRun, listRunsPage, PASS_AGENT } from "../../api";
 import {
+  CURATOR_FINDINGS_MAX,
   curatorStatus,
   type CuratorBudget,
   type CuratorCorrectionLink,
@@ -21,6 +22,15 @@ import {
 import { UnmetSetup, unmetSetup } from "../../components/CuratorSetup";
 import { ListTime, Loading, Panel, SectionHeading, Stat } from "../../components/ui";
 import { ListState } from "../../components/ui/ListState";
+import {
+  cutSentence,
+  needNewOpinion,
+  OVER_SCAN_CAP,
+  QUESTIONS,
+  questionLine,
+  showOther,
+  took,
+} from "../../lib/curatorWords";
 import { errorLine } from "../../lib/errorWords";
 import { fmtInt, listTimeTitle, relativeTime, utcDay } from "../../lib/format";
 import { parseChTime } from "../../lib/chTime";
@@ -31,7 +41,8 @@ import { navigationHref, useIdentity, useStore } from "../../lib/state";
 import { stateLabel } from "../../lib/stewardship";
 import { isTaskStatus, STATUS_META } from "../../lib/tasks";
 import { useOpReason } from "../../lib/useOpReason";
-import { useRowNav } from "../../lib/useRowNav";
+import { openButtonRows, useRowNav } from "../../lib/useRowNav";
+import { useShowMore } from "../../lib/useShowMore";
 import { useFindingsDraftStart, usePinnedDraftStart, type DraftStart } from "../skills/StartDraft";
 
 /** Why a section lists nothing, by the server's code. */
@@ -69,9 +80,14 @@ function CitingNote({ code }: { code: string }) {
   );
 }
 
-/** The findings the tab asks each section for. The answer carries no total, so a list
- *  this long says it holds the first of them. */
-const LISTED = 20;
+/** The findings a card draws before its control draws the rest. The tab asks each section
+ *  for the most the report lists (`CURATOR_FINDINGS_MAX`). */
+const FIRST_SHOWN = 10;
+
+/** A finding's row: a fact can be listed under more than one reason. */
+const rowId = (f: CuratorFinding) => `${f.memory_id}/${f.code}`;
+/** How a folded list tells its findings apart and finds the key each row opens with. */
+const ROWS = { key: rowId, rows: openButtonRows };
 
 /** The finding whose key did not open its fact, and why. */
 interface Unopened {
@@ -194,6 +210,28 @@ function PassCorrections({ pass }: { pass: CuratorLastPass }) {
   return <Line>Corrections: {counted.map((c) => `${c.title || c.code} (${fmtInt(c.count)})`).join(", ")}.</Line>;
 }
 
+/** What a pass decided about the questions people keep asking and the open
+ *  missing-knowledge reports: a named list, one line per code in the order served, each the
+ *  server's words for the code and its count as sent. A pass that counted no question, and
+ *  a server that sends no such counts, draw nothing. */
+function PassQuestions({ pass }: { pass: CuratorLastPass }) {
+  const label = useId();
+  const counted = pass.questions ?? [];
+  if (counted.length === 0) return null;
+  return (
+    <div>
+      <p id={label} className="m-0 text-sm text-text-muted">
+        {QUESTIONS}
+      </p>
+      <ul aria-labelledby={label} className="m-0 mt-1 list-none space-y-0.5 p-0 pl-3 text-sm text-text-muted">
+        {counted.map((q) => (
+          <li key={q.code}>{questionLine(q)}</li>
+        ))}
+      </ul>
+    </div>
+  );
+}
+
 /** When the state's pass is due: relative, with the UTC time beside it. A time that is not
  *  ahead reads "now", since the worker's next tick takes the pass; `late` says how long ago
  *  it was due, which only the overdue state does. */
@@ -234,8 +272,10 @@ const STATES: Record<
 };
 
 /** Whether the scheduled pass runs in the namespace, what the namespace's mode still needs
- *  with who can change each, its newest pass with its model work, and the way to the passes
- *  on the Runs page. A server that sends no state draws nothing. */
+ *  with who can change each, its newest pass with how long it took, its model work, what it
+ *  decided about its questions and its corrections, and the way to the passes on the Runs
+ *  page. A pass that is still running, and a row that holds no duration, say no duration.
+ *  A server that sends no state draws nothing. */
 function ScheduledPass({ status }: { status: CuratorStatus }) {
   const navigate = useStore((s) => s.navigate);
   if (!status.state) return null;
@@ -266,7 +306,9 @@ function ScheduledPass({ status }: { status: CuratorStatus }) {
         )}
         <UnmetSetup entries={unmetSetup(status.setup, status.mode)} />
         {last && <LastPass pass={{ startedAt: last.started_at, status: last.status, outcome: last.outcome }} />}
+        {last && last.duration_ms > 0 && <Line>{took(last.duration_ms)}</Line>}
         {last && <ModelWork pass={last} budget={status.budget} />}
+        {last && <PassQuestions pass={last} />}
         {last && <PassCorrections pass={last} />}
       </div>
     </Card>
@@ -307,9 +349,12 @@ function DecidedLine({ proposals }: { proposals: CuratorProposals }) {
   );
 }
 
-/** The proposal queue in counts, with the way to the tab that decides them. */
+/** The proposal queue in counts, with the way to the tab that decides them. Under the
+ *  counts: when more are pending than that tab lists at once, and how many hold an opinion
+ *  that is no longer served. A server that sends neither fact draws neither line. */
 function ProposalsCard({ proposals }: { proposals: CuratorProposals }) {
   const navigate = useStore((s) => s.navigate);
+  const withheld = needNewOpinion(proposals.opinion_withheld);
   return (
     <Card
       title="Proposals"
@@ -335,6 +380,8 @@ function ProposalsCard({ proposals }: { proposals: CuratorProposals }) {
             <Stat label="Decided in 7 days" value={fmtInt(proposals.decided_7d)} />
           </div>
           <DecidedLine proposals={proposals} />
+          {proposals.over_scan_cap === true && <Line>{OVER_SCAN_CAP}</Line>}
+          {withheld && <Line>{withheld}</Line>}
         </div>
       )}
     </Card>
@@ -641,9 +688,9 @@ function ReportedDocuments({ reports }: { reports: CuratorReports }) {
           ],
         }))}
       />
-      {/* The answer carries no total: a table as long as the tab asked for may be cut. */}
-      {reports.documents.length >= LISTED && (
-        <p className="mt-2 text-xs text-text-muted">The first {fmtInt(LISTED)} documents are listed.</p>
+      {/* The answer carries no total: a table as long as the most the report lists may be cut. */}
+      {reports.documents.length >= CURATOR_FINDINGS_MAX && (
+        <p className="mt-2 text-xs text-text-muted">The first {fmtInt(CURATOR_FINDINGS_MAX)} documents are listed.</p>
       )}
     </div>
   );
@@ -749,64 +796,37 @@ function CorrectionLine({ finding, assist }: { finding: CuratorFinding; assist: 
   );
 }
 
-/** One list of findings: each fact's key, which opens it, why it is listed in the server's
- *  words, and what the reason counts. A pin candidate says under its reason the days it was
- *  served on and the readers and sessions it was served to, and a section that leaves
- *  findings out says which above its table. A key that did not open its fact says why under it.
- *  A reported fact's count links to its report, or to its reports when it has several.
- *  `reports` is the namespace's open reports, which the "Needs a second look" card alone
- *  passes: its reported documents and its line are drawn under the findings, also when the
- *  section itself lists nothing. `onServed`, which that card alone passes too, puts
- *  "Served revisions" under each key: it opens the fact on the runs its revisions were served to.
- *  `corrections`, which that card alone passes as well, puts under a reported fact's reason
- *  where the newest correction on its report stands, with the way to it, and says under the
- *  table when the corrections could not be read.
- *  `note` is drawn under the list. `draft`, which the "Pins to remove" card alone passes, is
- *  the card's action and what that action says. A section the answer does not hold draws nothing. */
-function FindingsCard({
+/** The table of one list of findings, folded: the first `FIRST_SHOWN` rows, then under it
+ *  how many of the listed findings are drawn beside the control that draws the rest. One
+ *  press draws every listed row and moves the focus to the first it added. A list as long
+ *  as the most the report lists says it holds the first of them: the answer carries no
+ *  total. */
+function FindingRows({
   title,
-  section,
+  items,
   onOpen,
   onServed,
   unopened,
-  note,
-  reports,
   corrections,
-  draft,
 }: {
   title: string;
-  section: CuratorFindings | null | undefined;
+  items: CuratorFinding[];
   onOpen: (finding: CuratorFinding) => void;
   onServed?: (finding: CuratorFinding) => void;
   unopened: Unopened | null;
-  note?: ReactNode;
-  reports?: CuratorReports | null;
   corrections?: { assist: boolean; unread: boolean };
-  draft?: DraftStart;
 }) {
-  if (!section) return null;
+  const { shown, list, moreLabel, showMore } = useShowMore<CuratorFinding, HTMLDivElement>(items, FIRST_SHOWN, ROWS);
+  const cut = cutSentence(shown.length, items.length, CURATOR_FINDINGS_MAX);
   return (
-    <Card title={title} actions={draft?.control}>
-      {draft?.notice}
-      {/* What a listed section leaves out, in the server's words. */}
-      {section.partial && !section.unavailable && (
-        <div className="mb-2">
-          <Line>{section.partial.title}</Line>
-        </div>
-      )}
-      {section.unavailable ? (
-        <Line>{reasonOf(section.unavailable)}</Line>
-      ) : section.items.length === 0 ? (
-        // An open report is something to do, and reports that were not read may hold one.
-        noReports(reports) && <Line>Nothing to do</Line>
-      ) : (
+    <>
+      <div ref={list}>
         <Table
           aria-label={title}
           size="sm"
           headers={HEADERS}
-          rows={section.items.map((f) => ({
-            // A fact can be listed under more than one reason.
-            id: `${f.memory_id}/${f.code}`,
+          rows={shown.map((f) => ({
+            id: rowId(f),
             items: [
               {
                 label: (
@@ -815,6 +835,7 @@ function FindingsCard({
                       component="button"
                       type="button"
                       data-row-open=""
+                      data-key={rowId(f)}
                       size="sm"
                       weight="mono"
                       className="min-w-0 max-w-full truncate text-left"
@@ -868,9 +889,81 @@ function FindingsCard({
             ],
           }))}
         />
+      </div>
+      {(cut || moreLabel) && (
+        <div className="mt-2 flex flex-wrap items-baseline gap-x-3 gap-y-1">
+          {cut && <p className="m-0 text-xs text-text-muted">{cut}</p>}
+          {moreLabel && (
+            <Link component="button" type="button" size="sm" onClick={showMore}>
+              {showOther(items.length - shown.length)}
+            </Link>
+          )}
+        </div>
       )}
-      {section.items.length >= LISTED && (
-        <p className="mt-2 text-xs text-text-muted">The first {fmtInt(LISTED)} are listed.</p>
+    </>
+  );
+}
+
+/** One list of findings: each fact's key, which opens it, why it is listed in the server's
+ *  words, and what the reason counts. A pin candidate says under its reason the days it was
+ *  served on and the readers and sessions it was served to, and a section that leaves
+ *  findings out says which above its table. A key that did not open its fact says why under it.
+ *  A reported fact's count links to its report, or to its reports when it has several.
+ *  The table is folded (`FindingRows`): a card draws its first findings and a control draws the rest.
+ *  `reports` is the namespace's open reports, which the "Needs a second look" card alone
+ *  passes: its reported documents and its line are drawn under the findings, also when the
+ *  section itself lists nothing. `onServed`, which that card alone passes too, puts
+ *  "Served revisions" under each key: it opens the fact on the runs its revisions were served to.
+ *  `corrections`, which that card alone passes as well, puts under a reported fact's reason
+ *  where the newest correction on its report stands, with the way to it, and says under the
+ *  table when the corrections could not be read.
+ *  `note` is drawn under the list. `draft`, which the "Pins to remove" card alone passes, is
+ *  the card's action and what that action says. A section the answer does not hold draws nothing. */
+function FindingsCard({
+  title,
+  section,
+  onOpen,
+  onServed,
+  unopened,
+  note,
+  reports,
+  corrections,
+  draft,
+}: {
+  title: string;
+  section: CuratorFindings | null | undefined;
+  onOpen: (finding: CuratorFinding) => void;
+  onServed?: (finding: CuratorFinding) => void;
+  unopened: Unopened | null;
+  note?: ReactNode;
+  reports?: CuratorReports | null;
+  corrections?: { assist: boolean; unread: boolean };
+  draft?: DraftStart;
+}) {
+  if (!section) return null;
+  return (
+    <Card title={title} actions={draft?.control}>
+      {draft?.notice}
+      {/* What a listed section leaves out, in the server's words. */}
+      {section.partial && !section.unavailable && (
+        <div className="mb-2">
+          <Line>{section.partial.title}</Line>
+        </div>
+      )}
+      {section.unavailable ? (
+        <Line>{reasonOf(section.unavailable)}</Line>
+      ) : section.items.length === 0 ? (
+        // An open report is something to do, and reports that were not read may hold one.
+        noReports(reports) && <Line>Nothing to do</Line>
+      ) : (
+        <FindingRows
+          title={title}
+          items={section.items}
+          onOpen={onOpen}
+          onServed={onServed}
+          unopened={unopened}
+          corrections={corrections}
+        />
       )}
       {corrections?.unread && (
         <p className="mt-2 text-xs text-text-muted">
@@ -888,7 +981,8 @@ function FindingsCard({
   );
 }
 
-/** The pins worth removing, with the start of a skill draft from the facts listed. */
+/** The pins worth removing, with the start of a skill draft from every fact the answer
+ *  lists, drawn or not. */
 function PinsToRemoveCard(props: Omit<Parameters<typeof FindingsCard>[0], "title" | "draft">) {
   const draft = useFindingsDraftStart(useIdentity(), props.section);
   return <FindingsCard title="Pins to remove" draft={draft} {...props} />;
@@ -944,7 +1038,7 @@ export function CuratorPanel() {
       setAsked(null);
       setUnopened(null);
       if (reason) return;
-      curatorStatus({ org: identity.org, namespace: identity.namespace }, { limit: LISTED, signal })
+      curatorStatus({ org: identity.org, namespace: identity.namespace }, { limit: CURATOR_FINDINGS_MAX, signal })
         .then((r) => live() && setStatus(r))
         .catch((e: unknown) => live() && setError(e));
     },

@@ -1,0 +1,108 @@
+"""The coding plugins report a run's repository, branch and live state. One coding session
+of each plugin (`integrations/claude-code-plugin/tests/e2e/run-ledger-session.mjs`) prompts,
+meets a permission prompt, runs a shell call and replies; after each step `run.get` reads
+the run's state.
+
+Runs against a real Control Plane + ClickHouse (LOOM_BASE_URL, LOOM_CH_*), with node and
+git on PATH.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from server.code.domain.index.remote import repo_id_of
+from tests.integration._resources import ch_client_from_env, ch_target, unique_org
+
+ROOT = Path(__file__).resolve().parents[2]
+DRIVER = ROOT / "integrations/claude-code-plugin/tests/e2e/run-ledger-session.mjs"
+ORIGIN = "https://github.com/loom-e2e/app.git"
+
+
+@pytest.fixture(scope="module", params=["claude-code", "codex"])
+def session(
+    request: pytest.FixtureRequest, control_plane_url: str, tmp_path_factory: Any
+) -> dict[str, Any]:
+    from server.auth.jwt import mint_token
+
+    node = shutil.which("node")
+    if not node or not shutil.which("git"):
+        pytest.skip("the plugin session needs node and git on PATH")
+    ch_target()  # skips without LOOM_CH_HOST
+    plugin = request.param
+    org, namespace = unique_org("runledger"), "ledger"
+    token = mint_token(
+        subject=f"ledger-{plugin}",
+        org=org,
+        namespaces=[namespace],
+        roles=["writer"],
+        ttl_seconds=900,
+    )
+    report = tmp_path_factory.mktemp(plugin) / "report.json"
+    env = {"PATH": os.environ["PATH"], "LOOM_API_KEY": token}
+    if "SystemRoot" in os.environ:
+        env["SystemRoot"] = os.environ["SystemRoot"]
+    args = ["--plugin", plugin, "--server", control_plane_url, "--org", org]
+    args += ["--namespace", namespace, "--scenario", "ledger", "--report", str(report)]
+    done = subprocess.run(
+        [node, str(DRIVER), *args], env=env, capture_output=True, text=True, timeout=300
+    )
+    assert done.returncode == 0, done.stderr[-4000:]
+    return {"plugin": plugin, "org": org, **json.loads(report.read_text())}
+
+
+def test_the_prompt_reports_the_checkout_and_an_open_turn(session: dict[str, Any]) -> None:
+    state = session["states"]["prompt"]
+    assert state, f"{session['plugin']}: run.get found no state for {session['run_id']}"
+    assert state["repo_id"] == repo_id_of(ORIGIN)
+    assert state["branch"] == "fix/f1"
+    assert len(state["head_sha"]) == 40 and len(state["base_commit"]) == 40
+    assert state["head_sha"] != state["base_commit"]
+    assert state["live_signal_at"]
+    assert state["turn_open"] is True
+    assert state["state"] == "working"
+
+
+def test_a_permission_prompt_waits_on_the_person_until_the_next_tool_call(
+    session: dict[str, Any],
+) -> None:
+    states = session["states"]
+    assert states["permission"]["waiting"] == "permission"
+    assert states["permission"]["state"] == "waiting_on_person"
+    assert states["tool"]["waiting"] == ""
+    assert states["tool"]["last_action"] == "ran pytest"
+
+
+def test_the_reply_ends_the_turn_and_says_nothing_of_it_with_recording_off(
+    session: dict[str, Any],
+) -> None:
+    state = session["states"]["stop"]
+    assert state["turn_open"] is False
+    assert state["reason"] == "turn_ended"
+    assert state["doing"] == ""
+    # The plugin printed nothing at the permission prompt: a printed answer decides it.
+    assert session["outputs"].get("PermissionRequest", "") == ""
+
+
+def test_no_report_carries_the_reply_and_no_ledger_row_stores_it(session: dict[str, Any]) -> None:
+    nonce = session["nonce"]
+    for r in session["requests"]:
+        if r["path"] == "/v1/run.progress":
+            assert nonce not in r["body"], r["body"]
+    ch = ch_client_from_env()
+    try:
+        rows = ch.query(
+            "SELECT count() FROM loom.agent_events WHERE org = {org:String} "
+            "AND arrayExists(v -> position(v, {nonce:String}) > 0, mapValues(args))",
+            parameters={"org": session["org"], "nonce": nonce},
+        ).result_rows
+    finally:
+        ch.close()
+    assert rows == [(0,)]

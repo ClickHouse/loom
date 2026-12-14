@@ -18,15 +18,15 @@ Fast-tier rows carry a version stamp of the code that produced them (`server/cod
 
 Add a new language where it moves no stamp:
 
-| File                                                           | In the stamp? | What goes there                                                                                             |
-| -------------------------------------------------------------- | ------------- | ----------------------------------------------------------------------------------------------------------- |
-| `server/code/domain/extract/lang_<lang>.py`                    | no            | The lane: `parse_<lang>(path, source) -> ParsedFile` with symbols, includes and call sites.                 |
-| `server/code/domain/extract/lang_detect.py`                    | no            | `LANG_BY_EXTENSION` (and the shell rules): which files are this language.                                   |
-| `server/code/app/index/ingest_parse.py`                        | no            | A `_parse_<lang>` wrapper in `_PARSERS`; include resolution in `ingest_resolve.py` if the lane has imports. |
-| `server/code/domain/extract/lane_units.py`                     | no            | Shared helpers for the `LANE_UNIT_LANGS` lanes: `span_chunks` and the `bind_sites` reference binder.        |
-| `server/code/domain/extract/lane_tree.py`                      | no            | `LaneWalk`, the iterative tree walk a grammar lane outside the stamp subclasses (C#, Kotlin, Swift, PHP).   |
-| `server/code/domain/extract/treesitter.py`                     | **yes**       | `lang_for_path` for the stamped core languages only. Adding an extension here re-chunks every namespace.    |
-| `chunker.py`, `edges_treesitter.py`, the other `STAGE_MODULES` | **yes**       | Shared chunking and edge extraction. Change them only when the extraction itself changes for everyone.      |
+| File                                                           | In the stamp? | What goes there                                                                                                                                               |
+| -------------------------------------------------------------- | ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `server/code/domain/extract/lang_<lang>.py`                    | no            | The lane: `parse_<lang>(path, source) -> ParsedFile` with symbols, includes and call sites.                                                                   |
+| `server/code/domain/extract/lang_detect.py`                    | no            | `LANG_BY_EXTENSION` (and the shell rules): which files are this language.                                                                                     |
+| `server/code/app/index/ingest_parse.py`                        | no            | A `_parse_<lang>` wrapper in `_PARSERS`; include resolution in `ingest_resolve.py` if the lane has imports.                                                   |
+| `server/code/domain/extract/lane_units.py`                     | no            | `_LANE_MODULES`, the language-to-module map that makes `LANE_UNIT_LANGS`, and the lanes' shared helpers: `span_chunks` and the `bind_sites` reference binder. |
+| `server/code/domain/extract/lane_tree.py`                      | no            | `LaneWalk`, the iterative tree walk a grammar lane outside the stamp subclasses (C#, Kotlin, Swift, PHP).                                                     |
+| `server/code/domain/extract/treesitter.py`                     | **yes**       | `lang_for_path` for the stamped core languages only. Adding an extension here re-chunks every namespace.                                                      |
+| `chunker.py`, `edges_treesitter.py`, the other `STAGE_MODULES` | **yes**       | Shared chunking and edge extraction. Change them only when the extraction itself changes for everyone.                                                        |
 
 Languages `lang_for_path` does not name are detected in `lang_detect.py`, so adding one moves no stamp. Comments and docstrings in stamped modules are free to edit. Those modules are excluded from formatting, because a formatter could rewrite string quotes, which are code tokens.
 

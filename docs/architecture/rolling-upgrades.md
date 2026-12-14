@@ -5619,6 +5619,17 @@ full stop covers it.
      serve. The mixed-version gate checks that a schema the base build registered gains
      the fields and that the base build still records into it.
 
+288. **A tracker source's feed report** (the `feed` row of `loom.code_index_state` under
+     `tracker-source:<name>`, no migration): build N's `loom tracker-feed sync` writes
+     the row after each run and N's `tracker.source.list` answers it as `feed` on the
+     source's row. N-1 writes none and ignores it (its listing takes its own key of the
+     namespace by name), so its rows carry no `feed`, which the dashboard reads as not
+     known and marks nothing on. A feed host still on N-1 leaves `feed` `null` on N for
+     that source until the host is upgraded. A `tracker.source.remove` that N-1 serves
+     leaves the row, so a source registered again under that name answers the earlier
+     report until its next reported run. A rollback leaves the rows; nothing reads
+     them, and N reads them again with their own time.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)
