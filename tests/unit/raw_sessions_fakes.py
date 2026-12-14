@@ -177,9 +177,7 @@ class FakeWorld:
         self.server_model = server_model
         self.yields = yields  # each request yields to the event loop, as a network call does
         self.mcp_errors: set[str] = set()  # MCP tools that answer isError
-        # MCP tool -> the field its validation refuses on the item namespaces (the probe
-        # namespace keeps the default replies).
-        self.mcp_refused: dict[str, str] = {}
+        self.mcp_refused: dict[str, str] = {}  # MCP tool -> the field its validation refuses
         self.kinds: dict[str, str] = {}  # ns -> the kind it was registered with
         self.minted: dict[str, str] = {}  # token minted from the bench token -> its namespace
         self.revoked: list[str] = []  # names of the minted tokens revoked
@@ -388,7 +386,7 @@ class FakeWorld:
             op, ns = "search.query", home
         if tool in self.mcp_errors:
             return {"content": [{"type": "text", "text": f"{tool} failed"}], "isError": True}
-        if tool in self.mcp_refused and "-probe-" not in ns:
+        if tool in self.mcp_refused:
             # The server's answer to arguments that failed validation (`arg_feedback`).
             field = self.mcp_refused[tool]
             error = {"type": "literal_error", "loc": [field], "msg": "Input should be 'this'"}

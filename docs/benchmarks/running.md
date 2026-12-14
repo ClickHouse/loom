@@ -1069,11 +1069,14 @@ The shipped arms open their MCP sessions on a token of the item's own. MCP drops
 on the bench token it would search the empty namespace before `*`. Before an item's loops
 the run mints a writer token on the item's namespace alone with
 `/v1/me/service_accounts.create` (a lifetime of one day) and revokes it once they end.
-The plugin's hooks keep the bench token and are given the item's namespace by name. The
-server makes only a memory namespace a token's default, so a run with a shipped arm
-registers its namespaces with kind `memory`, not `bench`, and the idle-namespace gc
-leaves them; the run still erases each one. The preflight mints a token for the probe
-namespace and refuses the run unless `loom_search` over MCP searches that namespace.
+The plugin's hooks run on the same token, as a plugin user's hooks share their MCP
+credential: the bench token reads every item namespace the run registered, so a prompt
+with a history cue would recall other items' turns. The server makes only a memory
+namespace a token's default, so a run with a shipped arm registers its namespaces with
+kind `memory`, not `bench`, and the idle-namespace gc leaves them; the run still erases
+each one. The preflight mints a token for the probe namespace and refuses the run when
+its MCP instructions say it has no default namespace or `loom_search` over MCP does not
+search that namespace.
 
 A `memory.search` that names `as_of` or `known_as_of` is sent without the `legs` the
 harness forces on every other one: the server refuses `legs` beside a time field, and a

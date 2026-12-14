@@ -34,7 +34,13 @@ import pytest
 
 from bench import bench_namespaces, raw_sessions
 from bench._gate import DEFAULT_FAILURE_LIMIT, paired_score_gate
-from bench.agent_arms import SHIPPED_SYSTEM_PROMPT, HookOutput, claude_code, plugin_descriptors
+from bench.agent_arms import (
+    SHIPPED_SYSTEM_PROMPT,
+    HookOutput,
+    claude_code,
+    hook_variables,
+    plugin_descriptors,
+)
 from bench.agent_loop import CALIBRATION_KEY, TOOL_SEARCH, LoopLimits, SpendLedger, spend_cap
 from bench.raw_sessions import (
     MINT_HINT,
@@ -1057,6 +1063,11 @@ def test_shipped_stage_runs_hooks_listing_and_mcp(
     assert {(env.namespace, p.get("prompt")) for env, e, p in hooks if e == "UserPromptSubmit"} == {
         (ns[i], f"What did I drink in {i}?") for i in ("q1", "q2")
     }
+    # Each loop's hooks ran on the token minted for its item, never the bench token, whose
+    # reads fan out over every item namespace the run registered.
+    assert len(hooks) == 2 * len(loops)
+    for env, event, _ in hooks:
+        assert world.minted[hook_variables(env, event)["LOOM_API_KEY"]] == env.namespace
     # MCP as Claude Code opens it: the plugin headers and the writer label; every session
     # ended. The preflight reads the listing on the bench token and tries an item token on
     # the probe namespace; each question opens its session on its item's token.
@@ -1115,17 +1126,22 @@ def test_shipped_stage_runs_hooks_listing_and_mcp(
     assert "listing (2 items × 1): shipped_listed − shipped" in printed
 
 
-def test_shipped_refusal_of_forced_field_fails_proof(
+def test_shipped_refusal_of_forced_field_refused_at_preflight(
     tmp_path: Path, capsys: pytest.CaptureFixture[str], hooks: list[Any]
 ) -> None:
-    """A server that refuses the scope the dispatcher forces withholds the shipped arm by
-    name, however few calls it refused."""
+    """A server that refuses the scope the dispatcher forces refuses the item token's probe
+    search, which sends it as a loop does: the run stops before any paid call, naming the
+    field, not the token."""
     world = FakeWorld()
     world.mcp_refused = {"loom_search": "namespace_scope"}
-    code, printed, world, out = _shipped_stage(tmp_path, capsys, world, listing_ab=False)
-    proof = json.loads((out / "record.json").read_text())["analysis"]["proofs"]["shipped"]
-    assert not proof["passed"], printed
-    assert proof["detail"] == "tool_errors: the server refused the forced field namespace_scope"
+    code, printed, world, _ = _shipped_stage(tmp_path, capsys, world, listing_ab=False)
+    assert code == 2
+    assert (
+        "surface: loom_search over MCP refused the field namespace_scope a shipped loop sends"
+        in printed
+    ), printed
+    assert _item_namespaces(world) == []
+    assert len(world.revoked) == 1  # the probe's token
 
 
 def _no_default(body: dict[str, Any]) -> httpx.Response:
@@ -1167,6 +1183,29 @@ def test_item_token_without_the_item_as_default_refused(
     assert _item_namespaces(world) == []
     names = [b["name"] for b in world.ops("me/service_accounts.create")]
     assert world.revoked == names[:minted]
+
+
+def test_item_token_kept_when_its_default_is_not_read(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str], hooks: list[Any]
+) -> None:
+    """A mint reply whose `saves_to` is null, a default the server could not read just
+    then, keeps the token: its claim already names the item, and the shipped loops run on
+    it. Each token is revoked once, after its loops."""
+    world = FakeWorld()
+
+    def unread_default(body: dict[str, Any]) -> httpx.Response:
+        reply = world._me_service_accounts_create(body)
+        return httpx.Response(200, json={**reply, "saves_to": None})
+
+    world.overrides["me/service_accounts.create"] = unread_default
+    code, printed, world, out = _shipped_stage(tmp_path, capsys, world, listing_ab=False)
+    assert code == 0, printed
+    rows = raw_sessions.read_jsonl(out / "rows.jsonl")
+    shipped = [r for r in rows if r["arm"] == "shipped"]
+    assert len(shipped) == 2 and all(r["label"] == "CORRECT" for r in shipped), shipped
+    assert sorted(world.revoked) == sorted(
+        b["name"] for b in world.ops("me/service_accounts.create")
+    )
 
 
 def test_item_token_searching_elsewhere_refused(
@@ -1258,9 +1297,14 @@ def test_instructions_without_default_namespace_refused(
     monkeypatch.setattr(
         raw_sessions_fakes, "MCP_INSTRUCTIONS", "This token has no default namespace; pass one."
     )
-    code, printed, _, _ = _shipped_stage(tmp_path, capsys, listing_ab=False)
+    code, printed, world, _ = _shipped_stage(tmp_path, capsys, listing_ab=False)
     assert code == 2
-    assert "surface: the server sees no default namespace for the bench token" in printed
+    assert re.search(
+        r"surface: the server sees no default namespace for a token minted for "
+        r"longmemeval-probe-\S+, so its MCP instructions would list namespaces",
+        printed,
+    ), printed
+    assert len(world.revoked) == 1  # the probe's token
 
 
 def test_node_required_for_shipped(monkeypatch: pytest.MonkeyPatch) -> None:
