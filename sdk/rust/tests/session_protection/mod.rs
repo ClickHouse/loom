@@ -120,7 +120,8 @@ pub(super) async fn drop_after_head<T>(
         _ = &mut call => panic!("the body never arrives"),
         _ = head_written => {}
     }
-    let pending = tokio::time::timeout(Duration::from_millis(200), &mut call).await;
+    // Long enough for the client to read the head on a busy machine.
+    let pending = tokio::time::timeout(Duration::from_millis(500), &mut call).await;
     assert!(pending.is_err(), "the body never arrives");
 }
 

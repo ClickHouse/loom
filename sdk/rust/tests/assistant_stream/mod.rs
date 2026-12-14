@@ -157,6 +157,16 @@ impl Peer {
             .unwrap()
     }
 
+    /// A client without a store that waits as long as one from `protected`.
+    fn patient(&self) -> Client {
+        Client::builder("org", "ns", "bot")
+            .base_url(&self.url)
+            .api_key("token")
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap()
+    }
+
     fn send(&self, bytes: impl Into<String>) {
         self.commands
             .send(Action::Bytes(bytes.into().into_bytes()))
@@ -1121,7 +1131,7 @@ async fn a_stream_body_that_fails_while_it_is_read_is_withheld_and_protects() {
 async fn a_stream_body_that_is_not_utf8_is_withheld_and_protects() {
     use session_protection::TestStore;
 
-    // The decoder reads the stray byte as U+FFFD, which would hide the mark's key.
+    // The decoder reads the stray byte as U+FFFD, so the client checks the bytes itself.
     let stray = b"data: {\"mirrored\xff\": true, \"value\": \"private-text\"}\n\n".to_vec();
     let mut peer = Peer::new();
     let store = TestStore::clean();
@@ -1163,7 +1173,7 @@ async fn a_stream_body_that_is_not_utf8_is_withheld_and_protects() {
 
     // Without a store the event is read as the decoder gives it.
     let mut peer = Peer::new();
-    let mut stream = peer.client().assistant().stream("q").await.unwrap();
+    let mut stream = peer.patient().assistant().stream("q").await.unwrap();
     peer.commands.send(Action::Bytes(stray)).unwrap();
     peer.send(delta("later"));
     assert_eq!(
@@ -1455,7 +1465,7 @@ async fn a_stream_dropped_or_past_its_deadline_marks_the_store() {
         .assistant()
         .stream_with_options(
             "q",
-            AssistantOptions::default().total_timeout(Duration::from_millis(100)),
+            AssistantOptions::default().total_timeout(Duration::from_millis(300)),
         )
         .await
         .unwrap();
