@@ -1,7 +1,7 @@
 """What one build's reads become: Pass B over the placed target, shadowing, the sites and
 mentions with their line text, the caps, the verdict and every edited file's diff, as the
 compact `Plan` the cache stores and every page reads. Pure; the app runs it on the rename
-parse pool, so a large plan never holds the event loop.
+pass pool, so a large plan never holds the event loop.
 
 Python is planned here; TypeScript and JavaScript join `RENAME_GRAMMARS` with their scope
 rules.
@@ -110,7 +110,7 @@ class Reads:
     unparsed: Mapping[str, tuple[str, bytes]]
     # files outside the index its denylist refuses -> (reason, content): mentions
     denied: Mapping[str, tuple[str, bytes]]
-    files: tuple[Unresolved, ...]  # whole-file sites the build met: `parse_deadline`
+    late: tuple[str, ...]  # files not parsed by the deadline: a `parse_deadline` site each
     causes: tuple[str, ...]  # plan causes the build met: candidates_from_index, mentions_capped
 
 
@@ -120,10 +120,19 @@ def plan_from_facts(r: Reads) -> Plan:
     the facts and the blob disagree, and nothing of this build may be kept."""
     t = replace(r.target, scope=r.place.scope)
     ix = _with_external_bases(r.ix, r.facts, r.place)
-    sites = bind(r.place, ix, r.facts, r.candidates, r.states, r.modules, r.resolve, t.new_name)
+    sites = bind(
+        r.place,
+        ix,
+        r.facts,
+        r.candidates,
+        r.states,
+        r.modules,
+        r.resolve,
+        t.new_name,
+        unread=_unread(r, t.old_name),
+    )
     lines = _Lines(r)
-    found = sorted({*sites.unresolved, *_whole_file_sites(r, t.old_name)})
-    unresolved = [(lines.site(u.path, u.line), u.cause) for u in found]
+    unresolved = [(lines.site(u.path, u.line), u.cause) for u in sites.unresolved]
     mentions = _mentions(r, sites.mentions, lines, t.old_name)
     listed = _prefix(mentions[:MAX_MENTIONS], MENTIONS_MAX_CHARS, _string_chars)
     kept, over = _kept_unresolved(unresolved)
@@ -238,17 +247,14 @@ def _scan(data: bytes, old: str, grammar: str) -> list[int]:
     return sorted({line for line, _ in identifier_columns(text, old, grammar)})
 
 
-def _whole_file_sites(r: Reads, old: str) -> list[Unresolved]:
-    """The sites of the files the build could not parse: each late one, and one per family
-    file the plan does not read as code, at its first occurrence. A nested target is named
-    in its definition files alone, so, as in `bind`, no other file adds a site."""
-    out = list(r.files)
+def _unread(r: Reads, old: str) -> list[Unresolved]:
+    """A whole-file site of each file the build could not parse, for `bind` to keep or
+    drop: each late one, and each family file the plan does not read as code, at its
+    first occurrence."""
+    out = [Unresolved(path, 0, "parse_deadline") for path in r.late]
     for path, (cause, data) in r.unparsed.items():
         lines = _scan(data, old, r.grammar)
         out.append(Unresolved(path, lines[0] if lines else 0, cause))
-    if r.place.scope == "nested":
-        defs = {path for path, _ in r.place.decls}
-        return [u for u in out if u.path in defs]
     return out
 
 

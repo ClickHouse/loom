@@ -573,6 +573,18 @@ def test_search_grep_and_symbol_say_where_repo_group_names_come_from(toolset: st
         assert "a `repo_group` from code.repo_group.list (via loom_op)" in text, (toolset, op)
 
 
+def test_rename_plan_opens_with_what_it_returns_and_coding_impact_points_to_it():
+    """code.rename_plan's text opens with what it returns, and the coding text of
+    code.impact sends a rename to it: a trim to fit the listing ceilings keeps both."""
+    assert TOOL_DESCRIPTIONS["code.rename_plan"].startswith(
+        "Rename a symbol: a git-apply diff of every reference the index binds, plus what it"
+        " could not bind."
+    )
+    tools = {t["name"]: t for t in _listing("coding", False)}
+    impact = tools[OPS["code.impact"].mcp_tool_name]["description"]
+    assert f"For a rename, call {OPS['code.rename_plan'].mcp_tool_name}." in impact
+
+
 def test_compact_coding_grep_context_bounds_apply_to_the_advertised_type():
     def radius(profile):
         tool = next(t for t in _listing("coding", True, profile) if t["name"] == "loom_code_grep")

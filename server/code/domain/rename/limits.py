@@ -19,7 +19,10 @@ MAX_EDGE_ROWS = 20_000  # not a setting: edge rows one build reads; at it, edges
 MAX_RECEIVER_ROOTS = 64  # not a setting: each adds a scan per file; past it, receivers are unknown
 MAX_FAMILY = 200  # not a setting: bounds the inherits-edge read of each hierarchy level
 FAMILY_DEPTH = 3  # inherits edges followed from the owner
-MAX_FOLLOW = 50  # not a setting: each is one more read and parse; past it, unbound_import
+# Files one plan reads beyond its candidates: those its module sets import through, and a
+# member target's subclass files, read for their bases. Past it, an import through one is
+# unbound_import and a subclass's bases are unknown.
+MAX_FOLLOW = 50  # not a setting: each is one more blob read and parse of one build
 # Rounds of reading the files module sets follow and planning again, each a blob read and
 # an include-edge read in the build deadline; module_set's own loop runs to its fixpoint.
 MODULE_ROUNDS = 4

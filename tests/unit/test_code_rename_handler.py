@@ -29,6 +29,8 @@ from server.code.domain.units import MCP_REPLY_MAX_CHARS, reply_chars
 from server.core.errors import NotFoundError, OverloadedError, ValidationError
 from server.observability import invocation
 
+# the real census read over `FakeRepo.symbols_by_name`; the `world` fixture fakes it
+_DEFS_NAMED = index_reads.defs_named
 _ENV = {
     "GIT_AUTHOR_NAME": "t",
     "GIT_AUTHOR_EMAIL": "t@t",
@@ -149,6 +151,11 @@ class FakeRepo:
 
     async def live_path_set(self, org: str, ns: str) -> set[str]:
         return set(self.world.indexed)
+
+    async def symbols_by_name(
+        self, org: str, ns: str, name: str, *, limit: int
+    ) -> list[dict[str, Any]]:
+        return self.world.rows.get(name, [])[:limit]
 
     async def grep_files(self, *args: Any, **kwargs: Any) -> tuple[list[dict[str, Any]], int]:
         return [], 0
@@ -773,10 +780,20 @@ def test_a_file_the_index_does_not_hold_is_a_site_and_one_it_refuses_a_mention(
 NEST = b"def outer():\n    def helper():\n        return 1\n\n    return helper()\n"
 
 
-def test_a_nested_target_takes_no_site_from_a_file_that_cannot_name_it(world: World) -> None:
+def test_a_nested_target_takes_no_site_from_a_file_that_cannot_name_it(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
     _add(world, {"pkg/nest.py": NEST, "notes/demo.ipynb": b'{"cells": ["helper()"]}\n'})
     _add(world, {"app/loose.py": b"helper = 3\n"}, indexed=False)
     world.rows["helper"] = [_row("pkg.nest::outer::helper", "function", "pkg/nest.py", 2, 3)]
+    looked_up: list[str] = []
+    meta = build_mod.gitrepo.blob_meta_at
+
+    async def spy(git_dir: str, rev: str, paths: Any) -> Any:
+        looked_up.extend(paths)
+        return await meta(git_dir, rev, paths)
+
+    monkeypatch.setattr(build_mod.gitrepo, "blob_meta_at", spy)
     out = _call(name="helper", new_name="assist")
     # only pkg/nest.py can name it: the notebook and the file outside the index cannot
     assert out.target is not None and out.target.scope == "nested"
@@ -784,6 +801,7 @@ def test_a_nested_target_takes_no_site_from_a_file_that_cannot_name_it(world: Wo
     assert [f.path for f in out.files] == ["pkg/nest.py"]
     assert "+    def assist():" in out.diff and "+    return assist()" in out.diff
     _apply(world, out.diff)
+    assert "notes/demo.ipynb" not in looked_up, "a file that gives no site is not read"
 
 
 def _nested_with_others(w: World) -> None:
@@ -858,6 +876,68 @@ def test_a_batch_check_past_its_time_answers_503(
     with pytest.raises(OverloadedError, match="did not answer in time"):
         _call(name="pkg/models.py:5", new_name="length")
     assert len(handler_mod._PLAN_L1) == 0 and world.l2 == {}
+
+
+BASE = b"class Base:\n    def length(self):\n        return 0\n"
+
+
+@pytest.mark.parametrize(("others", "verdict"), [(499, "shadowing"), (500, "review_unresolved")])
+def test_a_new_name_census_cut_short_keeps_a_member_rename_from_complete(
+    world: World, monkeypatch: pytest.MonkeyPatch, others: int, verdict: str
+) -> None:
+    """Foo.size -> length, where Foo's base defines `length` in a file that does not
+    spell `size`: the shadowing check finds Base.length in the new name's census alone."""
+    _add(world, {"pkg/base.py": BASE})
+    owner = index_reads.def_of(ROWS["Foo"][0])
+    base = index_reads.def_of(_row("pkg.base::Base", "class", "pkg/base.py", 1, 3))
+
+    async def family(*args: Any, **kwargs: Any) -> Family:
+        return Family(
+            owner=owner,
+            subclasses=(),
+            bases=(base,),
+            external_bases=(),
+            overriders=(),
+            overridden=(),
+            complete=True,
+        )
+
+    monkeypatch.setattr(index_reads, "family", family)
+    monkeypatch.setattr(index_reads, "defs_named", _DEFS_NAMED)
+    world.rows["length"] = [
+        *(_row(f"m{i:03}::length", "function", f"m{i:03}.py", 1, 2) for i in range(others)),
+        _row("pkg.base::Base::length", "method", "pkg/base.py", 2, 3),  # sorts last
+    ]
+    out = _call(name="pkg/models.py:5", new_name="length")
+    assert out.verdict == verdict and out.epistemic != "exact", (out.causes, out.unresolved)
+    if verdict == "shadowing":
+        assert [(u.site, u.cause) for u in out.unresolved] == [("pkg/base.py:2:", "shadowing")]
+    else:  # the census stopped before Base.length: the diff stands, and is not complete
+        assert out.causes[0] == "new_name_too_common" and "new_name_too_common" in out.next_steps
+        assert [f.path for f in out.files] == ["pkg/models.py"]
+
+
+@pytest.mark.parametrize(("cap", "read"), [(2, True), (1, False)])
+def test_every_followed_read_of_a_plan_counts_against_one_cap(
+    world: World, monkeypatch: pytest.MonkeyPatch, cap: int, read: bool
+) -> None:
+    """The subclass file read for its bases takes one of the plan's MAX_FOLLOW reads, so
+    the module round after it reads pkg/__init__.py only when one is left."""
+    _with_subclasses(world, monkeypatch)
+    _add(world, {"app/run.py": b"from pkg import Foo\n\n\ndef run():\n    return Foo().size()\n"})
+    world.includes["app/run.py"] = frozenset({"pkg/__init__.py"})
+    parsed: list[str] = []
+    real = parse_pool.facts_for
+
+    async def spy(items: Any, *, deadline: float) -> Any:
+        parsed.extend(item.path for item in items)
+        return await real(items, deadline=deadline)
+
+    monkeypatch.setattr(parse_pool, "facts_for", spy)
+    monkeypatch.setattr(build_mod, "MAX_FOLLOW", cap)
+    _call(name="pkg/models.py:5", new_name="length")
+    assert "pkg/sub.py" in parsed
+    assert ("pkg/__init__.py" in parsed) is read
 
 
 class _EdgeReads:
@@ -946,7 +1026,7 @@ def test_a_crlf_file_adds_its_cause(world: World) -> None:
     _apply(world, out.diff)
 
 
-def test_plan_and_rendering_run_on_the_parse_pool(
+def test_plan_and_rendering_run_on_the_pass_pool(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     ran: list[str] = []

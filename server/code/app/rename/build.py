@@ -40,7 +40,7 @@ from server.code.domain.identifiers import invalid_reason, is_valid_identifier
 from server.code.domain.index.repos import repo_for_namespace
 from server.code.domain.rename import assemble
 from server.code.domain.rename.assemble import OWNER_KINDS, RENAME_GRAMMARS, RENAME_KINDS, Reads
-from server.code.domain.rename.bind import Placement, Unresolved, place
+from server.code.domain.rename.bind import Placement, place
 from server.code.domain.rename.facts import FileFacts, failed_facts
 from server.code.domain.rename.index_facts import Def, IndexFacts
 from server.code.domain.rename.limits import (
@@ -63,7 +63,6 @@ from server.core.ttl_cache import TtlCache
 from server.observability import degradations
 from server.settings import settings
 
-_GREP_TIMEOUT_S = 2.0  # not a setting: the index fallback answers a slower mirror search
 _FALLBACK_SCAN_S = 1.0  # not a setting: the chunk scan of the index fallback
 _FALLBACK_MISSES = 2_000  # declined call sites of the name the fallback reads
 # (git dir, as_of, old name, the entry's path prefixes) -> the paths that hold the name
@@ -237,6 +236,7 @@ class _Build:
     facts: dict[str, FileFacts] = field(default_factory=dict)
     sources: dict[str, tuple[str, bytes]] = field(default_factory=dict)
     read_bytes: int = 0
+    followed: int = 0  # files `_follow` read, at most MAX_FOLLOW
     parse_deadline: float = 0.0  # set when the first parse starts
     late: list[str] = field(default_factory=list)
     causes: list[str] = field(default_factory=list)
@@ -319,7 +319,7 @@ async def _planned(b: _Build, live: asyncio.Task[tuple[frozenset[str], Layout | 
         return assemble.refusal("definition_not_placed", b.head, info)
     modules, resolve = await _modules(b, placed)
     texts, notebooks = await _read_last(b, unsupported, text)
-    late = [p for p in b.late if p not in b.facts]
+    late = tuple(p for p in b.late if p not in b.facts)
     if b.mention_only.intersection(late):
         b.causes.append("mentions_capped")
     reads = Reads(
@@ -337,7 +337,7 @@ async def _planned(b: _Build, live: asyncio.Task[tuple[frozenset[str], Layout | 
         texts=texts,
         unparsed=states.unparsed | notebooks,
         denied=states.denied,
-        files=tuple(Unresolved(p, 0, "parse_deadline") for p in late),
+        late=late,
         causes=tuple(b.causes),
     )
     with code_span("rename.bind") as span:
@@ -358,10 +358,12 @@ async def _no_family() -> None:
 async def _index_wave1(b: _Build) -> IndexFacts:
     """The other definitions of both names, the edges into the old name's, and a member
     target's family. The target is every row of its qualified name, a stub's included,
-    however the call named it."""
+    however the call named it. A new-name census cut at MAX_SAME_NAME_DEFS is
+    `new_name_too_common`: the shadowing check finds a member of the family or a fixture
+    of the new name in a file that does not hold the old name only through it."""
     req, t = b.req, b.t
     with code_span("rename.index"):
-        (same, too_common), (new_defs, _) = await asyncio.gather(
+        (same, too_common), (new_defs, new_too_common) = await asyncio.gather(
             index_reads.defs_named(req.repo, req.org, req.ns, t.info.old_name),
             index_reads.defs_named(req.repo, req.org, req.ns, req.new),
         )
@@ -385,7 +387,7 @@ async def _index_wave1(b: _Build) -> IndexFacts:
         indexed=frozenset(),
         scip_stale=frozenset(),
         family=family,
-        causes=causes,
+        causes=causes + ("new_name_too_common",) * new_too_common,
     )
 
 
@@ -432,6 +434,8 @@ async def _candidates_at(b: _Build, wave1: asyncio.Task[IndexFacts]) -> tuple[li
             return list(hit), False
         # an entry without prefixes is the whole tree, which git spells `.`
         pathspecs = tuple(p or "." for p in b.cfg.path_prefixes) or (".",)
+        # what the build deadline leaves before the parse window; the index fallback
+        # answers a slower search
         left = b.req.started + BUILD_DEADLINE_S - PARSE_WINDOW_S - time.monotonic()
         try:
             paths = await gitrepo.grep_paths(
@@ -440,7 +444,7 @@ async def _candidates_at(b: _Build, wave1: asyncio.Task[IndexFacts]) -> tuple[li
                 old,
                 pathspecs,
                 limit=MAX_GREP_PATHS + 1,
-                timeout_s=max(0.1, min(_GREP_TIMEOUT_S, left)),
+                timeout_s=max(0.1, left),
                 literal_paths=True,
                 word=True,
             )
@@ -479,28 +483,30 @@ type _Kinds = tuple[list[str], list[str], list[str], list[str]]
 
 def _kinds(b: _Build, found: list[str]) -> _Kinds | None:
     """(code, mention-only code, unsupported, text) candidates; None over a cap. A nested
-    target is named in its definition files alone (`bind._nested`): they meet the caps
-    and are read even when the search stopped before them, and its other code
+    target is named in its definition files alone (`_Plan.can_name` in `bind`): they
+    meet the caps and are read even when the search stopped before them, its other code
     candidates give mentions at most, within the files the definition files leave of
-    MAX_CANDIDATE_FILES. Text files are read from the first MAX_MENTION_FILES. A file
-    past a cap that gives mentions at most is `mentions_capped`."""
+    MAX_CANDIDATE_FILES, and a file the plan does not parse gives it no site, so none is
+    read. Text files are read from the first MAX_MENTION_FILES. A file past a cap that
+    gives mentions at most is `mentions_capped`."""
     assert b.ix is not None
     nested = b.t.info.scope == "nested"
     defs = {d.path for d in b.ix.target} if nested else set()
     kinds: dict[str, list[str]] = {"code": [], "unsupported": [], "text": []}
     for path in sorted({*found, *defs}):
         kinds[assemble.file_kind(path, b.t.grammar)].append(path)
-    code, text = kinds["code"], kinds["text"]
+    code, unsupported, text = kinds["code"], kinds["unsupported"], kinds["text"]
     mention_only: list[str] = []
     if nested:
         code, mention_only = [p for p in code if p in defs], [p for p in code if p not in defs]
         b.mention_only = frozenset(mention_only)
+        unsupported = []
     if len(code) > MAX_CANDIDATE_FILES or (len(found) > MAX_GREP_PATHS and not nested):
         return None
     room = MAX_CANDIDATE_FILES - len(code)
     if len(found) > MAX_GREP_PATHS or len(mention_only) > room or len(text) > MAX_MENTION_FILES:
         b.causes.append("mentions_capped")
-    return code, mention_only[:room], kinds["unsupported"], text[:MAX_MENTION_FILES]
+    return code, mention_only[:room], unsupported, text[:MAX_MENTION_FILES]
 
 
 def _fitting(
@@ -716,19 +722,21 @@ async def _module_set(
 
 async def _follow(b: _Build, follow: Iterable[tuple[str, tuple[str, ...]]]) -> None:
     """Parse each file of `follow` for the names it is asked for (`_Build.names_for`),
-    reading the ones not read yet with their include edges. One past MAX_FOLLOW or the
-    read cap, or with no blob at as_of, stays unread."""
+    reading the ones not read yet, in the order asked, with their include edges. A build
+    reads at most MAX_FOLLOW files here over all its calls; one past that or the read
+    cap, or with no blob at as_of, stays unread."""
     asks = dict(follow)
-    if unread := [p for p in asks if p not in b.sources and p not in b.facts]:
+    unread = [p for p in asks if p not in b.sources and p not in b.facts]
+    if unread and b.followed < MAX_FOLLOW:
         req = b.req
         meta, includes = await asyncio.gather(
             _meta(b, unread), index_reads.includes(req.repo, req.org, req.ns, unread)
         )
         b.includes.update(includes)
+        first = [p for p in unread if p in meta][: MAX_FOLLOW - b.followed]
         budget = MAX_READ_BYTES - b.read_bytes
-        wanted = _fitting(
-            meta, sorted(meta)[:MAX_FOLLOW], budget, settings.code_ingest_max_file_bytes
-        )
+        wanted = _fitting(meta, first, budget, settings.code_ingest_max_file_bytes)
+        b.followed += len(wanted)
         for path, data in (await _read(b, wanted)).items():
             _take_code(b, path, wanted[path], data)
     todo: dict[str, tuple[str, ...]] = {}
