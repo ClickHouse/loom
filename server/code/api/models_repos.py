@@ -431,7 +431,7 @@ class CodeRepoSetDocumentsInput(BaseModel):
     auto_anchors: bool | None = None
     # Globs, at most 20, of documents whose names written as code never become anchors,
     # matched against a repository file's path, else the document's address (such as
-    # `CHANGELOG*` or `**/adr/**`); their explicit anchors still hold. None keeps the
+    # `CHANGELOG*` or `docs/adr/*`); their explicit anchors still hold. None keeps the
     # stored list; [] excludes none.
     auto_anchor_exclude: list[str] | None = Field(default=None, max_length=20)
     # How a body-only change of the code marks a section: `demote` ranks it below fresh

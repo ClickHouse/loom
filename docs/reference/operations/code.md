@@ -1568,7 +1568,7 @@ A maintainer turns a repository's Markdown files into documents, or off again.
 | `paths` | `list[str]` | *(computed)* | Globs relative to the repository root, at most 20; [] (the default) selects every file whose name ends in `.md`. |
 | `link_template` | `str` | `''` | The template of each document's link to the code host, an https URL with `{branch}`, `{path}` and `{commit}` (the commit the file was read at), such as `https://github.com/owner/name/blob/{commit}/{path}`. '' writes no link. |
 | `auto_anchors` | `bool \| None` | `None` | Whether names written as code in the documents this repository scopes become anchors, in its own documents and in every namespace's; None keeps the stored value. |
-| `auto_anchor_exclude` | `list[str] \| None` | `None` | Globs, at most 20, of documents whose names written as code never become anchors, matched against a repository file's path, else the document's address (such as `CHANGELOG*` or `/adr/`); their explicit anchors still hold. |
+| `auto_anchor_exclude` | `list[str] \| None` | `None` | Globs, at most 20, of documents whose names written as code never become anchors, matched against a repository file's path, else the document's address (such as `CHANGELOG*` or `docs/adr/*`); their explicit anchors still hold. |
 | `body_marks` | `Literal['demote', 'label'] \| None` | `None` | How a body-only change of the code marks a section: `demote` ranks it below fresh ones, `label` lists and labels it and sorts it last. |
 
 | Output field | Type | Meaning |

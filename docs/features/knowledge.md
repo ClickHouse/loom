@@ -3232,11 +3232,13 @@ every level:
 
 The default exclusions are `CHANGELOG*`, `HISTORY*`, `RELEASE*`, `**/release-notes/**`,
 `**/adr/**`, `**/adrs/**` and `**/decisions/**`. Turning a level off removes the automatic
-anchors it covers within a pass or two of the anchor worker and closes their open parts
-as `auto_anchors_off`, in the name of whoever changed the switch; a file anchor then
-stops following the names its section cites and marks only when its file moves or goes.
-A marker or an inline anchor added to a section, or removed from it, takes effect at
-that write, though the section's other text stands.
+anchors it covers and closes their open parts as `auto_anchors_off`: the repository and
+namespace switches and the exclusions within a pass or two of the anchor worker, in the
+name of whoever changed them; the document switch, the frontmatter key and a marker at
+their write, in the writer's name. A file anchor then stops following the names its
+section cites and marks only when its file moves or goes. A marker or an inline anchor
+added to a section, or removed from it, takes effect at that write, though the section's
+other text stands.
 
 ### Anchors in the outline
 
