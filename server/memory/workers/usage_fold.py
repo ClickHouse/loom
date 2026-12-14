@@ -843,10 +843,10 @@ def _pair_sha256(pair: _Pair) -> str:
 async def _lookup_org_ids(
     ch: _CHClient, pairs: Iterable[_Pair], pass_budget_s: float
 ) -> dict[str, list[dict[str, Any]]]:
-    """The ids each org's keys resolve to, one lookup per org, none started after a quarter
-    of the pass's time budget. The orgs whose lookup failed are tried once more after the
-    others; an org missing from the answer failed twice or was skipped when the budget ran
-    out."""
+    """The ids each org's keys resolve to, one lookup per org, none started once the lookups
+    have run for a quarter of the pass's time budget. The orgs whose lookup failed are tried
+    once more after the others; an org missing from the answer failed twice or was skipped
+    when the budget ran out."""
     keys_by_org: dict[str, dict[str, set[str]]] = {}
     for org, ns, _run, key in pairs:
         keys_by_org.setdefault(org, {}).setdefault(ns, set()).add(key)
@@ -946,8 +946,8 @@ async def acted_pass(
     now: datetime | None = None,
 ) -> UsageFoldResult:
     """Derive and emit this pass's `acted` events. One join statement, one key→id
-    lookup per org (two for a failed one), none started after a quarter of `pass_budget_s`,
-    buffered inserts."""
+    lookup per org (two for a failed one), none started once the lookups have run for a
+    quarter of `pass_budget_s`, buffered inserts."""
     global _acted_watermark, _acted_watermark_derived, _acted_recent
     result = result or UsageFoldResult()
     now = now or datetime.now(UTC)

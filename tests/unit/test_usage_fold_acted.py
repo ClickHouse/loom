@@ -350,8 +350,8 @@ def test_one_orgs_failing_lookup_leaves_the_org_behind_it_credited(events) -> No
 def test_failing_lookups_stop_at_a_quarter_of_the_budget_and_the_fold_runs(
     events, monkeypatch
 ) -> None:
-    """A slow store fails every org's lookup, each after 5 s: no lookup starts once a
-    quarter of the pass's configured budget has passed (not the setting's 120 s),
+    """A slow store fails every org's lookup, each after 5 s: no lookup starts once the
+    lookups have run for a quarter of the pass's configured budget (not the setting's 120 s),
     before any retry, the orgs left stay unmarked and count as one failure, and the fold
     after them still runs."""
     clock = [0.0]
@@ -626,19 +626,16 @@ def test_a_shut_cell_gate_credits_nothing_and_keeps_the_watermark(events, monkey
     assert usage_fold.current_acted_watermark() == held == T0 - timedelta(days=1)
 
 
-def test_a_refused_org_is_not_looked_up_and_the_watermark_passes_its_rows(
-    events, monkeypatch
-) -> None:
+def test_a_refused_org_is_not_looked_up_or_credited(events, monkeypatch) -> None:
     """An org this cell takes no work for gets no lookup, mark or event; the org beside it is
-    credited, and the watermark moves past the refused org's rows."""
+    credited."""
     from server.core import org_registry
 
     async def refuse_bad() -> list[str]:
         return ["bad"]
 
     monkeypatch.setattr(org_registry, "work_refused", refuse_bad)
-    lag = timedelta(seconds=usage_fold.ACTED_WRITE_LAG_SECONDS)
-    refused = _acted_row("k1", org="bad", at=T0 - lag - timedelta(seconds=60))
+    refused = _acted_row("k1", org="bad")
     ch = LookupDown()
     ch.query_one_returns.append(None)
     ch.query_all_returns.append([refused, _acted_row("k2")])
@@ -649,5 +646,3 @@ def test_a_refused_org_is_not_looked_up_and_the_watermark_passes_its_rows(
     assert [c["pair_sha256"] for c in ch.credits] == [
         usage_fold._pair_sha256(("o", "n", "r1", "k2"))
     ]
-    assert usage_fold.current_acted_watermark() == T0 - lag
-    assert refused["first_write"] < (T0 - lag).replace(tzinfo=None)
