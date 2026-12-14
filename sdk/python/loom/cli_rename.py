@@ -47,7 +47,7 @@ from typing import Any
 
 from loom import _checkout, cli_output
 from loom.cli_curator import _line, _plural, _session_options
-from loom.cli_repo_groups import _agent
+from loom.cli_repo_groups import _agent, _mappings
 from loom.errors import AuthInvalid, ValidationError
 from loom.transport import _without_userinfo
 
@@ -62,6 +62,8 @@ _CALLS = 3
 _LIST_TIMEOUT_S = 60.0
 _EXIT = {"complete": 0, "review_unresolved": 1}  # any other verdict exits 3
 _SITE = re.compile(r"(.*?):(\d+):(.*)", re.DOTALL)  # path:line:text
+# The server words this step for an agent that reads the reply; this command has a flag.
+_STEPS = {"mentions_unlisted": "run again with --include-mentions to list them"}
 
 
 def _offset(text: str) -> int:
@@ -164,7 +166,7 @@ async def _patch(agent: Any, body: dict[str, Any], top: str, args: argparse.Name
         reply = await agent.call(OP, body)
         verdict = str(reply.get("verdict"))
         if verdict not in _EXIT:
-            print(report(reply, args), file=sys.stderr)
+            print(_summary(reply, args), file=sys.stderr)
             return 3
         as_of = str(reply.get("as_of") or "")
         if not _in_clone(top, as_of):
@@ -184,10 +186,10 @@ async def _patch(agent: Any, body: dict[str, Any], top: str, args: argparse.Name
             # Bytes, so a CRLF file's carriage returns reach git apply on every platform.
             sys.stdout.buffer.write(str(reply.get("diff") or "").encode("utf-8"))
             sys.stdout.flush()
-            print(report(reply, args), file=sys.stderr)
+            print(_summary(reply, args), file=sys.stderr)
             return _EXIT[verdict]
         changed = now
-        edited |= {f.get("path") for f in _rows(reply.get("files"))}
+        edited |= {f.get("path") for f in _mappings(reply.get("files"))}
         body = {**body, "changed_paths": _sent(changed, edited)}
     print(
         "loom rename-plan: the index's commit or the files changed in this checkout kept "
@@ -237,10 +239,6 @@ def _list(value: object) -> list[Any]:
     return value if isinstance(value, list) else []
 
 
-def _rows(value: object) -> list[Mapping[str, Any]]:
-    return [v for v in _list(value) if isinstance(v, Mapping)]
-
-
 def _site(site: object) -> str:
     """A `path:line:text` site as its report line: `  path:line  text`."""
     text = str(site or "")
@@ -248,7 +246,7 @@ def _site(site: object) -> str:
     return "  " + _line(f"{found[1]}:{found[2]}  {found[3]}".rstrip() if found else text)
 
 
-def report(reply: Mapping[str, Any], args: argparse.Namespace) -> str:
+def _summary(reply: Mapping[str, Any], args: argparse.Namespace) -> str:
     """What `--patch` prints on standard error: the verdict and the counts; each cause
     with its next step, once, and its sites below it; an ambiguous name's candidates; the
     mentions listed; and, with a diff, the `local_check` line."""
@@ -266,14 +264,17 @@ def report(reply: Mapping[str, Any], args: argparse.Namespace) -> str:
         )
     ]
     sites: dict[str, list[str]] = {}
-    for row in _rows(reply.get("unresolved")):
+    for row in _mappings(reply.get("unresolved")):
         sites.setdefault(str(row.get("cause") or ""), []).append(_site(row.get("site")))
     steps = reply.get("next_steps")
     steps = steps if isinstance(steps, Mapping) else {}
     for cause in dict.fromkeys([*_list(reply.get("causes")), *sites]):
-        lines.append(_line(f"{cause}: {steps.get(cause) or ''}".rstrip()))
+        if cause == "crlf_file":  # a step for a typed patch: this command writes the bytes
+            continue
+        step = _STEPS.get(cause) or steps.get(cause) or ""
+        lines.append(_line(f"{cause}: {step}".rstrip()))
         lines += sites.get(cause, [])
-    if candidates := _rows(reply.get("candidates")):
+    if candidates := _mappings(reply.get("candidates")):
         lines.append("candidates: run again with --symbol-id set to the one to rename")
         lines += [
             "  " + _line(f"{c.get('symbol_id')}  {c.get('site')}  {c.get('qualified_name')}")

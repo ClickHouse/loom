@@ -57,6 +57,10 @@ the checkout, tracked or untracked, and when there are any asks again with them 
 `changed_paths`. The patch is read from standard input, so `git -C` does not change where
 it is found.
 
+When the report says 0 files, every file the plan edits differs in your checkout, so the
+diff is empty and `git apply` reports "No valid patches in input". Rename the sites the
+report lists as `changed_since_index` by hand.
+
 `--3way` applies the diff to the index too, so the renamed files are staged. When a file
 the diff touches has staged changes that differ from your working tree, `git apply`
 refuses the whole patch and changes nothing: stage or restore that file, then run the
@@ -83,7 +87,7 @@ rm -f "$patch"
 | 1    | `review_unresolved`: the diff is printed, and some sites are left to you                                                                                | apply it, then rename the sites the report lists                                                                                                |
 | 2    | a usage error, a request the server refuses as invalid, or `--patch` outside a checkout                                                                 | fix the command, or run it inside the checkout                                                                                                  |
 | 3    | the server refuses the rename, or it is over a plan's caps; nothing is printed                                                                          | read the reason on standard error: another name, `--symbol-id` for an ambiguous name, or your editor                                            |
-| 4    | `as_of` is not in this clone, or git could not list the files that differ from it                                                                       | `git fetch`, then run the command again                                                                                                         |
+| 4    | `as_of` is not in this clone, or git could not list the files that differ from it                                                                       | `git fetch`, then run the command again; when git could not list the files, run `git status` in the checkout to see why, then run it again      |
 | 5    | the server needs a session and none is stored, answered an error or was not reached, or the index or the checkout kept changing while the plan was made | `loom login`; after `SESSION_PROTECTION_REQUIRED`, a host that enforces session protection sets `LOOM_SESSION_PROTECTION=v1`; else run it again |
 
 ## Finish the sites the plan left

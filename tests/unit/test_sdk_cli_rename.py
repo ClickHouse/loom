@@ -6,8 +6,8 @@ records the bodies; the checkout is a real git repository in a temporary directo
 fail when `--patch` changes a byte of the diff (a CRLF file's carriage returns, a
 non-ASCII name), when it sends other paths than those that differ from `as_of` in the
 checkout, when it writes a diff for a plan made against another commit than the one it
-compared the checkout with, when a cause's step prints once per site, and when two
-outcomes share an exit code.
+compared the checkout with, when a cause's step prints once per site, when two outcomes
+share an exit code, and when a server's error text reaches the terminal unescaped.
 """
 
 from __future__ import annotations
@@ -17,7 +17,7 @@ import os
 import shlex
 import subprocess
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -27,6 +27,7 @@ from loom import cli, cli_declaration, cli_rename
 
 from server.cli.login import SDK_COMMANDS
 from server.code.api.models_rename import CodeRenamePlanInput
+from server.code.domain.rename.causes import NEXT_STEP
 from server.code.domain.rename.patch import APPLY_LINE, patch_command
 from server.code.domain.rename.plan import TargetInfo
 from tests.unit.test_cli_curator import _wired
@@ -37,13 +38,15 @@ STEP_DYNAMIC = "The receiver's type is not known here; if it is the target's own
 STEP_STRING = "A lookup by name; update the string if it means this symbol."
 
 
-def _git(repo: Path, *args: str, stdin: bytes | None = None) -> bytes:
+def _git(repo: Path, *args: str) -> bytes:
+    """git's output as bytes, which keep a CRLF diff's carriage returns; signing nothing
+    and running no hooks, whatever the host's config says."""
     done = subprocess.run(
-        ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.com", *args],
-        input=stdin,
+        ["git", "-C", str(repo), "-c", "user.name=t", "-c", "user.email=t@example.com",
+         "-c", "commit.gpgsign=false", "-c", "core.hooksPath=/dev/null", *args],
         capture_output=True,
         check=True,
-    )
+    )  # fmt: skip
     return done.stdout
 
 
@@ -288,16 +291,18 @@ def test_each_cause_prints_its_step_once_above_its_sites(repo, wired, capsysbina
         {"site": "app/run.py:3:y.save()\x1b[2J", "cause": "dynamic_dispatch"},
     ]
     check = 'cd "$(git rev-parse --show-toplevel)" && grep -nw Foo'
+    reply_causes = ["mentions_unlisted", "crlf_file"]
     wired(
         _plan(
             "review_unresolved",
             as_of=head,
-            causes=["candidates_from_index", "dynamic_dispatch", "name_in_string"],
+            causes=["candidates_from_index", "dynamic_dispatch", "name_in_string", *reply_causes],
             next_steps={
                 "candidates_from_index": "The index chose the files; grep after applying.",
                 "dynamic_dispatch": STEP_DYNAMIC,
                 "name_in_string": STEP_STRING,
-            },
+            }
+            | {cause: NEXT_STEP[cause] for cause in reply_causes},
             unresolved=unresolved,
             unresolved_count=3,
             mentions_count=2,
@@ -314,6 +319,8 @@ def test_each_cause_prints_its_step_once_above_its_sites(repo, wired, capsysbina
         "  app/run.py:3  y.save()\\x1b[2J",
         f"name_in_string: {STEP_STRING}",
         "  app/use.py:20  getattr(pm, 'Foo')[1:2:3]",
+        # The command's own flag, and no step for a typed patch: it writes the bytes.
+        "mentions_unlisted: run again with --include-mentions to list them",
         f"local_check: {check}",
     ]
 
@@ -392,6 +399,45 @@ def test_an_as_of_missing_from_the_clone_exits_4(repo, wired, capsysbinary) -> N
     code, _out, err = _run(capsysbinary, "--patch")
     assert (code, err) == (4, "loom: --help is not in this clone; git fetch, then run again\n")
     assert len(server.sent) == 2
+
+
+@pytest.mark.parametrize("listing", [(128, b""), None], ids=["git_error", "timeout"])
+def test_git_that_cannot_list_the_changed_files_exits_4(
+    repo, wired, capsysbinary, monkeypatch, listing
+) -> None:
+    head = _head(repo)
+    real = cli_rename._checkout._run
+
+    def run(args: Sequence[str], *rest: Any) -> tuple[int, bytes] | None:
+        return listing if args[0] == "diff" else real(args, *rest)
+
+    monkeypatch.setattr(cli_rename._checkout, "_run", run)
+    server = wired(_plan(as_of=head))
+    assert _run(capsysbinary, "--patch") == (
+        4,
+        b"",
+        f"loom rename-plan: git could not list the files that differ from {head}\n",
+    )
+    assert len(server.sent) == 1
+
+
+def test_a_refusal_prints_its_text_escaped(repo, wired, capsys) -> None:
+    ansi = "\x1b[2J"
+    detail = {
+        "code": "VALIDATION_FAILED",
+        "message": f"bad {ansi}name",
+        "reason": f"why{ansi}",
+        "errors": [{"loc": ["body", "new_name"], "msg": f"not {ansi}valid"}],
+    }
+    wired((422, {"detail": detail}))
+    code, out, err = _run(capsys, "--patch")
+    assert (code, out) == (2, "")
+    assert "\x1b" not in err
+    assert err.splitlines() == [
+        "loom rename-plan: [VALIDATION_FAILED] bad \\x1b[2Jname",
+        "  reason: why\\x1b[2J",
+        "  body.new_name: not \\x1b[2Jvalid",
+    ]
 
 
 def test_a_refusal_for_want_of_session_protection_says_how_to_declare(
