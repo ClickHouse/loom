@@ -4997,22 +4997,23 @@ full stop covers it.
      and a 30-second retry, whichever write it is (a set, an update, a restore, an
      import, a copy, a worker's version), and commits a delete and a row that only clears
      a time. A redacted row that holds a time waits like any other (`memory.redact`
-     rewrites heads in place and never meets the check), and in the expiry sweep a
-     refused row holds its whole batch until the check passes. A `namespace.restore`
-     checks its whole payload before it creates, reactivates or grants anything, so the
-     503 leaves its target as it was. Each write of an import's created-namespace
-     memories (up to 500 rows) checks its rows before its first batch, so a refused write
-     commits none of them; earlier writes stay, the landing stays unfinished, and a rerun
-     resumes it. N reads the live processes before such a commit (`instances.read_live`
-     over every deployment, so a CLI or the workers child reads them as a replica does)
-     and refuses it when the read fails or finds none, and while a process of N-1 beat
-     within the live window and the shutdown drain budget (`instances.read_below`), since
-     it may still commit while its beats fail or after its stop beat; once a process has
-     seen every one keep the columns and no N-1 beat within that margin, it checks no
-     more. On a rollout no head holds a time while N-1 serves, so N-1 drops none, and its
-     delivery workers never meet a head with the two columns. N-1 stores and reuses a
-     `memory.ask` precedent over a row that carries a recheck time, which N does neither;
-     with precedents on, N's fast path, which reads no window, can serve such a precedent
+     rewrites heads in place and never meets the check), and a refused row holds the
+     expiry sweep: each pass selects the same oldest batch again, so no expiry lands and
+     the worker records a failure until the check passes. A `namespace.restore` checks
+     its whole payload before it creates, reactivates or grants anything, so the 503
+     leaves its target as it was. Each write of an import's created-namespace memories
+     (up to 500 rows) checks its rows before its first batch, so a refused write commits
+     none of them; earlier writes stay, the landing stays unfinished, and a rerun resumes
+     it. N reads the live processes before such a commit (`instances.read_live` over
+     every deployment, so a CLI or the workers child reads them as a replica does) and
+     refuses it when the read fails or finds none, and while a process of N-1 beat within
+     the live window and the shutdown drain budget (`instances.read_below`), since it may
+     still commit while its beats fail or after its stop beat; once a process has seen
+     every one keep the columns and no N-1 beat within that margin, it checks no more. On
+     a rollout no head holds a time while N-1 serves, so N-1 drops none, and its delivery
+     workers never meet a head with the two columns. N-1 stores and reuses a `memory.ask`
+     precedent over a row that carries a recheck time, which N does neither; with
+     precedents on, N's fast path, which reads no window, can serve such a precedent
      without `recheck_due_keys` for up to `LOOM_MEMORY_ASK_PRECEDENTS_FAST_MAX_AGE_HOURS`
      after N-1 last reused it. N-1's reads carry no `recheck_due` and its guidance never
      reads the time; its worklist has no `recheck_due` kind and answers the name in
