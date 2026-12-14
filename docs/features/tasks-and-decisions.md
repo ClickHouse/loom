@@ -407,6 +407,36 @@ prior = await agent.decision.precedents("how long do we keep transcripts?", cate
 await agent.decision.outcome(rec["memory_key"], "no replay gaps in the quarter", success=True)
 ```
 
+### Decisions that rest on assumptions
+
+A decision made under an assumption names it in `depends_on`; what led to the decision goes
+in `caused_by` or `influenced_by`. The difference is what a later change does: a change to a
+`depends_on` key raises an upstream note on the decision, so every read that serves the
+decision says the assumption it rests on changed, and a change to a `caused_by` or
+`influenced_by` key raises none. Name in `depends_on` only the facts that must stay true for
+the decision to hold.
+
+```python
+await agent.memory.set("vendor/limits/queue", "The queue vendor caps a message at 256 KB.")
+rec = await agent.decision.record(
+    category="architecture",
+    scenario="payload transport for export jobs",
+    reasoning="Export payloads stay under 200 KB, inside the vendor's message cap.",
+    outcome="send export payloads inline on the queue",
+    depends_on=["vendor/limits/queue"],
+)
+```
+
+When `vendor/limits/queue` is revised, reads of the decision carry the change in
+`upstream_changes`, with the text it rested on, who changed it and `keep_call`, and
+`namespace.worklist` lists it under `upstream_changed`. Whoever reads the note checks the
+decision against the new text: while it still holds, the entry's `keep_call` settles the
+note; when it does not, a new `decision.record` revises the decision, which settles its
+notes too. In the dashboard, the Review queue's
+[Upstream changes](dashboard.md#upstream-changes) tab lists every decision waiting on such a
+check, grouped by the assumption that changed
+([when what a fact rests on changes](../concepts/memory.md#when-what-a-fact-rests-on-changes)).
+
 ### Extract decisions from a document
 
 `loom decisions extract` reads one [knowledge](knowledge.md) document and records the decisions it states. It runs

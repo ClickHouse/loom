@@ -1032,7 +1032,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
-    "memory.link": ("sdk_method",),
+    "memory.link": (
+        "sdk_method",
+        "dashboard",
+    ),
     "memory.list": (
         "sdk_method",
         "sdk_example",

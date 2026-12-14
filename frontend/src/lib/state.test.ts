@@ -119,6 +119,14 @@ describe("navigationHref keeps only the query keys the target view owns", () => 
     expect(navigationHref("memories")).toBe("/memories");
   });
 
+  // Fails when a reload or Back leaves the Upstream changes tab's one-upstream view for the
+  // spread across upstreams, or the upstream rides into another page's address.
+  it("the review queue keeps the upstream shown alone in its address", () => {
+    setLocation("/admin/review_queue?tab=upstream&upstream=assumption%2Fpg&seed=alpha");
+    expect(navigationHref("admin:review_queue")).toBe("/admin/review_queue?tab=upstream&upstream=assumption%2Fpg");
+    expect(navigationHref("memories")).toBe("/memories");
+  });
+
   // Fails if a reload of an open suite lands on the list, or the suite's name rides into
   // another page's address.
   it("Regression suites lives at /admin/suites and keeps its open suite", () => {

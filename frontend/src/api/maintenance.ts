@@ -262,6 +262,8 @@ export interface Rollback {
   reinstate: number;
   remove: number;
   truncated: boolean;
+  /** Up to 20 of the planned moves, each naming its key. */
+  sample?: { memory_key: string }[];
   held?: ChecksHeld[];
   held_total?: number;
 }

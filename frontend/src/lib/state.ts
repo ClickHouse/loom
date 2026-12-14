@@ -144,8 +144,9 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // the correction open on Corrections, the report the Corrections tab's list is filtered
   // to (`for_report`), the item the Stewardship tab marks, the name the Definitions tab's
   // differing names are filtered to (`term`) and the states the Schema checks tab is
-  // filtered to (`check_state`). That item's agent is `target_agent`: Runs owns `agent`,
-  // and a navigation keeps the keys its destination owns.
+  // filtered to (`check_state`) and the upstream the Upstream changes tab shows alone
+  // (`upstream`). That item's agent is `target_agent`: Runs owns `agent`, and a navigation
+  // keeps the keys its destination owns.
   "admin:review_queue": [
     "tab",
     "key",
@@ -155,6 +156,7 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
     ...STEWARDSHIP_ITEM_KEYS,
     "term",
     "check_state",
+    "upstream",
   ],
   "connected-accounts": ["kind"],
   // The object open on a page rides its URL, so a deep link, a reload and Back reopen it:
@@ -509,6 +511,8 @@ export interface AdminBadges {
   autoResolved: boolean;
   overCap: boolean;
   newAgents: number;
+  /** Upstream notes wait in the namespace: the Review queue entry's dot. */
+  upstreamFlagged?: boolean;
 }
 
 export interface AppState {
@@ -565,10 +569,11 @@ export interface AppState {
   /** The two versions (decimal strings) a memory opens with ticked for a comparison in
    *  its History, and the key they are versions of; null opens a memory with none. */
   inspectedCompare: { key: string; versions: [string, string] } | null;
-  /** The section a memory opens with unfolded, set by the page that opens it beside its
-   *  `inspect`; the drawer takes it whenever it is set and clears it. Optional, with no initial
+  /** The section a memory opens with unfolded (`served`), or its editor open (`edit`), set
+   *  by the page that opens it beside its `inspect`; the drawer takes it whenever it is set
+   *  and clears it. Optional, with no initial
    *  value and no line in `inspect`: the hand-off adds nothing to the index chunk. */
-  inspectedSection?: "served";
+  inspectedSection?: "served" | "edit";
   // Tag-chip navigation target; Recent.tsx filters by it.
   memoryTagFilter: string | null;
   /** A search Memories is opened with (`openMemoriesSearching`), until Recent.tsx takes it.

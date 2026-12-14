@@ -1,0 +1,126 @@
+import { useEffect, useState } from "react";
+import { Link } from "@clickhouse/click-ui/Link";
+import { getMemory, getMemoryById } from "../api";
+import type { UpstreamChange } from "../api/upstream";
+import { errorLine } from "../lib/errorWords";
+import { formatValue } from "../lib/format";
+import {
+  goneSuccessor,
+  lastTextLabel,
+  READING,
+  replacedWith,
+  restedOn,
+  retiredLine,
+  revisedSides,
+} from "../lib/upstream";
+import { DiffView } from "./DiffView";
+import { RevisionCompare } from "./RevisionCompare";
+import { Alert } from "./ui";
+
+type Read =
+  | { state: "loading" }
+  | { state: "failed"; message: string }
+  | { state: "read"; then: string; now: string | null };
+
+/**
+ * What changed under the rows that rest on an upstream, per change: a revised upstream's two
+ * versions, labelled by date and writer; a replaced one's text against what replaced it; a
+ * retired one's last text and who retired it. An expiry has no Compare: its text did not change.
+ */
+export function UpstreamCompare({
+  change: c,
+  org,
+  namespace,
+  onOpenSuccessor,
+}: {
+  change: UpstreamChange;
+  org: string;
+  namespace: string;
+  onOpenSuccessor: () => void;
+}) {
+  const upstream = { org, namespace, agent: c.agent, user_id: c.user_id, session_id: c.session_id };
+  if (c.change === "revised" && c.version_then && c.version_now) {
+    const [then, now] = revisedSides(c);
+    return (
+      <RevisionCompare
+        identity={upstream}
+        memoryKey={c.key}
+        versions={[c.version_then, c.version_now]}
+        rows={[]}
+        labelOf={(v) => (v === c.version_then ? then : v === c.version_now ? now : null)}
+      />
+    );
+  }
+  return <ReplacedCompare change={c} upstream={upstream} onOpenSuccessor={onOpenSuccessor} />;
+}
+
+/** The text the rows stood behind, and what replaced it when that is live and readable. */
+function ReplacedCompare({
+  change: c,
+  upstream,
+  onOpenSuccessor,
+}: {
+  change: UpstreamChange;
+  upstream: { org: string; namespace: string; agent: string; user_id: string; session_id: string };
+  onOpenSuccessor: () => void;
+}) {
+  const [read, setRead] = useState<Read>({ state: "loading" });
+  const { org, namespace, agent, user_id, session_id } = upstream;
+  const successorId = c.successor?.memory_id ?? null;
+  useEffect(() => {
+    let live = true;
+    setRead({ state: "loading" });
+    const id = { org, namespace, agent, user_id, session_id };
+    Promise.all([
+      getMemory(id, c.key, c.version_then ? { version: c.version_then } : {}),
+      successorId ? getMemoryById(org, successorId, { omit_high_value: true }) : Promise.resolve(null),
+    ])
+      .then(([then, successor]) => {
+        if (!live) return;
+        setRead({
+          state: "read",
+          then: then.found ? formatValue(then.value) : "",
+          now: successor?.found ? formatValue(successor.value) : null,
+        });
+      })
+      .catch((err: unknown) => {
+        if (live) setRead({ state: "failed", message: errorLine(err, { read: true }) });
+      });
+    return () => {
+      live = false;
+    };
+  }, [org, namespace, agent, user_id, session_id, c.key, c.version_then, successorId]);
+
+  if (read.state === "loading")
+    return (
+      <p role="status" className="text-sm text-text-muted">
+        {READING}
+      </p>
+    );
+  if (read.state === "failed") return <Alert role="alert" state="danger" size="small" text={read.message} />;
+  if (c.successor && read.now !== null) {
+    return (
+      <div className="space-y-2 rounded-md bg-surface-2 p-2">
+        <p className="m-0 text-xs text-text-muted [overflow-wrap:anywhere]">
+          {restedOn(c.key)} →{" "}
+          <Link component="button" type="button" size="sm" onClick={onOpenSuccessor}>
+            {replacedWith(c.successor.key)}
+          </Link>
+        </p>
+        <DiffView
+          prev={read.then}
+          next={read.now}
+          prevLabel={restedOn(c.key)}
+          nextLabel={replacedWith(c.successor.key)}
+        />
+      </div>
+    );
+  }
+  return (
+    <div className="space-y-2 rounded-md bg-surface-2 p-2">
+      <p className="m-0 text-xs text-text-muted [overflow-wrap:anywhere]">{lastTextLabel(c)}</p>
+      <pre className="whitespace-pre-wrap break-words text-sm">{read.then}</pre>
+      <p className="m-0 text-sm">{c.change === "retired" ? retiredLine(c) : goneSuccessor(c.key)}</p>
+    </div>
+  );
+}

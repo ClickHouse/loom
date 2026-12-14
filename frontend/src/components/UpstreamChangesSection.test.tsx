@@ -1,0 +1,139 @@
+// The memory drawer's Upstream changes section: its lines, the per-edge settles and what a
+// read that could not check shows.
+import { cleanup, render, screen } from "../test/rtl";
+import userEvent from "@testing-library/user-event";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { linkEdge, type UpstreamChange } from "../api/upstream";
+import { confirmAction } from "./ConfirmDialog";
+import { toast } from "./Toast";
+import * as U from "../lib/upstream";
+import { axeViolations } from "../test/axe";
+import { UpstreamChangesSection } from "./UpstreamChangesSection";
+
+vi.mock("../api/upstream", () => ({ linkEdge: vi.fn(), countDependents: vi.fn() }));
+vi.mock("./ConfirmDialog", () => ({ confirmAction: vi.fn(async () => true) }));
+vi.mock("./Toast", async (importOriginal) => ({
+  ...(await importOriginal<typeof import("./Toast")>()),
+  toast: vi.fn(),
+}));
+
+const change = (over: Partial<UpstreamChange> = {}): UpstreamChange => ({
+  key: "assumption/x",
+  memory_id: "u-1",
+  agent: "a",
+  user_id: "-",
+  session_id: "-",
+  relation: "depends_on",
+  change: "superseded",
+  changed_at: "2026-12-12 14:05:00",
+  changed_by: "human:bob",
+  successor: { key: "assumption/x2", memory_id: "u-2", agent: "a", user_id: "-", session_id: "-" },
+  since: "2026-12-03 09:00:00",
+  also_settles_other_writers: 0,
+  keep_call: {
+    op: "memory.link",
+    arguments: {
+      namespace: "team",
+      from_key: "decisions/db",
+      to_key: "assumption/x",
+      relation: "depends_on",
+      reaffirm: true,
+    },
+  },
+  ...over,
+});
+
+const onOpen = vi.fn();
+const onSettled = vi.fn();
+const section = (over: Partial<Parameters<typeof UpstreamChangesSection>[0]> = {}) =>
+  render(
+    <UpstreamChangesSection
+      scope={{ org: "acme", namespace: "team" }}
+      memoryKey="decisions/db"
+      row={{ memory_id: "r-1", agent: "a", user_id: "-", session_id: "-" }}
+      changes={[change()]}
+      unknown={false}
+      linkReason={null}
+      repointBoxes={null}
+      stillTrue={null}
+      onOpen={onOpen}
+      onSettled={onSettled}
+      {...over}
+    />,
+  );
+
+beforeEach(() => {
+  vi.mocked(linkEdge).mockReset();
+  vi.mocked(confirmAction).mockClear();
+  vi.mocked(toast).mockClear();
+  onOpen.mockClear();
+  onSettled.mockClear();
+});
+afterEach(cleanup);
+
+describe("the drawer's Upstream changes section", () => {
+  it("words each change as the tab's header, with the successor one click away", async () => {
+    const { container } = section();
+    expect(screen.getByText(/assumption\/x was superseded on 12 Dec by bob; replaced by/)).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "assumption/x2" }));
+    expect(onOpen).toHaveBeenCalledWith(expect.objectContaining({ key: "assumption/x2", memory_id: "u-2" }));
+    // The re-point comes first, each name carrying the upstream.
+    const names = screen.getAllByRole("button").map((b) => b.getAttribute("aria-label"));
+    expect(names.indexOf("Rest on assumption/x2 instead of assumption/x")).toBeLessThan(
+      names.indexOf("Still holds; keep resting on assumption/x"),
+    );
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it("re-points at once on a row with no other writers, and says where the edge rests", async () => {
+    vi.mocked(linkEdge).mockResolvedValue({
+      linked: true,
+      from_key: "decisions/db",
+      to_key: "assumption/x",
+      relation: "depends_on",
+      repointed_to: "assumption/x2",
+      notes_settled: [],
+    });
+    section();
+    await userEvent.click(screen.getByRole("button", { name: "Rest on assumption/x2 instead of assumption/x" }));
+    expect(confirmAction).not.toHaveBeenCalled();
+    expect(linkEdge).toHaveBeenCalledWith("acme", expect.objectContaining({ successor_key: "assumption/x2" }));
+    expect(toast).toHaveBeenCalledWith("Now rests on assumption/x2.", "ok", {});
+    expect(onSettled).toHaveBeenCalled();
+  });
+
+  it("asks first when the settle also settles other writers' rows", async () => {
+    vi.mocked(linkEdge).mockResolvedValue({ linked: true, from_key: "", to_key: "", relation: "depends_on" });
+    const c = change({ change: "revised", successor: null, also_settles_other_writers: 2 });
+    section({ changes: [c] });
+    await userEvent.click(screen.getByRole("button", { name: "Still holds after this change, upstream assumption/x" }));
+    expect(confirmAction).toHaveBeenCalledWith(expect.objectContaining(U.confirmOf("still", c, 1, 2)));
+  });
+
+  it("shows the settles of an edge once, under its newest change", () => {
+    section({
+      changes: [
+        change({ change: "revised", successor: null }),
+        change({ change: "revised", successor: null, changed_at: "2026-12-10 10:00:00", keep_call: null }),
+      ],
+    });
+    expect(
+      screen.getAllByRole("button", { name: "Still holds after this change, upstream assumption/x" }),
+    ).toHaveLength(1);
+    expect(screen.getAllByRole("button", { name: "Open upstream assumption/x" })).toHaveLength(2);
+  });
+
+  it("keeps a viewer's settles unavailable and sends nothing", async () => {
+    section({ linkReason: "Needs writer on team. An admin of it can grant that." });
+    const keep = screen.getByRole("button", { name: "Still holds; keep resting on assumption/x" });
+    expect(keep).toHaveAttribute("aria-disabled", "true");
+    await userEvent.click(keep);
+    expect(linkEdge).not.toHaveBeenCalled();
+  });
+
+  it("says it could not check, and offers no settle", () => {
+    section({ unknown: true, changes: [] });
+    expect(screen.getByText(U.UNKNOWN)).toBeInTheDocument();
+    expect(screen.queryByRole("button")).toBeNull();
+  });
+});

@@ -65,6 +65,9 @@ export const OP_MIN_ROLE = {
   "blacklist.remove": ADMIN,
   "memory.auto_retirements": VIEWER,
   "memory.list": VIEWER,
+  // The Review queue's upstream dot; Health's Namespace tab and the Memories page's Out of
+  // date chip read it on open for a role that reaches it.
+  "memory.health": VIEWER,
   // A repository card's Docs and Sources facets (`canCallOn`): Add a document and Remove,
   // and every verb on a document source; the Library's Sources section (`canCall`) and its
   // writes (`needsLine`).
