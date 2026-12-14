@@ -6,12 +6,16 @@ statements that hand back a send with no answer (fenced, isolated, counted, a si
 a claim held back, and a claim that takes no more deliveries to send alone than it has room
 for; suspects beside a revision that hangs land, and suspects that hang together are
 isolated at their third silent send; an admission's help ends with its wait and leaves
-nothing leased past it; parked deliveries are released with their attempts at 0; and two
-processes share the lane slots (server/memory/app/pg_lanes.py)."""
+nothing leased past it; parked deliveries are released with their attempts at 0; two
+processes share the lane slots (server/memory/app/pg_lanes.py); and on replicas a lane's
+send clears once every replica shows it, or with unconfirmed markers that the barrier
+reads, the sweep deletes once every replica shows their rows and an erasure deletes with
+its revisions (server/core/unconfirmed.py)."""
 
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import os
 import time
 from collections.abc import AsyncIterator
@@ -22,9 +26,11 @@ import numpy as np
 import pytest
 
 from bench import scale_drain as drain
-from server.core import leases, pg, write_stamps
-from server.memory.app import pg_delivery, pg_lanes
-from server.memory.store import pg_memory
+from server.core import leases, pg, unconfirmed, write_stamps
+from server.erasure.store import steps_pg
+from server.memory.app import pg_admission, pg_delivery, pg_lanes
+from server.memory.app.search import pg_validation
+from server.memory.store import pg_memory, pg_publish, visibility
 from server.settings import settings
 from tests.integration._pg_database import own_database
 from tests.integration._resources import unique_org
@@ -396,3 +402,124 @@ async def test_two_processes_share_the_lane_slots(
         await b.stop(timeout_s=2)
     assert await leases.live_rows(pg_lanes.PRESENCE) == 0
     assert await leases.live_rows(pg_lanes.SLOT) == 0
+
+
+# Confirmed publication (server/core/unconfirmed.py)
+
+
+@pytest.fixture
+async def replicas(stores: None, monkeypatch: pytest.MonkeyPatch) -> unconfirmed.Listing:
+    """This ClickHouse read as a replicated one: the replicas LOOM_CH_CLUSTER lists, which
+    on one node are this server alone."""
+    from server.core.ch import get_client
+
+    rows = await get_client().query_all(
+        "SELECT shard_num FROM system.clusters WHERE cluster = {c:String}",
+        {"c": settings.ch_cluster},
+    )
+    if not rows or len({r["shard_num"] for r in rows}) > 1:
+        pytest.skip(f"LOOM_CH_CLUSTER ({settings.ch_cluster}) lists no replicas of one shard")
+    found = unconfirmed.Listing(
+        settings.ch_cluster, len(rows), False, await pg_publish.read_partitions()
+    )
+    monkeypatch.setattr(unconfirmed, "_listing", [found])
+    return found
+
+
+async def _markers(org: str) -> list[tuple[str, list[str], int, bool]]:
+    """The org's markers: table, witness, version and whether a revision's."""
+    rows = await pg.fetch(
+        "SELECT tbl, witness, version, seq IS NOT NULL AS of_revision "
+        "FROM loom.memory_unconfirmed WHERE org = $1 ORDER BY tbl, witness",
+        org,
+    )
+    return [(r["tbl"], list(r["witness"]), int(r["version"]), r["of_revision"]) for r in rows]
+
+
+async def _no_sweep() -> None:
+    """A lane pass's sweep held off, so that the markers it would delete stay."""
+
+
+def _witnessed(committed: list[dict[str, Any]]) -> list[tuple[str, list[str], int, bool]]:
+    """The markers of a lane's clear of these revisions with no confirm."""
+    return sorted(
+        (
+            table,
+            [r["agent"], r["user_id"], r["session_id"], r["memory_key"]],
+            int(r["version"]),
+            True,
+        )
+        for r in committed
+        for table in ("memory", "memory_embeddings")
+    )
+
+
+async def test_a_lane_clears_what_every_replica_shows_and_marks_past_its_budget(
+    replicas: unconfirmed.Listing, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    confirmed = await _stage(2)
+    done = await pg_delivery.lane_pass()
+    assert (done.published, done.failed) == (2, 0)
+    assert await _markers(confirmed[0]["org"]) == []
+    # Past its budget (0: none asked) each cleared delivery leaves a marker per searched
+    # table, witnessed by its revision's key and version; the pass's sweep is held off.
+    monkeypatch.setattr(settings, "pg_publish_confirm_budget_ms", 0)
+    sweep = pg_delivery._sweep
+    monkeypatch.setattr(pg_delivery, "_sweep", _no_sweep)
+    marked = await _stage(2)
+    org = marked[0]["org"]
+    assert (await pg_delivery.lane_pass()).published == 2
+    assert await _markers(org) == _witnessed(marked)
+    assert await pg_memory.marked_in(org, ["ns0"]) and not await pg_memory.marked_in(org, ["x"])
+    # Every replica shows the rows: the next pass's sweep deletes the markers.
+    monkeypatch.setattr(pg_delivery, "_sweep", sweep)
+    assert (await pg_delivery.lane_pass()).claimed == 0
+    assert await _markers(org) == []
+    assert not await pg_memory.marked_in(org, ["ns0"])
+
+
+async def test_a_read_waits_on_a_marker_on_self_managed_replicas_until_the_sweep_ends_it(
+    replicas: unconfirmed.Listing, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    org = unique_org("marked")
+    absent = unconfirmed.Marker(org, "ns0", "memory", ("a", "-", "-", "absent"), 1)
+    async with pg.transaction() as conn:
+        await unconfirmed.insert(conn, [absent])
+    monkeypatch.setattr(settings, "pg_projection_wait_ms", 50)
+    with pytest.raises(pg_admission.ProjectionBehindError):
+        await pg_validation.admit(org, ["ns0"], stamps=False)
+    assert await pg_validation.admit(org, ["ns1"], stamps=False) is False
+    # On SharedMergeTree the marker makes the read sequential instead.
+    monkeypatch.setattr(unconfirmed, "_listing", [dataclasses.replace(replicas, shared=True)])
+    assert await pg_validation.admit(org, ["ns0"], stamps=False) is True
+    # No replica shows its row: kept while the insert may still land, then deleted.
+    await visibility.sweep(replicas)
+    assert len(await _markers(org)) == 1
+    await pg.execute(
+        "UPDATE loom.memory_unconfirmed SET marked_at = now() - interval '1 day' WHERE org = $1",
+        org,
+    )
+    await visibility.sweep(replicas)
+    assert await _markers(org) == []
+
+
+async def test_an_erasure_deletes_its_revisions_markers_and_leaves_a_direct_writes(
+    replicas: unconfirmed.Listing, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def no_wait(leases_left_s: list[float]) -> None:
+        return None
+
+    monkeypatch.setattr(settings, "pg_publish_confirm_budget_ms", 0)
+    monkeypatch.setattr(pg_delivery, "_sweep", _no_sweep)
+    committed = await _stage(2)
+    org = committed[0]["org"]
+    assert (await pg_delivery.lane_pass()).published == 2
+    direct = unconfirmed.Marker(org, "ns0", "memory_chunks", ("s", "1", "h"), 0)
+    async with pg.transaction() as conn:
+        await unconfirmed.insert(conn, [direct])
+    assert len(await _markers(org)) == 5
+    monkeypatch.setattr(pg, "wait_out", no_wait)  # no publisher of these is left
+    await steps_pg.delete_pg_memory_by_namespace(org, "ns0")
+    assert await _markers(org) == [("memory_chunks", ["s", "1", "h"], 0, False)]
+    residue = await steps_pg.pg_residue(org, "namespace", "ns0")
+    assert residue["pg:loom.memory_unconfirmed"] == 0

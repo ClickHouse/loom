@@ -21,6 +21,12 @@
   ages, the swept tables' vacuum statistics and the database's ages and horizon, each a
   reading of the last retention pass under the same two-export-period rule, and their
   reading ages exported without it (docs/operations/monitoring.md#retention-sweeps).
+- Confirmed publication on a replicated ClickHouse (`server.memory.store.visibility`):
+  `loom.pg.publish_confirm_ms` {outcome}, from a lane's send to its confirm on every
+  replica (`confirmed`) or to the budget's end (`marked`, which also counts on
+  `loom.pg.publish_confirm_budget_total`), and `loom.pg.unconfirmed_markers` with
+  `loom.pg.unconfirmed_oldest_age_s`, from the last sweep's read (at most its 1,000 rows),
+  under the same two-export-period rule.
 - `loom.ch.inserts` and `loom.ch.insert_rows` {table}: the memory write path's inserts of
   memory rows and search documents (`memory.store.inserts`) and the audit writers' rows
   (`observability.audit`, `pg_publish`), under either authority. Memory rows and search
@@ -43,6 +49,8 @@ _search_wait: Any = None
 _projection_lag: Any = None
 _inserts: Any = None
 _insert_rows: Any = None
+_confirm: Any = None
+_confirm_budget: Any = None
 
 
 @dataclass(frozen=True)
@@ -118,6 +126,8 @@ _tables: dict[str, tuple[TableStats, float]] = {}
 _database: dict[str, tuple[DatabaseStats, float]] = {}
 # When each retention worker last read the statistics (nothing but the time).
 _stats_reads: dict[str, tuple[None, float]] = {}
+# The last sweep's read: markers read and the oldest one's age (None for none).
+_unconfirmed: dict[str, tuple[tuple[int, float | None], float]] = {}
 _lock = threading.Lock()
 
 
@@ -166,6 +176,11 @@ def set_database_stats(stats: DatabaseStats) -> None:
 def stats_read(worker: str) -> None:
     """`worker` has just read the statistics."""
     _put(_stats_reads, worker, None)
+
+
+def set_unconfirmed(count: int, oldest_age_s: float | None) -> None:
+    """A sweep's read of the unconfirmed markers."""
+    _put(_unconfirmed, "", (count, oldest_age_s))
 
 
 def fresh_readings() -> dict[str, tuple[Backlog, float]]:
@@ -223,9 +238,21 @@ def record_insert(table: str, rows: int) -> None:
         pass
 
 
+def record_confirm(outcome: str, wait_ms: float) -> None:
+    """A lane's confirm: `confirmed` on every replica, or `marked` at the budget's end.
+    Never raises."""
+    try:
+        if _confirm is not None:
+            _confirm.record(max(0.0, wait_ms), attributes={"outcome": outcome})
+        if outcome == "marked" and _confirm_budget is not None:
+            _confirm_budget.add(1)
+    except Exception:  # noqa: BLE001 — telemetry must never fail a publish
+        pass
+
+
 def register(meter: Any) -> None:
     """The instruments, on `meter`."""
-    global _search_wait, _projection_lag, _inserts, _insert_rows
+    global _search_wait, _projection_lag, _inserts, _insert_rows, _confirm, _confirm_budget
     _search_wait = meter.create_histogram(
         name="loom.pg.search_wait_ms",
         description="Time a read waited at the Postgres barrier for ClickHouse to hold "
@@ -295,6 +322,40 @@ def register(meter: Any) -> None:
         name="loom.pg.backlog_reading_age_s",
         callbacks=[_ages],
         description="Seconds since the backlog reading of each source was taken",
+        unit="s",
+    )
+    _confirm = meter.create_histogram(
+        name="loom.pg.publish_confirm_ms",
+        description="From a publication lane's send to every replica showing it "
+        "(outcome=confirmed) or to LOOM_PG_PUBLISH_CONFIRM_BUDGET_MS (outcome=marked)",
+        unit="ms",
+    )
+    _confirm_budget = meter.create_counter(
+        name="loom.pg.publish_confirm_budget_total",
+        description="Lane sends cleared with unconfirmed markers at the confirm budget",
+        unit="1",
+    )
+
+    def _markers(_options: Any) -> Any:
+        from opentelemetry.metrics import Observation
+
+        return [Observation(r[0]) for r, _ in _fresh(_unconfirmed).values()]
+
+    def _marker_age(_options: Any) -> Any:
+        from opentelemetry.metrics import Observation
+
+        return [Observation(r[1]) for r, _ in _fresh(_unconfirmed).values() if r[1] is not None]
+
+    meter.create_observable_gauge(
+        name="loom.pg.unconfirmed_markers",
+        callbacks=[_markers],
+        description="Unconfirmed markers the last sweep read, at most its 1,000",
+        unit="1",
+    )
+    meter.create_observable_gauge(
+        name="loom.pg.unconfirmed_oldest_age_s",
+        callbacks=[_marker_age],
+        description="Age of the oldest unconfirmed marker at the last sweep",
         unit="s",
     )
     _register_retention(meter)

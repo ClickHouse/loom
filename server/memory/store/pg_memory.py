@@ -36,7 +36,16 @@ from uuid import UUID
 
 import numpy as np
 
-from server.core import jobs, org_quota, org_registry, pg, pg_lease, usage_counts, write_stamps
+from server.core import (
+    jobs,
+    org_quota,
+    org_registry,
+    pg,
+    pg_lease,
+    unconfirmed,
+    usage_counts,
+    write_stamps,
+)
 from server.core.datetimes import to_naive_utc, to_naive_utc_second
 from server.core.error_summary import error_summary
 from server.core.errors import (
@@ -618,11 +627,13 @@ async def parked_heads(
 class Barrier:
     """What a search's barrier saw: each namespace holding a revision that still owes
     ClickHouse a target, with its current generation, whether one it reads has a write
-    stamp within the read-your-writes window, and whether one holds a parked delivery."""
+    stamp within the read-your-writes window, whether one holds a parked delivery, and
+    whether one holds an unconfirmed marker (`server.core.unconfirmed`)."""
 
     behind: dict[str, int]
     fresh: bool
     parked: bool = False
+    marked: bool = False
 
 
 def _parked_exists(kind: Parked, *, scoped: bool) -> str:
@@ -645,6 +656,13 @@ def _parked_exists(kind: Parked, *, scoped: bool) -> str:
     )
 
 
+def _marked_exists(namespaces: str = "") -> str:
+    """EXISTS over the unconfirmed markers of org $1, in the namespaces of the parameter
+    `namespaces` names (any of the org's when '')."""
+    scoped = f" AND u.namespace = ANY({namespaces}::text[])" if namespaces else ""
+    return f"EXISTS (SELECT 1 FROM {unconfirmed.TABLE} u WHERE u.org = $1{scoped})"
+
+
 async def barrier(
     org: str,
     namespaces: Sequence[str] | None,
@@ -652,6 +670,7 @@ async def barrier(
     window_s: float,
     *,
     parked: Parked | None = None,
+    marked: bool = False,
 ) -> Barrier:
     """One statement, so one snapshot: the namespaces (any of the org's when None) holding
     a revision that owes ClickHouse one of the `owed` targets, each with its current
@@ -659,7 +678,8 @@ async def barrier(
     a write stamp within `window_s` on Postgres's clock. A stamp may trail its write by
     `write_stamps.SLACK_S`, so the window is widened by that; `window_s` <= 0 reads no
     stamps. With `parked`, also whether one of them holds a parked delivery owing one of
-    `owed` (`Parked`), which no watermark covers."""
+    `owed` (`Parked`), which no watermark covers; with `marked`, whether one holds an
+    unconfirmed marker, of any table."""
     if pg.unstorable(org):
         return Barrier({}, False)  # Postgres holds no such org, so nothing of it is owed
     args: list[Any] = [org, owed]
@@ -687,10 +707,28 @@ async def barrier(
     if parked is not None:
         exists = _parked_exists(parked, scoped=namespaces is not None)
         sql += f" UNION ALL SELECT 'parked', NULL, NULL WHERE {exists}"
+    if marked:
+        exists = _marked_exists("$3" if namespaces is not None else "")
+        sql += f" UNION ALL SELECT 'marked', NULL, NULL WHERE {exists}"
     rows = await pg.fetch(sql, *args)
     behind = {r["scope"]: int(r["generation"]) for r in rows if r["kind"] == "behind"}
     kinds = {r["kind"] for r in rows}
-    return Barrier(behind, fresh="fresh" in kinds, parked="parked" in kinds)
+    return Barrier(
+        behind, fresh="fresh" in kinds, parked="parked" in kinds, marked="marked" in kinds
+    )
+
+
+async def marked_in(org: str, namespaces: Sequence[str] | None) -> bool:
+    """Whether one of `namespaces` (any of the org's when None) holds an unconfirmed
+    marker: the barrier's probe again, for a wait on them."""
+    if pg.unstorable(org):
+        return False
+    if namespaces is None:
+        return bool(await pg.fetchval(f"SELECT {_marked_exists()}", org))
+    held = [n for n in namespaces if not pg.unstorable(n)]
+    if not held:
+        return False
+    return bool(await pg.fetchval(f"SELECT {_marked_exists('$2')}", org, held))
 
 
 async def parked_in(org: str, namespaces: Sequence[str], owed: int, kind: Parked) -> bool:
@@ -1502,11 +1540,16 @@ def newer_copy(head: Mapping[str, Any], row: Mapping[str, Any]) -> bool:
 
 
 async def complete(
-    seqs: Sequence[tuple[str, str, int]], done: int, *, tokens: Sequence[int] | int = COMMIT_TOKEN
+    seqs: Sequence[tuple[str, str, int]],
+    done: int,
+    *,
+    tokens: Sequence[int] | int = COMMIT_TOKEN,
 ) -> None:
     """Clear `done` from these deliveries, each held under its token (one for all, or
     one per seq); a delivery whose last target clears is deleted. A delivery a newer
-    holder took (another token) is left to it.
+    holder took (another token) is left to it. On a replicated ClickHouse each searched
+    target cleared leaves its unconfirmed marker in the same transaction
+    (`server.core.unconfirmed`); a lane's confirmed clears go through `complete_each`.
 
     A delivery taken over (a token other than `COMMIT_TOKEN`) is not deleted at once: a
     holder it replaced may still have an insert in flight. It stays settled, its lease
@@ -1514,26 +1557,47 @@ async def complete(
     (`sweep_settled`)."""
     if not seqs:
         return
+    mark = await _to_mark(done)
     async with pg.transaction() as conn:
-        searchable = await _complete_in(conn, seqs, done, tokens)
+        searchable = await _complete_in(conn, seqs, done, tokens, mark=mark)
     _record_lags(searchable)
 
 
-async def complete_each(landed: Sequence[tuple[tuple[str, str, int], int]]) -> None:
-    """`complete` for deliveries that each landed other targets, (seq, done) apiece,
-    held under `COMMIT_TOKEN`, in one transaction: all locked first, in seq order, as
-    every holder locks them, then each `done` cleared."""
-    by_done: dict[int, list[tuple[str, str, int]]] = {}
-    for seq, done in landed:
-        by_done.setdefault(done, []).append(seq)
-    if not by_done:
+class Clear(NamedTuple):
+    """Targets `done` cleared from one delivery held under `token`; `confirmed`, the
+    targets of them whose clear leaves no marker (`complete`)."""
+
+    seq: tuple[str, str, int]
+    done: int
+    token: int = COMMIT_TOKEN
+    confirmed: int = 0
+
+
+async def complete_each(clears: Sequence[Clear]) -> None:
+    """`complete` for deliveries that each clear their own targets, in one transaction:
+    all locked first, in seq order, as every holder locks them, then each group of the
+    same targets cleared."""
+    if not clears:
         return
+    marks = {c.done: await _to_mark(c.done) for c in clears}
+    groups: dict[tuple[int, int], list[Clear]] = {}
+    for c in clears:
+        groups.setdefault((c.done, marks[c.done] & ~c.confirmed), []).append(c)
     searchable: list[tuple[float, bool]] = []
     async with pg.transaction() as conn:
-        await _lock_held(conn, _held_keys([seq for seq, _ in landed], COMMIT_TOKEN))
-        for done, seqs in by_done.items():
-            searchable += await _complete_in(conn, seqs, done, COMMIT_TOKEN)
+        await _lock_held(conn, _held_keys([c.seq for c in clears], [c.token for c in clears]))
+        for (done, mark), group in groups.items():
+            searchable += await _complete_in(
+                conn, [c.seq for c in group], done, [c.token for c in group], mark=mark
+            )
     _record_lags(searchable)
+
+
+async def _to_mark(done: int) -> int:
+    """The searched targets of `done` a clear marks unconfirmed: none on one server."""
+    if not done & SEARCHED or await unconfirmed.listing() is None:
+        return 0
+    return done & SEARCHED
 
 
 async def hand_over(seqs: Sequence[tuple[str, str, int]]) -> None:
@@ -1611,16 +1675,19 @@ async def _complete_in(
     seqs: Sequence[tuple[str, str, int]],
     done: int,
     tokens: Sequence[int] | int,
+    *,
+    mark: int = 0,
 ) -> list[tuple[float, bool]]:
     """`complete` in the caller's transaction, the deliveries locked first (a lock the
-    transaction already holds is taken again at no cost). Returns, for each revision
+    transaction already holds is taken again at no cost), each target of `mark` a
+    delivery still owed leaving its unconfirmed marker. Returns, for each revision
     whose last search target this cleared, its projection lag and whether it was
     redelivered: the caller records them once the transaction commits."""
     keys = _held_keys(seqs, tokens)
     # `_lock_held`'s lock, with what is left of each delivery and the milliseconds since
     # its revision's commit on Postgres's clock.
     locked = await conn.fetch(
-        "SELECT d.org, d.namespace, d.targets, d.lease_token, "
+        "SELECT d.org, d.namespace, d.seq, d.targets, d.lease_token, "
         "extract(epoch FROM clock_timestamp() - r.committed_at) * 1000 AS lag_ms "
         "FROM loom.memory_deliveries d JOIN loom.memory_revisions r "
         f"ON (r.org, r.namespace, r.seq) = (d.org, d.namespace, d.seq), {_HELD_LIST} "
@@ -1656,6 +1723,15 @@ async def _complete_in(
     cleared = {(r["org"], r["namespace"]) for r in locked if int(r["targets"]) & done & SEARCHED}
     if cleared and not write_stamps.note(cleared):
         raise RuntimeError("a searched delivery was cleared outside pg.transaction()")
+    marked = [r for r in locked if int(r["targets"]) & mark]
+    if marked:
+        await conn.execute(
+            _MARK,
+            [r["org"] for r in marked],
+            [r["namespace"] for r in marked],
+            [r["seq"] for r in marked],
+            [int(r["targets"]) & mark for r in marked],
+        )
     searchable = []
     for r in locked:  # a revision whose last search target this cleared
         owed = int(r["targets"])
@@ -3145,6 +3221,21 @@ def _meta(col: str, alias: str = "") -> str:
     if col == "redacted_at":
         return f"coalesce({a}redacted_at, {a}row->>'redacted_at')"
     return f"coalesce({a}{col}, {a}row->>'{col}', {_META_DEFAULTS[col]})"
+
+
+# One unconfirmed marker per cleared target ($4, a delivery's MEMORY_ROW and SEARCH_DOC
+# bits) of each revision ($1-$3), witnessed by the revision's key and version: the
+# witness columns `unconfirmed.WITNESS` names for loom.memory and loom.memory_embeddings.
+_MARK = (
+    f"INSERT INTO {unconfirmed.TABLE} (org, namespace, tbl, witness, version, user_id, seq) "
+    "SELECT r.org, r.namespace, t.tbl, jsonb_build_array("
+    f"{_meta('agent', 'r')}, r.user_id, {_meta('session_id', 'r')}, "
+    f"{_meta('memory_key', 'r')}), r.version, r.user_id, r.seq "
+    "FROM unnest($1::text[], $2::text[], $3::bigint[], $4::int[]) AS k(org, namespace, seq, bits) "
+    "JOIN loom.memory_revisions r ON (r.org, r.namespace, r.seq) = (k.org, k.namespace, k.seq) "
+    f"JOIN (VALUES ({MEMORY_ROW}, 'memory'), ({SEARCH_DOC}, 'memory_embeddings')) "
+    "AS t(bit, tbl) ON k.bits & t.bit <> 0"
+)
 
 
 async def history_target(org: str, memory_id: str, version: int) -> dict[str, Any] | None:

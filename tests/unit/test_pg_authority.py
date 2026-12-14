@@ -2273,7 +2273,7 @@ async def test_a_revision_clickhouse_keeps_refusing_holds_back_only_itself(
     published: list[tuple[list[int], bool]] = []
     failed: list[int] = []
 
-    async def _publish(claims: list[pg_memory.Claimed], *, stub: bool = False) -> int:
+    async def _publish(claims: list[pg_memory.Claimed], *, stub: bool = False, **_: Any) -> int:
         if any(c.seq == 2 for c in claims) and not stub:
             raise RuntimeError("refused")
         published.append(([c.seq for c in claims], stub))
@@ -2308,7 +2308,7 @@ async def test_a_revision_clickhouse_keeps_refusing_holds_back_only_itself(
     assert published == [([2], True)]
 
     # A stub refused too parks that claim alone; the rest of the pass is published.
-    async def _refuse_2(claims: list[pg_memory.Claimed], *, stub: bool = False) -> int:
+    async def _refuse_2(claims: list[pg_memory.Claimed], *, stub: bool = False, **_: Any) -> int:
         if any(c.seq == 2 for c in claims):
             raise RuntimeError("refused")
         published.append(([c.seq for c in claims], stub))
@@ -2924,7 +2924,7 @@ async def test_a_refused_statement_is_the_claims_attempt_and_the_rest_still_publ
     published: list[int] = []
     refused = pg.PostgresRefusedError(asyncpg.exceptions.CheckViolationError("check"))
 
-    async def _publish(claims: list[pg_memory.Claimed], *, stub: bool = False) -> int:
+    async def _publish(claims: list[pg_memory.Claimed], *, stub: bool = False, **_: Any) -> int:
         if any(c.seq == 1 for c in claims):
             raise refused
         published.extend(c.seq for c in claims)
@@ -2965,7 +2965,7 @@ async def test_a_failed_publish_counts_once_and_the_last_one_parks(
     # Raised just now by another process, or a minute before the send started.
     _stamped(monkeypatch, 0.0 if evidence else 60.0)
 
-    async def _publish(claims: list[pg_memory.Claimed], *, stub: bool = False) -> None:
+    async def _publish(claims: list[pg_memory.Claimed], *, stub: bool = False, **_: Any) -> None:
         if claims[0].seq == 2:
             raise pg_lease.PublicationPending()
         raise RuntimeError("refused")
@@ -3005,7 +3005,7 @@ async def test_a_namespace_whose_claims_are_all_gone_leaves_the_rest_of_the_pass
 
     published: list[str] = []
 
-    async def _publish(claims: list[pg_memory.Claimed], *, stub: bool = False) -> int:
+    async def _publish(claims: list[pg_memory.Claimed], *, stub: bool = False, **_: Any) -> int:
         published.extend(c.namespace for c in claims)
         return len(claims)
 
@@ -3037,7 +3037,7 @@ async def test_a_last_attempt_its_lease_ran_out_on_publishes_its_stub_under_a_ne
     counted: list[bool] = []
     _stamped(monkeypatch, 0.0)  # another process's rows landed meanwhile
 
-    async def _publish(claims: list[pg_memory.Claimed], *, stub: bool = False) -> int:
+    async def _publish(claims: list[pg_memory.Claimed], *, stub: bool = False, **_: Any) -> int:
         pg_lease.check_lease(claims[0].deadline)
         if not stub:
             raise pg_lease.PublicationPending()  # the embedder outlasted the lease

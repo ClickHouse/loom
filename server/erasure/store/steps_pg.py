@@ -292,7 +292,9 @@ async def _erase_page(
         # The deliveries go with their revisions (ON DELETE CASCADE). This statement locks
         # them and reads their leases, any committed since the locks above included, and
         # moves the audit rows ClickHouse lacks to the outbox: the audit trail outlives the
-        # memory. Each removed id is kept as deletion evidence, refused at a commit.
+        # memory. Each removed id is kept as deletion evidence, refused at a commit. The
+        # unconfirmed markers of the revisions go with them; a direct write's, which name
+        # no revision, wait for the sweep (`server.core.unconfirmed`).
         bound = f"${len(args) + 1}"
         # With no delivery removed, no publisher is left to wait for.
         quiet_at = (
@@ -315,6 +317,8 @@ async def _erase_page(
             f"held AS (SELECT {pg.LEASE_LEFT_S} AS left_s, d.targets, gone.org, "
             "  gone.namespace, gone.audit FROM loom.memory_deliveries d "
             f"  JOIN gone USING (org, namespace, seq) FOR UPDATE OF d), {_evidence(quiet_at)}, "
+            "unmarked AS (DELETE FROM loom.memory_unconfirmed u USING gone "
+            "  WHERE (u.org, u.namespace, u.seq) = (gone.org, gone.namespace, gone.seq)), "
             "outbox AS (INSERT INTO loom.audit_outbox (org, namespace, row_hash, audit, due_at) "
             "  SELECT org, namespace, audit->>'row_hash', audit, "
             f"    now() + make_interval(secs => greatest(left_s, 0) + {bound}) "
@@ -896,6 +900,8 @@ PG_CENSUS: dict[str, str] = {
     "pg:loom.memory_journal": "pg_memory.delete",
     "pg:loom.memory_vector_stage": "pg_memory.delete",
     "pg:loom.memory_redactions": "pg_memory.delete",
+    # A revision's markers; a direct write's are the sweep's (`pg_residue`).
+    "pg:loom.memory_unconfirmed": "pg_memory.delete",
     "pg:loom.idempotency": "idempotency.delete",
     "pg:loom.knowledge_heads": "pg_knowledge.delete",
     "pg:loom.knowledge_deliveries": "pg_knowledge.delete",
@@ -1145,6 +1151,15 @@ async def pg_residue(
                     f"SELECT count(*) FROM {table} WHERE org = $1 AND {pred}", org, arg
                 )
             out["pg:" + table] = int(in_scope or 0)
+        # The markers of a revision; a direct write's name none, and the sweep deletes
+        # them once no replica shows their rows.
+        marked = await conn.fetchval(
+            "SELECT count(*) FROM loom.memory_unconfirmed "
+            f"WHERE org = $1 AND {pred} AND seq IS NOT NULL",
+            org,
+            arg,
+        )
+        out["pg:loom.memory_unconfirmed"] = int(marked or 0)
         jobs_residue = jobs.NAMESPACE_RESIDUE if scope_type == "namespace" else jobs.USER_RESIDUE
         out["pg:loom.jobs"] = int(await conn.fetchval(jobs_residue, org, arg) or 0)
         out["pg:loom.idempotency"] = int(

@@ -145,6 +145,19 @@ async def wait_searchable(
         pause = min(pause * 2, 0.05)
 
 
+async def wait_confirmed(org: str, namespaces: Sequence[str] | None, *, deadline: float) -> None:
+    """Return once these namespaces (all the org's when None) hold no unconfirmed marker:
+    on self-managed replicas a replica may not show yet what another acknowledged, until
+    a publication lane's sweep sees it on every one (`server.core.unconfirmed`).
+    ProjectionBehindError at `deadline` (monotonic)."""
+    pause = 0.005
+    while await pg_memory.marked_in(org, namespaces):
+        if time.monotonic() >= deadline:
+            raise ProjectionBehindError("earlier writes are not on every replica yet")
+        await asyncio.sleep(pause)
+        pause = min(pause * 2, 0.05)
+
+
 async def wait_key_published(
     org: str,
     namespace: str,

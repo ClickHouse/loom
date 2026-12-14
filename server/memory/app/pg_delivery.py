@@ -25,9 +25,10 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any, NamedTuple
 
-from server.core import ch_errors, org_registry, pg, pg_lease, write_stamps
+from server.core import ch_errors, org_registry, pg, pg_lease, unconfirmed, write_stamps
+from server.core.ch_writes import Partition
 from server.core.error_summary import error_summary
-from server.memory.store import pg_memory, pg_publish, refusals
+from server.memory.store import pg_memory, pg_publish, refusals, visibility
 from server.memory.store.pg_memory import Claimed
 from server.memory.store.rows import (
     IdentityKey,
@@ -35,6 +36,7 @@ from server.memory.store.rows import (
     parse_memory_value,
     search_document_row,
 )
+from server.observability import pg_pipeline
 from server.settings import settings
 
 log = logging.getLogger(__name__)
@@ -176,11 +178,15 @@ async def _publish_audits(rows: list[dict[str, Any]], start_by: float) -> Except
     return None
 
 
-async def _publish(claims: list[Claimed], *, stub: bool = False) -> int:
+async def _publish(claims: list[Claimed], *, stub: bool = False, confirm: bool = False) -> int:
     """Claims of any namespaces in one send: memory rows and audit rows
     (`pg_publish.publish_rows`), then the search documents still owed, the old vectors'
     retirements, then the deleted decisions' records. Each insert into a partitioned table
-    goes in blocks of at most 100 partitions (`split_sends`)."""
+    goes in blocks of at most 100 partitions (`split_sends`).
+
+    `confirm` (a lane's send) on a replicated ClickHouse: the memory rows and the search
+    documents are cleared together once a confirm sees them on every replica, or with
+    unconfirmed markers past LOOM_PG_PUBLISH_CONFIRM_BUDGET_MS (`_confirmed`)."""
     import server.memory.store as memory_repo
     from server.core.ch import get_client
     from server.memory.app import after_write
@@ -197,8 +203,10 @@ async def _publish(claims: list[Claimed], *, stub: bool = False) -> int:
     if deferred:
         await pg_memory.defer_audits(deferred, bound)
     sent_later = {_key(c) for c in deferred}
+    found = await unconfirmed.listing() if confirm else None
+    rows = [c for c in claims if c.targets & pg_memory.MEMORY_ROW]
     refused = await pg_publish.publish_rows(
-        [c.row for c in claims if c.targets & pg_memory.MEMORY_ROW],
+        [c.row for c in rows],
         [c.audit for c in claims if c.targets & pg_memory.AUDIT_ROW and _key(c) not in sent_later],
         [(c.org, c.namespace, c.seq) for c in claims],
         tokens=[c.lease_token for c in claims],
@@ -206,37 +214,65 @@ async def _publish(claims: list[Claimed], *, stub: bool = False) -> int:
         retried=True,
         ch=ch,
         partitions=_partitions,
+        held=pg_memory.MEMORY_ROW if found else 0,
     )
-    # A restore's rows are committed with no search document owed, and a request queues
-    # only a batch it published itself. Here, before anything below can fail: a retry
-    # no longer owes the memory row. Never raises.
-    await queue_written(_rows_to_queue(claims), ch=ch)
-    owed = [c for c in claims if c.targets & pg_memory.SEARCH_DOC]
-    held = await pg_publish.held_document_keys(
-        [pg_publish.document_key(c.row) for c in owed], ch=ch
-    )
-    build = await _still_heads(
-        [c for c in owed if pg_publish.document_key(c.row) not in held], deadline
-    )
-    docs = await _search_documents(build, stub=stub)
-    admitted: list[dict[str, Any]] = []
-    if docs:
-        with pg_lease.leased(deadline):
-            for block in pg_publish.blocks(docs, _partitions.get("memory_embeddings")):
-                admitted += await memory_repo.insert_embedding_rows(block, ch=ch)
-        after_write.index_late_rows(admitted, ch=ch)
-    received = {pg_publish.document_key(row) for row in admitted}
-    withheld = {
-        _key(c)
-        for c, row in zip(build, docs, strict=True)
-        if pg_publish.document_key(row) not in received
-    }
-    settled = [c for c in owed if _key(c) not in withheld]
-    await pg_memory.complete(
-        [_key(c) for c in settled],
-        pg_memory.SEARCH_DOC,
-        tokens=[c.lease_token for c in settled],
-    )
+    try:
+        # A restore's rows are committed with no search document owed, and a request
+        # queues only a batch it published itself. Here, before anything below can fail:
+        # a retry no longer owes the memory row. Never raises.
+        await queue_written(_rows_to_queue(claims), ch=ch)
+        owed = [c for c in claims if c.targets & pg_memory.SEARCH_DOC]
+        held = await pg_publish.held_document_keys(
+            [pg_publish.document_key(c.row) for c in owed], ch=ch
+        )
+        build = await _still_heads(
+            [c for c in owed if pg_publish.document_key(c.row) not in held], deadline
+        )
+        docs = await _search_documents(build, stub=stub)
+        admitted: list[dict[str, Any]] = []
+        if docs:
+            with pg_lease.leased(deadline):
+                for block in pg_publish.blocks(docs, _partitions.get("memory_embeddings")):
+                    admitted += await memory_repo.insert_embedding_rows(block, ch=ch)
+            after_write.index_late_rows(admitted, ch=ch)
+        received = {pg_publish.document_key(row) for row in admitted}
+        withheld = {
+            _key(c)
+            for c, row in zip(build, docs, strict=True)
+            if pg_publish.document_key(row) not in received
+        }
+        settled = [c for c in owed if _key(c) not in withheld]
+        if found is None:
+            await pg_memory.complete(
+                [_key(c) for c in settled],
+                pg_memory.SEARCH_DOC,
+                tokens=[c.lease_token for c in settled],
+            )
+        elif rows or settled:
+            sends = [("memory", [c.row for c in rows]), ("memory_embeddings", admitted)]
+            confirmed = await _confirmed(sends, found)
+            # A document ClickHouse already held was read on one replica, so it is marked;
+            # one not built (its key's head moved on) sent nothing to confirm.
+            read = {_key(c) for c in owed if pg_publish.document_key(c.row) in held}
+            built = {_key(c) for c in build}
+            await pg_memory.complete_each(
+                [_clear(c, pg_memory.MEMORY_ROW, confirmed) for c in rows]
+                + [
+                    _clear(
+                        c,
+                        pg_memory.SEARCH_DOC,
+                        _key(c) not in read and (confirmed or _key(c) not in built),
+                    )
+                    for c in settled
+                ]
+            )
+    except BaseException:
+        # The memory rows are in, held back from `publish_rows`: cleared with markers
+        # (a second clear of a target changes nothing).
+        if found and rows:
+            keys, tokens = [_key(c) for c in rows], [c.lease_token for c in rows]
+            await asyncio.shield(pg_memory.complete(keys, pg_memory.MEMORY_ROW, tokens=tokens))
+        raise
     old_vectors = await _retire_old_vectors(
         [c for c in claims if c.targets & pg_memory.OLD_VECTORS], deadline, ch=ch
     )
@@ -255,6 +291,41 @@ async def _publish(claims: list[Claimed], *, stub: bool = False) -> int:
     if withheld:
         await pg_memory.release([c for c in owed if _key(c) in withheld])
     return len(claims) - len(withheld)
+
+
+# not a setting: how often a lane asks again whether every replica shows its send
+_CONFIRM_POLL_S = 0.025
+
+
+def _clear(c: Claimed, done: int, confirmed: bool) -> pg_memory.Clear:
+    """`done` cleared from `c`'s delivery, leaving markers unless `confirmed`."""
+    return pg_memory.Clear(_key(c), done, c.lease_token, done if confirmed else 0)
+
+
+async def _confirmed(
+    sends: list[tuple[str, list[dict[str, Any]]]], found: unconfirmed.Listing
+) -> bool:
+    """Whether every replica shows these inserts (`visibility.confirm`), asked at once and
+    then every 25 ms until LOOM_PG_PUBLISH_CONFIRM_BUDGET_MS has passed. A confirm that
+    fails confirms nothing: the clears leave markers, which a sweep deletes."""
+    started = time.monotonic()
+    budget_s = settings.pg_publish_confirm_budget_ms / 1000
+    confirmed = False
+    if budget_s > 0:
+        try:
+            async with asyncio.timeout(budget_s):
+                while not confirmed:
+                    confirmed = await visibility.confirm(sends, found)
+                    if not confirmed:
+                        await asyncio.sleep(_CONFIRM_POLL_S)
+        except TimeoutError:
+            pass
+        except Exception as e:  # noqa: BLE001 — an unanswered confirm leaves markers, no error
+            log.warning("pg_delivery: confirm failed (%s); marked", error_summary(e))
+    pg_pipeline.record_confirm(
+        "confirmed" if confirmed else "marked", (time.monotonic() - started) * 1000
+    )
+    return confirmed
 
 
 def _rows_to_queue(claims: list[Claimed]) -> list[dict[str, Any]]:
@@ -361,12 +432,12 @@ def _by_namespace(claims: list[Claimed]) -> dict[tuple[str, str], list[Claimed]]
     return groups
 
 
-# Each sent table's partition (`pg_publish.partition_of`), read once by the publication
+# Each sent table's partition (`ch_writes.partition_of`), read once by the publication
 # lanes at their start (`split_sends`); a table not here takes one insert a send.
-_partitions: dict[str, pg_publish.Partition | None] = {}
+_partitions: dict[str, Partition | None] = {}
 
 
-def split_sends(partitions: dict[str, pg_publish.Partition | None]) -> None:
+def split_sends(partitions: dict[str, Partition | None]) -> None:
     """Send each partitioned table's rows in blocks of at most 100 partitions from now on."""
     _partitions.update(partitions)
 
@@ -456,9 +527,9 @@ class LanePass:
 async def lane_pass(*, outage: bool = False) -> LanePass:
     """One pass of a publication lane (`server.memory.app.pg_lanes`): up to
     LOOM_PG_DELIVERY_BATCH_ROWS due deliveries, a tenth of that in outage mode, claimed and
-    published (`_publish_pass`). Nothing is taken while the cell gate is shut, nor from an
-    org that is not active, nor more claims to send alone than this process has room for
-    beside its passes."""
+    published (`_publish_pass`), then the sweep of the unconfirmed markers (`_sweep`).
+    Nothing is taken while the cell gate is shut, nor from an org that is not active, nor
+    more claims to send alone than this process has room for beside its passes."""
     refused = await org_registry.work_refused()
     if refused is None:
         return LanePass()
@@ -468,10 +539,30 @@ async def lane_pass(*, outage: bool = False) -> LanePass:
         refused=refused,
         alone=max(0, _ALONE_IN_FLIGHT - len(_alone)),
     )
-    if not claims:
-        return LanePass()
-    run = await _publish_pass(claims, refused=refused, worker=True, beside=True)
-    return LanePass(len(claims), run.landed, run.failed, run.unanswered)
+    done = LanePass()
+    if claims:
+        run = await _publish_pass(claims, refused=refused, worker=True, beside=True)
+        done = LanePass(len(claims), run.landed, run.failed, run.unanswered)
+    await _sweep()
+    return done
+
+
+# not a setting: the longest a lane's sweep waits on the replicas, so that one that hangs
+# holds up the pass no longer
+_SWEEP_S = 2.0
+
+
+async def _sweep() -> None:
+    """On a replicated ClickHouse, delete the unconfirmed markers a confirm now sees on
+    every replica (`visibility.sweep`). Never raises: a marker left waits for the next
+    pass."""
+    try:
+        found = await unconfirmed.listing()
+        if found is not None:
+            async with asyncio.timeout(_SWEEP_S):
+                await visibility.sweep(found)
+    except Exception as e:  # noqa: BLE001 — a marker not swept waits for the next pass
+        log.warning("pg_delivery: unconfirmed markers not swept: %s", error_summary(e))
 
 
 async def publish_claims(
@@ -820,7 +911,7 @@ async def _publish_marked(claims: list[Claimed], run: _Pass, *, stub: bool = Fal
     run.running |= keys
     try:
         async with asyncio.timeout(run.time_left(claims)):
-            landed = await _publish(claims, stub=stub)
+            landed = await _publish(claims, stub=stub, confirm=run.worker)
     except asyncio.CancelledError:
         raise
     except BaseException:

@@ -538,10 +538,11 @@ def _landed(
     rows_in: bool,
     audits_in: bool,
     documents_in: bool,
-) -> list[tuple[tuple[str, str, int], int]]:
+) -> list[pg_memory.Clear]:
     """Each delivery's targets that landed in this send: its memory and audit rows unless
-    an earlier send landed them, and its search document where one was sent."""
-    out: list[tuple[tuple[str, str, int], int]] = []
+    an earlier send landed them, and its search document where one was sent. No confirm
+    saw them, so on a replicated ClickHouse each clear leaves its markers."""
+    out: list[pg_memory.Clear] = []
     for e in group:
         sent = served.get(id(e), {})
         for seq, row in zip(e.committed.seqs, e.committed.rows, strict=True):
@@ -551,7 +552,7 @@ def _landed(
             if documents_in and _doc_key(row) in sent:
                 done |= SEARCH_DOC
             if done:
-                out.append((seq, done))
+                out.append(pg_memory.Clear(seq, done))
     return out
 
 

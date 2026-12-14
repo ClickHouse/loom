@@ -197,6 +197,7 @@ that moves it.
 | `loom.memory_current`                   | `(org, namespace, agent, user_id, session_id, memory_key)` | the head of each key: its `loom.memory` row as JSON, without its default fields, with `memory_id`, `version`, `seq`, `content_sha256` beside it                                                                                                                                                                                                                                         |
 | `loom.memory_revisions`                 | `(org, namespace, seq)`                                    | every committed row, append-only (a redaction scrubs one in place, and with `LOOM_PG_PAYLOAD_CLEAR_ENABLED` the clearing pass clears a delivered one's payload past the horizon: [payload clearing](#payload-clearing)), with its hash-only audit row and its metadata in typed columns ([revision metadata](#revision-metadata))                                                       |
 | `loom.memory_deliveries`                | `(org, namespace, seq)`                                    | the targets a revision still owes ClickHouse (bits: 1 memory row, 2 search document, 4 audit row, 8 a deleted decision's record, 16 the old vectors), its lease and fencing token; deleted when the last target lands                                                                                                                                                                   |
+| `loom.memory_unconfirmed`               | `(org, namespace, id)`                                     | on a replicated ClickHouse, the rows ClickHouse acknowledged that no confirm has seen on every replica: a table, a witness row's key and version, and the revision (`seq`) of a delivery's marker; keys and versions, no values ([confirmed publication](#confirmed-publication))                                                                                                       |
 | `loom.memory_journal`                   | `(org, namespace, seq, committed_at)`                      | each commit's payload (its stored row and audit row) with its identity in typed columns, append-only, partitioned by the hour of the commit; written by no build yet ([the journal and the vector stage](#the-journal-and-the-vector-stage))                                                                                                                                            |
 | `loom.memory_journal_floor`             | `(org, namespace)`                                         | the highest seq of a dropped journal partition; empty while none with rows is dropped                                                                                                                                                                                                                                                                                                   |
 | `loom.memory_vector_stage`              | `(org, namespace, memory_id, version)`                     | UNLOGGED: a writer's vectors for one version until a send publishes them; written by no build yet                                                                                                                                                                                                                                                                                       |
@@ -1107,19 +1108,20 @@ ClickHouse retrieves and ranks; Postgres says what is current
   claim finds it out of attempts, and the wait then ends without it: the namespaces waited
   for are probed again once it ends, a statement only a wait sends. A statement Postgres
   does not answer fails the search with 503 `POSTGRES_UNAVAILABLE`, with no plain read in
-  its place. A stamp read in a statement of its own could miss a delivery cleared between
-  the two, and a search over several namespaces that read only the addressed one's stamp
-  would miss a write to another (`tests/unit/test_search_barrier.py`). A `memory.search`
-  with `namespace_scope: taken_up` captures the addressed namespace alone: a revision of a
-  taken-up namespace that is not yet published is not found, and a write stamp of one does
-  not make the search read sequentially. A taken-up hit is judged by the validation rule
-  below, and one that fails it is dropped with no refill and no count in `stale_dropped`.
-  Writes committed after the capture do not move the barrier: it promises coverage through
-  it, not a snapshot across the two stores. A `memory.delete_version` check waits the same
-  way for its own key's rows alone ([lifecycle](memory-architecture.md#lifecycle)): one pass
-  over the namespace's owed deliveries through the same index, each matched to its revision
-  by primary key, lists the key's owed revisions; the wait then reads and claims only those,
-  by primary key.
+  its place. On a replicated ClickHouse the statement also reads the namespaces' unconfirmed
+  markers ([confirmed publication](#confirmed-publication)). A stamp read in a statement of
+  its own could miss a delivery cleared between the two, and a search over several
+  namespaces that read only the addressed one's stamp would miss a write to another
+  (`tests/unit/test_search_barrier.py`). A `memory.search` with `namespace_scope: taken_up`
+  captures the addressed namespace alone: a revision of a taken-up namespace that is not yet
+  published is not found, and a write stamp of one does not make the search read
+  sequentially. A taken-up hit is judged by the validation rule below, and one that fails it
+  is dropped with no refill and no count in `stale_dropped`. Writes committed after the
+  capture do not move the barrier: it promises coverage through it, not a snapshot across
+  the two stores. A `memory.delete_version` check waits the same way for its own key's rows
+  alone ([lifecycle](memory-architecture.md#lifecycle)): one pass over the namespace's owed
+  deliveries through the same index, each matched to its revision by primary key, lists the
+  key's owed revisions; the wait then reads and claims only those, by primary key.
 - **Write stamp.** `loom.namespace_write_stamps` holds, per namespace, when it last
   received ClickHouse rows, on the Postgres clock every replica shares
   (`server/core/write_stamps.py`). The transaction that clears a delivery's memory row or
@@ -1361,6 +1363,56 @@ them, and a sweep passes that org's namespaces. Making the org active again chan
 registry row, and a sweep after that reads every row of its namespaces
 (`org_registry.changed_since`). Under the ClickHouse authority a write is in ClickHouse when
 it answers, and a sweep begins at its own start.
+
+### Confirmed publication
+
+On a replicated ClickHouse an insert's acknowledgement does not mean every replica shows
+its rows: a replica fetches the part some time later, and a search may read any replica.
+Under the Postgres authority a cleared delivery therefore stands for rows every replica
+shows, or leaves an unconfirmed marker (`loom.memory_unconfirmed`,
+`server/core/unconfirmed.py`) until a confirm sees them there. On one server an insert is
+visible at its acknowledgement: no confirm is sent and no marker is written.
+
+- **The confirm** (`server/memory/store/visibility.py`) is one statement through
+  `clusterAllReplicas` over `LOOM_CH_CLUSTER`, a block per table, each aggregated inside
+  `view()` so a replica that shows none of the rows still answers. It runs with
+  `skip_unavailable_shards = 0` and no sequential consistency, and confirms nothing when
+  fewer replicas answer than the cluster lists. A replica takes a part whole, so one row
+  of each part, the witness, stands for the rest: the part's newest version of its key.
+  Where a replica shows a newer version of a witness, which a later part may have
+  brought, every row of that part is looked for at its version or newer.
+- **A lane's send** holds back its memory rows' clear, sends its documents, then asks the
+  confirm at once and every 25 ms. When every replica shows the send it clears the
+  memory rows and the documents together with no marker; past
+  `LOOM_PG_PUBLISH_CONFIRM_BUDGET_MS` (1000) it clears them with a marker each, in the
+  same transaction. A document ClickHouse already held was read on one replica and is
+  marked; one not built because its key's head moved on sent nothing and is not.
+- **Every other clear** (a process's flush, a revision's own request publication, an
+  admission's help, a reconcile, a copy's document settle) inserts a marker per cleared
+  delivery and searched table in its own transaction, as does every direct write
+  (`write_stamps.stamp_direct`): one per table, namespace and partition of its insert, in
+  the transaction that raises its write stamp.
+- **The sweep.** Each lane pass reads up to 1,000 of the oldest markers and asks one
+  confirm. It deletes those whose row every replica shows at its version or newer, and
+  those whose row no replica shows once the insert bound (`pg.insert_bound_s`) has passed
+  since the marker: an erased row, or an insert that never landed.
+- **The barrier** ([search](#search)) reads the markers of the namespaces it captures in its
+  one statement. On SharedMergeTree a marker makes the read sequential, which sees every
+  acknowledged insert; on self-managed replicas the read waits for the markers to go, within
+  `LOOM_PG_PROJECTION_WAIT_MS`, then answers 503 `PROJECTION_BEHIND`.
+- **Erasure** deletes the markers of the revisions it deletes, in the statement that
+  deletes them; a direct write's marker names no revision and is left to the sweep, which
+  deletes it once the insert bound has passed with no replica showing its row. The census
+  counts a revision's markers (`pg:loom.memory_unconfirmed`, step `pg_memory.delete`).
+- **Boot** reads the engine of `loom.memory` (`system.tables`): under the Postgres authority
+  a Replicated or Shared engine needs `LOOM_CH_CLUSTER` to name a cluster of one shard
+  listing its replicas (`system.clusters`), and the boot refuses otherwise.
+
+The write stamps are raised on every searched clear, confirmed or not: the delivery's
+evidence rule reads them, and so does the barrier's read-your-writes window. Metrics:
+`loom.pg.publish_confirm_ms` {outcome}, `loom.pg.publish_confirm_budget_total`,
+`loom.pg.unconfirmed_markers` and `loom.pg.unconfirmed_oldest_age_s`
+([telemetry](../features/observability/telemetry.md)).
 
 ### Only durable revisions are published
 
