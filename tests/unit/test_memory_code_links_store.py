@@ -267,10 +267,15 @@ async def test_a_backfill_page_reads_after_its_last_identity() -> None:
         "(session_id > {a4:String} OR (session_id = {a4:String} AND "
         "memory_key > {a5:String}))))))))))"
     )
-    memory_leg, link_leg = sql.split("UNION DISTINCT")
+    outer_page = (
+        ") ORDER BY org, namespace, agent, user_id, session_id, memory_key LIMIT {lim:UInt32}"
+    )
+    statement = " ".join(sql.split())
+    assert statement.endswith(outer_page)
+    memory_leg, link_leg = statement.removesuffix(outer_page).split("UNION DISTINCT")
     for leg in (memory_leg, link_leg):
-        where, limit, _ = leg.partition("LIMIT {lim:UInt32}")
-        assert limit and predicate in where
+        where, limit, tail = leg.strip().partition(" LIMIT {lim:UInt32}")
+        assert limit and not tail and predicate in where
     assert tuple(params[f"a{i}"] for i in range(len(cursor))) == cursor
     ch = _CH(
         {"namespace, code_change_policy": [[{"namespace": "n", "code_change_policy": "flag"}]]}
