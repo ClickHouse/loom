@@ -242,13 +242,6 @@ version, which only one row holds, and acts on that row's key.
 Mutable delivery progress lives in `loom.memory_deliveries`, apart from the revision
 payloads, so clearing a target never rewrites a revision's content.
 
-Two partial indexes hold the deliveries not settled, by `(org, namespace, seq)`.
-`memory_deliveries_owed` leaves out the parked ones and serves the [barrier](#search) and
-the admission's reads. `memory_deliveries_unsettled` (`040_memory_deliveries_unsettled.sql`)
-keeps them, for a read of a namespace's gap: every revision ClickHouse may not hold yet,
-parked ones included. Neither names `targets`, so clearing one target of several stays a
-heap-only update.
-
 ### Usage counters
 
 The usage fold raises a memory's `evidence_count`, `recall_count` and `last_recalled_at` in

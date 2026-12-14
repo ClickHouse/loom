@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import re
 from collections.abc import AsyncIterator
 from datetime import datetime
 from types import SimpleNamespace
@@ -34,10 +35,6 @@ _DELIVERIES = {
         "b": (300, 20, [pg_memory.SEARCH_DOC]),
         "c": (300, 20, [pg_memory.AUDIT_ROW]),
     },
-    # Many namespaces with a delivery in flight each, as a deployment holds. With only the
-    # six above, the planner expects more rows of a namespace than memory_deliveries_owed
-    # holds, and costs reading all of that index above one page of the unsettled index.
-    "busy": {f"n{i}": (40, 0, [pg_memory.AUDIT_ROW]) for i in range(50)},
 }
 
 
@@ -300,34 +297,35 @@ async def test_the_scoped_claim_reads_the_owed_deliveries_through_their_index(
     await _read_through_the_index(conn, sent)
 
 
-async def test_a_gap_read_takes_every_unsettled_delivery_through_its_index(
+async def test_a_gap_read_takes_the_owed_and_the_parked_deliveries_through_their_indexes(
     seeded: tuple[Any, dict[tuple[str, str], int]],
 ) -> None:
-    """A namespace's gap through a generation holds its parked revisions as well as its
-    owed ones, since ClickHouse holds neither: memory_deliveries_owed leaves the parked
-    ones out, memory_deliveries_unsettled keeps them, in seq order."""
+    """A namespace's gap through a seq holds its parked revisions as well as its owed ones,
+    since ClickHouse may hold neither. Owed and parked are disjoint and together are every
+    delivery not settled, so the read takes each leg through its own partial index and
+    needs no index of all the unsettled rows."""
     conn, generations = seeded
-    definition = await conn.fetchval(
-        "SELECT pg_get_indexdef('loom.memory_deliveries_unsettled'::regclass)"
-    )
-    assert definition == (
-        "CREATE INDEX memory_deliveries_unsettled ON loom.memory_deliveries "
-        "USING btree (org, namespace, seq) WHERE (NOT settled)"
-    )
-    gap = (
+    leg = (
         "SELECT d.seq FROM loom.memory_deliveries d "
         "WHERE d.org = $1 AND d.namespace = $2 AND d.seq <= $3 AND NOT d.settled "
-        "ORDER BY d.seq"
     )
-    settled, _, _ = _DELIVERIES[ORG]["a"]
-    through = generations[ORG, "a"]
+    gap = (
+        f"SELECT seq FROM ({leg}AND d.lease_until <> 'infinity' "
+        f"UNION ALL {leg}AND d.lease_until = 'infinity') g ORDER BY seq"
+    )
+    settled, parked, _ = _DELIVERIES[ORG]["a"]
+    # Every parked row and the first owed one: the namespace owes one more past the bound.
+    through = settled + parked + 1
+    assert through < generations[ORG, "a"]
     rows = await conn.fetch(gap, ORG, "a", through)
     assert [r["seq"] for r in rows] == list(range(settled + 1, through + 1))
     custom = await conn.fetch(f"EXPLAIN {gap}", ORG, "a", through)
     generic = await conn.fetch("SELECT * FROM pg_temp.generic_plan($1)", gap)
     for plan in (custom, generic):
         text = "\n".join(r[0] for r in plan)
-        assert "memory_deliveries_unsettled" in text, text
+        used = set(re.findall(r"Index (?:Only )?Scan (?:Backward )?(?:using|on) (\w+)", text))
+        assert used == {"memory_deliveries_owed", "memory_deliveries_parked"}, text
+        assert "Seq Scan" not in text, text
 
 
 def _deliveries_read(plan: Any) -> float:
