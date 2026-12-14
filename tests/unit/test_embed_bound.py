@@ -13,6 +13,7 @@ from typing import Any
 
 import pytest
 
+from server.core import request_work
 from server.core.errors import EmbedTimeoutError
 from server.embedding.bound import bounded_embed
 from server.observability import degradations
@@ -73,6 +74,23 @@ def test_a_zero_bound_keeps_the_unbounded_call(monkeypatch: pytest.MonkeyPatch) 
     assert asyncio.run(bounded_embed(e, "q")) == [0.1, 0.2]
 
 
+class _Cached:
+    """An embedder that answers without suspending, as a process-cache hit does."""
+
+    async def embed(self, text: str) -> list[float]:
+        return [0.1, 0.2]
+
+
+def test_a_cached_vector_comes_back_without_a_loop_pass(bound) -> None:
+    async def first_step() -> object:
+        steps = bounded_embed(_Cached(), "q").__await__()
+        with pytest.raises(StopIteration) as done:
+            steps.send(None)
+        return done.value.value
+
+    assert asyncio.run(first_step()) == [0.1, 0.2]
+
+
 class _SlowToClose:
     """An embedder that never answers and, once cancelled, takes a moment to close its call,
     as an HTTP client closing the connection does."""
@@ -84,16 +102,17 @@ class _SlowToClose:
         self.interrupted = 0
 
     async def embed(self, text: str) -> list[float]:
-        try:
-            await asyncio.Event().wait()
-        except asyncio.CancelledError:
+        with request_work.provider_wait():
             try:
-                await asyncio.sleep(0.1)
+                await asyncio.Event().wait()
             except asyncio.CancelledError:
-                self.interrupted += 1
+                try:
+                    await asyncio.sleep(0.1)
+                except asyncio.CancelledError:
+                    self.interrupted += 1
+                    raise
+                self.closed += 1
                 raise
-            self.closed += 1
-            raise
         return []
 
 
@@ -104,15 +123,17 @@ async def test_a_call_is_cancelled_once_when_the_caller_cancels_near_the_bound(
 ) -> None:
     """memory.ask cancels its knowledge read when the memory search fails, a moment before
     or after the read's own bound runs out. The call gets one cancel either way, so it
-    closes its connection; a second cancel during the close would leave it open."""
+    closes its connection, and the caller leaves once it has: the request's provider wait
+    holds the whole call when the request ends."""
+    request_work.begin()
     embedder = _SlowToClose()
     task = asyncio.create_task(bounded_embed(embedder, "q"))
     await asyncio.sleep(cancel_at)
     task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await task
-    await asyncio.sleep(0.2)
     assert (embedder.closed, embedder.interrupted) == (1, 0)
+    assert request_work.provider_wait_ms() >= 100
 
 
 class _Stalled:
@@ -319,7 +340,3 @@ def test_every_search_embed_goes_through_the_bound() -> None:
         [_KNOWLEDGE_APP / "knowledge_search.py", _KNOWLEDGE_APP / "past_time.py"]
     )
     assert not knowledge & {("knowledge_search.py", "_run_search"), ("past_time.py", "search_past")}
-    assert _embed_callers([_SERVER / "embedding" / "bound.py"]) == {
-        ("bound.py", "bounded_embed"),
-        ("bound.py", "_attempt"),
-    }

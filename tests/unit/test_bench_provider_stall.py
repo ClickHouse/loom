@@ -181,6 +181,11 @@ def test_a_known_gap_covers_only_the_problem_it_leaves() -> None:
         ):
             assert verdict(row, broken, []) == "FAIL", (name, broken)
 
+    assert ps.verdict(HYDE, []) == "ok"
+    assert ps.verdict(HYDE, ["names no 'memory.search: hyde_dropped' in degraded []"]) == "FAIL"
+
+
+def test_the_ask_drops_a_stalled_knowledge_read_within_the_bound() -> None:
     row = ROWS["ask_knowledge_embed"]
     query = row.queries[0]
     reference = [_answer(query=query, calls=[("query", "nothing")], held_s=[], degraded=[])]
@@ -191,15 +196,12 @@ def test_a_known_gap_covers_only_the_problem_it_leaves() -> None:
         held_s=[2.5, 2.5],
         degraded=["memory.ask: knowledge_dropped (EMBED_TIMEOUT: did not answer)"],
     )
-    assert verdict(row, bounded, reference) == "ok"
+    assert ps.check_row(row, [bounded], reference, slack_s=1.0) == []
     unbounded = dataclasses.replace(bounded, held_s=[20.0] * 3)
-    assert verdict(row, unbounded, reference) == "FAIL"
+    assert ps.check_row(row, [unbounded], reference, slack_s=1.0)
     # Bounded, but the ask refuses instead of answering without the knowledge read.
     timed_out = dataclasses.replace(bounded, status=503, error_code="EMBED_TIMEOUT")
-    assert verdict(row, timed_out, reference) == "FAIL"
-
-    assert ps.verdict(HYDE, []) == "ok"
-    assert ps.verdict(HYDE, ["names no 'memory.search: hyde_dropped' in degraded []"]) == "FAIL"
+    assert ps.check_row(row, [timed_out], reference, slack_s=1.0)
 
 
 def test_the_summary_counts_a_gap_row_that_holds_as_holding() -> None:

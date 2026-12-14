@@ -9,13 +9,15 @@ from typing import Any
 
 from server.core.ch import QueryVector
 from server.core.errors import EmbedTimeoutError
+from server.embedding._cache import consume_exception
+from server.embedding.embedder import Embedder
 from server.settings import settings
 
 log = logging.getLogger(__name__)
 
 
 async def bounded_embed(
-    embedder: Any, text: str, actual_work: dict[str, Any] | None = None
+    embedder: Embedder, text: str, actual_work: dict[str, Any] | None = None
 ) -> QueryVector:
     """The vector of `text` within `memory_search_embed_bound_s` per attempt. A
     `QueryVector`, so the statements that bind it share one parameter text.
@@ -42,25 +44,36 @@ async def bounded_embed(
     )
 
 
-async def _attempt(embedder: Any, text: str, bound: float) -> list[float] | None:
-    """The vector of one try, or None when `bound` passes first. The call runs as a task of
-    its own and gets one cancel, from the bound or from the caller's own cancellation,
-    whichever comes first: a second cancel landing while the HTTP client closes the call's
-    connection leaves the connection open, the provider still working on it. memory.ask
-    cancels its knowledge read a moment before that read's own bound runs out when the
-    memory search fails on the same stalled embed."""
-    call: asyncio.Task[list[float]] = asyncio.create_task(embedder.embed(text))
-    # A caller cancelled away never reads the call's error: read it here, so none is logged.
-    call.add_done_callback(lambda c: c.cancelled() or c.exception())
+async def _attempt(embedder: Embedder, text: str, bound: float) -> list[float] | None:
+    """The vector of one try, or None when `bound` passes first. The call gets one cancel,
+    from the bound or the caller: a second cancel landing while the HTTP client closes the
+    call's connection leaves the connection open."""
+    # Started eagerly: a cached vector comes back without a pass of the event loop.
+    call = asyncio.eager_task_factory(asyncio.get_running_loop(), embedder.embed(text))
+    call.add_done_callback(consume_exception)  # a caller cancelled away never reads it
     try:
-        await asyncio.wait({call}, timeout=bound)
+        if not call.done():
+            await asyncio.wait({call}, timeout=bound)
     finally:
-        call.cancel()  # a no-op once the call is done
-    if not call.done():
-        await asyncio.wait({call})  # it closes its connection before the next try
+        if not call.done():
+            call.cancel()
+            await _closed(call)
     if call.cancelled():
         return None
     try:
         return call.result()
     except TimeoutError:  # the embedder's own timeout counts as the bound's
         return None
+
+
+async def _closed(call: asyncio.Task[list[float]]) -> None:
+    """Wait for the cancelled `call` to end, so that it never outlives its caller: a cancel
+    of the caller meanwhile is raised once it has."""
+    cancelled: asyncio.CancelledError | None = None
+    while not call.done():
+        try:
+            await asyncio.wait({call})
+        except asyncio.CancelledError as e:
+            cancelled = e
+    if cancelled is not None:
+        raise cancelled
