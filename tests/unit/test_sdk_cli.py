@@ -831,6 +831,37 @@ def test_op_help_stops_after_five_reads_and_says_where_the_rest_is(wire, capsys)
     assert capsys.readouterr() == ("whole\n", "") and len(wire.seen) == 1
 
 
+def test_the_five_read_note_is_written_after_the_reference(wire, monkeypatch) -> None:
+    """Fails when the note on standard error is written while the reference still waits
+    in standard output's buffer: with both streams on one pipe the note would come
+    first."""
+    written: list[str] = []
+
+    class Buffered(io.StringIO):
+        """Standard output as a pipe buffers it: its text is written when flushed."""
+
+        def flush(self) -> None:
+            written.append(self.getvalue())
+            self.seek(0)
+            self.truncate()
+
+    class Unbuffered(io.StringIO):
+        def write(self, text: str) -> int:
+            written.append(text)
+            return len(text)
+
+    out = Buffered()
+    monkeypatch.setattr("sys.stdout", out)
+    monkeypatch.setattr("sys.stderr", Unbuffered())
+    wire.queue = [
+        (200, _served(f"part {n}, ", truncated=True, next_offset=16000 * n)) for n in range(1, 6)
+    ]
+    assert cli.main(["call", "memory.search", "--help"]) == 0
+    out.flush()
+    order = "".join(written)
+    assert order.index("part 5, \n") < order.index("loom call: the reference for memory.search")
+
+
 def test_op_help_reads_no_field_and_no_file(wire, capsys, monkeypatch) -> None:
     """Fails when `--help` types a field, opens the file a field names, checks `--data` or
     reads standard input before it prints the reference."""

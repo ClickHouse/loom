@@ -770,6 +770,8 @@ def _op_help(args: argparse.Namespace) -> int:
     if not reference.why:
         print(cli_docs.line(reference.text.rstrip("\n"), keep="\t\n"))
         if reference.rest:
+            # After the reference, and on standard error: a script reads the reference alone.
+            sys.stdout.flush()
             path, anchor = _reference(name)
             print(
                 f"loom call: the reference for {name} is longer than five reads; the rest "
