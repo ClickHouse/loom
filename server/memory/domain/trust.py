@@ -370,8 +370,11 @@ def row_content_hash(row: Any) -> str:
     if content_hash_mode() == "complete":
         return served_content_sha256(served)
     rendered = _projection_rendering(served)
-    if len(json.dumps(rendered, default=str)) > 2:
-        return served_content_sha256(rendered)
+    if rendered is None:
+        return served_content_sha256(served)
+    text = json.dumps(rendered, default=str)
+    if len(text) > 2:
+        return sha256_value_json(text)
     return served_content_sha256(served)
 
 
