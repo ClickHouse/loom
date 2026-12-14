@@ -15170,6 +15170,7 @@
            "dests": [
             "help",
             "worker",
+            "failing",
             "json",
             "server_url",
             "token",
@@ -15208,6 +15209,21 @@
            "type": null,
            "required": false,
            "help": "Print this worker alone",
+           "metavar": null
+          },
+          {
+           "option_strings": [
+            "--failing"
+           ],
+           "dest": "failing",
+           "action": "_StoreTrueAction",
+           "default": false,
+           "const": true,
+           "choices": null,
+           "nargs": 0,
+           "type": null,
+           "required": false,
+           "help": "Print only the workers that are degraded or stalled, and those the server gave no state for",
            "metavar": null
           },
           {
@@ -15280,7 +15296,7 @@
        "choices_help": [
         {
          "dest": "status",
-         "help": "Print each worker's last pass, and what the retirement of source copies counted in its newest pass and over 28 days (GET /v1/admin/workers.status; platform administrator).",
+         "help": "Print each worker's state, its last pass and what the pass counted, and under the retirement of source copies its reading over 28 days (GET /v1/admin/workers.status; platform administrator).",
          "metavar": "status"
         }
        ]
@@ -27789,6 +27805,54 @@
      ],
      "mutually_exclusive": [],
      "arguments": []
+    },
+    "suites": {
+     "prog": "loom suites",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": false,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": []
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": []
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": []
+    },
+    "definitions": {
+     "prog": "loom definitions",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": false,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": []
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": []
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": []
     }
    },
    "aliases_of": {
@@ -27886,7 +27950,9 @@
     "instructions": "loom instructions",
     "repo-group": "loom repo-group",
     "docs": "loom docs",
-    "agent-use": "loom agent-use"
+    "agent-use": "loom agent-use",
+    "suites": "loom suites",
+    "definitions": "loom definitions"
    },
    "choices_help": [
     {
@@ -28363,6 +28429,16 @@
      "dest": "agent-use",
      "help": "Print how coding agents used the code index, one row per repository (`loom agent-use --help`).",
      "metavar": "agent-use"
+    },
+    {
+     "dest": "suites",
+     "help": "List and read a namespace's regression suites, publish one from a file, retire one, dismiss draft cases, and read or record the results of its cases (`loom suites --help`).",
+     "metavar": "suites"
+    },
+    {
+     "dest": "definitions",
+     "help": "List the names whose definitions in a namespace differ, and record by hash that two both apply or that they disagree, or withdraw that record (`loom definitions --help`).",
+     "metavar": "definitions"
     }
    ]
   }

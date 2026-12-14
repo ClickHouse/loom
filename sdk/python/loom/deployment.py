@@ -42,7 +42,8 @@ class DeploymentClient:
         )
 
     async def workers_status(self) -> dict[str, Any]:
-        """Each background worker: enabled, interval, last run, why it is off."""
+        """Each background worker: its state, interval, last pass and what it counted,
+        why it is off."""
         return await self._call("GET", "/v1/admin/workers.status")
 
     async def settings(self, prefix: str = "", changed: bool = False) -> dict[str, Any]:
