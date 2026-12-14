@@ -27,9 +27,9 @@ instructions plan rewrites its line there.
 `memory.restore` is another operation: it reverses an automatic retirement and writes
 no earlier text back.
 
-`--json` prints the two answers read, as `{"head": ..., "version": ...}`, and with
-`--apply` the answer of `memory.update_by_id`; the lines written for a person go to
-standard error.
+`--json` prints the answers of the operations the run called: the two reads, as
+`{"head": ..., "version": ...}`, when no write was sent, and the answer of
+`memory.update_by_id` when one was. The lines written for a person go to standard error.
 
 Exit 0 when the command to write was printed, when the version was written, or when the
 version is already the current text, which writes nothing. Exit 1 when nothing was
@@ -305,8 +305,8 @@ def _print_reads(
     args: argparse.Namespace, head: Mapping[str, Any], version: Mapping[str, Any], same: bool
 ) -> None:
     """What a run that sent no write prints: the dry run, or the one line of a version
-    that is already the current text. With `--json` a dry run prints the two answers on
-    standard output, and the closing lines go to standard error."""
+    that is already the current text. With `--json` the two answers go to standard
+    output and the closing lines to standard error."""
     if same:
         text: list[str] = []
         key = _line(args.key)
@@ -314,17 +314,15 @@ def _print_reads(
     else:
         text, closing = [_would(args, head, version), ""], _closing(args, head)
     if args.json:
-        if args.dry_run:
-            print(json.dumps({"head": head, "version": version}, indent=2, default=str))
+        print(json.dumps({"head": head, "version": version}, indent=2, default=str))
         sys.stdout.flush()
         print("\n".join(closing), file=sys.stderr)
         return
     print("\n".join([*text, *closing]))
     # After the text, and on standard error: a script reads the text alone.
     sys.stdout.flush()
-    if args.dry_run:
-        for note in dict.fromkeys([*notes(head), *notes(version)]):
-            print(note, file=sys.stderr)
+    for note in dict.fromkeys([*notes(head), *notes(version)]):
+        print(note, file=sys.stderr)
 
 
 def _print_write(args: argparse.Namespace, answer: Mapping[str, Any]) -> int:

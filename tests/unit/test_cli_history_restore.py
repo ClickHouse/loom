@@ -445,9 +445,10 @@ def test_any_other_refusal_prints_the_servers_words(
 def test_json_prints_the_two_reads_or_the_write(
     wire: _Server, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """`--json` prints the two answers of a dry run under `head` and `version`, with the
-    command on standard error, and with `--apply` the write's answer; the exit code
-    follows `updated`."""
+    """`--json` prints the answers of the operations the run called: the two reads under
+    `head` and `version` when no write was sent, with the closing lines on standard
+    error, and the write's answer when one was; the exit code follows `updated`. Fails
+    when `--apply` over a version that is the current text prints no JSON."""
     wire.serve(HEAD, VERSION)
     code, out, err = _restore(capsys, "--json")
     assert code == 0 and json.loads(out) == {"head": HEAD, "version": VERSION}
@@ -457,12 +458,14 @@ def test_json_prints_the_two_reads_or_the_write(
         code, out, _ = _restore(capsys, *APPLY, "--json")
         assert code == exit_code and json.loads(out) == answer
     same = {**VERSION, "content_sha256": HEAD_SHA}
-    wire.serve(HEAD, same)
-    code, out, err = _restore(capsys, "--json")
-    assert code == 0 and json.loads(out) == {"head": HEAD, "version": same}
-    assert err.splitlines() == [
-        f"version {OLDER} is the current text of deploy/window: nothing to restore"
-    ]
+    for flags in ((), APPLY):
+        wire.serve(HEAD, same, update=(200, WROTE))
+        code, out, err = _restore(capsys, *flags, "--json")
+        assert (code, wire.paths) == (0, READS)
+        assert json.loads(out) == {"head": HEAD, "version": same}
+        assert err.splitlines() == [
+            f"version {OLDER} is the current text of deploy/window: nothing to restore"
+        ]
 
 
 def test_a_hash_that_is_not_the_current_one_is_named_by_the_dry_run(
@@ -510,7 +513,8 @@ def test_the_servers_notes_go_to_standard_error(
     wire: _Server, capsys: pytest.CaptureFixture[str]
 ) -> None:
     """What the server did not apply and what an answer is missing are printed after the
-    text, on standard error, a line once; `--json` prints none, the answers hold them."""
+    text, on standard error, a line once: of the two reads when no write was sent, of
+    the write's answer when one was. `--json` prints none, the answers hold them."""
     missing = {"degraded": ["recall counts not read"]}
     partial, earlier = {**HEAD, **missing}, {**VERSION, **missing}
     wire.serve(partial, earlier, partial, earlier)
@@ -519,6 +523,12 @@ def test_the_servers_notes_go_to_standard_error(
     assert err.splitlines() == ["degraded: recall counts not read"]
     code, _, err = _restore(capsys, "--json")
     assert code == 0 and err.splitlines() == DRY_RUN[-2:]
+    # A version that is the current text sends no write, with `--apply` too: the
+    # notes are the two reads'.
+    wire.serve(partial, {**earlier, "content_sha256": HEAD_SHA}, update=(200, WROTE))
+    code, _, err = _restore(capsys, *APPLY)
+    assert (code, wire.paths) == (0, READS)
+    assert err.splitlines() == ["degraded: recall counts not read"]
 
     answer = {**WROTE, "ignored_args": ["char_limit"]}
     wire.serve(partial, VERSION, update=(200, answer))
