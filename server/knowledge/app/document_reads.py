@@ -95,20 +95,24 @@ if TYPE_CHECKING:
 _LIST_ALWAYS = frozenset({"namespace", "source_uri"})
 # A link, a date, anchor warnings, the properties and the living fields come with a list
 # row whatever `fields` names: a reader that asked for one by name would get a 422 from a
-# replica still on a build without it. A projected row carries no key for one that is
-# None, a count of 0 or an empty list; `properties` is `{}`, not None, for a document
-# parsed with no property.
-_LIST_WHEN_SET = (
-    "source_link",
-    "source_modified_at",
-    "anchor_warnings",
-    "properties",
-    "text_owner",
-    "marks",
-    "tracks_code_in",
-    "steward",
-    "responsible",
-)
+# replica still on a build without it. A projected row carries no key for one that holds
+# the value of a document without it, given here; `properties` is `{}`, not None, for a
+# document parsed with no property.
+_LIST_WHEN_SET: Mapping[str, object] = {
+    "source_link": None,
+    "source_modified_at": None,
+    "anchor_warnings": 0,
+    "properties": None,
+    "text_owner": None,
+    "marks": [],
+    "tracks_code_in": [],
+    "steward": None,
+    "responsible": None,
+    "hidden_checked": None,
+    "holds_hidden_text": False,
+    "hidden_new_since_review": False,
+    "hidden_reviewed_by": "",
+}
 # The orders of a list: a cursor reads back only in the one it was made in.
 _ORDERS = ("ingested", "recent", list_living.STALE_SINCE)
 
@@ -314,7 +318,8 @@ async def checked_knowledge_list(input: KnowledgeListInput) -> CheckedList:
     from server.knowledge.app import source_access
 
     request = await resolve_list(input)
-    if input.stale or input.mine:  # lists the namespaces' own documents: no mirrored leg
+    # A stale, `mine` or hidden-text list lists the namespaces' own documents: no mirrored leg.
+    if input.stale or input.mine or list_living.hidden_filters(input):
         return await run_checked_list(request, ReadPlan(input.org))
     plan = await source_access.prepare(input.org, list(request.namespaces))
     return await run_checked_list(request, plan)
@@ -394,7 +399,7 @@ async def _ordinary_rows(
 ) -> tuple[list[DocumentListRow], str | None]:
     """The namespaces' own rows of the page (one more than `limit` by time), and for the
     stale_since order the cursor past them."""
-    # served: hidden_text.served
+    # served: hidden_text.served — `list_entries` cuts each preview (`hidden_text.preview`)
     from server.knowledge.store import documents as documents_repo
 
     input, namespaces = request.input, list(request.namespaces)
@@ -426,6 +431,7 @@ async def _ordinary_rows(
         limit=input.limit + 1,
         exclude=selection.exclude(input.org, namespaces, withheld.sql),
         property_equals=input.property_equals,
+        hidden=list_living.hidden_filters(input),
     )
     return rows, None
 
@@ -488,9 +494,7 @@ def list_entries(
             blob_size=int(r.get("blob_size") or 0),
             blob_content_type=r.get("blob_content_type") or "",
             original_filename=r.get("original_filename") or "",
-            content_preview=hidden_text.preview(
-                r.get("content_preview") or "", r.get("hidden_json") or ""
-            ).strip(),
+            **_hidden_fields(r),
             source_link=link,
             source_modified_at=date,
             anchor_warnings=parsed.anchor_warnings.get((r["namespace"], r["source_uri"]), 0),
@@ -503,8 +507,34 @@ def list_entries(
     keep = _resolve_projection(_KnowledgeListEntry, input.fields, always=_LIST_ALWAYS)
     if keep is not None:
         for e in rows:
-            e._projection = keep | {f for f in _LIST_WHEN_SET if getattr(e, f) not in (None, 0, [])}
+            e._projection = keep | {
+                f for f, unset in _LIST_WHEN_SET.items() if getattr(e, f) != unset
+            }
     return rows
+
+
+def _hidden_fields(r: DocumentListRow) -> dict[str, Any]:
+    """A list row's preview, cut at the first passage its text hides from readers, and its
+    hidden-text fields. The spans are not verified: a list reads no text past the
+    preview."""
+    hidden_json = r.get("hidden_json") or ""
+    spans = hidden_text.spans_of(hidden_json)
+    visible = r.get("hidden_visible") or []
+    reviewed_by = r.get("hidden_visible_by") or ""
+    checked_format = hidden_text.rendering_of(
+        r.get("format") or "", {"ingested_format": r.get("ingested_format") or ""}
+    )
+    reviewed = r.get("hidden_reviewed") or []
+    return {
+        "content_preview": hidden_text.preview(
+            r.get("content_preview") or "", hidden_json, visible
+        ).strip(),
+        "hidden_checked": bool(r.get("hidden_checked")) if checked_format else None,
+        "holds_hidden_text": any(s.reason in hidden_text.DETECTED for s in spans),
+        "hidden_new_since_review": bool(reviewed_by)
+        and bool(hidden_text.new_since_review(spans, reviewed)),
+        "hidden_reviewed_by": reviewed_by,
+    }
 
 
 def _list_cursor(
@@ -954,7 +984,7 @@ def _get_output(
     if row is None:
         return KnowledgeGetOutput(found=False, source_uri=source_uri)
     s = hidden_reads.served(
-        row.content, row.hidden_json, op="knowledge.get", include=include_hidden
+        row.content, row.hidden_json, row.hidden_visible, op="knowledge.get", include=include_hidden
     )
     content = s.text
     passages = list(s.passages)

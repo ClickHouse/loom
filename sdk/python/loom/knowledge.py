@@ -595,6 +595,8 @@ class KnowledgeClient:
         stale: bool = False,
         repo: str = "",
         mine: bool = False,
+        holds_hidden_text: bool = False,
+        hidden_not_checked: bool = False,
     ) -> dict[str, Any]:
         """Paginated listing of this namespace's documents, or several namespaces' as one.
 
@@ -617,7 +619,7 @@ class KnowledgeClient:
         `delimiter="/"` lists one folder, the one `uri_prefix` (none lists the top), in
         path order: `rows` holds the documents directly under it and `prefixes` each
         next segment as {"namespace", "prefix", "documents"}, `limit` counting both. It
-        does not combine with `order`, `stale` or `mine`.
+        does not combine with `order`, `stale`, `mine` or the hidden-text filters.
 
         `stale=True` keeps the documents with a section that may be stale (its code
         changed, moved or went, or a document it was built from changed); with it,
@@ -631,8 +633,13 @@ class KnowledgeClient:
         `responsible`. `checked` holds the check state of each repository the rows name
         and, with `stale`, of each one the namespaces' documents describe that you can
         read, or of `repo`: answered with no rows too, so an empty list never reads as
-        nothing stale. Raises `NotAppliedError` when the server that answered does not
-        know `delimiter`, `stale`, `repo` or `mine`."""
+        nothing stale.
+
+        `holds_hidden_text=True` keeps the documents holding text their original hid
+        (white text, hidden runs, invisible PDF text); `hidden_not_checked=True` the DOCX,
+        HTML and PDF documents whose latest extraction did not check for it. Raises
+        `NotAppliedError` when the server that answered does not know `delimiter`,
+        `stale`, `repo`, `mine`, `holds_hidden_text` or `hidden_not_checked`."""
         payload = self._scope()
         payload.update(
             {
@@ -663,6 +670,10 @@ class KnowledgeClient:
             payload["repo"] = repo
         if mine:
             payload["mine"] = True
+        if holds_hidden_text:
+            payload["holds_hidden_text"] = True
+        if hidden_not_checked:
+            payload["hidden_not_checked"] = True
         payload.update(_date_range(since, until))
         return await self._agent.transport.post("/v1/knowledge.list", payload)
 

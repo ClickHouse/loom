@@ -122,6 +122,11 @@ _CALLERS = {
     "server/memory/app/restore_reconcile.py": "the reconcile's heads decide holds, its "
     "redactions run through a commit; a held revision reaches ClickHouse through a claim",
     "server/memory/app/restore.py": "the outcome of the caller's own commit",
+    "server/memory/app/retrieval/chunks.py": "drops the chunks of a parent a search would "
+    "not serve, and dates the rest; sends nothing",
+    "server/memory/app/retrieval/pool.py": "the values a search matches its set chunks "
+    "against; sends nothing",
+    "server/memory/app/search/payload.py": "a search's usage rows to the caller; sends nothing",
     "server/memory/app/search/pg_validation.py": "filters what a search serves; sends nothing",
     "server/memory/app/sensitivity_sweep.py": "closes facts only of a version ClickHouse holds",
     "server/memory/app/served_duplicates.py": "hides the duplicates a search pooled; sends nothing",

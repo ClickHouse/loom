@@ -34,6 +34,7 @@ import {
   getKnowledge,
   liveOf,
   liveRevision,
+  updateKnowledgeMetadata,
   fetchKnowledgePreview,
   PREVIEW_TEXT_BYTES,
   RUN_LIST_MAX_SERVED_KEY,
@@ -45,6 +46,7 @@ import {
   type CollectionEntry,
   type CheckStateOut,
 } from "../api";
+import { HiddenTextBanner } from "../components/docs/HiddenTextBanner";
 import { setViewParam, urlParam, useStore, useIdentity } from "../lib/state";
 import { RUNS_SERVED_THIS } from "../lib/runsWords";
 import { PageLink } from "../components/PageLink";
@@ -178,10 +180,13 @@ const SORTS: ReadonlyArray<{ value: SortBy; label: string }> = [
 ];
 const SOURCE_ORDER_IGNORED = "Newest at the source is not available on this deployment yet.";
 const RANGE_IGNORED = "The date range is not available on this deployment yet.";
+const HIDDEN_FILTER_IGNORED = "Holds hidden text is not available on this deployment yet.";
+const HIDDEN_CHOICE_IGNORED = "Choosing the hidden passages agents read is not available on this deployment yet.";
 // The eleven fields a Library row and its dialogs read. Unprojected, a page of a hundred
 // is 72 kB, a third of it the content_preview no row renders (the row shows the
-// description). A document's source link and source date come with its row and are
-// not named: a server that predates them refuses a name it does not know.
+// description). A document's source link, source date and hidden-text fields come with
+// its row when set and are not named: a server that predates them refuses a name it
+// does not know.
 const LIBRARY_LIST_FIELDS = [
   "source_uri",
   "title",
@@ -204,7 +209,7 @@ const LIBRARY_PAGE = 50;
 async function findDocument(
   id: { org: string; namespace: string },
   uri: string,
-  signal: AbortSignal,
+  signal?: AbortSignal,
 ): Promise<KnowledgeEntry | null> {
   let cursor: string | undefined;
   do {
@@ -212,7 +217,7 @@ async function findDocument(
     const found = (r.rows || []).find((d) => d.source_uri === uri);
     if (found) return found;
     cursor = r.next_cursor ?? undefined;
-  } while (cursor && !signal.aborted);
+  } while (cursor && !signal?.aborted);
   return null;
 }
 
@@ -470,6 +475,8 @@ export function Documents() {
   // The order the server lists and pages in: by the source's date for that sort, else by
   // upload, which every other sort arranges in the browser over the rows loaded.
   const serverOrder = sortBy === "source" ? "recent" : "ingested";
+  // Only the documents holding text their original hid (`holds_hidden_text`).
+  const [hiddenOnly, setHiddenOnly] = useState(false);
   // The list's date range, two local days kept in the address (`?from=`, `?to=`): the server
   // lists the documents dated inside it, so it covers the pages not loaded yet.
   const from = dayOf(useUrlParam("from"));
@@ -652,7 +659,7 @@ export function Documents() {
   const shownScope = useRef("");
   // The tags, the date range and the filters the rows on screen were read for, and why the
   // last read failed.
-  const readStamp = `${serverTags}\n${readRange}\n${living.stale}/${living.mine}`;
+  const readStamp = `${serverTags}\n${readRange}\n${living.stale}/${living.mine}/${hiddenOnly}`;
   const [rowsFor, setRowsFor] = useState("");
   const [loadError, setLoadError] = useState<unknown>(null);
   // The namespace the failed read was for: an error belongs to the place it came from.
@@ -711,6 +718,7 @@ export function Documents() {
         fields: LIBRARY_LIST_FIELDS,
         limit: LIBRARY_PAGE,
         order,
+        holdsHiddenText: hiddenOnly,
         ...rangeSent,
         ...(tags.length ? { tags } : {}),
         ...livingOptions(filter),
@@ -734,6 +742,12 @@ export function Documents() {
           const ignored = notApplied({ ignored_args: r.ignored }, livingSent(filter));
           setNotSupported(ignored[0] ?? "");
           setChecked(r.checked);
+          // One that names the hidden-text filter lists every document: the filter is
+          // dropped, which these rows match.
+          if (hiddenOnly && r.hiddenIgnored) {
+            setHiddenOnly(false);
+            toast(HIDDEN_FILTER_IGNORED, "info");
+          }
           setLoadError(null);
           setRows(ignored.length ? [] : r.rows);
           setRowsScope(scope);
@@ -745,7 +759,7 @@ export function Documents() {
           // range comes with the address, so the first read of a place can be inside one:
           // one that returned none says nothing of the library, and its passages are offered.
           if (r.rows?.length || readIsRanged) setListedScope(at);
-          else if (!tags.length && !filter.stale && !filter.mine) setListedScope("");
+          else if (!tags.length && !filter.stale && !filter.mine && !hiddenOnly) setListedScope("");
           // A collection that answers again earns a fresh re-read if it is refused later.
           reReadFor.current = "";
           setRowsFor(stamp);
@@ -775,6 +789,7 @@ export function Documents() {
     readRange,
     serverOrder,
     living,
+    hiddenOnly,
     reloads,
     resolving,
     noPlace,
@@ -815,7 +830,8 @@ export function Documents() {
     tagKey === serverTags &&
     !ranged &&
     readRange === rangeKey &&
-    !livingOn;
+    !livingOn &&
+    !hiddenOnly;
   // Where the page is, as the URL names it: a collection, All documents, else the namespace.
   const urlPlace = all ? ALL_DOCUMENTS : (collection ?? picked.namespace);
   const share = useCollectionSharing({
@@ -857,6 +873,7 @@ export function Documents() {
           limit: LIBRARY_PAGE,
           // The order, the range and the tags the list was read with, so the cursor and they agree.
           order: serverOrder,
+          holdsHiddenText: hiddenOnly,
           ...rangeSent,
           ...(readTags.length ? { tags: readTags } : {}),
           ...livingOptions(living),
@@ -877,6 +894,12 @@ export function Documents() {
         setNotSupported(ignored[0]);
         setRows([]);
         setNextCursor(null);
+        return;
+      }
+      // Likewise without the hidden-text filter: none is added and the list starts again.
+      if (hiddenOnly && r.hiddenIgnored) {
+        setHiddenOnly(false);
+        toast(HIDDEN_FILTER_IGNORED, "info");
         return;
       }
       setRows((prev) => [...(prev || []), ...r.rows]);
@@ -1096,7 +1119,12 @@ export function Documents() {
     const opened = ++openSeq.current;
     try {
       // At a record time the passages of then are read, and never the original file.
-      const docPromise = getKnowledge(at, r.source_uri, then ? { knownAsOf: then } : {})
+      // A person reads the passages the original hid, to review them.
+      const docPromise = getKnowledge(
+        at,
+        r.source_uri,
+        then ? { knownAsOf: then } : r.holds_hidden_text ? { includeHidden: true } : {},
+      )
         .then((d) => {
           // No block: today's document from a server that did not read the time.
           if (then && !d.history_coverage) throw new Error(NOT_ANSWERED);
@@ -1119,6 +1147,42 @@ export function Documents() {
       setPreviewFile(blob);
     } finally {
       if (opened === openSeq.current) setPreviewLoading(false);
+    }
+  };
+  // A person's choice of the hidden passages agents read, then the document and its row
+  // read again, so the banner and the row badge say who reviewed it. An answer for a
+  // document the preview has since left is dropped.
+  const [choosingHidden, setChoosingHidden] = useState(false);
+  const chooseHidden = async (visible: string[] | "all_current") => {
+    const r = previewEntry;
+    if (!r) return;
+    const at = placeOf(r);
+    const opened = openSeq.current;
+    const still = () => opened === openSeq.current;
+    setChoosingHidden(true);
+    try {
+      const out = await updateKnowledgeMetadata(at, r.source_uri, { hidden_visible: visible });
+      if (!still()) return;
+      if (out.ignored_args?.includes("hidden_visible")) {
+        toast(HIDDEN_CHOICE_IGNORED, "info");
+        return;
+      }
+      const [doc, row] = await Promise.all([
+        getKnowledge(at, r.source_uri, { includeHidden: true }),
+        findDocument(at, r.source_uri),
+      ]);
+      if (!still()) return;
+      setPreviewDoc(doc);
+      if (row) {
+        const read = { ...row, namespace: row.namespace || at.namespace };
+        const key = rowKeyOf(read, across);
+        setPreviewEntry(read);
+        setRows((prev) => prev?.map((x) => (rowKeyOf(x, across) === key ? read : x)) ?? prev);
+      }
+    } catch (e) {
+      if (still()) toastError("Change failed", e);
+    } finally {
+      setChoosingHidden(false);
     }
   };
   // One revision of the open document, chosen in the panel's list.
@@ -1559,6 +1623,14 @@ export function Documents() {
   const lastCount = useRef("");
   if (countText && !reading) lastCount.current = countText;
   const countShown = reading ? lastCount.current : countText;
+  const hiddenToggle = (className: string) => (
+    <Checkbox
+      label="Holds hidden text"
+      checked={hiddenOnly}
+      onCheckedChange={(v) => setHiddenOnly(v === true)}
+      className={className}
+    />
+  );
   const sortSelect = (className: string) => (
     <Select
       value={sortBy}
@@ -2124,12 +2196,14 @@ export function Documents() {
           </Button>
         )}
         {canFindPassages && passagesToggle("hidden shrink-0 sm:inline-flex")}
+        {hiddenToggle("hidden shrink-0 sm:inline-flex")}
         {sortSelect("hidden w-40 shrink-0 sm:block")}
       </ListToolbar>
       {/* A phone's toolbar has room for the search only; the passage toggle, the sort and
           the Dates button sit under it. */}
       <div className="-mt-1 mb-3 flex items-center justify-end gap-2 sm:hidden">
         {canFindPassages && passagesToggle("mr-auto")}
+        {hiddenToggle("inline-flex shrink-0")}
         {sortSelect("w-32 shrink sm:w-40")}
         {datesButton("inline-flex shrink-0")}
       </div>
@@ -2600,6 +2674,16 @@ export function Documents() {
         </div>
         <JumpList marks={previewMarks} onJump={(m) => jumpToCallout(m, () => setShowText(true))} />
         <div hidden={pastPanel} className="mt-4 border-t border-border">
+          {previewEntry && previewDoc?.found && !pastPanel && (
+            <HiddenTextBanner
+              passages={previewDoc.hidden_passages ?? []}
+              reviewedBy={previewEntry.hidden_reviewed_by}
+              newSinceReview={previewEntry.hidden_new_since_review}
+              writeReason={previewReason}
+              busy={choosingHidden}
+              onChoose={(visible) => void chooseHidden(visible)}
+            />
+          )}
           <button
             type="button"
             aria-expanded={showText}
@@ -2613,6 +2697,7 @@ export function Documents() {
             <MarkedText
               text={previewDoc.content || "(no extracted text)"}
               marks={previewMarks}
+              passages={previewDoc.hidden_passages}
               templateOf={templateOf}
               target={{
                 ...placeOf(previewEntry),
@@ -2957,6 +3042,27 @@ const DocRow = memo(function DocRow({
               <span className="inline-flex shrink-0">
                 <Badge text="Superseded" state="neutral" size="sm" aria-hidden="true" />
                 <span className="sr-only">, superseded: a newer version of this URI was uploaded</span>
+              </span>
+            )}
+            {r.holds_hidden_text && (
+              <span className="inline-flex shrink-0">
+                <Badge
+                  text={r.hidden_new_since_review ? "New hidden text" : "Hidden text"}
+                  state="warning"
+                  size="sm"
+                  aria-hidden="true"
+                />
+                <span className="sr-only">
+                  {r.hidden_new_since_review
+                    ? ", new hidden text since the last review"
+                    : ", holds text its original hid"}
+                </span>
+              </span>
+            )}
+            {r.hidden_checked === false && (
+              <span className="inline-flex shrink-0">
+                <Badge text="Not checked for hidden text" state="neutral" size="sm" aria-hidden="true" />
+                <span className="sr-only">, not checked for text its original hid</span>
               </span>
             )}
           </span>

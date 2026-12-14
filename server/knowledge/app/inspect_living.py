@@ -120,6 +120,7 @@ def trend(
 
 async def document_living(org: str, namespace: str, docs: Sequence[InspectDocument]) -> None:
     """Set each live listed document's `anchors` and `marks`, as served to the caller."""
+    # not served: the list rows give the documents' marks; their preview is not read
     uris = [d.source_uri for d in docs if d.deleted_at is None]
     if not uris:
         return

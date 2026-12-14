@@ -343,6 +343,21 @@ def _audit(**over: Any) -> NamespaceAuditOutput:
     return NamespaceAuditOutput(**{**fields, **over})
 
 
+HIDDEN_HEALTH = {
+    "checkable": 4,
+    "holding": 2,
+    "not_checked": 2,
+    "not_checked_no_original": 1,
+    "new_since_review": 1,
+    "not_checked_uris": ["docs/a.docx", "docs/b.pdf"],
+    "no_original_uris": ["docs/b.pdf"],
+}
+HIDDEN_BY_REASON = [
+    {"reason": "low_contrast", "documents": 2, "samples": ["docs/c.docx", "docs/d.html"]},
+    {"reason": "hidden_slide", "documents": 1, "samples": ["docs/e.pptx"]},
+]
+
+
 class Stubs:
     """Every read the handler makes, each replaceable, with the calls recorded."""
 
@@ -365,6 +380,8 @@ class Stubs:
             "sources_without_document": WITHOUT_DOCUMENT,
             "source_jobs": SOURCE_JOBS,
             "extraction_health": EXTRACTION,
+            "hidden_text_health": HIDDEN_HEALTH,
+            "hidden_text_by_reason": HIDDEN_BY_REASON,
         }
         for name in self.answers:
             monkeypatch.setattr(store, name, self._stub(name))
