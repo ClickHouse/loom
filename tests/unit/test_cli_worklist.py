@@ -7,8 +7,10 @@ of its own or one outside the operation's bounds, prints a number for a kind tha
 read, prints a value or an id of a memory row, hides a scan cap, and when an unknown kind
 or a refusal exits 0. They also fail when a kind's header names no command or one the
 parser refuses, when a row leaves out its reference, its steward, its verifier or its
-runs, when a run number the server did not read is printed, and when a note about a
-partial answer is lost or printed on standard output.
+runs, when a run number the server did not read is printed, when a note about a
+partial answer is lost or printed on standard output, when an upstream change is not
+printed under its upstream, and when a printed command does not send the row's link
+where the row is.
 """
 
 from __future__ import annotations
@@ -33,6 +35,12 @@ from server.identity.api.models_worklist import (
     WorklistItem,
     WorklistKind,
     WorklistNotListed,
+)
+from server.memory.api.models_upstream import (
+    KeepCall,
+    KeepCallArguments,
+    SuccessorRef,
+    UpstreamChange,
 )
 from server.memory.domain.definitions import CURATOR_DRAFT_KIND
 from server.memory.domain.worklist import GRADED_COVERS, KINDS, SERVED_COVERS, Kind
@@ -181,6 +189,9 @@ class _Server:
                     settle_role=k.settle_role,
                     listing_role=k.listing_role,
                     capped=k.kind == self.capped,
+                    groups_total=len({e.upstream.key for e in self.entries if e.upstream})
+                    if k.kind == "upstream_changed"
+                    else None,
                 )
                 for k in kinds
             ],
@@ -849,3 +860,196 @@ def test_the_help_names_the_window_the_limit_and_the_placeholders(
     out = capsys.readouterr().out
     for said in ("--window-days", "1 to 90", "1 to 100", "REF", "loom call"):
         assert said in out
+
+
+def _upstream_entry(
+    key: str, upstream_key: str, change: str = "revised", **more: Any
+) -> WorklistEntry:
+    """An `upstream_changed` entry: the row at `key` rests on `upstream_key`, with the
+    call that keeps it resting there as the server builds it."""
+    relation = more.pop("relation", "depends_on")
+    successor = more.pop("successor", None)
+    keep = KeepCallArguments(
+        namespace="team",
+        from_key=key,
+        to_key=upstream_key,
+        relation=relation,
+        successor_key=successor.key if successor else None,
+    )
+    return WorklistEntry(
+        kind="upstream_changed",
+        target_kind="memory",
+        target_key=key,
+        agent=more.pop("agent", "sre-agent"),
+        ref=MEMORY_ID,
+        revision=None,
+        state=change,
+        label=key,
+        waiting_since=AT,
+        user_id=more.pop("user_id", "-"),
+        session_id=more.pop("session_id", "-"),
+        upstream=UpstreamChange(
+            key=upstream_key,
+            memory_id="up-1",
+            agent="docs",
+            user_id="-",
+            session_id="-",
+            relation=relation,
+            change=change,
+            changed_at=AT,
+            changed_by=None if change in ("retired", "expired") else "human:ana",
+            successor=successor,
+            since=AT,
+            also_settles_other_writers=more.pop("others", 0),
+            keep_call=KeepCall(arguments=keep),
+        ),
+        upstream_changed_rows=1,
+        upstream_dependents_flagged=more.pop("flagged"),
+    )
+
+
+UPSTREAM_ENTRIES = [
+    _upstream_entry("decisions/db", "runbooks/deploy", flagged=2),
+    _upstream_entry("decisions/cache", "runbooks/deploy", flagged=2, user_id="ada", others=1),
+    _upstream_entry(
+        "ops/{ns}\t$env",
+        "policy/old",
+        "retired",
+        relation="derived_from",
+        flagged=2,
+        successor=SuccessorRef(
+            key="policy/new", memory_id="up-2", agent="docs", user_id="-", session_id="-"
+        ),
+    ),
+    _upstream_entry("@inbox/triage", "policy/old", "retired", flagged=2),
+]
+
+
+def test_upstream_changes_print_under_their_upstream_with_the_commands_that_settle_them(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = _wired(
+        monkeypatch, tmp_path, _Server(entries=UPSTREAM_ENTRIES, capped="upstream_changed")
+    )
+    code, out, err = _run(
+        capsys, "--kind", "upstream_changed", "--server", "http://example.invalid"
+    )
+    assert (code, err) == (0, "")
+    assert server.calls == [{"org": "acme", "namespace": "team", "kinds": ["upstream_changed"]}]
+    lines = out.split("\n")
+    session = "--org acme --server http://example.invalid"
+    # The header names the changed upstreams, a floor when the walk was capped, and the
+    # op that settles a row by writing its link again.
+    first = lines.index(
+        "upstream_changed: at least 4 waiting on at least 2 changed upstreams,"
+        " settled by writer (memory.link)"
+    )
+    assert lines[first + 1 : first + 3] == [
+        f"  {BY_NAME['upstream_changed'].reason}",
+        f"  settle one with `python -m loom call memory.link --namespace team {session}`"
+        f" {SETTLE_HINT}",
+    ]
+
+    def link(*fields: str) -> str:
+        return f"python -m loom call memory.link --namespace team {session} {' '.join(fields)}"
+
+    # A key that holds a control character is sent as JSON, which `loom call` decodes.
+    ops, inbox = "'from_key:=\"ops/{ns}\\t$env\"'", "'from_key:=\"@inbox/triage\"'"
+    keep, old = "reaffirm:=true", "to_key=policy/old"
+    assert lines[-14:] == [
+        "upstream_changed: 2 of at least 2 changed upstreams",
+        # The walk was capped, so each upstream's count is a floor too.
+        "  runbooks/deploy revised 2027-01-12 by human:ana: at least 2 memories rest on it",
+        "    decisions/db  depends_on  by sre-agent",
+        "      settle: "
+        + link("from_key=decisions/db", "to_key=runbooks/deploy", "relation=depends_on", keep),
+        "    decisions/cache  depends_on  by sre-agent, user ada"
+        "  (+1 rows of other writers at this key)",
+        "      settle: "
+        + link("from_key=decisions/cache", "to_key=runbooks/deploy", "relation=depends_on", keep),
+        # A retired upstream names no writer, and names what replaced it, where its
+        # settle moves the link.
+        "  policy/old retired 2027-01-12: at least 2 memories rest on it; replaced by policy/new",
+        "    ops/{ns}\\t$env  derived_from  by sre-agent",
+        "      settle: "
+        + link(ops, old, "relation=derived_from", keep, "successor_key=policy/new"),
+        "      remove: " + link(ops, old, "relation=derived_from", "tombstone:=true"),
+        "    @inbox/triage  depends_on  by sre-agent",
+        # A key that starts with `@` is sent as JSON, which `loom call` reads as no file.
+        "      settle: " + link(inbox, old, "relation=depends_on", keep),
+        "      remove: " + link(inbox, old, "relation=depends_on", "tombstone:=true"),
+        "",
+    ]
+    # Each command, as a shell splits it and this build parses it, sends the row's link
+    # to its namespace with this run's session, each key as it is.
+    parser = cli.build_parser("loom")
+    sent = []
+    for line in lines:
+        if line.startswith(("      settle: ", "      remove: ")):
+            words = shlex.split(line.split(": ", 1)[1])
+            assert words[:3] == ["python", "-m", "loom"]
+            args, extra = parser.parse_known_args(words[3:])
+            cli._take_tokens(parser, args, extra)
+            assert (args.target, args.namespace) == ("memory.link", "team")
+            assert (args.org, args.server) == ("acme", "http://example.invalid")
+            sent.append(args.body)
+    kept = [e.upstream.keep_call.arguments.model_dump(exclude_none=True) for e in UPSTREAM_ENTRIES]
+    for call in kept:
+        del call["namespace"]
+    removed = {"to_key": "policy/old", "tombstone": True}
+    assert sent == [
+        *kept[:3],
+        {"from_key": "ops/{ns}\t$env", **removed, "relation": "derived_from"},
+        kept[3],
+        {"from_key": "@inbox/triage", **removed, "relation": "depends_on"},
+    ]
+
+
+def test_session_copies_at_one_key_print_as_different_lines(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    entries = [
+        _upstream_entry(
+            "decisions/db", "runbooks/deploy", flagged=2, user_id="ada", session_id="s1"
+        ),
+        _upstream_entry(
+            "decisions/db", "runbooks/deploy", flagged=2, user_id="ada", session_id="s2"
+        ),
+    ]
+    _wired(monkeypatch, tmp_path, _Server(entries=entries))
+    code, out, err = _run(
+        capsys, "--kind", "upstream_changed", "--server", "http://example.invalid"
+    )
+    assert (code, err) == (0, "")
+    rows = [line for line in out.split("\n") if line.startswith("    decisions/db")]
+    assert rows == [
+        # The writer reads as every other memory row's: agent, user, session.
+        "    decisions/db  depends_on  by sre-agent, user ada, session s1",
+        "    decisions/db  depends_on  by sre-agent, user ada, session s2",
+    ]
+
+
+def test_an_upstream_key_lists_its_kind_alone(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    server = _wired(monkeypatch, tmp_path, _Server(entries=UPSTREAM_ENTRIES[:2]))
+    code, out, err = _run(capsys, "--upstream", "runbooks/deploy", "--limit", "5")
+    assert (code, err) == (0, "")
+    assert server.calls == [
+        {
+            "org": "acme",
+            "namespace": "team",
+            "kinds": ["upstream_changed"],
+            "upstream_key": "runbooks/deploy",
+            "limit": 5,
+        }
+    ]
+    # The settle lines are as the test above prints them.
+    assert [line for line in out.split("\n") if "settle: " not in line][-5:] == [
+        "upstream_changed: 1 of 1 changed upstream",
+        "  runbooks/deploy revised 2027-01-12 by human:ana: 2 memories rest on it",
+        "    decisions/db  depends_on  by sre-agent",
+        "    decisions/cache  depends_on  by sre-agent, user ada"
+        "  (+1 rows of other writers at this key)",
+        "",
+    ]

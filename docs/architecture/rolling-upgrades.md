@@ -5372,7 +5372,20 @@ full stop covers it.
      `knowledge.inspect` `hidden_text` are absent from N-1's answers, and a client reads
      an absent field as not served. A rollback leaves the columns, which N-1 ignores.
 
-275. **A recheck time on a memory** (migration `232_memory_recheck.sql`: `recheck_at` and
+275. **The worklist's upstream changes** (the `upstream_changed` kind and `upstream_key` of
+     `namespace.worklist`, `staleness.upstream_flagged`, `upstream_flagged_lower_bound`
+     and `upstream_edges` of `memory.health`, `dependents_total` of `memory.backlinks`):
+     nothing is gated, nothing is stored and no migration runs; every answer is read from
+     the edges and versions both builds write. N-1 does not know the kind: it names it
+     in `unknown_kinds` and answers no total for it, and
+     `loom worklist --kind upstream_changed` exits 1 on that answer. It names
+     `upstream_key` in `ignored_args`, and `APPLIED_FIELDS` names the field, so the
+     Python and TypeScript SDKs raise `NotAppliedError`. The three staleness fields and
+     `dependents_total` are absent from N-1's answers, and a client reads an absent field
+     as not served. A rollback leaves nothing behind; the mixed-version gate does not
+     check this rule.
+
+276. **A recheck time on a memory** (migration `232_memory_recheck.sql`: `recheck_at` and
      `recheck_after_seconds` on `loom.memory` and `loom.memory_versions`; the fields
      `recheck_at`, `recheck_after_seconds` and `clear_recheck` on `memory.set`,
      `memory.pin`, `memory.update` and `memory.update_by_id`; `recheck_due` on the reads,
@@ -5447,7 +5460,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - a column added as N+1's migration would survives a version write by each build, made
   as soon as every process has acknowledged the column (rule 2);
 - a recheck time this build set survives a tags write by a base build without the
-  recheck columns (rule 275);
+  recheck columns (rule 276);
 - a lexical `knowledge.search` with `order: "recent"` over one document is answered with
   that document as one unscored hit by a build that knows `order` and named in
   `ignored_args` by one that does not, and neither refuses it (rule 117);

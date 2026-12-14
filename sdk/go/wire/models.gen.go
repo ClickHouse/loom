@@ -10249,18 +10249,19 @@ type MemoryBacklinksInput struct {
 
 // MemoryBacklinksOutput is the response from memory.backlinks.
 type MemoryBacklinksOutput struct {
-	IgnoredArgs   *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean    *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored      *bool              `json:"mirrored,omitempty"`
-	Degraded      *[]string          `json:"degraded,omitempty"`
-	MemoryKey     string             `json:"memory_key"`
-	Found         *bool              `json:"found,omitempty"`
-	Versions      *[]BacklinkVersion `json:"versions,omitempty"`
-	Digests       *[]BacklinkDigest  `json:"digests,omitempty"`
-	LinksIn       *[]BacklinkEdge    `json:"links_in,omitempty"`
-	LinksOut      *[]BacklinkEdge    `json:"links_out,omitempty"`
-	EvidenceCount *int64             `json:"evidence_count,omitempty"`
-	Related       *[]BacklinkRelated `json:"related,omitempty"`
+	IgnoredArgs     *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean      *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored        *bool              `json:"mirrored,omitempty"`
+	Degraded        *[]string          `json:"degraded,omitempty"`
+	MemoryKey       string             `json:"memory_key"`
+	Found           *bool              `json:"found,omitempty"`
+	Versions        *[]BacklinkVersion `json:"versions,omitempty"`
+	Digests         *[]BacklinkDigest  `json:"digests,omitempty"`
+	LinksIn         *[]BacklinkEdge    `json:"links_in,omitempty"`
+	LinksOut        *[]BacklinkEdge    `json:"links_out,omitempty"`
+	DependentsTotal *int64             `json:"dependents_total,omitempty"`
+	EvidenceCount   *int64             `json:"evidence_count,omitempty"`
+	Related         *[]BacklinkRelated `json:"related,omitempty"`
 }
 
 // MemoryBriefInput is the request to memory.brief.
@@ -11306,18 +11307,21 @@ type MemoryHealthOutput struct {
 
 // MemoryHealthStaleness is a model used by Loom operations.
 type MemoryHealthStaleness struct {
-	ByAge                  *map[string]int64   `json:"by_age,omitempty"`
-	WithValidityEnd        *int64              `json:"with_validity_end,omitempty"`
-	WithValidityEndShare   *float64            `json:"with_validity_end_share,omitempty"`
-	WithExpiry             *int64              `json:"with_expiry,omitempty"`
-	Expiring7D             *int64              `json:"expiring_7d,omitempty"`
-	Pinned                 *int64              `json:"pinned,omitempty"`
-	DaysSinceReinforcedP50 *int64              `json:"days_since_reinforced_p50,omitempty"`
-	DaysSinceReinforcedP90 *int64              `json:"days_since_reinforced_p90,omitempty"`
-	EventFlagged           *int64              `json:"event_flagged,omitempty"`
-	EventFlaggedLowerBound *bool               `json:"event_flagged_lower_bound,omitempty"`
-	EventFlaggedRows       *[]EventStaleSample `json:"event_flagged_rows,omitempty"`
-	EventCoverage          *[]EventCoverage    `json:"event_coverage,omitempty"`
+	ByAge                     *map[string]int64   `json:"by_age,omitempty"`
+	WithValidityEnd           *int64              `json:"with_validity_end,omitempty"`
+	WithValidityEndShare      *float64            `json:"with_validity_end_share,omitempty"`
+	WithExpiry                *int64              `json:"with_expiry,omitempty"`
+	Expiring7D                *int64              `json:"expiring_7d,omitempty"`
+	Pinned                    *int64              `json:"pinned,omitempty"`
+	DaysSinceReinforcedP50    *int64              `json:"days_since_reinforced_p50,omitempty"`
+	DaysSinceReinforcedP90    *int64              `json:"days_since_reinforced_p90,omitempty"`
+	EventFlagged              *int64              `json:"event_flagged,omitempty"`
+	EventFlaggedLowerBound    *bool               `json:"event_flagged_lower_bound,omitempty"`
+	EventFlaggedRows          *[]EventStaleSample `json:"event_flagged_rows,omitempty"`
+	EventCoverage             *[]EventCoverage    `json:"event_coverage,omitempty"`
+	UpstreamFlagged           Optional[int64]     `json:"upstream_flagged,omitempty"`
+	UpstreamFlaggedLowerBound *bool               `json:"upstream_flagged_lower_bound,omitempty"`
+	UpstreamEdges             Optional[bool]      `json:"upstream_edges,omitempty"`
 }
 
 // MemoryHealthStoreWrites is a model used by Loom operations.
@@ -14382,11 +14386,12 @@ type NamespaceValidateOutput struct {
 
 // NamespaceWorklistInput is the request to namespace.worklist.
 type NamespaceWorklistInput struct {
-	Org        string             `json:"org"`
-	Namespace  string             `json:"namespace"`
-	WindowDays *int64             `json:"window_days,omitempty"`
-	Limit      *int64             `json:"limit,omitempty"`
-	Kinds      Optional[[]string] `json:"kinds,omitempty"`
+	Org         string             `json:"org"`
+	Namespace   string             `json:"namespace"`
+	WindowDays  *int64             `json:"window_days,omitempty"`
+	Limit       *int64             `json:"limit,omitempty"`
+	Kinds       Optional[[]string] `json:"kinds,omitempty"`
+	UpstreamKey Optional[string]   `json:"upstream_key,omitempty"`
 }
 
 // NamespaceWorklistOutput is the response from namespace.worklist.
@@ -20164,18 +20169,23 @@ type WorkingMemorySetOutput = WorkingMemoryMutationOutput
 
 // WorklistEntry is a model used by Loom operations.
 type WorklistEntry struct {
-	Kind           string           `json:"kind"`
-	TargetKind     string           `json:"target_kind"`
-	TargetKey      string           `json:"target_key"`
-	Agent          string           `json:"agent"`
-	Ref            string           `json:"ref"`
-	Revision       *int64           `json:"revision"`
-	State          string           `json:"state"`
-	Label          string           `json:"label"`
-	WaitingSince   string           `json:"waiting_since"`
-	Steward        Optional[string] `json:"steward,omitempty"`
-	Responsible    Optional[string] `json:"responsible,omitempty"`
-	StewardProblem Optional[string] `json:"steward_problem,omitempty"`
+	Kind                      string                   `json:"kind"`
+	TargetKind                string                   `json:"target_kind"`
+	TargetKey                 string                   `json:"target_key"`
+	Agent                     string                   `json:"agent"`
+	Ref                       string                   `json:"ref"`
+	Revision                  *int64                   `json:"revision"`
+	State                     string                   `json:"state"`
+	Label                     string                   `json:"label"`
+	WaitingSince              string                   `json:"waiting_since"`
+	Steward                   Optional[string]         `json:"steward,omitempty"`
+	Responsible               Optional[string]         `json:"responsible,omitempty"`
+	StewardProblem            Optional[string]         `json:"steward_problem,omitempty"`
+	UserID                    Optional[string]         `json:"user_id,omitempty"`
+	SessionID                 Optional[string]         `json:"session_id,omitempty"`
+	Upstream                  Optional[UpstreamChange] `json:"upstream,omitempty"`
+	UpstreamChangedRows       Optional[int64]          `json:"upstream_changed_rows,omitempty"`
+	UpstreamDependentsFlagged Optional[int64]          `json:"upstream_dependents_flagged,omitempty"`
 }
 
 // WorklistItem is a model used by Loom operations.
@@ -20210,14 +20220,15 @@ type WorklistItem struct {
 
 // WorklistKind is a model used by Loom operations.
 type WorklistKind struct {
-	Kind        string  `json:"kind"`
-	Total       int64   `json:"total"`
-	Truncated   bool    `json:"truncated"`
-	Reason      string  `json:"reason"`
-	SettleOp    string  `json:"settle_op"`
-	SettleRole  string  `json:"settle_role"`
-	ListingRole *string `json:"listing_role,omitempty"`
-	Capped      *bool   `json:"capped,omitempty"`
+	Kind        string          `json:"kind"`
+	Total       int64           `json:"total"`
+	Truncated   bool            `json:"truncated"`
+	Reason      string          `json:"reason"`
+	SettleOp    string          `json:"settle_op"`
+	SettleRole  string          `json:"settle_role"`
+	ListingRole *string         `json:"listing_role,omitempty"`
+	Capped      *bool           `json:"capped,omitempty"`
+	GroupsTotal Optional[int64] `json:"groups_total,omitempty"`
 }
 
 // WorklistNotListed is a model used by Loom operations.

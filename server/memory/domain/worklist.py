@@ -39,6 +39,9 @@ class Kind:
 EVIDENCE_CHANGED = "evidence_changed"
 # The kind of the document sections with an open mark, listed by the knowledge plane.
 STALE_SECTION = "stale_section"
+# The kind of the rows that rest on a memory that changed after they were written or last
+# confirmed (`server.memory.app.upstream_worklist`): one entry a row and edge.
+UPSTREAM_CHANGED = "upstream_changed"
 
 # Who else settles a kind whose settling op the owner rule lists (`agents.OWNER_OPS`):
 # the agent is admitted by that rule, not by a role, so `settle_role` does not name it.
@@ -91,6 +94,23 @@ KINDS: tuple[Kind, ...] = (
         ),
         settle_op="memory.update_by_id",
         settle_role="writer",
+    ),
+    Kind(
+        kind=UPSTREAM_CHANGED,
+        reason=(
+            "The memory rests on another through a depends_on or derived_from edge, and that "
+            "memory was revised, superseded, retired or expired after this one was written "
+            "or last confirmed. Read the change first. A writer settles the note on the edge "
+            "by writing the edge again with memory.link, which settles it for every row at "
+            "the memory's key; when the upstream was replaced at another key, point the edge "
+            "at the replacement instead, since an edge left on the old key never raises a "
+            "note again. Revising the memory (memory.update_by_id) or verifying it "
+            "(memory.verify) also settles its note and leaves its edges where they are. The "
+            "settle applies to the memory that rests on the change, never to the upstream."
+        ),
+        settle_op="memory.link",
+        settle_role="writer",
+        row=False,
     ),
     Kind(
         kind=STALE_SECTION,
@@ -372,6 +392,15 @@ class Entry:
     steward: str | None = ""
     responsible: str | None = ""
     steward_problem: str | None = ""
+    # Under `UPSTREAM_CHANGED` the rest of the dependent row's writer identity, the
+    # edge's newest change as the wire lists it, how many rows at the upstream key changed
+    # on the edge, and how many notes the upstream's change raises. None under every
+    # other kind.
+    user_id: str | None = None
+    session_id: str | None = None
+    upstream: Mapping[str, Any] | None = None
+    upstream_changed_rows: int | None = None
+    upstream_dependents_flagged: int | None = None
 
 
 @dataclass(frozen=True)
@@ -404,11 +433,14 @@ def may_list(kind: Kind, caller: Caller) -> bool:
 @dataclass(frozen=True)
 class Counted:
     """One kind read for the caller, with its whole count. `capped`: the read stopped
-    at a scan cap, so `total` is a floor."""
+    at a scan cap, so `total` is a floor. `groups`: under `UPSTREAM_CHANGED` the changed
+    upstream keys with an open note, a floor too when capped; None under every other
+    kind."""
 
     kind: Kind
     total: int
     capped: bool
+    groups: int | None = None
 
 
 @dataclass(frozen=True)

@@ -48668,6 +48668,8 @@ pub struct MemoryBacklinksOutput {
     pub links_in: Vec<BacklinkEdge>,
     #[serde(default = "default_memory_backlinks_output_links_out")]
     pub links_out: Vec<BacklinkEdge>,
+    #[serde(default = "default_memory_backlinks_output_dependents_total")]
+    pub dependents_total: Integer,
     #[serde(default = "default_memory_backlinks_output_evidence_count")]
     pub evidence_count: Integer,
     #[serde(default = "default_memory_backlinks_output_related")]
@@ -54055,6 +54057,12 @@ pub struct MemoryHealthStaleness {
     pub event_flagged_rows: Vec<EventStaleSample>,
     #[serde(default = "default_memory_health_staleness_event_coverage")]
     pub event_coverage: Vec<EventCoverage>,
+    #[serde(default = "default_memory_health_staleness_upstream_flagged")]
+    pub upstream_flagged: Option<Integer>,
+    #[serde(default = "default_memory_health_staleness_upstream_flagged_lower_bound")]
+    pub upstream_flagged_lower_bound: bool,
+    #[serde(default = "default_memory_health_staleness_upstream_edges")]
+    pub upstream_edges: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -71616,6 +71624,8 @@ pub struct WorklistKind {
     pub listing_role: String,
     #[serde(default = "default_worklist_kind_capped")]
     pub capped: bool,
+    #[serde(default = "default_worklist_kind_groups_total")]
+    pub groups_total: Option<Integer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -71681,6 +71691,16 @@ pub struct WorklistEntry {
     pub responsible: Option<String>,
     #[serde(default = "default_worklist_entry_steward_problem")]
     pub steward_problem: Option<String>,
+    #[serde(default = "default_worklist_entry_user_id")]
+    pub user_id: Option<String>,
+    #[serde(default = "default_worklist_entry_session_id")]
+    pub session_id: Option<String>,
+    #[serde(default = "default_worklist_entry_upstream")]
+    pub upstream: Option<UpstreamChange>,
+    #[serde(default = "default_worklist_entry_upstream_changed_rows")]
+    pub upstream_changed_rows: Option<Integer>,
+    #[serde(default = "default_worklist_entry_upstream_dependents_flagged")]
+    pub upstream_dependents_flagged: Option<Integer>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -71765,6 +71785,12 @@ pub struct NamespaceWorklistInput {
         deserialize_with = "present_nullable"
     )]
     pub kinds: Option<Option<Vec<String>>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub upstream_key: Option<Option<String>>,
 }
 impl Default for NamespaceWorklistInput {
     fn default() -> Self {
@@ -71779,6 +71805,7 @@ impl NamespaceWorklistInput {
             window_days: None,
             limit: None,
             kinds: None,
+            upstream_key: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -71803,6 +71830,14 @@ impl NamespaceWorklistInput {
     }
     pub fn kinds_null(mut self) -> Self {
         self.kinds = Some(None);
+        self
+    }
+    pub fn upstream_key(mut self, upstream_key: impl Into<String>) -> Self {
+        self.upstream_key = Some(Some(upstream_key.into()));
+        self
+    }
+    pub fn upstream_key_null(mut self) -> Self {
+        self.upstream_key = Some(None);
         self
     }
     pub async fn send(
@@ -95294,6 +95329,9 @@ fn default_memory_backlinks_output_links_in() -> Vec<BacklinkEdge> {
 fn default_memory_backlinks_output_links_out() -> Vec<BacklinkEdge> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_memory_backlinks_output_dependents_total() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_memory_backlinks_output_evidence_count() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
@@ -96214,8 +96252,17 @@ fn default_memory_health_staleness_event_flagged_rows() -> Vec<EventStaleSample>
 fn default_memory_health_staleness_event_coverage() -> Vec<EventCoverage> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_memory_health_staleness_upstream_flagged() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_health_staleness_upstream_flagged_lower_bound() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_memory_health_staleness_upstream_edges() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_memory_health_output_staleness() -> MemoryHealthStaleness {
-    serde_json::from_str("{\"by_age\":{},\"with_validity_end\":0,\"with_validity_end_share\":0.0,\"with_expiry\":0,\"expiring_7d\":0,\"pinned\":0,\"days_since_reinforced_p50\":0,\"days_since_reinforced_p90\":0,\"event_flagged\":0,\"event_flagged_lower_bound\":false,\"event_flagged_rows\":[],\"event_coverage\":[]}").expect("schema default")
+    serde_json::from_str("{\"by_age\":{},\"with_validity_end\":0,\"with_validity_end_share\":0.0,\"with_expiry\":0,\"expiring_7d\":0,\"pinned\":0,\"days_since_reinforced_p50\":0,\"days_since_reinforced_p90\":0,\"event_flagged\":0,\"event_flagged_lower_bound\":false,\"event_flagged_rows\":[],\"event_coverage\":[],\"upstream_flagged\":null,\"upstream_flagged_lower_bound\":false,\"upstream_edges\":null}").expect("schema default")
 }
 fn default_memory_health_footprint_value_chars() -> Integer {
     serde_json::from_str("0").expect("schema default")
@@ -98547,6 +98594,9 @@ fn default_worklist_kind_listing_role() -> String {
 fn default_worklist_kind_capped() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_worklist_kind_groups_total() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_worklist_item_verified_by() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -98588,6 +98638,21 @@ fn default_worklist_entry_responsible() -> Option<String> {
 }
 fn default_worklist_entry_steward_problem() -> Option<String> {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_worklist_entry_user_id() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_worklist_entry_session_id() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_worklist_entry_upstream() -> Option<UpstreamChange> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_worklist_entry_upstream_changed_rows() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_worklist_entry_upstream_dependents_flagged() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_namespace_worklist_output_entries() -> Vec<WorklistEntry> {
     serde_json::from_str("[]").expect("schema default")

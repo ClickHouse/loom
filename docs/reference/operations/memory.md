@@ -391,6 +391,7 @@ What points at one memory: its version chain, the digests whose lineage names it
 | `digests` | `list[_BacklinkDigest]` | Live session digests whose `derived_from` names this key, newest first. |
 | `links_in` | `list[_BacklinkEdge]` | Live operator links pointing at this key: the source key and relation. |
 | `links_out` | `list[_BacklinkEdge]` | Live operator links from this key: the target key and relation. |
+| `dependents_total` | `int` | The `depends_on` and `derived_from` links into this key, a run's reflection links aside, whose source key holds a live memory the reader can see: one per resting key and relation, however many rows that key holds. |
 | `evidence_count` | `int` | Distinct live evidence items (belief sources) that support this key. |
 | `related` | `list[_BacklinkRelated]` | Other memories sharing an entity with this key, most shared first (up to four shared entities listed per memory). |
 
@@ -1323,7 +1324,7 @@ Knowledge-base health for (org, namespace): how much of what is stored is ever r
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
 | `silent_after_days` | `int` | `30` | A live row with no recall credit and no agent read in this many days is silent; `silent_older` also needs the row to be older than this. |
 | `top_k` | `int` | `10` | How many entries `top_recalled` lists. |
-| `events_only` | `bool` | `False` | True skips the scan of the live rows: only `staleness.event_*` and `conflicted` are filled, and every other count is 0. |
+| `events_only` | `bool` | `False` | True skips the scan of the live rows: only `staleness.event_*`, `staleness.upstream_*` and `conflicted` are filled, and every other count is 0. |
 | `correction_weeks` | `int` | `12` | How many ISO weeks, this one included, `user_corrections` reports (1-12). |
 
 | Output field | Type | Meaning |

@@ -231,20 +231,33 @@ def _no_page_documents(request: pytest.FixtureRequest) -> Iterator[None]:
 @pytest.fixture(autouse=True)
 def _no_upstream_edges(request: pytest.FixtureRequest) -> Iterator[None]:
     """A read that serves memory rows reads the watched edges out of their keys for
-    upstream notes (`server.memory.app.upstream`). The unit fakes hold no edges, so the
-    read finds none unless a test is marked `upstream_edges` and answers it. No
-    `monkeypatch`, as above."""
+    upstream notes (`server.memory.app.upstream`), and the worklist, `memory.health` and
+    `memory.backlinks` read the namespace's or a key's (`upstream_worklist`). The unit
+    fakes hold no edges, so each read finds none unless a test is marked `upstream_edges`
+    and answers it. No `monkeypatch`, as above."""
     from server.memory.store import operator_edges
 
-    before = operator_edges.counted_edges
+    names = ("counted_edges", "edges_into", "counted_edge_window", "window_end", "any_counted_edge")
+    before = {name: getattr(operator_edges, name) for name in names}
     if not request.node.get_closest_marker("upstream_edges"):
 
         async def _none(*_args: Any, **_kwargs: Any) -> list[Any]:
             return []
 
+        async def _no_window(*_args: Any, **_kwargs: Any) -> None:
+            return None
+
+        async def _no_edge(*_args: Any, **_kwargs: Any) -> bool:
+            return False
+
         operator_edges.counted_edges = _none  # type: ignore[assignment]
+        operator_edges.edges_into = _none  # type: ignore[assignment]
+        operator_edges.counted_edge_window = _none  # type: ignore[assignment]
+        operator_edges.window_end = _no_window  # type: ignore[assignment]
+        operator_edges.any_counted_edge = _no_edge  # type: ignore[assignment]
     yield
-    operator_edges.counted_edges = before
+    for name, read in before.items():
+        setattr(operator_edges, name, read)
 
 
 class RequestMarkers:
