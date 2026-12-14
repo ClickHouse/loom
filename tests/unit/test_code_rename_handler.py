@@ -1159,18 +1159,45 @@ def test_a_file_that_star_imports_the_set_and_never_names_the_target_is_read_for
     assert "app/plain.py" not in parsed  # no star import: its `len` stays the builtin
 
 
+@pytest.mark.parametrize(
+    ("cap", "sites"), [(0, ["app/barrel.py", "app/stars.py"]), (1, ["app/far.py", "app/stars.py"])]
+)
 def test_a_star_importer_past_the_follow_cap_is_a_site(
-    world: World, monkeypatch: pytest.MonkeyPatch
+    world: World, monkeypatch: pytest.MonkeyPatch, cap: int, sites: list[str]
 ) -> None:
+    """With room for app/barrel.py alone, app/stars.py is not followed: its include edges
+    are never read."""
     _with_importers(world, b"from pkg.models import *\n\nn = len([])\n")
-    monkeypatch.setattr(build_mod, "MAX_FOLLOW", 0)
+    includes = index_reads.includes
+    asked: list[str] = []
+
+    async def spy(repo: Any, org: str, ns: str, paths: Any) -> dict[str, frozenset[str]]:
+        asked.extend(paths)
+        return await includes(repo, org, ns, paths)
+
+    monkeypatch.setattr(index_reads, "includes", spy)
+    monkeypatch.setattr(build_mod, "MAX_FOLLOW", cap)
     out = _call(name="Foo", new_name="len")
     assert out.verdict == "review_unresolved", (out.causes, out.unresolved)
     assert [(u.site, u.cause) for u in out.unresolved] == [
-        ("app/barrel.py:0:", "star_import"),
-        ("app/stars.py:0:", "star_import"),
+        (f"{p}:0:", "star_import") for p in sites
     ]
+    assert "app/stars.py" not in asked
     assert [f.path for f in out.files] == ["app/use.py", "pkg/__init__.py", "pkg/models.py"]
+
+
+def test_a_star_importer_of_a_file_the_last_round_adds_to_the_set_is_a_site(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Foo -> len in one round: app/barrel.py, followed in it, joins the set after it, and
+    app/far.py, which star-imports it, is found then and never read."""
+    monkeypatch.setattr(build_mod, "MODULE_ROUNDS", 1)
+    _with_importers(world, b"from pkg.models import make\n\nn = len(make())\n")
+    parsed = _parsed(monkeypatch)
+    out = _call(name="Foo", new_name="len")
+    assert out.verdict == "review_unresolved", (out.causes, out.unresolved)
+    assert [(u.site, u.cause) for u in out.unresolved] == [("app/far.py:0:", "star_import")]
+    assert "app/far.py" not in parsed
 
 
 @pytest.mark.parametrize(("call", "site"), [("len(df)", 0), ("len(Foo())", 3)])
@@ -1200,12 +1227,12 @@ def test_a_notebook_that_star_imports_the_set_is_a_site_and_never_parsed(
 
 
 @pytest.mark.parametrize("error", ["GrepTimedOut", "ArgumentsTooLong"])
-def test_a_star_grep_cut_short_counts_each_importer_it_did_not_answer_for(
+def test_a_star_grep_cut_short_answers_503(
     world: World, monkeypatch: pytest.MonkeyPatch, error: str
 ) -> None:
-    """One importer per grep, and the grep of app/stars.py, which has no star import, is
-    cut short: it is a star importer, a site past the follow cap, while app/plain.py,
-    answered before it, is none. The plan answers instead of a 503 and is not kept."""
+    """One importer per grep, and the grep of app/stars.py, after the one of app/plain.py
+    answered, is cut short: the plan cannot tell whether it star-imports the set, so the
+    call answers the retryable 503 and keeps nothing."""
     _with_importers(world, b"from pkg.models import make\n\nn = len(make())\n")
     grep = build_mod.gitrepo.grep_paths
 
@@ -1216,13 +1243,8 @@ def test_a_star_grep_cut_short_counts_each_importer_it_did_not_answer_for(
 
     monkeypatch.setattr(build_mod.gitrepo, "grep_paths", cut)
     monkeypatch.setattr(build_mod, "_STAR_GREP_PATHS", 1)
-    monkeypatch.setattr(build_mod, "MAX_FOLLOW", 0)
-    out = _call(name="Foo", new_name="len")
-    assert out.verdict == "review_unresolved", (out.causes, out.unresolved)
-    assert [(u.site, u.cause) for u in out.unresolved] == [
-        ("app/barrel.py:0:", "star_import"),
-        ("app/stars.py:0:", "star_import"),
-    ]
+    with pytest.raises(OverloadedError, match="did not answer in time"):
+        _call(name="Foo", new_name="len")
     assert len(handler_mod._PLAN_L1) == 0 and world.l2 == {}
 
 

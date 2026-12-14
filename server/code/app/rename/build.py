@@ -746,8 +746,14 @@ async def _modules(b: _Build, placed: Placement) -> tuple[ModuleSet, Resolver]:
             if not member:
                 await _star_importers(b, found.paths)
             skip = followed | {p for p, _ in found.follow}
-            code = (p for p in b.stars() if assemble.file_kind(p, b.t.grammar) == "code")
-            asks = [*found.follow, *((p, ()) for p in code if p not in skip)]
+            code = [
+                p
+                for p in b.stars()
+                if p not in skip and assemble.file_kind(p, b.t.grammar) == "code"
+            ]
+            # as many as the follow budget leaves; the rest stay unread, `star_import` sites
+            room = max(0, MAX_FOLLOW - b.followed - len(found.follow))
+            asks = [*found.follow, *((p, ()) for p in code[:room])]
             if not asks:
                 return found, resolve
             await _follow(b, asks)
@@ -769,8 +775,8 @@ async def _star_importers(b: _Build, paths: Iterable[str]) -> None:
     the set, those that never name the old name included (`conflicts.shadowing`). An edge
     read cut at its bound leaves importers unchecked, so the plan is `edges_capped`. A
     notebook is grepped too and never followed (`_unchecked`). Each grep names at most
-    _STAR_GREP_PATHS files, in what the build deadline leaves; one cut short counts each
-    importer it did not answer for as a star importer."""
+    _STAR_GREP_PATHS files; one that fails or runs out of time answers 503
+    (`mirror_in_time`)."""
     new = sorted(set(paths) - b.importers_of)
     if not new:
         return
@@ -788,25 +794,19 @@ async def _star_importers(b: _Build, paths: Iterable[str]) -> None:
     if not unread:
         return
     stars: list[str] = []
-    done = 0
-    with code_span("rename.stars"):
-        try:
-            for part in itertools.batched(unread, _STAR_GREP_PATHS):
-                left = req.started + BUILD_DEADLINE_S - time.monotonic()
-                stars += await gitrepo.grep_paths(
-                    b.git_dir,
-                    b.head,
-                    _STAR_IMPORT,
-                    part,
-                    limit=len(part),
-                    timeout_s=max(0.1, left),
-                    literal_paths=True,
-                    extended=True,
-                )
-                done += len(part)
-        except gitrepo.GitError as e:  # a timeout, an argument list too long, a failed run
-            degradations.partial("git_mirror", "rename_star_grep_cut", e)
-            stars += unread[done:]
+    # on the grep's own timeout, as the blob reads are: one bound by what the build
+    # deadline leaves would answer 503 after a parse that used the window
+    with code_span("rename.stars"), mirror_in_time():
+        for part in itertools.batched(unread, _STAR_GREP_PATHS):
+            stars += await gitrepo.grep_paths(
+                b.git_dir,
+                b.head,
+                _STAR_IMPORT,
+                part,
+                limit=len(part),
+                literal_paths=True,
+                extended=True,
+            )
     b.importers.update(dict.fromkeys(unread, False) | dict.fromkeys(stars, True))
 
 

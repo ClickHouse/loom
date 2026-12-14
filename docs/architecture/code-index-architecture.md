@@ -1182,10 +1182,9 @@ nothing but its cache rows; the agent applies the diff.
   include edges reach a file of the set and whose text at `as_of` holds a star import
   (`git grep -E` over those files), whether or not it names the old name: the star import
   would hand it the new name, so it is parsed for that name. One the plan cannot read, a
-  notebook included, is a `star_import` site, a grep cut short counts each file it did
-  not answer for as a star importer, and an include-edge read cut at its bound makes the
-  plan `edges_capped`. An import whose module cannot be traced is unresolved, never
-  guessed.
+  notebook included, is a `star_import` site, a grep that fails or runs out of time
+  answers the retryable 503, and an include-edge read cut at its bound makes the plan
+  `edges_capped`. An import whose module cannot be traced is unresolved, never guessed.
 - **Edges check; they do not drive.** For a module-level target, a binding comes from
   scope resolution and the module set; an index edge at the same line that names another
   definition makes the site `ambiguous_binding`. A member target, whose receiver a parse
