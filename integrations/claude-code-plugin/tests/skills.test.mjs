@@ -131,7 +131,7 @@ test("loom-memory names the report op and the fields of the memory a report is a
 });
 
 test("loom-memory saves a stated fact without waiting for the word remember", () => {
-  // A size trim once dropped this sentence with every check green; without it the
+  // The skill sits near its size cap: a trim must keep this sentence, or the
   // pasted-transcript and off-record cues read as if a save needs "remember".
   const memory = fs.readFileSync(path.join(here, "..", "skills", "loom-memory", "SKILL.md"), "utf8");
   assert.match(memory.replace(/\s+/g, " "), /without waiting for "remember"/);

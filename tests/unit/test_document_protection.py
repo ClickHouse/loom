@@ -6,8 +6,9 @@ A defect these fail on: an agent token or an MCP call protecting or unprotecting
 document, protection turned on before every replica runs the migration that adds it, a
 repository's document protected in Loom, a removal by someone who neither set it nor
 administers the namespace, a removal refused as theirs when its setter or admin check
-could not be read, a call that sends the stored state rewriting the row, a stored change
-without its audit row, or a route whose row drops the protection of the row it replaces."""
+could not be read or answered as an outage for a read that failed before its own checks,
+a call that sends the stored state rewriting the row, a stored change without its audit
+row, or a route whose row drops the protection of the row it replaces."""
 
 from __future__ import annotations
 
@@ -212,8 +213,8 @@ async def test_an_unread_alias_read_answers_503_to_its_setter_under_another_spel
 async def test_a_failed_read_earlier_in_the_request_leaves_the_setter_check_its_own(
     server: dict[str, Any],
 ) -> None:
-    """A batch's earlier entry may leave a failed read noted: the setter check reads its
-    own aliases, so a refusal here names who can remove it, not an outage."""
+    """A batch's earlier entry may leave a failed read noted: the setter check counts only
+    its own alias read, so a refusal here names who can remove it, not an outage."""
     fail_closed.note_unreadable()
     with pytest.raises(AuthInsufficientError) as refused:
         await _fields(False, _doc(protected_by=OTHER))
