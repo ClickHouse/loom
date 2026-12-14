@@ -24,9 +24,13 @@ class _Docs:
     def __init__(self) -> None:
         self.docs: dict[str, tuple[str, list[str]]] = {}
         self.calls: list[str] = []
+        # Addresses a live document replaces: `knowledge.get` answers them found: false.
+        self.replaced: set[str] = set()
 
     async def get(self, source_uri: str) -> dict[str, Any] | None:
         self.calls.append("get")
+        if source_uri in self.replaced:
+            return {"found": False, "source_uri": source_uri, "replaced_by": {"readable": False}}
         doc = self.docs.get(source_uri)
         return None if doc is None else {"found": True, "content": doc[0], "source_uri": source_uri}
 
@@ -213,6 +217,18 @@ def test_edits_refuse_the_empty_root_as_a_directory(run: Runner) -> None:
         ):
             with pytest.raises(ToolError, match="is not a file"):
                 run(_Docs(), {**command, "path": path})
+
+
+def test_a_replaced_address_holds_no_file(run: Runner) -> None:
+    docs = _Docs()
+    docs.replaced.add("loom-memory://default/memories/old.md")
+    with pytest.raises(ToolError, match="does not exist"):
+        run(docs, {"command": "view", "path": "/memories/old.md"})
+    with pytest.raises(ToolError, match="does not exist"):
+        run(docs, {"command": "delete", "path": "/memories/old.md"})
+    assert run(docs, {"command": "create", "path": "/memories/old.md", "file_text": "x"}) == (
+        "File created successfully at: /memories/old.md"
+    )
 
 
 def test_delete_a_file_or_a_directory(run: Runner) -> None:
