@@ -139,13 +139,10 @@ describe("Served revisions in the document preview", () => {
     });
     cleanup();
 
-    for (const [title, name] of [
-      ["Runbook", "Runbook"],
-      ["Long address", "Long address"],
-    ]) {
+    for (const title of ["Runbook", "Long address"]) {
       render(<Documents />);
       fireEvent.click(await screen.findByRole("button", { name: `Preview ${title}` }, WAIT));
-      const dialog = await screen.findByRole("dialog", { name }, WAIT);
+      const dialog = await screen.findByRole("dialog", { name: title }, WAIT);
       // The section stands where the link would follow it.
       await within(dialog).findByRole("button", { name: "Served revisions" }, WAIT);
       expect(within(dialog).queryByRole("link", { name: NAME })).toBeNull();

@@ -433,8 +433,8 @@ function Items({
   };
   const more = useShowMore(items, FIRST_SHOWN, how);
   const drawn = more.shown.length;
-  // Click UI's Badge measures its text on every render: the rows change only with the items drawn.
   const back = listing.request ? words.BACK_TO_REQUEST : words.BACK_TO_RUN;
+  // Click UI's Badge measures its text on every render: the rows change only with the items drawn.
   const rows = useMemo(
     () => items.slice(0, drawn).map((item) => itemRow(item, home, elsewhere, text, reports ? run : null, back)),
     [items, drawn, home, elsewhere, text, reports, run, back],

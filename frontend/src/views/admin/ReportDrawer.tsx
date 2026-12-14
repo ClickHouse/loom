@@ -259,9 +259,9 @@ function resolvedBy(report: ReportDetail, open: (() => void) | null): ReactNode 
 }
 
 /** The runs that were served the revisions of the item a report names, folded until a person
- *  opens it and folded again for every report: the read is made on the first open, by the
- *  report's id. A server that does not know the read says so under the heading, which stays
- *  since the person pressed it. */
+ *  opens it and folded again for every report and for a report that changed: the read is made
+ *  on the first open, by the report's id. A server that does not know the read says so under
+ *  the heading, which stays since the person pressed it. */
 function RevisionRuns({ namespace, reportId }: { namespace: string; reportId: string }) {
   const [open, setOpen] = useState(false);
   // The body stays mounted once opened: folding the section again keeps its answer.
@@ -478,9 +478,17 @@ function ReportBody({
           </ul>
         </section>
       )}
-      {/* One report's section is not another's: a report opened in this one's place starts folded.
-          The key is not the actions' above: two children of one parent share no key. */}
-      {reported && <RevisionRuns key={`runs:${report.report_id}`} namespace={namespace} reportId={report.report_id} />}
+      {/* One report's section is not another's, and the answer read for a report is not the
+          answer for it once it changed: a report opened in this one's place, or changed by an
+          act, starts folded and reads again when opened. The key is not the actions' above: two
+          children of one parent share no key. */}
+      {reported && (
+        <RevisionRuns
+          key={`runs:${report.report_id}:${report.updated_at}`}
+          namespace={namespace}
+          reportId={report.report_id}
+        />
+      )}
       {related.length > 0 && (
         <section className="space-y-1">
           <SectionHeading label="Related reports" level={3} />

@@ -194,6 +194,17 @@ describe("Recall Lab: reporting missing knowledge", () => {
     ask();
     expect(await screen.findByText("No candidates")).toBeVisible();
     expect(screen.queryByRole("link", { name: "What this request served" })).toBeNull();
+    cleanup();
+
+    // An abstained search holds its rows back: the line comes with them, not before.
+    answers({ ...ABSTAINED, results: [hit("refunds/monthly")] });
+    render(<RecallLab />);
+    ask();
+    expect(await screen.findByText(/the search abstained on this query/)).toBeVisible();
+    expect(screen.queryByRole("link", { name: "What this request served" })).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: "Show 1 anyway" }));
+    await screen.findByRole("table", { name: "Recall scores" });
+    expect(screen.getByRole("link", { name: "What this request served" })).toBeVisible();
   });
 
   // Fails when a search with a usable answer offers a report, or one is offered with no

@@ -238,7 +238,8 @@ export function ServedRevisions({
   const absent = useRef(onAbsent);
   absent.current = onAbsent;
   // An empty field or a day after today is no date.
-  const day = before <= today() ? dayOf(before) : "";
+  const sentDay = (text: string) => (text <= today() ? dayOf(text) : "");
+  const day = sentDay(before);
   // `attempt` is a dependency so that Try again reads once more.
   useEffect(() => {
     if (reason) return;
@@ -370,8 +371,9 @@ export function ServedRevisions({
                 value={before}
                 max={today()}
                 onChange={(e) => {
+                  // Typing that changes no day a read sends keeps the rows on screen.
+                  if (sentDay(e.target.value) !== day) restart();
                   setBefore(e.target.value);
-                  restart();
                 }}
               />
             </label>
@@ -528,7 +530,7 @@ function Answer({
       {answer.truncated && answer.revisions_total == null && (
         <p className="m-0 text-xs text-text-muted">{words.VERSIONS_CUT}</p>
       )}
-      {(counted || raise) && (
+      {kind && (counted || raise) && (
         <div className="flex flex-wrap items-center gap-2">
           {counted && (
             <p className="m-0 text-xs text-text-muted">
@@ -542,7 +544,7 @@ function Answer({
           )}
         </div>
       )}
-      {limit >= REVISION_RUNS_MAX_LIMIT && moreLeft(answer, limit) && (
+      {kind && limit >= REVISION_RUNS_MAX_LIMIT && moreLeft(answer, limit) && (
         <p className="m-0 text-xs text-text-muted">{words.EARLIER_END_DATE}</p>
       )}
       {dropped && (

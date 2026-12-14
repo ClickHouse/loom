@@ -1086,7 +1086,8 @@ export function RecallLab() {
                 </div>
               )}
               {scoresTable}
-              {unfound && (
+              {/* The request's line stands under the rows: an abstained search holds both back. */}
+              {unfound && scoresTable && (
                 <p className="mt-2 flex flex-wrap items-baseline gap-x-2 text-xs text-text-muted">
                   <span>
                     {REQUEST} <span className="break-all font-mono">{unfound.request_id}</span>

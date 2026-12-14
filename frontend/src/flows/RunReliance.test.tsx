@@ -1031,7 +1031,6 @@ describe("RunReliance", () => {
       expect(screen.queryByText(SINCE, { exact: false })).toBeNull();
     });
 
-    // Fails when a report is offered where it could name no revision of a memory or document.
     // Fails when a report filed from a request's row names a run: the request has none, and
     // the server would refuse an id that is no run of the namespace.
     it("a request's rows report a problem that names no run", async () => {
@@ -1049,6 +1048,7 @@ describe("RunReliance", () => {
       expect(sent).not.toHaveProperty("run_id");
     });
 
+    // Fails when a report is offered where it could name no revision of a memory or document.
     it("offers no report on a skill row", async () => {
       serve({});
       getRunReliance.mockResolvedValue(

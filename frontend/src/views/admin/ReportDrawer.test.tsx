@@ -3,14 +3,19 @@ import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { getRevisionRuns, type MyNamespaceEntry, type RevisionRunsResponse, type WhoAmI } from "../../api";
 import { listCorrections } from "../../api/corrections";
-import { getReport, listReports, type ReportDetail } from "../../api/reports";
+import { getReport, listReports, updateReport, type ReportDetail } from "../../api/reports";
 import { ApiError } from "../../lib/errors";
 import { resetNamespaceRoleCache } from "../../lib/namespaceRole";
 import { useStore } from "../../lib/state";
 import { ReportDrawer } from "./ReportDrawer";
 import { ReportsPanel } from "./Reports";
 
-vi.mock("../../api/reports", () => ({ listReports: vi.fn(), getReport: vi.fn(), submitReport: vi.fn() }));
+vi.mock("../../api/reports", () => ({
+  listReports: vi.fn(),
+  getReport: vi.fn(),
+  submitReport: vi.fn(),
+  updateReport: vi.fn(),
+}));
 // The opened report lists its corrections: none, unless a case says otherwise.
 vi.mock("../../api/corrections", () => ({ listCorrections: vi.fn() }));
 vi.mock("../../api", async (importOriginal) => ({
@@ -107,6 +112,7 @@ beforeEach(() => {
   vi.mocked(listCorrections).mockReset();
   vi.mocked(listCorrections).mockResolvedValue({ items: [] });
   vi.mocked(getRevisionRuns).mockReset();
+  vi.mocked(updateReport).mockReset();
   onClose.mockReset();
   onOpen.mockReset();
   vi.mocked(listReports).mockResolvedValue({ reports: [report("rep-1"), report("rep-2")] });
@@ -557,6 +563,31 @@ describe("one problem report", () => {
         expect(within(dialog).getByRole("button", { name: FOLD })).toHaveAttribute("aria-expanded", "false"),
       );
       expect(getRevisionRuns).toHaveBeenCalledTimes(1);
+    });
+
+    // Fails when an open section keeps the answer it read before an act changed the report:
+    // its marks, its report counts and the server's sentence are the report's as it was.
+    it("an act on the report folds the section, and opening it reads again", async () => {
+      vi.mocked(getRevisionRuns).mockResolvedValue(served);
+      let held = report("rep-1", DOCUMENT);
+      vi.mocked(getReport).mockImplementation(async () => ({ found: true, report: held }));
+      vi.mocked(updateReport).mockImplementation(async () => {
+        held = { ...held, state: "taken", version: 2, assignee: "o@example.com", updated_at: "2026-11-04T10:00:00Z" };
+        return { report_id: "rep-1", state: "taken", version: 2 };
+      });
+      render(<ReportDrawer {...SCOPE} reportId="rep-1" onClose={onClose} onOpen={onOpen} />);
+      const dialog = await screen.findByRole("dialog", { name: "Problem report" });
+      await userEvent.click(await within(dialog).findByRole("button", { name: FOLD }));
+      await within(dialog).findByRole("table", { name: "Served revisions" });
+      await userEvent.click(within(dialog).getByRole("button", { name: "Take" }));
+      await waitFor(() =>
+        expect(within(dialog).getByRole("button", { name: FOLD })).toHaveAttribute("aria-expanded", "false"),
+      );
+      expect(within(dialog).queryByRole("table", { name: "Served revisions" })).toBeNull();
+      expect(getRevisionRuns).toHaveBeenCalledTimes(1);
+      await userEvent.click(within(dialog).getByRole("button", { name: FOLD }));
+      await within(dialog).findByRole("table", { name: "Served revisions" });
+      expect(getRevisionRuns).toHaveBeenCalledTimes(2);
     });
 
     // Fails when a report with no revision to list offers the section: the read would

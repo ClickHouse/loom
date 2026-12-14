@@ -522,7 +522,8 @@ describe("ServedRevisions", () => {
   });
 
   // Fails when the largest page with more left offers no way to the older revisions, when
-  // the date does not move the window, or when the window changes its length with it.
+  // the date does not move the window, when the window changes its length with it, or when
+  // a day that is no date starts the list again from its first ten.
   it("at fifty with more left it says to set an earlier end date, and the date sends until and a since one window before it", async () => {
     getRevisionRuns.mockImplementation(async (_id, item) => answer(many(item.limit), { revisions_total: 60 }));
     show();
@@ -536,6 +537,11 @@ describe("ServedRevisions", () => {
     expect(screen.getByText(EARLIER)).toBeVisible();
     const field = screen.getByLabelText("Served before");
     expect(field).toHaveAttribute("max", localDay(0));
+    // A later day than today is no date: nothing is read and the fifty rows stay.
+    fireEvent.change(field, { target: { value: localDay(1) } });
+    expect(getRevisionRuns).toHaveBeenCalledTimes(5);
+    expect(screen.getAllByRole("rowheader")).toHaveLength(50);
+    expect(moreButton()).toBeNull();
     // An empty record under the date: the server's statement names the window it read.
     const STATEMENT = "The record holds no read of this memory in the window asked.";
     getRevisionRuns.mockResolvedValue(answer([], { found: false, statement: STATEMENT }));
@@ -767,13 +773,14 @@ describe("ServedRevisions opened by a report", () => {
     expect(screen.queryByText(NEEDS_TWO)).toBeNull();
   });
 
-  // Fails when Compare stands over rows the panel does not draw: an answer of a kind this
-  // build does not know lists no revision.
+  // Fails when Compare, the count of revisions or the way to more of them stands over rows
+  // the panel does not draw: an answer of a kind this build does not know lists no revision.
   it("a report's item of a kind the panel does not know offers no comparison", async () => {
-    const SENTENCE = "The record holds reads of 2 revisions of this bundle.";
+    const SENTENCE = "The record holds reads of 14 revisions of this bundle.";
     getRevisionRuns.mockResolvedValue(
       answer([revision({ versions: ["4"] }), revision({ versions: ["3"] })], {
         kind: "bundle",
+        revisions_total: 14,
         report: report({ target_version: "", resolution_revision: "" }),
         statement: SENTENCE,
       }),
@@ -783,6 +790,8 @@ describe("ServedRevisions opened by a report", () => {
     expect(screen.queryByRole("table")).toBeNull();
     expect(screen.queryByRole("button", { name: "Compare" })).toBeNull();
     expect(screen.queryByText(NEEDS_TWO)).toBeNull();
+    expect(screen.queryByText(/most recently served of/)).toBeNull();
+    expect(moreButton()).toBeNull();
   });
 
   // Fails on a badge with no text, a date field with no label, or a focusable cell axe refuses.
