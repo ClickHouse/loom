@@ -49,6 +49,8 @@ Choose a task to connect an agent, put shared context to work, or evaluate a wor
   Retry a committed item and check that its result is stored once.
 - [Grade runs from CI](grade-runs-from-ci.md). Write a check's verdict on the runs of a
   session the pipeline started, and read it beside the facts the session was served.
+- [Post task results to GitHub or Linear](post-task-results.md). Comment a finished task's
+  result on the issue its `origin` names, from a receiver that holds your team's token.
 - [Run a document worker beside an account host](document-worker-beside-a-host.md).
   Sync an agent's documents through the host's tool channel, with no credential in the worker.
 - [Run a document worker as a service](document-worker-as-a-service.md).
