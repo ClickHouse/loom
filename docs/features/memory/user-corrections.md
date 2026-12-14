@@ -73,7 +73,12 @@ fence refuses after an erasure of their scope.
 An event carries the identity tuple of the capture, its session (which is also the
 session's [Conversations](../conversations-and-sessions.md) thread) and the turn's `msg_id` and evidence
 row, so it opens the turn it came from. A replayed or re-extracted window writes the same
-`event_id` again and replaces its rows: a turn counts once.
+`event_id` again and replaces its rows: a turn counts once, and its latest examination
+stands. When the corrections call is shown a turn and does not report it, the turn's
+correction from an earlier examination is written again as dismissed by
+`process:user_corrections`, without its text: it is no longer listed, counted, offered or
+marked, and a later call that reports the turn again restores it. A correction a person
+dismissed stays dismissed.
 
 ## Which memories the corrections call sees
 

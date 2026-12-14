@@ -25,6 +25,10 @@ MIGRATION: Final = 216
 # The version of a row a capture writes; a rewrite (dismiss, decision) takes `time_ns()`,
 # so a replayed capture never revives a dismissed row.
 CAPTURE_VERSION: Final = 1
+# The `dismissed_by` of a correction row a later examination of its turn did not report,
+# written again at `CAPTURE_VERSION`: it counts nowhere and is not listed, and a capture
+# that reports the turn again replaces it.
+REEXAMINED_BY: Final = "process:user_corrections"
 # The most corrections one reply is read for: one window holds a few at most.
 MAX_ITEMS: Final = 10  # not a setting: REPLY_TOKENS is sized for this many items
 # The corrections call's output budget: MAX_ITEMS items of about 60 tokens each.

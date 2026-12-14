@@ -1,13 +1,15 @@
 """The recorder (`user_corrections.record`): a session capture asked for user corrections
 (`user_corrections.should_ask`) writes one row per user turn it examined and one per
-correction that holds, through the refusal fence; every gate that says no, and a
+correction that holds, through the refusal fence, and retires the correction an earlier
+examination found in a turn it did not report; every gate that says no, and a
 corrections call left unanswered, writes nothing, and no failure fails the capture.
-CH-free."""
+CH-free, but for one case that reads its rows back on clickhouse-local."""
 
 from __future__ import annotations
 
 import json
 from datetime import datetime
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -15,6 +17,7 @@ import pytest
 from server.llm import customer
 from server.llm.fake import FakeLLMClient
 from server.memory.app import user_corrections as app
+from server.memory.app import user_corrections_ops as ops
 from server.memory.app.pipeline_state import WorkflowState
 from server.memory.domain import user_corrections as uc
 from server.memory.domain.provenance import pipeline_session_owner_var
@@ -22,6 +25,7 @@ from server.memory.store import read_receipts, refusals
 from server.memory.store import user_corrections as store
 from server.settings import settings
 from tests.unit.ch_fake import RecordingCH
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 
 CODING = ["source:claude-code", "lineage:abc", "repo:r1"]
 MSGS = [
@@ -37,6 +41,8 @@ MSGS = [
 ]
 ITEM = {"turn": 1, "subject": "package_manager", "claim": "npm", "instruction": "Use pnpm."}
 HEAD = {"memory_key": "package_manager", "value": "Use npm.", "content_sha256": "a" * 64}
+# The table's read, before a case swaps in the fake.
+ROWS_TO_REWRITE = store.rows_to_rewrite
 
 
 class _Recorder:
@@ -50,6 +56,8 @@ class _Recorder:
         self.forgotten: set[str] = set()
         self.read: set[str] = set()
         self.insert_error: Exception | None = None
+        self.live: list[dict[str, Any]] = []
+        self.reads: list[dict[str, Any]] = []
         self.rows: list[dict[str, Any]] = []
         self.drops: list[tuple[str, str, int]] = []
         self.partials: list[str] = []
@@ -73,6 +81,10 @@ class _Recorder:
                 raise self.insert_error
             self.rows.extend(rows)
 
+        async def rows_to_rewrite(org: str, ns: str, by: str, **kw: Any) -> list[dict[str, Any]]:
+            self.reads.append({"by": by, **kw})
+            return [r for r in self.live if r["event_id"] in kw["events"]]
+
         async def keys_read(*args: Any, **kw: Any) -> set[str]:
             self.q2.append((*args, kw))
             return set(self.read)
@@ -88,6 +100,7 @@ class _Recorder:
         monkeypatch.setattr(app, "find_match", find_match)
         monkeypatch.setattr(refusals, "without_forgotten", without_forgotten)
         monkeypatch.setattr(store, "insert", insert)
+        monkeypatch.setattr(store, "rows_to_rewrite", rows_to_rewrite)
         monkeypatch.setattr(read_receipts, "keys_read_in_session", keys_read)
         monkeypatch.setattr(app, "record_memory_drop", drop)
         monkeypatch.setattr(
@@ -283,6 +296,94 @@ async def test_event_id_stable_across_replays(rec: _Recorder) -> None:
     assert first["event_id"] == second["event_id"] and first["subject"] != second["subject"]
     # A replay writes the capture's version, which any later rewrite (a dismiss) outranks.
     assert first["version"] == second["version"] == 1
+
+
+def _correction_id(m: dict[str, Any]) -> str:
+    return uc.event_id("o", "n", "S-1", uc.turn_key(m), "correction")
+
+
+async def test_turn_no_longer_reported_retires_its_correction(rec: _Recorder) -> None:
+    """A replayed or re-extracted window whose call examines a turn and does not report it
+    writes the turn's earlier correction again as none: dismissed by the process, without
+    its text, at the capture's version, so a capture that reports it again replaces it."""
+    await _record()
+    (first,) = rec.kind("correction")
+    rec.rows.clear()
+    rec.live = [first]
+    await _record(_state([]))
+    assert len(rec.kind("turn")) == 2
+    (retired,) = rec.kind("correction")
+    assert retired == {
+        **first,
+        "claim": "",
+        "instruction": "",
+        "excerpt": "",
+        "dismissed": 1,
+        "dismissed_by": uc.REEXAMINED_BY,
+        "version": uc.CAPTURE_VERSION,
+    }
+    # Both examined turns are read, for the capture's author only.
+    assert rec.reads[-1] == {
+        "by": "event",
+        "author": first["author"],
+        "events": [_correction_id(MSGS[1]), _correction_id(MSGS[3])],
+    }
+
+
+async def test_reported_or_unexamined_turn_keeps_its_correction(rec: _Recorder) -> None:
+    await _record()
+    (first,) = rec.kind("correction")
+    rec.live = [first]
+    # Reported again: only the other examined turn is read, and the row is written afresh.
+    rec.rows.clear()
+    await _record()
+    assert rec.reads[-1]["events"] == [_correction_id(MSGS[3])]
+    assert rec.kind("correction") == [first]
+    # A window whose call was not shown the turn (no assistant turn before it) leaves it.
+    rec.rows.clear()
+    reads = len(rec.reads)
+    await _record(_state([], messages=[MSGS[1]]), [MSGS[1]])
+    assert rec.kind("correction") == [] and len(rec.reads) == reads
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")
+async def test_latest_examination_stands_in_the_table(
+    rec: _Recorder, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    """On the real table: a re-extract that no longer reports a turn leaves no correction
+    counted or listed, one that reports it again counts it again, and a person's dismissal
+    outlives both."""
+    kept = KeptCH(tmp_path, ddl("memory_user_corrections"))
+
+    async def insert(rows: list[dict[str, Any]], **kw: Any) -> None:
+        await kept.insert(store.TABLE, rows)
+
+    monkeypatch.setattr(store, "_default_client", lambda: kept)
+    monkeypatch.setattr(store, "rows_to_rewrite", ROWS_TO_REWRITE)
+    monkeypatch.setattr(store, "insert", insert)
+    since = datetime(2026, 11, 16)
+
+    async def counted() -> tuple[int, int, list[bool]]:
+        (week,) = await store.weekly_counts("o", "n", since)
+        listed = await store.corrections(
+            "o", "n", author=None, since=since, include_dismissed=True, limit=10
+        )
+        return int(week["corrections"]), int(week["turns"]), [r["dismissed"] for r in listed]
+
+    await _record()
+    assert await counted() == (1, 2, [0])
+    await _record(_state([]))
+    assert await counted() == (0, 2, [])
+    await _record()
+    assert await counted() == (1, 2, [0])
+    # The dismiss op's rewrite, at a version above every capture's.
+    live = await store.rows_to_rewrite(
+        "o", "n", "event", author=None, events=[_correction_id(MSGS[1])]
+    )
+    await ops._rewrite(live, dismissed=1, dismissed_by="user:dana")
+    await _record(_state([]))
+    await _record()
+    assert await counted() == (0, 2, [1])
 
 
 async def test_turn_key_fallback(rec: _Recorder) -> None:
