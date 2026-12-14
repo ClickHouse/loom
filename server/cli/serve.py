@@ -102,9 +102,11 @@ def _migrate_argv(args: argparse.Namespace) -> list[str]:
 
 
 def _cmd_migrate(args: argparse.Namespace) -> int:
-    """Pending files apply under the provider fence (`run_fenced_migrations`)."""
+    """Under Postgres, its pending files first (`run_postgres_migrations`), on every run
+    that applies; then ClickHouse's under the provider fence (`run_fenced_migrations`)."""
 
-    from server.cli._ch import run_fenced_migrations
+    from server.cli._ch import run_fenced_migrations, run_postgres_migrations
+    from server.core import pg
     from server.core.schema.migrate import main as migrate_main
     from server.settings import settings
 
@@ -120,6 +122,10 @@ def _cmd_migrate(args: argparse.Namespace) -> int:
             file=sys.stderr,
         )
         return 2
+    if pg.enabled() and not (args.status or args.dry_run):
+        rc = run_postgres_migrations()
+        if rc != 0:
+            return rc
     fenced: list[bool] = []
 
     def fence(apply: Callable[[], int]) -> int:

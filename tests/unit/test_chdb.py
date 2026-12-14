@@ -803,35 +803,51 @@ async def test_a_statement_cancelled_before_it_starts_is_killed_once_it_shows(
         await client.close()
 
 
+class _QueryOne:
+    """The `query_one` that `running_queries` calls, over the chDB client."""
+
+    def __init__(self, client: chdb.AsyncChdbClient) -> None:
+        self.client = client
+
+    async def query_one(self, sql: str, params: dict[str, Any]) -> dict[str, Any] | None:
+        result = await self.client.query(sql, parameters=params)
+        rows = result.result_rows
+        return dict(zip(result.column_names, rows[0], strict=True)) if rows else None
+
+
+async def _counted(client: chdb.AsyncChdbClient) -> int | None:
+    """This process's running statements as the provider-switch drain counts them on chDB."""
+    from server.core.provider_process import process_identity
+    from server.insights.store import provider_participants as pp
+
+    return await pp.running_queries(process_identity(), ch=_QueryOne(client))  # type: ignore[arg-type]
+
+
 @_REAL_ENGINE
 async def test_a_cancelled_callers_statement_is_killed(
     engine: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """It runs under the caller's query id, counts as this process's running statement
     for the provider-switch drain, and stops when its caller stops waiting."""
-    from server.core.provider_process import process_identity
-    from server.insights.store import provider_participants as pp
 
     monkeypatch.setattr(chdb.settings, "storage", "chdb")
     client = chdb.AsyncChdbClient(size=2)
     marker = "sleepEachRow(0.2)"
     sql = f"SELECT {marker} FROM numbers(300) SETTINGS max_block_size = 1"
     task = asyncio.create_task(client.query(sql, settings={"query_id": "req-1:1:abc"}))
-    own = chdb.sync_client()
     try:
         for _ in range(100):
             if running := await _running(client, marker):
                 break
             await asyncio.sleep(0.05)
         assert running == [("'req-1:1:abc'",)]
-        assert pp.running_queries_sync(own, process_identity()) == 1
+        assert await _counted(client) == 1
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
         assert await _until_none_running(client, marker) == []
-        assert pp.running_queries_sync(own, process_identity()) == 0
+        assert await _counted(client) == 0
     finally:
-        own.close()
         await client.close()
 
 

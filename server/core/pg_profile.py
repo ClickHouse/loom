@@ -168,6 +168,20 @@ async def check_configured(ch: Any) -> None:
         pg.expect_deployment((str(recorded["deployment_id"]), int(recorded["epoch"])))
 
 
+async def check_recorded_deployment(ch: Any) -> None:
+    """Under Postgres, refuse a `LOOM_PG_DSN` that names another database than the
+    deployment ClickHouse records, before a step that writes to Postgres ahead of the
+    boot's authority check: Postgres's migrations, and the provider configuration lock,
+    a `loom.leases` row that fences ClickHouse's. A record of another authority refuses
+    too. A fresh install records none and is not checked; ClickHouse-only reads nothing."""
+    if not pg.enabled():
+        return
+    recorded = await _recorded_matching(ch, warn=False)
+    if recorded is not None:
+        pg.expect_deployment((str(recorded["deployment_id"]), int(recorded["epoch"])))
+        await pg.verify_deployment()
+
+
 async def _ch_holds_memory(ch: Any) -> bool:
     row = await ch.query_one(
         "SELECT count() AS n FROM (SELECT 1 FROM loom.memory LIMIT 1)"
@@ -207,8 +221,9 @@ async def require_authority(ch: Any) -> None:
     if recorded is not None and (not pg.enabled() or await _pg_record() is not None):
         await _require_authority(ch)  # both records written: a check, no lease
         return
-    # Waits past the lease's life, so a holder that died before writing is outlived.
-    async with leases.holding("storage_authority", ttl_s=60, wait_s=120, ch=ch) as held:
+    # Waits past the lease's life, so a holder that died before writing is outlived. A
+    # KeeperMap key in both modes: a replica configured for either authority contends.
+    async with leases.keeper_holding("storage_authority", ttl_s=60, wait_s=120, ch=ch) as held:
         if not held:
             raise AuthorityMismatch("another replica held the authority record past 120 s")
         await _require_authority(ch)

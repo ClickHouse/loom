@@ -96,6 +96,167 @@ def test_the_files_run_with_the_lock_held(fence) -> None:
     client.disconnect.assert_awaited_once()
 
 
+def test_the_lock_waits_for_the_recorded_deployments_check(fence, monkeypatch) -> None:
+    """Under Postgres the lock is a row of `loom.leases`: a `LOOM_PG_DSN` naming another
+    database would take it there, beside a rebuild running on the deployment's."""
+    client, held, _ = fence
+    order: list[str] = []
+
+    async def check(ch) -> None:
+        assert ch is client
+        order.append(f"checked {held}")
+
+    monkeypatch.setattr(pg_profile, "check_recorded_deployment", check)
+
+    def apply() -> int:
+        order.append(f"files {held}")
+        return 0
+
+    assert _ch.run_fenced_migrations(apply, wait_s=7) == 0
+    assert order == ["checked []", "files [True]"]
+
+
+def test_another_deployments_postgres_takes_no_lock(fence, monkeypatch, capsys) -> None:
+    from server.core import pg
+
+    client, _, _ = fence
+    monkeypatch.setattr(
+        pg_profile,
+        "check_recorded_deployment",
+        AsyncMock(side_effect=pg.AuthorityMismatch("LOOM_PG_DSN names another deployment")),
+    )
+    entered = Mock()
+    monkeypatch.setattr(provider_lock, "configuration_lock", entered)
+    apply = Mock(return_value=0)
+    assert _ch.run_fenced_migrations(apply, wait_s=7) == 1
+    apply.assert_not_called()
+    entered.assert_not_called()
+    assert "names another deployment" in capsys.readouterr().err
+    client.disconnect.assert_awaited_once()
+
+
+def _migrate_args(**flags: object) -> argparse.Namespace:
+    return argparse.Namespace(
+        **{
+            "status": False,
+            "dry_run": False,
+            "strict": False,
+            "target": None,
+            "migrations_dir": None,
+            "discard_failed_model_change": False,
+            **flags,
+        }
+    )
+
+
+@pytest.mark.parametrize("pending", [False, True])
+def test_under_postgres_loom_migrate_applies_its_files_first(monkeypatch, pending) -> None:
+    """Whether ClickHouse has a file pending or not: a release may add a Postgres file
+    alone."""
+    from server.core import pg
+
+    order: list[str] = []
+
+    def postgres() -> int:
+        order.append("postgres")
+        return 0
+
+    def main(argv, *, fence):
+        order.append("clickhouse")
+        return fence(lambda: 0) if pending else 0
+
+    def fenced(apply, **_):
+        order.append("fenced")
+        return apply()
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(_ch, "run_postgres_migrations", postgres)
+    monkeypatch.setattr(migrate, "main", main)
+    monkeypatch.setattr(_ch, "run_fenced_migrations", fenced)
+    assert serve._cmd_migrate(_migrate_args()) == 0
+    assert order == ["postgres", "clickhouse", *(["fenced"] if pending else [])]
+
+
+@pytest.mark.parametrize("flag", ["status", "dry_run"])
+def test_a_read_only_loom_migrate_applies_no_postgres_file(monkeypatch, flag) -> None:
+    from server.core import pg
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(_ch, "run_postgres_migrations", Mock(side_effect=AssertionError))
+    monkeypatch.setattr(migrate, "main", lambda argv, *, fence: 0)
+    assert serve._cmd_migrate(_migrate_args(**{flag: True})) == 0
+
+
+def test_a_failed_postgres_step_applies_no_clickhouse_file(monkeypatch) -> None:
+    from server.core import pg
+
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(_ch, "run_postgres_migrations", lambda: 1)
+    monkeypatch.setattr(migrate, "main", Mock(side_effect=AssertionError))
+    assert serve._cmd_migrate(_migrate_args()) == 1
+
+
+def test_clickhouse_only_loom_migrate_has_no_postgres_step(monkeypatch) -> None:
+    monkeypatch.setattr(_ch, "run_postgres_migrations", Mock(side_effect=AssertionError))
+    monkeypatch.setattr(migrate, "main", lambda argv, *, fence: 0)
+    assert serve._cmd_migrate(_migrate_args()) == 0
+
+
+@pytest.fixture
+def postgres_step(monkeypatch: pytest.MonkeyPatch):
+    from server.core.schema import pg_migrate
+
+    client = AsyncMock()
+    monkeypatch.setattr(core_ch, "get_client", lambda: client)
+    order: list[str] = []
+
+    async def check(ch) -> None:
+        assert ch is client
+        order.append("checked")
+
+    async def apply() -> list[str]:
+        order.append("applied")
+        return ["046_more.sql"]
+
+    monkeypatch.setattr(pg_profile, "check_recorded_deployment", check)
+    monkeypatch.setattr(pg_migrate, "migrate", apply)
+    return client, order
+
+
+def test_the_postgres_step_checks_the_deployment_before_its_files(postgres_step, capsys) -> None:
+    client, order = postgres_step
+    assert _ch.run_postgres_migrations() == 0
+    assert order == ["checked", "applied"]
+    assert "Postgres: 1 migration(s) applied" in capsys.readouterr().out
+    client.disconnect.assert_awaited_once()
+
+
+def test_the_postgres_step_on_another_deployment_applies_nothing(
+    postgres_step, monkeypatch, capsys
+) -> None:
+    from server.core import pg
+    from server.core.schema import pg_migrate
+
+    client, _ = postgres_step
+    monkeypatch.setattr(
+        pg_profile,
+        "check_recorded_deployment",
+        AsyncMock(side_effect=pg.AuthorityMismatch("records no authority")),
+    )
+    monkeypatch.setattr(pg_migrate, "migrate", Mock(side_effect=AssertionError))
+    assert _ch.run_postgres_migrations() == 1
+    assert "records no authority" in capsys.readouterr().err
+    client.disconnect.assert_awaited_once()
+
+
+def test_a_failed_postgres_file_says_so(postgres_step, monkeypatch, capsys) -> None:
+    from server.core.schema import pg_migrate
+
+    monkeypatch.setattr(pg_migrate, "migrate", AsyncMock(side_effect=OSError("refused")))
+    assert _ch.run_postgres_migrations() == 1
+    assert "the Postgres migrations failed: refused" in capsys.readouterr().err
+
+
 def test_a_database_before_provider_configuration_takes_no_lock(fence) -> None:
     client, held, _ = fence
     client.query_one.return_value = {"n": 0}

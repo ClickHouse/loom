@@ -226,6 +226,8 @@ async def lifespan(_: FastAPI) -> AsyncIterator[None]:
     # later ones find nothing pending.
     from server.core.schema import migrate as _migrate_mod
 
+    # Postgres's migrations first: the ClickHouse ones' fence is a row of its leases.
+    await boot.start_postgres(ch)
     rc = await boot.run_fenced_boot_migrations(
         ch,
         # The preflight already ran above, before the first connect.

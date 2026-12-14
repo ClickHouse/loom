@@ -7,6 +7,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 
@@ -46,7 +47,7 @@ class _FakeCH:
         self, sql: str, params: dict[str, Any] | None = None
     ) -> dict[str, Any] | None:
         if "SELECT holder" in sql and "loom._migration_lock" in sql:
-            return {"holder": self.holder, "stale": False}
+            return {"holder": self.holder, "acquired_at": datetime.now(UTC), "stale": False}
         if "loom._migration_lock" in sql:
             return {"name": self.held.pop(0), "stale": False} if self.held else None
         table = " ".join(sql.split()).split("FROM ")[1].split(" ")[0]

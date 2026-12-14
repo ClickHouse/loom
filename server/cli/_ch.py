@@ -455,6 +455,39 @@ def run_connected[T](
     return run_interruptible(_go())
 
 
+def run_postgres_migrations() -> int:
+    """Under Postgres, `loom migrate`'s first step, as at boot: Postgres's pending files,
+    once `LOOM_PG_DSN` is checked against the deployment ClickHouse records
+    (`pg_profile.check_recorded_deployment`). They take no lease; the provider
+    configuration lock that fences ClickHouse's files is a row of a table they create."""
+    from server.core import pg, pg_profile
+    from server.core.ch import get_client
+    from server.core.schema import pg_migrate
+
+    async def _go() -> int:
+        ch = get_client()
+        try:
+            await ch.connect()
+        except Exception as e:  # noqa: BLE001 — any connect failure exits with a message
+            print(f"  ✗ could not connect to ClickHouse: {e}", file=sys.stderr)
+            return 1
+        try:
+            await pg_profile.check_recorded_deployment(ch)
+            applied = await pg_migrate.migrate()
+        except pg.AuthorityMismatch as e:
+            print(f"  ✗ {e}", file=sys.stderr)
+            return 1
+        except Exception as e:  # noqa: BLE001 — any failure exits with a message
+            print(f"  ✗ the Postgres migrations failed: {e}", file=sys.stderr)
+            return 1
+        finally:
+            await disconnect(ch)
+        print(f"  ✓ Postgres: {len(applied)} migration(s) applied")
+        return 0
+
+    return run_interruptible(_go())
+
+
 def run_fenced_migrations(
     apply: Callable[[], int], *, wait_s: float, discard_failed: bool = False
 ) -> int:
@@ -468,6 +501,7 @@ def run_fenced_migrations(
     from fastapi import HTTPException
 
     from server import boot
+    from server.core import pg, pg_profile
     from server.core.ch import get_client
     from server.core.leases import LeaseLost
     from server.insights.store.provider_lock import ConfigurationLockUnavailable
@@ -494,10 +528,11 @@ def run_fenced_migrations(
                 # A discard commits settings and drops tables: refused, before the lock,
                 # on stores that are not this deployment's or this cell's. The files alone
                 # are not gated.
-                from server.core.pg_profile import check_configured
-
-                await check_configured(ch)
+                await pg_profile.check_configured(ch)
                 await check_org_free(writes("a failed model change's settings and copies"))
+            # Under Postgres the lock is a row of loom.leases: taken only in the database
+            # of the deployment ClickHouse records.
+            await pg_profile.check_recorded_deployment(ch)
             async with boot.migrations_fence(
                 ch, wait_s=wait_s, discard_failed=discard_failed, on_wait=_waiting
             ) as fenced:
@@ -533,7 +568,7 @@ def run_fenced_migrations(
         )
     except HTTPException as e:
         print(f"  ✗ the failed model change was not discarded: {e.detail}", file=sys.stderr)
-    except RuntimeError as e:
+    except (RuntimeError, pg.PostgresUnavailableError) as e:
         print(f"  ✗ {e}", file=sys.stderr)
     return 1
 

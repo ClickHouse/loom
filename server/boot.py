@@ -398,20 +398,30 @@ async def refresh_instance_state(ch: Any) -> None:
     await leader.read_holder(ch)
 
 
+async def start_postgres(ch: Any) -> None:
+    """Under the Postgres authority, refuse a Postgres that is not the deployment
+    ClickHouse records (`pg_profile.check_recorded_deployment`), then open it, apply its
+    migrations and check its commit durability (`pg_profile.start`). Before the ClickHouse
+    migrations: their fence, the provider configuration lock, is a `loom.leases` row, and
+    Postgres's own migrations take no lease."""
+    from server.core import pg, pg_profile
+
+    global SKIPPED_PG_MIGRATIONS
+    if pg.enabled():
+        await pg_profile.check_recorded_deployment(ch)
+        SKIPPED_PG_MIGRATIONS = tuple(f"pg:{name}" for name in await pg_profile.start())
+
+
 async def require_storage_authority(ch: Any) -> None:
     """The memory authority this replica is configured for, checked against the
-    deployment's record (`server.core.pg_profile`); the Postgres profile first opens
-    Postgres, applies its migrations and checks its commit durability. Raises to
-    refuse the boot."""
+    deployment's record (`server.core.pg_profile`), once `start_postgres` and the
+    ClickHouse migrations have run. Raises to refuse the boot."""
     from server.code.domain.index import repos
     from server.core import cell, pg, pg_profile
 
-    global SKIPPED_PG_MIGRATIONS
     # The heartbeat reports the fingerprint with or without LOOM_CELL, and prepare
     # accepts it from then: it counts the code orgs in every server process.
     cell.set_code_orgs(repos.operator_orgs)
-    if pg.enabled():
-        SKIPPED_PG_MIGRATIONS = tuple(f"pg:{name}" for name in await pg_profile.start())
     await pg_profile.require_authority(ch)
     if pg.enabled():
         # Both stores record it now: the store identity the cell's fingerprint carries,
