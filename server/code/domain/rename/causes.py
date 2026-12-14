@@ -34,6 +34,7 @@ SITE_CAUSES = frozenset(
         "unbound_import",
         "star_import",
         "weak_binding",
+        "fixture_request",
         "ambiguous_binding",
         "rebound_name",
         "dynamic_scope",
@@ -108,14 +109,21 @@ NEXT_STEP: dict[str, str] = {
     " rename this site too.",
     "name_in_string": "A lookup by name; update the string if it means this symbol.",
     "annotation_string": "A string annotation names it; update the annotation.",
-    "unbound_import": "The import's module does not match an indexed file; check what it imports.",
+    "unbound_import": "This import may not bind the target: its module is not indexed or not"
+    " read, hands the name out dynamically, or another binding of the name may replace it;"
+    " check what it imports.",
     "star_import": "A star import may supply the name; import it by name, or rename this site.",
     "weak_binding": "Only a low-confidence edge binds this site; check it.",
+    "fixture_request": "pytest picks this fixture by name when the test runs; rename the"
+    " request if it should keep using the renamed fixture.",
     "ambiguous_binding": "The index binds this line to another definition of the name too;"
     " check it.",
-    "rebound_name": "The name is declared as both a type and a value here;"
-    " rename it in your editor.",
-    "dynamic_scope": "`with` or direct `eval` makes this scope dynamic; rename it in your editor.",
+    "rebound_name": "The name is bound here other than by the target's declaration, or as"
+    " both a type and a value; rename it in your editor.",
+    "dynamic_scope": "A JavaScript `with`, or `eval`, `exec`, `setattr`, `globals()`, `locals()`,"
+    " `vars()` (bare or through `builtins`), `__dict__`, a frame's `f_globals` or `f_locals`,"
+    " or the module looked up by `__name__` in `sys.modules` may bind names by computed ones"
+    " in this file; rename it in your editor.",
     "structural_member": "An object literal may implement the type; rename the key if it does.",
     "keyword_argument": "A keyword argument may set this field;"
     " rename it if the call builds the owner.",
