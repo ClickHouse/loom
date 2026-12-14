@@ -259,6 +259,8 @@ lists every worker, its flag, default and cadence.
 
 ```bash
 curl -s -H "Authorization: Bearer $ADMIN_TOKEN" http://localhost:7777/v1/admin/workers.status | jq
+loom workers status            # each worker's state, last pass and what it counted
+loom workers status --failing  # the degraded and stalled workers alone
 ```
 
 Many "it never happened" reports are a worker that has not run: embedding a new row,
@@ -268,7 +270,11 @@ extracting a deferred batch, indexing a commit.
   its interval and last pass. It merges this process's registry with `loom.worker_status`
   (kept 30 days), so a web-only container shows the passes the workers container ran.
   It admits a platform admin's token alone, and the dashboard's **Health** view shows the
-  same to a platform admin.
+  same to a platform admin. Each row carries `state`: `healthy`, `degraded`, `stalled`,
+  `disabled` or `waiting`
+  ([when each holds](../reference/workers.md#seeing-what-the-workers-did)).
+  `loom workers status --failing` prints the degraded and stalled workers, and any worker
+  the server answered no state for.
 - `/v1/health?include=workers` → `workers_leader.reason` says whether this process holds
   the deployment's workers lease (`workers_supervisor` in ClickHouse).
 - Metrics: `loom.worker.consecutive_failures{worker}` and
