@@ -45,6 +45,7 @@ import {
   type InlinePreview,
   type CollectionEntry,
   type CheckStateOut,
+  type OpenDocument,
 } from "../api";
 import { HiddenTextBanner } from "../components/docs/HiddenTextBanner";
 import { setViewParam, urlParam, useStore, useIdentity } from "../lib/state";
@@ -106,6 +107,7 @@ import { useTreeHeight } from "../lib/useTreeHeight";
 import { DocumentAtTime, DocumentRevisions, PAST_READ_ONLY } from "./DocumentAtTime";
 import { LibraryPassages, PASSAGES_PANEL_ID } from "./LibraryPassages";
 import { CheckQuote } from "./CheckQuote";
+import { ReportProblemButton } from "../flows/ReportProblemButton";
 import { SchemaCheckSection } from "../flows/SchemaCheckSection";
 import { EditDocumentMetadataDialog } from "../flows/EditDocumentMetadataDialog";
 import { PageContainer } from "../layout/PageContainer";
@@ -129,6 +131,7 @@ import { useTreeFocusHandoff } from "../lib/useTreeFocusHandoff";
 import { focusViewHeading } from "../lib/place";
 import { calloutId, JumpList, jumpToCallout, MarkedText } from "../components/docs/DocumentText";
 import { useLinkTemplates } from "../components/docs/MarkCallout";
+import { ReplacedByBadge } from "../components/docs/ReplacedByBadge";
 import { TrustLine } from "../components/docs/TrustLine";
 import { useWriterReason } from "../lib/namespaceRole";
 import { notApplied, refusedField } from "../lib/notApplied";
@@ -143,6 +146,7 @@ import {
   StaleHeader,
   useStewardshipStates,
 } from "./LibraryLiving";
+import { LibraryPropertyFilters, propertyFiltered, propertyValues } from "./LibraryPropertyFilters";
 
 // The Dates button's row: the record time and the list's date range.
 const DATES_PANEL_ID = "library-dates";
@@ -162,10 +166,13 @@ const StewardshipDialog = lazy(() =>
 const ServedRevisionsSection = lazy(() =>
   import("../flows/ServedRevisions").then((m) => ({ default: m.ServedRevisionsSection })),
 );
-// Loaded when a document's preview opens: its reports, the code it covers, its stale history.
+// Loaded when a document's preview opens: its reports, the code it covers, what it was built
+// from and into, its stale history and its properties.
 const DocumentPanels = lazy(() =>
   import("../components/docs/DocumentPanels").then((m) => ({ default: m.DocumentPanels })),
 );
+// Loaded when the preview's Replaces… is pressed.
+const ReplacesDialog = lazy(() => import("../flows/ReplacesDialog").then((m) => ({ default: m.ReplacesDialog })));
 // A row with no trust word: one array, so a memoised row sees no change.
 const NO_TRUST: readonly TrustPart[] = [];
 
@@ -466,9 +473,10 @@ export function Documents() {
   const searchRef = useRef<HTMLInputElement | null>(null);
   const focusSearchOnRead = useRef(false);
   const [sortBy, setSortBy] = useState<SortBy>("recency");
-  // The Possibly stale and Mine to act on filters, which the server reads over every page.
+  // The Possibly stale, Mine to act on and property filters and Hide replaced, which the
+  // server reads over every page.
   const [living, setLiving] = useState<LivingFilter>(NO_FILTER);
-  const livingOn = living.stale || living.mine;
+  const livingOn = living.stale || living.mine || propertyFiltered(living);
   // What the last read says was checked of the repositories, and a filter it did not apply.
   const [checked, setChecked] = useState<CheckStateOut[]>([]);
   const [notSupported, setNotSupported] = useState("");
@@ -550,6 +558,8 @@ export function Documents() {
   const [replacing, setReplacing] = useState<{ entry: KnowledgeEntry; live?: LiveRevision; text?: string } | null>(
     null,
   );
+  // The preview's Replaces… dialog.
+  const [linkingReplaced, setLinkingReplaced] = useState(false);
   // A delete the document's revision refused: what is live now, over the page.
   const [deleteConflict, setDeleteConflict] = useState<{ entry: KnowledgeEntry; conflict: WriteConflict } | null>(null);
   // The documents being moved, their source and an optional destination picked by a drop.
@@ -1106,6 +1116,7 @@ export function Documents() {
     setPreviewEntry(r);
     setPreviewDoc(null);
     setShowText(false);
+    setLinkingReplaced(false);
     if (previewFile?.url) {
       try {
         URL.revokeObjectURL(previewFile.url);
@@ -1269,6 +1280,7 @@ export function Documents() {
     setPreviewEntry(null);
     setPreviewDoc(null);
     setShowText(false);
+    setLinkingReplaced(false);
     setViewParam("doc", null);
   };
 
@@ -1382,6 +1394,11 @@ export function Documents() {
   // spends no row on them: a listed document has a word or tracks a checked repository, or
   // one is on.
   const livingShown = livingOn || checked.length > 0 || trustByRow.size > 0;
+  // The property filters offer the keys and values of the rows loaded, and show with Hide
+  // replaced once a row has a property or a replacement, or one is on.
+  const values = useMemo(() => propertyValues(rows ?? []), [rows]);
+  const propertiesShown =
+    propertyFiltered(living) || Object.keys(values).length > 0 || !!rows?.some((r) => r.replaced_by);
   // Why a row's writes are unavailable: the place shown's reason, or, for a row of another
   // place, that place's role (a viewer of a collection; the server decides the rest).
   const reasonFor = useCallback(
@@ -1665,10 +1682,11 @@ export function Documents() {
       toggle: toggleRow,
       tag: (t) => setQuery((cur) => toggleQueryToken(cur, `tag:${t}`)),
       openPlace: (p) => goTo(p),
+      openDocument: openPassage,
       dragStart: (r, key, e) => handlers.current.startDrag(r, key, e),
       dragEnd: endDrag,
     }),
-    [toggleRow, goTo, endDrag],
+    [toggleRow, goTo, endDrag, openPassage],
   );
   // Each place's line on a row, once per place, so a memoised row keeps its props.
   const whereOf = useMemo(() => {
@@ -2208,6 +2226,9 @@ export function Documents() {
         {datesButton("inline-flex shrink-0")}
       </div>
       {!emptyLibrary && !resolving && livingShown && <LivingFilters filter={living} onChange={setLiving} />}
+      {!emptyLibrary && !resolving && propertiesShown && (
+        <LibraryPropertyFilters filter={living} values={values} onChange={(f) => setLiving({ ...living, ...f })} />
+      )}
       {scopeLine}
       {readNotes}
       {/* Folding hides only a field with nothing to say: a time in force keeps its field, its
@@ -2533,6 +2554,9 @@ export function Documents() {
               </>
             )}
             <TagList tags={previewEntry?.tags || []} max={4} />
+            {!pastPanel && (
+              <ReplacedByBadge replacedBy={previewDoc?.replaced_by} pageNs={previewNs} onOpen={openPassage} />
+            )}
           </div>
           {previewEntry && (
             // On a phone the buttons wrap under the details; wider, they stay at the right.
@@ -2552,6 +2576,14 @@ export function Documents() {
                   Edit content
                 </Button>
               </Unavailable>
+              {/* A server that serves no replaces has no list to edit. */}
+              {!pastPanel && previewDoc?.found && previewDoc.replaces && (
+                <Unavailable reason={previewReason}>
+                  <Button type="secondary" htmlType="button" onClick={() => setLinkingReplaced(true)}>
+                    {docsText("ui.links.replaces")}
+                  </Button>
+                </Unavailable>
+              )}
               <AskAboutThis
                 what="document"
                 // A collection's document is not in the namespace the answer reads: said by title.
@@ -2571,6 +2603,24 @@ export function Documents() {
                   closePreview();
                 }}
               />
+              {/* At a record time nothing is offered until the document of that time is on
+                  screen: the dialog's own read would name today's revision. */}
+              {(!then || previewDoc?.found) && (
+                <ReportProblemButton
+                  place={placeOf(previewEntry)}
+                  target={{ kind: "document", uri: previewEntry.source_uri }}
+                  name={previewEntry.title || previewEntry.original_filename || previewEntry.source_uri}
+                  read={{
+                    // The copy and the revision the preview read; neither while it holds none,
+                    // and the dialog then reads the document itself.
+                    write: {
+                      kind: "document",
+                      docId: previewDoc?.found ? (previewDoc.doc_id ?? "") : "",
+                      revision: previewDoc?.found ? (previewDoc.revision ?? 0) : 0,
+                    },
+                  }}
+                />
+              )}
               <Tip
                 content={
                   hasOriginalFile(previewEntry) ? "Download the original file" : "Save the stored text as Markdown"
@@ -2708,6 +2758,7 @@ export function Documents() {
               writeReason={writerReason(previewNs)}
               onUpload={() => replaceFromPreview(previewEntry)}
               onReplace={() => replaceFromPreview(previewEntry, previewDoc.content ?? "")}
+              onOpenSource={openPassage}
               onConfirmed={reopenPreview}
               onReload={reopenPreview}
             />
@@ -2776,10 +2827,29 @@ export function Documents() {
                 revision={previewDoc.revision ?? 0}
                 writeReason={writerReason(previewNs)}
                 onReload={reopenPreview}
+                derivedFrom={previewDoc.derived_from}
+                properties={previewDoc.properties}
+                onOpen={openPassage}
               />
             </Suspense>
           )}
         </div>
+        {linkingReplaced && previewEntry && previewDoc?.replaces && (
+          <Suspense fallback={null}>
+            <ReplacesDialog
+              onOpenChange={setLinkingReplaced}
+              place={placeOf(previewEntry)}
+              sourceUri={previewEntry.source_uri}
+              revision={previewDoc.revision ?? 0}
+              replaces={previewDoc.replaces}
+              onSaved={reopenPreview}
+              onReload={() => {
+                setLinkingReplaced(false);
+                reopenPreview();
+              }}
+            />
+          </Suspense>
+        )}
         {previewEntry && (
           <DocumentRevisions
             key={`${placeOf(previewEntry).namespace}/${previewEntry.source_uri}`}
@@ -2838,6 +2908,8 @@ interface DocRowActions {
   tag: (tag: string) => void;
   /** Open a place: a collection, or null for the header's namespace. */
   openPlace: (place: string | null) => void;
+  /** Open another document, by its address and namespace. */
+  openDocument: OpenDocument;
   /** A drag of the row (by its key) onto the tree starts, or ends. */
   dragStart: (r: KnowledgeEntry, key: string, e: DragEvent) => void;
   dragEnd: () => void;
@@ -3089,6 +3161,12 @@ const DocRow = memo(function DocRow({
         )}
       </button>
       <TrustLine parts={trust} className="mt-1" />
+      <ReplacedByBadge
+        replacedBy={r.replaced_by}
+        pageNs={r.namespace ?? ""}
+        onOpen={actions.openDocument}
+        className="list-row-control mt-1 block w-fit"
+      />
       {/* Where it lives, a link to that place, on a list of several places. */}
       {where && (
         <span className="mt-1 flex min-w-0 items-center gap-1 text-xs text-text-muted">

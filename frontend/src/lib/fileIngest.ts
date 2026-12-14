@@ -151,8 +151,8 @@ export type IngestPhase = "upload" | "queue" | "follow";
 
 /**
  * Upload `file`, ingest it and follow the job until it ends, calling `onStep` with each
- * line to show and the phase it is in, and `onQueued` with the job's id once it is
- * queued. Answers the job's last status. `signal` stops the upload (which it alone
+ * line to show and the phase it is in, and `onQueued` with the job's id and the fields
+ * the server ignored once it is queued. Answers the job's last status. `signal` stops the upload (which it alone
  * bounds, so a large file is not cut off) and the following; each poll keeps the default
  * request bound. The job itself goes on on the server.
  */
@@ -163,7 +163,8 @@ export async function ingestFile(
   onStep: (line: string, phase: IngestPhase) => void,
   opts: {
     signal?: AbortSignal;
-    onQueued?: (ingestionId: string) => void;
+    /** `ignored` names the fields the ingest call's answer says the server did not read. */
+    onQueued?: (ingestionId: string, ignored: string[]) => void;
     /** Wraps the upload and the ingest call, to send each again when the server allows. */
     retry?: <T>(step: () => Promise<T>) => Promise<T>;
     /** Wraps each poll of the job, to wait out a refusal the server lets pass soon. */
@@ -178,7 +179,7 @@ export async function ingestFile(
   signal?.throwIfAborted(); // cancelled while the bytes went: nothing is queued
   onStep("Queuing…", "queue");
   const job = await retry(() => ingestKnowledge(id, { ...fields, upload_id: up.upload_id }));
-  opts.onQueued?.(job.ingestion_id);
+  opts.onQueued?.(job.ingestion_id, job.ignored_args ?? []);
   let missed = 0;
   for (;;) {
     signal?.throwIfAborted();
