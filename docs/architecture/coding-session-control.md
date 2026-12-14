@@ -501,21 +501,24 @@ all land, and the marks of other restaters run at once. A mark waits for all its
 within one of the lock's waits, each lock for what the ones before it left. A row whose
 lock is not taken in that time is left out of the mark, the probe's other rows are
 flagged, and the rows left out are logged and recorded as a `restates.mark` drop
-(`lock_busy`).
+(`lock_busy`). Under the Postgres authority the lock is the process's alone: a write on
+another replica orders against the mark at the commit, which writes the mark only over
+the heads it read, and a mark refused there is recorded as a drop (`failed`).
 
 **Cost.** A replacement that probes adds one text to its embed request and, before it
 answers, the head read (two statements) and the peer read (two or three), run together.
 When a row is flagged, the mark after the response adds each flagged row's key write
-lock (three statements, taken one after another), the guarded write of the flagged rows
-(about fifteen statements, one insert) and one audit row. Under `append_only` a point
-write still adds the replaced text to its embed request, since it reads the policy
-beside that request, and probes nothing; a batch reads its namespace row before its
-embed request and adds none. `memory.update_by_id` runs the probe's reads beside
-same-key supersession (`update._supersede_and_probe`), and `memory.set` beside its
-projections and chunks. A batch probes at most its conflict-check cap of revisions and
-other-session retirements together, `LOOM_BULK_CONFLICT_CHECK_CONCURRENCY` at a time,
-after the settlement of its own verdicts, which can write the same rows. The retired
-rows' texts take one more embed request after the insert.
+lock (taken one after another; three statements each under the ClickHouse authority,
+none under Postgres), the guarded write of the flagged rows (about fifteen statements,
+one insert) and one audit row. Under `append_only` a point write still adds the replaced
+text to its embed request, since it reads the policy beside that request, and probes
+nothing; a batch reads its namespace row before its embed request and adds none.
+`memory.update_by_id` runs the probe's reads beside same-key supersession
+(`update._supersede_and_probe`), and `memory.set` beside its projections and chunks. A
+batch probes at most its conflict-check cap of revisions and other-session retirements
+together, `LOOM_BULK_CONFLICT_CHECK_CONCURRENCY` at a time, after the settlement of its
+own verdicts, which can write the same rows. The retired rows' texts take one more embed
+request after the insert.
 
 **Failure.** The probe never raises: a failed read leaves the rows unflagged and the
 write's answer as it was, and the response's `degraded` names `restates_unflagged`. A

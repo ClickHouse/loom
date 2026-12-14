@@ -643,13 +643,14 @@ sequenceDiagram
      503 `ADMISSION_CONTENDED`;
    - with these rechecks, the compare-and-set orders a conditional `memory.set`, a pin and
      a `memory.delete_version` (its tombstone, and a row it copies back above it only over
-     that tombstone) against the other writes of the key. They also hold the key's lock,
-     which an older build relies on during a rolling upgrade ([rolling-upgrade rule
+     that tombstone) against the other writes of the key. A writer that takes the key's
+     write lock holds it in its own process alone: none takes a Keeper lease for its key,
+     and the head's row lock orders the writes of two replicas ([rolling-upgrade rule
      151](rolling-upgrades.md#the-rules)). A key with no head has no row to lock, and its
      writers are ordered by the namespace's generation row, which a write takes only at
      the generation its commit judged (below). A delete of `memory.apply` is a
      `memory.delete` held to the version the call resolved: the recheck is its whole
-     check, so it takes no key lease and owes no `memory.delete_version` check;
+     check, so it takes no key lock and owes no `memory.delete_version` check;
    - before that recheck, the rows are admitted over the locked heads
      (`admission.admit`): the pending-content permit, then the namespace's review rule
      read before the transaction, which refuses new shared content from a writer who is

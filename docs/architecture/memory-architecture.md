@@ -373,11 +373,13 @@ memory.set, memory.pin, memory.delete, Undo and erasure requests):
   A pin (`memory.pin`) and an unpin hold the key's lock from their read to their insert,
   as an Undo and a conditional write do, so a pin racing a retirement lands after it,
   and its row and vector are both served. Like an Undo, a pin answers 409 while another
-  write holds the key and 503 while the lease store (Keeper) does not answer; retry it.
-  Under the Postgres authority a `memory.set` with `if_match_sha256`, and a pin that
-  changes the value or adds the pin, also commit only over the very head they read, so
-  one that another write overtook starts over; a pin that restates a pinned row commits
-  over the same value and pin ([storage authority](storage-authority.md#the-write-path)).
+  write holds the key and, under the ClickHouse authority, 503 while the lease store
+  (Keeper) does not answer; retry it. Under the Postgres authority the key's lock is the
+  writer's process's alone, and every write that takes it commits only over the very
+  head it read: a `memory.set` with `if_match_sha256`, and a pin that changes the value
+  or adds the pin, that another write overtook starts over, a pin that restates a pinned
+  row commits over the same value and pin, and any other such write answers 503
+  `ADMISSION_CONTENDED` ([storage authority](storage-authority.md#the-write-path)).
 - Every retirement has a `memory.auto_supersede` record and can be undone.
 - With the default thresholds, nothing is retired below 0.98, flagged below 0.95, or
   cleared below 0.90.

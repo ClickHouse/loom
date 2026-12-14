@@ -1016,22 +1016,54 @@ def _live_unpinned(row: Any) -> bool:
 
 
 @pytest.fixture
-async def in_process(process_ch: None, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[None]:
-    """Writes run in this process against the server's stores, with the key lock off: the
-    commit alone orders them, as between this build and one that takes no lock
-    (rolling-upgrades rule 151). The pool closes after."""
+async def replica(process_ch: None) -> AsyncIterator[None]:
+    """Writes run in this process against the server's stores, as a replica beside the
+    server: the key lock it takes is its own. The pool closes after."""
     from server.core import pg
     from server.memory.app import after_write
-    from server.memory.store import key_write_lock
 
-    monkeypatch.setattr(
-        key_write_lock.key_write_locks, "hold", lambda *args: contextlib.nullcontext()
-    )
     try:
         yield
     finally:
         await after_write.drain(timeout_s=60)
         await pg.close_pool()
+
+
+@pytest.fixture
+def in_process(monkeypatch: pytest.MonkeyPatch, replica: None) -> None:
+    """`replica`, with the key lock off: the commit alone orders this process's writes, as
+    it orders the writes of two replicas, which share no key lock under Postgres
+    (rolling-upgrades rule 151)."""
+    from server.memory.store import key_write_lock
+
+    monkeypatch.setattr(
+        key_write_lock.key_write_locks, "hold", lambda *args: contextlib.nullcontext()
+    )
+
+
+@pytest.mark.usefixtures("replica")
+async def test_a_write_held_at_its_commit_keeps_no_other_replica_from_the_key(
+    call: Any, pg_conn: Any, org: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A conditional write takes no key lease, so the server, another replica, pins the key
+    while this process holds the write at its commit, key lock and all; a lease would keep
+    the pin waiting until it answered 409. The write then finds the pin's head, starts over
+    and is refused."""
+    from server.core.hashing import sha256_value
+    from server.memory.app.write import handle_memory_set
+
+    ns = f"pg-{uuid.uuid4().hex[:8]}"
+    first = await handle_memory_set(_in(org, ns, "the deploy window is friday"))
+    write = handle_memory_set(
+        _in(org, ns, "release trains leave hourly", if_match_sha256=first.content_sha256)
+    )
+    pin = call("memory.pin", _set(ns, "k", "the deploy window is monday"))
+    wrote, pinned = await _race(_pause_commit(monkeypatch, _live_unpinned), write, pin)
+    assert pinned.status_code == 200, pinned.text
+    assert wrote == "PINNED_CONFLICT", wrote
+    head = await _head(pg_conn, org, ns, "k")
+    monday = sha256_value("the deploy window is monday")
+    assert (head["content_sha256"], head["pinned"]) == (monday, "1")
 
 
 @pytest.mark.usefixtures("in_process")
