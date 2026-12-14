@@ -29,8 +29,11 @@ import { PHONE_QUERY, useMedia } from "../lib/useMedia";
 import { PLACE_PICKER_LABEL } from "../lib/useTreeFocusHandoff";
 import { invalidateSharedCollections, onCollectionsChanged } from "../lib/collectionPlaces";
 import { ALL_DOCUMENTS } from "../lib/libraryPlace";
-import { needsRole } from "../lib/namespaceRole";
+import { needsRole, NO_NAMESPACE_PICKED } from "../lib/namespaceRole";
 import { docsText } from "../lib/docsText";
+import { useStore } from "../lib/state";
+import { REGRESSION_SUITES } from "../lib/suiteCaseWords";
+import { suitesQuery } from "../lib/suitesPlace";
 
 const CollectionBudgetDialog = lazy(() =>
   import("../flows/CollectionBudgetDialog").then((m) => ({ default: m.CollectionBudgetDialog })),
@@ -270,6 +273,10 @@ export function LibraryCollections({
   onTakeUp?: (c: CollectionEntry) => void;
 }) {
   const all = place === ALL_DOCUMENTS;
+  const navigate = useStore((s) => s.navigate);
+  // The namespace the header picked: the `namespace` prop is also null on a code or a
+  // tracker namespace, where the Regression suites page opens.
+  const picked = useStore((s) => s.identity?.namespace);
   const [moving, setMoving] = useState<CollectionEntry | null>(null);
   const [budgeting, setBudgeting] = useState<CollectionEntry | null>(null);
   const { rows, error } = collections;
@@ -369,6 +376,19 @@ export function LibraryCollections({
       icon: "pie-chart",
       reason: collection.role === "admin" ? null : needsRole("admin", collectionTitle(collection)),
       onSelect: () => setBudgeting(collection),
+    });
+    // A shared collection's suites open from here: the sidebar's entry opens the picked
+    // namespace's. The page needs a namespace picked, as every page of the sidebar does.
+    items.push({
+      label: REGRESSION_SUITES,
+      icon: "double-check",
+      reason:
+        collection.role !== "admin"
+          ? needsRole("admin", collectionTitle(collection))
+          : picked
+            ? null
+            : NO_NAMESPACE_PICKED,
+      onSelect: () => navigate("admin:suites", { query: suitesQuery(collection.namespace) }),
     });
     if (collection.role === "admin") {
       items.push({ label: "Move…", icon: "arrow-right", onSelect: () => setMoving(collection) });

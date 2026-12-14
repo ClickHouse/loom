@@ -245,7 +245,8 @@ async def _retire(cfg: Any, uri: str) -> bool:
     try:
         with _as_pipeline():
             out = await writes.handle_knowledge_delete(
-                KnowledgeDeleteInput(org=cfg.org, namespace=cfg.namespace, source_uri=uri)
+                KnowledgeDeleteInput(org=cfg.org, namespace=cfg.namespace, source_uri=uri),
+                review_route="internal:repo-documents",
             )
         deleted = out.deleted
     except PublicationPending:  # the delete is committed; the delivery worker publishes it

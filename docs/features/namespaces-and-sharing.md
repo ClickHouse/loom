@@ -98,6 +98,10 @@ out, and the answer carries the stored rules in `document_rules`, which `namespa
 serves too: the repository's name only to a caller who reads it, and the reference as
 the administrator wrote it to every member.
 
+`protected_prefixes` lists the address prefixes under which agents may not change a
+document ([protected prefixes](living-documents.md#protected-prefixes)); only a person
+sets it, over HTTP, and the list replaces the stored one.
+
 `namespace.delete` (admin) marks the row inactive; it does not touch the data. To remove
 the data, run an erasure first
 (`erasure.request(scope_type="namespace")`, see

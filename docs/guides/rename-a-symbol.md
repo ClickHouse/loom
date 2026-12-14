@@ -33,9 +33,11 @@ answers `ambiguous` with their `candidates`, and nothing is renamed.
 
 An agent with the coding toolset calls `loom_code_rename_plan` with `name` (or
 `symbol_id`), `new_name` and `changed_paths`: the files that differ from `as_of` in its
-checkout. The plan never edits those files and lists their sites as
-`changed_since_index`. The reply's `verdict` says what to do next, `unresolved` lists the
-sites the diff leaves out, and `next_steps` gives one step for each cause.
+checkout. Under Claude Code and Codex, the Loom plugin's code hook adds them to the call
+([a rename plan's changed files](../features/integrations/claude-code.md#a-rename-plans-changed-files)).
+The plan never edits those files and lists their sites as `changed_since_index`. The
+reply's `verdict` says what to do next, `unresolved` lists the sites the diff leaves out,
+and `next_steps` gives one step for each cause.
 
 To apply the plan, the agent runs the reply's `patch_command` in its shell. That line
 runs `loom rename-plan` with the plan's symbol id and pipes the whole diff, every page,

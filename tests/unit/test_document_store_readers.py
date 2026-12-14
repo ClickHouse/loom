@@ -72,6 +72,7 @@ READS: dict[str, frozenset[str]] = {
             "document_heads",
             "get_many_by_uris",
             "get_one",
+            "holds_protected",
             "known_uris",
             "list_rows_at",
             "list_with_chunk_counts",
@@ -79,6 +80,8 @@ READS: dict[str, frozenset[str]] = {
             "ordinary_live_source_uris",
             "owner_rows_at",
             "page_documents",
+            "protected_in",
+            "protections",
             "publication_may_land",
             "publications_owed",
             "reconcile_page",
@@ -310,6 +313,10 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     # the hook slices one section of a row its `covering_rows` built from a page `page_rows` read
     "knowledge.app.covering._section_text": ("inner", "knowledge.app.covering.hook_documents"),
     "knowledge.app.datasets._switch": "writer",
+    "knowledge.app.document_rules.judge_scope_change": "writer",
+    # a write's review of the documents its `replaces` names, which `link_targets` served
+    "knowledge.app.document_rules._protections": "writer",
+    "knowledge.app.document_rules.rules_note": "count",
     "knowledge.app.document_gate.admit": "writer",
     "knowledge.app.document_reads._ordinary_rows": (
         "inner",
@@ -352,6 +359,7 @@ EXEMPT: dict[str, str | tuple[str, ...]] = {
     "knowledge.app.move._claimed": "writer",
     "knowledge.app.move._copy": "writer",
     "knowledge.app.move._head_is": "writer",
+    "knowledge.app.move._judge_move": "writer",
     "knowledge.app.move._move": "writer",
     "knowledge.app.move._serves": "writer",
     "knowledge.app.move.handle_knowledge_move": "writer",

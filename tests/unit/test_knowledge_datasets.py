@@ -450,6 +450,8 @@ def stores(monkeypatch: pytest.MonkeyPatch) -> Stores:
         return SimpleNamespace(
             version=s.doc_version, revision=3, format="csv", agent="a", user_id="u",
             session_id="-", actor="user:u", source_class="imported", doc_id="doc-1",
+            source_uri=uri, tags=[], metadata="{}", ingestion_id="i-1", superseded_at=None,
+            protected_by="", protected_at=None,
         )  # fmt: skip
 
     async def at_version(

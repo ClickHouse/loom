@@ -393,8 +393,9 @@ P_KEPT: tuple[Kept, ...] = (
         ],
         _CH_ROWS,
     ),
-    # The namespace's anchor rules, read by a parse.
-    *_kept(("knowledge.add",), ["final:document_rules"], _CH_FINAL),
+    # The namespace's anchor rules, read by a parse, and the review rules a read words
+    # protection from: a reader's read of the rules is not sequential.
+    *_kept(("knowledge.add", "knowledge.get"), ["final:document_rules"], _CH_FINAL),
     # The open marks, parse records and edges of the documents a read serves.
     *_kept(
         ("knowledge.search", "knowledge.get"),
