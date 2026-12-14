@@ -7145,9 +7145,8 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # (≤400 lines, 5 s cap, cached 10 min) beside one rev-list and two
     # ledger reads, gathered; optional bounded tracker reads
     "code.blame_range": 6000,
-    # Three ClickHouse reads (~3 s over 330k functions), then up to four embeddings a
-    # probe, 16 in flight: sized for the default `code_calibrate_probes` (200); a
-    # deployment that raises it raises this with `latency_budget_overrides`.
+    # Three ClickHouse reads (~3 s over 330k functions) and the sampling; the probes'
+    # embedding calls are provider waits, which the budget does not judge
     "code.calibrate": 30000,
     "code.callees": 400,
     "code.callers": 400,

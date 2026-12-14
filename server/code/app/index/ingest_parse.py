@@ -10,10 +10,6 @@ from typing import Any
 from server.code.app.index.denylist import Denylist, default_denylist
 from server.code.app.index.ingest_stats import error_text
 from server.code.domain.extract.bounded_parse import LockGaveUp, ParseTimeout, ran_here
-from server.code.domain.extract.lane_units import (
-    LANE_UNIT_LANGS,  # noqa: F401 -- kept importable here
-)
-from server.code.domain.extract.lane_units import lane_module as _lane_module  # noqa: F401
 from server.code.domain.extract.lang_detect import (
     SHELL,
     detect_by_extension,

@@ -439,7 +439,8 @@ def _routes(path: str) -> Callable[[str], object]:
     parsed: dict[str, object] = {}
 
     def walk(text: str) -> object:
-        from server.code.app.index.ingest_parse import _lane_module, parse_for_ingest
+        from server.code.app.index.ingest_parse import parse_for_ingest
+        from server.code.domain.extract.lane_units import lane_module as _lane_module
         from server.settings import settings
 
         if text not in parsed:
