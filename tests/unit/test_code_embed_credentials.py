@@ -6,6 +6,7 @@ from __future__ import annotations
 import asyncio
 
 import httpx
+import pytest
 
 from server.cli.code_backfill import _refused_credential
 from server.code.app.index import ingest
@@ -55,41 +56,52 @@ def _gemini_compatible_bad_key() -> httpx.HTTPStatusError:
     )
 
 
-def test_geminis_400_for_a_bad_key_is_a_refused_key_and_another_400_is_not() -> None:
+def _google_400(error: dict[str, object]) -> httpx.HTTPStatusError:
+    request = httpx.Request("POST", "https://provider.test/v1/embeddings")
+    response = httpx.Response(400, request=request, json={"error": error})
+    return httpx.HTTPStatusError("400", request=request, response=response)
+
+
+_ARGUMENT = {"code": 400, "status": "INVALID_ARGUMENT"}
+_KEY = "HTTP 400 API_KEY_INVALID"
+
+
+@pytest.mark.parametrize(
+    ("error", "label"),
+    [
+        pytest.param(_gemini_bad_key(), _KEY, id="native"),
+        pytest.param(_gemini_compatible_bad_key(), _KEY, id="compatible"),
+        # the native API's words for an expired key, should the compatible endpoint pass them on
+        pytest.param(
+            _google_400({**_ARGUMENT, "message": "API key expired. Please renew the API key."}),
+            _KEY,
+            id="expired",
+        ),
+        pytest.param(
+            _google_400({"code": "context_length_exceeded", "message": "too long"}),
+            "",
+            id="too-long",
+        ),
+        pytest.param(
+            _google_400({"code": 400, "details": [{"reason": "API_KEY_SERVICE_BLOCKED_X"}]}),
+            "",
+            id="another-reason",
+        ),
+        pytest.param(_google_400({**_ARGUMENT, "message": "Invalid input"}), "", id="argument"),
+        # a message about an input that names a key, not about the key
+        pytest.param(
+            _google_400({**_ARGUMENT, "message": "Invalid value at 'input': API key"}),
+            "",
+            id="quoted-key",
+        ),
+    ],
+)
+def test_geminis_400_for_a_bad_key_is_a_refused_key_and_another_400_is_not(
+    error: httpx.HTTPStatusError, label: str
+) -> None:
     from server.clients._http_errors import refused_credentials, refused_key
 
-    for refused in (_gemini_bad_key(), _gemini_compatible_bad_key()):
-        assert refused_credentials(refused) == "HTTP 400 API_KEY_INVALID"
-        assert refused_key(refused) == "HTTP 400 API_KEY_INVALID"
-    request = httpx.Request("POST", "https://provider.test/v1/embeddings")
-    too_long = {"error": {"code": "context_length_exceeded", "message": "too long"}}
-    other = httpx.HTTPStatusError(
-        "400", request=request, response=httpx.Response(400, request=request, json=too_long)
-    )
-    assert refused_credentials(other) == refused_key(other) == ""
-    quota = {"error": {"code": 400, "details": [{"reason": "API_KEY_SERVICE_BLOCKED_X"}]}}
-    google_other = httpx.HTTPStatusError(
-        "400", request=request, response=httpx.Response(400, request=request, json=quota)
-    )
-    assert refused_credentials(google_other) == ""  # another reason, and no key message
-    argument = {"error": {"code": 400, "message": "Invalid input", "status": "INVALID_ARGUMENT"}}
-    invalid_input = httpx.HTTPStatusError(
-        "400", request=request, response=httpx.Response(400, request=request, json=argument)
-    )
-    assert refused_credentials(invalid_input) == ""  # an argument the key did not cause
-    # the native API's word for an expired key, should the compatible endpoint pass it on
-    expired = {
-        "error": {**argument["error"], "message": "API key expired. Please renew the API key."}
-    }
-    renew = httpx.HTTPStatusError(
-        "400", request=request, response=httpx.Response(400, request=request, json=expired)
-    )
-    assert refused_credentials(renew) == "HTTP 400 API_KEY_INVALID"
-    quoted = {"error": {**argument["error"], "message": "Invalid value at 'input': API key"}}
-    quoting = httpx.HTTPStatusError(
-        "400", request=request, response=httpx.Response(400, request=request, json=quoted)
-    )
-    assert refused_credentials(quoting) == ""  # a message about an input, not the key
+    assert refused_credentials(error) == refused_key(error) == label
 
 
 class _Refusing:

@@ -12,7 +12,7 @@ from typing import Literal
 
 import httpx
 
-from server.clients._http_errors import provider_error_code
+from server.clients._http_errors import provider_error_code, refused_credentials
 from server.core.errors import GatewayRequiredError
 from server.core.llm_provider import provider_of
 from server.core.schema.vector_codec_ddl import codable
@@ -140,7 +140,8 @@ async def _check(
         # The body's error code only: its message can quote part of the key.
         code = provider_error_code(exc)
         check.detail = f"HTTP {status} ({code})" if code else f"HTTP {status}"
-        if status in (401, 403):
+        # Gemini refuses a key with a 400, which names the key in its body
+        if status in (401, 403) or (status == 400 and refused_credentials(exc)):
             check.code = "invalid_credentials"
         elif status == 404:
             check.code = "model_unavailable"
