@@ -649,7 +649,9 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   one, run a failed one with `loom erasure-re-verify --resume` until it completes, then
   stop the deployment and export again. The file holds every refusal fingerprint, the
   tombstone of each delete, clear and blacklist sweep, an earlier apply's included at the
-  version of the last delete of its key it carried, each redaction, the live blacklist
+  version of the last delete of its key it carried, and for a `memory.delete_version` the
+  version it checked: the apply removes no later version, since a write that call did not
+  see was written again above its tombstone. It holds each redaction, the live blacklist
   patterns, the completed erasures of the ledger's last 89 days and the grant
   revocations, each with its time. A session's erasure is read from the audit row of its
   completion once the ledger, which keeps a session saga's rows for 6 days, no longer holds
@@ -658,12 +660,15 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   fails when the write fails
   ([one session](../features/memory/retention-and-erasure.md#one-session)). The export also
   refuses while the ledger no longer holds a session saga that wrote its `erasure.started`
-  row and no `erasure.completed` row of its session follows: one whose receipt failed until
-  the recovery worker abandoned it, one the ledger dropped unfinished, or a request that
-  failed after the row, as long as the audit log keeps the row; a request for it again also
-  removes the turns written to the session since. It names each, with its org's state when
-  the org is suspended: start the deployment, resume a suspended org, send `erasure.request`
-  for the session until it completes, then stop the deployment and export again. A session
+  row and that no receipt closes: one whose receipt failed until the recovery worker
+  abandoned it, one the ledger dropped unfinished, or a request that failed after the row,
+  as long as the audit log keeps the row. Its own `erasure.completed` row closes it, and so
+  does another request's of the session from 7 days after the start on, once the saga
+  deletes no more: one before then may be followed by the saga's resumed deletes. A
+  request for it again also removes the turns written to the session since. It names each,
+  with its org's state when the org is suspended and the time from which a receipt closes
+  it: start the deployment, resume a suspended org, send `erasure.request` for the session
+  until it completes from that time on, then stop the deployment and export again. A session
   saga deletes for up to 7 days after its request, so the file holds session erasures from
   7 days after the audit log's retention bound (`sessions_from`): one whose start row the
   retention dropped may have deleted until then. The retention is the one the audit log's
@@ -675,7 +680,14 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   7-day retention raised to 30 holds the rows of the 7 days before the export at first,
   and from the landing once 7 days have passed. A change with no
   `landed` row yet counts as landing at the export, and one the rows do not explain,
-  such as a TTL set by hand, from the time a pass or the export found it.
+  such as a TTL set by hand, from the time a pass or the export found it. The rows leave
+  with the log's TTL too: a pass writes a `landed` row again once half the retention has
+  passed since the last one, and with no `landed` or `seen` row left, as after a pass that
+  stopped between its ALTER and its `landed` row and no pass for longer than the shorter
+  retention, the bound is the export, until a pass writes a `seen` row and the bound is
+  that row. The first pass of a deployment writes one, which proves nothing before it, so
+  for 7 days after it the apply refuses every point unless `--past-erasure-window` is
+  passed.
   The export refuses an audit log TTL Loom does not compose. At a retention of 7 days or
   less, and for 7 days after one of 7 days or less was lengthened, `sessions_from` is at
   or after the export: the apply refuses every point unless

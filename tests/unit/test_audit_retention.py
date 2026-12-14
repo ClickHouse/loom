@@ -80,10 +80,29 @@ def test_a_longer_retention_keeps_the_rows_the_shorter_one_wrote_only_to_their_e
     forever = [_issued(landed, 14, 0), _landed(landed, 0, 14)]
     assert audit_retention.kept_from(forever, 0, at) == at - 14 * DAY
     assert audit_retention.kept_from(forever, 0, at + 40 * DAY) == landed
-    # For good from the start, and a lowering from it: no bound from them.
-    assert audit_retention.kept_from([], 0, at) == datetime(1970, 1, 1, tzinfo=UTC)
+    # For good from a first proof, and a lowering from it: no bound from them.
+    first = Note(at - 400 * DAY, SEEN, None, 0)
+    assert audit_retention.kept_from([first], 0, at) == first.at
+    proved = [_landed(at - 400 * DAY, 0, 0)]
+    assert audit_retention.kept_from(proved, 0, at) == datetime(1970, 1, 1, tzinfo=UTC)
     lowering = [_issued(landed, 0, 7), _landed(landed, 7, 7)]
     assert audit_retention.kept_from(lowering, 7, at) == at - 7 * DAY
+
+
+def test_a_record_with_no_proof_left_proves_nothing() -> None:
+    """The record's rows leave with the log's TTL: 7 days, then an ALTER to 30 whose
+    pass stopped before its `landed` row, and its `issued` row left with its part. No row
+    says when the 30 days landed, so the bound is the export's time, whatever the TTL
+    installed, until a pass proves it again; and from that proof on. A proof again of
+    the same days keeps the bound."""
+    at = NOW
+    for installed in (0, 7, 30):
+        assert audit_retention.kept_from([], installed, at) == at
+    seen = [Note(at - DAY, SEEN, None, 30)]
+    assert audit_retention.kept_from(seen, 30, at) == at - DAY
+    assert audit_retention.kept_from(seen, 30, at + 40 * DAY) == at + 10 * DAY
+    again = [*seen, _landed(at + 14 * DAY, 30, 30)]
+    assert audit_retention.kept_from(again, 30, at + 20 * DAY) == at - DAY
 
 
 def test_a_change_holds_the_shortest_retention_any_row_names_since_the_last_proof() -> None:
@@ -357,8 +376,8 @@ async def test_an_alter_that_failed_leaves_its_stretch_open_not_unknown(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """On clickhouse-local, with no row yet: 14 days, and an ALTER to 30 that fails. The
-    TTL still carries the 14 days its `issued` row read, which no `seen` row follows, so
-    the bound is the export less 14 days, not the export."""
+    TTL still carries the 14 days its `issued` row read: the pass proves them, with no
+    proof before, and the bound is the export less 14 days, not the export."""
     _audit_log_alone(monkeypatch)
     ch = KeptCH(tmp_path, ddl("audit_log"), ddl("retention_tables"))
     await ch.execute("ALTER TABLE loom.audit_log MODIFY TTL ts + INTERVAL 14 DAY")
@@ -374,7 +393,8 @@ async def test_an_alter_that_failed_leaves_its_stretch_open_not_unknown(
         _Settings(retention_audit_log_days=30), ch, namespace_overrides=[], leader=True
     )
     rows = await audit_retention.notes(ch)
-    assert [(n.step, n.before, n.after) for n in rows] == [(ISSUED, 14, 30)]
+    steps = [(n.step, n.before, n.after, n.held) for n in rows]
+    assert steps == [(ISSUED, 14, 30, None), (LANDED, None, 14, 14)]
     at = rows[0].at + DAY
     assert audit_retention.kept_from(rows, 14, at) == at - 14 * DAY
 
@@ -403,3 +423,68 @@ async def test_days_two_rows_read_where_nothing_named_them_get_a_seen_row(
         (ISSUED, 14, 30),
         (SEEN, None, 14),
     ]
+
+
+@needs_clickhouse
+@pytest.mark.stamp_clauses  # the real record of the table defaults and of the audit log
+@pytest.mark.asyncio
+async def test_a_pass_proves_the_ttl_again_and_after_its_rows_left(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """On clickhouse-local, through the reconcile pass: a log no change reached gets a
+    first `seen` row, which knows nothing before it, and a `landed` row again once half
+    its retention has passed since the last proof, kept for good never. Raised from 7
+    days to 30 by a pass that stopped before its `landed` row, whose rows then left with
+    their parts: the export proves nothing, and the next pass proves the 30 days from its
+    own time."""
+    from server.observability import audit
+
+    _audit_log_alone(monkeypatch)
+    ch = KeptCH(tmp_path, ddl("audit_log"), ddl("retention_tables"))
+    clock = audit_retention._server_now
+
+    async def run(days: int, later: timedelta = timedelta(0)) -> list[Note]:
+        async def now(c: Any) -> datetime:
+            return await clock(c) + later
+
+        monkeypatch.setattr(audit_retention, "_server_now", now)
+        settings_obj = _Settings(retention_audit_log_days=days)
+        await retention_overrides.apply(settings_obj, ch, namespace_overrides=[], leader=True)
+        return await audit_retention.notes(ch)
+
+    rows = await run(0)
+    assert [(n.step, n.after, n.held) for n in rows] == [(SEEN, 0, None)]
+    assert audit_retention.kept_from(rows, 0, rows[0].at + DAY) == rows[0].at
+    assert len(await run(0, 400 * DAY)) == 1  # kept for good: no row leaves
+    rows = await run(8)
+    assert [(n.step, n.after, n.held) for n in rows[1:]] == [(ISSUED, 8, None), (LANDED, 8, 8)]
+    assert len(await run(8, 4 * DAY - timedelta(minutes=1))) == 3
+    rows = await run(8, 4 * DAY)
+    assert [(n.step, n.after, n.held) for n in rows[3:]] == [(LANDED, 8, 8)]
+
+    # Another store raised from 7 days to 30, its pass stopped before the `landed` row,
+    # and every row of the record left with its part: the export proves nothing.
+    (tmp_path / "raised").mkdir()
+    ch = KeptCH(tmp_path / "raised", ddl("audit_log"), ddl("retention_tables"))
+    assert [n.step for n in await run(7)] == [ISSUED, LANDED]
+    real = audit.emit_strict
+
+    async def landed_fails(event_type: str, **kwargs: Any) -> str:
+        if kwargs["subject"]["step"] == LANDED:
+            raise RuntimeError("the pass stopped")
+        return await real(event_type, **kwargs)
+
+    monkeypatch.setattr(audit, "emit_strict", landed_fails)
+    assert (await run(30))[-1].step == ISSUED
+    monkeypatch.setattr(audit, "emit_strict", real)
+    await ch.execute(
+        "ALTER TABLE loom.audit_log DELETE WHERE event_type = {e:String} "
+        "SETTINGS mutations_sync = 2",
+        params={"e": audit_retention.EVENT},
+    )
+    assert await audit_retention.notes(ch) == []
+    at = datetime.now(UTC) + 15 * DAY
+    assert audit_retention.kept_from([], 30, at) == at
+    rows = await run(30)
+    assert [(n.step, n.after, n.held) for n in rows] == [(SEEN, 30, None)]
+    assert audit_retention.kept_from(rows, 30, at) == rows[0].at

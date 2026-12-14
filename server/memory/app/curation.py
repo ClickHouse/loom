@@ -933,13 +933,15 @@ async def redact_version(
 
     if (copy := await authority_copy.marker()) is not None:
         await authority_copy.forget(copy, org, [target.namespace])
-    return MemoryRedactOutput(
+    out = MemoryRedactOutput(
         redacted=True,
         redacted_at=now,
         cache_rows_deleted=cache_rows,
         precedent_rows_deleted=precedent_rows,
         records_deleted=records,
     )
+    out._copies = tuple(copies)
+    return out
 
 
 async def _purge_decision_records(

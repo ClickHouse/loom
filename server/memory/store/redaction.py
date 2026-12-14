@@ -509,6 +509,23 @@ async def profile_keys_built_from(
     return rows
 
 
+async def profile_versions_built_from(
+    org: str, namespace: str, user_id: str, memory_id: str, *, ch: _CHClient | None = None
+) -> list[tuple[str, int]]:
+    """The (memory id, version) of each of the user's profile versions built from
+    `memory_id`, redacted or not, in ClickHouse: the ones a redaction of the memory
+    scrubs the derived rows of (`redact_versions`)."""
+    ch = ch or _default_client()
+    rows = await ch.query_all(
+        f"""
+        SELECT DISTINCT toString(memory_id) AS mid, version FROM loom.memory_versions
+        WHERE org = {{org:String}} AND {_BUILT_FROM}
+        """,
+        params={"org": org, "ns": namespace, "u": user_id, "mid": memory_id},
+    )
+    return [(str(r["mid"]), int(r["version"])) for r in rows]
+
+
 async def _live_texts(
     ch: _CHClient, org: str, ns: str, agent: str, user_id: str, session_id: str, key: str
 ) -> tuple[list[str], list[str]]:

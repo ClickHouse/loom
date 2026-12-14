@@ -111,6 +111,26 @@ class _Org:
         return {(h["user_id"], h["memory_key"]) for h in hits}
 
 
+async def _proved(store: Any, at: datetime) -> None:
+    """A `seen` row of the audit log's record at `at`, as the reconcile pass's first one
+    is written: a proof of the TTL it installed, and nothing before."""
+    from server.observability import audit
+    from server.storage import audit_retention
+
+    days = await audit_retention.installed_days(store)
+    assert days is not None
+    subject = {"table": audit_retention.TABLE, "step": audit_retention.SEEN, "after_days": days}
+    await audit.emit_strict(
+        audit_retention.EVENT,
+        org="-",
+        namespace="-",
+        actor=audit_retention.ACTOR,
+        subject={**subject, "held_days": None},
+        ts=at,
+        ch=store,
+    )
+
+
 def _rows(ch_sync: Any, org: str, table: str) -> Any:
     return ch_sync.query(
         f"SELECT * FROM loom.{table} WHERE org = {{o:String}}",
@@ -266,12 +286,16 @@ async def test_a_restore_keeps_the_removals_made_after_the_backup(
     )
     listed = (await o.call("blacklist.list", {}))["rows"]
     (written,) = [p for p in listed if p["pattern_id"] == added["pattern_id"]]
+    # The reconcile pass, off under test, proved the audit log's TTL when the deployment
+    # began: the record holds the session erasures from then on.
+    await _proved(store, datetime.now(UTC) - timedelta(days=30))
     # Only this org's entries: the store is shared with other tests' erasures.
     record = tmp_path / "carry.jsonl"
     assert await restore_carry.export(store, record, orgs={o.org}) == 0
     header, *entries = [json.loads(line) for line in record.read_text().splitlines()]
     # This build ran alone, writing every session erasure's audit rows strictly.
     assert datetime.fromisoformat(header["receipts_from"]) < point, header
+    assert datetime.fromisoformat(header["sessions_from"]) < point, header
     kinds = [e["kind"] for e in entries]
     assert {"refusal", "memory_delete", "blacklist", "erasure", "grant_revoke"} <= set(kinds)
     (carried_session,) = [e for e in entries if e["kind"] == "erasure" and e["id"] == old_session]

@@ -14,16 +14,22 @@ rows at the server's time, org and namespace `-`:
   its TTL carried and the days it gets. It is not fail-open: the ALTER waits for the next
   pass when the row cannot be written, or when the TTL cannot be read.
 - `landed`, once a pass sees the TTL carry the days of an `issued` row since the last
-  `landed` or `seen` row, or the days that row proved again.
+  `landed` or `seen` row, or the days that row proved again; and again once half the
+  retention has passed since the last proof with no change since.
 - `seen`, once a pass sees the TTL carry days no row since then explains: a change made
-  by hand, or an ALTER of other days that landed after its row's.
+  by hand, an ALTER of other days that landed after its row's, or any days when no row
+  is left.
 
 A `landed` or `seen` row proves the TTL it names. Between two of them the TTL may have
 carried any retention a row in between names, or the one the earlier proved; the later
 row carries the shortest of those (`held_days`, unknown for a `seen` row), since a row
 written under a short retention leaves before the rows written under a longer one.
-`kept_from` reads from them from when the log holds every row. An older build changes
-the TTL with no row, while it runs: its ALTERs land before `receipts_from`.
+`kept_from` reads from them from when the log holds every row. The record's rows leave
+with the log's TTL too, so a record with no proof proves nothing: an `issued` row's
+pass may have stopped before its `landed` row and the row since left with its part.
+Proving the TTL again within half its retention keeps a proof while passes run. An
+older build changes the TTL with no row, while it runs: its ALTERs land before
+`receipts_from`.
 """
 
 from __future__ import annotations
@@ -148,18 +154,24 @@ async def note_issued(ch: Any, days: int) -> None:
 
 async def note_seen(ch: Any) -> None:
     """After a pass's ALTERs: a `landed` row when the TTL carries the days of an `issued`
-    row since the last proof, or those the last proof named again, and a `seen` row when
-    nothing since explains them. None while nothing changed since the last proof, or with
-    no row at all: the pass has made no change."""
+    row since the last proof, or those the last proof named again, or with no proof left
+    the days an `issued` row read, and a `seen` row when nothing since explains them, or
+    no row is left. While nothing changed since the last proof, none until half the
+    retention has passed since it, then a `landed` row: the proof the export reads leaves
+    with the log's TTL too."""
     days = await installed_days(ch)
     if days is None:
         return
     rows = await notes(ch)
     proved, held = _since_proof(rows)
-    if not rows or (not held and days == proved):
-        return
+    if proved is not None and not held and days == proved:
+        due = timedelta(days=days) / 2
+        if not days or await _server_now(ch) - rows[-1].at < due:
+            return
     named = _named(proved, held)
-    if days == proved or days in [n.after for n in held]:
+    # With no proof left, the days the rows since read are all the record knows.
+    proofs = [proved] if proved is not None else _known(proved, held)
+    if days in proofs or days in [n.after for n in held]:
         subject = {"step": LANDED, "after_days": days, "held_days": _shortest([days, *named])}
     elif days in _known(proved, held):
         return  # the TTL a row read before its ALTER, which has not landed: no change
@@ -175,7 +187,7 @@ def kept_from(rows: list[Note], installed: int, at: datetime) -> datetime:
     the latest over the proofs of the proof's time, or `at` less that retention when it
     is earlier. After the last proof, `at` less the shortest of that proof's, the rows
     since and `installed`, or `at` itself when they do not explain `installed`. With no
-    row, the retention's own bound."""
+    proof, `at` itself: the rows that held one may have left with the log's TTL."""
     stretches: list[tuple[datetime, int | None]] = []  # each proof and its stretch's shortest
     proved: int | None = None  # no proof yet
     held: list[Note] = []
@@ -187,7 +199,7 @@ def kept_from(rows: list[Note], installed: int, at: datetime) -> datetime:
         stretches.append((n.at, _shortest(named)))
         proved, held = n.after, []
     named = _named(proved, held)
-    explained = not rows or installed in _known(proved, held)
+    explained = installed in _known(proved, held)
     suffix = _shortest([installed, *named]) if explained else None
     kept = _less(at, suffix)
     for end, shortest in reversed(stretches):
@@ -240,13 +252,18 @@ def _less(at: datetime, days: int | None) -> datetime:
     return at - timedelta(days=days) if days else UNIX_EPOCH
 
 
-async def _write(ch: Any, subject: dict[str, Any]) -> None:
-    from server.observability import audit
-
+async def _server_now(ch: Any) -> datetime:
+    """The server's clock, which the TTL runs on."""
     row = await ch.query_one("SELECT toUnixTimestamp64Milli(now64(3)) AS ms")
     if row is None:
         raise ValueError("the server's clock returned no row")
-    at = UNIX_EPOCH + timedelta(milliseconds=int(row["ms"]))
+    return UNIX_EPOCH + timedelta(milliseconds=int(row["ms"]))
+
+
+async def _write(ch: Any, subject: dict[str, Any]) -> None:
+    from server.observability import audit
+
+    at = await _server_now(ch)
     subject = {"table": TABLE, **subject}
     await audit.emit_strict(
         EVENT, org="-", namespace="-", actor=ACTOR, subject=subject, ts=at, ch=ch

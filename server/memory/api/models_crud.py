@@ -1626,6 +1626,9 @@ class MemoryRedactOutput(BaseModel):
     # The typed records of a decision deleted with the redacted versions they were
     # written with: records, not rows. 0 for any other memory and on a repeat.
     records_deleted: int = 0
+    # Not on the wire: the later versions of the key the call scrubbed with the named one,
+    # which `loom restore-carry` ends with it. A private attribute is no field.
+    _copies: tuple[int, ...] = PrivateAttr(default=())
 
 
 class MemorySweepExpiredInput(BaseModel):

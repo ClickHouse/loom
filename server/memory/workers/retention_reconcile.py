@@ -11,7 +11,8 @@ This worker is the only steady-state writer of table TTLs: it runs in the
 supervisor (leader) process on a timer, and `retention_overrides.apply`
 already skips a table whose TTL is unchanged, so a quiet interval costs one
 `system.tables` read and two format calls per managed table, and a `system.tables` read
-and a read of the audit log's retention record (`audit_retention.note_seen`). A policy
+a read of the audit log's retention record and of the server's clock
+(`audit_retention.note_seen`). A policy
 change made through `namespace.register` is on the tables within
 `retention_reconcile_interval_seconds`.
 """

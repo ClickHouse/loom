@@ -615,7 +615,10 @@ holds each table's recorded default, run times and fold. Before an ALTER that ch
 `loom.audit_log`'s delete retention, the reconcile pass writes an `issued`
 `retention.audit_log_ttl` audit row, and the ALTER waits for the next pass when the row
 fails or the TTL cannot be read. Once a pass sees the TTL carry it, the pass writes a
-`landed` row, and a `seen` row for a TTL no row explains. The store keeps no other
+`landed` row, and a `seen` row for a TTL no row explains or when no row is left. The rows
+leave with the log's TTL too, so a pass writes a `landed` row again once half the
+retention has passed since the last one, and a record with no `landed` or `seen` row
+proves nothing. The store keeps no other
 history of a TTL, and a part keeps the expiry recorded when it was written until a TTL
 merge, or the `MATERIALIZE TTL` of a lowered default, recomputes it: after a longer retention lands, a part written under the shorter
 one may still drop whole at its own expiry (`server/storage/audit_retention.py`).

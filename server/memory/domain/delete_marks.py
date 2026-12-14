@@ -24,11 +24,11 @@ the trace behind it (`carried_trace`), so a rollback to a correction or a restor
 one writes an ordinary row.
 
 `loom restore-carry` stamps the tombstone it writes in a restored copy with the record it
-carries and the version of the delete it carries
-(`restore-carry:<the record's export time>@<version>`): a later apply of the record
-finishes what the tombstone left, and a later export reads the tombstone as that delete
-whatever value and version it keeps. Every other version drops the marker, as it does
-memory.delete_version's.
+carries and the version of the delete it carries, and for a memory.delete_version the
+version it checked (`restore-carry:<the record's export time>@<version>[:<checked>]`): a
+later apply of the record finishes what the tombstone left, and a later export reads the
+tombstone as that delete whatever value and version it keeps. Every other version drops
+the marker, as it does memory.delete_version's.
 
 memory.move keeps a moved row's lineage behind its trace: a line `moved:` and a JSON
 object naming the source row's id and key (`MOVE_MARK`). The upstream rule reads the
@@ -54,20 +54,33 @@ def delete_version_trace(version: int) -> str:
     return f"{DELETE_VERSION_TRACE}{int(version)}"
 
 
-def restore_carry_trace(exported_at: str, version: int) -> str:
+def delete_version_checked(trace: str | None) -> int | None:
+    """The version a memory.delete_version tombstone removed, the one its call checked;
+    None for any other trace."""
+    trace = trace or ""
+    checked = trace.removeprefix(DELETE_VERSION_TRACE)
+    return int(checked) if trace.startswith(DELETE_VERSION_TRACE) and checked.isdigit() else None
+
+
+def restore_carry_trace(exported_at: str, version: int, checked: int | None = None) -> str:
     """The trace of the tombstone an apply of the record exported at `exported_at` writes
-    for the delete of `version`."""
-    return f"{RESTORE_CARRY_TRACE}{exported_at}@{int(version)}"
+    for the delete of `version`, a memory.delete_version of `checked` when given."""
+    carried = f"{int(version)}" if checked is None else f"{int(version)}:{int(checked)}"
+    return f"{RESTORE_CARRY_TRACE}{exported_at}@{carried}"
 
 
-def restore_carry_version(trace: str | None) -> int | None:
-    """The version of the delete a `loom restore-carry` tombstone carries; None for any
-    other trace. An export time holds no `@`."""
+def restore_carry_delete(trace: str | None) -> tuple[int, int | None] | None:
+    """The version of the delete a `loom restore-carry` tombstone carries and, for a
+    memory.delete_version, the version it checked (else None); None for any other trace.
+    An export time holds no `@`."""
     trace = trace or ""
     if not trace.startswith(RESTORE_CARRY_TRACE):
         return None
-    _, sep, version = trace.rpartition("@")
-    return int(version) if sep and version.isdigit() else None
+    _, sep, carried = trace.rpartition("@")
+    version, colon, checked = carried.partition(":")
+    if not sep or not version.isdigit() or (colon and not checked.isdigit()):
+        return None
+    return int(version), int(checked) if colon else None
 
 
 def copy_rule_trace(rule_id: str, revision: int | None = None) -> str:

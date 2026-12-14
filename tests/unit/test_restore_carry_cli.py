@@ -18,6 +18,7 @@ import pytest
 from server.cli import app, restore_carry
 from server.cli._apply import APPLY_HINT
 from server.memory.domain.provenance import cli_actor, pipeline_actor
+from server.storage.audit_retention import LANDED, SEEN
 from tests.unit.ch_fake import Answer, RecordingCH
 
 DEPLOYMENT = "d-1"
@@ -27,6 +28,8 @@ EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 POINT = NOW - timedelta(hours=2)
 BEFORE = POINT - timedelta(minutes=5)
 AFTER = POINT + timedelta(minutes=5)
+# The first reconcile pass's proof of the audit log's TTL, long before the tests' points.
+PROVED = NOW - timedelta(days=400)
 
 
 def _iso(at: datetime) -> str:
@@ -84,16 +87,23 @@ def _instances(
     receipts best effort (a build from migration 205 to 231) `older_build` before `NOW`,
     by default none ever (the epoch), the server's clock, `clock[0]` when it is read
     (`NOW` by default), the audit log's installed TTL, `audit_days` (0 for none) or the
-    clause `audit_ttl`, and the record of its retention changes, `changes` (none by
-    default)."""
+    clause `audit_ttl`, and the record of its retention changes, `changes`: by default
+    the first pass's proof at `PROVED` of a log kept for good, or a pass's proof of the
+    installed days again a day ago."""
     beat = NOW - older_build if older_build is not None else EPOCH
+    if changes is None:  # proved: kept for good since the first pass, else again a day ago
+        changes = (
+            [_change(NOW - timedelta(days=1), LANDED, audit_days, held=audit_days)]
+            if audit_days
+            else [_change(PROVED, SEEN, 0)]
+        )
     server = clock or [NOW]
     ch.on("toUnixTimestamp64Milli(now64(3)) AS ms", lambda *_: [{"ms": _ms(server[0])}])
     ttl = f" TTL ts + toIntervalDay({audit_days})" if audit_days else ""
     ttl = f" TTL {audit_ttl}" if audit_ttl is not None else ttl
     engine = f"MergeTree ORDER BY (org, namespace, event_type, ts){ttl} SETTINGS x = 1"
     ch.on("SELECT engine_full FROM system.tables", [{"engine_full": engine}])
-    ch.on("event_type = {event:String} ORDER BY ts", changes or [])
+    ch.on("event_type = {event:String} ORDER BY ts", changes)
     return ch.on("WHERE schema_version <", [{"newest_ms": _ms(beat)}])
 
 
@@ -366,6 +376,7 @@ def _delete(at: datetime, key: str = "k1", version: int = 10) -> dict[str, Any]:
         "memory_id": f"m-{key}",
         "version": version,
         "swept": "",
+        "checked": None,
     }
 
 
@@ -494,7 +505,9 @@ class _Copy:
             return [{"erasure_id": r["id"], **row, **r} for r in self.open]
 
         async def find_history_target(org: str, memory_id: str, version: int, **_: Any) -> Any:
-            return SimpleNamespace(memory_id=memory_id, namespace="n", redacted_at=None)
+            return SimpleNamespace(
+                memory_id=memory_id, namespace="n", user_id="u1", redacted_at=None
+            )
 
         async def read_registry(ch: Any = None) -> bool:
             return True
@@ -515,7 +528,7 @@ class _Copy:
         monkeypatch.setattr(blacklist, "add", issuer("blacklist.add", blacklist_add))
         monkeypatch.setattr(saga, "run_saga", issuer("erasure", erased))
         monkeypatch.setattr(memory_repo, "find_history_target", find_history_target)
-        scrubbed = SimpleNamespace(redacted=True, refused_head=False, redacted_at=None)
+        scrubbed = SimpleNamespace(redacted=True, refused_head=False, redacted_at=None, _copies=())
         monkeypatch.setattr(curation, "redact_version", issuer("redaction", scrubbed))
         monkeypatch.setattr(grants, "revoke_grant", issuer("grants.revoke", lambda i: _revoked()))
         monkeypatch.setattr(connected_accounts, "restore_workers_recent", no_worker_ran)
@@ -556,6 +569,7 @@ def _copy(ch: RecordingCH | None = None) -> RecordingCH:
     ch.on("FROM loom.audit_log", [])
     ch.on("FROM loom.memory FINAL", [])
     ch.on("AND (memory_id, version) IN", _versions(None))
+    ch.on("memory_type = 'profile'", [])  # the profile versions built from a memory
     ch.on(
         "FROM loom.namespace_grants FINAL",
         _grants((BEFORE - timedelta(days=1)).replace(tzinfo=None)),
@@ -950,6 +964,7 @@ def test_an_export_applied_to_a_copy_issues_its_entries(
     point = datetime(1999, 12, 31, tzinfo=UTC)
     header, *entries = out.read_text().splitlines()
     held = json.loads(header) | {"erasures_from": _iso(point - timedelta(days=1))}
+    held |= {"sessions_from": None}  # the store's audit log proved from before the point
     out.write_text("\n".join([json.dumps(held), *entries]) + "\n")
     grant = _grants(datetime(1999, 1, 1))
     copy = _Copy(monkeypatch, _copy(RecordingCH().on("FROM loom.namespace_grants FINAL", grant)))
@@ -985,6 +1000,7 @@ def test_an_unhashed_tombstone_is_recorded_when_a_point_refusal_holds_its_value(
             "version": 3,
             "swept": "",
             "tombstoned_at": datetime(2000, 1, 1),
+            "source_trace": "",
             "served": json.dumps(value),
         }
 
@@ -1070,9 +1086,14 @@ def test_no_caller_writes_the_apply_trace_and_no_later_version_carries_it() -> N
     from server.memory.domain import delete_marks
 
     assert delete_marks.restore_carry_trace(_iso(NOW), 10) == TRACE
-    assert delete_marks.restore_carry_version(TRACE) == 10
-    assert delete_marks.restore_carry_version(f"restore-carry:{_iso(NOW)}") is None
-    assert delete_marks.restore_carry_version("memory.delete_version:10") is None
+    assert delete_marks.restore_carry_delete(TRACE) == (10, None)
+    exact = delete_marks.restore_carry_trace(_iso(NOW), 10, 4)
+    assert exact == f"{TRACE}:4" and delete_marks.restore_carry_delete(exact) == (10, 4)
+    assert delete_marks.restore_carry_delete(f"restore-carry:{_iso(NOW)}") is None
+    assert delete_marks.restore_carry_delete(f"{TRACE}:") is None
+    assert delete_marks.restore_carry_delete("memory.delete_version:10") is None
+    assert delete_marks.delete_version_checked("memory.delete_version:10") == 10
+    assert delete_marks.delete_version_checked(TRACE) is None
     with pytest.raises(pydantic.ValidationError, match="may not start with 'restore-carry:'"):
         MemorySetInput(
             org="o", namespace="n", agent="a", memory_key="k", value="v", source_trace=TRACE
@@ -1179,6 +1200,67 @@ def test_a_record_of_an_applied_copy_carries_the_delete_at_its_own_version(
     assert _run(_record(tmp_path, delete | {"at": _iso(AFTER)}), apply=True, ch=copy.ch) == 0
     assert f"m-1 v20 at {_iso(AFTER)}: {status}\n" in capsys.readouterr().out
     assert copy.names() == ([] if status.startswith("skipped") else ["memory.delete"])
+
+
+@pytest.mark.parametrize(
+    ("head", "status"),
+    [
+        (_head(25), "skipped: the copy holds a later version"),
+        (_head(20), "issued"),
+        (_head(15), "issued"),
+    ],
+)
+def test_a_delete_of_a_version_leaves_a_later_write_through_export_and_export_again(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    head: Any,
+    status: str,
+) -> None:
+    """memory.delete_version checks v20 and tombstones the key at v30; a write it did not
+    see, v25, lands above the tombstone, and the store keeps it. The record carries the
+    version checked: a copy's head of v25 is kept, one of v20 or older is tombstoned with
+    a trace that names v20, and a record of that copy carries v20 again, so a restore of
+    another copy keeps its v25 too."""
+    from server.memory.app import handlers
+
+    store = tmp_path / "store.jsonl"
+    deleted = {"version": 30, "source_trace": "memory.delete_version:20"}
+    assert asyncio.run(restore_carry.export(_store(tombstone=deleted), store)) == 0
+
+    def the_delete(path: Path) -> dict[str, Any]:
+        entries = [json.loads(line) for line in path.read_text().splitlines()]
+        (delete,) = [e for e in entries if e.get("kind") == "memory_delete"]
+        return delete
+
+    delete = the_delete(store)
+    assert (delete["version"], delete["checked"]) == (30, 20)
+    traces: list[str] = []
+
+    async def carry_tombstone(head: Any, **kwargs: Any) -> int:
+        traces.append(kwargs["trace"])
+        return 41
+
+    copy = _Copy(monkeypatch, _copy())
+    monkeypatch.setattr(handlers, "carry_tombstone", carry_tombstone)
+    copy.heads = {"k1": head}
+    assert _run(_record(tmp_path, delete | {"at": _iso(AFTER)}), apply=True, ch=copy.ch) == 0
+    assert f"m-1 v30 at {_iso(AFTER)}: {status}\n" in capsys.readouterr().out
+    if status.startswith("skipped"):
+        assert traces == []
+        return
+    assert traces == [f"restore-carry:{_iso(NOW)}@30:20"]
+    later = tmp_path / "later.jsonl"
+    applied = {"version": 41, "source_trace": traces[0]}
+    assert asyncio.run(restore_carry.export(_store(tombstone=applied), later)) == 0
+    again = the_delete(later)
+    assert (again["version"], again["checked"]) == (30, 20)
+    other = _Copy(monkeypatch, _copy())
+    other.heads = {"k1": _head(25)}
+    path = _record(tmp_path, again | {"at": _iso(AFTER)})
+    assert _run(path, apply=True, ch=other.ch) == 0
+    assert "skipped: the copy holds a later version" in capsys.readouterr().out
+    assert traces == [f"restore-carry:{_iso(NOW)}@30:20"]
 
 
 def test_a_key_deleted_twice_is_tombstoned_for_its_newest_delete(
@@ -1461,11 +1543,17 @@ def test_a_carried_redaction_scrubs_a_version_the_copy_serves_unscrubbed(
 
     async def find(org: str, memory_id: str, version: int, **_: Any) -> Any:
         redacted_at = None if unscrubbed else NOW
-        return SimpleNamespace(memory_id=memory_id, redacted_at=redacted_at) if target else None
+        return (
+            SimpleNamespace(
+                memory_id=memory_id, namespace="n", user_id="u1", redacted_at=redacted_at
+            )
+            if target
+            else None
+        )
 
     async def redact(*args: Any, **kwargs: Any) -> Any:
         calls.append((args, kwargs))
-        return SimpleNamespace(redacted=True, refused_head=False, redacted_at=None)
+        return SimpleNamespace(redacted=True, refused_head=False, redacted_at=None, _copies=())
 
     monkeypatch.setattr(memory_repo, "find_history_target", find)
     monkeypatch.setattr(curation, "redact_version", redact)
@@ -1741,7 +1829,9 @@ def test_the_export_carries_the_session_erasures_the_ledger_no_longer_holds(
     (read,) = ch.statements("argMin(JSONExtractString(subject, 'requester'), ts)")
     assert read.kind == "raw_stream"
     assert "JSONExtractString(subject, 'scope_type') = 'session'" in read.sql
-    assert "ts >=" not in read.sql and header["sessions_from"] is None
+    assert "ts >=" not in read.sql
+    # From the first pass's proof of the TTL, and a saga's 7 days.
+    assert datetime.fromisoformat(header["sessions_from"]) == PROVED + timedelta(days=7)
 
 
 def test_the_export_refuses_a_session_erasure_no_receipt_follows(
@@ -1768,12 +1858,16 @@ def test_the_export_refuses_a_session_erasure_no_receipt_follows(
     assert asyncio.run(restore_carry.export(ch, out, orgs={"o"})) == 2
     err = capsys.readouterr().err
     assert "session erasures have no erasure.completed audit row" in err
-    assert f"e-s (o {scope}, started 2000-01-01T00:00:05+00:00)" in err
+    started = (
+        "started 2000-01-01T00:00:05+00:00, closed by a receipt from 2000-01-08T00:00:05+00:00"
+    )
+    assert f"e-s (o {scope}, {started})" in err
     assert "e-1" not in err and "e-x" not in err
-    assert "send `erasure.request` for each session again until it completes" in err
+    assert "send `erasure.request` for each session again until it completes from" in err
     assert not out.exists()
     (read,) = ch.statements("event_type = 'erasure.started'")
-    assert read.kind == "raw_stream" and read.params["since"] == datetime(1970, 1, 1)
+    assert read.kind == "raw_stream"
+    assert read.params == {"since": PROVED.replace(tzinfo=None), "run_days": 7}
 
     # A suspended org's request is refused: the line says so.
     suspended = _store(started=[row("e-s", "o")], states={"o": "suspended"})
@@ -1797,7 +1891,8 @@ def test_a_point_older_than_the_audit_logs_session_erasures_is_refused_unless_as
     monkeypatch.setattr(settings, "retention_audit_log_days", 7)
     kept = tmp_path / "forever.jsonl"
     assert asyncio.run(restore_carry.export(_store(), kept)) == 0
-    assert json.loads(kept.read_text().splitlines()[0])["sessions_from"] is None
+    forever = json.loads(kept.read_text().splitlines()[0])["sessions_from"]
+    assert datetime.fromisoformat(forever) == PROVED + timedelta(days=7)
     out = tmp_path / "later.jsonl"
     store = _store(audit_days=30)
     assert asyncio.run(restore_carry.export(store, out)) == 0
@@ -1835,8 +1930,9 @@ def test_a_point_before_a_longer_audit_retention_landed_is_refused_unless_asked(
     shorter one keeps its expiry, so the record holds session erasures from the longer
     one's landing, or the export less the shorter one when that is earlier, and a saga's 7
     days, not from the longer one's bound. Landed 20 days ago, a 15-day-old point is
-    refused; 2 days ago, every point is, as before its `landed` row."""
-    from server.storage.audit_retention import ISSUED, LANDED
+    refused; 2 days ago, every point is, as before its `landed` row, and once no row
+    proves the change."""
+    from server.storage.audit_retention import ISSUED
 
     landed = NOW - timedelta(days=20)  # 30 days, in place of 7
 
@@ -1869,6 +1965,14 @@ def test_a_point_before_a_longer_audit_retention_landed_is_refused_unless_asked(
         assert asyncio.run(restore_carry.export(_store(audit_days=30, changes=changes), path)) == 0
         header = json.loads(path.read_text().splitlines()[0])
         assert datetime.fromisoformat(header["sessions_from"]) == NOW, name
+    # The pass stopped before its `landed` row and its `issued` row left with its part:
+    # nothing proves the 30 days, so every point is refused until a pass proves them.
+    gone = tmp_path / "gone.jsonl"
+    assert asyncio.run(restore_carry.export(_store(audit_days=30, changes=[]), gone)) == 0
+    header = json.loads(gone.read_text().splitlines()[0])
+    assert datetime.fromisoformat(header["sessions_from"]) == NOW + timedelta(days=7)
+    assert _run(gone, apply=False, ch=copy.ch, point=old) == 2
+    assert "older than the session erasures the record holds" in capsys.readouterr().err
     # Kept for good after 14 days: from the landing.
     forever = tmp_path / "forever.jsonl"
     removed = [_change(landed, ISSUED, 0, 14), _change(landed, LANDED, 0, held=14)]
@@ -1891,7 +1995,7 @@ def test_a_point_before_an_older_build_last_ran_is_refused_unless_asked(
     store = _store(older_build=timedelta(days=10))  # the audit log kept for good
     assert asyncio.run(restore_carry.export(store, out)) == 0
     header = json.loads(out.read_text().splitlines()[0])
-    assert header["sessions_from"] is None
+    assert datetime.fromisoformat(header["sessions_from"]) == PROVED + timedelta(days=7)
     after = _after_beat(instances)
     cutover = NOW - timedelta(days=10) + after
     assert datetime.fromisoformat(header["receipts_from"]) == cutover
@@ -2044,7 +2148,7 @@ def test_a_version_stored_with_no_hash_keeps_its_head_by_the_hash_of_its_value(
 
     async def redact(*args: Any, **kwargs: Any) -> Any:
         calls.append(kwargs)
-        return SimpleNamespace(redacted=True, refused_head=False, redacted_at=None)
+        return SimpleNamespace(redacted=True, refused_head=False, redacted_at=None, _copies=())
 
     monkeypatch.setattr(curation, "redact_version", redact)
     entry = _redaction(AFTER) | {"sha": "0"} | exported
@@ -2249,7 +2353,9 @@ def test_a_redaction_that_may_have_stopped_before_its_derived_rows_runs_again(
     import server.memory.store as memory_repo
 
     async def find(org: str, memory_id: str, version: int, **_: Any) -> Any:
-        return SimpleNamespace(memory_id=memory_id, redacted_at=redacted_at)
+        return SimpleNamespace(
+            memory_id=memory_id, namespace="n", user_id="u1", redacted_at=redacted_at
+        )
 
     monkeypatch.setattr(memory_repo, "find_history_target", find)
     assert _run(_record(tmp_path, entry), apply=True, ch=copy.ch) == 0
@@ -2266,7 +2372,8 @@ def test_a_redaction_that_may_have_stopped_before_its_derived_rows_runs_again(
 class _Marks:
     """A copy's redaction marks and the apply's `memory.redact` rows, kept across applies,
     on a clock each apply moves on: a call marks the versions `scrubs` names with it at the
-    clock's second, and one named in `failing` raises once it marked them."""
+    clock's second, its copies those of its memory and the rest profile versions built
+    from it, and one named in `failing` raises once it marked them."""
 
     def __init__(self, *versions: tuple[str, int]) -> None:
         self.now = NOW + timedelta(hours=1)
@@ -2283,12 +2390,15 @@ class _Marks:
         from server.observability import audit
 
         ch = RecordingCH().on("FROM loom.audit_log", self.ended).on("FROM loom.memory FINAL", [])
+        ch.on("memory_type = 'profile'", self.built_from)
         _Copy(monkeypatch, _copy(ch.on("AND (memory_id, version) IN", self.versions)))
 
         async def find(org: str, memory_id: str, version: int, **_: Any) -> Any:
             if (at := (memory_id, version)) not in self.marks:
                 return None
-            return SimpleNamespace(memory_id=memory_id, redacted_at=self.marks[at])
+            return SimpleNamespace(
+                memory_id=memory_id, namespace="n", user_id="u1", redacted_at=self.marks[at]
+            )
 
         async def redact(org: str, target: Any, version: int, **kwargs: Any) -> Any:
             named = (kwargs["memory_id"], version)
@@ -2301,7 +2411,10 @@ class _Marks:
                 self.failing.discard(named)
                 raise RuntimeError("the shared copies were not scrubbed")
             mark = self.now.replace(tzinfo=None)
-            return SimpleNamespace(redacted=True, refused_head=False, redacted_at=mark)
+            copies = tuple(v for m, v in self.scrubs.get(named, []) if m == named[0])
+            return SimpleNamespace(
+                redacted=True, refused_head=False, redacted_at=mark, _copies=copies
+            )
 
         async def emit(op: str, **kwargs: Any) -> str:
             subject = kwargs["subject"]
@@ -2319,6 +2432,15 @@ class _Marks:
             {"mid": m, "version": v, "redacted_at": self.marks[(m, v)]}
             for m, v in params["pairs"]
             if (m, v) in self.marks
+        ]
+
+    def built_from(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        return [
+            {"mid": m, "version": v}
+            for (mid, _), scrubs in self.scrubs.items()
+            if mid == params["mid"]
+            for m, v in scrubs
+            if m != mid
         ]
 
     def ended(self, sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
@@ -2421,18 +2543,23 @@ def test_a_version_a_failed_call_marked_is_ended_and_the_call_runs_again(
     assert f"v5 at {_iso(AFTER)}: skipped: redacted in the copy\n" in out
 
 
-def test_a_mark_this_run_returned_in_another_namespace_ends_no_version(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+@pytest.mark.parametrize("namespace", ["m", "n"], ids=["another-namespace", "same-namespace"])
+def test_a_mark_this_run_returned_ends_only_the_versions_its_call_scrubbed(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    namespace: str,
 ) -> None:
-    """A call marks copies on its key and profile versions in its namespace: a run's
-    marks are kept by namespace. A first apply's failed calls left W's and X's marks; in a
-    second apply, on a host whose clock is behind, W's call in another namespace lands in
-    the second of X's mark, and X runs again."""
+    """A call ends the versions it scrubbed: its own, the copies on its key it returned and
+    the profile versions built from its memory, not every version marked in its second.
+    A first apply's failed calls left W's and X's marks; in a second apply, on a host
+    whose clock is behind, W's call lands in the second of X's mark, in another namespace
+    or in X's own, and X runs again."""
     w_mid, x_mid = "00000000-0000-0000-0000-0000000000b2", _redaction(AFTER)["memory_id"]
     marks = _Marks((w_mid, 2), (x_mid, 4))
     marks.failing = {(w_mid, 2), (x_mid, 4)}
     ch = marks.copy(monkeypatch)
-    w = _redaction(AFTER) | {"namespace": "m", "memory_id": w_mid, "version": 2}
+    w = _redaction(AFTER) | {"namespace": namespace, "memory_id": w_mid, "version": 2}
     path = _record(tmp_path, w, _redaction(AFTER))
     assert marks.apply(path, ch) == 1
     x_mark = marks.marks[(x_mid, 4)]
@@ -2493,7 +2620,7 @@ def test_a_redaction_that_ended_after_the_point_by_the_stores_audit_runs_again(
     copy = _Copy(monkeypatch, _copy(ch.on("AND (memory_id, version) IN", versions)))
 
     async def find(org: str, memory_id: str, version: int, **_: Any) -> Any:
-        return SimpleNamespace(memory_id=memory_id, redacted_at=marked)
+        return SimpleNamespace(memory_id=memory_id, namespace="n", user_id="u1", redacted_at=marked)
 
     monkeypatch.setattr(memory_repo, "find_history_target", find)
     entry = _redaction(marked) | {"ended_at": _iso(AFTER)}
@@ -2648,10 +2775,11 @@ def _insert(table: str, row: str) -> str:
 def test_the_open_sessions_read_names_a_start_no_receipt_of_its_session_follows(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """On clickhouse-local, against audit_log as schema.sql has it. A session's receipt
-    written since its start closes it, its own or a later request's, however the request
-    spelled the scope; an earlier one, or another org's, does not, and another scope's
-    start is no session's. A start row as a request writes it is read the same way."""
+    """On clickhouse-local, against audit_log as schema.sql has it. A start's own receipt
+    closes it, and so does a later request's of its session, however the request spelled
+    the scope, from 7 days after the start on, when the started saga deletes no more; an
+    earlier one, one before then, or another org's does not, and another scope's start is
+    no session's. A start row as a request writes it is read the same way."""
     from server.erasure.api.erasure import ErasureRequestInput
     from server.erasure.app import saga
     from server.observability.audit import audit_row
@@ -2701,6 +2829,16 @@ def test_the_open_sessions_read_names_a_start_no_receipt_of_its_session_follows(
             "s7",
             value='{"session_id":"s7","namespace":"n"}',
         ),
+        # Another request of the session completed while the started saga may still run
+        # and delete after its receipt: not closed, though its own receipt follows.
+        audit("erasure.started", "e-14", "2026-01-01 00:08:00", "s10"),
+        audit("erasure.completed", "e-15", "2026-01-02 00:00:00", "s10"),
+        audit("erasure.completed", "e-16", "2026-01-08 00:07:59", "s10"),
+        # Its own receipt closes it, however soon.
+        audit("erasure.started", "e-17", "2026-01-01 00:09:00", "s11"),
+        audit("erasure.completed", "e-17", "2026-01-01 00:09:01", "s11"),
+        # Another org's start of the same id is not closed by this org's receipt.
+        audit("erasure.started", "e-17", "2026-01-01 00:10:00", "s11", org="p"),
     ]
     setup.append(audit("erasure.started", "e-11", "2025-12-01 00:00:00", "s8"))
     # Written by the request's own writer, in another spelling; closed by a receipt.
@@ -2716,17 +2854,20 @@ def test_the_open_sessions_read_names_a_start_no_receipt_of_its_session_follows(
     asyncio.run(saga.audit_started(request, {"actor": "human:a"}, "e-12", strict=True))  # type: ignore[arg-type]
     row = audit_row("erasure.started", "o", written["namespace"], "human:a", written["subject"])
     setup.append(_insert("audit_log", json.dumps(row | {"ts": "2026-01-01 00:07:00"}, default=str)))
-    setup.append(audit("erasure.completed", "e-13", "2026-01-01 00:07:30", "s9"))
-    since = {"since": datetime(2025, 12, 2)}  # e-11 is older: its receipt may have left
+    setup.append(audit("erasure.completed", "e-13", "2026-01-08 00:07:00", "s9"))
+    # e-11 is older: its receipt may have left.
+    since = {"since": datetime(2025, 12, 2), "run_days": 7}
     rows = clickhouse_local.run(setup, restore_carry._SESSIONS_OPEN, since)
     got = [(r["id"], r["org"], r["scope_value"], r["started_at"][:19]) for r in rows]
     assert got == [
         ("e-2", "o", scope("s2"), "2026-01-01 00:01:00"),
         ("e-3", "o", scope("s3"), "2026-01-01 00:02:00"),
         ("e-6", "o", scope("s5"), "2026-01-01 00:04:00"),
+        ("e-14", "o", scope("s10"), "2026-01-01 00:08:00"),
+        ("e-17", "p", scope("s11"), "2026-01-01 00:10:00"),
     ]
     older = clickhouse_local.run(
-        setup, restore_carry._SESSIONS_OPEN, {"since": datetime(1970, 1, 1)}
+        setup, restore_carry._SESSIONS_OPEN, {"since": datetime(1970, 1, 1), "run_days": 7}
     )
     assert [r["id"] for r in older][0] == "e-11"
 

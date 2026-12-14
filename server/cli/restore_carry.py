@@ -96,7 +96,7 @@ _DELETES = (
 # tombstone is read by `_DELETES`.
 _UNHASHED = (
     "SELECT namespace, agent, user_id, session_id, memory_key, memory_id, version, "
-    "'' AS swept, tombstoned_at, {served} AS served FROM loom.memory_versions "
+    "'' AS swept, tombstoned_at, source_trace, {served} AS served FROM loom.memory_versions "
     "WHERE org = {{org:String}} AND tombstoned_at IS NOT NULL AND content_sha256 IN ('', '0') "
     "AND NOT startsWith(source_trace, {{carried:String}}) "
     "AND (namespace, agent, user_id, session_id) IN (SELECT scope_value, agent, user_id, "
@@ -274,13 +274,19 @@ _SESSION_OF = (
     "JSONExtractString(JSONExtractString(subject, 'scope_value'), 'namespace') AS ns, "
     "JSONExtractString(JSONExtractString(subject, 'scope_value'), 'session_id') AS sid"
 )
-# The session erasures an `erasure.started` row names that no `erasure.completed` row of
-# the session follows: a saga that never completed, or a receipt that was lost. A session
-# is its parsed namespace and id, however its scope was spelled; one with no completion
-# row reads as completed at 1970 (`join_use_nulls = 0`). Starts from `since`, from where
-# the audit log holds every row (`audit_retention.kept_from`), on: expired rows go at each
-# part's own TTL merge, so a start past it may have left while its saga still deleted
-# (`sessions_from`).
+# The session erasures an `erasure.started` row names that no receipt closes: a saga that
+# never completed, or a receipt that was lost. Its own `erasure.completed` row closes a
+# start, and so does another request's of the session from `run_days` after the start on,
+# once the started saga deletes no more: one before then may be followed by its resumed
+# deletes. A session is its parsed namespace and id, however its scope was spelled; one
+# with no completion row reads as completed at 1970 (`join_use_nulls = 0`). Starts from
+# `since`, from where the audit log holds every row (`audit_retention.kept_from`), on:
+# expired rows go at each part's own TTL merge, so a start past it may have left while
+# its saga still deleted (`sessions_from`).
+_SESSION_RECEIPTS = (
+    "FROM loom.audit_log WHERE event_type = 'erasure.completed' "
+    "AND JSONExtractString(subject, 'scope_type') = 'session'"
+)
 _SESSIONS_OPEN = (
     "SELECT s.id AS id, s.org AS org, s.scope_value AS scope_value, s.started_at AS started_at "
     "FROM (SELECT JSONExtractString(subject, 'erasure_id') AS id, org, "
@@ -288,11 +294,11 @@ _SESSIONS_OPEN = (
     "min(ts) AS started_at FROM loom.audit_log WHERE event_type = 'erasure.started' "
     "AND JSONExtractString(subject, 'scope_type') = 'session' AND ts >= {since:DateTime64(3)} "
     "GROUP BY id, org, ns, sid) AS s "
-    f"LEFT JOIN (SELECT org, {_SESSION_OF}, max(ts) AS done_at FROM loom.audit_log "
-    "WHERE event_type = 'erasure.completed' "
-    "AND JSONExtractString(subject, 'scope_type') = 'session' "
+    f"LEFT JOIN (SELECT org, {_SESSION_OF}, max(ts) AS done_at {_SESSION_RECEIPTS} "
     "GROUP BY org, ns, sid) AS c ON s.org = c.org AND s.ns = c.ns AND s.sid = c.sid "
-    "WHERE c.done_at < s.started_at ORDER BY started_at SETTINGS join_use_nulls = 0"
+    "WHERE c.done_at < s.started_at + INTERVAL {run_days:UInt32} DAY "
+    "AND (s.org, s.id) NOT IN (SELECT org, JSONExtractString(subject, 'erasure_id') "
+    f"{_SESSION_RECEIPTS}) ORDER BY started_at SETTINGS join_use_nulls = 0"
 )
 # When a process that may have written a session saga's audit rows best effort last beat,
 # on the server's clock as written: a build from the session scope's migration to the
@@ -512,7 +518,7 @@ async def _entries(
     ch: Any, erasures: list[dict[str, Any]], kept: Callable[[str], bool]
 ) -> AsyncIterator[dict[str, Any]]:
     from server.cli.instance_export import stream_rows
-    from server.memory.domain.delete_marks import RESTORE_CARRY_TRACE, restore_carry_version
+    from server.memory.domain.delete_marks import RESTORE_CARRY_TRACE
     from server.memory.domain.expire_reasons import ANONYMIZED_REASON, SWEEP_REASON_PREFIX
     from server.memory.store.sql import SERVED_VALUE
 
@@ -524,15 +530,9 @@ async def _entries(
             yield {"kind": "refusal", "at": _when(at), "org": org, **r}
         marks = {"org": org, "sweep": SWEEP_REASON_PREFIX, "carried": RESTORE_CARRY_TRACE}
         async for r in stream_rows(ch, _DELETES, marks):
-            at = r.pop("tombstoned_at")
-            # An apply's tombstone stands for the delete it carried, at that delete's
-            # version: a copy's head of a later one is a rewrite the delete never removed.
-            if (carried := restore_carry_version(r.pop("source_trace"))) is not None:
-                r["version"] = carried
-            yield {"kind": "memory_delete", "at": _when(at), "org": org, **r}
+            yield _delete_entry(org, r)
         async for r in _unhashed(ch, org):
-            at = r.pop("tombstoned_at")
-            yield {"kind": "memory_delete", "at": _when(at), "org": org, **r}
+            yield _delete_entry(org, r)
         params = {"org": org, "anonymized": ANONYMIZED_REASON}
         sql = _REDACTIONS.format(served=SERVED_VALUE, ends=_REDACTION_ENDS)
         async for r in stream_rows(ch, sql, params):
@@ -558,6 +558,21 @@ async def _entries(
     async for r in stream_rows(ch, _REVOKED, {}):
         if kept(r["org"]):
             yield {"kind": "grant_revoke", "at": _when(r.pop("revoked_at")), **r}
+
+
+def _delete_entry(org: str, r: dict[str, Any]) -> dict[str, Any]:
+    """A tombstone's `memory_delete` entry. A memory.delete_version names the version it
+    checked, and removed no later one: a write it did not see is written again above its
+    tombstone (`write_fence`). An apply's tombstone stands for the delete it carried, at
+    that delete's version: a copy's head of a later one is a rewrite the delete never
+    removed."""
+    from server.memory.domain.delete_marks import delete_version_checked, restore_carry_delete
+
+    at, trace = r.pop("tombstoned_at"), r.pop("source_trace")
+    r["checked"] = delete_version_checked(trace)
+    if (carried := restore_carry_delete(trace)) is not None:
+        r["version"], r["checked"] = carried
+    return {"kind": "memory_delete", "at": _when(at), "org": org, **r}
 
 
 def _value_sha(served: str) -> str:
@@ -651,17 +666,19 @@ async def _open_sessions(
     """The session erasures the ledger read leaves out that may have deleted turns with no
     receipt to carry: a session saga writes its `erasure.started` row before any step
     (`begin_erasure`), and one whose receipt failed until the recovery worker abandoned
-    it, or that the ledger dropped unfinished, has no `erasure.completed` row. Each names
-    its org's `state` when the org is not active."""
+    it, or that the ledger dropped unfinished, has no `erasure.completed` row. Another
+    request's receipt stands for it only once it deletes no more (`_SESSIONS_OPEN`). Each
+    names its org's `state` when the org is not active."""
     from server.cli.instance_export import stream_rows
     from server.core import org_names
+    from server.erasure.domain.ledger_sql import SESSION_RUN_DAYS
 
     read = {str(r["id"]) for r in held}
     # A deleted org's sessions go with its deletion, which an operator runs again after a
     # restore from before it, and no request may name the org to close one. Read from the
     # store, whatever this process's auth settings.
     states = {str(r["org"]): str(r["state"]) for r in await ch.query_all(_ORG_STATES)}
-    params = {"since": to_naive_utc(since)}
+    params = {"since": to_naive_utc(since), "run_days": SESSION_RUN_DAYS}
     return [
         {**r, "state": states.get(str(r["org"]))}
         async for r in stream_rows(ch, _SESSIONS_OPEN, params)
@@ -720,9 +737,17 @@ async def _server_time(ch: Any) -> datetime:
 
 
 def _start_line(r: dict[str, Any]) -> str:
-    """The export's refusal's line for one open session start, its org's state with it."""
+    """The export's refusal's line for one open session start, its org's state with it,
+    and from when a receipt of its session closes it."""
+    from server.erasure.domain.ledger_sql import SESSION_RUN_DAYS
+
     org = f"{r['org']} {r['state']}" if r["state"] else r["org"]
-    return f"{r['id']} ({org} {r['scope_value']}, started {_when(r['started_at'])})"
+    started = _when(r["started_at"])
+    closed = datetime.fromisoformat(started) + timedelta(days=SESSION_RUN_DAYS)
+    return (
+        f"{r['id']} ({org} {r['scope_value']}, started {started}, closed by a receipt "
+        f"from {closed.isoformat()})"
+    )
 
 
 def _created(out: Path) -> TextIO:
@@ -784,9 +809,10 @@ async def export(ch: Any, out: Path, *, orgs: Collection[str] | None = None) -> 
                 "loom restore-carry: refused: session erasures have no erasure.completed "
                 f"audit row, and the ledger no longer holds them: {listed}. "
                 "Start the deployment, resume a suspended org, send `erasure.request` for "
-                "each session again until it completes (for one that completed, it also "
-                "removes the turns written to the session since), then stop the deployment "
-                "and export again",
+                "each session again until it completes from the time named on, when the "
+                "started saga deletes no more (for one that completed, it also removes the "
+                "turns written to the session since), then stop the deployment and export "
+                "again",
                 file=sys.stderr,
             )
             return 2
@@ -1302,10 +1328,11 @@ class _Apply:
     # audit rows best effort (`_receipts_from`).
     sessions_from: datetime | None = None
     receipts_from: datetime = UNIX_EPOCH
-    # The marks this run's redaction calls returned, to the second as they are stored, by
-    # (org, namespace): a call marks copies on its key and profile versions in its
-    # namespace, and a version of the namespace holding one was marked by this run.
-    marks: set[tuple[str, str, datetime]] = field(default_factory=set)
+    # The versions this run's redaction calls that returned scrubbed, (org, memory id,
+    # version): each named one, the copies on its key it returned and the profile
+    # versions built from its memory. A mark of the same second is no proof: a call that
+    # failed once it marked may share it.
+    scrubbed: set[tuple[str, str, int]] = field(default_factory=set)
     # The sweeps a tombstone of which this run wrote or finished, and those a tombstone of
     # which failed: (org, namespace, pattern id).
     sweeps: set[tuple[str, str, str]] = field(default_factory=set)
@@ -1317,8 +1344,8 @@ class _Apply:
     tombstoned: set[tuple[str, ...]] = field(default_factory=set)
     # The keys an entry of which failed in this run's delete step.
     failed_keys: set[tuple[str, ...]] = field(default_factory=set)
-    # The newest version of the record's deletes of each key (`_newest_deletes`).
-    newest: dict[tuple[str, ...], int] = field(default_factory=dict)
+    # The delete of each key that removed the newest version (`_newest_deletes`).
+    newest: dict[tuple[str, ...], tuple[int, int | None]] = field(default_factory=dict)
     fingerprints: set[tuple[str, tuple[str, ...]]] = field(default_factory=set)
 
 
@@ -1404,28 +1431,35 @@ def _sweep(e: dict[str, Any]) -> tuple[str, str, str] | None:
     return (str(e["org"]), str(e["namespace"]), swept.removeprefix(SWEEP_REASON_PREFIX))
 
 
-def _newest_deletes(path: Path) -> dict[tuple[str, ...], int]:
-    """The newest version of the record's deletes of each key: the one tombstone the apply
-    writes for the key stands for that delete (`_trace`), which removed every version
-    before it."""
+def _removed(e: dict[str, Any]) -> int:
+    """The newest version a delete entry removed: the one a memory.delete_version
+    checked, else every version before its own."""
+    return int(e["version"]) - 1 if e["checked"] is None else int(e["checked"])
+
+
+def _newest_deletes(path: Path) -> dict[tuple[str, ...], tuple[int, int | None]]:
+    """The version, and the version checked, of the record's delete of each key that
+    removed the newest version: the one tombstone the apply writes for the key stands for
+    that delete (`_trace`), which removed every version through it."""
     from server.memory.store.rows import identity_key
 
-    newest: dict[tuple[str, ...], int] = {}
+    newest: dict[tuple[str, ...], dict[str, Any]] = {}
     for e in _read(path, "memory_delete"):
-        key = identity_key(e)
-        newest[key] = max(newest.get(key, 0), int(e["version"]))
-    return newest
+        held = newest.get(key := identity_key(e))
+        if held is None or (_removed(e), int(e["version"])) > (_removed(held), held["version"]):
+            newest[key] = {"version": int(e["version"]), "checked": e["checked"]}
+    return {k: (d["version"], d["checked"]) for k, d in newest.items()}
 
 
 def _trace(run: _Apply, e: dict[str, Any]) -> str:
     """The `source_trace` of the tombstone the apply writes for the entry: the record's,
-    and the version of the newest delete of its key the record holds, which a later
-    export reads (`_entries`). A later delete of the key is skipped once the first is
-    carried, so its version would be lost."""
+    and the delete of its key the record holds that removed the newest version, which a
+    later export reads (`_entries`). A later delete of the key is skipped once the first
+    is carried, so its version would be lost."""
     from server.memory.domain.delete_marks import restore_carry_trace
     from server.memory.store.rows import identity_key
 
-    return restore_carry_trace(run.record, run.newest[identity_key(e)])
+    return restore_carry_trace(run.record, *run.newest[identity_key(e)])
 
 
 def _own_tombstone(run: _Apply, e: dict[str, Any], head: Any) -> bool:
@@ -1452,7 +1486,7 @@ def _carry_key(e: dict[str, Any]) -> tuple[str, ...]:
 
 
 async def _memory_delete(run: _Apply, e: dict[str, Any], held: Any) -> str:
-    """The copy's head of the key tombstoned, when it is older than the delete, with the
+    """The copy's head of the key tombstoned, when the delete removed its version, with the
     apply's trace and no announcement. The refusal step writes the refusal the delete
     recorded. A lock the copy holds is passed over: the delete was admitted once the lock
     was lifted, which the restore lost. A tombstone an earlier apply of the record wrote
@@ -1471,7 +1505,7 @@ async def _memory_delete(run: _Apply, e: dict[str, Any], held: Any) -> str:
         if carried or not _own_tombstone(run, e, head):
             return "skipped: deleted in the copy"
         return await _carried(run, e, head, finish=True)
-    if int(head.version) >= int(e["version"]):
+    if int(head.version) > _removed(e):
         return "skipped: the copy holds a later version"
     over = " over the copy's lock" if lock.effective_mode(head) else ""
     return await _carried(run, e, head, finish=False) + over
@@ -1582,8 +1616,9 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
     if held is None:
         return "skipped: the copy does not hold the version"
     redacted = held["redacted_at"] is not None
-    # Marked by an earlier entry's call in this run, read in a later batch.
-    if redacted and (org, str(e["namespace"]), _mark(held["redacted_at"])) in run.marks:
+    # Scrubbed by an earlier entry's call in this run, read in a later batch, and not
+    # ended by an apply's row yet.
+    if redacted and not held["done"] and (org, memory_id, version) in run.scrubbed:
         return await _scrubbed_with_earlier(e)
     again = _scrub_again(run, e, held)
     if not again and redacted:
@@ -1618,15 +1653,14 @@ async def _redaction(run: _Apply, e: dict[str, Any], held: Any) -> str:
     )
     if out.refused_head:  # a head the batch's read did not see
         return "failed: the version is the copy's head since it was read; run again"
-    if out.redacted_at is not None:
-        run.marks.add((org, str(e["namespace"]), _mark(out.redacted_at)))
+    if out.redacted:
+        built = await memory_repo.profile_versions_built_from(
+            org, target.namespace, target.user_id, memory_id, ch=run.ch
+        )
+        versions = [(memory_id, v) for v in (version, *out._copies)] + built
+        run.scrubbed.update((org, str(m), int(v)) for m, v in versions)
     await _redacted(e)
     return ISSUED
-
-
-def _mark(at: datetime) -> datetime:
-    """A redaction's mark as `redacted_at` stores it: UTC, to the second."""
-    return as_aware_utc(at).replace(microsecond=0)
 
 
 def _scrub_again(run: _Apply, e: dict[str, Any], held: dict[str, Any]) -> bool:

@@ -5426,7 +5426,8 @@ full stop covers it.
      `erasure.completed` row before the completed ledger row, recording the saga `failed`
      when that write fails, which the recovery worker runs again.
      `loom restore-carry export` refuses while the ledger no longer holds a session saga whose
-     `erasure.started` row no `erasure.completed` row of its session follows. N-1 writes
+     `erasure.started` row neither its own `erasure.completed` row nor another request's of
+     the session from 7 days after the start on closes. N-1 writes
      both after those rows and passes a failed write, so a session erasure N-1 ran may have
      neither once the ledger's 6 days have passed, and the export neither carries nor names
      it. N-1 here is a build from migration `205_session_erasure.sql`, which brought the
@@ -5444,8 +5445,12 @@ full stop covers it.
      rollback's last N-1 beat on, with the window, the drain and the 7 days.
      N's reconcile pass writes a `retention.audit_log_ttl` audit row before an ALTER that
      changes the audit log's delete retention, which waits when the row fails, and
-     another once a pass sees the TTL carry it, or carry days no row explains. N's export
-     takes the retention from the audit log's TTL. A part keeps the expiry it recorded,
+     another once a pass sees the TTL carry it, or carry days no row explains, or when no
+     row is left, and again within half the retention. N's export
+     takes the retention from the audit log's TTL and holds no session erasure before the
+     export while no such proof is left: N's first pass writes one, which proves nothing
+     before it, so for 7 days after N's first pass every point needs
+     `--past-erasure-window`, as `receipts_from` asks after N-1. A part keeps the expiry it recorded,
      so after a longer retention lands the export holds session erasures from no
      earlier than the landing, or the export less the shortest retention before it when
      that is earlier, plus the 7 days. N-1 alters the TTL with no row: the ALTERs it sends land
