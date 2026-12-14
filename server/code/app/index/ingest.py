@@ -363,9 +363,9 @@ async def _publish_file_row(
                 updates["chunk_count"] = chunk_count
             if "symbol" in scope:
                 updates["symbol_count"] = len(pf.symbols)
-            await repo.insert_rows(
-                "code_files", [CodeRepo.moved_of("code_files", r, **updates) for r in files]
-            )
+            rows = [CodeRepo.moved_of("code_files", r, **updates) for r in files]
+            await repo.insert_rows("code_files", rows)
+            stats.file_version = max(int(row["version"]) for row in rows)
             return stats
     # A scoped call that changed nothing leaves the file row alone too: its
     # `indexed_commit` still names a commit the file has not changed since,
@@ -373,21 +373,18 @@ async def _publish_file_row(
     if scope is not None and not wrote:
         stats.identical = True
         return stats
-    await repo.insert_rows(
-        "code_files",
-        [
-            _file_row(
-                org,
-                ns,
-                path=path,
-                pf=pf,
-                source=source,
-                commit_sha=commit_sha,
-                chunk_count=chunk_count,
-                error=stats.error,
-            )
-        ],
+    row = _file_row(
+        org,
+        ns,
+        path=path,
+        pf=pf,
+        source=source,
+        commit_sha=commit_sha,
+        chunk_count=chunk_count,
+        error=stats.error,
     )
+    await repo.insert_rows("code_files", [row])
+    stats.file_version = int(row["version"])
     return stats
 
 
@@ -429,7 +426,7 @@ async def _refused(
         # recovery worker. Record the file with the reason instead, so
         # code.coverage / code.index_errors show it, and index nothing else.
         stats.error = f"{SKIPPED}: {len(source)} bytes > code_ingest_max_file_bytes ({cap})"
-        await _write_error_row(
+        stats.file_version = await _write_error_row(
             repo,
             org,
             ns,
@@ -486,6 +483,7 @@ async def record_oversize(
     # The file row of the unread bytes: no content hash, the blob id git reported.
     row.update(content_hash="", blob_sha=too_large.blob, size_bytes=too_large.size, loc=0)
     await repo.insert_rows("code_files", [row])
+    stats.file_version = int(row["version"])
     return stats
 
 
@@ -538,23 +536,20 @@ async def _write_error_row(
     source: bytes,
     commit_sha: str,
     error: str,
-) -> None:
+) -> int:
     """The file row of a file that indexes no chunk, with the reason."""
-    await repo.insert_rows(
-        "code_files",
-        [
-            _file_row(
-                org,
-                ns,
-                path=path,
-                pf=pf,
-                source=source,
-                commit_sha=commit_sha,
-                chunk_count=0,
-                error=error,
-            )
-        ],
+    row = _file_row(
+        org,
+        ns,
+        path=path,
+        pf=pf,
+        source=source,
+        commit_sha=commit_sha,
+        chunk_count=0,
+        error=error,
     )
+    await repo.insert_rows("code_files", [row])
+    return int(row["version"])
 
 
 async def _chunk_stage(

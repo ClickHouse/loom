@@ -750,10 +750,11 @@ dependency frontier.
 `code_index_state.extractor_dependents` holds this obligation separately from the
 definition walk's `extractor_stamp.detail.through`. The writer completes the
 extractor stamps only after both walks finish. A completed legacy walk without
-a dependency receipt gets one dependency walk. Builds that understand the
+a dependency receipt replays definitions before its dependency walk. Receipts
+without a definition inventory also replay definitions. Builds that understand the
 obligation treat pending dependencies as unconverged edge and guard coverage.
-Constructor and guard coverage read only their stage values, the name-table row
-and the receipt's completion fields. Repository listings and request freshness
+Constructor and guard coverage read their stage values, the legacy extractor
+completion, the name-table row and the receipt's completion fields. Repository listings and request freshness
 also read only completion fields from the receipt. The repair worker reads the
 full receipt, including accumulated paths and input blobs, to resume its walk;
 invalid completion fields leave coverage unconverged.
@@ -762,7 +763,21 @@ definition repair reopens the dependency walk even after stamp completion.
 Completed passes read `code_file_corpus_revision`, a namespace-scoped count of
 file publications maintained by a materialized view. An unchanged revision skips
 the full file-hash read until `code_reconcile_interval_seconds` elapses. A changed
-revision validates content; metadata-only writes do not restart the frontier.
+revision validates content and the healed files' winning publication versions.
+The receipt records each definition heal's exact published version, or the version
+read before a heal that writes no file row. A replaced or newly indexed file
+reopens the definition walk from the predecessor of the earliest affected path,
+then replays dependencies with the original stage and language scope. This also
+detects same-content overwrites by an older writer. Definition versions are checked
+after heal and dependency writes, and before completion. An overwrite after final
+validation is discovered by a later pass.
+The receipt also retains expected parser outputs by the store's global symbol key.
+Names, kinds, signatures, return types and paths must match after writes flush.
+A later healed file replaces the expectation for a shared key. This detects an
+old symbol writer followed by the heal's own file publication without requiring
+colliding files to hold the same key simultaneously. Definition pages check their
+own paths; symbol publication hints bound reuse of the full inventory check during
+dependency repair. The last dependency page validates it again before completion.
 When a completed walk's captured head changes, its primary and consulted external Git paths
 are checked even when the publication count is unchanged.
 Active pages read live file hashes and the `code_symbol_corpus_revision` publication

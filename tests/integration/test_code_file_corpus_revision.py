@@ -158,6 +158,25 @@ async def test_invalid_coverage_receipts_remain_pending(corpus, receipt):
     assert batch[(cfg.org, cfg.namespace)] == single
 
 
+async def test_legacy_completion_without_a_receipt_leaves_parser_coverage_pending(corpus):
+    from server.code.app.path_guards import _guard_stage_converged
+    from server.code.app.symbol.coverage import _ctor_state
+    from server.code.domain.extract.extractor_stamp import extractor_stamp, stage_stamps
+
+    repo, cfg = corpus
+    for stage in ("edge", "guard"):
+        await repo.set_state(
+            cfg.org, cfg.namespace, f"extractor_stamp_{stage}", stage_stamps()[stage]
+        )
+    await repo.set_state(cfg.org, cfg.namespace, "scip_ctor_calls", "1")
+    for detail, parser_ok in [({"first_observation": True}, True), ({"completed": True}, False)]:
+        await repo.set_state(
+            cfg.org, cfg.namespace, "extractor_stamp", extractor_stamp(), detail=json.dumps(detail)
+        )
+        assert await _ctor_state(repo, cfg.org, cfg.namespace) == (True, parser_ok)
+        assert await _guard_stage_converged(repo, cfg.org, cfg.namespace) is parser_ok
+
+
 @pytest.mark.parametrize("completed", [False, True])
 async def test_request_projection_preserves_state_and_worker_inventory(corpus, completed):
     from server.code.app.index.ingest_pass import _extractor_state
@@ -316,6 +335,39 @@ async def test_symbol_resolution_revision_ignores_only_editorial_changes(corpus,
     assert await repo.symbol_resolution_revision(unique_org("symbols"), cfg.namespace) == empty
 
 
+async def test_definition_outputs_follow_global_winner_and_tombstone(corpus):
+    from server.code.domain.index.definition_revision import definition_outputs
+
+    repo, cfg = corpus
+    row = build_row(
+        "code_symbols",
+        org=cfg.org,
+        namespace=cfg.namespace,
+        path="a.cpp",
+        tier="treesitter",
+        qualified_name="helper",
+        symbol_id="helper",
+        name="helper",
+        kind="function",
+    )
+    await repo.insert_rows("code_symbols", [row])
+    expected = definition_outputs([row])
+    assert await repo.live_definition_outputs(cfg.org, cfg.namespace, ["a.cpp"], []) == expected
+    moved = {**row, "path": "b.cpp", "version": row["version"] + 1}
+    await repo.insert_rows("code_symbols", [moved])
+    assert await repo.live_definition_outputs(
+        cfg.org, cfg.namespace, ["a.cpp"], list(expected)
+    ) == definition_outputs([moved])
+    assert await repo.live_definition_outputs(cfg.org, "other", ["a.cpp"], list(expected)) == {}
+    await repo.insert_rows(
+        "code_symbols",
+        [{**moved, "version": moved["version"] + 1, "tombstoned_at": naive_utc_now()}],
+    )
+    assert (
+        await repo.live_definition_outputs(cfg.org, cfg.namespace, ["a.cpp"], list(expected)) == {}
+    )
+
+
 async def test_symbol_revision_counts_both_tiers_independent_of_publication_order(corpus):
     repo, cfg = corpus
     rows = [
@@ -377,6 +429,33 @@ async def _prepare(repo, cfg):
         stages=frozenset(),
         legacy={},
     )
+
+
+async def test_completed_definition_receipt_rejects_same_content_old_writer(corpus):
+    repo, cfg = corpus
+    row = build_row(
+        "code_files", org=cfg.org, namespace=cfg.namespace, path="a.cpp", content_hash="a" * 64
+    )
+    await repo.insert_rows("code_files", [row])
+    detail = await _settle(repo, cfg)
+    detail.update(
+        phase="edges",
+        definition_through="a.cpp",
+        definition_languages=["cpp"],
+        definition_stages=["symbol"],
+        definition_versions={"a.cpp": row["version"]},
+    )
+    await repair.write(repo, cfg, detail)
+    assert await repo.live_file_publications(cfg.org, cfg.namespace) == {"a.cpp": row["version"]}
+    assert await repo.live_file_publications(cfg.org, "other") == {}
+    replacement = build_row("code_files", **{**row, "version": row["version"] + 1})
+    await repo._ch.insert("loom.code_files", [replacement])
+    assert await repo.live_file_hashes(cfg.org, cfg.namespace) == {"a.cpp": "a" * 64}
+    detail = await _prepare(repo, cfg)
+    assert detail["phase"] == "definitions"
+    assert detail["definition_through"] == ""
+    assert detail["definition_versions"] == {}
+    assert detail["completed"] is False
 
 
 @pytest.mark.destructive

@@ -218,12 +218,14 @@ class CodeRepoBase:
 
     async def coverage_state(self, org: str, ns: str, keys: list[str]) -> IndexState:
         """Stage values and dependency completion, without the repair's accumulated paths."""
-        selected = list(dict.fromkeys([*keys, "name_table", "extractor_dependents"]))
+        selected = list(
+            dict.fromkeys([*keys, "name_table", "extractor_stamp", "extractor_dependents"])
+        )
         rows = await self._ch.query_all(
             _RECEIPT_WITH
             + """
             SELECT state_key, state_value, updated_at,
-                if(state_key = 'name_table', detail, '') AS retained_detail,
+                if(state_key IN ('name_table', 'extractor_stamp'), detail, '') AS retained_detail,
             """
             + _RECEIPT_COLUMNS
             + """

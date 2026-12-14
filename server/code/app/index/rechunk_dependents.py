@@ -15,8 +15,8 @@ from server.core.ch import sequential_reads
 KEY = "extractor_dependents"
 
 
-def read(state: Any) -> dict[str, Any]:
-    row = state.get(KEY) or {}
+def read(state: Any, key: str = KEY) -> dict[str, Any]:
+    row = state.get(key) or {}
     try:
         detail = json.loads(str(row.get("detail") or "{}"))
     except ValueError:
@@ -27,7 +27,7 @@ def read(state: Any) -> dict[str, Any]:
 def pending(state: Any) -> bool:
     """A legacy completion cannot settle the separate dependency obligation."""
     if KEY not in state:
-        return False
+        return read(state, "extractor_stamp").get("completed") is True
     detail = read(state)
     return not (
         detail.get("target")
@@ -98,6 +98,91 @@ def clear_inputs(detail: dict[str, Any]) -> None:
     detail.pop("input_revision", None)
     detail.pop("input_head", None)
     detail.pop("input_blobs", None)
+
+
+def rewind_definitions(detail: dict[str, Any], paths: list[str], versions: dict[str, int]) -> bool:
+    """An old writer can replace a healed file without changing its content hash."""
+    recorded = detail.get("definition_versions")
+    if not isinstance(recorded, dict):
+        return False
+    through = str(detail.get("definition_through") or "")
+    checked = (
+        paths
+        if detail.get("phase") == "edges" or detail.get("completed")
+        else [path for path in paths if path <= through]
+    )
+    changed = next((path for path in checked if recorded.get(path) != versions.get(path)), None)
+    if changed is None:
+        return False
+    _rewind_to(detail, paths, changed)
+    return True
+
+
+def _rewind_to(detail: dict[str, Any], paths: list[str], changed: str) -> None:
+    position = bisect.bisect_left(paths, changed)
+    through = paths[position - 1] if position else ""
+    detail["definition_versions"] = {
+        p: v for p, v in detail.get("definition_versions", {}).items() if p <= through
+    }
+    detail["definition_outputs"] = {
+        k: v for k, v in detail.get("definition_outputs", {}).items() if v[0] <= through
+    }
+    detail["definition_through"] = through
+    clear_inputs(detail)
+    detail.update(phase="definitions", completed=False, hierarchy_dirty=False)
+
+
+async def validate_definitions(
+    repo: Any,
+    cfg: Any,
+    detail: dict[str, Any],
+    *,
+    force: bool = False,
+    symbol_paths: list[str] | None = None,
+) -> bool:
+    from server.code.app.index.ingest_pass import _scope_paths
+    from server.settings import settings
+
+    if "definition_versions" not in detail:
+        return False
+    versions = await repo.live_file_publications(cfg.org, cfg.namespace)
+    paths = _scope_paths(sorted(versions), frozenset(detail.get("definition_languages") or ()))
+    if rewind_definitions(detail, paths, versions):
+        return True
+    if "definition_outputs" not in detail:
+        return False
+    selected = symbol_paths if symbol_paths is not None else list(detail["definition_versions"])
+    selected_set = set(selected)
+    expected = {k: v for k, v in detail["definition_outputs"].items() if v[0] in selected_set}
+    hint = await repo.symbol_corpus_revision(cfg.org, cfg.namespace)
+    now = time.time()
+    if (
+        not force
+        and symbol_paths is None
+        and hint == detail.get("definition_symbol_corpus_revision")
+        and 0
+        <= now - float(detail.get("definition_symbol_checked_at") or 0)
+        < settings.code_reconcile_interval_seconds
+    ):
+        return False
+    actual = await repo.live_definition_outputs(cfg.org, cfg.namespace, selected, list(expected))
+    changed = next(
+        (
+            (actual.get(key) or expected[key])[0]
+            for key in sorted(expected.keys() | actual.keys())
+            if expected.get(key) != actual.get(key)
+            and (actual.get(key) or expected[key])[0] in selected_set
+        ),
+        None,
+    )
+    if changed is not None:
+        _rewind_to(detail, paths, changed)
+        return True
+    if hint != await repo.symbol_corpus_revision(cfg.org, cfg.namespace):
+        raise RuntimeError("definition publications changed during validation")
+    if symbol_paths is None:
+        detail.update(definition_symbol_corpus_revision=hint, definition_symbol_checked_at=now)
+    return False
 
 
 async def validated_symbols(
@@ -177,6 +262,9 @@ async def _refresh_completed(
     hashes = await repo.live_file_hashes(cfg.org, cfg.namespace)
     files = file_revision(hashes)
     blobs = await sampled_blobs(cfg, head, selected, detail)
+    if await validate_definitions(repo, cfg, detail):
+        await write(repo, cfg, detail)
+        return
     if (
         pending(state)
         or detail.get("file_revision") != files
@@ -218,18 +306,16 @@ async def prepare(
         if detail.get("completed"):
             await refresh_completed(repo, cfg, state, detail, head)
         return detail
-    # Completed symbol walks from builds without this row still owe an edge walk.
-    historical = action == "converged" and legacy.get("completed") and not detail
-    # A completed receipt for another target must remain reachable after an empty heal.
+    # A legacy completion or a receipt for another target still owes the edge walk.
     if action == "converged" and (detail or pending(state)):
         clear_inputs(detail)
         detail.update(target=current, phase="edges", completed=False)
         await write(repo, cfg, detail)
         return detail
-    if (action == "heal" and ("symbol" in stages or detail or pending(state))) or historical:
+    if action == "heal" and ("symbol" in stages or detail or pending(state)):
         detail = {
             "target": current,
-            "phase": "edges" if historical else "definitions",
+            "phase": "definitions",
             "through": "",
         }
         await write(repo, cfg, detail)  # before any definition can change
@@ -347,6 +433,9 @@ async def _repair_page(
     blobs = await sampled_blobs(cfg, head, selected, detail)
     inputs_before = input_revision(hashes, blobs, selected, membership)
     prefix = prefix_revision(hashes, candidate)
+    if await validate_definitions(repo, cfg, detail, force=finished):
+        await write(repo, cfg, detail)
+        return False
     if (
         name_revision(after) != revision
         or after_symbols != symbols

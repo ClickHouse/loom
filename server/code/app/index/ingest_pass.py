@@ -945,6 +945,8 @@ async def _rechunk_batch(
     *,
     cursor: int,
     total: int,
+    publications: dict[str, int] | None = None,
+    definitions: dict[str, list[str]] | None = None,
 ) -> tuple[int, int]:
     """Heal one re-chunk batch under the pass budget; returns (paths
     attempted, files identical). A heal the budget cut
@@ -974,6 +976,23 @@ async def _rechunk_batch(
     identical = int(getattr(healed, "identical", 0) or 0)
     if healed.errors:
         raise RuntimeError(f"re-chunk failed for {healed.errors} files")
+    if definitions is not None:
+        replaced = {
+            stats.path
+            for stats in getattr(healed, "file_stats", ())
+            if getattr(stats, "definition_outputs", None) is not None
+        }
+        retained = {key: value for key, value in definitions.items() if value[0] not in replaced}
+        definitions.clear()
+        definitions.update(retained)
+    if publications is not None:
+        for stats in getattr(healed, "file_stats", ()):
+            version = getattr(stats, "file_version", None)
+            if version is not None:
+                publications[stats.path] = version
+            outputs = getattr(stats, "definition_outputs", None)
+            if definitions is not None and outputs is not None:
+                definitions.update(outputs)
     result.rechunked += healed.files
     result.rechunk_identical += identical
     attempted = int(getattr(healed, "attempted", len(batch)) or 0)
@@ -1055,6 +1074,130 @@ def _rechunk_position(
     return cursor, through, batch, identical
 
 
+async def _definition_page(
+    repo: Any,
+    cfg: Any,
+    repair: dict[str, Any],
+    detail: dict[str, Any],
+    stages: frozenset[str],
+    langs: frozenset[str],
+    hashes: dict[str, str],
+    repairing: Any,
+) -> tuple[list[str], dict[str, Any], frozenset[str], frozenset[str], dict[str, int] | None, Any]:
+    from server.code.app.index import rechunk_dependents
+
+    if "definition_languages" in repair:
+        langs = frozenset(repair["definition_languages"])
+    paths = _scope_paths(sorted(hashes), langs)
+    publications = None
+    if repair:
+        publications = await repo.live_file_publications(cfg.org, cfg.namespace)
+        if "definition_versions" not in repair:
+            repair.update(
+                definition_versions={},
+                definition_outputs={},
+                definition_through="",
+                definition_stages=sorted(stages),
+                definition_languages=sorted(langs),
+            )
+        if rechunk_dependents.rewind_definitions(repair, paths, publications):
+            repairing = False
+        if repair.get("phase") == "definitions":
+            repairing = False
+            stages = frozenset(repair["definition_stages"])
+            detail = {**detail, "through": repair["definition_through"]}
+    return paths, detail, stages, langs, publications, repairing
+
+
+async def _checkpoint_definitions(
+    repo: Any,
+    cfg: Any,
+    repair: dict[str, Any],
+    publications: dict[str, int] | None,
+    batch: list[str],
+    attempted: int,
+    through: str,
+) -> bool:
+    from server.code.app.index import rechunk_dependents
+
+    if repair and publications is not None:
+        repair["definition_versions"].update(
+            {p: publications[p] for p in batch[:attempted] if p in publications}
+        )
+        repair["definition_through"] = through
+        repair.pop("definition_symbol_checked_at", None)
+        if await rechunk_dependents.validate_definitions(
+            repo, cfg, repair, symbol_paths=batch[:attempted]
+        ):
+            await rechunk_dependents.write(repo, cfg, repair)
+            return False
+    return True
+
+
+def _resume_definitions(repair: dict[str, Any]) -> bool:
+    from server.code.app.index import rechunk_dependents
+
+    if not repair or "definition_versions" in repair:
+        return False
+    # A receipt without an inventory cannot certify an older writer's rows.
+    rechunk_dependents.clear_inputs(repair)
+    repair.update(phase="definitions", completed=False, definition_through="")
+    return True
+
+
+async def _complete_rechunk(
+    repo: Any,
+    cfg: Any,
+    head: str,
+    state: _ExtractorState,
+    repair: dict[str, Any],
+    progress: dict[str, Any],
+    through: str,
+    total: int,
+    result: CodeIngestResult,
+    budget: PassBudget | None,
+) -> None:
+    import json
+
+    from server.code.app.index import rechunk_dependents
+
+    if repair and not repair.get("completed"):
+        repair["phase"] = "edges"
+        await rechunk_dependents.write(repo, cfg, repair)
+        # Keep the definition frontier's meaning for code.impact readers.
+        await repo.set_state(
+            cfg.org,
+            cfg.namespace,
+            "extractor_stamp",
+            state.value,
+            detail=json.dumps(
+                {**progress, "target": state.current, "through": through, "total": total}
+            ),
+        )
+        if not await rechunk_dependents.repair(repo, cfg, head, repair, result, budget):
+            return
+    await _publish_extractor(
+        repo,
+        cfg,
+        state,
+        {**progress, "from": state.value, "files": total, "completed": True},
+        "completed",
+    )
+    if repair and not repair.get("completed"):
+        repair["completed"] = True
+        await rechunk_dependents.write(repo, cfg, repair)
+    logger.info(
+        "code_ingest: %s re-chunked onto extractor stamp %s (%d files, "
+        "stages %s, languages %s, %d identical)",
+        cfg.label,
+        state.current,
+        total,
+        ",".join(progress["stages"]),
+        ",".join(progress["languages"]),
+        progress["identical"],
+    )
+
+
 async def _maybe_rechunk(
     repo: Any,
     cfg: Any,
@@ -1120,6 +1263,11 @@ async def _maybe_rechunk(
             and not repair.get("completed")
             and (repair.get("phase") == "edges" or action == "converged")
         )
+        if _resume_definitions(repair):
+            repairing = False
+            action = "heal"
+            detail = legacy
+            stages = stages or frozenset(legacy.get("stages") or ("symbol",))
         if repairing and action == "converged":
             detail = legacy
             stages = frozenset(legacy.get("stages") or ())
@@ -1128,7 +1276,9 @@ async def _maybe_rechunk(
         # Only the files whose language family's modules moved
         langs = _heal_languages(detail, state.recorded_langs, state.current_langs)
         hashes = await repo.live_file_hashes(cfg.org, cfg.namespace)
-        paths = _scope_paths(sorted(hashes), langs)
+        paths, detail, stages, langs, publications, repairing = await _definition_page(
+            repo, cfg, repair, detail, stages, langs, hashes, repairing
+        )
         # The heal goes on after the last path it healed, so a file added or deleted between
         # passes moves no path past it unhealed. A detail an older build wrote names no
         # path, and the index it names may have skipped one: the heal starts again at the
@@ -1147,11 +1297,19 @@ async def _maybe_rechunk(
                 budget,
                 cursor=cursor,
                 total=len(paths),
+                publications=publications,
+                definitions=repair.get("definition_outputs") if repair else None,
             )
         identical += identical_now
         cursor += attempted
         if attempted:
             through = batch[attempted - 1]
+            if not await _checkpoint_definitions(
+                repo, cfg, repair, publications, batch, attempted, through
+            ):
+                return
+        if repair and not repairing:
+            await rechunk_dependents.write(repo, cfg, repair)
         progress = {
             "at": int(time.time()),
             "stages": sorted(stages),
@@ -1159,40 +1317,8 @@ async def _maybe_rechunk(
             "identical": identical,
         }
         if cursor >= len(paths):
-            if repair and not repair.get("completed"):
-                repair["phase"] = "edges"
-                await rechunk_dependents.write(repo, cfg, repair)
-                # Keep the definition frontier's meaning for code.impact readers.
-                await repo.set_state(
-                    cfg.org,
-                    cfg.namespace,
-                    "extractor_stamp",
-                    value,
-                    detail=json.dumps(
-                        {**progress, "target": current, "through": through, "total": len(paths)}
-                    ),
-                )
-                if not await rechunk_dependents.repair(repo, cfg, head, repair, result, budget):
-                    return
-            await _publish_extractor(
-                repo,
-                cfg,
-                state,
-                {**progress, "from": value, "files": len(paths), "completed": True},
-                "completed",
-            )
-            if repair and not repair.get("completed"):
-                repair["completed"] = True
-                await rechunk_dependents.write(repo, cfg, repair)
-            logger.info(
-                "code_ingest: %s re-chunked onto extractor stamp %s (%d files, "
-                "stages %s, languages %s, %d identical)",
-                cfg.label,
-                current,
-                len(paths),
-                ",".join(sorted(stages)),
-                ",".join(sorted(langs)),
-                identical,
+            await _complete_rechunk(
+                repo, cfg, head, state, repair, progress, through, len(paths), result, budget
             )
         else:
             await repo.set_state(

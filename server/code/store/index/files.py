@@ -1039,6 +1039,18 @@ class FilesMixin(CodeRepoBase):
             out[str(r["path"])] = _hex(r["content_hash"])
         return out
 
+    async def live_file_publications(self, org: str, ns: str) -> dict[str, int]:
+        """The winning file versions, including same-content reingests."""
+        rows = await self._ch.query_all(
+            """
+            SELECT path, version FROM loom.code_files FINAL
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND tombstoned_at IS NULL
+            """,
+            {"org": org, "ns": ns},
+        )
+        return {str(row["path"]): int(row["version"]) for row in rows}
+
     async def chunk_units_for_paths(
         self, org: str, ns: str, model: str, paths: list[str], *, per_statement: int = 50
     ) -> list[dict[str, Any]]:
