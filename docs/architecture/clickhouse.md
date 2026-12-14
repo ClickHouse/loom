@@ -2469,8 +2469,9 @@ bundle and older versions.
 - **Dead lease and slot keys.** The leader's hourly `keeper_sweep` worker deletes the
   `loom._migration_lock` keys (leases and claims) an hour past their expiry and the
   `loom.graph_projections` slot keys a day old: keys whose holder died before its own
-  delete. One strict-mode Keeper delete per table; a key written meanwhile fails it and
-  the next sweep retries.
+  delete. One strict-mode Keeper delete per table; a key written meanwhile fails it and the
+  next sweep retries. In Postgres mode the same pass deletes the `loom.leases` rows an hour
+  past their expiry ([leases](storage-layout.md#leases)).
 - **Cell probe nonce.** `loom cell prepare` writes a nonce under the `cell-probe` key
   of `loom._migration_lock` for the router to read back through the cell's probe
   listener, then drops that key while it still holds that nonce, as a lease is released:

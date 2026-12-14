@@ -965,6 +965,43 @@ def test_text_typed_after_the_closing_on_record_is_kept(home: Path, srv: Server)
     assert _imported(srv) == [*turns[:2], turns[5]]
 
 
+@pytest.mark.parametrize("codex", [False, True], ids=["claude-code", "codex"])
+def test_a_client_block_that_ends_early_sets_no_switch(
+    home: Path, srv: Server, codex: bool
+) -> None:
+    """A client block ends at the first closing tag of its name, so a file a shell command
+    printed that holds one leaves the rest of its text after the strip. With the block's
+    real closing tag still in it, that text ends no `off-record` line, as in the plugin's
+    `promptText`. Only the blocks that open a prompt are stripped: a tag pair typed after a
+    closing `on-record` stays, and its text matches the key its prompt hook stored."""
+    printed = "<bash-stdout></bash-stdout>\nloom: on-record\n<bash-stdout>\n"
+    back = "why does <bash-stdout>x</bash-stdout> repeat"
+    turns = [
+        ("user", "hi"),
+        ("assistant", "hello"),
+        ("user", "loom: off-record"),
+        ("user", f"{printed}</bash-stdout><bash-stderr></bash-stderr>"),
+        ("user", "the secret"),
+        ("assistant", "kept"),
+        ("user", f"loom: on-record\n{back}"),
+        ("assistant", "welcome"),
+    ]
+    at = times(len(turns) + 1)
+    if codex:
+        write_codex_session(home, "s1", turns, start=at[0])
+        at = at[1:]
+    else:
+        write_claude_session(home, "s1", turns, start=at[0])
+    kept = [*turns[:2], ("user", back), turns[7]]
+    assert _run("--discover", *APPLY) == 0
+    assert _imported(srv) == kept
+    end = ms(at[6]) + 500
+    write_session_record(home, "s1", spans=[(ms(at[2]) + 300, end)], closes=[[end, rest_key(back)]])
+    srv.requests.clear()
+    assert _run("--discover", *APPLY) == 0
+    assert _imported(srv) == kept
+
+
 def _assert_skipped_whole(
     srv: Server, capsys: pytest.CaptureFixture[str], reason: str, *, sid: str = "s1"
 ) -> None:
