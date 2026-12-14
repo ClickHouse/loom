@@ -165,7 +165,8 @@ unset, and a set budget requires it). With `workers.enabled` false the web pod t
 the workers also runs their child process at the workers sizes. With `postgres.host` set,
 the web Deployment and the workers StatefulSet record what their pods can open in the
 `loom.clickhouse.com/pg-connections` annotation, and each pod its own processes' figure (the
-workers child, which one pod at a time runs, counts once, in the Deployment's):
+workers child, which one pod at a time runs, counts once, in the Deployment's); the web
+Deployment also records the pods it counts in `loom.clickhouse.com/pg-pods`:
 
 ```text
 web     = pods x webWorkers x web process  (+ one workers process with workers.enabled false)
@@ -173,32 +174,49 @@ workers = workers.replicaCount x workers process
 jobs    = (1 + 1 with analyticsExport.enabled) x job process  (a web process less its 2)
 ```
 
-`pods` is `replicaCount`, or `autoscaling.maxReplicas` with autoscaling on. With
-`postgres.connectionBudget` set, every render refuses values that do not fit, and names
-each term:
+`pods` is `replicaCount`, or `autoscaling.maxReplicas` with autoscaling on. A rollout runs
+more web pods than that. Kubernetes starts `maxSurge` new pods beside the old ones and stops
+old ones as new ones become available, `maxUnavailable` ahead of them, and a stopping pod
+keeps its connections until it exits without counting against the surge. With
+`postgres.connectionBudget` set the web Deployment's `minReadySeconds` is its pods'
+`terminationGracePeriodSeconds`: a new pod becomes available, and lets the next old ones
+stop, only once the ones stopped before could exit. So a rollout holds at most
 
 ```text
-2 x web + workers + jobs + operator reserve <= budget
+rollout pods = pods + min(pods, 2 x maxSurge + maxUnavailable)
+```
+
+each as Kubernetes rounds it (a percentage of `pods`, up for the surge and down for the
+rest), and a publish, which surges every pod, twice the pods. With the budget set, every
+render refuses values that do not fit, and names each term:
+
+```text
+web through a rollout + workers + jobs + operator reserve <= budget
 running pods + (web + workers peak) + jobs + operator reserve <= budget
 ```
 
-The first covers the next rollout from these values: the web Deployment keeps its old pods
-until they terminate, beside the new ones, while the workers StatefulSet runs at most one
+The first covers the next rollout from these values: the rollout pods at the web figure a
+pod, with a second leader's workers child, while the workers StatefulSet runs at most one
 pod an ordinal and deletes the old pod before it creates the new one. The second covers this
 rollout. The running pods are the figures the live Deployments recorded, plus each pod
 outside a Deployment's current ReplicaSet or terminating (an earlier rollout's, a
 scale-down's), at its own figure, plus the StatefulSet's pods at or past both its size and
-the new one (an earlier, larger size's, still terminating). The workers peak is per ordinal
-while the StatefulSet is live: the larger of its size and the new one, times the larger of
-the pod figure its template or any of its live pods records and the new one. Before it is
-live (an install, the upgrade that replaces a workers Deployment, a render without the
-cluster) it is the new `workers` figure. A pod that has ended (evicted, completed) holds no
-connection and is not counted. The chart reads them with `lookup`, which needs the right to
-list the namespace's Deployments, ReplicaSets, StatefulSets and Pods.
+the new one (an earlier, larger size's, still terminating). The web term there is what the
+new pods add to the old: the whole new `web`, unless the live web Deployment records its
+pods and its pods exit within the new `minReadySeconds`. Then old and new pods together are
+at most the rollout pods of the larger count, each at the larger pod figure, beside both
+leaders' workers children. The workers peak is per ordinal while the StatefulSet is live:
+the larger of its size and the new one, times the larger of the pod figure its template or
+any of its live pods records and the new one. Before it is live (an install, the upgrade
+that replaces a workers Deployment, a render without the cluster) it is the new `workers`
+figure. A pod that has ended (evicted, completed) holds no connection and is not counted.
+The chart reads them with `lookup`, which needs the right to list the namespace's
+Deployments, ReplicaSets, StatefulSets and Pods.
 
-With `webWorkers: 8` and the other defaults (3 pods, the workers child, one hook Job and
-the reserve) the release opens 3 x 8 x 11 + 13 = 277, and needs 2 x 277 + 9 + 16 = 579. A
-budget of 900 holds 4 such pods. With nothing changed, the two totals are equal.
+With `webWorkers: 8` and the other defaults (3 pods, `maxSurge: 1`, the workers child, one
+hook Job and the reserve) the release opens 3 x 8 x 11 + 13 = 277, a rollout's web pods 2 x
+88 + 13 more, and it needs 277 + 189 + 9 + 16 = 491. A budget of 900 holds 7 such pods. With
+nothing changed, the two totals are equal.
 
 With a set budget the chart also refuses `LOOM_WEB_WORKERS`, `LOOM_BACKGROUND_WORKERS`
 and `LOOM_WORKERS_PROCESS` in `env`, `extraEnv`, `secrets.extra` and `settingsFile`,
@@ -216,13 +234,14 @@ Limits of the check:
   `helm upgrade --reuse-values` from an earlier chart keeps its `postgres.poolMaxSize`
   of 20 and renders the sizes it lacks at their defaults; upgrade with
   `--reset-then-reuse-values` to take the new pool size too.
-- `helm template`, `--dry-run=client` and Argo CD render without the cluster, and
-  `lookup` reads nothing. Set `postgres.previousConnections` to the sum of the running
-  Deployments' `loom.clickhouse.com/pg-connections` before an upgrade that lowers a
-  size, or the check counts the old pods at the new values: the web Deployment's, plus a
-  workers Deployment's in the upgrade that replaces it with the StatefulSet. Before an
-  upgrade that lowers `workers.replicaCount` or a workers size, add the running
-  StatefulSet's figure too, an upper bound on its per-ordinal peak.
+- `helm template`, `--dry-run=client` and Argo CD render without the cluster, and `lookup`
+  reads nothing. Set `postgres.previousConnections` to the sum of the running Deployments'
+  `loom.clickhouse.com/pg-connections` before an upgrade that lowers a size, or the check
+  counts the old pods at the new values: the web Deployment's, plus a workers Deployment's
+  in the upgrade that replaces it with the StatefulSet. With it set, the check counts every
+  new web pod beside the old ones. Before an upgrade that lowers `workers.replicaCount` or a
+  workers size, add the running StatefulSet's figure too, an upper bound on its per-ordinal
+  peak.
 - `helm rollback` and `kubectl rollout restart` apply manifests without rendering them,
   and a render without the cluster cannot see an earlier rollout's pods. For those, run
   one rollout at a time: the next upgrade, rollback or publish only after
@@ -232,15 +251,16 @@ Limits of the check:
 
 ### When a cell nears its budget
 
-A cell's web Deployment fits at most
+A cell's web Deployment fits the most `pods` for which
 
 ```text
-pods = (budget - workers - jobs - operator reserve - 2 x workers child)
-       / (2 x webWorkers x web process)
+rollout pods x webWorkers x web process + 2 x workers child
+  <= budget - workers - jobs - operator reserve
 ```
 
 where `workers child` is one workers process with `workers.enabled` false, else 0: the web
-term counts it, and the render's check doubles it.
+figure counts it, and a rollout runs two leaders. A Postgres cell at its design peak is
+sized this way ([sizing a cell's web tier](cell-administration.md#size-a-cells-web-tier)).
 
 Past that, or with the cell's Postgres near its storage or write rate, the cell takes no
 more load, and what to do depends on which cell it is:

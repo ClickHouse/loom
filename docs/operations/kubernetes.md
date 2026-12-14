@@ -223,16 +223,19 @@ helm install loom deploy/helm/loom -n loom -f deploy/helm/loom/values-eks.yaml
 
 ## Upgrades and scaling
 
-`helm upgrade` with a new `image.tag` rolls the pods one at a time. A new pod starts
-serving only after its startup probe passes, and the old one is removed after that. The
-mixed-version window is safe: builds N-1 and N run side by side on N's schema
-([rolling upgrades](../architecture/rolling-upgrades.md)). Each pod template carries its
-env, so a pod of the previous ReplicaSet that restarts mid-rollout keeps its own. The
-Secret is one for every pod, so a change to it reaches each pod as it next starts; a
-chart-managed Secret change rolls the pods through its checksum, and an `existingSecret`
-change needs `kubectl rollout restart`. Keep a reloader off the Secret that holds
-`LOOM_JWT_SECRET`: a root change has to go through a publish (below). For an upgrade whose
-release notes ask for every pod at once (state that moves between builds), add
+`helm upgrade` with a new `image.tag` rolls the pods one at a time. A new pod starts serving
+only after its startup probe passes, and the old one is removed after that. With
+`postgres.connectionBudget` set, a new pod counts as available only after
+`terminationGracePeriodSeconds` (`minReadySeconds`), so each old pod can exit before the
+next one stops, which the budget's count of a rollout relies on ([connection
+budget](postgres.md#on-kubernetes)). The mixed-version window is safe: builds N-1 and N run
+side by side on N's schema ([rolling upgrades](../architecture/rolling-upgrades.md)). Each
+pod template carries its env, so a pod of the previous ReplicaSet that restarts mid-rollout
+keeps its own. The Secret is one for every pod, so a change to it reaches each pod as it
+next starts; a chart-managed Secret change rolls the pods through its checksum, and an
+`existingSecret` change needs `kubectl rollout restart`. Keep a reloader off the Secret that
+holds `LOOM_JWT_SECRET`: a root change has to go through a publish (below). For an upgrade
+whose release notes ask for every pod at once (state that moves between builds), add
 `--set strategy.rollingUpdate.maxSurge=100%`, and set it back on the next upgrade:
 `--reuse-values` keeps it.
 

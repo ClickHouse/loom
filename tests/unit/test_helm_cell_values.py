@@ -10,7 +10,8 @@ from pathlib import Path
 import pytest
 
 from scripts.gates import helm_cell_values
-from server.settings import Settings
+from server.core import pg, retirement
+from server.settings import Settings, settings
 from server.settings._file import read_settings_file
 
 pytestmark = pytest.mark.skipif(
@@ -20,6 +21,41 @@ pytestmark = pytest.mark.skipif(
 
 def test_the_cell_values_gate_passes() -> None:
     helm_cell_values.main()
+
+
+def test_a_postgres_cell_web_process_opens_the_7_connections_the_chart_counts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The Postgres cell's sizes, loaded as its web pods load them, give a serving process
+    the caps server/core/pg.py keeps: its pool with the tenant reserve's connections, and
+    its short, long and proof sessions. They add up to 7, the chart's figure a process."""
+    overlays = helm_cell_values.POSTGRES_CELL
+    docs = helm_cell_values.render(*overlays, *helm_cell_values.sets(helm_cell_values.bucket_set()))
+    (web,) = [d for d in docs if d["kind"] == "Deployment" and d["metadata"]["name"] == "loom"]
+    (container,) = web["spec"]["template"]["spec"]["containers"]
+    env = {e["name"]: e.get("value") for e in container["env"]}
+    path = tmp_path / "loom.yaml"
+    path.write_text(helm_cell_values.cell_settings_file(overlays))
+    values = read_settings_file(str(path), set(Settings.model_fields))
+    for name in (
+        "LOOM_PG_POOL_MAX_SIZE",
+        "LOOM_PG_DEDICATED_MAX_SESSIONS",
+        "LOOM_PG_DEDICATED_LONG_MAX_SESSIONS",
+    ):
+        values[name.removeprefix("LOOM_").lower()] = int(env[name])
+    loaded = Settings.model_validate(values)
+    for field in (
+        "pg_pool_max_size",
+        "pg_dedicated_max_sessions",
+        "pg_dedicated_long_max_sessions",
+        "tenant_pool_reserve",
+    ):
+        monkeypatch.setattr(settings, field, getattr(loaded, field))
+    monkeypatch.setattr(retirement.get_gate(), "role", "server")
+    connections = pg._pool_size() + sum(pg._class_caps().values())
+    figure = int(web["spec"]["template"]["metadata"]["annotations"][helm_cell_values.FIGURE])
+    assert connections == helm_cell_values.PROCESS_CONNECTIONS == 7
+    assert figure == connections * int(env["LOOM_WEB_WORKERS"])
 
 
 @pytest.mark.parametrize(

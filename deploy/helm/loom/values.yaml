@@ -80,7 +80,9 @@ postgres:
   dedicatedLongMax: 1
   # The connections the cell's Postgres gives this release; "" = none checked. Set, every
   # render refuses values whose pods, through a rollout, could open more
-  # (docs/operations/postgres.md#connection-budget). It needs webWorkers set.
+  # (docs/operations/postgres.md#connection-budget), and a new web pod counts as available
+  # only after terminationGracePeriodSeconds, so the old ones it replaces could exit first.
+  # It needs webWorkers set.
   connectionBudget: ""
   # Connections the budget keeps for operator commands (`kubectl exec ... loom ...`).
   operatorReserve: 16
@@ -209,6 +211,8 @@ probes:
     periodSeconds: 10
     failureThreshold: 3
 
+# The web Deployment's rollout. With postgres.connectionBudget set, the budget counts the
+# surge twice (the new pods, and the old ones still exiting) and maxUnavailable once.
 strategy:
   rollingUpdate:
     maxUnavailable: 0

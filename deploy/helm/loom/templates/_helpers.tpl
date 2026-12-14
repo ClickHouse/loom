@@ -425,9 +425,11 @@ runs the workers child. `web` and `workers` are each Deployment's figure with on
 ReplicaSet running, `webPod` and `workersPod` one pod's, `jobs` the chart's Job pods (a
 hook at a time, and the analytics export), all at the web values without the reserved
 connections, which only a process serving requests opens. Only the lease holder
-runs the child, so `webPod` leaves it out and `web` counts it once. Beside
-postgres.host the sizes are rendered, so they are refused below the floors boot
-refuses (server/settings/catalog.py), which the figures would otherwise miscount. */}}
+runs the child, so `webPod` leaves it out and `web` counts it once. `pods` is the web pods
+counted, and `rollout` what a rollout of these values adds beside `web`: its pods past
+`pods` (loom.pgRolloutPods) and a second leader's child. Beside postgres.host the sizes are
+rendered, so they are refused below the floors boot refuses (server/settings/catalog.py),
+which the figures would otherwise miscount. */}}
 {{- define "loom.pgFigures" -}}
 {{- $s := include "loom.pgSizes" . | fromYaml -}}
 {{- $w := .Values.workers | default dict -}}
@@ -445,18 +447,58 @@ refuses (server/settings/catalog.py), which the figures would otherwise miscount
 {{- $processes := int (.Values.webWorkers | default 8) -}}
 {{- $pods := int (ternary .Values.autoscaling.maxReplicas .Values.replicaCount .Values.autoscaling.enabled) -}}
 {{- $child := ternary 0 $worker $w.enabled -}}
+{{- $again := include "loom.pgRolloutPods" (dict "root" . "pods" $pods) | int -}}
 web: {{ add (mul $pods $processes $web) $child }}
+rollout: {{ add (mul $again $processes $web) $child }}
+pods: {{ $pods }}
 workers: {{ ternary (mul (int $w.replicaCount) $worker) 0 $w.enabled }}
 webPod: {{ mul $processes $web }}
 workersPod: {{ $worker }}
 jobs: {{ mul (ternary 2 1 .Values.analyticsExport.enabled) $job }}
 {{- end }}
 
+{{/* The web pods a rollout of `pods` holds beside them (dict "root" . "pods" N): Kubernetes
+starts maxSurge new pods beside the running ones, and stops old pods as new ones become
+available, maxUnavailable ahead of them. A stopping pod keeps its connections until it exits
+and does not count against the surge, so with postgres.connectionBudget set a new pod counts
+as available only after terminationGracePeriodSeconds (minReadySeconds): the old pods
+stopped within one grace period, all still exiting, are then at most maxSurge +
+maxUnavailable. So a rollout holds at most pods + 2 x maxSurge + maxUnavailable, and never
+more than twice the pods. Percentages round as Kubernetes rounds them; a publish surges
+every pod. */}}
+{{- define "loom.pgRolloutPods" -}}
+{{- $root := .root -}}
+{{- $pods := int .pods -}}
+{{- $surge := $pods -}}
+{{- $unavailable := 0 -}}
+{{- if not (include "loom.publishing" $root) -}}
+{{- $r := $root.Values.strategy.rollingUpdate | default dict -}}
+{{- $surge = include "loom.rollingPods" (dict "value" (dig "maxSurge" 1 $r) "pods" $pods "up" true) | int -}}
+{{- $unavailable = include "loom.rollingPods" (dict "value" (dig "maxUnavailable" 0 $r) "pods" $pods "up" false) | int -}}
+{{- /* Kubernetes lets one pod be unavailable when both resolve to 0. */ -}}
+{{- if and (eq $surge 0) (eq $unavailable 0) }}{{ $unavailable = 1 }}{{ end -}}
+{{- end -}}
+{{- min $pods (add (mul 2 $surge) $unavailable) -}}
+{{- end }}
+
+{{/* A maxSurge (`up`, rounded up) or maxUnavailable (rounded down) of `pods`, as pods. */}}
+{{- define "loom.rollingPods" -}}
+{{- $v := toString .value -}}
+{{- if hasSuffix "%" $v -}}
+{{- $share := mul (trimSuffix "%" $v | atoi) (int .pods) -}}
+{{- ternary (div (add $share 99) 100) (div $share 100) .up -}}
+{{- else -}}
+{{- atoi $v -}}
+{{- end -}}
+{{- end }}
+
 {{/* What the running release's pods can open: the figures its Deployments recorded
 (`old`), plus the pods outside their current ReplicaSet or terminating (`extra`); an
 ended pod holds none. The workers StatefulSet surges no pod, so its pods are never
 extra: its peak is per ordinal, over `keep` ordinals, and `leftover` sums those past
-`keep` (docs/operations/postgres.md#connection-budget). */}}
+`keep` (docs/operations/postgres.md#connection-budget). The `web*` values are the live web
+Deployment's own: its figure, the pods and pod figure it records ("" when it records none)
+and its pods' grace period. */}}
 {{- define "loom.pgLive" -}}
 {{- $ns := .Release.Namespace -}}
 {{- $full := include "loom.fullname" . -}}
@@ -465,6 +507,7 @@ extra: its peak is per ordinal, over `keep` ordinals, and `leftover` sums those 
 {{- $bare := "" -}}
 {{- $seen := false -}}
 {{- $current := dict -}}
+{{- $web := dict -}}
 {{- $sets := dig "items" (list) (lookup "apps/v1" "ReplicaSet" $ns "" | default dict) -}}
 {{- range $component, $name := dict "web" $full "workers" (printf "%s-workers" $full) }}
 {{- $live := lookup "apps/v1" "Deployment" $ns $name | default dict }}
@@ -472,6 +515,9 @@ extra: its peak is per ordinal, over `keep` ordinals, and `leftover` sums those 
 {{- $seen = true }}
 {{- $figure := dig "metadata" "annotations" "loom.clickhouse.com/pg-connections" "" $live }}
 {{- if $figure }}{{ $old = add $old (int $figure) }}{{ else }}{{ $bare = printf "Deployment %s" $name }}{{ end }}
+{{- if eq $component "web" }}
+{{- $web = $live }}
+{{- end }}
 {{- $revision := dig "metadata" "annotations" "deployment.kubernetes.io/revision" "" $live }}
 {{- range $sets }}
 {{- $owner := first (dig "metadata" "ownerReferences" (list dict) .) }}
@@ -516,11 +562,16 @@ stsPod: {{ $stsPod }}
 keep: {{ $keep }}
 bare: {{ $bare | quote }}
 seen: {{ $seen }}
+webFigure: {{ dig "metadata" "annotations" "loom.clickhouse.com/pg-connections" "0" $web | int }}
+webPods: {{ dig "metadata" "annotations" "loom.clickhouse.com/pg-pods" "" $web | quote }}
+webPod: {{ dig "spec" "template" "metadata" "annotations" "loom.clickhouse.com/pg-connections" "" $web | quote }}
+webGrace: {{ dig "spec" "template" "spec" "terminationGracePeriodSeconds" 0 $web | int }}
 {{- end }}
 
 {{/* With postgres.connectionBudget set, refuse values the cell's Postgres cannot hold,
-in the steady state and through this rollout. The web figure counts twice in a
-rollout, the workers' once (docs/operations/postgres.md#connection-budget). */}}
+through the next rollout and through this one. A rollout holds the web pods and the ones
+loom.pgRolloutPods adds beside them, the workers StatefulSet's pods once
+(docs/operations/postgres.md#connection-budget). */}}
 {{- define "loom.pgBudget" -}}
 {{- $pg := .Values.postgres | default dict -}}
 {{- with $pg.connectionBudget -}}
@@ -529,21 +580,39 @@ rollout, the workers' once (docs/operations/postgres.md#connection-budget). */}}
 {{- if not $.Values.webWorkers }}{{ fail "postgres.connectionBudget needs webWorkers set: the image otherwise sizes each pod's processes itself" }}{{ end -}}
 {{- $f := include "loom.pgFigures" $ | fromYaml -}}
 {{- $web := int $f.web -}}
+{{- $rolled := add $web (int $f.rollout) -}}
 {{- $workers := int $f.workers -}}
 {{- $reserve := int (include "loom.pgSizes" $ | fromYaml).operatorReserve -}}
 {{- $fixed := add (int $f.jobs) $reserve -}}
 {{- $rest := printf "jobs %d + operator %d" (int $f.jobs) $reserve -}}
-{{- $steady := add (mul 2 $web) $workers $fixed -}}
-{{- if gt $steady $budget }}{{ fail (printf "postgres.connectionBudget %d is below %d: 2 x web %d + workers %d + %s: docs/operations/postgres.md#connection-budget" $budget $steady $web $workers $rest) }}{{ end -}}
+{{- $steady := add $rolled $workers $fixed -}}
+{{- if gt $steady $budget }}{{ fail (printf "postgres.connectionBudget %d is below %d: web %d through a rollout + workers %d + %s: docs/operations/postgres.md#connection-budget" $budget $steady $rolled $workers $rest) }}{{ end -}}
 {{- $live := include "loom.pgLive" $ | fromYaml -}}
 {{- if $live.bare }}{{ fail (printf "%s records no Postgres connection figure: upgrade once with postgres.connectionBudget unset, then set it (docs/operations/postgres.md#connection-budget)" $live.bare) }}{{ end -}}
 {{- $running := ternary (add (int $live.old) (int $live.extra) (int $live.leftover)) (int ($pg.previousConnections | default $web)) $live.seen -}}
+{{- /* What this rollout's new web pods add to the running ones: all of them, unless the
+running pods are these values (a render without the cluster or previousConnections), or the
+live web Deployment records its pods and pod figure and its pods exit within the new pods'
+minReadySeconds. Then old and new pods together are at most the larger count and what a
+rollout of it adds, each at the larger pod figure, beside both leaders' children. */}}
+{{- $again := $web -}}
+{{- if not $live.seen }}
+{{- if not $pg.previousConnections }}{{ $again = int $f.rollout }}{{ end }}
+{{- else if and $live.webPods $live.webPod (le (int $live.webGrace) (int (include "loom.terminationGrace" $))) }}
+{{- $oldPods := int $live.webPods }}
+{{- $oldPod := int $live.webPod }}
+{{- $pods := max $oldPods (int $f.pods) }}
+{{- $extraPods := include "loom.pgRolloutPods" (dict "root" $ "pods" $pods) | int }}
+{{- $children := add (sub (int $live.webFigure) (mul $oldPods $oldPod)) (sub $web (mul (int $f.pods) (int $f.webPod))) }}
+{{- $both := add (mul (add $pods $extraPods) (max $oldPod (int $f.webPod))) $children }}
+{{- $again = min $web (sub $both (int $live.webFigure)) }}
+{{- end -}}
 {{- $peak := $workers -}}
 {{- if $live.stsSeen }}
 {{- $peak = mul (int $live.keep) (max (int $live.stsPod) (int $f.workersPod)) }}
 {{- end -}}
-{{- $mixed := add $running $web $peak $fixed -}}
-{{- if gt $mixed $budget }}{{ fail (printf "postgres.connectionBudget %d is below %d during this rollout: the running pods' %d + (web %d + workers %d) + %s: docs/operations/postgres.md#connection-budget" $budget $mixed $running $web (int $peak) $rest) }}{{ end -}}
+{{- $mixed := add $running $again $peak $fixed -}}
+{{- if gt $mixed $budget }}{{ fail (printf "postgres.connectionBudget %d is below %d during this rollout: the running pods' %d + (web %d + workers %d) + %s: docs/operations/postgres.md#connection-budget" $budget $mixed $running $again (int $peak) $rest) }}{{ end -}}
 {{- end -}}
 {{- end }}
 

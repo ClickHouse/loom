@@ -3,11 +3,13 @@
 # (docs/operations/clickhouse-cloud.md#a-multi-org-deployment):
 #   helm install loom deploy/helm/loom -f deploy/helm/loom/values-eks.yaml \
 #     -f deploy/helm/loom/values-clickhouse-cloud.yaml \
-#     -f deploy/helm/loom/values-cell.yaml \
+#     -f deploy/helm/loom/values-cell.yaml -f deploy/helm/loom/values-cell-postgres.yaml \
 #     --set publicBaseUrl=https://loom.example.com --set clickhouse.host=... \
 #     --set postgres.host=... --set settingsFile.document_s3_bucket=...
+# values-cell-postgres.yaml sizes the web pods and Postgres connections for a cell's peak.
 # A ClickHouse-only deployment with no router (docs/architecture/cells.md#with-no-router)
-# takes it over the EKS overlay alone, without the Cloud overlay and postgres.host.
+# takes this overlay over the EKS one alone, without the Cloud and Postgres cell overlays
+# and postgres.host.
 # LOOM_CELL and the router URL are set per cell (docs/operations/cell-attach.md), not here.
 # Platform sign-in keeps its default: a JIT user lands in the one org that
 # env.LOOM_OIDC_JIT_ORG names.
