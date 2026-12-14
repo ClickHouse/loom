@@ -360,9 +360,23 @@ them:
   extraction job 30 days after enqueue, a `projection_repair` job 30 days after it is
   resolved, one that failed kept until resolved); each attempt is also an `events` row.
   `sweep` deletes a kind's jobs in the finished states it names by when they finished, and
-  `sweep_enqueued` its jobs in every state by when they were enqueued. Both leave a job to a
+  `sweep_enqueued` its jobs in every state by when they were enqueued, and `sweep_expired`
+  its jobs in every state by the `expires_at` their payload holds. Each leaves a job to a
   later pass while a run of it may still send, as an erasure would wait it out: its row is
   the only record of that run's lease, and a running job's row holds its serial key.
+- **Instance transfers.** A platform admin's export, upload or import is a job of kind
+  `instance_transfer` under org `''`, since it spans orgs
+  (`server/identity/store/pg_transfers.py`): its payload is the ledger's columns but the id
+  and the version, changed in place. The worker claims the oldest due one and keeps its
+  lease renewed while it runs (`jobs.renewed`); each state change and each bundle part it
+  stores names its token. A new upload falls due for the idle check an hour after its last
+  part. A delete takes the job's row lock and is refused while a run holds its lease. The
+  bundle's parts and the org index stay in ClickHouse: an org's erasure finds the job
+  through the index, cancels it (`fence_ids`), waits out its run's lease, deletes the parts
+  and then the job (`delete_ids`). A job is kept 30 days past its `expires_at`
+  (`sweep_expired`), as the ledger's TTL keeps a row, a day less than the index row that
+  finds it. A transfer a build before this one queued stays in the ledger under its
+  KeeperMap lease.
 
 `memory_code_link_queue` is not merged: the journal already orders every write, so the
 code-link worker reads `memory_revisions` from its [cursor](#cursors).
@@ -1269,7 +1283,7 @@ What that costs this family:
 | `agent_turn_usage`         | RMT(version) `(org, namespace, session_id, message_id)`, by `toYYYYMM(turn_at)` | stays                                                         | Log                             | no content                                                     | —    | token usage per turn; named in `server/insights/store/cost.py`, `server/tasks/store/runs.py`                                                                                                                                                                                                                                                                    |
 | `session_outcomes_by_user` | RMT(version) `(org, namespace, agent, user_id, session_id)`                     | stays                                                         | Derived (SoR for client labels) | step `session_outcomes.delete`                                 | —    | per-session outcome labels: judged labels, rebuilt at model cost from `session_summaries` (`server/memory/app/session_outcomes.py`), and the client labels `run.complete` writes, held only here; named in `server/memory/store/session_outcomes.py`, `server/erasure/store/steps_memory.py`                                                                    |
 | `procedure_runs`           | MT `(org, namespace, memory_key, ts)`, by `toYYYYMM(ts)`                        | stays                                                         | Log                             | step `procedure_runs.delete`                                   | —    | procedure executions, append-only; named in `server/memory/app/procedure_ledger.py`, `server/memory/store/lifecycle.py`                                                                                                                                                                                                                                         |
-| `instance_transfers`       | RMT(version) `id`, TTL                                                          | stays                                                         | Log                             | step `instance_transfers.drop`                                 | —    | a platform admin's export, upload and import jobs, one row per version, appended and read by id; the transfer worker scans its few open rows; named in `server/identity/store/instance_transfers.py`, `server/erasure/store/steps_ledgers.py`                                                                                                                   |
+| `instance_transfers`       | RMT(version) `id`, TTL                                                          | stays                                                         | Log                             | step `instance_transfers.drop`                                 | —    | a platform admin's export, upload and import jobs, one row per version, appended and read by id; the transfer worker scans its few open rows; named in `server/identity/store/instance_transfers.py`, `server/erasure/store/steps_ledgers.py`; under the Postgres authority, only the transfers a build before it queued (later ones are jobs)                  |
 | `instance_transfer_parts`  | RMT `(transfer_id, seq)`, TTL                                                   | stays                                                         | Log                             | step `instance_transfers.drop`                                 | —    | a stored bundle's bytes, written once a part and read back in order, expiring with the transfer; named in `server/identity/store/instance_transfers.py`, `server/erasure/store/steps_ledgers.py`                                                                                                                                                                |
 | `instance_transfer_orgs`   | RMT `(org, transfer_id)`, TTL                                                   | stays                                                         | Log                             | census, `instance_transfers.drop`, user and session scopes too | —    | the orgs a transfer's bundle, map or plan names (a bundle's include those its imports began to apply in), a day past its ledger row, which an erasure of an org reads to drop the transfer; named in `server/identity/store/instance_transfers.py`, `server/erasure/store/steps_ledgers.py`                                                                     |
 
