@@ -233,8 +233,8 @@ describe("assigning a source to a worker subject from Add a source", () => {
     expect(number("Document limit")).toHaveValue(2000);
   });
 
-  // Fails when a probe, its "check again." line or its link preview outlives the account
-  // it was made under: the worker form has no Check to make it true again.
+  // Fails when a probe or its "check again." line outlives the account it was made
+  // under: the worker form has no Check to make it true again.
   it("a check made under another account leaves nothing on the form", async () => {
     serve({
       add: (body) => ({
@@ -718,7 +718,7 @@ describe("assigning a source to a worker subject from Add a source", () => {
     open({ allowShared: false, noun, label });
     await waitFor(() => expect(choice()).toBeDisabled());
     expect(describedBy(choice())).toBe(why);
-    // Shared credential stays hidden on a fixed place, as before.
+    // Shared credential is not listed on a fixed place for a caller who is not its admin.
     expect(screen.queryByRole("radio", { name: "Shared credential" })).toBeNull();
     expect(screen.getByRole("radio", { name: "My connected account" })).toBeChecked();
     expect(screen.queryByRole("textbox", { name: "Worker subject" })).toBeNull();

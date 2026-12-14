@@ -51,8 +51,7 @@ const MAX_ITEMS = 1000;
 const MAX_ID_BYTES = 2048;
 
 const UNEDITABLE = "This source cannot be edited here. Change it with `loom knowledge source assign`.";
-const UNSERVED =
-  "This server is a release behind and cannot take an assignment yet. Try again after the upgrade. Nothing was saved.";
+const UNSERVED = `This server is a release behind and cannot take an assignment yet. Try again after the upgrade. ${NOTHING_SAVED}`;
 const GONE = "This source no longer exists. Close this and assign it again from Add a source.";
 const SIGN_IN = "Sign in again to use this.";
 const UNCHANGED = "Nothing changed.";
