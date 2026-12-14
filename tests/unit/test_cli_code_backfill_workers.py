@@ -734,6 +734,19 @@ def test_the_files_below_a_rewritten_class_are_resolved_again_across_the_workers
     assert again[0]["seq"] and not any(e["seq"] for e in edges[:-1])
 
 
+def test_a_write_that_fails_when_a_file_is_resolved_again_fails_the_run_and_keeps_the_pass_owed(
+    tmp_path: Path, capfd: pytest.CaptureFixture[str]
+) -> None:
+    """The rows a worker's failed write left out in the second resolution count as the
+    pass's: the run exits 1 naming them, and the pass stays owed for a resume."""
+    proc, log = _spawn(tmp_path, 2, rebind=True, edge_fails="f7.py")
+    proc.join(120)
+    assert proc.exitcode == 1
+    assert "(second edge pass: code_edges 3)" in capfd.readouterr().err
+    owed = [e["value"] for e in _events(log) if e.get("key") == "backfill_edges_owed:index"]
+    assert owed == ["workers"]  # recorded before the pass, never cleared
+
+
 def test_a_worker_that_cannot_open_its_run_fails_the_command_with_its_reason(
     tmp_path: Path, capfd: pytest.CaptureFixture[str]
 ) -> None:

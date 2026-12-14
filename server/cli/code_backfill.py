@@ -945,7 +945,7 @@ async def _rebind_subclasses(
         batches = _cursor_batches(paths, size=size)
         if await _edge_round(run, workers, batches, counters, sequential=True):
             break
-    if counters["files"]:
+    if counters["files"] or counters["errors"]:
         print(
             f"second edge pass, files resolved again: files={counters['files']} "
             f"edges=+{counters['edges']} errors={counters['errors']}"

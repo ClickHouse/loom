@@ -5,14 +5,18 @@ pass ran its files in."""
 
 from __future__ import annotations
 
+import asyncio
 import types
+from pathlib import Path
 from typing import Any
 
 import pytest
 
 from server.cli import code_backfill
-from server.code.store.index import version_now
+from server.code.store.index import CodeRepo, version_now
+from server.code.store.index import edges as edge_store
 from server.core.ch import sequential_reads_active
+from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 
 # file -> (class, base) it declares; each class's super() call reaches `Func`, the root
 CLASSES = {
@@ -57,7 +61,7 @@ class _Store:
             for r in self.rows
             if r["edge_kind"] == "inherits" and r["version"] >= since
         }
-        return sorted(c for c in found if c[0] > after)
+        return sorted(c for c in found if c[0] > after)[: edge_store.INHERITS_WRITTEN_PAGE]
 
     async def live_paths_for_lang(self, org: str, ns: str, lang: str) -> list[str]:
         assert lang == "python"
@@ -93,14 +97,32 @@ def _ancestors(store: _Store, cls: str) -> list[str]:
     return out
 
 
-@pytest.mark.asyncio
-async def test_a_subclass_resolved_before_its_base_edge_is_resolved_again() -> None:
+def _indexed() -> _Store:
+    """The index phase bound every hierarchy but Transform's: expressions.py's `Func`
+    was not in the name table yet when lookups.py was indexed."""
     store = _Store()
-    # The index phase bound every hierarchy but Transform's: expressions.py's `Func`
-    # was not in the name table yet when lookups.py was indexed.
     for path, (cls, base) in CLASSES.items():
         if cls != "Transform":
             store.write("inherits", cls, base, path)
+    return store
+
+
+PATHS = [
+    "expressions.py",
+    "functions/math.py",
+    "functions/stub.pyi",
+    "functions/sub.py",
+    "lookups.py",
+    "unrelated.py",
+]
+
+
+@pytest.mark.asyncio
+async def test_a_subclass_resolved_before_its_base_edge_is_resolved_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(edge_store, "INHERITS_WRITTEN_PAGE", 1)  # one class a page
+    store = _indexed()
     resolved: list[tuple[str, bool]] = []
 
     async def edge_batch(paths: list[str]) -> str:
@@ -118,14 +140,7 @@ async def test_a_subclass_resolved_before_its_base_edge_is_resolved_again() -> N
     run = types.SimpleNamespace(
         repo=store, org="o", ns="n", edges=code_backfill.edge_counters(), edge_batch=edge_batch
     )
-    paths = [
-        "expressions.py",
-        "functions/math.py",
-        "functions/stub.pyi",
-        "functions/sub.py",
-        "lookups.py",
-        "unrelated.py",
-    ]
+    paths = PATHS
 
     second = await code_backfill._second_edge_pass(run, paths, None, size=10)  # type: ignore[arg-type]
 
@@ -141,3 +156,72 @@ async def test_a_subclass_resolved_before_its_base_edge_is_resolved_again() -> N
     ]
     assert not store.has("calls", "Ceil.as_sqlite", "Func.get_source_expressions")
     assert second["files"] == len(paths)  # a file resolved again counts once in the pass
+
+
+@pytest.mark.asyncio
+async def test_a_file_that_fails_when_resolved_again_is_counted_with_the_pass(
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """The second resolution's errors and the rows its failed writes left out join the
+    pass's, so the run reports them and the pass stays owed; its line is printed even
+    when every file it resolved again failed."""
+    store = _indexed()
+
+    async def edge_batch(paths: list[str]) -> str:
+        for path in paths:
+            if sequential_reads_active():  # the second resolution: every file fails
+                run.edges["errors"] += 1
+                code_backfill.count_unwritten(run.edges, {"code_edges": 2})
+                continue
+            if path in CLASSES:
+                store.write("inherits", *CLASSES[path], path)
+            run.edges["files"] += 1
+        return code_backfill.write_failed(run.edges)
+
+    run = types.SimpleNamespace(
+        repo=store, org="o", ns="n", edges=code_backfill.edge_counters(), edge_batch=edge_batch
+    )
+
+    second = await code_backfill._second_edge_pass(run, PATHS, None, size=10)  # type: ignore[arg-type]
+
+    assert (second["files"], second["errors"]) == (len(PATHS), 3)
+    assert code_backfill.unwritten(second) == {"code_edges": 6}
+    assert code_backfill.write_failed(second)
+    out = capsys.readouterr().out
+    assert "files resolved again: files=0 edges=+0 errors=3" in out
+
+
+@pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse not installed")
+def test_the_classes_whose_bases_were_written_since_a_version_page_in_id_order(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """One row a class, from `since` on (a tombstone is a write too), of the parser
+    tier's `inherits` edges in one namespace."""
+    ch = KeptCH(tmp_path, ddl("code_edges"))
+    rows = [
+        # (namespace, tier, kind, from, to, path, version, tombstoned)
+        ("n", "treesitter", "inherits", "A", "Base", "a.py", 5, False),  # at `since`
+        ("n", "treesitter", "inherits", "A", "Mixin", "a.py", 7, False),  # one row a class
+        ("n", "treesitter", "inherits", "B", "Base", "b.py", 4, False),  # before `since`
+        ("n", "treesitter", "inherits", "C", "Base", "c.py", 9, True),  # a tombstone
+        ("n", "scip", "inherits", "D", "Base", "d.py", 9, False),
+        ("n", "treesitter", "calls", "E", "Base", "e.py", 9, False),
+        ("other", "treesitter", "inherits", "F", "Base", "f.py", 9, False),
+    ]
+    for ns, tier, kind, frm, to, path, version, gone in rows:
+        asyncio.run(
+            ch.execute(
+                "INSERT INTO loom.code_edges (org, namespace, tier, edge_kind, from_symbol_id, "
+                "to_symbol_id, path, version, tombstoned_at) SELECT 'o', {ns:String}, "
+                "{tier:String}, {kind:String}, {frm:String}, {to:String}, {path:String}, "
+                "{version:UInt64}, if({gone:Bool}, now(), NULL)",
+                {"ns": ns, "tier": tier, "kind": kind, "frm": frm, "to": to, "path": path}
+                | {"version": version, "gone": gone},
+            )
+        )
+    repo = CodeRepo(ch)  # type: ignore[arg-type]
+
+    assert asyncio.run(repo.inherits_written_since("o", "n", 5)) == [("A", "a.py"), ("C", "c.py")]
+    assert asyncio.run(repo.inherits_written_since("o", "n", 5, after="A")) == [("C", "c.py")]
+    monkeypatch.setattr(edge_store, "INHERITS_WRITTEN_PAGE", 1)
+    assert asyncio.run(repo.inherits_written_since("o", "n", 5)) == [("A", "a.py")]
