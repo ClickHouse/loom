@@ -45,6 +45,10 @@ COMPUTED_TARGETS = {
         "a code index table's own rows rewritten as tombstones: every column, the stamps "
         "included, comes from the source row"
     ),
+    ("server/code/store/index/seed_copy.py", "seed_retire_chunks"): (
+        "a chunk table's own rows rewritten as tombstones: every column, the stamps "
+        "included, comes from the source row"
+    ),
     ("server/core/ch.py", "_fenced_statement"): "ch.insert's own statement, rows stamped",
     ("server/core/chdb.py", "_command_with"): "the embedded client under ch.insert",
     ("server/core/chdb.py", "_fenced_insert"): "the embedded client under ch.insert",
