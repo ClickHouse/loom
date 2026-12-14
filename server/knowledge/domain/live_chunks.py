@@ -109,9 +109,9 @@ def live_chunk_at_sql(
     )
 
 
-# Every namespace's retired ingestions: for the erasure census and the erasure health
-# count, which read every namespace in one statement. Every other statement names its
-# scope through `live_chunk_sql`.
+# Every namespace's retired ingestions: for the erasure health count, which reads every
+# namespace in one statement. Every other statement names its scope through
+# `live_chunk_sql`.
 LIVE_CHUNK_SQL_ALL = _live_chunk_sql("")
 
 

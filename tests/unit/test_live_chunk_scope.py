@@ -358,15 +358,19 @@ def test_a_shape_that_does_not_fix_the_model_keeps_it_in_the_tuple() -> None:
         assert [", ".join(s.columns) for s in _subqueries(sql)] == [columns], sql
 
 
-def test_a_statement_outside_a_request_fixes_what_its_tuple_leaves_out() -> None:
-    """The index build, the postings backfill and the integrity census read live chunks
-    outside a request. Fails when one of them leaves out of its tuple a column its
-    chunk read and its subquery do not hold to the same parameter."""
+def test_a_statement_the_paths_above_do_not_send_fixes_what_its_tuple_leaves_out() -> None:
+    """The index build, the postings report and the integrity census hold statements the
+    request paths above do not send. Fails when one of them leaves out of its tuple a
+    column its chunk read and its subquery do not hold to the same parameter."""
     from server.observability import integrity_census
 
     statements = {
         "index build count": vector_index_repo.MISSING,
         "index build fill": vector_index_repo.FILL,
+        "index counts": vector_index_repo.COUNTS,
+        "index counts past the last chunk": vector_index_repo.COUNTS_TAIL,
+        "index live chunks": vector_index_repo.LIVE_CHUNKS,
+        "index exact neighbours": vector_index_repo.EXACT_NEIGHBOURS,
         "postings": chunk_terms.POSTINGS,
         "postings of an org": chunk_terms.ORG_POSTINGS,
         "integrity census": integrity_census.graph_sql("namespace > {ns_lo:String}"),
