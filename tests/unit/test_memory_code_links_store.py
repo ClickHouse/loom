@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from server.code.domain.extract.lang_sql_split import strip_comments
 from server.memory.store import code_links as store
 from server.settings import settings
 from tests.unit import clickhouse_local
@@ -268,13 +269,16 @@ async def test_a_backfill_page_reads_after_its_last_identity() -> None:
         "memory_key > {a5:String}))))))))))"
     )
     page = "ORDER BY org, namespace, agent, user_id, session_id, memory_key LIMIT {lim:UInt32}"
-    statement = "".join(sql.split())
+    statement = "".join(strip_comments(sql).split())
     outer_page = ")" + "".join(page.split())
     assert statement.endswith(outer_page)
     memory_leg, link_leg = statement.removesuffix(outer_page).split("UNIONDISTINCT")
-    leg_end = "".join(f" AND {predicate} {page}".split())
-    for leg in (memory_leg, link_leg):
-        assert leg.endswith(leg_end)
+    memory_filter = (
+        "tombstoned_at IS NULL AND (arrayExists(t -> startsWith(t, 'repo:'), tags)"
+        " OR namespace IN {cns:Array(String)})"
+    )
+    for leg, filter_sql in ((memory_leg, memory_filter), (link_leg, "tombstoned_at IS NULL")):
+        assert leg.partition("WHERE")[2] == "".join(f"{filter_sql} AND {predicate} {page}".split())
     assert tuple(params[f"a{i}"] for i in range(len(cursor))) == cursor
     ch = _CH(
         {"namespace, code_change_policy": [[{"namespace": "n", "code_change_policy": "flag"}]]}
