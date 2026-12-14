@@ -326,7 +326,7 @@ python scripts/codegen/docs_reference.py
 | `loom knowledge source search` | Search up to three connected sources now, beside the namespace's documents, and print each source's hits and what happened to it; nothing is stored (knowledge.search). | `<query>`, `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--source`, `--top-k`, `--json` |
 | `loom knowledge vector-search` | A namespace's document vector search method, over a running server. |  |
 | `loom knowledge vector-search status` | Print the namespace's method, the state of its index and the measured trade between the two methods (knowledge.vector_search_status). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--json` |
-| `loom knowledge vector-search set` | Set the namespace's method. | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `<method>`, `--apply` |
+| `loom knowledge vector-search set` | Set the namespace's method. | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `<method>`, `--apply`, `--json` |
 | `loom knowledge schema-checks` | A namespace's schema checks, over a running server. |  |
 | `loom knowledge schema-checks list` | Print every schema check attached in the namespace with its state, then the count of each state (knowledge.schema_checks.list). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--state` |
 | `loom knowledge schema-checks run` | Run one target's schema check against its source, or with --all every check the namespace lists, one at a time (knowledge.schema_checks.run). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `<target_key>`, `--kind`, `--agent`, `--all` |

@@ -141,16 +141,16 @@ def _fact_intent_boosts(q: SearchQuery, params: dict[str, Any]) -> tuple[str, st
 def _fact_boost_terms(q: SearchQuery, params: dict[str, Any]) -> _FactRankTerms:
     """Phase 2 of `vector_search`: every additive boost / demotion term, as
     SQL, with its parameters bound into `params`."""
-    # Entity-filter boost: fractional overlap (3-of-3 ranks above 1-of-3),
-    # capped at 0.5.
+    # Entity-filter boost: the share of the filter's entities the row names (3-of-3
+    # ranks above 1-of-3), capped at 0.5. The names of one cluster are one entity, so a
+    # cluster's many names do not shrink the share of the others.
     entity_boost_expr = "0.0"
     if q.entity_filter:
-        _raw_ents = [t.lower() for t in q.entity_filter]
         entity_boost_expr = (
-            "0.5 * length(arrayIntersect(e.entities, {ents:Array(String)})) "
-            "/ greatest(toFloat32(length({ents:Array(String)})), 1.0)"
+            "0.5 * arrayCount(g -> hasAny(e.entities, g), {ent_groups:Array(Array(String))}) "
+            "/ greatest(toFloat32(length({ent_groups:Array(Array(String))})), 1.0)"
         )
-        params["ents"] = _raw_ents
+        params["ent_groups"] = q.entity_groups_lower()
 
     # Soft-metadata boosts (mirror entity_boost): when the caller opts into
     # tags_soft / category_soft, tag / category overlap becomes an additive rank
@@ -454,6 +454,7 @@ def _fact_mode_rank_score(
         # but overlap fraction drives ranking.
         params["tag_filter"] = list(q.tags)
         params["ent_filter"] = [t.lower() for t in q.entity_filter]
+        params["ent_groups"] = q.entity_groups_lower()
         tag_overlap = (
             (
                 "length(arrayIntersect(e.tags, {tag_filter:Array(String)})) / "
@@ -464,8 +465,8 @@ def _fact_mode_rank_score(
         )
         ent_overlap = (
             (
-                "length(arrayIntersect(e.entities, {ent_filter:Array(String)})) / "
-                "greatest(length({ent_filter:Array(String)}), 1)"
+                "arrayCount(g -> hasAny(e.entities, g), {ent_groups:Array(Array(String))}) / "
+                "greatest(length({ent_groups:Array(Array(String))}), 1)"
             )
             if q.entity_filter
             else "0.0"

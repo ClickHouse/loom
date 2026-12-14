@@ -466,6 +466,26 @@ fn memory_move() {
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "memory.move:sensitivity"
     );
+    assert_eq!(
+        encoded["edges_carried"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.move:edges_carried"
+    );
+    assert_eq!(
+        encoded["edges_refreshed"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.move:edges_refreshed"
+    );
+    assert_eq!(
+        encoded["old_edges_kept"],
+        serde_json::from_str::<serde_json::Value>("false").unwrap(),
+        "memory.move:old_edges_kept"
+    );
+    assert_eq!(
+        encoded["rows_sharing_edges"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "memory.move:rows_sharing_edges"
+    );
 }
 #[test]
 fn memory_clear() {
@@ -571,6 +591,11 @@ fn memory_related() {
         encoded["reason"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "memory.related:reason"
+    );
+    assert_eq!(
+        encoded["identity"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.related:identity"
     );
 }
 #[test]
@@ -969,6 +994,11 @@ fn memory_search() {
         encoded["degraded"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "memory.search:degraded"
+    );
+    assert_eq!(
+        encoded["identity"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.search:identity"
     );
     assert_eq!(
         encoded["recipe"],
@@ -3049,6 +3079,11 @@ fn memory_timeline() {
         serde_json::from_str::<serde_json::Value>("0").unwrap(),
         "memory.timeline:total_matching"
     );
+    assert_eq!(
+        encoded["identity"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "memory.timeline:identity"
+    );
 }
 #[test]
 fn memory_lineage() {
@@ -4412,6 +4447,11 @@ fn knowledge_update_metadata() {
         encoded["auto_anchors"],
         serde_json::from_str::<serde_json::Value>("true").unwrap(),
         "knowledge.update_metadata:auto_anchors"
+    );
+    assert_eq!(
+        encoded["check"],
+        serde_json::from_str::<serde_json::Value>("true").unwrap(),
+        "knowledge.update_metadata:check"
     );
     assert_eq!(
         encoded["chunks_reindexed"],
@@ -10209,6 +10249,11 @@ fn facts_list() {
         "facts.list:truncated"
     );
     assert_eq!(
+        encoded["identity"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "facts.list:identity"
+    );
+    assert_eq!(
         encoded["coverage"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "facts.list:coverage"
@@ -10229,6 +10274,11 @@ fn facts_related() {
         encoded["entity_type"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "facts.related:entity_type"
+    );
+    assert_eq!(
+        encoded["identity"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "facts.related:identity"
     );
     assert_eq!(
         encoded["coverage"],
@@ -10264,6 +10314,11 @@ fn facts_traverse() {
         "facts.traverse:hubs"
     );
     assert_eq!(
+        encoded["identity"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "facts.traverse:identity"
+    );
+    assert_eq!(
         encoded["coverage"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "facts.traverse:coverage"
@@ -10277,6 +10332,11 @@ fn facts_path() {
     let value: clickhouse_loom::FactsPathOutput = serde_json::from_str("{\"entity_a\":\"sample\",\"entity_b\":\"sample\",\"found\":false,\"path\":[],\"edges\":[],\"hops\":1,\"truncated\":false}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();
     assert!(encoded.is_object());
+    assert_eq!(
+        encoded["identity"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "facts.path:identity"
+    );
     assert_eq!(
         encoded["coverage"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),

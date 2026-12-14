@@ -9834,7 +9834,8 @@
                 "server_url",
                 "token",
                 "profile",
-                "apply"
+                "apply",
+                "json"
                ]
               }
              ],
@@ -9961,6 +9962,21 @@
                "type": null,
                "required": false,
                "help": "Set the method",
+               "metavar": null
+              },
+              {
+               "option_strings": [
+                "--json"
+               ],
+               "dest": "json",
+               "action": "_StoreTrueAction",
+               "default": false,
+               "const": true,
+               "choices": null,
+               "nargs": 0,
+               "type": null,
+               "required": false,
+               "help": "Print the op's answer as JSON",
                "metavar": null
               }
              ]

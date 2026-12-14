@@ -512,13 +512,13 @@
     "integrations/cursor/cursor-session-hook.sh": "5f8cf2787f839b5ebc245cbbfffd63a51dd6d5971d0ae36b8ae9692ae93c6ce0",
     "integrations/generic/ingest.sh": "23b2410ce557114d83598ebd603431bd387f6af0ee9f1a7f4decb347d89b3e12",
     "sdk/python/loom/integrations/agno.py": "74aa83737e754b5fa65cbd568bb4d18abbf401aa21f56ababaa20b1f099fc4cc",
-    "sdk/python/loom/integrations/claude_memory.py": "970aff889f2aa9d948457de51d58d8d32a6c0d7f91acbf390c25ac1230419f36",
+    "sdk/python/loom/integrations/claude_memory.py": "6dafd27baebdafb6d084ae5b1f8b6a9651ffa5c08623c71a650e7e1b89e7442b",
     "sdk/python/loom/integrations/google_adk.py": "176d6f1fa9469f7d4318d42df42a18b4422533aac94447a6246d23dde4e6cf96",
     "sdk/python/loom/integrations/haystack.py": "8ab24c9dfb4220b35c8194605a77368a9b7b8a29d27a0b6b30569668947a31e0",
     "sdk/python/loom/integrations/langgraph.py": "5d68e6ab1645d868477a13b14aa6d734c72f72057464cac9a21aa707add17e7b",
     "sdk/python/loom/integrations/llamaindex.py": "ab722cff3a182cf35548e24bcb26cd15a918171732dc2562e4803066596f0e1a",
     "sdk/python/loom/integrations/openai_agents.py": "143fe1df060b96550a33f77fa44416e291c2154552e433f8309275f61c8fca2a",
-    "sdk/python/loom/memory.py": "a8eb6c3bcbd460447a4089eedfaa1be9943599c78be35b9e03f2cbb92ac421a8",
+    "sdk/python/loom/memory.py": "a9432bd9e5d4cadf42fd4d7be9866856af502418a35ec44c48f390ba8d72196e",
     "sdk/python/loom/run.py": "37e78278a5629210168914d1b1315332b48bdb7aefe151a0f071c0f179aeea99",
     "sdk/python/loom/session.py": "2f09ea7fe5dbc7f3b78ce50006c197a3271d939baeb310fe43c7e322906a72ba",
     "sdk/typescript/src/integrations/claude-memory.ts": "c846f0011d7cf1ba4b30e99fbfd8adb6b29abff56856d0dbe14fba620007f6bc",
@@ -528,6 +528,6 @@
     "sdk/typescript/src/integrations/mastra-memory.ts": "a0c21387e645579117bd00c4961efd1c65938c0a7128eb31c88256d49522710a",
     "sdk/typescript/src/integrations/openai-agents.ts": "f185d90da6512833c590c4729aaf2bfb140ff469e4864fad6d761e29a66c1b0a",
     "sdk/typescript/src/session.ts": "c58b06f8f1b42132c870c04bc8a0472c72b6767d17422cdda2ff9b8d223e8a8e",
-    "server/cli/_ingest_extract.py": "8ca1ddf3fdb31fb0d6c358f60a4ca26e723482f4781a0a8de39d61038fdb9a56"
+    "server/cli/_ingest_extract.py": "c6ba988033532a1040f29dfb2292d41eb315a3b5f2cb91706ad9b747fea38832"
   }
 }

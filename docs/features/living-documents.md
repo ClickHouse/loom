@@ -938,23 +938,27 @@ chosen repository's exclusions shown read-only.
 ## The document check
 
 `knowledge.inspect` checks a namespace's documents for anchors and links that lead
-nowhere. Each check is a finding in `findings`, after the chunk checks, a clean one at
-`info` with count 0, and each place it found is in `sections`: the document, the
+nowhere, sections repeated across documents, and documents and sections too large to
+read in one go. Each check is a finding in `findings`, after the chunk checks, a clean
+one at `info` with count 0, and each place it found is in `sections`: the document, the
 section's address (`"(preamble)"` above the first heading, `""` for the whole document),
 a `detail` and, for a link, its `line`.
 
-| Code                   | Finds                                                                                                                                                                                                                                           |
-| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `anchor_broken`        | An anchor resolving to nothing at the indexed head: a file or glob that matches no file (`missing`), a symbol whose definition is gone (`missing`), or a name with no definition or several (`unresolved`). A muted anchor is left out.         |
-| `anchor_invalid`       | An anchor declaration a write could not use, as it answered it in `anchor_warnings`: `bad_syntax`, `no_repository_scope`, `limit_exceeded` or `repository_unknown`.                                                                             |
-| `document_link_broken` | A Markdown link to a Loom document that does not exist for you: a relative path in a repository document or a Loom page, or `knowledge:<namespace>/<source_uri>`. A target you cannot read counts as missing. External links are never fetched. |
-| `derived_from_gone`    | A document built from a source that was deleted or is no longer available, until a write drops it from `derived_from`. The source is not named.                                                                                                 |
-| `anchor_precision_low` | A repository where, over 30 days, fewer than half of the closed marks of one anchor channel or one change kind were fixed in the text rather than confirmed. `repositories` names each such kind with the switch that turns it down.            |
+| Code                      | Finds                                                                                                                                                                                                                                           |
+| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `anchor_broken`           | An anchor resolving to nothing at the indexed head: a file or glob that matches no file (`missing`), a symbol whose definition is gone (`missing`), or a name with no definition or several (`unresolved`). A muted anchor is left out.         |
+| `anchor_invalid`          | An anchor declaration a write could not use, as it answered it in `anchor_warnings`: `bad_syntax`, `no_repository_scope`, `limit_exceeded` or `repository_unknown`.                                                                             |
+| `document_link_broken`    | A Markdown link to a Loom document that does not exist for you: a relative path in a repository document or a Loom page, or `knowledge:<namespace>/<source_uri>`. A target you cannot read counts as missing. External links are never fetched. |
+| `derived_from_gone`       | A document built from a source that was deleted or is no longer available, until a write drops it from `derived_from`. The source is not named.                                                                                                 |
+| `anchor_precision_low`    | A repository where, over 30 days, fewer than half of the closed marks of one anchor channel or one change kind were fixed in the text rather than confirmed. `repositories` names each such kind with the switch that turns it down.            |
+| `near_duplicate_sections` | Sections of different documents whose stored embeddings are near-identical (at or above the embedder's calibrated duplicate threshold, 0.95 when uncalibrated), or whose text is the same. Sections under 400 characters are not compared.      |
+| `document_over_budget`    | A document written as text, or a repository's document, larger than `document_budget_bytes` (32768 by default) in UTF-8 bytes. Ingested files and synced pages are not measured.                                                                |
+| `section_over_budget`     | A section of such a document larger than `section_budget_bytes` (8192 by default) in UTF-8 bytes.                                                                                                                                               |
 
-A link is checked from the record a write or the anchor worker stores for the document's
-text: a document whose record is older than the links (written by an earlier release) or
-behind its text is counted in `skipped` as not checked, never as clean, and so are the
-links of a document past its first 500 and, for `anchor_broken` and
+A link or a size is checked from the record a write or the anchor worker stores for the
+document's text: a document whose record is older than the links or the sizes (written by
+an earlier release) or behind its text is counted in `skipped` as not checked, never as
+clean, and so are the links of a document past its first 500 and, for `anchor_broken` and
 `anchor_precision_low`, the repositories past the first 200 by id that the documents are
 scoped to. A link in a passage the original hid ([hidden text](./knowledge.md#hidden-text))
 is not checked: an agent is never shown it. A detail names an anchor as declared and its
@@ -965,7 +969,7 @@ state, never a code path, commit or author.
 document whose address is too long for a cursor, which `skipped` names), and passing it
 as `sample_cursor` with the same `finding` returns the next ones (422 `VALIDATION_FAILED`
 with `reason` `bad_cursor` for a cursor another finding answered, `unknown_finding` for a
-code that is not one of the five, `field_combination` for a cursor without `finding`).
+code that is not one of the eight, `field_combination` for a cursor without `finding`).
 With `source_uri` the checks cover that one document, and `anchor_precision_low` is not
 judged.
 
@@ -978,6 +982,36 @@ than the window, which never close and so are never judged.
 
 The dashboard's document card lists the checks under **Anchors and links**, each place
 by document and section.
+
+### Near duplicates and size budgets
+
+`near_duplicate_sections` lists its sections by group: each `sections` entry carries the
+`group` it belongs to, and its `detail` names the section of another document it repeats,
+with the cosine of the two (``near-identical to `b.md` › Setup (cosine 0.97)``) or
+``the same text as `b.md` › Setup``. A page never splits a group. Text found in 5 or
+more documents is shared boilerplate, such as a license footer: its group is listed
+once, its places carry `boilerplate: true`, and the finding does not count it. The rule
+reads the chunks' stored embeddings and calls no model; chunks embedded by another model
+than the server's are not compared, and `skipped` says how many documents hold some.
+Chunks of a passage the original hid ([hidden text](./knowledge.md#hidden-text)) are not
+compared either, nor counted in a section's 400 characters. Sections count as the same
+text when their stored text matches, hidden passages included.
+The full report compares up to 5,000 sections and otherwise skips the rule, saying so;
+`finding: near_duplicate_sections` compares up to 20,000, and past that `skipped` names
+the documents left out. A report of one document lists only that document's sections.
+`skipped` also says when more than 2,000 sections were candidates or more than 10,000
+texts are each in several documents; the count is then a floor.
+
+`document_budget_bytes` (1024 to 16777216) and `section_budget_bytes` (256 to 4194304) set
+the budgets for one call. A section's size is its body, from after its heading line to the
+next heading.
+
+Two switches keep a document out of these three checks, never out of the anchor and link
+checks:
+
+- `knowledge.update_metadata` with `check: false`, which holds across later writes,
+  mirror passes and syncs until `check: true`; the answer echoes `check`.
+- `loom-check: false` in the document's frontmatter.
 
 ## Related
 

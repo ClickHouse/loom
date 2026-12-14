@@ -115,11 +115,13 @@ _MCP_HIDDEN_OPS: frozenset[str] = frozenset(
         "audit.list",
         "cost.summary",
         "ops.health",
-        # Individual search collapsed behind loom_search — one parallel
-        # round-trip across all stores. Both surfaces visible caused agent
-        # indecision. SDK + HTTP keep the per-store endpoints reachable.
+        # The memory search is collapsed behind loom_search, one parallel
+        # round-trip across all stores: both surfaces visible caused agent
+        # indecision. SDK + HTTP keep the per-store endpoint reachable. The
+        # document search is not here: no curated listing carries it beside
+        # loom_search, and knowledge.search is callable by name because it
+        # takes filters loom_search does not pass.
         "memory.search",
-        "knowledge.search",
         # Raw turns: loom_search's conversation section and conversation.search read them.
         "memory.recall",
         # ---- Code plane ----
@@ -393,8 +395,9 @@ SYNTHETIC_TOOL_OPS: frozenset[str] = frozenset({"search.query"})
 # behalf: a small fixed set of reads, and nothing else is callable on it (`loom_op` and
 # `loom_search` included), whatever the token would allow. It is not a curated roster:
 # it never joins a `+` union, since a union would add another roster's writes. It carries
-# `memory.search` and `knowledge.search`, which the other listings hide in favour of
-# `loom_search`: an investigation needs one plane's results at a time. On it every call
+# the plane searches: `memory.search`, which the other listings hide in favour of
+# `loom_search`, and `knowledge.search`, which the curated listings leave to `loom_op`.
+# An investigation needs one plane's results at a time. On it every call
 # names consumer `loom-assistant` (a token whose `consumer` claim names another keeps its
 # claim), so usage reports leave the assistant's own reads out, and the reads that record
 # usage as a side effect are told not to (`ASSISTANT_FORCED_ARGS`).

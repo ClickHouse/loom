@@ -1486,9 +1486,11 @@ async def _write_tombstone_row(
     refuse_value: bool = False,
     exact: bool = False,
     expire_reason: str = "",
+    moved_to: str = "",
 ) -> None:
     """The loom.memory tombstone of `existing` at `version`, `trace` as its source_trace,
-    and `expire_reason` in place of the reason the row carries when one is given."""
+    and `expire_reason` in place of the reason the row carries when one is given;
+    `moved_to` names the row memory.move wrote in its place (`duplicate_of`)."""
     import server.memory.store as memory_repo
     from server.observability.otel import traced
 
@@ -1503,6 +1505,7 @@ async def _write_tombstone_row(
         source_trace=trace,
         expires_at=None,
         **({"expire_reason": expire_reason} if expire_reason else {}),
+        **({"duplicate_of": moved_to} if moved_to else {}),
     )
     with traced("ch.insert.memory.tombstone", table="loom.memory"):
         # Over the head it read: a lock taken since is never dropped by the tombstone.

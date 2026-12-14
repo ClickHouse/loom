@@ -68,11 +68,13 @@ from server.memory.api.models_temporal import (
     _OutlineHub,
     _OutlineSession,
 )
+from server.memory.app import identity as identity_app
 from server.memory.app import webhooks
 from server.memory.app.past_time import HistoryGuard, history_guard
 from server.memory.app.provenance import writer_actor
 from server.memory.app.upstream_worklist import dependents_total
 from server.memory.domain.decision_schema import is_decision
+from server.memory.domain.delete_marks import trace_body
 from server.memory.domain.past_time import is_correction, retirement_time, world_start
 from server.memory.domain.promotion_source import promotion_source
 from server.memory.domain.provenance import CURATED_DOC_UNNAMED
@@ -463,7 +465,7 @@ def _history_row(r: HistoryVersion, guard: HistoryGuard) -> _MemoryHistoryRow:
         version=r.version,
         value=None if withheld else memory_repo.parse_memory_value(r.value),
         confidence=float(r.confidence),
-        source_trace=r.source_trace,
+        source_trace=trace_body(r.source_trace),
         pinned=bool(r.pinned),
         created_at=r.created_at,
         expires_at=r.expires_at,
@@ -642,7 +644,7 @@ async def fetch_timeline(
     *,
     org: str,
     namespace: str,
-    entity: str = "",
+    entities: Sequence[str] = (),
     tags: list[str] | None = None,
     memory_key_prefix: str = "",
     since: datetime | None = None,
@@ -653,7 +655,8 @@ async def fetch_timeline(
     ch: CHClient | None = None,
 ) -> list[dict[str, Any]]:
     """CH query behind `memory.timeline`. Returns raw rows ordered by when each
-    happened (`_EVENT_AT`); `since`/`until` filter on the same time. Serves what
+    happened (`_EVENT_AT`); `since`/`until` filter on the same time; `entities` are the
+    stored names a row may name (`EntityIdentity.matching`). Serves what
     every other read serves: deleted, expired and retired (superseded, duplicate,
     proposed, rejected) rows are left out.
 
@@ -677,12 +680,9 @@ async def fetch_timeline(
         "ns": namespace,
     }
     where_clauses.extend(scope_where(scope, params))
-    if entity:
-        # every spelling a row can hold the name in: "Tomas" finds an older row's "toma"
-        from server.memory.domain.graph_quality import entity_spellings
-
+    if entities:
         where_clauses.append("hasAny(entities, {entity:Array(String)})")
-        params["entity"] = sorted({*entity_spellings(entity), entity.lower()})
+        params["entity"] = list(entities)
     if tags:
         where_clauses.append("hasAny(tags, {tags:Array(String)})")
         params["tags"] = list(tags)
@@ -699,12 +699,15 @@ async def fetch_timeline(
     order_dir = "DESC" if order == "desc" else "ASC"
     params["lim"] = int(top_k)
 
+    # The names a row holds, for the identity entry, only when an entity filter already
+    # reads the column.
+    named = ", entities" if entities else ""
     # count() OVER () returns the total matching alongside the top_k page,
     # so count + page is one round-trip.
     sql = f"""
     SELECT
         memory_key, memory_type, content_excerpt,
-        valid_at, created_at, namespace,
+        valid_at, created_at, namespace{named},
         count() OVER () AS total_matching
     FROM loom.memory_embeddings FINAL
     WHERE {" AND ".join(where_clauses)}
@@ -733,17 +736,29 @@ async def handle_memory_timeline(input: MemoryTimelineInput) -> MemoryTimelineOu
             },
         )
 
+    identity = None
+    entities: tuple[str, ...] = ()
+    if input.entity:
+        identity = await identity_app.resolve(
+            input.org, input.namespace, [input.entity], op="memory.timeline"
+        )
+        identity_app.note_capped("memory.timeline", identity, [input.entity])
+        entities = identity.matching(input.entity)
+        if not entities:
+            # a person hides the name (or it has no canonical form): it matches no row
+            return MemoryTimelineOutput(events=[], identity=identity.block() or None)
+    scope = request_scope()
     rows = await fetch_timeline(
         org=input.org,
         namespace=input.namespace,
-        entity=input.entity,
+        entities=entities,
         tags=list(input.tags),
         memory_key_prefix=input.memory_key_prefix,
         since=input.since,
         until=input.until,
         top_k=int(input.top_k),
         order=input.order,
-        scope=request_scope(),
+        scope=scope,
     )
 
     events = [
@@ -758,7 +773,11 @@ async def handle_memory_timeline(input: MemoryTimelineInput) -> MemoryTimelineOu
         for r in rows
     ]
     total = int(rows[0]["total_matching"]) if rows else 0
-    return MemoryTimelineOutput(events=events, total_matching=total)
+    block = None
+    if identity is not None:
+        matched = {e for r in rows for e in r.get("entities") or ()}
+        block = identity.block(scope=scope, matched=matched) or None
+    return MemoryTimelineOutput(events=events, total_matching=total, identity=block)
 
 
 async def handle_memory_redact(input: MemoryRedactInput) -> MemoryRedactOutput:
