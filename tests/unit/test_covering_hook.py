@@ -494,7 +494,7 @@ async def test_section_slice_counts_code_points_on_clickhouse() -> None:
         )
 
     got = await cut("wide.md")
-    assert got is not None and got.hidden_json == ""
+    assert got is not None and (got.hidden_json, got.hidden_visible) == ("", ())
     assert got.body == WIDE[WIDE_SECTION.start : WIDE_SECTION.end] and "zweimal 😀." in got.body
     assert body_sha256(got.body) == WIDE_SECTION.body_sha256
     assert (await cut("gone.md"), await cut("none.md")) == (None, None)
@@ -503,18 +503,19 @@ async def test_section_slice_counts_code_points_on_clickhouse() -> None:
 @pytest.mark.asyncio
 async def test_section_slice_cuts_the_postgres_head(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when under the Postgres authority the slice is not the head's text cut at
-    the code-point offsets, or when a deleted head or a source with no head reads as
-    live."""
+    the code-point offsets with the passages a person shows, or when a deleted head or a
+    source with no head reads as live."""
+    live = {"content": WIDE, "superseded_at": None, "hidden_json": "[]", "hidden_visible": ["p1"]}
     heads = {
-        "wide.md": Head({"content": WIDE, "superseded_at": None, "hidden_json": "[]"}, owed=False),
+        "wide.md": Head(live, owed=False),
         "gone.md": Head({"content": WIDE, "superseded_at": "2026-12-01 09:00:00"}, owed=False),
     }
 
     async def read_heads(
         org: str, ns: str, uris: list[str], *, columns: tuple[str, ...] = ()
     ) -> dict[str, Head]:
-        # the head's text, state and hidden spans alone
-        assert columns == ("content", "superseded_at", "hidden_json")
+        # the head's text, state, hidden spans and shown passages alone
+        assert columns == ("content", "superseded_at", "hidden_json", "hidden_visible")
         return {u: heads[u] for u in uris if u in heads}
 
     monkeypatch.setattr(pg, "enabled", lambda: True)
@@ -523,7 +524,8 @@ async def test_section_slice_cuts_the_postgres_head(monkeypatch: pytest.MonkeyPa
         await documents.section_slice(ORG, SESSION, uri, WIDE_SECTION.start, WIDE_SECTION.end)
         for uri in ("wide.md", "gone.md", "none.md")
     ]
-    assert got == [SectionSlice(WIDE[WIDE_SECTION.start : WIDE_SECTION.end], "[]"), None, None]
+    body = WIDE[WIDE_SECTION.start : WIDE_SECTION.end]
+    assert got == [SectionSlice(body, "[]", ("p1",)), None, None]
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")

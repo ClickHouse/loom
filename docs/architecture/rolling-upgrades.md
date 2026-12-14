@@ -5348,6 +5348,30 @@ full stop covers it.
      rollback leaves the edges, which N-1 reads as before; the mixed-version gate does
      not check this rule.
 
+274. **A person's review of hidden passages, and the recheck of earlier documents**
+     (`loom.documents.hidden_visible`, `hidden_visible_by`, `hidden_visible_at`,
+     `hidden_reviewed`, migration `231_hidden_text_review.sql`): gated on the fleet.
+     `knowledge.update_metadata hidden_visible` and `knowledge.ingest recheck_hidden`
+     answer 503 `OVERLOADED` (`reason: rollout_incomplete`, `retry_after_s` 30) until
+     every live replica runs migration 231 (`machines.fleet_at`). Without the gate an
+     N-1 replica would serve a shown passage as hidden and its next write would drop the
+     choice, and an N-1 worker would read a recheck job as an upload and publish a new
+     revision. N carries the four columns as sticky on every write. After a rollback, a
+     version row N-1 writes keeps them under the ClickHouse authority (`rmt_carry`, rule
+     2), so N serves the choice again once it is back; under the Postgres authority N-1
+     commits the head from the columns it knows (rule 38), which drops them, and the
+     passages read as hidden again, which fails closed. N's `knowledge.list`
+     `holds_hidden_text` and `hidden_not_checked` are fields N-1 names in `ignored_args`
+     and lists every document; `APPLIED_FIELDS` names them, so the SDKs raise
+     `NotAppliedError`, the dashboard drops its filter and says so, and
+     `loom docs recheck-hidden` exits 2 on such an answer, on a 422 whose `errors` say
+     `upload_id` is missing and on `rollout_incomplete`. N's list fields
+     `hidden_checked`, `holds_hidden_text`, `hidden_new_since_review` and
+     `hidden_reviewed_by` ride a row unasked when set, and the dashboard never names
+     them in `fields`, which N-1 refuses for a name it does not know; they and
+     `knowledge.inspect` `hidden_text` are absent from N-1's answers, and a client reads
+     an absent field as not served. A rollback leaves the columns, which N-1 ignores.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

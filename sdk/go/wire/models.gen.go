@@ -6644,6 +6644,28 @@ type HiddenPassageOut struct {
 	Excluded      bool   `json:"excluded"`
 }
 
+// HiddenReasonCount is a model used by Loom operations.
+type HiddenReasonCount struct {
+	Reason    string    `json:"reason"`
+	Label     string    `json:"label"`
+	Excluded  bool      `json:"excluded"`
+	Documents int64     `json:"documents"`
+	Samples   *[]string `json:"samples,omitempty"`
+}
+
+// HiddenTextTotals is a model used by Loom operations.
+type HiddenTextTotals struct {
+	Checkable            Optional[int64]      `json:"checkable,omitempty"`
+	Holding              Optional[int64]      `json:"holding,omitempty"`
+	NotChecked           Optional[int64]      `json:"not_checked,omitempty"`
+	NotCheckedNoOriginal Optional[int64]      `json:"not_checked_no_original,omitempty"`
+	NewSinceReview       Optional[int64]      `json:"new_since_review,omitempty"`
+	ByReason             *[]HiddenReasonCount `json:"by_reason,omitempty"`
+	NotCheckedListed     *[]string            `json:"not_checked_listed,omitempty"`
+	NoOriginalListed     *[]string            `json:"no_original_listed,omitempty"`
+	ExtractorsWithout    *[]string            `json:"extractors_without,omitempty"`
+}
+
 // HookDocumentRow is a model used by Loom operations.
 type HookDocumentRow struct {
 	Namespace      string                     `json:"namespace"`
@@ -7928,7 +7950,7 @@ type KnowledgeIngestCancelOutput struct {
 type KnowledgeIngestInput struct {
 	Org              string                      `json:"org"`
 	Namespace        string                      `json:"namespace"`
-	UploadID         string                      `json:"upload_id"`
+	UploadID         *string                     `json:"upload_id,omitempty"`
 	SourceURI        string                      `json:"source_uri"`
 	Title            *string                     `json:"title,omitempty"`
 	Description      *string                     `json:"description,omitempty"`
@@ -7942,6 +7964,7 @@ type KnowledgeIngestInput struct {
 	Agent            *string                     `json:"agent,omitempty"`
 	SessionID        *string                     `json:"session_id,omitempty"`
 	SourceClass      Optional[string]            `json:"source_class,omitempty"`
+	RecheckHidden    *bool                       `json:"recheck_hidden,omitempty"`
 }
 
 // KnowledgeIngestOptions is a model used by Loom operations.
@@ -8028,6 +8051,7 @@ type KnowledgeInspectOutput struct {
 	Extraction     ExtractionTotals        `json:"extraction"`
 	IngestFindings *[]IngestFinding        `json:"ingest_findings,omitempty"`
 	MemoryFindings *[]MemoryFindingRef     `json:"memory_findings,omitempty"`
+	HiddenText     *HiddenTextTotals       `json:"hidden_text,omitempty"`
 	Anchors        *AnchorTotals           `json:"anchors,omitempty"`
 	Repositories   *[]RepoAnchorTotals     `json:"repositories,omitempty"`
 	Skipped        *[]string               `json:"skipped,omitempty"`
@@ -8035,28 +8059,32 @@ type KnowledgeInspectOutput struct {
 
 // KnowledgeListEntry is a model used by Loom operations.
 type KnowledgeListEntry struct {
-	Namespace        *string                     `json:"namespace,omitempty"`
-	SourceURI        *string                     `json:"source_uri,omitempty"`
-	Title            *string                     `json:"title,omitempty"`
-	Description      *string                     `json:"description,omitempty"`
-	Tags             *[]string                   `json:"tags,omitempty"`
-	IngestedAt       *string                     `json:"ingested_at,omitempty"`
-	ChunkCount       *int64                      `json:"chunk_count,omitempty"`
-	Superseded       *bool                       `json:"superseded,omitempty"`
-	HasBlob          *bool                       `json:"has_blob,omitempty"`
-	BlobSize         *int64                      `json:"blob_size,omitempty"`
-	BlobContentType  *string                     `json:"blob_content_type,omitempty"`
-	OriginalFilename *string                     `json:"original_filename,omitempty"`
-	ContentPreview   *string                     `json:"content_preview,omitempty"`
-	SourceLink       Optional[string]            `json:"source_link,omitempty"`
-	SourceModifiedAt Optional[string]            `json:"source_modified_at,omitempty"`
-	AnchorWarnings   *int64                      `json:"anchor_warnings,omitempty"`
-	Properties       Optional[map[string]string] `json:"properties,omitempty"`
-	TextOwner        Optional[TextOwner]         `json:"text_owner,omitempty"`
-	Marks            *[]MarkOut                  `json:"marks,omitempty"`
-	TracksCodeIn     *[]string                   `json:"tracks_code_in,omitempty"`
-	Steward          Optional[string]            `json:"steward,omitempty"`
-	Responsible      Optional[string]            `json:"responsible,omitempty"`
+	Namespace            *string                     `json:"namespace,omitempty"`
+	SourceURI            *string                     `json:"source_uri,omitempty"`
+	Title                *string                     `json:"title,omitempty"`
+	Description          *string                     `json:"description,omitempty"`
+	Tags                 *[]string                   `json:"tags,omitempty"`
+	IngestedAt           *string                     `json:"ingested_at,omitempty"`
+	ChunkCount           *int64                      `json:"chunk_count,omitempty"`
+	Superseded           *bool                       `json:"superseded,omitempty"`
+	HasBlob              *bool                       `json:"has_blob,omitempty"`
+	BlobSize             *int64                      `json:"blob_size,omitempty"`
+	BlobContentType      *string                     `json:"blob_content_type,omitempty"`
+	OriginalFilename     *string                     `json:"original_filename,omitempty"`
+	ContentPreview       *string                     `json:"content_preview,omitempty"`
+	SourceLink           Optional[string]            `json:"source_link,omitempty"`
+	SourceModifiedAt     Optional[string]            `json:"source_modified_at,omitempty"`
+	AnchorWarnings       *int64                      `json:"anchor_warnings,omitempty"`
+	Properties           Optional[map[string]string] `json:"properties,omitempty"`
+	TextOwner            Optional[TextOwner]         `json:"text_owner,omitempty"`
+	Marks                *[]MarkOut                  `json:"marks,omitempty"`
+	TracksCodeIn         *[]string                   `json:"tracks_code_in,omitempty"`
+	Steward              Optional[string]            `json:"steward,omitempty"`
+	Responsible          Optional[string]            `json:"responsible,omitempty"`
+	HiddenChecked        Optional[bool]              `json:"hidden_checked,omitempty"`
+	HoldsHiddenText      *bool                       `json:"holds_hidden_text,omitempty"`
+	HiddenNewSinceReview *bool                       `json:"hidden_new_since_review,omitempty"`
+	HiddenReviewedBy     *string                     `json:"hidden_reviewed_by,omitempty"`
 }
 
 // KnowledgeListInput is the request to knowledge.list.
@@ -8080,6 +8108,8 @@ type KnowledgeListInput struct {
 	Stale             *bool              `json:"stale,omitempty"`
 	Repo              *string            `json:"repo,omitempty"`
 	Mine              *bool              `json:"mine,omitempty"`
+	HoldsHiddenText   *bool              `json:"holds_hidden_text,omitempty"`
+	HiddenNotChecked  *bool              `json:"hidden_not_checked,omitempty"`
 }
 
 // KnowledgeListOutput is the response from knowledge.list.
@@ -9523,6 +9553,7 @@ type KnowledgeUpdateMetadataInput struct {
 	Confirm          Optional[[]ConfirmIn] `json:"confirm,omitempty"`
 	Note             *string               `json:"note,omitempty"`
 	ClientChannel    *string               `json:"client_channel,omitempty"`
+	HiddenVisible    json.RawMessage       `json:"hidden_visible,omitempty"`
 }
 
 // KnowledgeUpdateMetadataOutput is the response from knowledge.update_metadata.
@@ -9546,6 +9577,7 @@ type KnowledgeUpdateMetadataOutput struct {
 	ChunksReindexed *int64                    `json:"chunks_reindexed,omitempty"`
 	ConfirmResults  *[]ConfirmResultOut       `json:"confirm_results,omitempty"`
 	Note            *string                   `json:"note,omitempty"`
+	HiddenVisible   Optional[[]string]        `json:"hidden_visible,omitempty"`
 }
 
 // KnowledgeUpsertInput is the request to knowledge.upsert.

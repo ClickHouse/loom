@@ -3314,7 +3314,8 @@
           "include_superseded",
           "lines",
           "known_as_of",
-          "revision"
+          "revision",
+          "include_hidden"
         ],
         "grep": [
           "pattern",
@@ -3324,7 +3325,8 @@
           "ignore_case",
           "context",
           "limit",
-          "cursor"
+          "cursor",
+          "include_hidden"
         ],
         "ingest": [
           "upload_id",
@@ -3369,7 +3371,9 @@
           "tags_none",
           "stale",
           "repo",
-          "mine"
+          "mine",
+          "holds_hidden_text",
+          "hidden_not_checked"
         ],
         "outline": [
           "source_uri",
@@ -3393,6 +3397,7 @@
           "cursor",
           "match",
           "contains",
+          "include_hidden",
           "extra"
         ],
         "search_page": [
@@ -3408,6 +3413,7 @@
           "cursor",
           "match",
           "contains",
+          "include_hidden",
           "extra"
         ],
         "synthesize": [

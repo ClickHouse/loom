@@ -228,7 +228,7 @@ def install(monkeypatch: pytest.MonkeyPatch, world: World) -> World:
         world.calls.append(("section_slice", (ns, uri, start, end)))
         text = world.texts.get((ns, uri))
         hidden = world.hidden_json.get((ns, uri), "")
-        return None if text is None else SectionSlice(text[start:end], hidden)
+        return None if text is None else SectionSlice(text[start:end], hidden, ())
 
     async def indexed_files(org: str, ns: str, paths: list[str]) -> dict[str, IndexedFile]:
         return {p: world.files[p] for p in paths if p in world.files}

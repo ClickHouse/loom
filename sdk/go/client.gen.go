@@ -1604,6 +1604,12 @@ type HelpSearchOutput = wire.HelpSearchOutput
 // HiddenPassageOut is a model used by Loom operations.
 type HiddenPassageOut = wire.HiddenPassageOut
 
+// HiddenReasonCount is a model used by Loom operations.
+type HiddenReasonCount = wire.HiddenReasonCount
+
+// HiddenTextTotals is a model used by Loom operations.
+type HiddenTextTotals = wire.HiddenTextTotals
+
 // HookDocumentRow is a model used by Loom operations.
 type HookDocumentRow = wire.HookDocumentRow
 
@@ -7791,7 +7797,10 @@ func (s KnowledgeService) Grep(ctx context.Context, pattern string, opts ...Opti
 }
 
 // Ingest calls knowledge.ingest.
-func (s KnowledgeService) Ingest(ctx context.Context, in KnowledgeIngestInput) (*KnowledgeIngestOutput, error) {
+// Use WithInput to supply additional request fields.
+func (s KnowledgeService) Ingest(ctx context.Context, sourceURI string, opts ...Option[KnowledgeIngestInput]) (*KnowledgeIngestOutput, error) {
+	in := applyOptions(opts)
+	in.SourceURI = sourceURI
 	if in.Agent == nil && s.client.identity.Agent != "" {
 		in.Agent = Ptr(s.client.identity.Agent)
 	}

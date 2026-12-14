@@ -47,6 +47,13 @@ export interface KnowledgeEntry {
   responsible?: string | null;
   /** How many anchor warnings the document's latest parse record holds. */
   anchor_warnings?: number;
+  /** Hidden text: whether the extraction checked the file (null for text no extraction
+   *  checks), whether it holds a passage its original hid, who chose which passages agents
+   *  read, and whether a passage arrived since. Absent from a server that serves none. */
+  hidden_checked?: boolean | null;
+  holds_hidden_text?: boolean;
+  hidden_reviewed_by?: string;
+  hidden_new_since_review?: boolean;
 }
 
 export interface KnowledgeListResponse {
@@ -282,6 +289,8 @@ export async function listKnowledge(
     repo?: string;
     /** Only documents the caller is responsible for. */
     mine?: boolean;
+    /** Only the documents holding a passage their original hid. */
+    holdsHiddenText?: boolean;
   } & RequestOpts = {},
 ): Promise<KnowledgeListResponse> {
   const body: Record<string, unknown> = {
@@ -307,6 +316,8 @@ export async function listKnowledge(
     ...(opts.stale ? { stale: true } : {}),
     ...(opts.repo ? { repo: opts.repo } : {}),
     ...(opts.mine ? { mine: true } : {}),
+    // A build that predates it lists every document and names it in `ignored_args`.
+    ...(opts.holdsHiddenText ? { holds_hidden_text: true } : {}),
   };
   if (opts.cursor) body["cursor"] = opts.cursor;
   return post<KnowledgeListResponse>("/v1/knowledge.list", body, opts.signal);
@@ -390,6 +401,9 @@ export async function updateKnowledgeMetadata(
      *  its context (re-embedded and re-scored by the lexical leg), as a full
      *  content re-upload would, without re-uploading the file. */
     reindex?: boolean;
+    /** The hidden passages agents read, by hash; `"all_current"` for every one the
+     *  document holds now, `[]` for none. A person's call only. */
+    hidden_visible?: string[] | "all_current";
   } & RevisionGuard,
 ): Promise<
   {
@@ -398,6 +412,10 @@ export async function updateKnowledgeMetadata(
     description: string;
     tags: string[];
     chunks_reindexed: number;
+    /** The hidden passages agents read after the call, when it sent `hidden_visible`. */
+    hidden_visible?: string[] | null;
+    /** The request fields the server did not know (a build a release behind). */
+    ignored_args?: string[];
   } & DocumentWriteAnswer
 > {
   return post("/v1/knowledge.update_metadata", {
@@ -409,6 +427,7 @@ export async function updateKnowledgeMetadata(
     ...(patch.tags !== undefined ? { tags: patch.tags } : {}),
     ...(patch.reindex ? { reindex: true } : {}),
     ...guardOf(patch),
+    ...(patch.hidden_visible !== undefined ? { hidden_visible: patch.hidden_visible } : {}),
   });
 }
 
@@ -555,6 +574,24 @@ export interface KnowledgeDocument {
   write_note?: string | null;
   /** Every open mark, the document level first, then by section order. */
   stale_sections?: MarkOut[] | null;
+  /** With `include_hidden`: each passage the original hid, with its offsets in `content`. */
+  hidden_passages?: HiddenPassage[];
+}
+
+/** A passage of a document's text that its original file hid. */
+export interface HiddenPassage {
+  passage_sha256: string;
+  /** `low_contrast`, `vanish`, `hidden_slide`, ... */
+  reason: string;
+  /** What a read prints beside it: "[hidden in the original: white text]". */
+  label: string;
+  /** Where a person finds it in the original: "paragraph 12". */
+  place: string;
+  start: number;
+  end: number;
+  /** True when agents do not read it: a hidden slide or sheet is served, and a person can
+   *  show a passage to agents. */
+  excluded: boolean;
 }
 
 /** One passage of a document as an earlier ingestion wrote it. */
@@ -583,7 +620,12 @@ export interface KnowledgeCoverage {
 export async function getKnowledge(
   id: Pick<Identity, "org" | "namespace">,
   sourceUri: string,
-  opts: RequestOpts & { knownAsOf?: string; revision?: number } = {},
+  opts: RequestOpts & {
+    knownAsOf?: string;
+    revision?: number;
+    /** Also the passages the original hid, listed in `hidden_passages`: a person's read. */
+    includeHidden?: boolean;
+  } = {},
 ): Promise<KnowledgeDocument> {
   return post<KnowledgeDocument>(
     "/v1/knowledge.get",
@@ -593,6 +635,7 @@ export async function getKnowledge(
       source_uri: sourceUri,
       ...(opts.knownAsOf ? { known_as_of: opts.knownAsOf } : {}),
       ...(opts.revision ? { revision: opts.revision } : {}),
+      ...(opts.includeHidden ? { include_hidden: true } : {}),
     },
     opts.signal,
   );
