@@ -1,26 +1,28 @@
 """The audit log's record of its own retention changes, which `loom restore-carry export`
 reads to tell from when the log holds every row.
 
-A merge drops an audit row past the delete retention its table's TTL carries then, so
-after a longer one is installed the log still lacks what the shorter one dropped. The
-store keeps no history of its TTL, so the retention reconcile pass writes one in
-`retention.audit_log_ttl` rows at the server's time, org and namespace `-`:
+A part keeps the expiry its rows were written or last merged under and drops whole once
+that passes: the reconcile pass's ALTER changes the clause and no part's recorded expiry.
+So a row stays only while it is younger than the shortest retention the TTL carried from
+its time on, and a longer retention keeps what the shorter one would have dropped only
+for rows written, or merged, after it. The store keeps no history of its TTL, so the
+pass writes one in `retention.audit_log_ttl` rows at the server's time, org and
+namespace `-`:
 
 - `issued`, before an ALTER that changes the audit log's delete retention, with the days
   its TTL carried and the days it gets. It is not fail-open: the ALTER waits for the next
   pass when the row cannot be written, or when the TTL cannot be read.
 - `landed`, once a pass sees the TTL carry the days of an `issued` row since the last
-  `landed` or `seen` row.
+  `landed` or `seen` row, or the days that row proved again.
 - `seen`, once a pass sees the TTL carry days no row since then explains: a change made
   by hand, or an ALTER of other days that landed after its row's.
 
 A `landed` or `seen` row proves the TTL it names. Between two of them the TTL may have
-carried any retention a row in between names, the one the earlier proved, and, for a
-`seen` row, any at all: the log holds every row from the later one's time less the
-shortest of those (`kept_from`). After the last one, the same holds from the export's
-own time. A row outlives every bound it sets: a merge that dropped it deleted past a
-time no earlier than the bound. An older build changes the TTL with no row, while it
-runs: its ALTERs land before `receipts_from`.
+carried any retention a row in between names, or the one the earlier proved; the later
+row carries the shortest of those (`held_days`, unknown for a `seen` row), since a row
+written under a short retention leaves before the rows written under a longer one.
+`kept_from` reads from them from when the log holds every row. An older build changes
+the TTL with no row, while it runs: its ALTERs land before `receipts_from`.
 """
 
 from __future__ import annotations
@@ -43,8 +45,8 @@ ISSUED = "issued"
 LANDED = "landed"
 SEEN = "seen"
 
-# The record's rows, oldest first: one or two a change, and each one leaves once the
-# retention passes it.
+# The record's rows, oldest first: one or two a change. A row leaves with the parts it
+# was written in, which `kept_from` accounts for.
 _ROWS = (
     "SELECT toUnixTimestamp64Milli(ts) AS ms, subject FROM loom.audit_log "
     "WHERE org = '-' AND namespace = '-' AND event_type = {event:String} ORDER BY ts"
@@ -54,13 +56,15 @@ _ROWS = (
 @dataclass(frozen=True)
 class Note:
     """One row of the record: its time, its step, the days the TTL carried (`issued`; None
-    when its clause is not one the pass composes) and the days it gets or carries, 0 for
-    none."""
+    when its clause is not one the pass composes), the days it gets or carries, 0 for
+    none, and for a proof the shortest retention the TTL may have carried in the stretch
+    it closes (None when not known)."""
 
     at: datetime
     step: str
     before: int | None
     after: int
+    held: int | None = None
 
 
 async def installed_days(ch: Any) -> int | None:
@@ -119,13 +123,14 @@ async def notes(ch: Any) -> list[Note]:
     out = []
     for r in await ch.query_all(_ROWS, {"event": EVENT}):
         subject = json.loads(str(r["subject"]))
-        before = subject.get("before_days")
+        before, held = subject.get("before_days"), subject.get("held_days")
         out.append(
             Note(
                 UNIX_EPOCH + timedelta(milliseconds=int(r["ms"])),
                 str(subject["step"]),
                 None if before is None else int(before),
                 int(subject["after_days"]),
+                None if held is None else int(held),
             )
         )
     return out
@@ -142,41 +147,50 @@ async def note_issued(ch: Any, days: int) -> None:
 
 async def note_seen(ch: Any) -> None:
     """After a pass's ALTERs: a `landed` row when the TTL carries the days of an `issued`
-    row since the last proof, a `seen` row when no row explains them. None while nothing
-    changed since the last proof, or with no row at all: the pass has made no change."""
+    row since the last proof, or those the last proof named again, and a `seen` row when
+    nothing since explains them. None while nothing changed since the last proof, or with
+    no row at all: the pass has made no change."""
     days = await installed_days(ch)
     if days is None:
         return
     rows = await notes(ch)
     proved, held = _since_proof(rows)
-    if not rows or days == proved:
+    if not rows or (not held and days == proved):
         return
-    issued = [n.after for n in held if n.step == ISSUED]
-    if days in issued:
-        await _write(ch, {"step": LANDED, "after_days": days})
-    elif days not in [n.before for n in held]:
-        await _write(ch, {"step": SEEN, "after_days": days})
+    named = _named(proved, held)
+    if days == proved or days in [n.after for n in held]:
+        subject = {"step": LANDED, "after_days": days, "held_days": _shortest([days, *named])}
+    else:
+        subject = {"step": SEEN, "after_days": days, "held_days": None}
+    await _write(ch, subject)
 
 
-def kept_from(rows: list[Note], installed: int | None, at: datetime) -> datetime:
+def kept_from(rows: list[Note], installed: int, at: datetime) -> datetime:
     """From when the audit log holds every row, by the server's clock at `at`, with
-    `installed` days on its TTL (0 for none, None when not known): from each proof's
-    time less the shortest retention the TTL may have carried since the one before it,
-    and from `at` less the shortest since the last one, or from `at` itself when nothing
-    the rows name explains `installed`. With no row, the retention's own bound."""
-    kept = UNIX_EPOCH
+    `installed` days on its TTL (0 for none). A row written before a proof stays while
+    it is younger than the shortest retention named from its stretch on: the bound is
+    the latest over the proofs of the proof's time, or `at` less that retention when it
+    is earlier. After the last proof, `at` less the shortest of that proof's, the rows
+    since and `installed`, or `at` itself when they do not explain `installed`. With no
+    row, the retention's own bound."""
+    stretches: list[tuple[datetime, int | None]] = []  # each proof and its stretch's shortest
     proved: int | None | object = _NONE
     held: list[Note] = []
     for n in rows:
         if n.step == ISSUED:
             held.append(n)
             continue
-        named = [n.after, *_named(held), *([] if proved is _NONE else [proved])]
-        kept = max(kept, _less(n.at, None if n.step == SEEN else _shortest(named)))
+        named = [n.after, *_named(proved, held), None if n.step == SEEN else n.held]
+        stretches.append((n.at, _shortest(named)))
         proved, held = n.after, []
-    named = [*_named(held), *([] if proved is _NONE else [proved])]
-    explained = not rows or installed in named
-    return max(kept, _less(at, _shortest([installed, *named]) if explained else None))
+    named = _named(proved, held)
+    explained = not rows or installed == proved or installed in [n.after for n in held]
+    suffix = _shortest([installed, *named]) if explained else None
+    kept = _less(at, suffix)
+    for end, shortest in reversed(stretches):
+        suffix = _shortest([suffix, shortest])
+        kept = max(kept, min(end, _less(at, suffix)))
+    return kept
 
 
 _NONE = object()  # no proof yet
@@ -191,9 +205,17 @@ def _since_proof(rows: list[Note]) -> tuple[int | None | object, list[Note]]:
     return _NONE, rows
 
 
-def _named(held: list[Note]) -> list[int | None]:
-    """The retentions `issued` rows name: the one each read and the one it gave."""
-    return [d for n in held for d in (n.before, n.after)]
+def _named(proved: int | None | object, held: list[Note]) -> list[int | None]:
+    """The retentions the TTL may have carried in a stretch: the last proof's, and those
+    its `issued` rows name. A row that read days nothing before it in the stretch names
+    saw a change no row records: not known."""
+    known = [] if proved is _NONE else [proved]
+    out: list[int | None] = list(known)  # type: ignore[arg-type]
+    for n in held:
+        explained = not known or n.before in known
+        out += [n.before if explained else None, n.after]
+        known += [n.before, n.after]
+    return out
 
 
 def _shortest(named: list[Any]) -> int | None:

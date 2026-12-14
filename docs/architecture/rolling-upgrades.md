@@ -5256,8 +5256,8 @@ full stop covers it.
      changes the audit log's delete retention, which waits when the row fails, and
      another once a pass sees the TTL carry it, or carry days no row explains. N's export
      takes the retention from the audit log's TTL and holds session erasures from no
-     earlier than a longer retention's landing less the shortest one before it, plus the
-     7 days. N-1 alters the TTL with no row: the ALTERs it sends land while it runs,
+     earlier than a longer retention's landing, or the export less the shortest one
+     before it when that is later, plus the 7 days: a part keeps the expiry it recorded. N-1 alters the TTL with no row: the ALTERs it sends land while it runs,
      before `receipts_from`, and one N's pass then finds unexplained is counted from that
      pass. A longer retention N-1 planned and did not install is one N's pass installs,
      after its own row, reading the shorter one from the TTL.

@@ -63,9 +63,12 @@ def _after_beat(instances: Any) -> timedelta:
     return timedelta(seconds=window, days=7)
 
 
-def _change(at: datetime, step: str, after: int, before: int | None = None) -> dict[str, Any]:
+def _change(
+    at: datetime, step: str, after: int, before: int | None = None, held: int | None = None
+) -> dict[str, Any]:
     """A row of the audit log's record of its retention changes (`audit_retention`)."""
-    subject = {"table": "loom.audit_log", "step": step, "before_days": before, "after_days": after}
+    subject = {"table": "loom.audit_log", "step": step, "after_days": after}
+    subject |= {"before_days": before, "held_days": held}
     return {"ms": _ms(at), "subject": json.dumps(subject)}
 
 
@@ -1828,22 +1831,25 @@ def test_a_point_older_than_the_audit_logs_session_erasures_is_refused_unless_as
 def test_a_point_before_a_longer_audit_retention_landed_is_refused_unless_asked(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    """A shorter audit retention followed by a longer one: until the longer one landed,
-    the shorter one's merges may have dropped a session's rows, so the record holds session
-    erasures from then less the shorter retention, and a saga's 7 days, not from the
-    longer one's bound. A 15-day-old point is refused, as under a 7-day retention. Until a
-    `landed` row follows, the export's own time stands for the landing."""
+    """A shorter audit retention followed by a longer one: a part written under the
+    shorter one keeps its expiry, so the record holds session erasures from the longer
+    one's landing, or the export less the shorter one when that is later, and a saga's 7
+    days, not from the longer one's bound. Landed 20 days ago, a 15-day-old point is
+    refused; 2 days ago, every point is, as before its `landed` row."""
     from server.storage.audit_retention import ISSUED, LANDED
 
-    landed = NOW - timedelta(days=2)  # 30 days, in place of 7
-    raised = [_change(landed, ISSUED, 30, 7), _change(landed, LANDED, 30)]
+    landed = NOW - timedelta(days=20)  # 30 days, in place of 7
+
+    def raised(at: datetime) -> list[dict[str, Any]]:
+        return [_change(at, ISSUED, 30, 7), _change(at, LANDED, 30, held=7)]
+
     out = tmp_path / "carry.jsonl"
-    store = _store(audit_days=30, changes=raised)
+    store = _store(audit_days=30, changes=raised(landed))
     assert asyncio.run(restore_carry.export(store, out)) == 0
     header = json.loads(out.read_text().splitlines()[0])
     (started,) = store.statements("event_type = 'erasure.started'")
-    assert started.params["since"].replace(tzinfo=UTC) == landed - timedelta(days=7)
-    assert datetime.fromisoformat(header["sessions_from"]) == landed
+    assert started.params["since"].replace(tzinfo=UTC) == landed
+    assert datetime.fromisoformat(header["sessions_from"]) == landed + timedelta(days=7)
     copy = _Copy(monkeypatch, _copy())
     old = NOW - timedelta(days=15)
     assert _run(out, apply=False, ch=copy.ch, point=old) == 2
@@ -1853,21 +1859,22 @@ def test_a_point_before_a_longer_audit_retention_landed_is_refused_unless_asked(
     )
     assert rc == restore_carry.UNCARRIED_EXIT
     assert "the record may lack session erasures since the point" in capsys.readouterr().err
-    assert _run(out, apply=False, ch=copy.ch, point=NOW - timedelta(days=1)) == 0
+    assert _run(out, apply=False, ch=copy.ch, point=NOW - timedelta(days=10)) == 0
     capsys.readouterr()
-    # Not landed yet: every point is refused.
-    pending = tmp_path / "pending.jsonl"
-    assert (
-        asyncio.run(restore_carry.export(_store(audit_days=30, changes=raised[:1]), pending)) == 0
-    )
-    header = json.loads(pending.read_text().splitlines()[0])
-    assert datetime.fromisoformat(header["sessions_from"]) == NOW
-    # Kept for good after 14 days: from 14 days before that landing.
+    for name, changes in (
+        ("recent.jsonl", raised(NOW - timedelta(days=2))),
+        ("pending.jsonl", raised(landed)[:1]),
+    ):
+        path = tmp_path / name
+        assert asyncio.run(restore_carry.export(_store(audit_days=30, changes=changes), path)) == 0
+        header = json.loads(path.read_text().splitlines()[0])
+        assert datetime.fromisoformat(header["sessions_from"]) == NOW, name
+    # Kept for good after 14 days: from the landing.
     forever = tmp_path / "forever.jsonl"
-    removed = [_change(landed, ISSUED, 0, 14), _change(landed, LANDED, 0)]
+    removed = [_change(landed, ISSUED, 0, 14), _change(landed, LANDED, 0, held=14)]
     assert asyncio.run(restore_carry.export(_store(changes=removed), forever)) == 0
     header = json.loads(forever.read_text().splitlines()[0])
-    assert datetime.fromisoformat(header["sessions_from"]) == landed - timedelta(days=7)
+    assert datetime.fromisoformat(header["sessions_from"]) == landed + timedelta(days=7)
 
 
 def test_a_point_before_an_older_build_last_ran_is_refused_unless_asked(

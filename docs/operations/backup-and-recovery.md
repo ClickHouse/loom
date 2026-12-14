@@ -664,11 +664,13 @@ restore](#connected-account-authority-after-a-restore), [restoring Lite](#restor
   7 days after the audit log's retention bound (`sessions_from`): one whose start row the
   retention dropped may have deleted until then. The retention is the one the audit log's
   TTL carries, and the reconcile pass records each change of it in
-  `retention.audit_log_ttl` audit rows. After it was lengthened, the bound is no earlier
-  than the time the longer one landed less the shortest retention the TTL carried
-  before, since until then the shorter one's merges may have dropped a row past it. A
-  change with no `landed` row yet counts from the export's own time, and one the rows do
-  not explain, such as a TTL set by hand, from the time a pass or the export found it.
+  `retention.audit_log_ttl` audit rows. A part keeps the expiry its rows were written
+  under, so after it was lengthened the bound is no earlier than the time the longer one
+  landed, or than the export less the shortest retention the TTL carried before when
+  that is later: a 7-day retention raised to 30 holds the rows of the 7 days before the
+  export at first, and from the landing once 7 days have passed. A change with no
+  `landed` row yet counts as landing at the export, and one the rows do not explain,
+  such as a TTL set by hand, from the time a pass or the export found it.
   The export refuses an audit log TTL Loom does not compose. At a retention of 7 days or
   less, or within 7 days less the shorter retention after a lengthening, `sessions_from`
   is at or after the export: the apply refuses every point unless
