@@ -15588,6 +15588,120 @@ fn code_session_timeline() {
     );
 }
 #[test]
+fn code_rename_plan() {
+    let value: clickhouse_loom::CodeRenamePlanInput =
+        serde_json::from_str("{\"new_name\":\"sample\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::CodeRenamePlanOutput =
+        serde_json::from_str("{\"verdict\":\"complete\"}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    assert_eq!(
+        encoded["epistemic"],
+        serde_json::from_str::<serde_json::Value>("\"lower_bound\"").unwrap(),
+        "code.rename_plan:epistemic"
+    );
+    assert_eq!(
+        encoded["causes"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.rename_plan:causes"
+    );
+    assert_eq!(
+        encoded["next_steps"],
+        serde_json::from_str::<serde_json::Value>("{}").unwrap(),
+        "code.rename_plan:next_steps"
+    );
+    assert_eq!(
+        encoded["as_of"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.rename_plan:as_of"
+    );
+    assert_eq!(
+        encoded["target"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "code.rename_plan:target"
+    );
+    assert_eq!(
+        encoded["files_count"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "code.rename_plan:files_count"
+    );
+    assert_eq!(
+        encoded["edits_count"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "code.rename_plan:edits_count"
+    );
+    assert_eq!(
+        encoded["unresolved_count"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "code.rename_plan:unresolved_count"
+    );
+    assert_eq!(
+        encoded["mentions_count"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "code.rename_plan:mentions_count"
+    );
+    assert_eq!(
+        encoded["unresolved"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.rename_plan:unresolved"
+    );
+    assert_eq!(
+        encoded["mentions"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.rename_plan:mentions"
+    );
+    assert_eq!(
+        encoded["candidates"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.rename_plan:candidates"
+    );
+    assert_eq!(
+        encoded["files"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "code.rename_plan:files"
+    );
+    assert_eq!(
+        encoded["diff"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.rename_plan:diff"
+    );
+    assert_eq!(
+        encoded["next_offset"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "code.rename_plan:next_offset"
+    );
+    assert_eq!(
+        encoded["plan_id"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.rename_plan:plan_id"
+    );
+    assert_eq!(
+        encoded["trace_run_id"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.rename_plan:trace_run_id"
+    );
+    assert_eq!(
+        encoded["patch_command"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.rename_plan:patch_command"
+    );
+    assert_eq!(
+        encoded["apply"],
+        serde_json::from_str::<serde_json::Value>(
+            "\"git -C \\\"$(git rev-parse --show-toplevel)\\\" apply --3way\""
+        )
+        .unwrap(),
+        "code.rename_plan:apply"
+    );
+    assert_eq!(
+        encoded["local_check"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "code.rename_plan:local_check"
+    );
+}
+#[test]
 fn policy_set() {
     let value: clickhouse_loom::PolicySetInput = serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"policy_id\":\"sample\",\"effect\":\"forbid\",\"actions\":[],\"condition\":{}}").unwrap();
     let encoded = serde_json::to_value(value).unwrap();

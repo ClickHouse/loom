@@ -962,7 +962,8 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
     ),
     "loom.erasure_ledger": (
         "the erasures requested of the deployment (the scope each matched, no content), "
-        "which a restore runs again; swept after LOOM_ERASURE_LEDGER_DAYS."
+        "which a restore runs again; swept after LOOM_ERASURE_LEDGER_DAYS once completed, "
+        "an unfinished one after 90 days."
     ),
     "loom.erased_documents": (
         "deletion evidence: the namespace and doc_id of each version of an erased knowledge "

@@ -2202,6 +2202,13 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &[],
     ),
     ("code.session_timeline", true, true, &["org"], &[]),
+    (
+        "code.rename_plan",
+        true,
+        true,
+        &["agent", "namespace", "org", "user_id"],
+        &[],
+    ),
     ("policy.set", true, false, &["namespace", "org"], &[]),
     ("policy.list", true, true, &["namespace", "org"], &[]),
     ("policy.delete", true, false, &["namespace", "org"], &[]),
@@ -17399,6 +17406,285 @@ impl CodeReindexInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<CodeReindexOutput>, crate::CallFailure> {
         client.call("code.reindex", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CodeRenamePlanOutputVerdict {
+    #[serde(rename = "complete")]
+    Complete,
+    #[serde(rename = "review_unresolved")]
+    ReviewUnresolved,
+    #[serde(rename = "capped")]
+    Capped,
+    #[serde(rename = "invalid_identifier")]
+    InvalidIdentifier,
+    #[serde(rename = "shadowing")]
+    Shadowing,
+    #[serde(rename = "ambiguous")]
+    Ambiguous,
+    #[serde(rename = "unavailable")]
+    Unavailable,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CodeRenamePlanOutputEpistemic {
+    #[serde(rename = "exact")]
+    Exact,
+    #[serde(rename = "lower_bound")]
+    LowerBound,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum RenameTargetScope {
+    #[serde(rename = "module")]
+    Module,
+    #[serde(rename = "member")]
+    Member,
+    #[serde(rename = "nested")]
+    Nested,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct RenameTarget {
+    pub symbol_id: String,
+    pub qualified_name: String,
+    pub kind: String,
+    pub site: String,
+    pub tier: String,
+    pub scope: RenameTargetScope,
+    pub old_name: String,
+    pub new_name: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct RenameUnresolved {
+    pub site: String,
+    pub cause: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct RenameCandidate {
+    pub symbol_id: String,
+    pub site: String,
+    #[serde(default = "default_rename_candidate_qualified_name")]
+    pub qualified_name: String,
+    #[serde(default = "default_rename_candidate_kind")]
+    pub kind: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct RenameFile {
+    pub path: String,
+    pub old_blob: String,
+    pub new_blob: String,
+    #[serde(default = "default_rename_file_edits")]
+    pub edits: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CodeRenamePlanOutput {
+    pub verdict: CodeRenamePlanOutputVerdict,
+    #[serde(default = "default_code_rename_plan_output_epistemic")]
+    pub epistemic: CodeRenamePlanOutputEpistemic,
+    #[serde(default = "default_code_rename_plan_output_causes")]
+    pub causes: Vec<String>,
+    #[serde(default = "default_code_rename_plan_output_next_steps")]
+    pub next_steps: std::collections::HashMap<String, String>,
+    #[serde(default = "default_code_rename_plan_output_as_of")]
+    pub as_of: String,
+    #[serde(default = "default_code_rename_plan_output_target")]
+    pub target: Option<RenameTarget>,
+    #[serde(default = "default_code_rename_plan_output_files_count")]
+    pub files_count: Integer,
+    #[serde(default = "default_code_rename_plan_output_edits_count")]
+    pub edits_count: Integer,
+    #[serde(default = "default_code_rename_plan_output_unresolved_count")]
+    pub unresolved_count: Integer,
+    #[serde(default = "default_code_rename_plan_output_mentions_count")]
+    pub mentions_count: Integer,
+    #[serde(default = "default_code_rename_plan_output_unresolved")]
+    pub unresolved: Vec<RenameUnresolved>,
+    #[serde(default = "default_code_rename_plan_output_mentions")]
+    pub mentions: Vec<String>,
+    #[serde(default = "default_code_rename_plan_output_candidates")]
+    pub candidates: Vec<RenameCandidate>,
+    #[serde(default = "default_code_rename_plan_output_files")]
+    pub files: Vec<RenameFile>,
+    #[serde(default = "default_code_rename_plan_output_diff")]
+    pub diff: String,
+    #[serde(default = "default_code_rename_plan_output_next_offset")]
+    pub next_offset: Option<Integer>,
+    #[serde(default = "default_code_rename_plan_output_plan_id")]
+    pub plan_id: String,
+    #[serde(default = "default_code_rename_plan_output_trace_run_id")]
+    pub trace_run_id: String,
+    #[serde(default = "default_code_rename_plan_output_patch_command")]
+    pub patch_command: String,
+    #[serde(default = "default_code_rename_plan_output_apply")]
+    pub apply: String,
+    #[serde(default = "default_code_rename_plan_output_local_check")]
+    pub local_check: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CodeRenamePlanInputFormat {
+    #[serde(rename = "json")]
+    Json,
+    #[serde(rename = "patch")]
+    Patch,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CodeRenamePlanInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub agent: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub user_id: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub consumer: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub name: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub symbol_id: Option<String>,
+    pub new_name: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub changed_paths: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub include_mentions: Option<bool>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub offset: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub format: Option<CodeRenamePlanInputFormat>,
+}
+impl CodeRenamePlanInput {
+    pub fn new(new_name: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            agent: None,
+            user_id: None,
+            consumer: None,
+            name: None,
+            symbol_id: None,
+            new_name: new_name.into(),
+            changed_paths: None,
+            include_mentions: None,
+            offset: None,
+            format: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn agent(mut self, agent: impl Into<String>) -> Self {
+        self.agent = Some(agent.into());
+        self
+    }
+    pub fn user_id(mut self, user_id: impl Into<String>) -> Self {
+        self.user_id = Some(user_id.into());
+        self
+    }
+    pub fn consumer(mut self, consumer: impl Into<String>) -> Self {
+        self.consumer = Some(consumer.into());
+        self
+    }
+    pub fn name(mut self, name: impl Into<String>) -> Self {
+        self.name = Some(name.into());
+        self
+    }
+    pub fn symbol_id(mut self, symbol_id: impl Into<String>) -> Self {
+        self.symbol_id = Some(symbol_id.into());
+        self
+    }
+    pub fn changed_paths(
+        mut self,
+        changed_paths: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.changed_paths = Some(changed_paths.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn include_mentions(mut self, include_mentions: bool) -> Self {
+        self.include_mentions = Some(include_mentions);
+        self
+    }
+    pub fn offset(mut self, offset: impl Into<Integer>) -> Self {
+        self.offset = Some(offset.into());
+        self
+    }
+    pub fn format(mut self, format: CodeRenamePlanInputFormat) -> Self {
+        self.format = Some(format);
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<CodeRenamePlanOutput>, crate::CallFailure> {
+        client.call("code.rename_plan", &self, options).await
     }
 }
 
@@ -90525,6 +90811,76 @@ fn default_code_refresh_output_head_before() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_code_refresh_output_head_after() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_rename_plan_output_epistemic() -> CodeRenamePlanOutputEpistemic {
+    serde_json::from_str("\"lower_bound\"").expect("schema default")
+}
+fn default_code_rename_plan_output_causes() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_rename_plan_output_next_steps() -> std::collections::HashMap<String, String> {
+    serde_json::from_str("{}").expect("schema default")
+}
+fn default_code_rename_plan_output_as_of() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_rename_plan_output_target() -> Option<RenameTarget> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_code_rename_plan_output_files_count() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_code_rename_plan_output_edits_count() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_code_rename_plan_output_unresolved_count() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_code_rename_plan_output_mentions_count() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_code_rename_plan_output_unresolved() -> Vec<RenameUnresolved> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_rename_plan_output_mentions() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_rename_candidate_qualified_name() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_rename_candidate_kind() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_rename_plan_output_candidates() -> Vec<RenameCandidate> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_rename_file_edits() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_code_rename_plan_output_files() -> Vec<RenameFile> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_code_rename_plan_output_diff() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_rename_plan_output_next_offset() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_code_rename_plan_output_plan_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_rename_plan_output_trace_run_id() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_rename_plan_output_patch_command() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_code_rename_plan_output_apply() -> String {
+    serde_json::from_str("\"git -C \\\"$(git rev-parse --show-toplevel)\\\" apply --3way\"")
+        .expect("schema default")
+}
+fn default_code_rename_plan_output_local_check() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_code_repo_add_output_remote() -> String {

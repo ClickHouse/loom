@@ -1998,6 +1998,14 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "consume the touched symbols through an HTTP route, IDL type or published package "
         "(a lower bound)."
     ),
+    "code.rename_plan": (
+        "Rename a symbol: a git-apply diff of every reference the index binds, plus what it "
+        "could not bind.\n\n"
+        "`verdict` `complete`: the diff holds every code reference; `review_unresolved`: "
+        "apply, then fix each `unresolved` site per `next_steps`; else `capped` or a refusal. "
+        "Apply with `patch_command`; if it fails, pipe each page's `diff` to `apply`, paging "
+        "by `next_offset`. Run `local_check` after."
+    ),
     "code.outcome": (
         "Tell loom what you did with a code answer, by its trace_run_id: "
         "'used_in_answer', 'opened_file' (targets = the paths), "
@@ -2671,7 +2679,8 @@ CODING_TOOL_DESCRIPTIONS: dict[str, str] = {
         "`epistemic` distinguishes exact and lower-bound results. "
         "Grep before deleting or renaming when `risk` is 'unknown'. Empty results carry a "
         "`verdict` and `paths_seen` classifies touched paths. Pass `pr_number` for an open PR. "
-        "`repo_group` adds `cross_repo`, the group's repositories that consume it."
+        "`repo_group` adds `cross_repo`, the group's repositories that consume it. "
+        "For a rename, call code.rename_plan."
     ),
     # Every save / don't-save / revision / TTL sentence is the core text; the
     # chat confirmation habit goes: the coding client shows the tool result

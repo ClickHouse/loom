@@ -91,6 +91,9 @@ http_headers_helper = '''node -e "const f=require('fs'),p=require('path');if(pro
 [mcp_servers.loom.tools.loom_code_read]
 output_token_limit = 25000
 
+[mcp_servers.loom.tools.loom_code_rename_plan]
+output_token_limit = 25000
+
 [mcp_servers.loom.tools.loom_op]
 output_token_limit = 25000
 ```
@@ -235,9 +238,9 @@ codex exec --json \
   "summarise what we decided about retries"
 ```
 
-Codex cuts a long `loom_code_read` or `loom_op` reply to its default output limit unless
-the run also passes `-c 'mcp_servers.loom.tools.<tool>.output_token_limit=25000'` for each
-of them.
+Codex cuts a long `loom_code_read`, `loom_code_rename_plan` or `loom_op` reply to its
+default output limit unless the run also passes
+`-c 'mcp_servers.loom.tools.<tool>.output_token_limit=25000'` for each of them.
 
 Normal coding work needs only `?toolset=coding`; add `&schema_profile=compact` for a
 smaller tool listing. An entry with only `url` and `bearer_token_env_var`, like the one
