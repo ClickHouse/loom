@@ -48,7 +48,7 @@ _LEFT_TO_EXPIRE = (
 )
 
 # A deletion's take ends its own wait (`leases.take_ordered`), naming the fence it waited for.
-# not a setting: this much later, a timeout ends only a lease statement that hangs past it
+# not a setting: this much later, a timeout ends only a lease statement that hangs past that wait
 _ORDERED_BACKSTOP_S = 5.0
 
 
