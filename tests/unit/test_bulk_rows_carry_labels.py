@@ -317,9 +317,50 @@ async def test_a_replayed_repeat_of_an_active_row_confirms_its_recheck_time(monk
     state, plan = await _settled(
         monkeypatch, stored, merge, other, {"memory_key": "k", "value": value}
     )
-    assert state.steps[0].outcome == StepOutcome.KEPT_OUT
+    assert [s.outcome for s in state.steps] == [StepOutcome.KEPT_OUT, StepOutcome.RELABEL]
     (row,) = plan.memory_rows
-    assert row["status"] == "active" and row["recheck_at"] > due
+    week = NOW.replace(tzinfo=None, microsecond=0) + timedelta(days=7)
+    assert row["status"] == "active" and row["recheck_at"] == week
+
+
+async def test_a_reviewed_batch_leaves_a_due_fact_it_restates_unchanged(monkeypatch) -> None:
+    # Under review a confirmation would be refused as review_required; the repeat of an
+    # accepted fact stays unchanged, as it was before recheck times.
+    import server.memory.store as memory_repo
+    from server.memory.app import blacklist_guard
+    from server.memory.app.bulk_rows import _bulk_build_rows, _BulkWriteState
+    from server.memory.app.bulk_set import _bulk_existing_lookup
+
+    value = "Alice lives in Berlin"
+    due = (NOW - timedelta(days=1)).replace(tzinfo=None)
+    stored = _stored(value, recheck_at=due, recheck_after_seconds=7 * 86_400)
+
+    async def no_match(**_kw: Any) -> None:
+        return None
+
+    async def live_rows(idents: list[tuple], **_kw: Any) -> dict:
+        return {i: stored for i in idents if i[5] == stored.memory_key}
+
+    monkeypatch.setattr(blacklist_guard, "find_match", no_match)
+    monkeypatch.setattr(memory_repo, "memory_rows_by_identity_keys", live_rows)
+    inp = MemoryBulkSetInput(
+        org="o", namespace="n", agent="a", entries=[{"memory_key": "k", "value": value}]
+    )
+    state = _BulkWriteState(now_utc=NOW, review=True, fact_keys={"k"})
+    await _bulk_existing_lookup(None, inp, state)
+    await _bulk_build_rows(inp, state, {}, {})
+    assert state.memory_rows == [] and state.skipped_unchanged == 1
+    assert state.skipped_review_required == []
+
+
+@pytest.mark.parametrize("lapsed", ["expires_at", "valid_to"])
+async def test_a_repeat_of_a_lapsed_row_confirms_nothing(monkeypatch, lapsed) -> None:
+    # A row past its expiry or its valid_to is never due: its repeat stays unchanged.
+    value = "Alice lives in Berlin"
+    gone = (NOW - timedelta(hours=1)).replace(tzinfo=None)
+    stored = _stored(value, recheck_after_seconds=7 * 86_400, **{lapsed: gone})
+    state, plan = await _settled(monkeypatch, stored, {}, {"memory_key": "k", "value": value})
+    assert plan.memory_rows == [] and state.skipped_unchanged == 1
 
 
 @pytest.mark.parametrize(

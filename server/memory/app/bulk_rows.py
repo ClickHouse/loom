@@ -516,7 +516,7 @@ def _restates_stored_row(state: _BulkWriteState, entry: Any) -> bool:
         entry.tags or (), live.session_id
     ) != fact_scope.scope_key(live.tags, live.session_id):
         return False
-    if _confirms(live, state.now_utc):
+    if _confirms(state, live):
         return False
     stored_level = str(getattr(live, "sensitivity", "") or "")
     named_level = str(getattr(entry, "sensitivity", "") or "")
@@ -530,11 +530,16 @@ def _restates_stored_row(state: _BulkWriteState, entry: Any) -> bool:
     )
 
 
-def _confirms(live: Any, now: datetime) -> bool:
-    """Whether a restatement of `live` confirms it: an active row whose recheck time a
-    confirmation moves (a cadence, a one-off date passed). A row served otherwise keeps
-    its time, so a replayed batch changes no status."""
-    if live is None or live.status != "active":
+def _confirms(state: _BulkWriteState, live: Any) -> bool:
+    """Whether a restatement of `live` confirms it: a current active row whose recheck
+    time a confirmation moves (a cadence, a one-off date passed). Any other status keeps
+    its time, so a replayed batch changes no status; so does a row past its expiry or its
+    `valid_to`, which is never due. A batch under review confirms nothing: its
+    restatement of an accepted fact stays unchanged."""
+    now = state.now_utc
+    if live is None or live.status != "active" or state.review:
+        return False
+    if not recheck.current(live, to_naive_utc(now)):
         return False
     return recheck.next_columns(live, confirmed=True, now=now) != recheck.held(live)
 
@@ -547,7 +552,7 @@ def _stored_held(state: _BulkWriteState, memory_key: str) -> _Held:
         pinned=bool(state.existing_pinned.get(memory_key)),
         level=str(getattr(live, "sensitivity", "") or ""),
         expires_at=getattr(live, "expires_at", None),
-        confirms=_confirms(live, state.now_utc),
+        confirms=_confirms(state, live),
     )
 
 
@@ -702,7 +707,7 @@ def _settle_step(
     level = str(row.get("sensitivity") or "")
     sets_ttl = getattr(step.entry, "ttl_seconds", None) is not None
     unchanged = same_bytes and not sets_ttl and level == held.level
-    # A restatement that moves the recheck time confirms the row (`_restates_stored_row`).
+    # A restatement that moves the recheck time confirms the row (`_confirms`).
     if unchanged and bool(row["pinned"]) == held.pinned and not held.confirms:
         return StepOutcome.UNCHANGED
     if held.pinned and not same_bytes and not row["pinned"]:

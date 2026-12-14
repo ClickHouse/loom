@@ -546,7 +546,8 @@ The attestation writes a version that names who confirmed it in `verified_by`, w
 `memory.history` lists, and moves the time a week on from then. A restatement of the
 same value on `memory.set`, or on `memory.bulk_set` for an active row, or a new value on
 `memory.set`, `memory.update` or `memory.update_by_id`, confirms the row the same way
-(a batch leaves a conflicted row's time as it is). On a row with a one-off
+(a batch leaves a conflicted row's time as it is, and so does a batch the review rule or
+a writer's review decides). On a row with a one-off
 `recheck_at` and no cadence, a confirmation clears a date that has passed and keeps one
 still ahead. If the limit changed, write the new value: it supersedes the old one as any
 revision does, and the cadence starts again from it. A touch, a lock, a status change
@@ -1752,7 +1753,8 @@ same fields is a restatement and sends nothing; a retry that recomputes a relati
 (`ttl_seconds`, a type's retention, the sensitive-data retention) moves `expires_at` and
 is `memory.revised`. `memory.bulk_set` skips any entry whose value equals the live row's:
 it writes no version and sends no event, even when the entry's tags, expiry or confidence
-differ. In one `memory.bulk_set`, a key that an earlier entry of the batch wrote is
+differ, unless the entry confirms an active row's recheck time
+([facts to recheck](#facts-to-recheck)): that writes a version, which is `memory.revised`. In one `memory.bulk_set`, a key that an earlier entry of the batch wrote is
 `memory.revised`; if the batch's lookup of live keys fails, its revisions are announced as
 `memory.written`. A merge (`merged_into_key`) writes no version at your key and sends no
 event; neither does a dry run or a refused write.
