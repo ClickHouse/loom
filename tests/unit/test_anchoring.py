@@ -31,6 +31,7 @@ from server.knowledge.domain.anchor_grammar import (
 from server.knowledge.domain.anchor_rows import AnchorRow
 from server.knowledge.domain.hidden_text import Part
 from server.knowledge.domain.marks import Mark
+from server.knowledge.domain.md_links import LINKS_MAX
 from server.knowledge.domain.sections import SectionLookup, from_record
 from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
 from server.knowledge.store import document_anchors, document_marks, document_parses
@@ -840,6 +841,54 @@ async def test_a_same_text_write_after_the_first_index_resolves_what_waited(
     world.store(again)
     third = first.model_copy(update={"version": 3})
     assert (await _plan(third, prior=second, at=T0 + timedelta(minutes=2))).parse is None
+
+
+async def test_a_re_parse_at_a_raised_parse_version_writes_the_record_alone(
+    world: _World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a parse version raised for new record facts writes an anchor row or
+    opens or closes a mark for unchanged text."""
+    first = _doc(GUIDE)
+    world.store(await _plan(first))
+    monkeypatch.setattr(anchoring.grammar, "PARSE_VERSION", anchoring.grammar.PARSE_VERSION + 1)
+    again = await _plan(first.model_copy(update={"version": 2}), prior=first, at=T0)
+    assert again.parse is not None
+    assert again.parse["parse_version"] == anchoring.grammar.PARSE_VERSION
+    assert again.anchors == [] and again.marks.transitions == []
+
+
+async def test_the_record_holds_the_links_the_document_check_follows(world: _World) -> None:
+    """Fails when a parse stores an external link, or a page's link without its section,
+    line or both addresses it may hold at."""
+    text = "# Guide\n\n## Setup\n\nSee [setup](setup.md), [site](https://example.com).\n"
+    plan = await _plan(_doc(text, namespace="docs", source_uri="guide/intro.md"))
+    assert plan.parse is not None
+    sections = from_record(plan.parse["sections"])
+    setup = next(s.key for s in sections if s.path == ("Guide", "Setup"))
+    assert plan.parse["md_links"] == [(setup, 5, "setup.md", "", "guide/setup.md", "setup.md")]
+    assert plan.parse["md_links_cut"] == 0
+
+
+async def test_a_text_with_more_links_than_the_record_keeps_says_so(world: _World) -> None:
+    text = "# Guide\n\n" + "".join(f"[l{i}](p{i}.md)\n" for i in range(LINKS_MAX + 1))
+    plan = await _plan(_doc(text, namespace="docs", source_uri="guide/intro.md"))
+    assert plan.parse is not None
+    assert (len(plan.parse["md_links"]), plan.parse["md_links_cut"]) == (LINKS_MAX, 1)
+
+
+async def test_the_record_leaves_out_a_link_in_a_passage_the_original_hid(
+    world: _World,
+) -> None:
+    """Fails when a link in a hidden passage is stored for the document check: an agent is
+    never shown it, so the check must not name it either."""
+    r = hidden_text.join_parts(
+        [Part("# Guide"), Part("[gone](gone.md)", "vanish"), Part("[setup](setup.md)")]
+    )
+    row = _doc(r.content, namespace="docs", source_uri="guide/intro.md")
+    hidden_json = hidden_text.spans_json(r.spans, checked=True)
+    plan = await _plan(row.model_copy(update={"hidden_json": hidden_json}))
+    assert plan.parse is not None
+    assert [link[2] for link in plan.parse["md_links"]] == ["setup.md"]
 
 
 async def test_a_refused_repository_the_writer_reads_now_parses_again(world: _World) -> None:

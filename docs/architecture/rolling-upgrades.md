@@ -5310,6 +5310,22 @@ full stop covers it.
      as N-1 does. A rollback changes no data; the mixed-version gate does not check this
      rule.
 
+272. **The document check** (`loom.document_parses.md_links` and `md_links_cut`,
+     migration `230_document_parses_links.sql`): nothing is gated. N parses at
+     `PARSE_VERSION` 4 and stores the Markdown links a document check follows, and
+     whether the text holds more than it keeps; its reconcile re-parses every record N-1
+     wrote at 3, quietly, and N-1 never re-parses a record down, since it compares with
+     `<`. A record N-1 writes holds no links: N's
+     `document_link_broken` reads links only from a record at 4 or later and counts every
+     other document in `skipped` as not checked, never as clean, until N's reconcile
+     parses it again. N-1 does not know `knowledge.inspect`'s `finding` and
+     `sample_cursor`: it names them in `ignored_args` and answers the whole report, and
+     `APPLIED_FIELDS` names both, so the SDKs raise `NotAppliedError`. N's findings
+     carry the five document-check codes with `sections`, `next_sample_cursor` and
+     `repositories`, and its `repositories` totals `precision`; N-1 serves none of them,
+     and a client that needs a code reads its absence from `coverage` as not checked. A
+     rollback leaves the columns, which N-1 ignores.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

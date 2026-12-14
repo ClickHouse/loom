@@ -19,7 +19,8 @@ and [anchors](#anchors-channels-forms-repository-scope) describe how a write rec
 document's sections and the code its text says it describes, and [properties](#properties)
 how its frontmatter's values are served and filtered.
 [The stale list](#the-stale-list-and-check-state) describes how a reader lists the
-marked documents with each repository's check state.
+marked documents with each repository's check state. [The document check](#the-document-check)
+describes how `knowledge.inspect` finds broken anchors and links from what writes stored.
 
 | Term         | Meaning                                                                                                                                  |
 | ------------ | ---------------------------------------------------------------------------------------------------------------------------------------- |
@@ -1050,6 +1051,94 @@ before an edit), keeps the merge base per (HEAD, ref) in session state (the 32 n
 runs no comparison once the session's document tokens are spent or for a row the agent
 context was shown already. The CLI memoizes the same calls for one command.
 
+## The document check
+
+`knowledge.inspect` runs five rules over what writes and workers stored
+(`document_checks.run_checks`), after its chunk checks, each a `DocumentFinding` naming
+the documents and sections it found. No rule reads a document's text and none calls a
+model, so a re-run after the fixes finds nothing.
+
+| Rule                   | Reads                                                                                                                                                        | A place                                                          |
+| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------- |
+| `anchor_broken`        | `document_anchors.broken`: live, unmuted anchors `missing` or `unresolved`, by the code namespaces of the repositories the namespace's records are scoped to | `(source_uri, anchor_key)`, the anchor as declared and its state |
+| `anchor_invalid`       | `document_parses.warned`: the current record's `anchor_warnings` of the four codes a write could not use                                                     | `(source_uri, index)`, the warning's sentence and section        |
+| `document_link_broken` | `document_parses.unresolved_links` (own namespace, the anti-join in ClickHouse) and `cross_links` (other namespaces, checked through `link_targets`)         | `(source_uri, ordinal)`, the link as written and its line        |
+| `derived_from_gone`    | `document_links.gone_sources`: `derived_from` edges whose source was deleted, is gone or was scrubbed                                                        | `(source_uri, edge_id)`, the source's state, never its address   |
+| `anchor_precision_low` | `document_marks.precision_counts`: one repository's closed code parts over 30 days, in the namespaces the caller reads                                       | none; `repositories` lists each low channel or change kind       |
+
+`anchor_broken` leaves out an anchor whose reason is `repository_unknown` or
+`no_repository_scope` (`anchor_invalid` reports the declaration) and one in a repository
+not indexed yet (`not_indexed`): those have no indexed head to resolve at. A pending
+backticked name waits out its window with no finding.
+
+**Links.** A parse stores the Markdown links of the text in the record's `md_links`
+(`md_links.links`): inline and reference links outside fenced code, HTML blocks (the line
+that opens one included), code spans, comments and the passages the original hid
+([hidden text](#hidden-text)), at most 500, each with its section
+key, line, target as written and one or two addresses; a text with more sets
+`md_links_cut`. A link's key is its ordinal in `md_links`, its place in the text, so the
+same link twice on a line is two places and a long target never lengthens a cursor. A
+repository document's relative link to a Markdown file is the file's document address
+(`repo-doc:<id>:<path>`); a Loom page's relative link holds at the path resolved against
+the page's folder or at the path as written, and a page whose address has a host
+(`doc://story/a.md`) keeps its scheme and host; a synced page's or a file's relative link
+points at its origin and is not followed. A relative link points into the namespace the
+document is in (`target_namespace` `''`). A `knowledge:<namespace>/<source_uri>` link
+names its namespace, the document's own too: `knowledge.move` carries the parse record to
+the new namespace unchanged, and the link still points where it was written to. A link to
+a file of the repository whose trunk is the namespace, which the index holds at the head,
+is not broken even when the mirror left the file out (`memory_links.present_paths`); an
+address naming another repository holds no document the mirror writes there, and is
+checked as an address. A link into another namespace is broken when the caller cannot
+read the target (an unreadable namespace, a withheld copy) or no live document is there:
+the two read alike.
+
+**Not checked.** Links are trusted only in a record at `LINKS_SINCE_PARSE_VERSION` (4) or
+later, current for its document's text (`CURRENT_SQL`, `_current_of_live`).
+`document_parses.parse_coverage` counts the live documents with no current record and
+those with one from before the links were stored; `skipped` names them per rule as "not
+checked", with the anchor worker's state when its reconcile leg is off, and the finding
+is `samples_complete: false`. It also counts the current records with `md_links_cut`:
+`skipped` says their links past the 500th were not checked, and the count is a floor. A
+document is never read as clean for want of a record.
+
+**Paging.** Every rule's places sort by their key. A finding lists the first
+`sample_limit` places, and `next_sample_cursor` resumes after the last one listed:
+`finding: <code>` with `sample_cursor` answers that code alone, its count covering the
+places from the cursor on. The cursor is the code, its rule version and the key, base64;
+one of another code or version is refused. A key takes at most 4,096 characters, which
+holds any address of up to about 3,000 UTF-8 bytes: past the last place of a longer
+address no cursor is served and `skipped` says so, since a cut key would resume at or
+before the page it ends and repeat it. A report with `sample_limit: 0` lists nothing and
+serves no cursor. A read stops at 10,000 rows: the count is then a floor, `skipped` says
+so, and the cursor resumes after the last row read. For links the line counts links, not
+problems: the check for repository files held at the head runs after the cut. The links
+into other namespaces stop at 5,000, which `skipped` names on a line of its own; no
+cursor goes past them. `anchor_broken` and flag precision read the repositories of the
+namespace's scope by id, the first 200 (`repos_of_namespaces`): past them `skipped` says
+the rest were not checked, and the count is a floor. A copy the bound withholds is
+counted and never named, and a report of one withheld copy answers as an address that
+holds nothing.
+
+**Flag precision.** For each repository of the namespace's scope the caller reads,
+`check_rules.precision` folds the closed parts by channel, state, change kind,
+definition kind and closer: a close by a text or anchor change (or a removed section
+over code that is gone) is a true flag, a confirm or turning automatic anchors off a
+false one, a text change of no visible word `format_only`, a part whose code returned
+`returned`, and the rest `other`, all three beside the ratio. A moved part counts under
+its state alone. A channel or change kind with at least 10 judged closes and fewer than
+half true is low, and names the switch that turns it down. `repositories[].precision`
+serves every bucket, the confirms by person and agent (a person through the CLI without
+a terminal is stored as an agent), and the open marks older than the window. A report of
+one document does not judge a repository.
+
+**Failures.** A rule whose read fails is skipped by name and the others run; a store that
+is down fails the call. A namespace whose documents are copies served per reader runs no
+rule. In one-document mode every rule but precision reads that document's rows alone,
+through its key or the `source_uri` bloom index, and its live-document subqueries are
+point reads; the link check still reads the namespace's live addresses, where its links
+point.
+
 ## Browsing documents
 
 `knowledge.list` with `delimiter` lists one folder, `knowledge.get` with `lines` reads a
@@ -1674,6 +1763,9 @@ the tombstone purge pages both tables.
   `sdk/typescript/src/not-applied.ts` raise on an answer that did not apply a field.
 - `extractor/loom_extractor/hidden.py`: `REASONS`, the thresholds, `Passages`; each format's
   rules in its parser module.
+- `server/knowledge/app/document_checks.py`: `run_checks`, `CHECKS`, `after_key`;
+  `server/knowledge/domain/check_rules.py`: `CODES`, `encode_cursor`, `page`, `precision`;
+  `server/knowledge/domain/md_links.py`: `links`, `target`.
 - `server/knowledge/domain/document_links.py`: `observe`, `plan_derived`, `target_key`;
   `server/knowledge/store/document_links.py`; `server/knowledge/app/link_targets.py`:
   `resolve`, `readable`, `heads`; `server/knowledge/app/link_effects.py`: `plan_links`,

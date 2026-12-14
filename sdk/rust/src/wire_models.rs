@@ -35058,6 +35058,37 @@ pub enum DocumentFindingSeverity {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct FindingSection {
+    pub source_uri: String,
+    pub section: String,
+    #[serde(default = "default_finding_section_detail")]
+    pub detail: String,
+    #[serde(default = "default_finding_section_line")]
+    pub line: Integer,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum LowPrecisionDimension {
+    #[serde(rename = "channel")]
+    Channel,
+    #[serde(rename = "change_kind")]
+    ChangeKind,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct LowPrecision {
+    pub repo: String,
+    pub dimension: LowPrecisionDimension,
+    pub value: String,
+    pub precision: f64,
+    pub closed: Integer,
+    pub remedy: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct DocumentFinding {
     pub kind: DocumentFindingKind,
     pub rule_version: Integer,
@@ -35088,6 +35119,12 @@ pub struct DocumentFinding {
     pub remedy: String,
     #[serde(default = "default_document_finding_refs")]
     pub refs: Vec<String>,
+    #[serde(default = "default_document_finding_sections")]
+    pub sections: Vec<FindingSection>,
+    #[serde(default = "default_document_finding_next_sample_cursor")]
+    pub next_sample_cursor: Option<String>,
+    #[serde(default = "default_document_finding_repositories")]
+    pub repositories: Vec<LowPrecision>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -35242,6 +35279,59 @@ pub struct MarkTrendDay {
     pub cleared: Integer,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum PrecisionBucketDimension {
+    #[serde(rename = "channel")]
+    Channel,
+    #[serde(rename = "state")]
+    State,
+    #[serde(rename = "change_kind")]
+    ChangeKind,
+    #[serde(rename = "def_kind")]
+    DefKind,
+    #[serde(rename = "closer")]
+    Closer,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct PrecisionBucket {
+    pub dimension: PrecisionBucketDimension,
+    pub value: String,
+    pub by_text: Integer,
+    pub by_confirm: Integer,
+    #[serde(default = "default_precision_bucket_format_only")]
+    pub format_only: Integer,
+    #[serde(default = "default_precision_bucket_returned")]
+    pub returned: Integer,
+    #[serde(default = "default_precision_bucket_other")]
+    pub other: Integer,
+    #[serde(default = "default_precision_bucket_precision")]
+    pub precision: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct ConfirmShares {
+    pub confirms: Integer,
+    pub by_person: Integer,
+    pub by_agent: Integer,
+    #[serde(default = "default_confirm_shares_agent_share")]
+    pub agent_share: Option<f64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct RepoPrecision {
+    #[serde(default = "default_repo_precision_window_days")]
+    pub window_days: Integer,
+    #[serde(default = "default_repo_precision_buckets")]
+    pub buckets: Vec<PrecisionBucket>,
+    pub confirms: ConfirmShares,
+    pub open_over_window: Integer,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct RepoAnchorTotals {
@@ -35251,6 +35341,8 @@ pub struct RepoAnchorTotals {
     pub open_marks: Integer,
     #[serde(default = "default_repo_anchor_totals_trend")]
     pub trend: Vec<MarkTrendDay>,
+    #[serde(default = "default_repo_anchor_totals_precision")]
+    pub precision: Option<RepoPrecision>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -35312,6 +35404,18 @@ pub struct KnowledgeInspectInput {
         deserialize_with = "present_value"
     )]
     pub source_uri: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub finding: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub sample_cursor: Option<Option<String>>,
 }
 impl Default for KnowledgeInspectInput {
     fn default() -> Self {
@@ -35325,6 +35429,8 @@ impl KnowledgeInspectInput {
             namespace: None,
             sample_limit: None,
             source_uri: None,
+            finding: None,
+            sample_cursor: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -35341,6 +35447,18 @@ impl KnowledgeInspectInput {
     }
     pub fn source_uri(mut self, source_uri: impl Into<String>) -> Self {
         self.source_uri = Some(source_uri.into());
+        self
+    }
+    pub fn finding(mut self, finding: impl Into<String>) -> Self {
+        self.finding = Some(finding.into());
+        self
+    }
+    pub fn sample_cursor(mut self, sample_cursor: impl Into<String>) -> Self {
+        self.sample_cursor = Some(Some(sample_cursor.into()));
+        self
+    }
+    pub fn sample_cursor_null(mut self) -> Self {
+        self.sample_cursor = Some(None);
         self
     }
     pub async fn send(
@@ -92452,6 +92570,21 @@ fn default_document_finding_ingested_samples() -> Vec<String> {
 fn default_document_finding_refs() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
+fn default_finding_section_detail() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_finding_section_line() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_document_finding_sections() -> Vec<FindingSection> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_document_finding_next_sample_cursor() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_document_finding_repositories() -> Vec<LowPrecision> {
+    serde_json::from_str("[]").expect("schema default")
+}
 fn default_knowledge_inspect_output_findings() -> Vec<DocumentFinding> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -92562,6 +92695,30 @@ fn default_repo_anchor_totals_open_marks() -> Integer {
 }
 fn default_repo_anchor_totals_trend() -> Vec<MarkTrendDay> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_repo_precision_window_days() -> Integer {
+    serde_json::from_str("30").expect("schema default")
+}
+fn default_precision_bucket_format_only() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_precision_bucket_returned() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_precision_bucket_other() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_precision_bucket_precision() -> Option<f64> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_repo_precision_buckets() -> Vec<PrecisionBucket> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_confirm_shares_agent_share() -> Option<f64> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_repo_anchor_totals_precision() -> Option<RepoPrecision> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_inspect_output_repositories() -> Vec<RepoAnchorTotals> {
     serde_json::from_str("[]").expect("schema default")

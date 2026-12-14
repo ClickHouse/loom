@@ -15,6 +15,7 @@ from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from datetime import UTC, date, datetime
 from typing import Any, NamedTuple, TypedDict, cast
 
+from server.core.background import gather_or_cancel
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.knowledge.domain import marks
 from server.knowledge.domain.marks import BodyMarks, Mark, Part
@@ -792,6 +793,46 @@ async def repository_counts(
         {"pairs": sorted(set(pairs)), "s": int(since_s)},
     )
     return {(str(r["org"]), str(r["repo_id"])): (int(r["raised"]), int(r["cleared"])) for r in rows}
+
+
+async def precision_counts(
+    org: str,
+    repo_id: str,
+    namespaces: Sequence[str],
+    *,
+    since: datetime,
+    ch: _CHClient | None = None,
+) -> tuple[list[dict[str, Any]], int]:
+    """The code parts of `repo_id` in `namespaces` closed since `since`, counted by channel,
+    state at close, change kind, definition kind, close, closer and format_only: 30 days of
+    one repository's events, one key range. And the open code marks of `namespaces` in the
+    repository whose oldest alarm was raised before `since`, or, when every part is
+    returned (no alarm), that were opened before `since`. No namespace, no read."""
+    if not namespaces:
+        return [], 0
+    client = ch or _default_client()
+    params = {"org": org, "repo": repo_id, "ns": sorted(set(namespaces)), "since": _naive(since)}
+    rows, old = await gather_or_cancel(
+        client.query_all(
+            "SELECT channel, state, change_kind, def_kind, how, closer, format_only,"
+            f" count() AS closed FROM {EVENTS} WHERE org = {{org:String}}"
+            " AND repo_id = {repo:String}"
+            " AND day >= toDate({since:DateTime64(3)}) AND at >= {since:DateTime64(3)}"
+            " AND event = 'part_closed' AND cause = 'code' AND namespace IN {ns:Array(String)}"
+            " GROUP BY channel, state, change_kind, def_kind, how, closer, format_only"
+            " ORDER BY channel, state, change_kind, def_kind, how, closer, format_only"
+            " LIMIT 10000",
+            params,
+        ),
+        client.query_all(
+            f"SELECT count() AS open_old FROM {OPEN} FINAL WHERE org = {{org:String}}"
+            " AND namespace IN {ns:Array(String)} AND tombstoned_at IS NULL AND cause = 'code'"
+            " AND has(repo_ids, {repo:String})"
+            " AND ifNull(oldest_alarm_at, opened_at) < {since:DateTime64(3)}",
+            params,
+        ),
+    )
+    return rows, int(old[0]["open_old"]) if old else 0
 
 
 async def insert(

@@ -14,6 +14,7 @@ import pytest
 from server.knowledge.api.models_inspect import InspectDocument
 from server.knowledge.app import anchor_views, inspect_living, marks_read
 from server.knowledge.app.marks_read import DocumentMarks, PageMarks
+from server.knowledge.domain.check_rules import PRECISION_WINDOW_DAYS
 from server.knowledge.store import document_anchors, document_marks, document_parses
 from server.knowledge.store import documents as documents_repo
 from tests.unit.test_marks_read import _check, _mark, _read
@@ -85,6 +86,10 @@ def reads(monkeypatch: pytest.MonkeyPatch) -> _Reads:
     return _Reads(monkeypatch)
 
 
+def _namespaces() -> marks_read.MarkNamespaces:
+    return marks_read.MarkNamespaces("acme", op="knowledge.inspect")
+
+
 async def test_totals_by_state_and_channel(reads: _Reads) -> None:
     """Fails when the anchors are not counted in every scope's trunk and in none, or the
     total row is listed as a state."""
@@ -131,7 +136,7 @@ def test_trend_never_counts_below_zero() -> None:
 async def test_repositories_lists_only_readable_ones(reads: _Reads) -> None:
     """Fails when an unreadable or an unknown scope repository gets an entry, or the
     readable one's check state, counts or trend are missing."""
-    (repo,) = await inspect_living.repositories("acme", reads.scopes, TODAY)
+    (repo,) = await inspect_living.repositories("acme", reads.scopes, TODAY, _namespaces())
     assert repo.repo == "r1" and repo.open_marks == 4
     assert (repo.checked.name, repo.checked.code_namespace) == ("acme/widgets", "widgets")
     assert len(repo.trend) == 30 and repo.trend[-1].open == 4
@@ -151,7 +156,7 @@ async def test_repositories_are_totalled_a_few_at_a_time(
         checks = {rid: _check(rid, f"cns-{rid}") for rid in ids}
         return PageMarks(org, {}, {f"cns-{rid}": True for rid in ids}, checks, {})
 
-    async def totals(org: str, view: Any, today: date) -> str:
+    async def totals(org: str, view: Any, today: date, namespaces: Any) -> str:
         nonlocal running, peak
         running += 1
         peak = max(peak, running)
@@ -161,8 +166,21 @@ async def test_repositories_are_totalled_a_few_at_a_time(
 
     monkeypatch.setattr(marks_read, "marks_for", page)
     monkeypatch.setattr(inspect_living, "_repository", totals)
-    assert await inspect_living.repositories("acme", ids, TODAY) == ids
+    assert await inspect_living.repositories("acme", ids, TODAY, _namespaces()) == ids
     assert peak == inspect_living.REPOSITORY_CONCURRENCY
+
+
+async def test_repository_totals_reuse_the_namespaces_the_flag_precision_read(
+    reads: _Reads,
+) -> None:
+    """Fails when a report's repository totals read a repository's mark namespaces again
+    after its document check read them over the precision window."""
+    shared = _namespaces()
+    since = TODAY - timedelta(days=PRECISION_WINDOW_DAYS)
+    await shared.of("r1", first=since, last=TODAY)
+    (repo,) = await inspect_living.repositories("acme", reads.scopes, TODAY, shared)
+    assert repo.open_marks == 4 and len(repo.trend) == 30
+    assert reads.ops == ["knowledge.inspect"] * 2  # the check's two reads, none after
 
 
 async def test_repository_totals_leave_out_namespaces_the_caller_cannot_read(
@@ -209,7 +227,7 @@ async def test_repository_totals_leave_out_namespaces_the_caller_cannot_read(
     patch(marks_read, "current_auth", lambda: None)
     patch(marks_read, "row_reach", reach)
     patch(marks_read, "marks_for", page)
-    (repo,) = await inspect_living.repositories("acme", ["r1"], TODAY)
+    (repo,) = await inspect_living.repositories("acme", ["r1"], TODAY, _namespaces())
     assert repo.open_marks == 3
     assert [(d.open, d.raised, d.cleared) for d in repo.trend[-4:]] == [
         (4, 0, 0),

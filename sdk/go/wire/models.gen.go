@@ -3551,6 +3551,14 @@ type ConfirmResultOut struct {
 	Deleted      *bool   `json:"deleted,omitempty"`
 }
 
+// ConfirmShares is a model used by Loom operations.
+type ConfirmShares struct {
+	Confirms   int64             `json:"confirms"`
+	ByPerson   int64             `json:"by_person"`
+	ByAgent    int64             `json:"by_agent"`
+	AgentShare Optional[float64] `json:"agent_share,omitempty"`
+}
+
 // ConflictBacklog is a model used by Loom operations.
 type ConflictBacklog struct {
 	PendingJudgement *ConflictSourceCounts `json:"pending_judgement,omitempty"`
@@ -5694,26 +5702,29 @@ type DocumentDecisions struct {
 
 // DocumentFinding is a model used by Loom operations.
 type DocumentFinding struct {
-	Kind            string             `json:"kind"`
-	RuleVersion     int64              `json:"rule_version"`
-	SourceOp        string             `json:"source_op"`
-	WindowSeconds   Optional[int64]    `json:"window_seconds,omitempty"`
-	Population      Optional[int64]    `json:"population,omitempty"`
-	SampleLimit     int64              `json:"sample_limit"`
-	SamplesComplete bool               `json:"samples_complete"`
-	Evidence        *[]FindingEvidence `json:"evidence,omitempty"`
-	Exceptions      *string            `json:"exceptions,omitempty"`
-	Uncertainty     *string            `json:"uncertainty,omitempty"`
-	Code            string             `json:"code"`
-	Severity        string             `json:"severity"`
-	Count           int64              `json:"count"`
-	Share           float64            `json:"share"`
-	Samples         *[]string          `json:"samples,omitempty"`
-	Ingested        *int64             `json:"ingested,omitempty"`
-	IngestedSamples *[]string          `json:"ingested_samples,omitempty"`
-	Detail          string             `json:"detail"`
-	Remedy          string             `json:"remedy"`
-	Refs            *[]string          `json:"refs,omitempty"`
+	Kind             string             `json:"kind"`
+	RuleVersion      int64              `json:"rule_version"`
+	SourceOp         string             `json:"source_op"`
+	WindowSeconds    Optional[int64]    `json:"window_seconds,omitempty"`
+	Population       Optional[int64]    `json:"population,omitempty"`
+	SampleLimit      int64              `json:"sample_limit"`
+	SamplesComplete  bool               `json:"samples_complete"`
+	Evidence         *[]FindingEvidence `json:"evidence,omitempty"`
+	Exceptions       *string            `json:"exceptions,omitempty"`
+	Uncertainty      *string            `json:"uncertainty,omitempty"`
+	Code             string             `json:"code"`
+	Severity         string             `json:"severity"`
+	Count            int64              `json:"count"`
+	Share            float64            `json:"share"`
+	Samples          *[]string          `json:"samples,omitempty"`
+	Ingested         *int64             `json:"ingested,omitempty"`
+	IngestedSamples  *[]string          `json:"ingested_samples,omitempty"`
+	Detail           string             `json:"detail"`
+	Remedy           string             `json:"remedy"`
+	Refs             *[]string          `json:"refs,omitempty"`
+	Sections         *[]FindingSection  `json:"sections,omitempty"`
+	NextSampleCursor Optional[string]   `json:"next_sample_cursor,omitempty"`
+	Repositories     *[]LowPrecision    `json:"repositories,omitempty"`
 }
 
 // DocumentPassage is a model used by Loom operations.
@@ -6262,6 +6273,14 @@ type FindingEvidence struct {
 	MemoryType    string `json:"memory_type"`
 	SourceClass   string `json:"source_class"`
 	UpdatedAt     string `json:"updated_at"`
+}
+
+// FindingSection is a model used by Loom operations.
+type FindingSection struct {
+	SourceURI string  `json:"source_uri"`
+	Section   string  `json:"section"`
+	Detail    *string `json:"detail,omitempty"`
+	Line      *int64  `json:"line,omitempty"`
 }
 
 // Gap is a model used by Loom operations.
@@ -7952,10 +7971,12 @@ type KnowledgeIngestStatusOutput struct {
 
 // KnowledgeInspectInput is the request to knowledge.inspect.
 type KnowledgeInspectInput struct {
-	Org         string  `json:"org"`
-	Namespace   string  `json:"namespace"`
-	SampleLimit *int64  `json:"sample_limit,omitempty"`
-	SourceURI   *string `json:"source_uri,omitempty"`
+	Org          string           `json:"org"`
+	Namespace    string           `json:"namespace"`
+	SampleLimit  *int64           `json:"sample_limit,omitempty"`
+	SourceURI    *string          `json:"source_uri,omitempty"`
+	Finding      *string          `json:"finding,omitempty"`
+	SampleCursor Optional[string] `json:"sample_cursor,omitempty"`
 }
 
 // KnowledgeInspectOutput is the response from knowledge.inspect.
@@ -9731,6 +9752,16 @@ type LiveSourceRef struct {
 type LostName struct {
 	Name   string `json:"name"`
 	Winner string `json:"winner"`
+}
+
+// LowPrecision is a model used by Loom operations.
+type LowPrecision struct {
+	Repo      string  `json:"repo"`
+	Dimension string  `json:"dimension"`
+	Value     string  `json:"value"`
+	Precision float64 `json:"precision"`
+	Closed    int64   `json:"closed"`
+	Remedy    string  `json:"remedy"`
 }
 
 // MCPUse is a model used by Loom operations.
@@ -15141,6 +15172,18 @@ type Precision struct {
 	Settled     bool    `json:"settled"`
 }
 
+// PrecisionBucket is a model used by Loom operations.
+type PrecisionBucket struct {
+	Dimension  string            `json:"dimension"`
+	Value      string            `json:"value"`
+	ByText     int64             `json:"by_text"`
+	ByConfirm  int64             `json:"by_confirm"`
+	FormatOnly *int64            `json:"format_only,omitempty"`
+	Returned   *int64            `json:"returned,omitempty"`
+	Other      *int64            `json:"other,omitempty"`
+	Precision  Optional[float64] `json:"precision,omitempty"`
+}
+
 // Principal is a model used by Loom operations.
 type Principal struct {
 	Subject        string           `json:"subject"`
@@ -16054,10 +16097,11 @@ type ReplacedMemory struct {
 
 // RepoAnchorTotals is a model used by Loom operations.
 type RepoAnchorTotals struct {
-	Repo      string          `json:"repo"`
-	Checked   CheckStateOut   `json:"checked"`
-	OpenMarks *int64          `json:"open_marks,omitempty"`
-	Trend     *[]MarkTrendDay `json:"trend,omitempty"`
+	Repo      string                  `json:"repo"`
+	Checked   CheckStateOut           `json:"checked"`
+	OpenMarks *int64                  `json:"open_marks,omitempty"`
+	Trend     *[]MarkTrendDay         `json:"trend,omitempty"`
+	Precision Optional[RepoPrecision] `json:"precision,omitempty"`
 }
 
 // RepoGroup is a model used by Loom operations.
@@ -16072,6 +16116,14 @@ type RepoGroup struct {
 	NotIndexed    *int64    `json:"not_indexed,omitempty"`
 	Version       *int64    `json:"version,omitempty"`
 	UpdatedAt     *string   `json:"updated_at,omitempty"`
+}
+
+// RepoPrecision is a model used by Loom operations.
+type RepoPrecision struct {
+	WindowDays     *int64             `json:"window_days,omitempty"`
+	Buckets        *[]PrecisionBucket `json:"buckets,omitempty"`
+	Confirms       ConfirmShares      `json:"confirms"`
+	OpenOverWindow int64              `json:"open_over_window"`
 }
 
 // ReportCoverage is a model used by Loom operations.

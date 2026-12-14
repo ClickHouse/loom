@@ -36,6 +36,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # hidden passages answers alike with or without `include_hidden`.
     "knowledge.get": {"include_hidden": "", "lines": ""},
     "knowledge.grep": {"include_hidden": ""},
+    "knowledge.inspect": {"finding": "", "sample_cursor": ""},
     "knowledge.list": {
         "delimiter": "",
         "mine": "",
