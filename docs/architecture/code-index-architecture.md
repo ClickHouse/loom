@@ -81,11 +81,12 @@ needs the full list answers 503 in that window; memory reads, search and
 `memory.for_file` answer without code links. A code call naming no namespace defaults to
 `LOOM_CODE_NAMESPACE` only when no member added that namespace from the page or retired
 it. Retiring an entry (`code/app/index/retire.py`) deactivates its rows, registers an
-erasure saga over everything stored in the namespace (its `code_*` rows and any memories
-and documents), and then removes the mirror when no other entry uses it on the host that
-served the call; every other host's sweep removes its own copy. An operator entry is
-retired only when its namespace's directory row has `kind = code`: the configuration may
-name a namespace that held memories before the index.
+erasure saga over what Loom stores in the namespace (its `code_*` rows and any memories
+and documents; not the copies an external trace backend holds, which `erasure.request`
+with scope `namespace` erases), and then removes the mirror when no other entry uses it on
+the host that served the call; every other host's sweep removes its own copy. An operator
+entry is retired only when its namespace's directory row has `kind = code`: the
+configuration may name a namespace that held memories before the index.
 
 `configured_repos()` and `config_entries()` derive the operator's entries on every call:
 a parse of the configuration, and a `realpath` and a `stat` of each entry's clone

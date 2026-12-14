@@ -170,9 +170,11 @@ Rules:
 - A private repository's token is stored encrypted with a key derived from
   `LOOM_JWT_SECRET` and never returned. Rotating that secret makes stored tokens
   unusable until a maintainer enters them again.
-- `code.repo.remove` retires the registry rows, deletes the namespace and erases
-  everything in it, the `code_*` rows and any memories and documents stored there,
-  through a resumable erasure saga. The mirror is deleted when no other branch uses it.
+- `code.repo.remove` retires the registry rows, deletes the namespace and erases what
+  Loom stores in it, the `code_*` rows and any memories and documents, through a
+  resumable erasure saga. Copies an external trace backend holds are not erased; an
+  `erasure.request` with scope `namespace` erases them. The mirror is deleted when no
+  other branch uses it.
 - An admin of an operator-configured entry (`LOOM_CODE_REPOS_JSON` or `LOOM_CODE_REPO`)
   retires it the same way. The retirement is a removed page row for the namespace in
   `loom.code_repos`, so every replica stops listing, indexing and serving the entry

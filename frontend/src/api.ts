@@ -1469,7 +1469,7 @@ const CODE_REPOS_FIELDS = [
 /** `code.repos` as the Repositories page reads it: the rows, and whether the page adds and
  *  retires repositories on this deployment (`self_service`; a server before the field
  *  sends none, read as on). */
-export async function listCodeReposPage(
+export async function readCodeReposAnswer(
   org: string,
   opts: RequestOpts = {},
 ): Promise<{ repos: CodeRepoSummary[]; self_service?: boolean }> {
@@ -1484,7 +1484,7 @@ export async function listCodeReposPage(
 }
 
 export async function listCodeRepos(org: string, opts: RequestOpts = {}): Promise<CodeRepoSummary[]> {
-  return (await listCodeReposPage(org, opts)).repos;
+  return (await readCodeReposAnswer(org, opts)).repos;
 }
 
 export async function codeIndexStatus(id: CodeId, opts: RequestOpts = {}): Promise<CodeIndexStatus> {

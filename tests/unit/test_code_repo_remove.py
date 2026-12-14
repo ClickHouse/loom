@@ -933,6 +933,33 @@ async def test_the_mirror_goes_only_after_the_erasure_is_registered(widgets, mon
 
 
 @pytest.mark.asyncio
+async def test_remove_all_reports_a_branch_its_failure_still_retired(plane, monkeypatch) -> None:
+    """A lease cut while the registry row's insert is in flight raises after the row
+    commits: the branch is off the list, so it is answered retired and not erased, never
+    still listed, to retry."""
+    from server.auth import authz
+
+    async def _reach(org: str, ns: str, role: Any = None) -> bool:
+        return True
+
+    real = retire.deactivate_registry_row
+
+    async def _cut(*a: Any, **k: Any) -> Any:
+        await real(*a, **k)
+        raise RuntimeError("lease lost")
+
+    monkeypatch.setattr(authz, "row_reach", _reach)
+    monkeypatch.setattr(retire, "deactivate_registry_row", _cut)
+    out = await admin.handle_code_repo_remove_all(
+        CodeRepoRemoveAllInput(
+            org=ORG, namespace="code-widgets", confirm="acme/widgets", namespaces=["code-widgets"]
+        )
+    )
+    assert out.removed == [] and plane.sagas == []
+    assert [(r.namespace, r.retired) for r in out.refused] == [("code-widgets", True)]
+
+
+@pytest.mark.asyncio
 async def test_remove_all_needs_the_repository_name(widgets) -> None:
     with pytest.raises(ValidationError) as ei:
         await admin.handle_code_repo_remove_all(_remove_all(confirm="code-widgets"))

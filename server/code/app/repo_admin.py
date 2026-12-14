@@ -693,8 +693,15 @@ async def handle_code_repo_remove_all(input: CodeRepoRemoveAllInput) -> CodeRepo
             await _require_retirable(branch)
             registry_off, sources_off = await _deactivate_branch(branch, requester=requester)
         except Exception as e:  # noqa: BLE001 — one branch's failure must not hide the rest
-            logger.warning("code.repo.remove_all: %s not retired: %s", branch.label, e)
-            out.refused.append(_refusal(branch.namespace, branch.git_branch, e))
+            # A lease cut while the registry row's insert was in flight can still commit it.
+            retired = await _no_longer_listed(branch)
+            logger.warning(
+                "code.repo.remove_all: %s %s: %s",
+                branch.label,
+                "retired, not erased" if retired else "not retired",
+                e,
+            )
+            out.refused.append(_refusal(branch.namespace, branch.git_branch, e, retired=retired))
             continue
         try:
             done = await _finish_retirement(branch, registry_off, sources_off, len(tables))
@@ -740,6 +747,19 @@ _RETIRED_NOT_ERASED = (
     "retired, and not erased: the server log names the step; erase the namespace with "
     "erasure.request"
 )
+
+
+async def _no_longer_listed(cfg: Any) -> bool:
+    """Whether a branch whose retirement raised is off the list anyway. A registry that
+    cannot be read answers no: the branch is reported still listed, to retry."""
+    from server.code.domain.index.repos import repo_for_namespace
+
+    try:
+        await reg.refresh_db_repos(force=True)
+    except Exception as e:  # noqa: BLE001 — an unread registry reads as still listed
+        logger.warning("code.repo.remove_all: registry not read after a failure: %s", e)
+        return False
+    return repo_for_namespace(cfg.org, cfg.namespace) is None
 
 
 def _refusal(
@@ -826,6 +846,9 @@ async def _deactivate_branch(cfg: Any, *, requester: str) -> tuple[bool, list[st
                 cfg.label,
             )
             registry_off = True
+    # Until the caller's saga is registered only this line names the namespace, for an
+    # `erasure.request` if the process dies first.
+    logger.info("code repo %s retired; namespace %s awaits its erasure", cfg.label, namespace)
     return registry_off, sources_off
 
 
