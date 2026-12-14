@@ -571,6 +571,8 @@ async def _tombstone_gone(repo: Any, cfg: Any, paths: list[str]) -> list[FileIng
 
 # The state key holding the last path the retirement scan read ('' starts a scan).
 _RETIRE_SCAN_KEY = "retire_scan_after"
+# The state key holding when the last scan reached the last path (epoch seconds).
+_RETIRE_DONE_KEY = "retire_scan_done_at"
 
 
 async def _settle_retired_dependents(
@@ -579,7 +581,7 @@ async def _settle_retired_dependents(
     head: str,
     owed: dict[str, Any],
     result: CodeIngestResult,
-    stop_after: float | None,
+    budget: PassBudget | None,
     keep: Any,
     after: str,
 ) -> bool:
@@ -593,7 +595,13 @@ async def _settle_retired_dependents(
 
     try:
         await resolve_owed_dependents(
-            repo, cfg, head, owed, result=result, stop_after=stop_after, reraise=True
+            repo,
+            cfg,
+            head,
+            owed,
+            result=result,
+            stop_after=budget.stop_after if budget is not None else None,
+            reraise=True,
         )
     except customer.HOLDS:
         await keep(after)
@@ -604,6 +612,41 @@ async def _settle_retired_dependents(
         await keep(after)
         return False
     return True
+
+
+async def _retire_scan_due(repo: Any, cfg: Any, after: str) -> bool:
+    """A scan in progress resumes on the next pass; a new one starts once per
+    `code_reconcile_interval_seconds`, so a settled namespace is read once an hour."""
+    if after:
+        return True
+    done_at = await repo.get_state(cfg.org, cfg.namespace, _RETIRE_DONE_KEY)
+    return time.time() - float(done_at or 0) >= settings.code_reconcile_interval_seconds
+
+
+async def _retire_spent(
+    budget: PassBudget | None,
+    keep: Any,
+    position: str,
+    result: CodeIngestResult,
+    cfg: Any,
+    where: str,
+) -> bool:
+    """True when the pass budget is spent: the scan saves `position` and cuts the walk."""
+    if budget is None or not budget.exhausted():
+        return False
+    await keep(position)
+    result.cut(f"{cfg.namespace}:{where}", cfg=cfg)
+    return True
+
+
+async def _end_retire_scan(repo: Any, cfg: Any, keep: Any, held: str | None) -> None:
+    """The scan read the last path. A failed tombstone holds its page for the next pass;
+    otherwise the next scan starts from the first path, once the interval has passed."""
+    if held is not None:
+        await keep(held)
+        return
+    await keep("")
+    await repo.set_state(cfg.org, cfg.namespace, _RETIRE_DONE_KEY, str(int(time.time())))
 
 
 async def _retire_refused(
@@ -618,14 +661,14 @@ async def _retire_refused(
     `code_reconcile_enabled` says: a worker of an earlier build indexes under the rules
     it can read, and no later commit need touch what it wrote. It reads the rules at
     `head` and the file rows in ordered pages of `path` (`code_reconcile_heal_per_pass`
-    rows, the size of a batch it retires), and walks no commits. The
-    budget is checked before each page and each batch; when it ends the scan, the last
-    path of the pages read is saved in the namespace's state (`_RETIRE_SCAN_KEY`) and the
-    next pass resumes after it, and a scan that reaches the last path starts again from
-    the first. A tombstone that fails keeps its page eligible: the saved position stays at
-    the start of the first page holding a failure, however far the scan reads on, so the
-    next pass reads that page again and retries the path. A worker that never reads the
-    key scans from the first path each pass and leaves the saved position unused.
+    rows, the size of a batch it retires), and walks no commits. A pass retires at most
+    one such batch. The budget is checked before each page and each batch; when it or the
+    batch ends the scan, the position is saved in the namespace's state
+    (`_RETIRE_SCAN_KEY`) and the next pass resumes there. A scan that reaches the last
+    path starts again from the first once `code_reconcile_interval_seconds` has passed
+    (`_RETIRE_DONE_KEY`). A tombstone that fails keeps its page eligible: the saved
+    position stays at the start of the first page holding a failure, however far the
+    scan reads on, so the next pass reads that page again and retries the path.
     Dependents are recorded before each batch is written, as the reconcile records
     them. A pass that stopped after the last
     tombstone and before the dependents step left that record with no refused path to
@@ -635,11 +678,12 @@ async def _retire_refused(
         from server.code.app.index.dependents import read_owed
         from server.code.app.index.reconcile import owe_dependents
 
-        stop_after = budget.stop_after if budget is not None else None
         size = max(1, int(settings.code_reconcile_heal_per_pass))
         owed = await read_owed(repo, cfg.org, cfg.namespace)
         saved = after = await repo.get_state(cfg.org, cfg.namespace, _RETIRE_SCAN_KEY)
+        due = await _retire_scan_due(repo, cfg, after)
         held: str | None = None  # the start of the first page with a failed tombstone
+        retired = 0
 
         async def keep(position: str) -> None:
             nonlocal saved
@@ -647,37 +691,34 @@ async def _retire_refused(
                 await repo.set_state(cfg.org, cfg.namespace, _RETIRE_SCAN_KEY, position)
                 saved = position
 
+        if not due and not owed:
+            return
         while True:
             resume = after if held is None else held
-            if budget is not None and budget.exhausted():
-                await keep(resume)
-                where = f"retire@0/{len(owed)}" if owed else "retire@scan"
-                result.cut(f"{cfg.namespace}:{where}", cfg=cfg)
+            where = f"retire@0/{len(owed)}" if owed else "retire@scan"
+            if await _retire_spent(budget, keep, resume, result, cfg, where):
                 return
             if owed:
                 if not await _settle_retired_dependents(
-                    repo, cfg, head, owed, result, stop_after, keep, resume
+                    repo, cfg, head, owed, result, budget, keep, resume
                 ):
                     return
                 owed = {}
-                if budget is not None and budget.exhausted():
-                    await keep(resume)
-                    result.cut(f"{cfg.namespace}:retire@scan", cfg=cfg)
+                if await _retire_spent(budget, keep, resume, result, cfg, "retire@scan"):
                     return
+            if not due:
+                return
             page = await repo.live_paths_page(cfg.org, cfg.namespace, after, size)
-            refused = [str(p) for p in page if not in_scope(str(p))]
-            for start in range(0, len(refused), size):
-                if budget is not None and budget.exhausted():
-                    await keep(resume)
-                    result.cut(f"{cfg.namespace}:retire@{start}/{len(refused)}", cfg=cfg)
+            batch = [str(p) for p in page if not in_scope(str(p))][: size - retired]
+            if batch:
+                if await _retire_spent(budget, keep, resume, result, cfg, f"retire@0/{len(batch)}"):
                     return
-                batch = refused[start : start + size]
                 await owe_dependents(repo, cfg, owed, batch)
                 done = await _tombstone_gone(repo, cfg, batch)
                 if len(done) < len(batch) and held is None:
                     held = after  # `resume` already reads `after`: the page's start
                 if not await _settle_retired_dependents(
-                    repo, cfg, head, owed, result, stop_after, keep, resume
+                    repo, cfg, head, owed, result, budget, keep, resume
                 ):
                     return
                 owed = {}
@@ -687,8 +728,14 @@ async def _retire_refused(
                     len(done),
                     len(batch),
                 )
+                retired += len(batch)
+                if retired >= size:
+                    # One heal batch a pass at most. The next pass reads this page again;
+                    # the paths retired here have left it.
+                    await keep(after if held is None else held)
+                    return
             if len(page) < size:
-                await keep("" if held is None else held)
+                await _end_retire_scan(repo, cfg, keep, held)
                 return
             after = str(page[-1])
     except customer.HOLDS:

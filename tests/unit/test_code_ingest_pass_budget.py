@@ -796,7 +796,9 @@ class _OwedRepo:
         return ""
 
     async def set_state(self, org: str, ns: str, key: str, value: str) -> None:
-        raise AssertionError("a scan with no position to move writes none")
+        # a scan that reaches the last path stamps when it did; it moves no position
+        if key != w._RETIRE_DONE_KEY:
+            raise AssertionError("a scan with no position to move writes none")
 
     async def all_state(self, org: str, ns: str) -> dict[str, Any]:
         self.state_reads += 1

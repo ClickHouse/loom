@@ -116,15 +116,27 @@ def test_a_refused_path_past_the_first_page_is_retired_on_a_later_pass() -> None
     assert repo.tombstoned == ["src/z_refused.py"] and "src/z_refused.py" not in repo.live
 
 
-def test_the_scan_starts_again_from_the_beginning_once_it_completes() -> None:
+def test_a_completed_scan_starts_again_from_the_beginning_once_the_interval_passes() -> None:
     repo = _Repo(_live(5))
     _pass(repo, pages=1)
     done = _pass(repo, pages=5)  # the short second page ends the scan
     assert not done.partial and repo.state[w._RETIRE_SCAN_KEY] == ""
     repo.live.add("src/a_refused.py")  # behind the first position of the last scan
+    _pass(repo, pages=5)
+    assert repo.pages == ["", "src/f02.py"] and repo.tombstoned == []  # not due yet
+    repo.state[w._RETIRE_DONE_KEY] = "0"  # the interval has passed
     again = _pass(repo, pages=5)
     assert repo.pages[2] == "" and repo.tombstoned == ["src/a_refused.py"]
     assert not again.partial
+
+
+def test_a_pass_retires_at_most_one_heal_batch_and_reads_its_page_again() -> None:
+    refused = [f"src/r{i}_refused.py" for i in range(5)]
+    repo = _Repo([*_live(2), *refused])
+    _pass(repo, pages=10)
+    assert repo.tombstoned == refused[:PAGE] and repo.state[w._RETIRE_SCAN_KEY] == refused[0]
+    _pass(repo, pages=10)
+    assert repo.tombstoned == refused and repo.state[w._RETIRE_SCAN_KEY] == ""
 
 
 def test_a_fresh_worker_resumes_from_the_saved_position() -> None:
