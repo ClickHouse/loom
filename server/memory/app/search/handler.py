@@ -457,7 +457,7 @@ async def _admit(
     barrier's statement found a delivery owed or a write stamp within the window; a parked
     delivery it found is named in `degraded`."""
     cap_s = search_budget.wall_left_s() if getattr(input, "_pass_depth", 0) else None
-    if await pg_validation.admit(input.org, run.namespaces, cap_s, parked=True):
+    if await pg_validation.admit(input.org, run.namespaces, cap_s, parked="heads"):
         run.sequential_scope.enter_context(sequential_reads())
     # Launched here, so its reads are sequential when the barrier says so.
     run.term_task = term_leg.launch(input, query_vec, model)

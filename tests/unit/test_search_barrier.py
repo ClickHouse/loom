@@ -40,15 +40,20 @@ def _behind(scope: str, generation: int) -> dict[str, Any]:
 
 
 class _PG:
-    """Records each statement and answers it with `rows`."""
+    """Records each statement and answers it with `rows`, or `value` for one value."""
 
     def __init__(self) -> None:
         self.rows: list[dict[str, Any]] = []
+        self.value: Any = None
         self.calls: list[tuple[str, tuple[Any, ...]]] = []
 
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
         self.calls.append((sql, args))
         return self.rows
+
+    async def fetchval(self, sql: str, *args: Any) -> Any:
+        self.calls.append((sql, args))
+        return self.value
 
 
 @pytest.fixture
@@ -56,6 +61,7 @@ def fake(monkeypatch: pytest.MonkeyPatch) -> _PG:
     store = _PG()
     monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg, "fetch", store.fetch)
+    monkeypatch.setattr(pg, "fetchval", store.fetchval)
     monkeypatch.setattr(settings, "ch_read_your_writes", True)
     monkeypatch.setattr(settings, "ch_read_your_writes_window_s", 20.0)
     return store
@@ -253,16 +259,69 @@ async def test_a_search_over_a_namespace_with_a_parked_write_says_so(
     from server.memory.app.search import term_leg
 
     monkeypatch.setattr(term_leg, "launch", lambda *_: None)
-    fake.rows = rows
+    fake.rows, fake.value = rows, False
     degradations.begin()
     await _search_admit()
     parked = PARKED in rows
     assert degradations.current() == (["memory.search: writes_parked"] if parked else [])
     assert waits == ([("m", 4)] if _behind("m", 4) in rows else [])
-    # The barrier's one statement probes the parked deliveries of the namespaces read.
-    ((sql, args),) = fake.calls
+    # The barrier's one statement probes the parked deliveries of the namespaces read
+    # whose revision is still its key's live head.
+    (sql, args), *after = fake.calls
     assert "UNION ALL SELECT 'parked'" in sql and "d.namespace = ANY($3::text[])" in sql
-    assert args[2] == ["n", "m"] and args[-1] == pg_memory.PAYLOAD_CLEARED
+    assert "JOIN loom.memory_current c" in sql and pg_memory.PAYLOAD_CLEARED not in sql
+    assert args == ("o", pg_memory.SEARCHED, ["n", "m"], 20.0 + write_stamps.SLACK_S)
+    # A wait it did not find parked is probed again once the wait ends.
+    assert len(after) == int(rows == [_behind("m", 4)])
+
+
+@pytest.mark.parametrize("parked", [True, False])
+@pytest.mark.asyncio
+async def test_a_write_that_parks_during_the_wait_is_named(
+    fake: _PG, waits: list[tuple[str, int]], monkeypatch: pytest.MonkeyPatch, parked: bool
+) -> None:
+    """The wait claims the namespace's due deliveries, and one out of attempts is parked
+    as it is claimed, so the wait ends without it: the namespaces waited for are probed
+    again, and a write parked meanwhile is named."""
+    from server.memory.app.search import term_leg
+
+    monkeypatch.setattr(term_leg, "launch", lambda *_: None)
+    fake.rows, fake.value = [_behind("m", 4)], parked
+    degradations.begin()
+    await _search_admit()
+    assert waits == [("m", 4)]
+    assert degradations.current() == (["memory.search: writes_parked"] if parked else [])
+    _, (sql, args) = fake.calls
+    assert sql.startswith("SELECT EXISTS") and "JOIN loom.memory_current c" in sql
+    assert args == ("o", pg_memory.SEARCHED, ["m"])
+
+
+@pytest.mark.asyncio
+async def test_a_search_trace_names_a_parked_write_as_its_search_does(
+    fake: _PG, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """memory.search_trace explains what a search answers, so it names the parked write
+    that keeps a row out of both."""
+    import server.memory.app.retrieval as retrieval
+    from server.memory.api.models_search import MemorySearchTraceInput
+    from server.memory.app.search import trace
+
+    async def embed_query(*_: Any) -> Any:
+        return [1.0], {}
+
+    async def scored(_q: Any) -> list[Any]:
+        return []
+
+    monkeypatch.setattr(trace, "get_embedder", lambda: SimpleNamespace(model_name="m"))
+    monkeypatch.setattr(trace, "embed_query", embed_query)
+    monkeypatch.setattr(retrieval, "vector_search_trace", scored)
+    fake.rows = [PARKED]
+    degradations.begin()
+    traced = MemorySearchTraceInput(org="o", namespace="n", agent="a", query="q")
+    await trace.handle_memory_search_trace(traced)
+    assert degradations.current() == ["memory.search: writes_parked"]
+    ((sql, _),) = fake.calls
+    assert "UNION ALL SELECT 'parked'" in sql and "JOIN loom.memory_current c" in sql
 
 
 @pytest.mark.asyncio

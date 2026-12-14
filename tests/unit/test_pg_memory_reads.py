@@ -247,13 +247,20 @@ async def test_the_search_barrier_reads_the_namespaces_asked_for(fake: _PG) -> N
     await pg_memory.barrier("o", None, pg_memory.SEARCHED, 0.0)
     sql, args = fake.only()
     assert len(args) == 2 and "ANY(" not in sql
-    # A search's parked probe, with the stamps: the whole org's parked deliveries.
+    # A search's parked probe, with the stamps: the whole org's parked deliveries of live
+    # heads, or for a history search any revision's but one with its payload cleared.
     fake.calls.clear()
     fake.rows = [{"kind": "parked", "scope": None, "generation": None}]
-    seen = await pg_memory.barrier("o", None, pg_memory.SEARCHED, 20.0, parked=True)
+    seen = await pg_memory.barrier("o", None, pg_memory.SEARCHED, 20.0, parked="heads")
     assert seen == pg_memory.Barrier({}, False, parked=True)
     sql, args = fake.only()
-    assert "ANY(" not in sql and args[-1] == pg_memory.PAYLOAD_CLEARED
+    assert "ANY(" not in sql and len(args) == 3
+    assert "JOIN loom.memory_current c" in sql and pg_memory.PAYLOAD_CLEARED not in sql
+    fake.calls.clear()
+    await pg_memory.barrier("o", ["n"], pg_memory.MEMORY_ROW, 0.0, parked="history")
+    sql, args = fake.only()
+    assert args == ("o", pg_memory.MEMORY_ROW, ["n"]) and "d.namespace = ANY($3" in sql
+    assert "memory_current" not in sql and f"<> '{pg_memory.PAYLOAD_CLEARED}'" in sql
     assert await pg_memory.barrier(NUL, None, pg_memory.SEARCHED, 20.0) == pg_memory.Barrier(
         {}, False
     )

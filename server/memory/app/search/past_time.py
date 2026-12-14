@@ -58,6 +58,7 @@ from server.memory.app.past_time import (
 )
 from server.memory.app.retrieval.fusion import _rrf_lexical_weight
 from server.memory.app.retrieval.lexical import _lexical_score_expr
+from server.memory.app.search import pg_validation
 from server.memory.app.search.embed import _bounded_embed
 from server.memory.app.search.payload import _apply_bodies
 from server.memory.app.search.request import _apply_top_k_ceiling
@@ -73,6 +74,7 @@ from server.memory.domain.temporal_sql import served_statuses
 from server.memory.store import past_time_search as store
 from server.memory.store.past_time import KeyId, ScopeQuery
 from server.memory.store.past_time_search import Candidate, SearchSet
+from server.memory.store.pg_memory import MEMORY_ROW
 from server.memory.store.rows import MemoryRow, version_time
 from server.observability import degradations
 
@@ -714,7 +716,9 @@ async def search_at(
     note_budget_shape("past_time")
     started_s = int(time.time())
     input, ceiling = _settled(input)
-    await past_time._admit(input.org, input.namespace, parked=True)
+    await pg_validation.admit(
+        input.org, [input.namespace], owed=MEMORY_ROW, stamps=False, parked="history"
+    )
     if input.search_mode != "lexical":  # a words-only search scans no vector
         # The org's scan share is checked before the query is embedded.
         tenant_slots.check_vector_scan(input.org)

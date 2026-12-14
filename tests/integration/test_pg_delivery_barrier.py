@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import uuid
 from collections.abc import AsyncIterator
 from datetime import datetime
 from types import SimpleNamespace
@@ -374,12 +375,14 @@ async def test_the_barrier_reads_one_owed_delivery_of_a_namespace_far_behind(
             await conn.close()
 
 
-async def test_a_searchs_barrier_finds_a_parked_write_through_its_index(
+async def test_a_search_barrier_finds_a_parked_write_through_its_index(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     # Fails when a parked delivery owing no searched target, one parked with its payload
     # cleared, or one of another namespace or org counts, when a parked write of a
-    # namespace read does not, or when the probe reads past the parked index.
+    # namespace read does not, when a live search counts a parked revision that is no
+    # longer its key's live head (superseded, or a delete), or when the probe reads past
+    # the parked index.
     import asyncpg
 
     async with own_database() as dsn:
@@ -399,17 +402,42 @@ async def test_a_searchs_barrier_finds_a_parked_write_through_its_index(
                 "FROM loom.memory_revisions"
             )
 
-            async def owe(
-                org: str, namespace: str, targets: int, lease: str, error: str = ""
-            ) -> None:
+            async def revision(org: str, namespace: str, seq: int, memory_id: str) -> None:
                 await conn.execute(
                     "INSERT INTO loom.memory_revisions (org, namespace, seq, user_id, "
                     "memory_id, version, content_sha256, actor, source_class, audit) "
-                    "VALUES ($1, $2, 1, '-', gen_random_uuid(), 1, 'x', 'a', 'derived', "
-                    "'{}'::jsonb)",
+                    "VALUES ($1, $2, $3, '-', $4::uuid, $3, 'x', 'a', 'derived', '{}'::jsonb)",
                     org,
                     namespace,
+                    seq,
+                    memory_id,
                 )
+
+            async def head(org: str, namespace: str, seq: int, memory_id: str, **row: Any) -> None:
+                await conn.execute(
+                    "INSERT INTO loom.memory_current (org, namespace, agent, user_id, "
+                    "session_id, memory_key, memory_id, version, seq, content_sha256, row) "
+                    "VALUES ($1, $2, 'a', '-', '-', 'k', $3::uuid, $4, $4, 'x', $5::jsonb)",
+                    org,
+                    namespace,
+                    memory_id,
+                    seq,
+                    json.dumps(row),
+                )
+
+            async def owe(
+                org: str,
+                namespace: str,
+                targets: int,
+                lease: str,
+                error: str = "",
+                *,
+                live: dict[str, Any] | None = None,
+            ) -> str:
+                """Revision 1 of a key, owing `targets`; its key's head with `live`'s row
+                fields when given."""
+                memory_id = str(uuid.uuid4())
+                await revision(org, namespace, 1, memory_id)
                 await conn.execute(
                     "INSERT INTO loom.memory_deliveries (org, namespace, seq, targets, "
                     f"lease_until, fenced_until, last_error) VALUES ($1, $2, 1, $3, {lease}, "
@@ -425,14 +453,24 @@ async def test_a_searchs_barrier_finds_a_parked_write_through_its_index(
                     org,
                     namespace,
                 )
+                if live is not None:
+                    await head(org, namespace, 1, memory_id, **live)
+                return memory_id
 
             row, audit = pg_memory.MEMORY_ROW, pg_memory.AUDIT_ROW
             leased, parked = "now() + interval '30 seconds'", "'infinity'"
-            await owe(ORG, "p", row, parked, "ClickHouseError code 241")
-            await owe(ORG, "q", audit, parked, "ClickHouseError code 241")
+            refused = "ClickHouseError code 241"
+            await owe(ORG, "p", row, parked, refused, live={})
+            await owe(ORG, "q", audit, parked, refused, live={})
             await owe(ORG, "r", row, parked, pg_memory.PAYLOAD_CLEARED)
-            await owe(ORG, "s", row, leased)
-            await owe(OTHER, "t", row, parked, "ClickHouseError code 241")
+            await owe(ORG, "s", row, leased, live={})
+            await owe(OTHER, "t", row, parked, refused, live={})
+            # Revision 1 parked, revision 2 of the same memory published and the head.
+            superseded = await owe(ORG, "u", row, parked, refused)
+            await revision(ORG, "u", 2, superseded)
+            await head(ORG, "u", 2, superseded)
+            # A parked delete: the head is the tombstone.
+            await owe(ORG, "v", row, parked, refused, live={"tombstoned_at": "2026-01-01"})
             await conn.execute("ANALYZE loom.memory_deliveries")
             await conn.execute(
                 "CREATE FUNCTION pg_temp.generic_plan(q text) RETURNS SETOF text "
@@ -445,19 +483,34 @@ async def test_a_searchs_barrier_finds_a_parked_write_through_its_index(
                 sent.append(sql)
                 return await conn.fetch(sql, *args)
 
-            monkeypatch.setattr(pg, "fetch", fetch)
+            async def fetchval(sql: str, *args: Any) -> Any:
+                sent.append(sql)
+                return await conn.fetchval(sql, *args)
 
-            async def seen(namespaces: Any, window_s: float = 0.0) -> pg_memory.Barrier:
-                return await pg_memory.barrier(
-                    ORG, namespaces, pg_memory.SEARCHED, window_s, parked=True
-                )
+            monkeypatch.setattr(pg, "fetch", fetch)
+            monkeypatch.setattr(pg, "fetchval", fetchval)
+
+            async def seen(
+                namespaces: Any, window_s: float = 0.0, kind: Any = "heads"
+            ) -> pg_memory.Barrier:
+                owed = pg_memory.SEARCHED if kind == "heads" else pg_memory.MEMORY_ROW
+                return await pg_memory.barrier(ORG, namespaces, owed, window_s, parked=kind)
 
             assert await seen(["p"]) == pg_memory.Barrier({}, False, parked=True)
-            assert not (await seen(["q", "r"])).parked
+            assert not (await seen(["q", "r", "u", "v"])).parked
             assert await seen(["s", "t"]) == pg_memory.Barrier({"s": 1}, False)
             assert (await seen(None)).parked
             # With the stamps' clause too, in the same statement.
             assert await seen(["p", "s"], 20.0) == pg_memory.Barrier({"s": 1}, False, True)
+            # A search of the history misses a superseded revision or a delete, but not
+            # one whose payload was cleared, which the history already holds.
+            assert (await seen(["u"], kind="history")).parked
+            assert (await seen(["v"], kind="history")).parked
+            assert not (await seen(["q", "r"], kind="history")).parked
+            # The probe a search sends again after its wait.
+            searched = pg_memory.SEARCHED
+            assert await pg_memory.parked_in(ORG, ["s", "p"], searched, "heads")
+            assert not await pg_memory.parked_in(ORG, ["s", "u", "v"], searched, "heads")
             for sql in sent:
                 plan = await conn.fetch("SELECT * FROM pg_temp.generic_plan($1)", sql)
                 assert "memory_deliveries_parked" in "\n".join(r[0] for r in plan), plan
