@@ -319,10 +319,26 @@ async def lint_repo(
     links = {path for path, mode in modes.items() if mode == gitrepo.LINK_MODE}
     regular = tree - links
     targets = files if files else select_targets(tree, globs)
-    linting = set(targets)
+
+    async def lint(path: str, text: str, refs: str) -> FileReport:
+        """The report of `path`, holding `text`, on the references in `refs`."""
+        resolved: dict[str, bool] | None = None
+        if symbols and repo is not None:
+            resolved = {}
+            for ref in extract_refs(refs, symbols=True):
+                if ref.kind != "symbol" or ref.value in resolved:
+                    continue
+                rows = await repo.symbols_by_name(cfg.org, cfg.namespace, ref.value, limit=1)
+                resolved[ref.value] = bool(rows)
+        report = lint_text(path, refs, tree, symbol_exists=resolved)
+        report.tokens = len(text) // 4
+        return report
+
     reports: list[FileReport] = []
     texts: dict[str, str] = {}  # the regular files read that `_sync_drift` may read too
     copies: dict[str, sync.SyncBlock] = {}  # the regular instruction files holding a copy
+    linted: set[str] = set()  # the targets read: none over the cap or missing from the tree
+    held: list[tuple[str, str, sync.SyncBlock]] = []  # each file holding a copy, and its text
     for path in targets:
         try:
             raw = await gitrepo.show_file(
@@ -347,26 +363,24 @@ async def lint_repo(
             )
             continue
         text = _decoded(raw)
+        linted.add(path)
         block = _copy_block(path, text)
         # Any instruction file may be the source.
         if path in regular and (is_instruction_file(path) or path in sync.READ_PATHS):
             texts[path] = text
         if block and path in regular:
             copies[path] = block
-        # A generated copy's references are its source's: reported there once when this
-        # run lints the source, else here.
-        linted = sync.blanked(text, block) if block and block.source in linting else text
-        resolved: dict[str, bool] | None = None
-        if symbols and repo is not None:
-            resolved = {}
-            for ref in extract_refs(linted, symbols=True):
-                if ref.kind != "symbol" or ref.value in resolved:
-                    continue
-                rows = await repo.symbols_by_name(cfg.org, cfg.namespace, ref.value, limit=1)
-                resolved[ref.value] = bool(rows)
-        report = lint_text(path, linted, tree, symbol_exists=resolved)
-        report.tokens = len(text) // 4
-        reports.append(report)
+        if block:
+            held.append((path, text, block))
+        else:
+            reports.append(await lint(path, text, text))
+    # A generated copy's references are its source's: reported there once when this run
+    # read the source, else here.
+    for path, text, block in held:
+        refs = sync.blanked(text, block) if block.source in linted else text
+        reports.append(await lint(path, text, refs))
+    order = {path: i for i, path in enumerate(targets)}
+    reports.sort(key=lambda r: order[r.path])
     by_path = {r.path: r for r in reports}
     for path, drift in (await _sync_drift(cfg, head, regular, links, texts, copies)).items():
         named = by_path.get(path)
@@ -416,13 +430,16 @@ async def _sync_drift(
     already, those in `copies` among them. Only a regular file is read, but a file that
     decides a double load is read through a link, as the command reads it. A file the
     command refuses, the config, the source or a configured target that is a link or lies
-    under one, is the only drift, on that file and with the command's line."""
+    under one, is the only drift, on that file and with the command's line. A source past
+    the byte cap leaves a configured copy no drift but a malformed block."""
     from server.code.app.index import gitrepo
 
     def refused(*paths: str) -> dict[str, list[sync.Drift]]:
         return {
             p: [sync.Drift("link", sync.link_refused(p))] for p in paths if _through_link(p, links)
         }
+
+    unread: set[str] = set()  # the paths past the byte cap
 
     async def blob(path: str, over: str | None) -> str | None:
         """The text of the blob at `path`, None for none and `over` past the byte cap."""
@@ -433,6 +450,7 @@ async def _sync_drift(
                 cfg.git_dir, head, path, max_bytes=settings.code_ingest_max_file_bytes
             )
         except gitrepo.BlobTooLarge:
+            unread.add(path)
             return over
         return None if raw is None else _decoded(raw)
 
@@ -473,6 +491,10 @@ async def _sync_drift(
     files = {p: text for p in sync.CLIENTS.values() if (text := await read(p)) is not None}
     files |= {p: text for p in sync.DECIDING if (text := await deciding(p)) is not None}
     drift = {t.path: list(t.drift) for t in sync.targets(files, source, body, clients) if t.drift}
+    if source in unread:
+        # How a configured copy differs from a source the lint cannot read is unknown, as
+        # for a target it cannot read: only a malformed or orphaned block is drift.
+        drift = {p: d for p, d in drift.items() if d[0].kind != "source_missing"}
     for path, block in copies.items():
         if path not in sync.CLIENTS.values() and path != source:
             drift[path] = sync.target_drift(

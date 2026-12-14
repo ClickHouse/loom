@@ -58,8 +58,9 @@ with the command's line (`link_refused`), and no other drift is reported. Where 
 no client it renders no source, so only an orphaned block drifts. A generated block in an
 instruction file that is no client's target is an orphan too, which the command does not
 look for; a file the lint reads only through `--glob` holds no copy. A file over `code_ingest_max_file_bytes` is
-reported as not linted, with no drift. Before it extracts references it empties the lines
-of a generated block whose source the run lints (`blanked`), so a copy does not repeat the
+reported as not linted, with no drift, and a source over it leaves a configured copy no
+drift but a malformed block. Before it extracts references it empties the lines of a
+generated block whose source the run read (`blanked`), so a copy does not repeat the
 source's stale references.
 
 **One format, four readers.** The plugins' setup (`lib/agent-instructions.mjs`) puts its
@@ -69,7 +70,8 @@ marker patterns are the plugins' and the server's. `memory.instructions_plan`
 (`server/memory/domain/instruction_lines.py`) reads a generated block's lines as stated
 rules, but for its code fences and comment blocks, and edits none of them. Its learned
 section ends at the header, and a new one goes above the copy wherever the copy sits, so a
-rule it adds stays above the copy. `tests/unit/test_instruction_sync_parity.py` fails
+rule it adds stays above the copy. A comment left open above the header ends there, as for
+the client, so the new section goes above that comment. `tests/unit/test_instruction_sync_parity.py` fails
 when the server copy, a shared pattern, a removal or the plan's block markers differ.
 
 **Limits.** A copy holds the source's lesson lines, so one lesson marker can sit in two

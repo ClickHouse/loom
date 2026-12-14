@@ -543,3 +543,33 @@ def test_a_target_over_the_cap_is_not_linted_and_has_no_drift(
     assert "  GEMINI.md  (not linted: over code_ingest_max_file_bytes)" in render_report(
         report
     ).split("\n")
+
+
+def test_a_source_over_the_cap_leaves_its_copies_their_references_and_no_drift(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The lint does not read a source over the cap, so each copy reports the references
+    the source would have, and how a configured copy differs from the source is unknown:
+    only a block no client takes is drift."""
+    # The copies leave Loom's setup block out, so the source is longer than any of them.
+    setup = "<!-- loom:start -->\n" + "- Use the index.\n" * 40 + "<!-- loom:end -->\n"
+    orphan = f"# Mine\n\n{_copy()}"
+    files = {"AGENTS.md": f"{RULES}\n\n{setup}", COPILOT: _copy(), "GEMINI.md": _copy()}
+    cfg = _repo(tmp_path, **files, **{"CLAUDE.md": orphan})
+    monkeypatch.setattr(settings, "code_ingest_max_file_bytes", len(orphan) + 10)
+    report = asyncio.run(lint_repo(cfg))
+    source = next(f for f in report.files if f.path == "AGENTS.md")
+    assert source.skipped == "over code_ingest_max_file_bytes"
+    stale = {f.path: [x.ref.value for x in f.stale] for f in report.files if f.stale}
+    assert stale == {path: ["src/Gone/away.cpp"] for path in ("CLAUDE.md", COPILOT, "GEMINI.md")}
+    assert _drift(report) == {
+        "CLAUDE.md": [
+            (
+                "orphan",
+                "a generated block that .loom/instructions.toml does not name. Delete it, or "
+                "add the client: loom instructions sync --client claude-code,copilot,gemini "
+                "--apply",
+            )
+        ]
+    }
+    assert [f.path for f in report.files] == sorted(f.path for f in report.files)
