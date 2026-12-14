@@ -151,14 +151,14 @@ P_ALLOWED: tuple[Allowed, ...] = (
         ["keeper:memory_key/"],
         _KEY_LEASES,
     ),
-    *_allowed(_DELETE, ["keeper:memory_refusal/"], _PUBLICATION_FENCES),
+    # A publisher reads its scopes' gates with their stripes; a user erasure's drain takes
+    # the gates before the stripes.
+    *_allowed(_DELETE, ["keeper:memory_refusal/", "keeper:memory_gate/"], _PUBLICATION_FENCES),
     *_allowed(
         ("memory.promote", "memory.demote", _USER_ERASURE),
-        ["keeper:memory_refusal/"],
+        ["keeper:memory_refusal/", "keeper:memory_gate/"],
         _FENCED_SENDS,
     ),
-    # A user erasure's drain takes its scopes' gates before their stripes.
-    *_allowed((_USER_ERASURE,), ["keeper:memory_gate/"], _FENCED_SENDS),
     *_allowed(
         ("knowledge.add", "knowledge.delete", "knowledge.restore"),
         ["keeper:knowledge-source:"],

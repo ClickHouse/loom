@@ -50,7 +50,7 @@ from server.memory.store.rows import MemoryRow, build_memory_version_row, versio
 
 # A (memory_id, version) pair renders in at most 64 bytes with its ", ".
 _PAIRS_PER_FIELD = FIELD_BYTES // 64
-# 16 rows hold about 13 of each scope's 32 refusal stripes, about 55 fences, at once.
+# 16 rows take 16 key fences and one refusal stripe of each scope.
 _ROWS_PER_WRITE = 16
 
 # Episodic rows are replay fodder for the extractor, not durable facts;

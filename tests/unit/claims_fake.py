@@ -2,7 +2,9 @@
 ClickHouse fake has no lock table: `memory_claims(monkeypatch)` for claims
 (`server.core.leases.holding`), `held_leases(monkeypatch)` for `server.core.leases.take`,
 `keys_one_by_one(monkeypatch)` to send a fence's waves to a stubbed `take`, and
-`fake_key_locks(monkeypatch)` for the memory keys' write locks."""
+`fake_key_locks(monkeypatch)` for the memory keys' write locks. `FakeLockTable` plays the
+lock table itself, and `ClockedLockTable` with `use_fence_clock(monkeypatch)` plays it on a
+fake clock, for the memory refusal fences' waits."""
 
 from __future__ import annotations
 
@@ -10,9 +12,12 @@ import asyncio
 import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
+from types import SimpleNamespace
 from typing import Any
 
 from server.core import leases
+from tests.unit.clock_fake import ManualClock
 
 
 class MemoryClaims:
@@ -237,6 +242,105 @@ class FakeLockTable:
             pass
         else:
             raise AssertionError(sql)
+
+
+@dataclass
+class FenceClock(ManualClock):
+    """The fake clock of `use_fence_clock`: each sleep as (when it started, seconds)."""
+
+    naps: list[tuple[float, float]] = field(default_factory=list)
+    on_sleep: Callable[[], None] | None = None
+
+
+def use_fence_clock(monkeypatch: Any, *, ttl_s: float) -> FenceClock:
+    """`server.core.leases` and `lease_writes` on a fake clock: `asyncio.sleep` advances
+    it, records what it slept and yields once, so a wait of minutes runs at once. Every
+    fence lease gets `ttl_s`, and waves hold 16 names."""
+    from server.core import lease_writes
+
+    clock = FenceClock(t=1000.0)
+    real_sleep = asyncio.sleep
+
+    async def sleep(seconds: float, result: Any = None) -> Any:
+        if seconds > 0:
+            clock.naps.append((clock.t, seconds))
+            if clock.on_sleep is not None:
+                clock.on_sleep()
+            clock.sleep(seconds)
+        await real_sleep(0)
+        return result
+
+    on_clock = SimpleNamespace(monotonic=clock.monotonic)
+    monkeypatch.setattr(leases, "time", on_clock)
+    monkeypatch.setattr(lease_writes, "time", on_clock)
+    monkeypatch.setattr(asyncio, "sleep", sleep)
+    monkeypatch.setattr(lease_writes, "lease_ttl_s", lambda send_bound_s: ttl_s)
+    monkeypatch.setattr(lease_writes.settings, "ch_write_fence_concurrency", 16)
+    monkeypatch.setattr(lease_writes.settings, "ch_pool_maxsize", 64)
+    return clock
+
+
+class ClockedLockTable(FakeLockTable):
+    """The lock table on a `FenceClock`, with each statement's time in `timeline`.
+    Another holder's keys (`hold`) go at the times it sets; `on_statement` hears each
+    statement before it runs."""
+
+    OTHER = "another-holder"
+
+    def __init__(self, clock: FenceClock) -> None:
+        super().__init__(clock=clock.monotonic)
+        self.release_at: dict[str, float] = {}
+        self.timeline: list[tuple[float, str, dict[str, Any]]] = []
+        self.on_statement: Callable[[str, dict[str, Any]], None] | None = None
+
+    def hold(self, name: str, *, until: float | None = None, idle_s: float = 0.0) -> None:
+        """Another holder keeps `name` (TTL 141 s), renewed `idle_s` ago, until `until`."""
+        self.seed(name, self.OTHER, ttl=141, idle_s=idle_s)
+        if until is not None:
+            self.release_at[name] = until
+
+    def _fail(self, sql: str, params: dict[str, Any] | None = None) -> None:
+        for name, at in list(self.release_at.items()):
+            if self.now() >= at:
+                del self.release_at[name]
+                if self.holder(name) == self.OTHER:
+                    del self.keys[name]
+        self.timeline.append((self.now(), sql, dict(params or {})))
+        if self.on_statement is not None:
+            self.on_statement(sql, params or {})
+        super()._fail(sql, params)
+
+    def mine(self) -> set[str]:
+        """The names the code under test holds: every key another holder does not."""
+        return {name for name, key in self.keys.items() if key["holder"] != self.OTHER}
+
+    def kinds(self, name: str | None = None) -> list[str]:
+        """The kind of each statement (`statement_kind`), of those naming `name` if given."""
+        return [
+            statement_kind(sql)
+            for _, sql, params in self.timeline
+            if name is None or name in (params.get("names") or [params.get("name")])
+        ]
+
+
+def statement_kind(sql: str) -> str:
+    """A lease statement's kind: 'held' (`LOCK_HELD`), 'insert_wave', 'insert',
+    'takeover', 'release_wave', 'release' or 'holder'."""
+    if "idle_ms" in sql:
+        return "held"
+    if "arrayJoin" in sql:
+        return "insert_wave"
+    if sql.startswith("INSERT"):
+        return "insert"
+    if " UPDATE holder = " in sql:
+        return "takeover"
+    if "DELETE WHERE name IN" in sql:
+        return "release_wave"
+    if "DELETE WHERE name = " in sql:
+        return "release"
+    if "SELECT holder" in sql:
+        return "holder"
+    return sql
 
 
 def fake_key_locks(monkeypatch: Any, *, wait_s: float = 0.3) -> None:
