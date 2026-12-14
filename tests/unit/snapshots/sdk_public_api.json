@@ -464,6 +464,10 @@
               "body",
               "options"
             ],
+            "rename_plan": [
+              "body",
+              "options"
+            ],
             "repo_add": [
               "body",
               "options"
@@ -2680,6 +2684,16 @@
           "issues",
           "pr_number",
           "top_k"
+        ],
+        "rename_plan": [
+          "name",
+          "new_name",
+          "symbol_id",
+          "changed_paths",
+          "include_mentions",
+          "offset",
+          "format",
+          "namespace"
         ],
         "repos": [
           "org"
