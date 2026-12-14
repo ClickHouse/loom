@@ -1944,6 +1944,83 @@ export interface CodeReindexOutput {
   new_head: string;
 }
 
+export interface CodeRenamePlanInput {
+  org?: string;
+  namespace?: string;
+  agent?: string;
+  user_id?: string;
+  consumer?: string;
+  /** Definition name, or path:line of its own line. */
+  name?: string;
+  symbol_id?: string;
+  new_name: string;
+  /** Paths you changed since as_of; never edited. */
+  changed_paths?: string[];
+  /** List the comments, strings and other files that name the definition. */
+  include_mentions?: boolean;
+  /** next_offset of the previous page. */
+  offset?: number;
+  /** `patch`: every page's diff in one `diff`, unpaged (HTTP and the CLI). */
+  format?: "json" | "patch";
+}
+
+export interface RenameTarget {
+  symbol_id: string;
+  qualified_name: string;
+  kind: string;
+  /** path:line of the definition. */
+  site: string;
+  tier: string;
+  scope: "module" | "member" | "nested";
+  old_name: string;
+  new_name: string;
+}
+
+export interface RenameUnresolved {
+  /** path:line:text of the site, the text cut to 100 characters. */
+  site: string;
+  /** Its step is the reply's next_steps[cause]. */
+  cause: string;
+}
+
+export interface RenameCandidate {
+  symbol_id: string;
+  site: string;
+  qualified_name?: string;
+  kind?: string;
+}
+
+export interface RenameFile {
+  path: string;
+  old_blob: string;
+  new_blob: string;
+  edits?: number;
+}
+
+export interface CodeRenamePlanOutput {
+  verdict: "complete" | "review_unresolved" | "capped" | "invalid_identifier" | "shadowing" | "ambiguous" | "unavailable";
+  epistemic?: "exact" | "lower_bound";
+  causes?: string[];
+  next_steps?: Record<string, string>;
+  as_of?: string;
+  target?: RenameTarget | null;
+  files_count?: number;
+  edits_count?: number;
+  unresolved_count?: number;
+  mentions_count?: number;
+  unresolved?: RenameUnresolved[];
+  mentions?: string[];
+  candidates?: RenameCandidate[];
+  files?: RenameFile[];
+  diff?: string;
+  next_offset?: number | null;
+  plan_id?: string;
+  trace_run_id?: string;
+  patch_command?: string;
+  apply?: string;
+  local_check?: string;
+}
+
 export interface CodeRepoAddInput {
   org: string;
   /** GitHub owner/name or an HTTPS/SSH Git URL. */
@@ -4369,11 +4446,30 @@ export interface FactRow {
   source_keys?: string[];
   sources?: SourceRef[];
   stale?: boolean;
+  current?: boolean;
+  not_current_reason?: string | null;
 }
 
 export interface SourceRef {
   memory_key: string;
   status: string;
+}
+
+export interface IdentityEntry {
+  asked: string;
+  namespace?: string | null;
+  display_name: string;
+  members_used?: string[];
+  members_total?: number;
+  hidden?: boolean;
+  decision?: IdentityDecisionRef | null;
+}
+
+export interface IdentityDecisionRef {
+  decision_id: string;
+  decision: "same" | "not_entity";
+  actor: string;
+  decided_at: string; // date-time
 }
 
 export interface Coverage {
@@ -4422,6 +4518,7 @@ export interface ValidBasis {
 export interface FactsListOutput {
   rows: FactRow[];
   truncated?: boolean;
+  identity?: IdentityEntry[] | null;
   coverage?: Coverage | null;
 }
 
@@ -4456,6 +4553,7 @@ export interface FactsPathOutput {
   edges: PathEdge[];
   hops: number;
   truncated: boolean;
+  identity?: IdentityEntry[] | null;
   coverage?: Coverage | null;
 }
 
@@ -4477,6 +4575,7 @@ export interface FactsRelatedOutput {
   entity: string;
   entity_type?: string;
   related: RelatedEntity[];
+  identity?: IdentityEntry[] | null;
   coverage?: Coverage | null;
 }
 
@@ -4498,6 +4597,7 @@ export interface FactsTraverseInput {
 
 export interface TraversalNode {
   entity: string;
+  spellings?: string[];
   hop: number;
   cumulative_weight: number;
   via_co_occur: number;
@@ -4518,6 +4618,7 @@ export interface FactsTraverseOutput {
   nodes: TraversalNode[];
   truncated?: boolean;
   hubs?: string[];
+  identity?: IdentityEntry[] | null;
   coverage?: Coverage | null;
 }
 
@@ -9477,6 +9578,7 @@ export interface MemorySearchHit {
   derived_from?: string[];
   score_components?: Record<string, number>;
   resolved_from?: string | null;
+  entity_via?: string | null;
 }
 
 export interface UpstreamFlag {
@@ -11633,6 +11735,13 @@ export interface MemoryMoveInput {
   dry_run?: boolean;
 }
 
+export interface CarriedEdge {
+  from_key: string;
+  to_key: string;
+  relation: "depends_on" | "derived_from";
+  already_present?: boolean;
+}
+
 export interface MemoryMoveOutput {
   from_key: string;
   to_key: string;
@@ -11645,6 +11754,10 @@ export interface MemoryMoveOutput {
   memory_type?: string;
   value_preview?: string;
   sensitivity?: string;
+  edges_carried?: CarriedEdge[];
+  edges_refreshed?: CarriedEdge[];
+  old_edges_kept?: boolean;
+  rows_sharing_edges?: number;
 }
 
 export interface MemoryOutcomeInput {
@@ -12256,6 +12369,7 @@ export interface MemoryRelatedOutput {
   results: MemoryRelatedHit[];
   source_entities: string[];
   reason?: string;
+  identity?: IdentityEntry[] | null;
 }
 
 export interface MemoryResolveOrphanDuplicatesInput {
@@ -12324,7 +12438,7 @@ export interface MemorySearchInput {
   quality_filter?: boolean;
   reviewed_only?: boolean;
   read_scope?: "namespace" | "own_user" | "own_session";
-  /** Up to 64 names; if non-empty, OR-match against extracted entities — rows whose `entities` array intersects this list are boosted alongside cosine matches. */
+  /** Up to 64 names; if non-empty, OR-match against extracted entities — rows whose `entities` array intersects this list, or the other names of each name's cluster  */
   entity_filter?: string[];
   /** If set, restrict the search to memories assigned to this category (one registered in the namespace). Hard filter by default — only members of the category are r */
   category?: string;
@@ -12412,6 +12526,7 @@ export interface MemorySearchOutput {
   abstain_reason?: string;
   abstain_code?: "" | "no_match" | "below_threshold" | "low_calibrated_confidence" | "entity_absent" | "page_expired";
   degraded?: string[];
+  identity?: IdentityEntry[] | null;
   recipe?: string;
   score_explanation?: string;
   retrieval_confidence?: number;
@@ -12460,7 +12575,7 @@ export interface MemorySearchTraceInput {
   quality_filter?: boolean;
   reviewed_only?: boolean;
   read_scope?: "namespace" | "own_user" | "own_session";
-  /** Up to 64 names; if non-empty, OR-match against extracted entities — rows whose `entities` array intersects this list are boosted alongside cosine matches. */
+  /** Up to 64 names; if non-empty, OR-match against extracted entities — rows whose `entities` array intersects this list, or the other names of each name's cluster  */
   entity_filter?: string[];
   /** If set, restrict the search to memories assigned to this category (one registered in the namespace). Hard filter by default — only members of the category are r */
   category?: string;
@@ -12760,6 +12875,7 @@ export interface MemoryTimelineEntry {
 export interface MemoryTimelineOutput {
   events: MemoryTimelineEntry[];
   total_matching?: number;
+  identity?: IdentityEntry[] | null;
 }
 
 export interface MemoryTouchInput {
@@ -17380,6 +17496,7 @@ export type OpName =
   | "code.recent_commits"
   | "code.refresh"
   | "code.reindex"
+  | "code.rename_plan"
   | "code.repo.add"
   | "code.repo.add_branch"
   | "code.repo.remote_branches"
@@ -17886,6 +18003,7 @@ export interface OpMap {
   "code.recent_commits": { input: CodeRecentCommitsInput; output: CodeRecentCommitsOutput };
   "code.refresh": { input: CodeRefreshInput; output: CodeRefreshOutput };
   "code.reindex": { input: CodeReindexInput; output: CodeReindexOutput };
+  "code.rename_plan": { input: CodeRenamePlanInput; output: CodeRenamePlanOutput };
   "code.repo.add": { input: CodeRepoAddInput; output: CodeRepoAddOutput };
   "code.repo.add_branch": { input: CodeRepoAddBranchInput; output: CodeRepoAddOutput };
   "code.repo.remote_branches": { input: CodeRepoRemoteBranchesInput; output: CodeRepoRemoteBranchesOutput };
@@ -18392,6 +18510,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "code.recent_commits", group: "code", method: "recentCommits", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 800, audit: false, readOnly: true },
   { name: "code.refresh", group: "code", method: "refresh", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "code.reindex", group: "code", method: "reindex", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 500, audit: true, readOnly: false },
+  { name: "code.rename_plan", group: "code", method: "renamePlan", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 5000, audit: false, readOnly: true },
   { name: "code.repo.add", group: "code", method: "repoAdd", idempotent: false, role: "writer", maturity: "stable", budgetP99Ms: 30000, audit: true, readOnly: false },
   { name: "code.repo.add_branch", group: "code", method: "repoAddBranch", idempotent: false, role: "admin", maturity: "stable", budgetP99Ms: 30000, audit: true, readOnly: false },
   { name: "code.repo.remote_branches", group: "code", method: "repoRemoteBranches", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30000, audit: false, readOnly: true },

@@ -1082,7 +1082,7 @@ Attach a schema check to a shared memory or a document: the tables and columns o
 
 Search the user's uploaded document library — bills, contracts, receipts, resumes, policies, manuals, technical docs.
 
-`POST /v1/knowledge.search` · MCP `loom_knowledge_search` on the `assistant` toolset only · role `viewer` · read
+`POST /v1/knowledge.search` · MCP `loom_knowledge_search` · role `viewer` · read
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |

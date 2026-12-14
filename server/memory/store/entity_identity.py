@@ -1,6 +1,7 @@
-"""Statements on the entity identity tables: the alias map read by canonical (its
-`by_canonical` projection) and `loom.entity_decisions`, the identity decisions people
-make about stored names (docs/architecture/storage-layout.md).
+"""Statements on the entity identity tables: the alias map, read by name and by canonical
+(its `by_canonical` projection), and `loom.entity_decisions`, the identity decisions
+people make about stored names (docs/architecture/storage-layout.md). Every read that
+matches entity names reaches them through `server.memory.app.identity`.
 
 A decision is stored as one row per name it names, sorted by `(org, namespace, name,
 decision_id)`, so the decisions naming a set of names are a primary-key read. A revoke
@@ -18,7 +19,7 @@ from typing import Any, Final
 
 from server.core.ch_writes import committed_insert_settings
 from server.core.repo_base import _CHClient
-from server.memory.domain.entity_identity import PERSON_KINDS
+from server.memory.domain.entity_identity import PERSON_KINDS, Decision, MapRow
 from server.memory.domain.trust import fold_principal
 from server.memory.store.graph_support import read_once_sql
 
@@ -48,6 +49,18 @@ class DecisionRow:
     reason: str = ""
     revoked_by: str = ""
     revoke_reason: str = ""
+
+    def decision(self) -> Decision:
+        """The decision as reads apply it."""
+        return Decision(
+            self.decision_id,
+            self.kind,
+            self.entity,
+            self.other,
+            self.keep,
+            self.actor,
+            self.decided_at,
+        )
 
 
 def decision_rows(
@@ -146,6 +159,24 @@ async def decisions_naming(
     return [DecisionRow(**r) for r in rows]
 
 
+async def hidden_names(
+    ch: _CHClient, *, org: str, namespace: str, names: Sequence[str]
+) -> set[str]:
+    """Those of `names` a `not_entity` in force hides: the far side of a read, the names
+    its gather did not reach. One granule per name at most."""
+    if not names:
+        return set()
+    rows = await ch.query_all(
+        f"""
+        SELECT DISTINCT name FROM {DECISIONS} FINAL
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+          AND name IN {{names:Array(String)}} AND kind = 'not_entity' AND revoked_at IS NULL
+        """,
+        params={"org": org, "ns": namespace, "names": list(names)},
+    )
+    return {str(r["name"]) for r in rows}
+
+
 async def namespace_decisions(ch: _CHClient, *, org: str, namespace: str) -> list[DecisionRow]:
     """Every person decision in force in the namespace, once each: the namespace's
     decision rows, at most 2 x 10^4 at 10^4 decisions."""
@@ -176,6 +207,53 @@ async def pass_summary(ch: _CHClient, *, org: str, namespace: str) -> DecisionRo
         params={"org": org, "ns": namespace},
     )
     return DecisionRow(**row) if row else None
+
+
+async def map_rows(
+    ch: _CHClient, *, org: str, namespace: str, names: Sequence[str]
+) -> dict[str, MapRow]:
+    """Each of `names`' own newest map row; a name with none is absent. A primary-key
+    point read per name."""
+    if not names:
+        return {}
+    rows = await ch.query_all(
+        f"""
+        SELECT mention_text, canonical_text, strategy, confidence, created_at
+        FROM {MAP} FINAL
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+          AND mention_text IN {{names:Array(String)}} AND tombstoned_at IS NULL
+        """,
+        params={"org": org, "ns": namespace, "names": list(names)},
+    )
+    return {
+        str(r["mention_text"]): MapRow(
+            mention=str(r["mention_text"]),
+            canonical=str(r["canonical_text"]),
+            strategy=str(r["strategy"]),
+            confidence=float(r["confidence"]),
+            created_at=r["created_at"],
+        )
+        for r in rows
+    }
+
+
+async def degree(
+    ch: _CHClient, *, org: str, namespace: str, names: Sequence[str]
+) -> dict[str, int]:
+    """Each of `names`' summed co-occurrence degree (`loom.entity_degree`); a name with
+    no edge is absent."""
+    if not names:
+        return {}
+    rows = await ch.query_all(
+        """
+        SELECT entity, sum(degree) AS n FROM loom.entity_degree
+        WHERE org = {org:String} AND namespace = {ns:String}
+          AND entity IN {names:Array(String)}
+        GROUP BY entity
+        """,
+        params={"org": org, "ns": namespace, "names": list(names)},
+    )
+    return {str(r["entity"]): int(r["n"]) for r in rows}
 
 
 # The members of each head from `by_canonical`, read once: no FINAL, so a mention appears

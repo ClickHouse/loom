@@ -663,7 +663,7 @@ class _Run:
     hold: Hold | None = None
     held: int = 0
     # The queue ids of the calls a replica that ignored the field queued: their memories
-    # are stored `extracted`, and the run exits 4.
+    # are stored `extracted`, and the run names them however it ends (`_with_ignored`).
     ignored: list[str] = field(default_factory=list)
     scopes: dict[str, list[str]] = field(default_factory=dict)  # project -> its scope tags
     # The checkout the run started in; None outside one.
@@ -1059,7 +1059,7 @@ def _list_sessions(run: _Run, sessions: list[SessionInfo], past: int) -> int:
 
 # How queueing one window's extraction ended: `ignored` is queued by a replica that does
 # not take the declared class, which stores its memories `extracted`.
-_Queued = Literal["queued", "ignored", "refused", "failed"]
+_Queued = Literal["queued", "ignored", "refused", "stopped"]
 # How one session's import ended: `held` leaves the rest of its turns to a later run.
 _Imported = Literal["imported", "held", "stopped"]
 
@@ -1067,8 +1067,9 @@ _Imported = Literal["imported", "held", "stopped"]
 def _queue(run: _Run, info: SessionInfo, p: _Prepared, window: Window, tally: Tally) -> _Queued:
     """Queue one window's extraction, counting a queued call into `tally`: `refused` when
     the server refuses the declared class (its setting off), `ignored` when the replica
-    that took the call ignored it (named on its line), and `failed`, its exit code in
-    `tally.rc`, on any other failure."""
+    that took the call ignored it (named on its line), and `stopped` when the run stops
+    before the window's turns: the namespace does not record conversations
+    (`tally.logging_off`), or any other failure (its exit code in `tally.rc`)."""
     t = run.target
     body = window_body(
         {"org": t.org, "namespace": t.namespace, "agent": t.agent},
@@ -1081,10 +1082,13 @@ def _queue(run: _Run, info: SessionInfo, p: _Prepared, window: Window, tally: Ta
     r = post_op(t.base, t.headers, "memory.set_from_messages", body, timeout=30.0)
     if r.status == 422 and r.reason == "declared_source_class_off":
         return "refused"
+    if r.status == 422 and r.reason == "logging_disabled":
+        tally.logging_off = True
+        return "stopped"
     if r.rc:
         print(f"ERROR: queueing extraction of {info.session_id} failed: {r.error}", file=sys.stderr)
         tally.rc = r.rc
-        return "failed"
+        return "stopped"
     # A window of turns removed from the thread (an undo leaves their tombstones) is
     # answered without a queue id: the server extracts none of them.
     tally.queued += r.body.get("deferred") is True
@@ -1111,7 +1115,7 @@ def _import_session(run: _Run, info: SessionInfo, p: _Prepared, tally: Tally) ->
     done = 0
     for n, window in enumerate(p.windows, 1):
         queued = _queue(run, info, p, window, tally)
-        if queued == "failed":
+        if queued == "stopped":
             return "stopped"
         if queued == "refused":
             run.hold = OFF
@@ -1183,14 +1187,26 @@ def _apply_session(run: _Run, head: str, info: SessionInfo, total: Tally) -> boo
     return False
 
 
-def _stopped(t: ImportTarget, total: Tally, rc: int) -> int:
+def _with_ignored(run: _Run, rc: int) -> int:
+    """The run's exit code `rc`, after the line that names the calls whose memories a
+    replica stored `extracted` (`run.ignored`), whatever ended the run: 4 when it ended
+    with no error of its own (finished, or stopped by recording turned off)."""
+    if not run.ignored:
+        return rc
+    print(mixed_line(run.ignored, run.target.batch), file=sys.stderr)
+    return rc or 4
+
+
+def _stopped(run: _Run, total: Tally, rc: int) -> int:
     """A run stopped before its end: the extraction calls it queued, which the server
-    runs anyway, and the undo line once it wrote a turn; returns `rc`."""
+    runs anyway, and the undo line once it wrote a turn; its exit code `rc`, as
+    `_with_ignored` sets it."""
+    t = run.target
     if queued := queued_line(total.queued, t.batch):
         print(queued)
     if total.written:
         print(undo_line(t))
-    return rc
+    return _with_ignored(run, rc)
 
 
 def _closing(run: _Run) -> int:
@@ -1201,10 +1217,7 @@ def _closing(run: _Run) -> int:
     if run.held and run.hold is not None:
         print(held_line(run.hold, run.held), file=sys.stderr)
         rc = 4
-    if run.ignored:
-        print(mixed_line(run.ignored, run.target.batch), file=sys.stderr)
-        rc = 4
-    return rc
+    return _with_ignored(run, rc)
 
 
 def _import_sessions(run: _Run, sessions: list[SessionInfo], past: int) -> int:
@@ -1237,17 +1250,17 @@ def _import_sessions(run: _Run, sessions: list[SessionInfo], past: int) -> int:
                 if total.logging_off:
                     print(recording_off_line(t.org, t.namespace, run.policy, run.who))
                     print(f"stopped after {total.written} turn(s)")
-                return _stopped(t, total, total.rc)
+                return _stopped(run, total, total.rc)
             stored += total.written > before
             if full:
                 imported.append(info)
     except _ThreadUnread as e:
         run.status.clear()
         print(e, file=sys.stderr)
-        return _stopped(t, total, e.rc)
+        return _stopped(run, total, e.rc)
     except KeyboardInterrupt:
         run.status.clear()
-        return interrupted(t, total)
+        return _with_ignored(run, interrupted(t, total))
     print(f"✓ imported {stored} session(s) ({total.written} new turns) into {t.namespace}")
     if queued := queued_line(total.queued, t.batch):
         print(queued)

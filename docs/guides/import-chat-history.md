@@ -246,8 +246,9 @@ memories from it are stored `extracted`. The import names that call's queue id, 
 that window's turns, so a rerun does not queue it again, and holds back the rest as above,
 with the cause `a server replica that does not take source_class on
 memory.set_from_messages queued a call`. It exits with code 4 even when that was the last
-window, after a line that names the queue ids of those calls and the batch's tag, which
-their memories carry.
+window, or when recording then turned out to be off, after a line that names the queue ids
+of those calls and the batch's tag, which their memories carry. A run that stops on an
+error or on Ctrl-C keeps its own exit code and prints the same line.
 
 ### Undo an import
 
@@ -405,7 +406,12 @@ Ranking and the excerpt length are in
   `stopped after 0 turn(s)`. Both print
   `Record conversations is off for <namespace>, so nothing is stored.` with who turns it
   on, and exit 0. Turn logging on and run the same command again: the turns were never
-  stored, so the second run writes them.
+  stored, so the second run writes them. Logging turned off during a session import
+  stops it at the first turn refused, the same way, and exits 4 when a replica that
+  ignores `source_class` had queued a call (above). With `--extract` the server refuses
+  a window's extraction while logging is off, and the run stops before it writes that
+  window's turns. A window queued as logging was turned off, before the server saw the
+  change, is extracted whole, and the second run extracts its refused turns again.
 - **A zip turn is redacted and cut on the client** before the request. The client
   redacts private keys, tokens, secret assignments, and the caller's own token, then
   cuts the text to

@@ -215,6 +215,9 @@ type CalibrationGetInput = wire.CalibrationGetInput
 // CalibrationGetOutput is the response from calibration.get.
 type CalibrationGetOutput = wire.CalibrationGetOutput
 
+// CarriedEdge is a model used by Loom operations.
+type CarriedEdge = wire.CarriedEdge
+
 // CatalogColumn is a model used by Loom operations.
 type CatalogColumn = wire.CatalogColumn
 
@@ -568,6 +571,12 @@ type CodeReindexInput = wire.CodeReindexInput
 
 // CodeReindexOutput is the response from code.reindex.
 type CodeReindexOutput = wire.CodeReindexOutput
+
+// CodeRenamePlanInput is the request to code.rename_plan.
+type CodeRenamePlanInput = wire.CodeRenamePlanInput
+
+// CodeRenamePlanOutput is the response from code.rename_plan.
+type CodeRenamePlanOutput = wire.CodeRenamePlanOutput
 
 // CodeRepoAddBranchInput is the request to code.repo.add_branch.
 type CodeRepoAddBranchInput = wire.CodeRepoAddBranchInput
@@ -1615,6 +1624,12 @@ type HookDocumentRow = wire.HookDocumentRow
 
 // HookMarkRow is a model used by Loom operations.
 type HookMarkRow = wire.HookMarkRow
+
+// IdentityDecisionRef is a model used by Loom operations.
+type IdentityDecisionRef = wire.IdentityDecisionRef
+
+// IdentityEntry is a model used by Loom operations.
+type IdentityEntry = wire.IdentityEntry
 
 // InboxCount is a model used by Loom operations.
 type InboxCount = wire.InboxCount
@@ -4016,6 +4031,18 @@ type RelatedEntity = wire.RelatedEntity
 // RelatedGrepEvidence is a model used by Loom operations.
 type RelatedGrepEvidence = wire.RelatedGrepEvidence
 
+// RenameCandidate is a model used by Loom operations.
+type RenameCandidate = wire.RenameCandidate
+
+// RenameFile is a model used by Loom operations.
+type RenameFile = wire.RenameFile
+
+// RenameTarget is a model used by Loom operations.
+type RenameTarget = wire.RenameTarget
+
+// RenameUnresolved is a model used by Loom operations.
+type RenameUnresolved = wire.RenameUnresolved
+
 // ReplacedByOut is a model used by Loom operations.
 type ReplacedByOut = wire.ReplacedByOut
 
@@ -6061,6 +6088,23 @@ func (s CodeService) Reindex(ctx context.Context, gitHead string, opts ...Option
 		in.Org = Ptr(s.client.identity.Org)
 	}
 	return callOperation[CodeReindexOutput](s.client, ctx, "code.reindex", in)
+}
+
+// RenamePlan calls code.rename_plan.
+// Use WithInput to supply additional request fields.
+func (s CodeService) RenamePlan(ctx context.Context, newName string, opts ...Option[CodeRenamePlanInput]) (*CodeRenamePlanOutput, error) {
+	in := applyOptions(opts)
+	in.NewName = newName
+	if in.Agent == nil && s.client.identity.Agent != "" {
+		in.Agent = Ptr(s.client.identity.Agent)
+	}
+	if in.Namespace == nil && s.client.identity.Namespace != "" {
+		in.Namespace = Ptr(s.client.identity.Namespace)
+	}
+	if in.Org == nil && s.client.identity.Org != "" {
+		in.Org = Ptr(s.client.identity.Org)
+	}
+	return callOperation[CodeRenamePlanOutput](s.client, ctx, "code.rename_plan", in)
 }
 
 // RepoAdd calls code.repo.add.
@@ -12213,6 +12257,7 @@ var operationPolicies = map[string]operationPolicy{
 	"code.recent_commits":                    {idempotent: true, readOnly: true},
 	"code.refresh":                           {idempotent: false, readOnly: false},
 	"code.reindex":                           {idempotent: false, readOnly: false},
+	"code.rename_plan":                       {idempotent: true, readOnly: true},
 	"code.repo.add":                          {idempotent: false, readOnly: false},
 	"code.repo.add_branch":                   {idempotent: false, readOnly: false},
 	"code.repo.remote_branches":              {idempotent: true, readOnly: true},
@@ -12681,6 +12726,7 @@ var sessionContentOperations = map[string]bool{
 	"code.outcome":              true,
 	"code.outline":              true,
 	"code.read":                 true,
+	"code.rename_plan":          true,
 	"code.search":               true,
 	"code.symbol":               true,
 	"code.test_gate":            true,

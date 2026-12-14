@@ -373,8 +373,8 @@ async def _past_time_search(ch: RecordingCH, scope: Any, record_ns: int, *, narr
 
 async def _upstream_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The statements of upstream notes: the watched edges out of keys and into them, the
-    namespace's edge windows, and the versions of keys without their text and their
-    changes since a time."""
+    namespace's edge windows, the versions of keys without their text and their changes
+    since a time, and the keys moved rows went to."""
     from datetime import UTC, datetime
 
     from server.identity.domain.read_scope import ReadFilters
@@ -398,6 +398,9 @@ async def _upstream_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
     await upstream_reads.changed_upstreams(
         ORG, NS, {"k1": since, "k2": since}, scope=scope, limit=2_000, ch=ch
     )
+    # The keys the rows a move retired went to.
+    moved = "00000000-0000-0000-0000-000000000001"
+    await upstream_reads.keys_of_ids(ORG, NS, [moved], scope=scope, ch=ch)
 
 
 async def _past_time_reads(ch: RecordingCH, c: dict[str, Any]) -> None:

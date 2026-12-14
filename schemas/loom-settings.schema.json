@@ -3197,7 +3197,7 @@
           "maximum": 89,
           "minimum": 1,
           "type": "integer",
-          "description": "Days `loom.erasure_ledger` keeps each erasure under the Postgres authority: the oldest backup's age plus the longest an erasure runs (at most 89, as ClickHouse's ledger reads)."
+          "description": "Days `loom.erasure_ledger` keeps each completed erasure under the Postgres authority: the oldest backup's age plus the longest an erasure runs (at most 89, as ClickHouse's ledger reads). An unfinished one (running or abandoned) is kept 90 days, as long as ClickHouse's ledger keeps it: the erasure fences hold on it."
         },
         "erasure_mutation_wait_s": {
           "default": 3600,
@@ -4274,7 +4274,7 @@
         "latency_budget_multiplier": {
           "default": 1.0,
           "type": "number",
-          "description": "Scales every op's p99 budget (OP_BUDGETS_P99_MS in server/settings/catalog.py, tuned for local CH) at the comparison site; set e.g. 20.0 on Cloud so SLO alerts don't fire on baseline RTT."
+          "description": "Scales every op's p99 budget (OP_BUDGETS_P99_MS in server/settings/catalog.py, tuned for local CH) at the comparison site, and sets the entity identity read's timeout (50 ms times this; past it a read matches names as written and lists identity_unavailable). Set e.g. 20.0 on Cloud so SLO alerts don't fire on baseline RTT and name-matching reads keep their clusters."
         },
         "latency_budget_overrides": {
           "default": "",
