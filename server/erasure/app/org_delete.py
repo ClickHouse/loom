@@ -7,7 +7,8 @@ keeps its place. A pass takes the steps in order:
 2. Stop wait: nothing is erased before `stop_from + S + D` (tests/unit/test_org_stop_model.py).
 3. Postgres, a cell only: each worker account's token deleted at its source worker, the
    batch tables in key order, then the org's audit outbox.
-4. ClickHouse: what no `org` column reaches, then one delete a table for every org due.
+4. Under the Postgres authority the rewrite of the org's content key partition; ClickHouse:
+   what no `org` column reaches, then one delete a table for every org due.
 5. Count what is left; rows found, or a failed step, send the org round again, ROUNDS times.
 6. Close: the router, or the deployment's directory, moves the org to `deleted`.
 """
@@ -23,8 +24,8 @@ from server.auth import local_orgs, tenancy
 from server.core import org_admins, org_registry, pg
 from server.core.errors import caller_text
 from server.erasure.app import backends
+from server.erasure.store import key_rewrite, org_scope
 from server.erasure.store import org_deletions as store
-from server.erasure.store import org_scope
 from server.erasure.store.mutations import MutationFailed, MutationStillRunning
 from server.erasure.store.org_deletions import (
     CANCELLED,
@@ -239,6 +240,10 @@ async def _erase_one(record: Deletion) -> bool:
         return False
     if record.final_sums is None:
         record.final_sums = await store.meter_totals(org)
+    if pg.enabled():
+        # The org's content keys went in its batches: a rewrite of their partition that
+        # starts now holds none of them.
+        await key_rewrite.rewrite(org)
     await drop_instance_transfers(org, org)
     await org_scope.delete_objects(org)
     names = await store.org_namespaces(org)

@@ -1523,11 +1523,17 @@ jobs:
           LOOM_PG_IMAGE: postgres:${{ matrix.postgres }}
         run: bash dev/ci_start_postgres.sh
       # psql, pg_dump and pg_restore of the server's major, first on PATH, for the
-      # backup drill's Postgres stages (tests/integration/test_backup_drill_pg.py).
-      - name: Install the Postgres client of the server's major
-        if: ${{ matrix.profile == 'storage' }}
+      # backup drill's Postgres stages (tests/integration/test_backup_drill_pg.py); and
+      # in every profile pg_repack's client, which an erasure runs: the build of the
+      # image's PG_REPACK_VERSION, as the container's extension is
+      # (dev/ci_start_postgres.sh), from the PGDG archive, which keeps every build. Its
+      # package needs a server package, which would start a second Postgres here, so the
+      # binary alone is taken.
+      - name: Install the Postgres client and pg_repack of the server's major
         env:
           PG_MAJOR: ${{ matrix.postgres }}
+          PROFILE: ${{ matrix.profile }}
+          PG_REPACK_VERSION: 1.5.3-3
         run: |
           set -euo pipefail
           keys=/usr/share/postgresql-common/pgdg
@@ -1538,9 +1544,21 @@ jobs:
           codename=$(. /etc/os-release && echo "$VERSION_CODENAME")
           echo "deb [signed-by=$keys/apt.postgresql.org.asc] https://apt.postgresql.org/pub/repos/apt $codename-pgdg main" \
             | sudo tee /etc/apt/sources.list.d/pgdg.list >/dev/null
+          echo "deb [signed-by=$keys/apt.postgresql.org.asc] https://apt-archive.postgresql.org/pub/repos/apt $codename-pgdg-archive main" \
+            | sudo tee /etc/apt/sources.list.d/pgdg-archive.list >/dev/null
           sudo apt-get update -q
-          sudo apt-get install -y -q --no-install-recommends "postgresql-client-$PG_MAJOR"
-          echo "/usr/lib/postgresql/$PG_MAJOR/bin" >> "$GITHUB_PATH"
+          if [ "$PROFILE" = storage ]; then
+            sudo apt-get install -y -q --no-install-recommends "postgresql-client-$PG_MAJOR"
+            echo "/usr/lib/postgresql/$PG_MAJOR/bin" >> "$GITHUB_PATH"
+          fi
+          sudo apt-get install -y -q --no-install-recommends libpq5
+          release=$(. /etc/os-release && echo "$VERSION_ID")
+          repack=$(mktemp -d)
+          (cd "$repack" \
+            && apt-get download "postgresql-$PG_MAJOR-repack=$PG_REPACK_VERSION.pgdg$release+1" \
+            && dpkg-deb -x ./*.deb .)
+          sudo install -m 0755 "$repack/usr/lib/postgresql/$PG_MAJOR/bin/pg_repack" /usr/local/bin/pg_repack
+          pg_repack --version
       - name: Create the router directory's database
         run: docker exec loom-pg psql -U loom -d loom -qc "CREATE DATABASE loom_router"
       - name: Start Postgres with pg_clickhouse

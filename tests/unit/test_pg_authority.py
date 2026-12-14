@@ -33,7 +33,7 @@ from server.memory.api.models_bulk import MemoryBulkSetOutput
 from server.memory.app import pg_admission
 from server.memory.domain.fact_scope import EVERYWHERE_KEY
 from server.memory.domain.redaction_lineage import REDACTED_VALUE
-from server.memory.store import pg_memory
+from server.memory.store import pg_content_keys, pg_memory
 from server.memory.store.pg_publish import ClaimExpired
 from server.memory.store.rows import MemoryRow, _hydrate, identity_key
 from tests.unit.memory_store import heads_from
@@ -7247,6 +7247,11 @@ async def test_a_commit_owes_the_retirement_from_the_head_it_locks(
             return None
 
         async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
+            if sql == pg_content_keys._READ_KEYS:
+                return [
+                    {"org": o, "namespace": n, "key_id": k, "key": bytes(32)}
+                    for o, n, k in zip(*args, strict=True)
+                ]
             if "loom.memory_refusals" in sql:
                 return []
             if sql == pg_memory._JUDGE:
@@ -7306,6 +7311,11 @@ class _JudgedConn:
             return [{"generations": [next(self.generations)] * len(args[-1]), "row": None}]
         if sql == pg_memory._WRITE:
             return [{"written": next(self.written), "idempotency_held": True, "org": None}]
+        if sql == pg_content_keys._READ_KEYS:
+            return [
+                {"org": o, "namespace": n, "key_id": k, "key": bytes(32)}
+                for o, n, k in zip(*args, strict=True)
+            ]
         if "FROM loom.memory_revisions" in sql:
             return [{"row": {"memory_id": f"m{args[3]}"}, "content_key": None}]
         return []

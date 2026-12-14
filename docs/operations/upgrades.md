@@ -865,7 +865,20 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    fails or stalls, never start the old build to take the new one out, as step 3 of the
    upgrade procedure does on a rolling upgrade: the old build would serve on a partly
    migrated schema. Stop the new build as rollback step 2 does, then start it again once the
-   cause is fixed, or roll back (below).
+   cause is fixed, or roll back (below). Under the Postgres authority, an administrator
+   creates the `pg_repack` extension in the database before the first process starts
+   ([requirements](./postgres.md#requirements)): the first boot seals every stored memory
+   row under its content key and rewrites the two tables that held them before it serves,
+   which lengthens that boot by the time a `VACUUM FULL` of them takes
+   ([content keys](../architecture/storage-authority.md#content-keys)). Raise the startup
+   probe's budget (`probes.startup.failureThreshold`) to cover it where that may pass 15
+   minutes: a pod stopped mid-seal keeps the pages it sealed, but starts the rewrite over.
+   The volume needs room for it: the seal writes each row again, larger (the ciphertext is
+   base64), beside the old row it leaves dead, and `VACUUM FULL` then writes each of
+   `loom.memory_current` and `loom.memory_revisions` anew, with its indexes, before it
+   drops the old files. Plan free space of about twice the larger of the two tables with
+   its indexes, plus the size of the smaller one; a volume that runs out fails the boot
+   mid-`VACUUM FULL`.
    - **Helm**: `helm upgrade` with the new `image.tag`, `--wait` and a `--timeout` above the
      startup budget (15 minutes), and never with `--atomic` or a deploy tool's automatic
      rollback: like a `helm rollback`, they start old pods on that schema. The upgrade

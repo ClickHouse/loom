@@ -22,6 +22,7 @@ import pytest
 from tests.integration._eventually import eventually
 from tests.integration._fault_proxy import FaultProxy
 from tests.integration._resources import unique_org
+from tests.integration._stored_memory import stored_row
 from tests.integration.past_time_scenarios._harness import (
     Place,
     Store,
@@ -502,9 +503,10 @@ async def test_a_delivery_that_has_not_cleared_refuses_the_read(control_plane_ur
             return owed == 0
 
         await eventually(landed, description="the first write's delivery published")
-        stored = await conn.fetchval(
-            "SELECT row FROM loom.memory_current WHERE org = $1 AND namespace = $2 "
-            "AND memory_key = 'mast'",
+        stored = await stored_row(
+            conn,
+            "memory_current",
+            "org = $1 AND namespace = $2 AND memory_key = 'mast'",
             store.org,
             place.namespace,
         )

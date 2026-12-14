@@ -65,7 +65,7 @@ from server.memory.domain.redaction_lineage import (
 )
 from server.memory.domain.review_policy import Rules
 from server.memory.domain.search_types import RowKey
-from server.memory.store import dedup, suite_gate
+from server.memory.store import dedup, pg_content_keys, suite_gate
 from server.memory.store.rows import (
     FIRST_VERSION_DEFAULTS,
     LIVE_HEADS_IDS_MAX,
@@ -1383,12 +1383,15 @@ async def commit_versions(
             first = [s for s in scopes if not judged[s]]
             if first:
                 await conn.execute(_NEW_SCOPES, [s[0] for s in first], [s[1] for s in first])
+            # After the head locks: Postgres makes each memory's key, and the rows are
+            # stored sealed under it. A try rolled back to the savepoint makes them again.
+            memory_keys = await pg_content_keys.keys_for(conn, map(pg_content_keys.key_ref, stored))
             if await _write(
                 conn,
                 judged=judged,
                 per_scope=per_scope,
                 stored=stored,
-                sparse=sparse,
+                sparse=pg_content_keys.sealed_rows(stored, sparse, memory_keys),
                 audits=audits,
                 heads=heads,
                 keys=keys,

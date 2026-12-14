@@ -1,7 +1,8 @@
-"""The lifespan's boot and shutdown steps: the fenced boot migration, the leader's tracker
-namespace rows, the one-shot boot tasks, the revocation snapshot and signing keyring, the
-embedder build and the startup heap freeze, the supervisor lease loop, the provider report,
-the vector capability probes, the similarity-gate calibration and the write drain before the
+"""The lifespan's boot and shutdown steps: the fenced boot migration, the Postgres rows
+brought to this build's form and the pg_repack check, the leader's tracker namespace rows,
+the one-shot boot tasks, the revocation snapshot and signing keyring, the embedder build
+and the startup heap freeze, the supervisor lease loop, the provider report, the vector
+capability probes, the similarity-gate calibration and the write drain before the
 ClickHouse client closes. `server.main.lifespan` runs them in order."""
 
 from __future__ import annotations
@@ -396,6 +397,28 @@ async def refresh_instance_state(ch: Any) -> None:
 
     await require_session_protection(ch)
     await leader.read_holder(ch)
+
+
+async def check_pg_repack() -> None:
+    """Under the Postgres authority, whether this process's erasures can rewrite a content
+    key partition (`key_rewrite.check_pg_repack`): a problem `/v1/health` names, not a
+    refused boot, since only an erasure that deleted keys needs it."""
+    from server.core import pg
+    from server.erasure.store import key_rewrite
+
+    if pg.enabled():
+        await key_rewrite.check_pg_repack()
+
+
+async def prepare_postgres_rows(ch: Any) -> None:
+    """Under the Postgres authority, before this process or a worker it leads serves: the
+    regression suite rows a ClickHouse-only deployment left, copied into Postgres, and the
+    memory rows stored plain, sealed under their content keys. Each is a no-op once done."""
+    from server.knowledge.app import suites_boot
+    from server.memory.app import content_seal
+
+    await suites_boot.copy_at_boot(ch)
+    await content_seal.seal_at_boot()
 
 
 async def require_storage_authority(ch: Any) -> None:
