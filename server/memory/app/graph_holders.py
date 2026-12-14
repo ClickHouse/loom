@@ -26,7 +26,7 @@ from server.memory.domain.temporal_sql import (
 )
 from server.memory.store import pg_memory
 from server.memory.store.pg_batch import own_write_published
-from server.memory.store.sql import heads_sql
+from server.memory.store.sql import final_sql, heads_sql
 
 log = logging.getLogger(__name__)
 
@@ -293,27 +293,17 @@ async def live_holders(
     two_step: bool = False,
 ) -> LiveHolders:
     """`stated_by_live_rows`, with the rows holding each triple and the links owed for
-    what they carry (`LiveHolders`). `two_step` reads the heads in two steps by sort
-    key (`heads_sql`), as the relink pass does; a write reads them in one."""
+    what they carry (`LiveHolders`). `two_step` reads the heads of the linked rows in two
+    steps by sort key (`heads_sql`), as the relink pass does for its `rows`; a write
+    reads them in one."""
     if not triples:
         return LiveHolders({}, [])
     await own_write_published()
     only_rows = "AND memory_id IN {rows:Array(UUID)}" if rows is not None else ""
-    if two_step:
-        of_links = "memory_id IN (SELECT memory_id FROM links)"
-        live = heads_sql(
-            "memory_id, content_sha256, value, updated_at, agent, user_id, session_id, memory_key",
-            of_links,
-            f"{of_links} AND {GRAPH_HOLDER_SQL}",
-        )
-    else:
-        live = f"""
-            SELECT memory_id, content_sha256, value, updated_at,
-                   agent, user_id, session_id, memory_key
-            FROM loom.memory FINAL
-            WHERE org = {{org:String}} AND namespace = {{ns:String}}
-              AND memory_id IN (SELECT memory_id FROM links)
-              AND {GRAPH_HOLDER_SQL}"""
+    columns = "memory_id, content_sha256, value, updated_at, agent, user_id, session_id, memory_key"
+    of_links = "memory_id IN (SELECT memory_id FROM links)"
+    holding = f"{of_links} AND {GRAPH_HOLDER_SQL}"
+    live = heads_sql(columns, of_links, holding) if two_step else final_sql(columns, holding)
     # A parameter's worth of triples at a time: long names make a long list.
     links = query_all_sliced(
         ch,
@@ -344,7 +334,7 @@ async def live_holders(
     unlinked: dict[tfr.Triple, set[Holder]] = {}
     if rows is None:
         found, unlinked = await asyncio.gather(
-            links, _unlinked_holders(org, namespace, triples, ch=ch, two_step=two_step)
+            links, _unlinked_holders(org, namespace, triples, ch=ch)
         )
     else:
         found = await links
@@ -459,20 +449,13 @@ async def _unlinked_holders(
     else:
         wanted = "(subject, relation, object) IN {triples:Array(Tuple(String, String, String))}"
     only_rows = "AND memory_id IN {rows:Array(UUID)}" if rows is not None else ""
+    columns = "memory_id, memory_key, value, content_sha256, updated_at"
+    keyed = "memory_key IN (SELECT memory_key FROM keyed)"
+    holding = f"{GRAPH_HOLDER_SQL} {only_rows}"
     if two_step:
-        live = heads_sql(
-            "memory_id, memory_key, value, content_sha256, updated_at",
-            f"memory_key IN (SELECT memory_key FROM keyed) {only_rows}",
-            f"{GRAPH_HOLDER_SQL} {only_rows}",
-        )
+        live = heads_sql(columns, f"{keyed} {only_rows}", holding)
     else:
-        live = f"""
-            SELECT memory_id, memory_key, value, content_sha256, updated_at
-            FROM loom.memory FINAL
-            WHERE org = {{org:String}} AND namespace = {{ns:String}}
-              AND memory_key IN (SELECT memory_key FROM keyed)
-              AND {GRAPH_HOLDER_SQL}
-              {only_rows}"""
+        live = final_sql(columns, f"{keyed} AND {holding}")
     sql = f"""
         WITH keyed AS (
             SELECT memory_key, subject, relation, object, max(seen_at) AS seen_at

@@ -780,7 +780,7 @@ _BEGAN, _BEFORE, _LATER = "2031-05-01T10:00:00", "2031-05-01T08:00:00", "2031-05
 
 # A read of `loom.memory` under FINAL, and what picks its rows when it does so by the
 # whole sort key.
-_FINAL_READ = re.compile(r"FROM loom\.memory FINAL")
+_FINAL_READ = re.compile(r"FROM loom\.memory(?: AS \w+)? FINAL")
 _BY_SORT_KEY = re.compile(
     r"\s+PREWHERE org = \{org:String\} AND namespace = \{ns:String\}"
     r"\s+AND \(agent, user_id, session_id, memory_key\) IN"
@@ -851,6 +851,11 @@ async def test_a_later_sweep_reads_the_key_links_seen_since_and_a_page_its_own_h
     # What a page whose pair a row holds reads of the rest of that row's pairs.
     await store.unlinked_of_rows(ch, store.PAIRS, org="acme", namespace="team", rows=[ROW_ID])
     finals = [(s.sql, m.end()) for s in ch.statements() for m in _FINAL_READ.finditer(s.sql)]
+    # Seven of the pass's own (both key legs, the carried and declared legs, the retired
+    # rows, a row's values and the rest of its pairs) and seven of the judgement's (two
+    # of the triples and three of the pairs a row holds by its key's link, the links of
+    # what a row carries, the rows along a retirement).
+    assert len(finals) == 14
     assert all(_BY_SORT_KEY.match(sql, end) for sql, end in finals), [
         sql[end : end + 120] for sql, end in finals if not _BY_SORT_KEY.match(sql, end)
     ]

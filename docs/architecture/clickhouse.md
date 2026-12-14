@@ -417,13 +417,13 @@ After the identity prefix, a sort key serves the table's dominant read:
 
 A read of `memory` by a memory id or a key name alone narrows the sort key only to the
 namespace, so `FINAL` merges every head of the namespace. The `graph_relink` worker reads
-the heads of a page of rows in two steps (`heads_sql` in `server/memory/store/sql.py`),
-those of the write path's judgement it calls on a page included: the sort keys of the stored
-versions that match, without `FINAL`, then the heads of those keys under `FINAL` with the
-keys in `PREWHERE`, so the merge covers only their granules. A key's head can carry another
-id than an older version of that key, so a condition on ids is tested again after `FINAL`. A
-write keeps one `FINAL` read for its own few rows, which takes less time in a small
-namespace.
+the heads of a page of rows in two steps (`heads_sql` in `server/memory/store/sql.py`), in
+its own reads and in the write path's judgement it calls on a page with candidates: the sort
+keys of the stored versions that match, without `FINAL`, then the heads of those keys under
+`FINAL` with the keys in `PREWHERE`, so the merge covers only their granules. A key's head
+can carry another id than an older version of that key, so a condition on ids is tested
+again after `FINAL`. A write keeps one `FINAL` read (`final_sql`) for its own few rows: it
+measured faster for them, except for a retirement's chain in a large namespace.
 
 Sort and partition keys are `CREATE`-only. A migration that changes one declares
 `-- loom: rebuild-if-empty <table>` above the full `CREATE TABLE`. The runner swaps an

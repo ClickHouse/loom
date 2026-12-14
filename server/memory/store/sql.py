@@ -1,7 +1,7 @@
 """Statement fragments and the read-your-writes switch shared by the reads
 and writes of the package: the served-value expression, the full-row projection
-over loom.memory FINAL, the read of heads by sort key, the sequential-consistency
-suffix, and the identity-key tuple type.
+over loom.memory FINAL, the reads of heads in one step or by sort key, the
+sequential-consistency suffix, and the identity-key tuple type.
 """
 
 from __future__ import annotations
@@ -161,6 +161,17 @@ def heads_sql(columns: str, found: str, kept: str) -> str:
                   SELECT {ROW_KEY} FROM loom.memory
                   WHERE org = {{org:String}} AND namespace = {{ns:String}}
                     AND {found}){where}"""
+
+
+def final_sql(columns: str, where: str) -> str:
+    """A read of `columns` of the heads that match `where` in one step, FINAL over the
+    namespace. A write reads its own few rows this way: it measured faster for them than
+    `heads_sql`."""
+    return f"""
+            SELECT {columns}
+            FROM loom.memory FINAL
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND {where}"""
 
 
 def attested_sql(alias: str = "") -> str:

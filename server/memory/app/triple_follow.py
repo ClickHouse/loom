@@ -21,7 +21,7 @@ from server.memory.domain import triples_follow_rows as tfr
 from server.memory.domain.temporal_sql import (
     GRAPH_HOLDER_SQL,
 )
-from server.memory.store.sql import heads_sql
+from server.memory.store.sql import final_sql, heads_sql
 
 log = logging.getLogger(__name__)
 
@@ -66,15 +66,8 @@ async def _rows_along_chains(
     id no row answers (erased) maps to `{}`: it states nothing. `two_step` reads the
     rows in two steps by sort key (`heads_sql`), as the relink pass does; a write reads
     them in one."""
-    if two_step:
-        ided = "memory_id IN {ids:Array(UUID)}"
-        read = heads_sql(_CHAIN_ROW, ided, ided)
-    else:
-        read = f"""
-            SELECT {_CHAIN_ROW}
-            FROM loom.memory FINAL
-            WHERE org = {{org:String}} AND namespace = {{ns:String}}
-              AND memory_id IN {{ids:Array(UUID)}}"""
+    ided = "memory_id IN {ids:Array(UUID)}"
+    read = heads_sql(_CHAIN_ROW, ided, ided) if two_step else final_sql(_CHAIN_ROW, ided)
     by_id: dict[str, dict[str, Any]] = {}
     for _ in range(hops + 1):
         rows = await ch.query_all(
