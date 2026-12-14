@@ -202,8 +202,9 @@ async def test_an_org_that_fails_joins_the_errors_by_kind_and_the_next_org_is_se
 async def test_an_org_rests_after_a_cycle_that_reparsed_nothing(
     world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    now = datetime(2026, 11, 2)
     monkeypatch.setattr(settings, "code_doc_anchors_reconcile_cycle_seconds", 900)
-    monkeypatch.setattr(anchor_reconcile, "naive_utc_now", lambda: datetime(2026, 11, 2))
+    monkeypatch.setattr(anchor_reconcile, "naive_utc_now", lambda: now)
     world["state"]["stale"] = False
     await anchor_reconcile.reconcile_cursor(ORG).write(
         {"after": None, "reconciled_at": "2026-11-01T00:00:00.000+00:00"}
@@ -224,9 +225,12 @@ async def test_an_org_rests_after_a_cycle_that_reparsed_nothing(
     assert cur["rest_until"] == "2026-11-02T00:15:00.000+00:00"
     assert cur["reconciled_at"] == "2026-11-01T00:00:00.000+00:00"
     assert probes == [ORG]  # the fourth turn only probes
-    monkeypatch.setattr(anchor_reconcile, "naive_utc_now", lambda: datetime(2026, 11, 2, 0, 15))
+    now = datetime(2026, 11, 2, 0, 14, 59)
+    assert await anchor_reconcile._org(ORG, result, until=float("inf")) is False
+    assert len(world["pages"]) == 3
+    now = datetime(2026, 11, 2, 0, 15)
     assert await anchor_reconcile._org(ORG, result, until=float("inf")) is True
-    assert [p["after"] for p in world["pages"]][-1] is None
+    assert world["pages"][-1]["after"] is None
 
 
 async def test_a_cycle_that_ends_starts_the_probe_where_the_cycle_started(
