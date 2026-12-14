@@ -5438,42 +5438,43 @@ full stop covers it.
      without this migration, N refuses a commit of a row with a recheck time with a 503
      `rollout_incomplete` and a 30-second retry, whichever write it is (a set, an update,
      a restore, an import, a copy, a worker's version), and commits a delete and a row
-     that only clears a time. A redacted row that holds a time waits like any other (`memory.redact`
-     rewrites heads in place and never meets the check), and a refused row holds the
-     expiry sweep: each pass selects the same oldest batch again, so no expiry lands and
-     the worker records a failure until the check passes. A `namespace.restore` checks
-     its whole payload before it creates, reactivates or grants anything, so the 503
-     leaves its target as it was. Each write of an import's created-namespace memories
-     (up to 500 rows) checks its rows before its first batch, so a refused write commits
-     none of them; earlier writes stay, the landing stays unfinished, and a rerun resumes
-     it. N reads the live processes before such a commit (`instances.read_live` over
-     every deployment, so a CLI or the workers child reads them as a replica does) and
-     refuses it when the read fails or finds none, and while a process of N-1 beat within
-     the live window and the shutdown drain budget (`instances.read_below`), since it may
-     still commit while its beats fail or after its stop beat; once a process has seen
-     every one keep the columns and no N-1 beat within that margin, it checks no more. On
-     a rollout no head holds a time while N-1 serves, so N-1 drops none, and its delivery
-     workers never meet a head with the two columns. N-1 stores and reuses a `memory.ask`
-     precedent over a row that carries a recheck time, which N does neither; with
-     precedents on, N's fast path, which reads no window, can serve such a precedent
-     without `recheck_due_keys` for up to `LOOM_MEMORY_ASK_PRECEDENTS_FAST_MAX_AGE_HOURS`
-     after N-1 last reused it. N-1's reads carry no `recheck_due` and its guidance never
-     reads the time; its worklist has no `recheck_due` kind and answers the name in
-     `unknown_kinds`. A `memory.get` or `memory.bulk_get` whose `fields` names
-     `recheck_at`, `recheck_after_seconds` or `recheck_due` answers 422 on N-1, which
-     knows no such field. A due row's guidance is derived per read and adds no value to a
-     closed enum: its step `recheck_source` and its reason `source_recheck_needed` are
-     values N-1's clients know, and `freshness.recheck` is a field they ignore, so a
-     client generated before this rule, the Rust SDK included, parses the hit
-     (`sdk/rust/tests/compatibility.rs`). A snapshot N-1 takes carries no recheck time,
-     and neither does a restore it writes. A rollback under the ClickHouse authority
-     needs no step: N-1 never reads the columns. Under the Postgres authority a rollback
-     loses the times N set: N-1's next version of such a row drops both columns from the
-     head; an N process that has not yet seen every live process keep the columns refuses
-     to write such a row while N-1 serves, and one that has keeps writing times the
-     rollback loses; an N-1 delivery worker cannot publish a head N stored with either
-     column (its insert check refuses the two columns it does not know), so such a
-     delivery parks. Once N serves again, retry the parked deliveries ([Postgres
+     that only clears a time. A redacted row that holds a time waits like any other
+     (`memory.redact` rewrites heads in place and never meets the check), and a refused
+     row holds the expiry sweep: each pass selects the same oldest batch again, so no
+     expiry lands and the worker records a failure until the check passes. A
+     `namespace.restore` checks its whole payload before it creates, reactivates or
+     grants anything, so the 503 leaves its target as it was. Each write of an import's
+     created-namespace memories (up to 500 rows) checks its rows before its first batch,
+     so a refused write commits none of them; earlier writes stay, the landing stays
+     unfinished, and a rerun resumes it. N reads the live processes before such a commit
+     (`instances.read_live` over every deployment, so a CLI or the workers child reads
+     them as a replica does) and refuses it when the read fails or finds none, and while
+     a process of N-1 beat within the live window and the shutdown drain budget
+     (`instances.read_below`), since it may still commit while its beats fail or after
+     its stop beat; once a process has seen every one keep the columns and no N-1 beat
+     within that margin, it checks no more. On a rollout no head holds a time while N-1
+     serves, so N-1 drops none, and its delivery workers never meet a head with the two
+     columns. N-1 stores and reuses a `memory.ask` precedent over a row that carries a
+     recheck time, which N does neither; with precedents on, N's fast path, which reads
+     no window, can serve such a precedent without `recheck_due_keys` for up to
+     `LOOM_MEMORY_ASK_PRECEDENTS_FAST_MAX_AGE_HOURS` after N-1 last reused it. N-1's
+     reads carry no `recheck_due` and its guidance never reads the time; its worklist has
+     no `recheck_due` kind and answers the name in `unknown_kinds`. A `memory.get` or
+     `memory.bulk_get` whose `fields` names `recheck_at`, `recheck_after_seconds` or
+     `recheck_due` answers 422 on N-1, which knows no such field. A due row's guidance is
+     derived per read and adds no value to a closed enum: its step `recheck_source` and
+     its reason `source_recheck_needed` are values N-1's clients know, and
+     `freshness.recheck` is a field they ignore, so a client generated before this rule,
+     the Rust SDK included, parses the hit (`sdk/rust/tests/compatibility.rs`). A
+     snapshot N-1 takes carries no recheck time, and neither does a restore it writes. A
+     rollback under the ClickHouse authority needs no step: N-1 never reads the columns.
+     Under the Postgres authority a rollback loses the times N set: N-1's next version of
+     such a row drops both columns from the head; an N process that has not yet seen
+     every live process keep the columns refuses to write such a row while N-1 serves,
+     and one that has keeps writing times the rollback loses; an N-1 delivery worker
+     cannot publish a head N stored with either column (its insert check refuses the two
+     columns it does not know), so such a delivery parks. Once N serves again, retry the
+     parked deliveries ([Postgres
      operations](../operations/postgres.md#what-the-boot-checks)) and set the lost times
      again. `tests/unit/test_memory_recheck.py` and
      `tests/integration/test_memory_recheck.py` check N's side, the unit test the refusal
