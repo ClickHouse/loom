@@ -510,6 +510,7 @@ def test_a_node_carries_the_stale_signal_and_the_model_reads_its_state_and_note(
     assert "recheck_source" not in for_model  # the guidance is for the program
     embedded = first.get_content(metadata_mode=MetadataMode.EMBED)
     assert "code_state" not in embedded and "4f1c2a9b0d3e" not in embedded
+    assert "recheck_source" not in embedded
     # Only what the hit carries: this one has a state and no note or guidance.
     assert second.metadata["code_state"] == "fresh"
     assert "stale_note" not in second.metadata and "use_guidance" not in second.metadata

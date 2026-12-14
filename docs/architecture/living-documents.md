@@ -775,11 +775,12 @@ what to check. Where to fix it comes from the document's text owner
 the file and commit), `source` (fix it at the source; an edit here lasts until the next
 sync) or `file` (upload a new revision). `stale_note` and `code_note` are fields, not
 only text, because a client that reads only an MCP tool's structured content never sees
-the rendered text. For the same reason the Python SDK's framework retrievers and the
-TypeScript LangChain retriever copy a hit's `code_state`, `stale_note` and
-`use_guidance` into the metadata of the document they return, each only when the hit
-carries it. The LlamaIndex node sends the state and the note to the model with the
-chunk, keeps the structured guidance for the program, and embeds none of the three.
+the rendered text. For the same reason the Python LangChain, LlamaIndex and DSPy
+retrievers, the Python Google ADK memory service and the TypeScript LangChain retriever
+copy a hit's `code_state`, `stale_note` and `use_guidance` into the metadata of the
+document they return, each only when the hit carries it. The LlamaIndex node sends the
+state and the note to the model with the chunk, keeps the structured guidance for the
+program, and embeds none of the three.
 
 **Ranking.** In relevance order, `hit_marks.apply` moves each hit whose applying marks
 demote it below the next `LOOM_MEMORY_SEARCH_CODE_CHANGED_PLACES` fresh hits, by the
@@ -1144,7 +1145,8 @@ client loads.
   `server/memory/domain/instruction_lines.py`: `HOST_LOADED`, `host_loads`.
 - `sdk/python/loom/cli_docs.py`, `cli_docs_files.py`: `loom docs ls | cat | grep`.
 - `sdk/python/loom/integrations/_stale_signal.py`: `stale_signal`, the stale signal the
-  Python framework retrievers copy into their documents' metadata;
+  Python LangChain, LlamaIndex and DSPy retrievers and the Python Google ADK memory
+  service copy into their documents' metadata;
   `sdk/typescript/src/integrations/langchain.ts`: `LoomKnowledgeRetriever`.
 - `server/operations/applied_fields.py`: `APPLIED_FIELDS`, checked against the registry
   by `scripts/codegen/common.py::applied_fields`; `sdk/python/loom/_not_applied.py` and
