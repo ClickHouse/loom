@@ -2240,6 +2240,7 @@ export interface CodeReviewBriefInput {
   store?: boolean;
   open?: boolean;
   history_at_merge?: boolean;
+  order?: "stored" | "reading";
 }
 
 export interface CodeReviewBriefOutput {
@@ -2265,6 +2266,7 @@ export interface CodeReviewBriefOutput {
   decisions?: Record<string, boolean>;
   sections?: Record<string, Record<string, unknown>>;
   trace_run_id?: string;
+  order?: "stored" | "reading";
 }
 
 export interface CodeScipIngestInput {
@@ -18221,7 +18223,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "code.repo_group.list", group: "code", method: "repoGroupList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true },
   { name: "code.repo_group.set", group: "code", method: "repoGroupSet", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "code.repos", group: "code", method: "repos", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 800, audit: false, readOnly: true },
-  { name: "code.review_brief", group: "code", method: "reviewBrief", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 8000, audit: false, readOnly: true },
+  { name: "code.review_brief", group: "code", method: "reviewBrief", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 8000, audit: false, readOnly: true, appliedFields: {"order": ""} },
   { name: "code.scip_ingest", group: "code", method: "scipIngest", idempotent: true, role: "writer", maturity: "stable", budgetP99Ms: 2000, audit: true, readOnly: false },
   { name: "code.scip_status", group: "code", method: "scipStatus", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: true },
   { name: "code.search", group: "code", method: "search", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 400, audit: false, readOnly: true },

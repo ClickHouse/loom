@@ -410,6 +410,8 @@ describe("Runs starts from the agent its address names", () => {
 // runs that were served the memory, and a chip says so and removes the filter.
 describe("Runs starts from the memory its address names", () => {
   const asked = () => vi.mocked(listRunsPage).mock.calls.map(([, opts]) => [opts?.servedKey, opts?.memoryActivity]);
+  /** The one chip that names the key the list is filtered to; null when no key is. */
+  const chip = () => screen.queryByText("Served: deploy/window");
   // What run.list answers beside the runs that were served a key.
   const COVERAGE: Coverage = {
     clock: "record",
@@ -447,8 +449,7 @@ describe("Runs starts from the memory its address names", () => {
     show(`${HOME}&served_key=deploy%2Fwindow`);
     await screen.findByRole("button", { name: "fix the thing" });
     expect(asked()).toEqual([["deploy/window", ""]]);
-    expect(screen.getByText("Runs that read")).toBeInTheDocument();
-    expect(screen.getByText("deploy/window")).toBeInTheDocument();
+    expect(chip()).toBeInTheDocument();
     expect(address()).toBe(`${HOME}&served_key=deploy%2Fwindow`);
   });
 
@@ -457,7 +458,7 @@ describe("Runs starts from the memory its address names", () => {
     show(`${HOME}&served_key=deploy%2Fwindow`);
     await userEvent.click(await screen.findByRole("button", { name: "Stop filtering by deploy/window" }));
     await waitFor(() => expect(asked().at(-1)?.[0]).toBe(""));
-    expect(screen.queryByText("Runs that read")).toBeNull();
+    expect(chip()).toBeNull();
     expect(address()).toBe(HOME);
   });
 
@@ -475,7 +476,7 @@ describe("Runs starts from the memory its address names", () => {
     show(HOME);
     await screen.findByRole("button", { name: "fix the thing" });
     expect(asked()).toEqual([["", "with"]]);
-    expect(screen.queryByText("Runs that read")).toBeNull();
+    expect(chip()).toBeNull();
   });
 
   // Fails when "Runs that read this", chosen while the page is open (a memory opened from a
@@ -488,15 +489,14 @@ describe("Runs starts from the memory its address names", () => {
     await screen.findByRole("dialog", { name: "fix the thing" });
     act(() => useStore.getState().navigate("runs", { query: { served_key: "deploy/window" } }));
     await waitFor(() => expect(asked().at(-1)).toEqual(["deploy/window", ""]));
-    expect(screen.getByText("Runs that read")).toBeInTheDocument();
-    expect(screen.getByText("deploy/window")).toBeInTheDocument();
+    expect(chip()).toBeInTheDocument();
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
     expect(address()).toBe(`${HOME}&served_key=deploy%2Fwindow`);
     // Back to the entry without the key lists every run again.
     window.history.replaceState(null, "", HOME);
     act(() => void window.dispatchEvent(new PopStateEvent("popstate")));
     await waitFor(() => expect(asked().at(-1)?.[0]).toBe(""));
-    expect(screen.queryByText("Runs that read")).toBeNull();
+    expect(chip()).toBeNull();
   });
 
   // Fails when a move of the address while the page is open takes the key alone: the list
@@ -532,7 +532,7 @@ describe("Runs starts from the memory its address names", () => {
     const alert = await screen.findByRole("alert");
     expect(alert).toHaveTextContent("its answer carries no coverage");
     expect(screen.queryByRole("button", { name: "fix the thing" })).toBeNull();
-    expect(screen.getByText("Runs that read")).toBeInTheDocument();
+    expect(chip()).toBeInTheDocument();
     // Without the key the same page is the list.
     await userEvent.click(screen.getByRole("button", { name: "Stop filtering by deploy/window" }));
     await screen.findByRole("button", { name: "fix the thing" });
@@ -551,6 +551,48 @@ describe("Runs starts from the memory its address names", () => {
     await waitFor(() => expect(vi.mocked(listRunsPage).mock.calls.at(-1)?.[1]).toMatchObject({ q: "fix" }));
     expect(screen.queryByRole("button", { name: "fix the thing" })).toBeNull();
     expect(screen.getByRole("alert")).toHaveTextContent("its answer carries no coverage");
+  });
+
+  // Fails when a document's key is asked as a memory's, or the chip leaves the kind in the
+  // address, where the next key would be read under it.
+  it("a document's key is asked with its kind, and removing the chip drops both keys", async () => {
+    const kinds = () => vi.mocked(listRunsPage).mock.calls.map(([, opts]) => [opts?.servedKey, opts?.servedKind]);
+    show(`${HOME}&served_key=docs%3A%2F%2Frunbook&served_kind=document`);
+    await screen.findByRole("button", { name: "fix the thing" });
+    expect(kinds()).toEqual([["docs://runbook", "document"]]);
+    // The chip names the key, not its kind.
+    expect(screen.getByText("Served: docs://runbook")).toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: "Stop filtering by docs://runbook" }));
+    await waitFor(() => expect(kinds().at(-1)).toEqual(["", "memory"]));
+    expect(address()).toBe(HOME);
+    // A move of the kind alone is a move: the same name as a skill is another list.
+    act(() => useStore.getState().navigate("runs", { query: { served_key: "deploy-notes", served_kind: "document" } }));
+    await waitFor(() => expect(kinds().at(-1)).toEqual(["deploy-notes", "document"]));
+    act(() => useStore.getState().navigate("runs", { query: { served_key: "deploy-notes", served_kind: "skill" } }));
+    await waitFor(() => expect(kinds().at(-1)).toEqual(["deploy-notes", "skill"]));
+  });
+
+  // Fails when a kind the build does not know is sent, which the server refuses, or a kind
+  // with no key filters the list.
+  it("a kind the page does not know is read as a memory", async () => {
+    const kinds = () => vi.mocked(listRunsPage).mock.calls.map(([, opts]) => [opts?.servedKey, opts?.servedKind]);
+    show(`${HOME}&served_key=deploy%2Fwindow&served_kind=procedure`);
+    await screen.findByRole("button", { name: "fix the thing" });
+    expect(kinds()).toEqual([["deploy/window", "memory"]]);
+    cleanup();
+    vi.mocked(listRunsPage).mockClear();
+    show(`${HOME}&served_kind=document`);
+    await screen.findByRole("button", { name: "fix the thing" });
+    expect(kinds()).toEqual([["", "memory"]]);
+  });
+
+  // Fails when an answer with no coverage for a document's key is drawn as the runs that
+  // were served it: a server that does not read the key ignores its kind with it.
+  it("an answer with no coverage is not drawn for a document's key either", async () => {
+    vi.mocked(listRunsPage).mockImplementation(async () => ({ runs: [listed], total: 1, paged: true }));
+    show(`${HOME}&served_key=docs%3A%2F%2Frunbook&served_kind=document`);
+    expect(await screen.findByRole("alert")).toHaveTextContent("its answer carries no coverage");
+    expect(screen.queryByRole("button", { name: "fix the thing" })).toBeNull();
   });
 
   // Fails when a list that leaves out runs the memory was served to reads as the whole list.

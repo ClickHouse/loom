@@ -2807,6 +2807,7 @@ type CodeReviewBriefInput struct {
 	Store          *bool              `json:"store,omitempty"`
 	Open           *bool              `json:"open,omitempty"`
 	HistoryAtMerge *bool              `json:"history_at_merge,omitempty"`
+	Order          *string            `json:"order,omitempty"`
 }
 
 // CodeReviewBriefOutput is the response from code.review_brief.
@@ -2837,6 +2838,7 @@ type CodeReviewBriefOutput struct {
 	Decisions      *map[string]bool                       `json:"decisions,omitempty"`
 	Sections       *map[string]map[string]json.RawMessage `json:"sections,omitempty"`
 	TraceRunID     *string                                `json:"trace_run_id,omitempty"`
+	Order          *string                                `json:"order,omitempty"`
 }
 
 // CodeScipIngestInput is the request to code.scip_ingest.

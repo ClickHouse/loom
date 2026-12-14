@@ -6,6 +6,7 @@ import {
   type CompareRevisionsSide,
   type CompareRevisionsValues,
   type MyNamespaceEntry,
+  type RevisionRunsKind,
   type RevisionRunsListedRun,
   type RevisionRunsResponse,
   type RevisionRunsRevision,
@@ -118,10 +119,25 @@ function signIn(rows: MyNamespaceEntry[] = []) {
   resetNamespaceRoleCache();
 }
 
-const show = (props: Partial<Parameters<typeof ServedRevisions>[0]> = {}) =>
+const show = (props: { kind?: RevisionRunsKind; itemKey?: string; note?: string; onAbsent?: () => void } = {}) =>
   render(<ServedRevisions namespace="team" kind="memory" itemKey="deploy_window" {...props} />);
 
 const table = () => screen.findByRole("table", { name: "Served revisions" });
+const CUT =
+  "The oldest served versions in this window were cut from this read. Choose a shorter window to see every revision in it.";
+const EARLIER = "Set an earlier end date to see older ones.";
+const moreButton = () => screen.queryByRole("button", { name: "Show more revisions" });
+/** `n` revisions, each with a version of its own, the highest first. None can be compared,
+ *  so a long table draws no checkbox column. */
+const many = (n: number) =>
+  Array.from({ length: n }, (_, i) => revision({ versions: [String(BigInt(V2) - BigInt(i))], comparable: false }));
+/** The local day `offset` days from today, as a date field holds it. */
+function localDay(offset: number): string {
+  const at = new Date();
+  at.setDate(at.getDate() + offset);
+  const two = (n: number) => String(n).padStart(2, "0");
+  return `${at.getFullYear()}-${two(at.getMonth() + 1)}-${two(at.getDate())}`;
+}
 /** The table's rows as text: the header, then two rows a revision. */
 const rowTexts = async () =>
   within(await table())
@@ -400,12 +416,12 @@ describe("ServedRevisions", () => {
     expect(screen.getByRole("group", { name: "Window" })).toBeVisible();
   });
 
-  // Fails when a cut list reads as the whole of it: the oldest versions left out, more
-  // revisions than rows, or the server's sentence on the reports it did not read.
-  it("says when the list was cut", async () => {
+  // Fails when a list with more revisions than rows reads as the whole of it, offers no way
+  // to the rest, or tells the person to shorten a window that a larger page reads in full.
+  it("says how many revisions the window holds beside the way to the rest", async () => {
     const REPORTS = "Only the newest 500 problem reports on this item were read.";
     getRevisionRuns.mockResolvedValue(
-      answer([revision(), revision({ versions: [V1] })], {
+      answer(many(10), {
         truncated: true,
         revisions_total: 14,
         reports_truncated: true,
@@ -414,14 +430,135 @@ describe("ServedRevisions", () => {
     );
     show();
     await table();
-    expect(
-      screen.getByText(
-        "The oldest served versions in this window were cut from this read. Choose a shorter window to see every revision in it.",
-      ),
-    ).toBeVisible();
-    expect(screen.getByText("Showing the 2 most recently served of 14 revisions.")).toBeVisible();
+    expect(screen.getByText("Showing the 10 most recently served of 14 revisions.")).toBeVisible();
+    expect(moreButton()).toBeVisible();
+    expect(screen.queryByText(CUT)).toBeNull();
     expect(screen.getByText(new RegExp(`${REPORTS}$`))).toBeVisible();
+    expect(sent(0).limit).toBe(10);
   });
+
+  // Fails when the cut the server made before it counted, which no larger page reaches
+  // past, is not said, or is said with a button that reads nothing more.
+  it("says when the oldest served versions were cut from the read", async () => {
+    getRevisionRuns.mockResolvedValue(
+      answer([revision(), revision({ versions: [V1] })], { truncated: true, revisions_total: null }),
+    );
+    show();
+    await table();
+    expect(screen.getByText(CUT)).toBeVisible();
+    expect(screen.queryByText(/most recently served of/)).toBeNull();
+    expect(moreButton()).toBeNull();
+  });
+
+  // Fails when a press reads the same page again, blanks the rows while it reads, leaves
+  // the button once no larger page can be asked, or drops the focus with it.
+  it("Show more revisions asks for ten more, keeps the rows while it reads, and leaves at fifty with focus on the first row added", async () => {
+    getRevisionRuns.mockImplementation(async (_id, item) => answer(many(item.limit), { revisions_total: 60 }));
+    show();
+    await table();
+    for (const limit of [20, 30, 40]) {
+      fireEvent.click(must(moreButton(), "Show more revisions"));
+      await waitFor(() => expect(screen.getAllByRole("rowheader")).toHaveLength(limit));
+      expect(moreButton()).not.toHaveAttribute("aria-busy");
+    }
+    // The press that asks for the op's largest page, held while it reads.
+    let land: (a: RevisionRunsResponse) => void = () => {};
+    getRevisionRuns.mockReturnValueOnce(
+      new Promise((resolve) => {
+        land = resolve;
+      }),
+    );
+    const button = must(moreButton(), "Show more revisions");
+    button.focus();
+    fireEvent.click(button);
+    await waitFor(() => expect(getRevisionRuns).toHaveBeenCalledTimes(5));
+    expect(getRevisionRuns.mock.calls.map(([, item]) => item.limit)).toEqual([10, 20, 30, 40, 50]);
+    // The rows stay under a busy button: no loading line stands in their place, and
+    // nothing is said of a page that has not answered.
+    expect(screen.getAllByRole("rowheader")).toHaveLength(40);
+    expect(moreButton()).toHaveAttribute("aria-busy", "true");
+    expect(moreButton()).toHaveFocus();
+    expect(screen.queryByText("Loading served revisions")).toBeNull();
+    expect(screen.queryByText(EARLIER)).toBeNull();
+    land(answer(many(50), { revisions_total: 60 }));
+    await waitFor(() => expect(screen.getAllByRole("rowheader")).toHaveLength(50));
+    // The op lists no more than fifty: the button leaves, and the first row it added holds the focus.
+    expect(moreButton()).toBeNull();
+    expect(screen.getAllByRole("rowheader")[40]).toHaveFocus();
+    // A new window starts again from the first page.
+    fireEvent.click(within(screen.getByRole("group", { name: "Window" })).getByRole("button", { name: "7 days" }));
+    await waitFor(() => expect(sent(5).limit).toBe(10));
+    // Five reads draw 150 revisions between them.
+  }, 20_000);
+
+  // Fails when a page of unknown total that came back full offers no more, or a failed
+  // larger page leaves the rows of the last one, or the focus on the page.
+  it("a full page with no total offers more, and a failed larger page is the failed state with focus on Try again", async () => {
+    getRevisionRuns.mockResolvedValueOnce(answer(many(10), { revisions_total: null, truncated: true }));
+    show();
+    await table();
+    expect(screen.queryByText(/most recently served of/)).toBeNull();
+    getRevisionRuns.mockRejectedValueOnce(refusal(500, "the store did not answer"));
+    const button = must(moreButton(), "Show more revisions");
+    button.focus();
+    fireEvent.click(button);
+    expect((await screen.findByRole("alert")).textContent).toMatch(/^Couldn't load served revisions: /);
+    expect(screen.queryByRole("table")).toBeNull();
+    expect(screen.getByRole("button", { name: "Try again" })).toHaveFocus();
+    // A refusal of the read as asked offers no second try: the window is what there is to change.
+    cleanup();
+    getRevisionRuns.mockReset();
+    getRevisionRuns.mockResolvedValueOnce(answer(many(10), { revisions_total: 14 }));
+    show();
+    await table();
+    getRevisionRuns.mockRejectedValueOnce(refusal(422, "narrow it (a shorter window)"));
+    const again = must(moreButton(), "Show more revisions");
+    again.focus();
+    fireEvent.click(again);
+    await screen.findByRole("alert");
+    expect(
+      within(screen.getByRole("group", { name: "Window" })).getByRole("button", { name: "30 days" }),
+    ).toHaveFocus();
+  });
+
+  // Fails when the largest page with more left offers no way to the older revisions, when
+  // the date does not move the window, when the window changes its length with it, or when
+  // a day that is no date starts the list again from its first ten.
+  it("at fifty with more left it says to set an earlier end date, and the date sends until and a since one window before it", async () => {
+    getRevisionRuns.mockImplementation(async (_id, item) => answer(many(item.limit), { revisions_total: 60 }));
+    show();
+    await table();
+    expect(screen.queryByLabelText("Served before")).toBeNull();
+    for (const limit of [20, 30, 40, 50]) {
+      fireEvent.click(must(moreButton(), "Show more revisions"));
+      await waitFor(() => expect(screen.getAllByRole("rowheader")).toHaveLength(limit));
+    }
+    expect(screen.getByText("Showing the 50 most recently served of 60 revisions.")).toBeVisible();
+    expect(screen.getByText(EARLIER)).toBeVisible();
+    const field = screen.getByLabelText("Served before");
+    expect(field).toHaveAttribute("max", localDay(0));
+    // A later day than today is no date: nothing is read and the fifty rows stay.
+    fireEvent.change(field, { target: { value: localDay(1) } });
+    expect(getRevisionRuns).toHaveBeenCalledTimes(5);
+    expect(screen.getAllByRole("rowheader")).toHaveLength(50);
+    expect(moreButton()).toBeNull();
+    // An empty record under the date: the server's statement names the window it read.
+    const STATEMENT = "The record holds no read of this memory in the window asked.";
+    getRevisionRuns.mockResolvedValue(answer([], { found: false, statement: STATEMENT }));
+    fireEvent.change(field, { target: { value: localDay(-5) } });
+    expect(await screen.findByText(STATEMENT)).toBeVisible();
+    const read = sent(5);
+    const [year, month, date] = localDay(-5).split("-").map(Number);
+    const until = new Date(year, month - 1, date).toISOString();
+    expect(read.until).toBe(until);
+    expect(read.since).toBe(new Date(new Date(until).getTime() - 30 * DAY_MS).toISOString());
+    expect(read.limit).toBe(10);
+    expect(screen.queryByText(/No served read recorded/)).toBeNull();
+    // The field stays, so the date that led to an empty window can be changed.
+    expect(screen.getByLabelText("Served before")).toHaveValue(localDay(-5));
+    expect(screen.queryByText(EARLIER)).toBeNull();
+    // Five reads draw 150 revisions between them.
+  }, 20_000);
 
   // Fails when an empty record draws a table, or the line names another window than the one chosen.
   it("says no served read was recorded in the chosen window", async () => {
@@ -487,6 +624,195 @@ describe("ServedRevisions", () => {
     show();
     expect(await screen.findByText(/^Needs viewer on team/)).toBeVisible();
     expect(getRevisionRuns).not.toHaveBeenCalled();
+  });
+});
+
+// The panel opened by a problem report: the read names the report, the server finds the item,
+// and the revision the report names and the one that resolved it are marked.
+describe("ServedRevisions opened by a report", () => {
+  const REPORT = "0123456789abcdef0123456789abcdef";
+  const report = (over: Partial<NonNullable<RevisionRunsResponse["report"]>> = {}) => ({
+    report_id: REPORT,
+    state: "resolved",
+    target_version: "3",
+    resolution_revision: "4",
+    ...over,
+  });
+  const document = (revisions: RevisionRunsRevision[], over: Partial<RevisionRunsResponse> = {}) =>
+    answer(revisions, { kind: "document", key: "docs://runbook", report: report(), ...over });
+  const showReport = () => render(<ServedRevisions namespace="team" reportId={REPORT} />);
+  /** The words of the badges in the row header that names `versions`. */
+  const badges = (versions: string) => {
+    const header = must(
+      screen.getAllByRole("rowheader").find((cell) => cell.textContent?.startsWith(versions)),
+      `row ${versions}`,
+    );
+    return ["Reported", "Resolved here"].filter((word) => within(header).queryByText(word) !== null);
+  };
+
+  beforeEach(() => {
+    vi.clearAllMocks();
+    localStorage.clear();
+    signIn();
+  });
+  afterEach(() => {
+    cleanup();
+    useStore.setState({ identity: null, myNamespaces: null, whoami: null });
+  });
+
+  // Fails when the read names a kind or a key beside the report (the server refuses it),
+  // when the table is drawn as a memory's, or when a row the answer ties to the report
+  // carries no mark.
+  it("opened by a report it sends report_id, and marks the reported and the resolving revision", async () => {
+    getRevisionRuns.mockResolvedValue(
+      document([
+        revision({
+          versions: ["4"],
+          written_at: null,
+          reports: { open: 0, closed: 0, ids: [] },
+          resolved_reports: [REPORT],
+        }),
+        revision({
+          versions: ["7"],
+          written_at: null,
+          reports: { open: 0, closed: 1, ids: [REPORT] },
+          resolved_reports: [],
+        }),
+      ]),
+    );
+    showReport();
+    const rows = within(await table()).getAllByRole("row");
+    expect(sent(0)).toEqual({ reportId: REPORT, since: expect.any(String), limit: 10, runNamespaces: [] });
+    // The columns are the answer's kind: a document has no Written and no Reliance.
+    expect(rows[0].textContent).toBe("CompareVersionsFirst servedLast servedRunsGradesReaders");
+    // The ids tie the rows, whatever the versions say.
+    expect(badges("7")).toEqual(["Reported"]);
+    expect(badges("4")).toEqual(["Resolved here"]);
+    // The reported revision starts unfolded.
+    expect(screen.getByRole("button", { name: "7" })).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("button", { name: "4" })).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByLabelText("Served before")).toBeNull();
+    cleanup();
+
+    // A reader the server sends no report ids: the one row that holds each version.
+    getRevisionRuns.mockResolvedValue(
+      document([revision({ versions: ["4"], written_at: null }), revision({ versions: ["3"], written_at: null })]),
+    );
+    showReport();
+    await table();
+    expect(badges("3")).toEqual(["Reported"]);
+    expect(badges("4")).toEqual(["Resolved here"]);
+  });
+
+  // Fails when a version that does not name one row marks a row: the server ties a report
+  // by content too, and a guess would mark the wrong revision.
+  it("a version two rows hold marks neither", async () => {
+    getRevisionRuns.mockResolvedValue(
+      document(
+        [revision({ versions: ["3", "4"], written_at: null }), revision({ versions: ["3"], written_at: null })],
+        { report: report({ resolution_revision: "" }) },
+      ),
+    );
+    showReport();
+    await table();
+    expect(badges("3, 4")).toEqual([]);
+    expect(badges("3")).toEqual([]);
+  });
+
+  // Fails when a report older than the window opens a panel with no way to its revision.
+  it("a report whose version is not listed offers Served before", async () => {
+    getRevisionRuns.mockResolvedValue(
+      document([revision({ versions: ["4"], written_at: null })], { report: report({ target_version: "2" }) }),
+    );
+    showReport();
+    await table();
+    expect(badges("4")).toEqual(["Resolved here"]);
+    expect(screen.getByLabelText("Served before")).toBeVisible();
+    // The sentence is about a list at the op's bound, which this one is not.
+    expect(screen.queryByText(EARLIER)).toBeNull();
+  });
+
+  // Fails when a day after today moves the window: the op's window ends now at the latest.
+  it("a later day than today sends no until", async () => {
+    getRevisionRuns.mockResolvedValue(
+      document([revision({ versions: ["4"], written_at: null })], { report: report({ target_version: "2" }) }),
+    );
+    showReport();
+    await table();
+    fireEvent.change(screen.getByLabelText("Served before"), { target: { value: localDay(1) } });
+    fireEvent.change(screen.getByLabelText("Served before"), { target: { value: localDay(-1) } });
+    await waitFor(() => expect(getRevisionRuns).toHaveBeenCalledTimes(2));
+    // The later day read nothing: the one read after the first is the earlier day's.
+    expect(sent(0)).not.toHaveProperty("until");
+    expect(sent(1).until).toBeDefined();
+    fireEvent.change(screen.getByLabelText("Served before"), { target: { value: localDay(1) } });
+    await waitFor(() => expect(getRevisionRuns).toHaveBeenCalledTimes(3));
+    expect(sent(2)).not.toHaveProperty("until");
+  });
+
+  // Fails when a report with no item draws an empty table or the panel's own line about a
+  // window: the server's sentence is the whole answer.
+  it("a report that names no item shows the server's sentence and no table", async () => {
+    const SENTENCE = "This report names no item, so there is no revision to list.";
+    getRevisionRuns.mockResolvedValue(
+      answer([], {
+        found: false,
+        kind: "",
+        key: "",
+        report: report({ target_version: "", resolution_revision: "" }),
+        reason: "report_names_no_item",
+        statement: SENTENCE,
+      }),
+    );
+    showReport();
+    expect(await screen.findByText(SENTENCE)).toBeVisible();
+    expect(screen.queryByRole("table")).toBeNull();
+    expect(screen.queryByText(/No served read recorded/)).toBeNull();
+    expect(screen.queryByLabelText("Served before")).toBeNull();
+    // Fails when the panel says what a comparison needs where there is no item to compare.
+    expect(screen.queryByText(NEEDS_TWO)).toBeNull();
+  });
+
+  // Fails when Compare, the count of revisions or the way to more of them stands over rows
+  // the panel does not draw: an answer of a kind this build does not know lists no revision.
+  it("a report's item of a kind the panel does not know offers no comparison", async () => {
+    const SENTENCE = "The record holds reads of 14 revisions of this bundle.";
+    getRevisionRuns.mockResolvedValue(
+      answer([revision({ versions: ["4"] }), revision({ versions: ["3"] })], {
+        kind: "bundle",
+        revisions_total: 14,
+        report: report({ target_version: "", resolution_revision: "" }),
+        statement: SENTENCE,
+      }),
+    );
+    showReport();
+    expect(await screen.findByText(SENTENCE)).toBeVisible();
+    expect(screen.queryByRole("table")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Compare" })).toBeNull();
+    expect(screen.queryByText(NEEDS_TWO)).toBeNull();
+    expect(screen.queryByText(/most recently served of/)).toBeNull();
+    expect(moreButton()).toBeNull();
+  });
+
+  // Fails on a badge with no text, a date field with no label, or a focusable cell axe refuses.
+  it("passes the accessibility check with a report's badges and the date field", async () => {
+    const rows = [
+      revision({ versions: ["4"], written_at: null, resolved_reports: [REPORT] }),
+      revision({ versions: ["3"], written_at: null, reports: { open: 1, closed: 0, ids: [REPORT] } }),
+    ];
+    getRevisionRuns.mockResolvedValue(document(rows));
+    const marked = showReport();
+    await table();
+    expect(badges("3")).toEqual(["Reported"]);
+    expect(badges("4")).toEqual(["Resolved here"]);
+    expect(await axeViolations(marked.container)).toEqual([]);
+    cleanup();
+    // The reported version is not listed: the date field stands beside the window.
+    getRevisionRuns.mockResolvedValue(document(rows.slice(0, 1), { report: report({ target_version: "2" }) }));
+    const dated = showReport();
+    await table();
+    expect(screen.getByLabelText("Served before")).toBeVisible();
+    expect(await axeViolations(dated.container)).toEqual([]);
   });
 });
 

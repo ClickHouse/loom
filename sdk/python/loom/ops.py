@@ -7193,6 +7193,7 @@ PAST_TIME_OPS: dict[str, tuple[tuple[str, ...], str]] = {
 # field only a server that applied it sends ('': only `ignored_args` tells). A field
 # of each `entries` item is written `entries[].<name>`.
 APPLIED_FIELDS: dict[str, dict[str, str]] = {
+    "code.review_brief": {"order": ""},
     "code.repo.set_documents": {"auto_anchor_exclude": "", "auto_anchors": "", "body_marks": ""},
     "namespace.register": {
         "document_auto_anchors": "document_rules",
@@ -10295,6 +10296,7 @@ class CodeReviewBriefInput(TypedDict, total=False):
     store: NotRequired[bool]
     open: NotRequired[bool]
     history_at_merge: NotRequired[bool]
+    order: NotRequired[Literal["stored", "reading"]]
 
 
 class CodeReviewBriefBody(TypedDict, total=False):
@@ -10332,6 +10334,7 @@ class CodeReviewBriefBody(TypedDict, total=False):
     store: NotRequired[bool]
     open: NotRequired[bool]
     history_at_merge: NotRequired[bool]
+    order: NotRequired[Literal["stored", "reading"]]
 
 
 class CodeReviewBriefOutput(TypedDict, total=False):
@@ -10359,6 +10362,7 @@ class CodeReviewBriefOutput(TypedDict, total=False):
     decisions: NotRequired[dict[str, bool]]
     sections: NotRequired[dict[str, dict[str, Any]]]
     trace_run_id: NotRequired[str]
+    order: NotRequired[Literal["stored", "reading"]]
 
 
 class CodeScipIngestInput(TypedDict, total=False):

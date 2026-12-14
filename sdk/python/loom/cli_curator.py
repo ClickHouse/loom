@@ -1,6 +1,7 @@
 """`loom curator status`: what in a namespace needs a person, from `curator.status`.
 
   loom curator status --namespace support
+  loom curator status --namespace support --section flagged --section stale --limit 50
   loom curator status --namespace support --json
 
 Prints whether the curator's scheduled pass runs in the namespace, what it still needs
@@ -27,18 +28,36 @@ proposal's key, then how many proposals need a new opinion with one line each: w
 the text or the guide changed since the model read them, and the key; one line for the
 namespace's newest request for opinions, in any mode: its id, its state, how many of
 the proposals it names were answered and what its calls cost; and one line per
-drafted answer that waits for review: its key, whether
+drafted answer that waits for review: its id, its key, whether
 its question is still kept, or the id of the missing-knowledge report it answers, and
-whether its quotes stand in the document it cites. Under the proposals line it prints
-the proposals accepted and rejected in the last 7 and 30 days and how many decisions
+whether its quotes stand in the document it cites; `loom learnings show ID` prints a
+draft's text, its hash and the command that accepts it. Under the proposals line it
+prints the proposals accepted and rejected in the last 7 and 30 days and how many decisions
 people made against the model's opinion; with the drafts, those accepted, rejected and
 rewritten in the last 30 days. The
 last lines count the items under stewardship that wait, by state,
 and say which task inbox receives the weekly reminder, or that reminders are off or not
-posted, with the week and the status of the newest reminder. No fact's value, no
+posted. The newest reminder is a task: its line holds its week, its status, when it
+was posted and its task id. Under it are the command that reads it,
+`loom tasks show`, and, while it waits, the one that closes it,
+`loom tasks dismiss`. No fact's value, no
 question and no passage of a document is printed. `--json` prints the
 operation's answer, which holds each write's arguments and, for a drafted answer, its
 question and the passage it quotes. The caller is a namespace admin.
+
+`--section` computes and prints only the sections named: `proposals`, `flagged`,
+`stale`, `primer`, `pin`, `unpin`, `opinions`, `budget`, `stewardship` or `drafts`.
+Without it every section is computed. The lines on whether the curator runs, what it
+still needs and its newest pass are printed with every choice; the budget line needs
+the `budget` section.
+
+`--limit` is the most findings, reported documents and opinions a section lists,
+1 to 50, and 20 when it is not given. It does not cut the drafts. A list as long as
+the limit says that it shows the first of them and that there may be more; the
+opinions say how many there are when the answer also holds the `proposals` section.
+
+What the server did not apply or could not read is printed on standard error, after the
+report.
 
 `loom curator opinions`: ask the deployment's model about chosen pending proposals.
 
@@ -69,7 +88,31 @@ from typing import Any
 
 from loom.cli_apply import APPLY_HINT, add_apply_flags
 from loom.cli_declaration import agent_options
+from loom.cli_output import notes
 from loom.errors import LoomError
+
+# The sections `curator.status` computes, in the server's order: the names `--section`
+# takes.
+STATUS_SECTIONS = (
+    "proposals",
+    "flagged",
+    "stale",
+    "primer",
+    "pin",
+    "unpin",
+    "opinions",
+    "budget",
+    "stewardship",
+    "drafts",
+)
+# The entries a section lists when the call names no limit, and the most a call lists:
+# the operation's bounds.
+LIMIT_DEFAULT = 20
+LIMIT_MAX = 50
+# The time the curator's spend is counted over: the window of the daily cost cap.
+BUDGET_WINDOW = "over the current hour and the 24 before it"
+# The producer `loom learnings` reads the curator's drafted answers under.
+DRAFT_SOURCE_KIND = "curator_draft"
 
 # The sections in the order they are printed; `proposals` and `primer` are counts,
 # `opinions` lists the model's answers, `drafts` the drafted answers that wait for
@@ -176,7 +219,9 @@ The inbox receives the namespace's weekly reminder: a task that says how much in
 namespace waits for a person and which accounts should act. It is a task inbox the
 namespace owns, and everyone who reads that inbox reads the reminder. Naming the inbox
 turns the reminder on and `--off` turns it off. The reminder does not depend on the
-curator's mode or on the curator's scheduled pass being switched on.
+curator's mode or on the curator's scheduled pass being switched on. The reminder is a
+task: `loom curator status` prints its id, `loom tasks show` reads it and
+`loom tasks dismiss` closes it.
 
 Reads the namespace with `namespace.get` and prints the row it would send. With
 `--apply` it sends that row with `namespace.register`: the stored owner and tags and
@@ -203,6 +248,21 @@ def add_parser(sub: Any) -> None:
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     status.add_argument("--namespace", required=True, help="the namespace to report on")
+    status.add_argument(
+        "--section",
+        action="append",
+        dest="sections",
+        metavar="NAME",
+        choices=STATUS_SECTIONS,
+        help="compute and print only this section; repeat it for more (default: every section)",
+    )
+    status.add_argument(
+        "--limit",
+        type=int,
+        dest="limit",
+        metavar="N",
+        help="list at most N findings a section, 1 to 50 (default: the operation's 20)",
+    )
     status.add_argument("--json", action="store_true", help="print the operation's answer")
     _session_options(status)
     # The command as it was run (`loom curator status`, `python -m loom curator status`),
@@ -294,10 +354,22 @@ async def _session(args: argparse.Namespace, base_url: str | None) -> AsyncItera
         await agent.close()
 
 
+def _status_body(args: argparse.Namespace) -> dict[str, Any]:
+    """The `curator.status` inputs the flags name: the sections given, each once in the
+    order given, and the limit. A flag that was not given sends nothing, so the default
+    is the operation's."""
+    body: dict[str, Any] = {}
+    if args.sections:
+        body["sections"] = list(dict.fromkeys(args.sections))
+    if args.limit is not None:
+        body["limit"] = args.limit
+    return body
+
+
 async def status(args: argparse.Namespace, base_url: str | None) -> dict[str, Any]:
     """The `curator.status` answer for `--namespace`, with the stored session."""
     async with _session(args, base_url) as agent:
-        answer: dict[str, Any] = await agent.call("curator.status", {})
+        answer: dict[str, Any] = await agent.call("curator.status", _status_body(args))
         return answer
 
 
@@ -520,9 +592,10 @@ def _unmet(answer: Mapping[str, Any]) -> list[str]:
 
 
 def _budget(answer: Mapping[str, Any]) -> list[str]:
-    """The budget line of a namespace in `assist` mode: what the curator spent in 24
-    hours of its share of the namespace's daily cost cap, and what the namespace spent
-    of the cap. No line in another mode, which spends nothing on a model."""
+    """The budget line of a namespace in `assist` mode: what the curator spent over the
+    cap's window, the current hour and the 24 before it, of its share of the
+    namespace's daily cost cap, and what the namespace spent of the cap. No line in
+    another mode, which spends nothing on a model."""
     budget = answer.get("budget")
     if answer.get("mode") != "assist" or not isinstance(budget, Mapping):
         return []
@@ -533,12 +606,12 @@ def _budget(answer: Mapping[str, Any]) -> list[str]:
     own = float(budget.get("curator_spent_24h_usd") or 0.0)
     if cap <= 0:
         return [
-            f"budget: the curator spent ${own:.4f} of the namespace's ${spent:.4f} in 24 "
-            "hours; the namespace has no daily cost cap"
+            f"budget: the curator spent ${own:.4f} of the namespace's ${spent:.4f} "
+            f"{BUDGET_WINDOW}; the namespace has no daily cost cap"
         ]
     share = float(budget.get("curator_cap_usd") or 0.0)
     return [
-        f"budget: the curator spent ${own:.4f} of its ${share:.4f} share in 24 hours; "
+        f"budget: the curator spent ${own:.4f} of its ${share:.4f} share {BUDGET_WINDOW}; "
         f"the namespace ${spent:.4f} of its ${cap:.4f} daily cost cap"
     ]
 
@@ -677,11 +750,31 @@ def _opinion(item: Mapping[str, Any]) -> str:
 _EARLIER_GUIDE = {"reason": "evidence_changed", "title": "Guide changed since opinion"}
 
 
-def _opinions(section: Mapping[str, Any], proposals: object) -> list[str]:
+def _cut(listed: int, asked: int, total: int | None = None, what: str = "") -> list[str]:
+    """The line under a list the answer cut, or may have cut, at the limit `asked`: the
+    entries shown of the `total` the answer holds for the list, or without one that
+    there may be more than the `listed`, then how to list more. No line for a list
+    that holds its total, or without a total for one shorter than the limit."""
+    if total is None:
+        if listed < asked:
+            return []
+        head = f"showing the first {listed}{what}, and there may be more"
+    elif total <= listed:
+        return []
+    else:
+        head = f"showing the first {listed}{what} of {total}"
+    if asked < LIMIT_MAX:
+        return [f"  {head}; --limit N lists up to {LIMIT_MAX} a section"]
+    return [f"  {head}; {LIMIT_MAX} is the most a call lists"]
+
+
+def _opinions(section: Mapping[str, Any], proposals: object, asked: int) -> list[str]:
     """The model's reading of the pending proposals: one line a served verdict, then
     the proposals whose opinion is withheld, counted and one line each with why. The
-    count is the one the `proposals` section carries, else the entries listed. No write
-    applies an opinion, and a namespace with none prints no line."""
+    count is the one the `proposals` section carries, else the entries listed. Each
+    list cut at the limit `asked` says so, with the total the `proposals` section
+    carries for it. No write applies an opinion, and a namespace with none prints no
+    line."""
     items = [i for i in section.get("items") or [] if isinstance(i, Mapping)]
     served = [i for i in items if not i.get("earlier_guide")]
     withheld = [w for w in section.get("withheld") or [] if isinstance(w, Mapping)]
@@ -690,13 +783,21 @@ def _opinions(section: Mapping[str, Any], proposals: object) -> list[str]:
         for i in items
         if i.get("earlier_guide")
     ]
-    out = [f"opinions: {len(served)}", *map(_opinion, served)] if served else []
-    counted = proposals.get("opinion_withheld") if isinstance(proposals, Mapping) else None
+    counts = proposals if isinstance(proposals, Mapping) else {}
+    with_opinion, counted = counts.get("with_opinion"), counts.get("opinion_withheld")
+    # A server that marks an item `earlier_guide` counts it in `with_opinion`, and it is
+    # listed as withheld here: that answer's totals are of neither list.
+    totals = len(served) == len(items)
+    out: list[str] = []
+    if served:
+        total = with_opinion if totals and type(with_opinion) is int else None
+        out = [f"opinions: {len(served)}", *_cut(len(served), asked, total)]
+        out += map(_opinion, served)
     count = counted if type(counted) is int else len(withheld)
     if not count and not withheld:
         return out
-    listed = f", {len(withheld)} listed" if len(withheld) < count else ""
-    out.append(f"needs a new opinion: {count}{listed}")
+    out.append(f"needs a new opinion: {count}")
+    out += _cut(len(withheld), asked, counted if totals and type(counted) is int else None)
     out += [
         f"  {_line(w.get('title') or w.get('reason') or '')}: {_line(w.get('memory_key'))}"
         for w in withheld
@@ -742,13 +843,15 @@ def _drafts_decided(section: Mapping[str, Any], *, zeros: bool = True) -> list[s
     ]
 
 
-def _drafts(section: Mapping[str, Any]) -> list[str]:
+def _drafts(section: Mapping[str, Any], program: str, namespace: str) -> list[str]:
     """The drafted answers that wait for review, against the most that may, then the
     drafts decided in the last 30 days, then one line a
-    draft with its key, whether its question is still kept, or the report it answers,
-    and the verdict of the quote check, with the reason of one that is not `found`. A
+    draft with its id, its key, whether its question is still kept, or the report it
+    answers, and the verdict of the quote check, with the reason of one that is not
+    `found`; then the `program`'s commands that read one draft by its id and list them
+    all, when a line holds an id. A
     namespace with none that waits and none decided prints no line. The question and
-    the passage are left to `--json`."""
+    the passage are left to `--json`, the text and its hash to the command named."""
     items = [i for i in section.get("items") or [] if isinstance(i, Mapping)]
     waiting = _count(section.get("open"))
     if not waiting and not items and not _drafts_decided(section, zeros=False):
@@ -757,6 +860,7 @@ def _drafts(section: Mapping[str, Any]) -> list[str]:
         f"drafts: {waiting} of {_count(section.get('cap'))} waiting for review",
         *_drafts_decided(section),
     ]
+    pointed = False
     for item in items:
         evidence = item.get("evidence")
         checked = evidence if isinstance(evidence, Mapping) else {}
@@ -766,10 +870,19 @@ def _drafts(section: Mapping[str, Any]) -> list[str]:
             if item.get("report_id")
             else f"question {_line(item.get('question_state') or 'unknown')}"
         )
+        candidate = item.get("candidate_id")
+        pointed = pointed or bool(candidate)
         out.append(
-            f"  {_line(item.get('memory_key'))}: {asked}, evidence "
+            f"  {f'{_line(candidate)}  ' if candidate else ''}"
+            f"{_line(item.get('memory_key'))}: {asked}, evidence "
             f"{_line(checked.get('verdict') or 'unchecked')}{reason}"
         )
+    if pointed:
+        scope = f"--namespace {namespace} --source-kind {DRAFT_SOURCE_KIND}"
+        out += [
+            f"  read one with `{program} learnings show ID {scope}`",
+            f"  list them with `{program} learnings list {scope}`",
+        ]
     return out
 
 
@@ -874,9 +987,10 @@ def _age_days(at: object, now: datetime) -> int | None:
     return None if filed is None else max((now - filed).days, 0)
 
 
-def _reports(reports: object, now: datetime) -> list[str]:
+def _reports(reports: object, now: datetime, asked: int) -> list[str]:
     """The lines of the namespace's open problem reports, under the flagged facts: one
-    per reported document, then the open reports by kind with the age of the oldest in
+    per reported document, with the cut line when they are as many as the limit
+    `asked`, then the open reports by kind with the age of the oldest in
     whole days at `now`, then how many reported items are not listed. With more reported
     items than the server lists, the counts line says so. Reports that were not read
     print the code and no number. No line for a server that sends no reports, and none
@@ -898,6 +1012,7 @@ def _reports(reports: object, now: datetime) -> list[str]:
         f"(report {_line(d.get('ref'))})"
         for d in documents
     ]
+    out += _cut(len(documents), asked, what=" reported documents")
     said = f"reports: {incorrect} incorrect, {outdated} outdated, {missing} missing knowledge"
     age = _age_days(reports.get("oldest_at"), now)
     if age is not None:
@@ -930,10 +1045,19 @@ def _count(value: object) -> int:
     return int(value) if isinstance(value, int | float) else 0
 
 
-def _stewardship(section: Mapping[str, Any]) -> list[str]:
+def _program(command: str) -> str:
+    """The program `command` was run as: `command` less its last two words, the
+    family and the action."""
+    return " ".join(command.split(" ")[:-2])
+
+
+def _stewardship(section: Mapping[str, Any], program: str, namespace: str) -> list[str]:
     """The stewardship lines: the items that wait by state, `current` left out, then the
     items nobody can act on; the reminder's inbox, or that reminders are off or not
-    posted; and the newest reminder. A section that was not computed says why: with
+    posted; and the newest reminder: its week and status, when it was posted and its
+    task's id, then the `program`'s command that reads the task and, while the reminder
+    waits, the one that closes it. No command for a task in an inbox the namespace does
+    not own. A section that was not computed says why: with
     `too_large` the reminder lines follow, with any other code nothing does."""
     code = section.get("unavailable")
     if code:
@@ -959,19 +1083,62 @@ def _stewardship(section: Mapping[str, Any]) -> list[str]:
         out.append("reminders: not posted, the inbox is not this namespace's")
     last = section.get("last_reminder")
     if isinstance(last, Mapping):
-        out.append(f"  last reminder: {_line(last.get('week'))}, {_line(last.get('status'))}")
+        task = last.get("task_id")
+        said = f"  last reminder: {_line(last.get('week'))}, {_line(last.get('status'))}"
+        said += f", posted {_line(last['created_at'])}" if last.get("created_at") else ""
+        out.append(said + (f", task {_line(task)}" if task else ""))
+        if task and section.get("inbox_ok"):
+            named = f"{_line(task)} --namespace {namespace}"
+            out.append(f"  read it with `{program} tasks show {named}`")
+            if last.get("status") == "blocked":
+                # A reminder waits `blocked` on a person: no claim takes it.
+                out.append(f"  close it with `{program} tasks dismiss {named} --reason TEXT`")
     return out
 
 
+def _findings(
+    name: str, section: Mapping[str, Any], asked: int, at: datetime
+) -> tuple[int, list[str]]:
+    """A section that lists findings: how many it lists, and its lines. The section's
+    line with what it says of itself, the cut line when the findings are as many as
+    the limit `asked`, one line a finding, and under the flagged facts the open
+    reports."""
+    items = [i for i in section.get("items") or [] if isinstance(i, Mapping)]
+    # What a listed section leaves out, in the server's words.
+    partial = f" ({_titled(section['partial'])})" if section.get("partial") else ""
+    out = [f"{name}: {len(items)}{partial}"]
+    if section.get("citing_unavailable"):
+        # The stale section lists its other facts and none for its cited document.
+        code = _line(section["citing_unavailable"])
+        out.append(f"  facts that cite a document: not computed ({code})")
+    if name == "flagged" and section.get("corrections_unavailable"):
+        # No row then names a correction, which is not a fact with none.
+        out.append("  prepared corrections: not read")
+    out += _cut(len(items), asked)
+    out += [_finding(i) for i in items]
+    out += _reports(section.get("reports"), at, asked) if name == "flagged" else []
+    return len(items), out
+
+
 def render(
-    answer: Mapping[str, Any], command: str, namespace: str, *, now: datetime | None = None
+    answer: Mapping[str, Any],
+    command: str,
+    namespace: str,
+    *,
+    now: datetime | None = None,
+    sections: Sequence[str] = (),
+    limit: int | None = None,
 ) -> str:
     """The report as lines: the state and the newest pass, then each section the
     answer holds with its findings. `now` is the time the oldest open report's age is
     counted to, and the one the reach of the stored opinions is compared with: this
-    machine's clock in UTC unless given."""
+    machine's clock in UTC unless given. `sections` and `limit` are what the call
+    sent, for the last line's command; a list as long as the limit, the operation's
+    default when none was sent, says that it may be cut."""
     out = _state(answer)
     at = now or datetime.now(UTC)
+    asked = LIMIT_DEFAULT if limit is None else limit
+    program = _program(command)
     listed = 0
     for name in _SECTIONS:
         section = answer.get(name)
@@ -981,13 +1148,13 @@ def render(
             out += _primer(section)
             continue
         if name == "stewardship":
-            out += _stewardship(section)
+            out += _stewardship(section, program, namespace)
             continue
         if section.get("unavailable"):
             out.append(f"{name}: not computed ({_line(section['unavailable'])})")
             # The open reports are served with a flagged section that lists nothing, and
             # the newest request with opinions that were not computed.
-            out += _reports(section.get("reports"), at) if name == "flagged" else []
+            out += _reports(section.get("reports"), at, asked) if name == "flagged" else []
             out += _request(section) if name == "opinions" else []
             # The decided drafts are counted apart from the drafts that wait. Counts
             # of 0 are not printed here: a failed read of them sends zeros too.
@@ -997,40 +1164,50 @@ def render(
             out += _proposals(section, at)
             continue
         if name == "drafts":
-            out += _drafts(section)
+            out += _drafts(section, program, namespace)
             continue
         if name == "opinions":
-            out += _opinions(section, answer.get("proposals")) + _request(section)
+            out += _opinions(section, answer.get("proposals"), asked) + _request(section)
             continue
-        items = [i for i in section.get("items") or [] if isinstance(i, Mapping)]
-        # What a listed section leaves out, in the server's words.
-        partial = f" ({_titled(section['partial'])})" if section.get("partial") else ""
-        out.append(f"{name}: {len(items)}{partial}")
-        if section.get("citing_unavailable"):
-            # The stale section lists its other facts and none for its cited document.
-            code = _line(section["citing_unavailable"])
-            out.append(f"  facts that cite a document: not computed ({code})")
-        if name == "flagged" and section.get("corrections_unavailable"):
-            # No row then names a correction, which is not a fact with none.
-            out.append("  prepared corrections: not read")
-        out += [_finding(i) for i in items]
-        out += _reports(section.get("reports"), at) if name == "flagged" else []
-        listed += len(items)
+        count, lines = _findings(name, section, asked, at)
+        out += lines
+        listed += count
     if listed:
-        out.append(f"`{command} --namespace {namespace} --json` prints each write's arguments.")
+        # The command that prints the answer this report was made from.
+        flags = "".join(f" --section {name}" for name in sections)
+        flags += "" if limit is None else f" --limit {limit}"
+        out.append(
+            f"`{command} --namespace {namespace}{flags} --json` prints each write's arguments."
+        )
     return "\n".join(out)
 
 
 def run(args: argparse.Namespace, base_url: str | None) -> int:
-    """Run `loom curator <action>`: prints its text; a request that fails raises, as
-    every command's does."""
-    print(_printed(args, base_url))
+    """Run `loom curator <action>`: prints its text, and after the report of `status`,
+    on standard error, what the answer says the server did not apply or could not
+    read; a request that fails raises, as every command's does."""
+    if args.action != "status":
+        print(_printed(args, base_url))
+        return 0
+    import asyncio
+
+    answer = asyncio.run(status(args, base_url))
+    if args.json:
+        # The answer holds its own notes.
+        print(json.dumps(answer, indent=2, default=str))
+        return 0
+    sections = _status_body(args).get("sections", ())
+    print(render(answer, args.command, args.namespace, sections=sections, limit=args.limit))
+    # After the report, and on standard error: a script reads the report alone.
+    sys.stdout.flush()
+    for note in notes(answer):
+        print(note, file=sys.stderr)
     return 0
 
 
 def _printed(args: argparse.Namespace, base_url: str | None) -> str:
-    """What `loom curator status`, `loom curator opinions`, `loom curator mode` and
-    `loom curator reminders` print."""
+    """What `loom curator opinions`, `loom curator reminders` and `loom curator mode`
+    print."""
     import asyncio
 
     if args.action == "opinions":
@@ -1050,11 +1227,6 @@ def _printed(args: argparse.Namespace, base_url: str | None) -> str:
         else:
             said = f"sent: reminders go to inbox {_line(args.inbox)}"
         return f"{json.dumps(row, indent=2)}\n{said}"
-    if args.action == "mode":
-        row = asyncio.run(set_mode(args, base_url))
-        said = APPLY_HINT if args.dry_run else f"sent: the curator mode is {args.mode}"
-        return f"{json.dumps(row, indent=2)}\n{said}"
-    answer = asyncio.run(status(args, base_url))
-    if args.json:
-        return json.dumps(answer, indent=2, default=str)
-    return render(answer, args.command, args.namespace)
+    row = asyncio.run(set_mode(args, base_url))
+    said = APPLY_HINT if args.dry_run else f"sent: the curator mode is {args.mode}"
+    return f"{json.dumps(row, indent=2)}\n{said}"
