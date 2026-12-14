@@ -3217,21 +3217,21 @@ _PROFILE_REVISIONS = (
 # Every statement of `redact` binds a prefix of one layout: $1 org, $2 namespace, $3
 # user_id, $4 memory_id, $5 agent, $6 session_id, $7 memory_key, $8 version, $9 the
 # copies, $10 the redaction's time, $11 its reason.
-def _redacted_in(*, journal: bool, scrubbed_too: bool = False) -> str:
+def _redacted_in(
+    f: Mapping[str, str], p: Mapping[str, str], *, row: str = "row", scrubbed_too: bool = False
+) -> str:
     """The redacted version of the key and the later versions of the key that copy its
     text (`$9`, `redaction_lineage.later_copies`), and the user's profile versions folded
-    from the memory: the rows `redaction._REDACTED_ROWS` chooses, in the heads or in the
-    journal (`journal`). The named version takes the latest call's time and reason; a copy
-    or a profile version already scrubbed keeps its first, and is left out unless
-    `scrubbed_too` (a retry waits out its publishers all the same). One redacted with its
-    rejection reason left, as a build one release behind leaves it, is not scrubbed yet
-    (`redaction._UNSCRUBBED`)."""
-    f = _JOURNAL_FIELDS if journal else _HEAD_FIELDS
-    p = _PROFILE_JOURNAL_FIELDS if journal else _HEAD_FIELDS
+    from the memory: the rows `redaction._REDACTED_ROWS` chooses, in the table whose
+    fields are `f` (the key arm) and `p` (the profile arm) and whose stored row is `row`.
+    The named version takes the latest call's time and reason; a copy or a profile version
+    already scrubbed keeps its first, and is left out unless `scrubbed_too` (a retry waits
+    out its publishers all the same). One redacted with its rejection reason left, as a
+    build one release behind leaves it, is not scrubbed yet (`redaction._UNSCRUBBED`)."""
     key = (
         f"user_id = $3 AND {f['agent']} = $5 AND {f['session_id']} = $6 AND {f['memory_key']} = $7"
     )
-    reason_left = "row->>'rejection_reason' <> ''"
+    reason_left = f"{row}->>'rejection_reason' <> ''"
     unscrubbed = "" if scrubbed_too else f" AND ({f['redacted_at']} IS NULL OR {reason_left})"
     profile_unscrubbed = (
         "" if scrubbed_too else f" AND ({p['redacted_at']} IS NULL OR {reason_left})"
@@ -3243,9 +3243,19 @@ def _redacted_in(*, journal: bool, scrubbed_too: bool = False) -> str:
     )
 
 
-_REDACTED_HEADS = _redacted_in(journal=False)
-_REDACTED = _redacted_in(journal=True)
-_REDACTED_EVER = _redacted_in(journal=True, scrubbed_too=True)
+_REDACTED_HEADS = _redacted_in(_HEAD_FIELDS, _HEAD_FIELDS)
+_REDACTED = _redacted_in(_JOURNAL_FIELDS, _PROFILE_JOURNAL_FIELDS)
+_REDACTED_EVER = _redacted_in(_JOURNAL_FIELDS, _PROFILE_JOURNAL_FIELDS, scrubbed_too=True)
+# `loom.memory_journal`'s rows: typed key columns, the rest in its payload's row.
+_PAYLOAD_ROW = "(payload->'row')"
+_PAYLOAD_FIELDS = {
+    **_HEAD_FIELDS,
+    **{f: f"{_PAYLOAD_ROW}->>'{f}'" for f in ("memory_type", "source_trace", "redacted_at")},
+}
+_REDACTED_PAYLOADS = _redacted_in(_PAYLOAD_FIELDS, _PAYLOAD_FIELDS, row=_PAYLOAD_ROW)
+_REDACTED_PAYLOADS_EVER = _redacted_in(
+    _PAYLOAD_FIELDS, _PAYLOAD_FIELDS, row=_PAYLOAD_ROW, scrubbed_too=True
+)
 # The cleared value of each column the ClickHouse scrub clears (`redaction._MEMORY_SCRUB`).
 _SCRUB_VALUES = {
     "value": f"'{REDACTED_VALUE}'",
@@ -3255,11 +3265,20 @@ _SCRUB_VALUES = {
     "entities": "'[]'::jsonb",
     "concepts": "'[]'::jsonb",
 }
-_SCRUBBED = (
-    "row || jsonb_build_object("
-    + "".join(f"'{col}', {value}, " for col, value in _SCRUB_VALUES.items())
-    + "'redacted_at', $10::text, 'redaction_reason', $11::text)"
-)
+
+
+def _scrubbed_row(row: str) -> str:
+    """`row` with the columns the ClickHouse scrub clears cleared, and the redaction's
+    time and reason ($10, $11)."""
+    return (
+        f"{row} || jsonb_build_object("
+        + "".join(f"'{col}', {value}, " for col, value in _SCRUB_VALUES.items())
+        + "'redacted_at', $10::text, 'redaction_reason', $11::text)"
+    )
+
+
+_SCRUBBED = _scrubbed_row("row")
+_SCRUBBED_PAYLOAD = f"jsonb_set(payload, '{{row}}', {_scrubbed_row(_PAYLOAD_ROW)})"
 
 
 async def redact(
@@ -3271,13 +3290,14 @@ async def redact(
     reason_blob: str,
     head: tuple[str, int] | None,
 ) -> tuple[list[float], list[int]]:
-    """`memory.redact` on the authority: the same rows' text, in the heads and in the
-    revision journal, in one transaction. `key` is the redacted version's key and `head`
-    the (memory_id, version) of its live head the caller checked, None for none: a head
-    written or restored there since answers 503, and the retry checks it again. Returns
-    the seconds left on the leases of the scrubbed revisions' deliveries, whose holders
-    may still be sending the old text (`pg.wait_out`), and the later copies of the version
-    on the key, redacted now or before."""
+    """`memory.redact` on the authority: the same rows' text, in the heads, the revision
+    journal and `loom.memory_journal`, and their staged vectors, in one transaction. `key`
+    is the redacted version's key and `head` the (memory_id, version) of its live head the
+    caller checked, None for none: a head written or restored there since answers 503, and
+    the retry checks it again. Returns the seconds left on the leases of the scrubbed
+    revisions' deliveries, whose holders may still be sending the old text
+    (`pg.wait_out`), and the later copies of the version on the key, redacted now or
+    before."""
     org, namespace, agent, user_id, session_id, memory_key = key
     mid = UUID(str(memory_id))
     checked = None if head is None else (UUID(str(head[0])), int(head[1]))
@@ -3354,6 +3374,22 @@ async def redact(
             f"UPDATE loom.memory_revisions SET row = {_SCRUBBED}, redacted_at = $10, "
             f"redaction_reason = $11 WHERE {_REDACTED}",
             *args,
+        )
+        # The same rows in the journal, so a later send of one publishes the scrubbed text,
+        # and every staged vector of a version it scrubs, now or before: a send never
+        # publishes vectors of the redacted text.
+        await conn.execute(
+            f"UPDATE loom.memory_journal SET payload = {_SCRUBBED_PAYLOAD} "
+            f"WHERE {_REDACTED_PAYLOADS}",
+            *args,
+        )
+        await conn.execute(
+            "DELETE FROM loom.memory_vector_stage WHERE org = $1 AND namespace = $2 "
+            "AND (memory_id, version) IN ("
+            f"SELECT memory_id, version FROM loom.memory_revisions WHERE {_REDACTED_EVER} "
+            "UNION ALL SELECT memory_id, version FROM loom.memory_journal "
+            f"WHERE {_REDACTED_PAYLOADS_EVER})",
+            *redacted_args,
         )
     return [float(r["left_s"]) for r in leases], copies
 

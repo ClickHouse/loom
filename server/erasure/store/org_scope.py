@@ -142,6 +142,16 @@ PG_ORG_BATCHES: tuple[Batch, ...] = (
     ),
     Batch("loom.memory_usage_counters", (("namespace", "text"), ("memory_id", "uuid"))),
     Batch(
+        "loom.memory_journal",
+        (("namespace", "text"), ("seq", "bigint"), ("committed_at", "timestamptz")),
+    ),
+    Batch("loom.memory_journal_floor", (("namespace", "text"),)),
+    Batch(
+        "loom.memory_vector_stage",
+        (("namespace", "text"), ("memory_id", "uuid"), ("version", "bigint")),
+    ),
+    Batch("loom.memory_redactions", (("memory_id", "uuid"), ("version", "bigint"))),
+    Batch(
         "loom.knowledge_deliveries",
         (("namespace", "text"), ("source_uri", "text"), ("version", "bigint")),
         leased=True,

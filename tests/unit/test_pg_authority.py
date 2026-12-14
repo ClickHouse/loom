@@ -333,7 +333,9 @@ def test_a_named_users_peers_keep_only_its_rows_and_every_pinned_one() -> None:
 def test_every_postgres_table_is_classified_for_erasure() -> None:
     tables: set[str] = set()
     for f in PG_MIGRATIONS_DIR.glob("*.sql"):
-        tables |= set(re.findall(r"CREATE TABLE IF NOT EXISTS (loom\.\w+)", f.read_text()))
+        tables |= set(
+            re.findall(r"CREATE (?:UNLOGGED )?TABLE IF NOT EXISTS (loom\.\w+)", f.read_text())
+        )
     tables.add("loom.pg_migrations")  # the runner's ledger
     census = {t.removeprefix("pg:") for t in PG_CENSUS}
     assert tables == census | set(PG_NO_MEMORY_CONTENT)
