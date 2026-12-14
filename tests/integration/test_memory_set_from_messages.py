@@ -9,6 +9,7 @@ extracted fact.
 
 from __future__ import annotations
 
+import json
 import os
 import sys
 import uuid
@@ -251,5 +252,96 @@ def test_a_declared_class_is_refused_while_off_and_stored_on_every_fact_once_on(
         assert {e["memory_key"] for e in tagged.json()["entries"]} == {
             row["memory_key"] for row in written
         }
+    finally:
+        _declared_class(control_plane_url, None)
+
+
+def test_a_declared_class_extracts_no_turn_removed_from_its_thread(
+    control_plane_url,
+    mint_test_token,
+    ch_client,
+) -> None:
+    """A turn `conversation.undo_import` removed keeps its tombstone, and an importer reads
+    it as one not stored yet, so a later import sends it again. A request that declares a
+    class extracts none of those turns: one that holds only removed turns answers
+    without queueing anything, and one that mixes them queues only the live turns, and
+    the live earlier turns of its context."""
+    me = minted_identity(mint_test_token, f"sfm-gone-{uuid.uuid4().hex[:6]}")
+    admin = mint_test_token(org=me["org"], roles=["admin"], subject="test-suite-admin")
+    where = {"org": me["org"], "namespace": me["namespace"], "agent": "ingest-cli"}
+    on = _post(
+        control_plane_url,
+        "/v1/conversation.set_logging",
+        {"org": me["org"], "namespace": me["namespace"], "enabled": True},
+        admin,
+    )
+    assert on.status_code == 200, on.text
+    session = f"sess-{uuid.uuid4().hex[:8]}"
+    undone, kept = (f"imp_{uuid.uuid4().hex[:16]}" for _ in range(2))
+    turns = [
+        ("ctx-gone", "user", "We talked about the staging deploy.", undone),
+        ("ctx-live", "assistant", "The staging deploy runs at noon.", kept),
+        ("gone-1", "user", "My dog Bowie is seven years old.", undone),
+        ("gone-2", "assistant", "Noted that Bowie is seven.", undone),
+        ("live-1", "user", "I live in Lisbon.", kept),
+    ]
+    for mid, role, content, batch in turns:
+        body = {
+            **where,
+            "thread_id": session,
+            "msg_id": mid,
+            "role": role,
+            "content": content,
+            "ts": "2026-01-05T10:00:00+00:00",
+            "metadata": {"import_batch": batch, "source": "claude-code"},
+        }
+        r = _post(control_plane_url, "/v1/conversation.import", body, me["token"])
+        assert r.status_code == 200 and r.json()["stored"] is True, r.text
+    for _ in range(5):
+        r = _post(
+            control_plane_url,
+            "/v1/conversation.undo_import",
+            {"org": me["org"], "namespace": me["namespace"], "batch_id": undone},
+            me["token"],
+        )
+        assert r.status_code == 200, r.text
+        if not r.json()["more"]:
+            break
+
+    def message(mid: str) -> dict:
+        _, role, content, _ = next(t for t in turns if t[0] == mid)
+        return {"role": role, "content": content, "msg_id": mid}
+
+    request = {**where, "user_id": "-", "session_id": session, "source_class": "imported"}
+    _declared_class(control_plane_url, True)
+    try:
+        only_removed = {
+            **request,
+            "messages": [message("gone-1"), message("gone-2")],
+            "defer": True,
+        }
+        r = _post(control_plane_url, "/v1/memory.set_from_messages", only_removed, me["token"])
+        assert r.status_code == 200, r.text
+        out = r.json()
+        assert (out["deferred"], out["queue_id"], out["written"]) == (False, "", []), out
+
+        mixed = {
+            **request,
+            "messages": [message("gone-1"), message("live-1"), message("gone-2")],
+            "last_messages": [message("ctx-gone"), message("ctx-live")],
+            "defer": True,
+        }
+        r = _post(control_plane_url, "/v1/memory.set_from_messages", mixed, me["token"])
+        assert r.status_code == 200, r.text
+        queue_id = r.json()["queue_id"]
+        assert r.json()["deferred"] is True and queue_id, r.json()
+        [(payload,)] = ch_client.query(
+            "SELECT argMax(payload, version) FROM loom.memory_extraction_queue "
+            "WHERE org = {org:String} AND namespace = {ns:String} AND queue_id = {q:String}",
+            parameters={"org": me["org"], "ns": me["namespace"], "q": queue_id},
+        ).result_rows
+        queued = json.loads(payload)
+        assert [m["msg_id"] for m in queued["messages"]] == ["live-1"]
+        assert [m["msg_id"] for m in queued["last_messages"]] == ["ctx-live"]
     finally:
         _declared_class(control_plane_url, None)

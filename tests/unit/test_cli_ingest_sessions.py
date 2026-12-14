@@ -1131,6 +1131,10 @@ def _said(n: int, start: int = 0) -> list[tuple[str, str]]:
     ]
 
 
+# A dry run reads no call that says whether the server has the setting on.
+ASSUMES = "; the count assumes the server has LOOM_MEMORY_EXTRACT_DECLARED_SOURCE_CLASS on"
+
+
 def _queued(srv: Server) -> list[dict[str, Any]]:
     return srv.posted("memory.set_from_messages")
 
@@ -1158,12 +1162,12 @@ def test_a_long_session_is_extracted_in_windows_queued_before_their_turns(
     out = _out(capsys)
     line = "[1/1] claude-code s1: 450 new, 0 already stored, 0 skipped, 3 queued for extraction"
     assert line in out
-    assert (
-        "queued 3 extraction call(s): the server extracts memories from them in the background"
-        in out
-    )
     imported = [b["msg_id"] for b in srv.posted("conversation.import")]
     batch = srv.posted("conversation.import")[0]["metadata"]["import_batch"]
+    assert (
+        "queued 3 extraction call(s): the server extracts memories from them in the "
+        f"background, tagged import-batch:{batch}"
+    ) in out
     bodies = _queued(srv)
     assert len(srv.posted("ops.capabilities")) == 1  # the op and the field, in one read
     assert [len(b["messages"]) for b in bodies] == [200, 200, 50]
@@ -1239,6 +1243,28 @@ def test_a_window_carries_the_checkouts_repo_tag(home: Path, srv: Server, tmp_pa
         "s1": ["source:claude-code", repo_tag(remote), f"import-batch:{batch}"],
         "x1": ["source:codex", f"import-batch:{batch}"],
     }
+
+
+def test_the_shells_repo_remote_names_the_checkout_the_run_started_in_alone(
+    home: Path, srv: Server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when LOOM_REPO_REMOTE, which a shell sets for the checkout it is in (direnv),
+    tags the windows of every project a `--discover` run takes: their memories would be
+    tied to that one repository."""
+    from server.code.domain.index.remote import repo_tag
+
+    remotes = {"here": "git@github.com:acme/here.git", "there": "git@github.com:acme/there.git"}
+    for name, remote in remotes.items():
+        (tmp_path / name).mkdir()
+        for argv in (["init", "-q"], ["remote", "add", "origin", remote]):
+            subprocess.run(["git", *argv], cwd=tmp_path / name, check=True, capture_output=True)
+        write_claude_session(home, name, _said(4), cwd=str(tmp_path / name))
+    override = "git@github.com:acme/override.git"
+    monkeypatch.setenv("LOOM_REPO_REMOTE", override)
+    monkeypatch.chdir(tmp_path / "here")
+    assert _run("--discover", *APPLY) == 0
+    tags = {b["session_id"]: b["extra_tags"][1] for b in _queued(srv)}
+    assert tags == {"here": repo_tag(override), "there": repo_tag(remotes["there"])}
 
 
 def test_windows_stay_within_the_ops_limits(home: Path, srv: Server) -> None:
@@ -1331,18 +1357,87 @@ def test_turns_past_retention_are_not_extracted(home: Path, srv: Server) -> None
     assert [m["content"] for m in body["messages"]] == [t for _, t in _said(4, start=4)]
 
 
-def test_extraction_off_on_the_server_imports_the_turns_and_says_so(
+def test_extraction_off_on_the_server_stops_before_the_turns_it_would_extract(
     home: Path, srv: Server, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """Fails when, on a server whose build takes the declared class but has the setting
+    off, `--apply` writes turns it cannot extract: a later run finds them stored and
+    never extracts them. The run stops at the refusal, before that window's turns,
+    names the setting and `--no-extract`, and exits 4; the turns of a session it
+    extracts no window of are written."""
     srv.extraction_on = False
-    write_claude_session(home, "s1", _said(450))
-    write_codex_session(home, "x1", _said(4))
-    assert _run("--discover", *APPLY) == 0
-    out = _out(capsys)
-    assert out.count(_ingest_sessions.EXTRACTION_OFF) == 1
+    now = datetime.now(UTC)
+    write_gemini_json(home / ".gemini", "app", "g1", gemini_messages(_said(4)))
+    write_claude_session(home, "s1", _said(450), start=now - timedelta(hours=2))
+    write_codex_session(home, "x1", _said(4), start=now - timedelta(hours=1))
+    assert _run("--discover", *APPLY) == 4
+    captured = capsys.readouterr()
+    assert _ingest_sessions.EXTRACTION_OFF.format(session="s1") in captured.err
     assert "LOOM_MEMORY_EXTRACT_DECLARED_SOURCE_CLASS" in _ingest_sessions.EXTRACTION_OFF
-    assert len(_queued(srv)) == 1  # the first call only
-    assert len(srv.rows) == 454
+    assert "--no-extract" in _ingest_sessions.EXTRACTION_OFF
+    assert len(_queued(srv)) == 1  # the first window of s1 only
+    assert {tid for tid, _ in srv.rows} == {"g1"}  # the oldest session: no window
+    assert UNDO_LINE.match(captured.out.splitlines()[-1])
+    assert _run("--discover", "--no-extract", *APPLY) == 0
+    assert len(_queued(srv)) == 1 and len(srv.rows) == 458
+
+
+def test_the_dry_run_count_assumes_the_setting_is_on(
+    home: Path, srv: Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the dry run, against a server whose build lists the field whatever its
+    setting says, promises extraction without saying it needs the setting on."""
+    srv.extraction_on = False
+    write_claude_session(home, "s1", _said(4))
+    assert _run("--discover", *LISTED) == 0
+    assert _out(capsys)[-1] == (
+        "would queue 1 extraction call(s) for 1 session(s) (memory.set_from_messages, which "
+        f"calls the server's model{ASSUMES})"
+    )
+    assert "LOOM_MEMORY_EXTRACT_DECLARED_SOURCE_CLASS on" in ASSUMES
+    assert _queued(srv) == [] and srv.rows == {}
+
+
+def test_turns_an_undo_removed_are_not_extracted_again(
+    home: Path, srv: Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a later run counts as queued an extraction call of turns `--undo`
+    removed. The import reads them as turns not stored and sends them again; the server
+    extracts none of them (`_without_removed_turns`) and answers without a queue id, so
+    no run queues them, however many follow."""
+    write_claude_session(home, "s1", _said(450))
+    assert _run("--discover", *APPLY) == 0
+    batch = srv.posted("conversation.import")[0]["metadata"]["import_batch"]
+    assert srv.remove_batch(batch) == 450
+    capsys.readouterr()
+    for _ in range(2):
+        assert _run("--discover", *APPLY) == 0
+        out = _out(capsys)
+        assert "[1/1] claude-code s1: 0 new, 0 already stored, 450 skipped" in out
+        assert not any(line.startswith("queued ") for line in out)
+    assert srv.rows == {}
+
+
+def test_a_stopped_run_names_the_extraction_it_queued(
+    home: Path, srv: Server, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a run stopped after it queued a window (a Ctrl-C before the window's
+    first turn, or an error) does not say the server will extract it, and by which tag
+    its memories are found: the undo removes turns, not those memories."""
+    write_claude_session(home, "s1", _said(4))
+    _interrupt(monkeypatch, srv, "conversation.import", 1)
+    assert _run("--discover", *APPLY) == 130
+    out = _out(capsys)
+    [queued] = [line for line in out if line.startswith("queued ")]
+    assert re.fullmatch(
+        r"queued 1 extraction call\(s\): the server extracts memories from them in the "
+        r"background, tagged import-batch:imp_[0-9a-f]{16}",
+        queued,
+    )
+    monkeypatch.setattr(urllib.request, "urlopen", srv.urlopen)
+    srv.conflict = True
+    assert _run("--discover", *APPLY) == 6
+    assert any(line.startswith("queued 1 extraction call(s)") for line in _out(capsys))
 
 
 def test_a_server_without_the_field_gets_no_extraction(
@@ -1416,7 +1511,7 @@ def test_only_the_clients_the_server_reads_as_coding_captures_are_extracted(
     assert _run("--discover", *LISTED) == 0
     assert (
         "would queue 1 extraction call(s) for 1 session(s) (memory.set_from_messages, which "
-        "calls the server's model); gemini sessions import their turns only"
+        f"calls the server's model{ASSUMES}); gemini sessions import their turns only"
     ) in _out(capsys)
     assert _run("--discover", *APPLY) == 0
     assert [b["extra_tags"][0] for b in _queued(srv)] == ["source:cursor"]
@@ -1431,7 +1526,7 @@ def test_the_dry_run_states_the_extraction_count(
     out = _out(capsys)
     assert out[-1] == (
         "would queue 3 extraction call(s) for 1 session(s) (memory.set_from_messages, which "
-        "calls the server's model)"
+        f"calls the server's model{ASSUMES})"
     )
     monkeypatch.setattr(urllib.request, "urlopen", _no_network)
     assert _run("--discover", "--namespace", "n") == 0

@@ -201,6 +201,16 @@ async def namespace_recording_enabled(org: str, namespace: str) -> bool:
     return await conversation_repo.namespace_logging_enabled(org, namespace)
 
 
+async def removed_turns(
+    org: str, namespace: str, agent: str, thread_id: str, msg_ids: list[str]
+) -> set[str]:
+    """Those of `msg_ids` whose turn in `agent`'s thread `thread_id` was removed and
+    left its tombstone, so conversation.import stores it no more."""
+    from server.knowledge.store import conversations as conversation_repo
+
+    return await conversation_repo.removed_msg_ids(org, namespace, agent, thread_id, msg_ids)
+
+
 async def handle_conversation_create(
     input: ConversationCreateInput,
 ) -> ConversationCreateOutput:

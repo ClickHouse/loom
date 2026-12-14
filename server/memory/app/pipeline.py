@@ -545,6 +545,45 @@ async def _retire_forgotten(state: WorkflowState, keys: set[str]) -> int:
     return n
 
 
+async def _retire_own_session_rows(state: WorkflowState, keys: set[str]) -> set[str]:
+    """Tombstone each of `keys` whose live row this request's own session wrote under
+    its declared class, and return those keys. An imported transcript's request to
+    forget was said after what its session's earlier windows stored (the queue
+    replays one namespace's windows in order), but not after a row another session or
+    agent wrote, which stays. Each row is read and deleted under the request's exact
+    identity, at the version read, so a row revised in between stays too."""
+    if state.session_id in ("", "-"):
+        return set()
+    import server.memory.store as memory_repo
+    from server.core.errors import PreconditionFailedError
+    from server.identity.domain.read_scope import WHOLE_NAMESPACE
+    from server.memory.app.handlers import handle_memory_delete
+
+    who = {
+        "org": state.org,
+        "namespace": state.namespace,
+        "agent": state.agent,
+        "user_id": state.user_id or "-",
+        "session_id": state.session_id,
+    }
+    retired: set[str] = set()
+    for key in sorted(keys):
+        row = await memory_repo.get_by_key(
+            memory_repo.Identity(**who), key, scope=WHOLE_NAMESPACE, fresh=True, strong=True
+        )
+        if row is None or row.source_class != state.source_class:
+            continue
+        try:
+            out = await handle_memory_delete(
+                MemoryDeleteInput(**who, memory_key=key), expected_version=row.version
+            )
+        except PreconditionFailedError:
+            continue  # revised since the read: no longer the row the session wrote
+        if out.tombstoned:
+            retired.add(key)
+    return retired
+
+
 async def _plan_segments(state: WorkflowState) -> list[Any]:
     """The segments this extraction reads: fixed size windows for a long or
     heavy session, else one segment covering everything.
@@ -1146,9 +1185,10 @@ async def _forget_plan(
 ) -> tuple[list[dict[str, Any]], set[str], set[str]]:
     """The batch to write, the keys it retires, and the replacement facts that
     are written even under a retired key. A request that declares a class (an
-    imported transcript) retires no stored row: its turns were said before rows
-    stored since, which it would delete unasked. Its same-key facts still stay out
-    of the write."""
+    imported transcript) retires only the rows its own session stored under that
+    class (`_retire_own_session_rows`): its turns were said before the rows other
+    sessions stored since, which it would delete unasked. Its same-key facts stay out
+    of the write either way."""
     # A request to forget is a Contract, not a fact. Collect
     # the keys the forget entries name (their own key and the existing
     # memories they link), retire them, and keep every same-key fact in this
@@ -1180,9 +1220,12 @@ async def _forget_plan(
     # old version); otherwise the "retire" would be a no-op reported as forgotten.
     rows = {str(r.get("memory_key") or "") for r in candidates}
     forget_keys -= {k for k in keep if k not in rows}
-    if forget_keys and state.source_class is None:
+    if forget_keys and not state.declared:
         state.forgotten = await _retire_forgotten(state, forget_keys)
         state.forgotten_keys = sorted(forget_keys)
+    elif forget_keys:
+        retired = await _retire_own_session_rows(state, forget_keys)
+        state.forgotten, state.forgotten_keys = len(retired), sorted(retired)
     return facts, forget_keys, keep
 
 
@@ -1345,7 +1388,7 @@ async def _adopt(
     adoption would serve the decision as a new version of the stored row. Nor does one
     that declares a class (`imported`): the revision would keep the stored row's class
     and tags, so text from the imported turns would be stored as the row's own."""
-    if not pairs or state.propose or state.source_class or await _review_rule_holds(state):
+    if not pairs or state.propose or state.declared or await _review_rule_holds(state):
         return [f for f, _ in pairs]  # no adoption: each decision is written as a new fact
     mine = await _writer_actors(state)
     unadopted: list[dict[str, Any]] = []

@@ -223,7 +223,9 @@ class MemorySetFromMessagesInput(_Identity):
     extra_tags: list[str] = Field(default_factory=list)
     # A downgrade every extracted fact is stored with in place of `extracted`: `imported`
     # for a transcript an importer brought in. Refused while the deployment setting
-    # memory_extract_declared_source_class is off; default none.
+    # memory_extract_declared_source_class is off; default none. With it, a message whose
+    # msg_id names a turn removed from the session's thread under this agent is not
+    # extracted, and a request left with none is neither queued nor extracted.
     source_class: DeclaredSourceClass | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
     # The text the session's own Loom tool calls carried —
     # the values they wrote, the queries they asked, the results they got

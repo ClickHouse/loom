@@ -8,12 +8,14 @@ extractor output observed on a real model (bench/forget_switch_eval.py).
 
 from __future__ import annotations
 
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 import server.memory.app.handlers as memory_handlers
 import server.memory.app.pipeline as mp
+import server.memory.store as memory_store
 from server.memory.app import bulk_set as bulk_set_mod
 from server.memory.app import pipeline_state as pipeline_state
 from server.memory.domain import extracted_facts as extracted
@@ -33,18 +35,42 @@ async def _write(
     fetched: list[list[str]] | None = None,
     states: list[Any] | None = None,
     source_class: str | None = None,
+    session_id: str = "-",
+    store: dict[str, Any] | None = None,
 ) -> tuple[dict[str, str], list[str]]:
+    """One window's write. `store` holds the rows a window wrote by key (their
+    identity, class and version), read back by key under an exact identity and
+    removed by a delete, so a later window sees what an earlier one stored."""
     written: dict[str, str] = {}
     deleted: list[str] = []
+    rows = store if store is not None else {}
 
     async def _bulk(inp: Any, **_kw: Any) -> Any:
         for e in inp.entries:
             written[e.memory_key] = e.value
+            rows[e.memory_key] = SimpleNamespace(
+                agent=inp.agent,
+                session_id=inp.session_id,
+                source_class=e.source_class or "extracted",
+                version=len(rows) + 1,
+            )
         return type("O", (), {"written": [], "skipped_blacklisted": [], "stage_ms": {}})()
 
-    async def _delete(inp: Any) -> Any:
+    async def _delete(inp: Any, *, expected_version: int | None = None) -> Any:
         deleted.append(inp.memory_key)
+        row = rows.get(inp.memory_key)
+        if expected_version is not None:
+            # A delete at a version reads the key under the call's exact identity.
+            held = row is not None and (row.agent, row.session_id) == (inp.agent, inp.session_id)
+            assert held and row.version == expected_version
+        rows.pop(inp.memory_key, None)
         return _Out()
+
+    async def _get_by_key(identity: Any, key: str, **_kw: Any) -> Any:
+        row = rows.get(key)
+        if row is None or (row.agent, row.session_id) != (identity.agent, identity.session_id):
+            return None
+        return row
 
     async def _fetch(state: Any, requests: Any, *, limit: int = 10) -> list:
         if fetched is not None:
@@ -53,11 +79,13 @@ async def _write(
 
     monkeypatch.setattr(bulk_set_mod, "handle_memory_bulk_set", _bulk)
     monkeypatch.setattr(memory_handlers, "handle_memory_delete", _delete)
+    monkeypatch.setattr(memory_store, "get_by_key", _get_by_key)
     monkeypatch.setattr(mp, "_fetch_for_forget_requests", _fetch)
     state = pipeline_state.WorkflowState(
         org="dev",
         namespace="ns",
         agent="a",
+        session_id=session_id,
         messages=[{"role": r, "content": t} for r, t in user_turns],
         existing_memories=existing,
         extracted_facts=extracted,
@@ -164,22 +192,80 @@ async def test_a_pure_request_is_never_turned_into_a_fact(monkeypatch) -> None:
     assert deleted == ["user_salary"]
 
 
+FORGET_SALARY = {
+    "key": "user_salary",
+    "value": "User no longer wants their salary stored.",
+    "forget": True,
+    "linked_keys": ["user_salary"],
+    "source_message_indices": [0],
+}
+SAID_SALARY = {
+    "key": "user_salary",
+    "value": "User earns $120k a year.",
+    "source_message_indices": [0],
+}
+
+
 @pytest.mark.asyncio
-async def test_an_imported_request_to_forget_retires_no_stored_row(monkeypatch) -> None:
-    """Fails when a request to forget in an imported window (`source_class` `imported`)
-    tombstones a stored row: the import queues months-old turns, and the row may hold
-    what the user said after the request. The request itself is still not written."""
-    request = {
-        "key": "user_salary",
-        "value": "User no longer wants their salary stored.",
-        "forget": True,
-        "linked_keys": ["user_salary"],
-        "source_message_indices": [0],
-    }
+async def test_an_imported_request_to_forget_retires_what_its_session_stored(monkeypatch) -> None:
+    """Fails when a request to forget in an imported window leaves live the fact an
+    earlier window of the same session stored: the queue replays one session's windows
+    in order, so the fact was said before the request. The request is not written."""
+    store: dict[str, Any] = {}
+    said = [("user", "I earn $120k a year")]
+    first = await _write(
+        monkeypatch, said, [], [SAID_SALARY], source_class="imported", session_id="s1", store=store
+    )
+    assert first == ({"user_salary": "User earns $120k a year."}, [])
     turns = [("user", "please forget my salary")]
-    imported = await _write(monkeypatch, turns, [SALARY], [dict(request)], source_class="imported")
-    assert imported == ({}, [])
-    assert await _write(monkeypatch, turns, [SALARY], [dict(request)]) == ({}, ["user_salary"])
+    states: list[Any] = []
+    second = await _write(
+        monkeypatch,
+        turns,
+        [SALARY],
+        [dict(FORGET_SALARY)],
+        states=states,
+        source_class="imported",
+        session_id="s1",
+        store=store,
+    )
+    assert second == ({}, ["user_salary"]) and store == {}
+    assert (states[0].forgotten, states[0].forgotten_keys) == (1, ["user_salary"])
+
+
+@pytest.mark.asyncio
+async def test_an_imported_request_to_forget_leaves_other_sessions_rows(monkeypatch) -> None:
+    """Fails when a request to forget in an imported window tombstones a row another
+    session stored, or one its own session stored under another class: the import
+    queues months-old turns, and that row may hold what the user said after the
+    request. The request itself is still not written."""
+    turns = [("user", "please forget my salary")]
+    for session_id, source_class in (("s0", "imported"), ("s1", None)):
+        store: dict[str, Any] = {}
+        said = [("user", "I earn $120k a year")]
+        await _write(
+            monkeypatch,
+            said,
+            [],
+            [SAID_SALARY],
+            source_class=source_class,
+            session_id=session_id,
+            store=store,
+        )
+        imported = await _write(
+            monkeypatch,
+            turns,
+            [SALARY],
+            [dict(FORGET_SALARY)],
+            source_class="imported",
+            session_id="s1",
+            store=store,
+        )
+        assert imported == ({}, []) and set(store) == {"user_salary"}
+    assert await _write(monkeypatch, turns, [SALARY], [dict(FORGET_SALARY)]) == (
+        {},
+        ["user_salary"],
+    )
 
 
 @pytest.mark.asyncio

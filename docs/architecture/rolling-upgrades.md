@@ -5057,9 +5057,10 @@ full stop covers it.
      worker replays, store the facts `extracted`, a promotion over the `imported` that
      `loom ingest-transcript` declares. So N answers a request that declares one with 422
      `VALIDATION_FAILED` (`detail.reason` `declared_source_class_off`) while the setting
-     is off, and the import then writes the turns without extraction. N-1 refuses
-     nothing: it drops the field it does not know and queues the request, whose facts it
-     stores `extracted`. The import checks `ops.capabilities` before it starts, so this
+     is off, and the import then stops before it writes the turns it was to extract. N-1
+     refuses nothing: it drops the field it does not know and queues the request, whose
+     facts it stores `extracted`, and extracts the turns removed from the session's thread
+     that N leaves out. The import checks `ops.capabilities` before it starts, so this
      reaches one call only when an N replica answered that check and an N-1 replica took
      the call: the import names that call's queue id, stops extracting, and the facts
      carry its `import-batch:` tag. Turn the setting on once no N-1 replica or worker

@@ -42,7 +42,10 @@ class Server:
     `fail_policy`, `grants` (rows) or None to refuse grants.list, `runs` (namespace ->
     session id -> runs), `run_list_answers` (scripted `(status, headers)` before the
     real answer), `run_list_refused` (namespaces answering 403), `ignored_args`,
-    `deleted` (msg ids answered deleted), `not_indexed` (role -> the `not_indexed` a
+    `deleted` (msg ids answered deleted), `removed` (msg ids whose turn was removed and
+    left its tombstone, as `remove_batch` leaves them: answered deleted, and left out of
+    a memory.set_from_messages that declares a class, which answers without a queue id
+    when none is left), `not_indexed` (role -> the `not_indexed` a
     stored turn of that role answers, new or duplicate), `conflict` (answer 409),
     `conflict_after` (the writes answered before every later one answers 409),
     `undo_answers` (scripted `(status, headers, body)`), `extraction_on` (false answers
@@ -87,6 +90,7 @@ class Server:
         self.run_list_refused: set[str] = set()
         self.ignored_args: list[str] = []
         self.deleted: set[str] = set()
+        self.removed: set[str] = set()
         self.not_indexed: dict[str, str] = {}
         self.conflict = False
         self.conflict_after: int | None = None
@@ -176,7 +180,7 @@ class Server:
         answer: dict[str, Any] = {"msg_id": body["msg_id"], "ignored_args": self.ignored_args}
         if not self.logging_on:
             return Resp({**answer, "stored": False, "reason": "logging_disabled"})
-        if body["msg_id"] in self.deleted:
+        if body["msg_id"] in self.deleted | self.removed:
             return Resp({**answer, "stored": False, "reason": "deleted"})
         not_indexed = self.not_indexed.get(body["role"], "")
         answer |= {"stored": True, "indexed": not not_indexed, "not_indexed": not_indexed}
@@ -185,6 +189,15 @@ class Server:
             return Resp({**answer, "reason": "duplicate"})
         self.rows[key] = body
         return Resp({**answer, "reason": ""})
+
+    def remove_batch(self, batch: str) -> int:
+        """What conversation.undo_import leaves: the batch's turns tombstoned. Returns
+        how many it removed."""
+        batches = {k: row.get("metadata", {}).get("import_batch") for k, row in self.rows.items()}
+        gone = [k for k, b in batches.items() if b == batch]
+        for key in gone:
+            self.removed.add(self.rows.pop(key)["msg_id"])
+        return len(gone)
 
     def _thread(self, body: dict[str, Any]) -> list[dict[str, Any]]:
         agent = body["agent"]
@@ -219,6 +232,9 @@ class Server:
                 url, 422, "Unprocessable", {}, io.BytesIO(json.dumps({"detail": detail}).encode())
             )  # type: ignore[arg-type]
         ignored = [] if self.takes_source_class else ["source_class"]
+        live = [m for m in body["messages"] if m.get("msg_id") not in self.removed]
+        if "source_class" in body and self.takes_source_class and not live:
+            return Resp({"deferred": False, "queue_id": "", "written": [], "ignored_args": []})
         return Resp({"deferred": True, "queue_id": "q", "ignored_args": ignored})
 
     def _conversation_undo_import(self, url: str, body: dict[str, Any]) -> Resp:

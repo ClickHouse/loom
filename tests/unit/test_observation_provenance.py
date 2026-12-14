@@ -159,3 +159,60 @@ async def test_a_declared_downgrade_waits_for_the_setting(monkeypatch: pytest.Mo
     monkeypatch.setattr(settings, "memory_extract_declared_source_class", True)
     await handler.handle_memory_set_from_messages(imported)
     assert ran == [None, "imported", "imported"]
+
+
+@pytest.mark.asyncio
+async def test_a_declared_request_extracts_no_turn_removed_from_its_thread(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a request that declares a class extracts, or queues, a message whose
+    msg_id names a turn removed from the session's thread under its agent: an importer
+    reads such a turn as one not stored yet and sends it again on every later run. The
+    filter runs on a replay too, and never for a request that declares no class."""
+    import server.knowledge.app.conversations as conversations
+    from server.memory.app.extract import handler
+    from server.settings import settings
+
+    asked: list[tuple[str, ...]] = []
+    ran: list[tuple[list[str], list[str]]] = []
+
+    async def removed(org: str, ns: str, agent: str, thread: str, ids: list[str]) -> set[str]:
+        asked.append((org, ns, agent, thread, *ids))
+        return {"m1", "c1", "m3"}
+
+    async def extract(input: Any, rule_agent: str, learnings_on: bool) -> Any:
+        ran.append(([m.msg_id for m in input.messages], [m.msg_id for m in input.last_messages]))
+        return handler.MemorySetFromMessagesOutput(deferred=True, queue_id="q")
+
+    monkeypatch.setattr(conversations, "removed_turns", removed)
+    monkeypatch.setattr(handler, "_set_from_messages", extract)
+    monkeypatch.setattr(handler, "request_rule_agent", lambda agent: agent)
+    monkeypatch.setattr(settings, "memory_extract_declared_source_class", True)
+
+    def turns(*ids: str) -> list[dict[str, str]]:
+        return [{"content": f"turn {i}", "msg_id": i} for i in ids]
+
+    mixed = _set_from_messages_input(
+        session_id="s",
+        source_class="imported",
+        messages=turns("m1", "m2"),
+        last_messages=turns("c1", "c2"),
+    )
+    out = await handler.handle_memory_set_from_messages(mixed)
+    assert (out.deferred, ran) == (True, [(["m2"], ["c2"])])
+    assert asked == [("o", "n", "a", "s", "m1", "m2", "c1", "c2")]
+
+    gone = _set_from_messages_input(
+        session_id="s", source_class="imported", messages=turns("m1", "m3")
+    )
+    for replayed in (False, True):
+        out = await handler.handle_memory_set_from_messages(gone, rule_agent="", replayed=replayed)
+        assert (out.deferred, out.queue_id, out.written) == (False, "", [])
+    assert len(ran) == 1
+
+    asked.clear()
+    undeclared = _set_from_messages_input(session_id="s", messages=turns("m1", "m2"))
+    await handler.handle_memory_set_from_messages(undeclared)
+    no_session = _set_from_messages_input(source_class="imported", messages=turns("m1", "m2"))
+    await handler.handle_memory_set_from_messages(no_session)
+    assert asked == [] and ran[1:] == [(["m1", "m2"], []), (["m1", "m2"], [])]

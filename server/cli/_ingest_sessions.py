@@ -122,10 +122,12 @@ _NOT_LATER = (
     "the turns are imported without extraction, and a later run does not extract the "
     "turns it finds stored"
 )
+_SETTING = "LOOM_MEMORY_EXTRACT_DECLARED_SOURCE_CLASS"
 EXTRACTION_OFF = (
-    "extraction is off on this server (an operator turns on "
-    "LOOM_MEMORY_EXTRACT_DECLARED_SOURCE_CLASS once every replica runs a build that takes "
-    f"it): {_NOT_LATER}"
+    f"ERROR: extraction is off on this server (an operator turns on {_SETTING} once every "
+    "replica runs a build that takes it): the run stopped before writing the turns of "
+    "{session} it was to extract. Run it again once the setting is on, or with --no-extract "
+    "to import the turns only: a later run does not extract the turns it finds stored."
 )
 EXTRACTION_UNSUPPORTED = (
     "this server does not take source_class on memory.set_from_messages, so it would store "
@@ -146,6 +148,17 @@ def new_batch_id() -> str:
 
 def undo_line(batch: str, namespace: str) -> str:
     return f"undo: loom ingest-transcript --undo {batch} --namespace {namespace}"
+
+
+def queued_line(queued: int, batch: str) -> str:
+    """The extraction calls a run queued, which the server runs whatever ends the run, and
+    the tag their memories carry; "" for none."""
+    if not queued:
+        return ""
+    return (
+        f"queued {queued} extraction call(s): the server extracts memories from them in the "
+        f"background, tagged import-batch:{batch}"
+    )
 
 
 # ---- the status line -------------------------------------------------------------------
@@ -472,9 +485,11 @@ def recording_off_line(
 
 
 def interrupted(target: ImportTarget, tally: Tally) -> int:
-    """Ctrl-C: the turns written and, once a post was sent, the undo line, since the
-    post in flight may have been stored (exit 130)."""
+    """Ctrl-C: the turns written, the extraction calls queued, and, once a post was
+    sent, the undo line, since the post in flight may have been stored (exit 130)."""
     print(f"interrupted after {tally.written} new turn(s)")
+    if queued := queued_line(tally.queued, target.batch):
+        print(queued)
     if tally.sent:
         print(undo_line(target.batch, target.namespace))
     return 130
@@ -579,9 +594,11 @@ class _Run:
     who: Readers | None = None
     plugin_sessions: int = 0
     checked: int = 0
-    # Queue memory extraction: off with --no-extract, or once the server refuses it.
+    # Queue memory extraction: off with --no-extract, or on a server without the field.
     extract: bool = True
     repos: dict[str, str] = field(default_factory=dict)  # project -> its `repo:<id>` tag
+    # The checkout the run started in; None outside one.
+    here: Path | None = None
 
     @property
     def reads_target(self) -> bool:
@@ -607,9 +624,13 @@ class _Run:
 
     def repo_tag(self, info: SessionInfo) -> str:
         """The `repo:<id>` tag the plugins stamp on a capture from the session's checkout,
-        from its remote as it is now; "" when the folder is gone or has no remote."""
+        from its remote as it is now; "" when the folder is gone or has no remote. This
+        shell's LOOM_REPO_REMOTE names the remote of the checkout the run started in
+        alone, as the plugin applies it inside the session it runs in."""
         if info.project not in self.repos:
-            remote = checkout_remote(Path(info.project), self.env) if info.project else ""
+            ours = self.here is not None and bool(select_sessions([info], under=self.here))
+            env = self.env if ours else {}
+            remote = checkout_remote(Path(info.project), env) if info.project else ""
             self.repos[info.project] = repo_tag(remote)
         return self.repos[info.project]
 
@@ -865,9 +886,11 @@ def _extraction_line(run: _Run, calls: int, sessions: int, listed: Sequence[Sess
         return "would queue no extraction (--no-extract)"
     if not run.extract:
         return f"would queue no extraction: {EXTRACTION_UNSUPPORTED}"
+    # The setting is read by no call a dry run makes: --apply stops at its refusal.
+    assumes = f"; the count assumes the server has {_SETTING} on" if calls else ""
     line = (
         f"would queue {calls} extraction call(s) for {sessions} session(s) "
-        "(memory.set_from_messages, which calls the server's model)"
+        f"(memory.set_from_messages, which calls the server's model{assumes})"
     )
     if turns_only := sorted({s.client for s in listed if not extracts(s.client)}):
         line += f"; {', '.join(turns_only)} sessions import their turns only"
@@ -931,9 +954,10 @@ def _list_sessions(run: _Run, sessions: list[SessionInfo], past: int) -> int:
 
 
 def _queue(run: _Run, info: SessionInfo, p: _Prepared, window: Window, tally: Tally) -> None:
-    """Queue one window's extraction, counting into `tally`. The server's refusal of the
-    declared class, or a replica that does not take it, turns extraction off for the
-    rest of the run with its line; any other failure stops the run (`tally.rc`)."""
+    """Queue one window's extraction, counting into `tally`. A replica that does not
+    take the declared class turns extraction off for the rest of the run with its line;
+    the server's refusal of it (the setting off) and any other failure stop the run
+    before the window's turns are written (`tally.rc`)."""
     t = run.target
     repo = run.repo_tag(info)
     body = window_body(
@@ -945,14 +969,18 @@ def _queue(run: _Run, info: SessionInfo, p: _Prepared, window: Window, tally: Ta
     )
     r = post_op(t.base, t.headers, "memory.set_from_messages", body, timeout=30.0)
     if r.status == 422 and r.reason == "declared_source_class_off":
-        run.extract = False
-        print(EXTRACTION_OFF)
+        print(
+            EXTRACTION_OFF.format(session=sanitize_display_title(info.session_id)), file=sys.stderr
+        )
+        tally.rc = 4
         return
     if r.rc:
         print(f"ERROR: queueing extraction of {info.session_id} failed: {r.error}", file=sys.stderr)
         tally.rc = r.rc
         return
-    tally.queued += 1
+    # A window of turns removed from the thread (an undo leaves their tombstones) is
+    # answered without a queue id: the server extracts none of them.
+    tally.queued += r.body.get("deferred") is True
     if "source_class" in {str(x) for x in r.body.get("ignored_args") or []}:
         # ops.capabilities listed the field, so another replica answered it: this one
         # queued the call without the field, and its facts are stored `extracted`.
@@ -1008,6 +1036,16 @@ def _progress_line(head: str, p: _Prepared, total: Tally, before: Tally) -> str:
     return line
 
 
+def _stopped(t: ImportTarget, total: Tally, rc: int) -> int:
+    """A run stopped before its end: the extraction calls it queued, which the server
+    runs anyway, and the undo line once it wrote a turn; returns `rc`."""
+    if queued := queued_line(total.queued, t.batch):
+        print(queued)
+    if total.written:
+        print(undo_line(t.batch, t.namespace))
+    return rc
+
+
 def _import_sessions(run: _Run, sessions: list[SessionInfo], past: int) -> int:
     """The apply: every session in turn, oldest first, its progress line after it. The
     extraction queue replays calls in the order they were queued, so a later statement
@@ -1039,27 +1077,20 @@ def _import_sessions(run: _Run, sessions: list[SessionInfo], past: int) -> int:
                 if total.logging_off:
                     print(recording_off_line(t.org, t.namespace, run.policy, run.who))
                     print(f"stopped after {total.written} turn(s)")
-                if total.written:
-                    print(undo_line(t.batch, t.namespace))
-                return total.rc
+                return _stopped(t, total, total.rc)
             stored += total.written > before.written
             imported.append(info)
             print(_progress_line(head, p, total, before))
     except _ThreadUnread as e:
         run.status.clear()
         print(e, file=sys.stderr)
-        if total.written:
-            print(undo_line(t.batch, t.namespace))
-        return e.rc
+        return _stopped(t, total, e.rc)
     except KeyboardInterrupt:
         run.status.clear()
         return interrupted(t, total)
     print(f"✓ imported {stored} session(s) ({total.written} new turns) into {t.namespace}")
-    if total.queued:
-        print(
-            f"queued {total.queued} extraction call(s): the server extracts memories from "
-            "them in the background"
-        )
+    if queued := queued_line(total.queued, t.batch):
+        print(queued)
     if unembedded_note := unembedded_line(total, use_import=True):
         print(unembedded_note)
     if total.written:
@@ -1107,6 +1138,8 @@ def run_sessions(
     ctx = ScanContext(home, env, platform, [], say=status.say, show=status.show)
     target = import_target(args, token, new_batch_id())
     run = _Run(args, home, env, status, ctx, target, extract=not _arg(args, "no_extract"))
+    root = checkout_root(cwd)
+    run.here = root if (root / ".git").exists() else None
     try:
         return _run_sessions(run, cwd)
     finally:

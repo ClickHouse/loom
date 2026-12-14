@@ -16,6 +16,7 @@ from server.core.background import create_deferred_task
 from server.core.ch import get_client
 from server.core.datetimes import parse_iso_dt
 from server.core.errors import ValidationError
+from server.core.naming import SENTINEL
 from server.embedding import get_embedder
 from server.memory.api.models_bulk import (
     REFUSED,
@@ -596,7 +597,9 @@ async def handle_memory_set_from_messages(
     the one stored when it was queued ('' files nothing). A declared `source_class` is
     refused on the request path while memory_extract_declared_source_class is off: a
     build without the field would extract the request, or replay its queued payload, as
-    `extracted`. A replay runs with the class it was queued with."""
+    `extracted`. A replay runs with the class it was queued with. A request that
+    declares one extracts no turn removed from its session's thread
+    (`_without_removed_turns`)."""
     from server.settings import settings as _settings
 
     if (
@@ -622,9 +625,39 @@ async def handle_memory_set_from_messages(
         ignored.extend(dropped)
     if rule_agent is None:
         rule_agent = request_rule_agent(input.agent)
-    out = await _set_from_messages(input, rule_agent, learnings_on)
+    kept = await _without_removed_turns(input) if input.source_class is not None else input
+    if kept is None:
+        return MemorySetFromMessagesOutput(ignored_args=ignored)
+    out = await _set_from_messages(kept, rule_agent, learnings_on)
     out.ignored_args = [*out.ignored_args, *ignored]
     return out
+
+
+async def _without_removed_turns(
+    input: MemorySetFromMessagesInput,
+) -> MemorySetFromMessagesInput | None:
+    """`input` without the messages, and the earlier turns riding as context, whose
+    `msg_id` names a turn removed from the session's thread under the request's agent
+    (its tombstone stays); None when no message is left, so nothing is queued or
+    extracted. An importer queues a window before it writes the window's turns, and a
+    turn its undo removed reads to it as one not stored yet: a later import of the
+    session sends that turn again, and the person's removal holds. Read on the request
+    path and again on a replay, for a turn removed in between."""
+    if input.session_id in ("", SENTINEL):
+        return input
+    ids = [m.msg_id for m in (*input.messages, *input.last_messages) if m.msg_id]
+    if not ids:
+        return input
+    from server.knowledge.app.conversations import removed_turns
+
+    gone = await removed_turns(input.org, input.namespace, input.agent, input.session_id, ids)
+    if not gone:
+        return input
+    kept = [m for m in input.messages if m.msg_id not in gone]
+    if not kept:
+        return None
+    context = [m for m in input.last_messages if m.msg_id not in gone]
+    return input.model_copy(update={"messages": kept, "last_messages": context})
 
 
 async def _without_capture_review(

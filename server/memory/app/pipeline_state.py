@@ -167,6 +167,12 @@ class WorkflowState:
     dropped_judge_wrong: int = 0
     key_collisions: int = 0
 
+    @property
+    def declared(self) -> bool:
+        """Whether the request declared a class for its facts (`imported` for an
+        imported transcript)."""
+        return self.source_class is not None
+
     def prompt_memories(self) -> list[dict[str, str]]:
         """The memories the corrections call is shown, in the order its indices name them:
         the nearest rows, then the served heads."""

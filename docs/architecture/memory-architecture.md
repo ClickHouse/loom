@@ -690,9 +690,15 @@ A request may reorder or skip steps, or name steps an operator registered
 The prompt names keys by subject and attribute, never by value
 (`memory/domain/extraction_prompts.py`), so a later statement of the same attribute
 supersedes the earlier row. A "forget this" request in the transcript retires the
-matching rows (`_retire_forgotten`), except in a request that declares a `source_class`:
-its turns are imported history, older than rows stored since, and Loom deletes only what
-its writer asked to delete.
+matching rows (`_retire_forgotten`). A request that declares a `source_class` retires
+only the rows its own session stored under that class (`_retire_own_session_rows`): its
+turns are imported history, said after what the session's earlier windows stored but
+before the rows other sessions stored since, and Loom deletes only what its writer asked
+to delete. Such a request also extracts no message whose `msg_id` names a turn removed
+from the session's thread under its agent (`_without_removed_turns`, on the request path
+and again on a replay): an importer queues a window before it writes the window's turns,
+so a turn an undo removed reads to it as one not stored yet, and it sends that turn
+again.
 
 ### Same key, another session
 
