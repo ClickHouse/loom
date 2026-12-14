@@ -882,23 +882,25 @@ that links the written row to a memory an erasure removed (its canonical, a conf
 is refused at commit and reached again on peers read anew, whatever the gap:
 
 - a row that cannot be a peer is ruled out: another memory type, the writer's own key
-  (rechecked under its head lock), the key a `memory.move` renames, a vector farther
-  than the check reaches, and for `memory.set` also a row not live or not active, or
-  outside the writer's scope (`_writer_scope`) and not pinned (`memory.bulk_set` judges
-  such a row by its vector too);
+  (rechecked under its head lock), the key a `memory.move` renames, a row not live or
+  not active (a delete or a retirement of a memory the verdict did not read), a row
+  whose scope key is not the write's (for `memory.bulk_set`, the entry's), a row outside
+  the writer's scope (`_writer_scope`) and not pinned, and a vector farther than the
+  check reaches;
 - vectors are measured on this process's copy of the vectors it committed, and only a
   row clearly out of reach (by a margin over ClickHouse's lower stored precision) is
   ruled out that way;
-- `memory.set` also refuses to clear a gap that changed one of its verdict's peers.
+- a gap that changed one of the verdict's peers never clears: for `memory.bulk_set`, any
+  row one of its entries' checks read.
 
 A cleared gap commits at the new generation. A gap that does not clear on the local
 vectors sends the write back to its verdict outside the transaction: `memory.set` waits
 for the gap's rows to be published, measures them on ClickHouse's copy, adds the ones
 within reach to its peer rows (`pg_admission.absorb`) and reaches its verdict again on
-them, without reading its peers anew; `memory.bulk_set` measures the gap the same way
-and starts over if a row is within an entry's reach, or if a row of an entry's type and
-another key holds no live vector of the embedder's model to measure (deleted, or not
-embedded yet under it).
+them, without reading its peers anew; `memory.bulk_set` starts over at once when the gap
+changed one of its verdicts' peers, else measures the rows that could be an entry's peer
+the same way and starts over if one is within that entry's reach or holds no live vector
+of the embedder's model to measure (deleted since, or not embedded yet under it).
 
 Writes that are each other's peers therefore commit one at a time, each seeing the
 ones before it. A namespace whose admissions cannot keep up answers 503

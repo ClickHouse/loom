@@ -307,10 +307,12 @@ async def run_checked_list(request: ListRequest, plan: ReadPlan) -> CheckedList:
 
 async def list_parses(org: str, rows: list[DocumentListRow]) -> document_parses.PageParses:
     """What the parse records of the live rows of `rows` add to them, read whatever
-    `fields` names (`_LIST_WHEN_SET`): the anchor warning counts and the properties."""
+    `fields` names (`_LIST_WHEN_SET`): the anchor warning counts, of the warnings each
+    outline serves the caller, and the properties."""
     live = [r for r in rows if r["superseded_at"] is None]
     heads = {(r["namespace"], r["source_uri"]): (r["content_sha256"], r["version"]) for r in live}
-    return await document_parses.page_parses(org, heads, warnings=True)
+    parsed = await document_parses.page_parses(org, heads, warnings=True)
+    return await anchor_views.warning_counts(org, parsed)
 
 
 def _list_output(

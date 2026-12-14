@@ -19,6 +19,7 @@ from typing import Any
 
 import pytest
 
+from server.code.domain.index.repo_documents import DEFAULT_AUTO_ANCHOR_EXCLUDE
 from server.memory import store as memory_repo
 from server.memory.api.models_crud import MemorySetInput
 from server.memory.api.models_for_file import MemoryForFileInput
@@ -1883,6 +1884,9 @@ async def test_code_repos_rows_name_the_repositorys_primary_namespace(plane: Any
             "count": 0,
             "head": "",
             "left_out": 0,
+            "auto_anchors": True,
+            "auto_anchor_exclude": list(DEFAULT_AUTO_ANCHOR_EXCLUDE),
+            "body_marks": "demote",
         },
     }
 

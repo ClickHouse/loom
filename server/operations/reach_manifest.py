@@ -708,7 +708,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
-    "knowledge.source.exclude": ("sdk_method",),
+    "knowledge.source.exclude": (
+        "sdk_method",
+        "dashboard",
+    ),
     "knowledge.source.inspect": (
         "sdk_method",
         "dashboard",

@@ -1,6 +1,7 @@
 import { act, cleanup, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { ConfirmViewport } from "../components/ConfirmDialog";
 import { toast, toastError } from "../components/Toast";
 import { ApiError } from "../lib/errors";
 import { listTimeTitle } from "../lib/format";
@@ -15,6 +16,7 @@ import { SourcesList } from "./SourcesList";
 const sources = vi.hoisted(() => ({
   addKnowledgeSource: vi.fn(),
   inspectKnowledgeSource: vi.fn(),
+  excludeFromSource: vi.fn(),
   listKnowledgeSources: vi.fn(),
   updateKnowledgeSource: vi.fn(),
   checkKnowledgeSource: vi.fn(),
@@ -2569,5 +2571,82 @@ describe("SourcesList", () => {
     const { addTo, added } = library({ enabled: false, policy: "collection_wide" });
     await addTo("Team library");
     expect(added()).toEqual({ message: "Added design-docs", action: undefined });
+  });
+});
+
+describe("a source's excluded documents", () => {
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+    useStore.setState({ whoami: null, sessionExpired: false });
+  });
+  const listed = (excluded?: number): KnowledgeSourceList => ({
+    ...LISTED,
+    sources: [{ ...LISTED.sources[0]!, ...(excluded === undefined ? {} : { excluded }) }],
+  });
+
+  // Fails when a source that excludes documents says nothing of them on its row, or one
+  // that excludes none, or that a server a release behind lists, prints a count.
+  it("a row counts its excluded documents", async () => {
+    sources.listKnowledgeSources.mockResolvedValue(listed(3));
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    const row = (await screen.findByRole("button", { name: "design-docs" })).closest("li")!;
+    expect(within(row).getByText("3 excluded")).toBeInTheDocument();
+    for (const count of [0, undefined]) {
+      cleanup();
+      sources.listKnowledgeSources.mockResolvedValue(listed(count));
+      render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+      await screen.findByRole("button", { name: "design-docs" });
+      expect(screen.queryByText(/excluded/)).toBeNull();
+    }
+  });
+
+  // Fails when an exclusion made in a source's details leaves the row's count as it was
+  // or the page that lists the documents untold, or when a refused one reads the list
+  // again or tells the page.
+  it("a change in the details reads the list again and tells the page", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
+    sources.listKnowledgeSources.mockResolvedValue(listed(0));
+    sources.inspectKnowledgeSource.mockResolvedValue({
+      ...LISTED.sources[0]!,
+      documents: [
+        { source_uri: "drive/a.md", title: "Runbook", source_revision: "1", ingested_at: "", document_id: "a" },
+        { source_uri: "drive/b.md", title: "Pricing", source_revision: "1", ingested_at: "", document_id: "b" },
+      ],
+      exclusions: [],
+    });
+    const onExclusionsChanged = vi.fn();
+    render(
+      <>
+        <SourcesList org="acme" namespace="docs" place={place} manageable onExclusionsChanged={onExclusionsChanged} />
+        <ConfirmViewport />
+      </>,
+    );
+    const user = userEvent.setup();
+    const exclude = async (title: string) => {
+      await user.click(await screen.findByRole("button", { name: `Exclude ${title}` }));
+      const confirm = await screen.findByRole("dialog", { name: "Exclude this document from design-docs?" });
+      await user.click(within(confirm).getByRole("button", { name: "Exclude" }));
+    };
+    await user.click(await screen.findByRole("button", { name: "design-docs" }));
+    // A refusal changes nothing: the list is not read again and the page is not told.
+    sources.excludeFromSource.mockRejectedValueOnce(failure());
+    await exclude("Runbook");
+    await waitFor(() => expect(sources.excludeFromSource).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Exclude Runbook" })).not.toHaveAttribute("aria-busy"),
+    );
+    expect(sources.listKnowledgeSources).toHaveBeenCalledTimes(1);
+    expect(onExclusionsChanged).not.toHaveBeenCalled();
+
+    sources.excludeFromSource.mockResolvedValueOnce({ name: "design-docs", excluded: 1, retired: ["drive/a.md"] });
+    await exclude("Runbook");
+    await waitFor(() => expect(sources.listKnowledgeSources).toHaveBeenCalledTimes(2));
+    expect(sources.excludeFromSource).toHaveBeenLastCalledWith({ org: "acme", namespace: "docs" }, "design-docs", {
+      add: ["drive/a.md"],
+    });
+    expect(onExclusionsChanged).toHaveBeenCalledTimes(1);
+    // The details stay open on the list they hold.
+    expect(screen.getByRole("dialog", { name: "design-docs" })).toBeInTheDocument();
   });
 });

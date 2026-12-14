@@ -139,7 +139,8 @@ def _encoded(src: KnowledgeSource, entries: tuple[Exclusion, ...]) -> str:
         raise ValidationError(
             f"the exclusion list of source {src.name!r} holds at most "
             f"{exclusions.MAX_ENTRIES} documents and {exclusions.MAX_BYTES // 1024} KiB. "
-            "Remove entries first."
+            "Remove entries first.",
+            reason="list_full",
         ) from None
 
 
@@ -163,7 +164,8 @@ async def handle_knowledge_source_exclude(
             more = f" and {len(strangers) - 1} more" if len(strangers) > 1 else ""
             raise ValidationError(
                 f"add: {domain.shown(strangers[0])}{more} is not the address of a live "
-                f"copy of source {src.name!r}"
+                f"copy of source {src.name!r}",
+                reason="not_a_copy",
             )
         after = exclusions.changed(before or (), copies.values(), remove)
         detail = _encoded(src, after)  # a list past a bound is refused before any write

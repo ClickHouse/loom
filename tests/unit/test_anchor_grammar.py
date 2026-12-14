@@ -12,6 +12,7 @@ from server.knowledge.domain.anchor_grammar import (
     EXPLICIT_ANCHORS_MAX,
     PREFIXLESS_GLOBS_MAX,
     SCOPE_REPOS_MAX,
+    AnchorRules,
     AnchorWarning,
     Declared,
     ParsedDocument,
@@ -46,6 +47,9 @@ def _parse(
         tags=tags,
         trunk_repo=trunk_repo,
         frontmatter_repo_id=frontmatter_repo_id,
+        repo_path="",
+        rules=AnchorRules(),
+        document_flag_off=False,
         previous_sections=[],
     )
 
@@ -165,11 +169,12 @@ def test_repo_ref_shape(value: str, shaped: bool) -> None:
     assert repo_ref_shape(value) is shaped
 
 
-def test_row_inputs_hash_the_sorted_repo_tags_only() -> None:
-    assert row_inputs([f"repo:{REPO_B}", f"repo:{REPO_A}", "x"]) == row_inputs(
-        [f"repo:{REPO_A}", f"repo:{REPO_B}"]
+def test_row_inputs_hash_the_sorted_repo_tags_and_the_document_switch() -> None:
+    assert row_inputs([f"repo:{REPO_B}", f"repo:{REPO_A}", "x"], 0) == row_inputs(
+        [f"repo:{REPO_A}", f"repo:{REPO_B}"], 0
     )
-    assert row_inputs([]) != row_inputs([f"repo:{REPO_A}"])
+    assert row_inputs([], 0) != row_inputs([f"repo:{REPO_A}"], 0)
+    assert row_inputs([f"repo:{REPO_A}"], 0) != row_inputs([f"repo:{REPO_A}"], 1)
 
 
 def test_frontmatter_and_inline_declarations_land_in_their_sections() -> None:
@@ -333,16 +338,89 @@ def test_each_section_records_the_names_it_writes_as_code() -> None:
 
 
 def test_only_sections_that_declare_a_file_or_a_symbol_are_tokenized() -> None:
-    """A write without such an anchor reads no cited name, so tokenizes nothing."""
+    """With automatic anchors off (here: no repository scope), a write without such an
+    anchor reads no cited name, so tokenizes nothing; with them on, any section's names
+    may be read."""
     body = (
         "# Free\n\nSee `refund`.\n"
         "# Filed\n<!-- loom:covers src/billing.py -->\nSee `charge`.\n"
         "# Named\n<!-- loom:covers #Invoice -->\nSee `total`.\n"
         "# Globbed\n<!-- loom:covers src/** -->\nSee `tax`.\n"
     )
-    assert _parse(body.split("# Filed")[0]).cited == {}
-    parsed = _parse(f"---\npaths: ['src/billing.py']\n---\n{body}")
+    assert _parse(body.split("# Filed")[0], trunk_repo="").cited == {}
+    parsed = _parse(f"---\npaths: ['src/billing.py']\n---\n{body}", trunk_repo="")
     by_title = {s.path[-1]: s.key for s in parsed.sections if s.path}
     assert parsed.cited == {by_title["Filed"]: ("charge",), by_title["Named"]: ("total",)}
+    assert ("refund",) in _parse(body).cited.values()
     marked = "`charge_card` and `charge_card`\n<!-- loom:covers `refund_all` -->\n"
     assert code_names(marked) == ["charge_card"]
+
+
+def _rules(**repo: object) -> object:
+    from server.code.domain.index import repo_documents
+    from server.knowledge.domain.anchor_grammar import RepoAnchorOptions
+
+    options = repo_documents.Options(**repo)  # type: ignore[arg-type]
+    return AnchorRules(repos={REPO_A: RepoAnchorOptions.of(options)})
+
+
+@pytest.mark.parametrize(
+    ("level", "expected"),
+    [
+        ("none", (True, "")),
+        ("repository", (False, "repository")),
+        ("excluded_path", (False, "excluded_path")),
+        ("namespace", (False, "namespace")),
+        ("document", (False, "document")),
+        ("frontmatter", (False, "frontmatter")),
+    ],
+)
+def test_automatic_anchors_are_on_only_when_every_level_allows_them(
+    level: str, expected: tuple[bool, str]
+) -> None:
+    from dataclasses import replace
+
+    from server.knowledge.domain.anchor_grammar import RepoScope, auto_policy
+
+    rules = _rules(auto_anchors=level != "repository")
+    if level == "namespace":
+        rules = replace(rules, namespace_auto_anchors=False)  # type: ignore[type-var]
+    policy = auto_policy(
+        scope=RepoScope((REPO_A,), "tag"),
+        source_uri="doc://guide.md",
+        repo_path="docs/adr/0001.md" if level == "excluded_path" else "docs/guide.md",
+        rules=rules,  # type: ignore[arg-type]
+        document_flag_off=level == "document",
+        frontmatter=False if level == "frontmatter" else None,
+    )
+    assert (policy.allowed, policy.off_by) == expected
+    if level in ("repository", "excluded_path"):
+        assert policy.off_repo == REPO_A
+    if level == "excluded_path":
+        assert policy.excluded_by == "**/adr/**"
+
+
+def test_a_marker_turns_off_its_section_and_above_the_first_heading_the_document() -> None:
+    from server.knowledge.domain.anchor_grammar import auto_off_sections
+    from server.knowledge.domain.sections import keyed
+
+    text = (
+        "<!-- loom:auto-anchors off -->\n# Guide\n\n## A\n\n<!-- loom:auto-anchors off -->\n## B\n"
+    )
+    sections = keyed("doc://g.md", text, [])
+    a = next(s.key for s in sections if s.path[-1:] == ("A",))
+    assert auto_off_sections(text, sections) == {DOCUMENT_KEY, a}
+
+
+def test_the_rules_digest_leaves_out_how_the_default_was_written() -> None:
+    same = AnchorRules(document_repo=REPO_A, document_repo_ref="acme/billing")
+    assert same.digest() == AnchorRules(document_repo=REPO_A).digest()
+    assert AnchorRules(namespace_auto_anchors=False).digest() != AnchorRules().digest()
+
+
+def test_an_exclusion_loom_no_longer_reads_is_left_out() -> None:
+    from server.code.domain.index import repo_documents
+    from server.knowledge.domain.anchor_grammar import RepoAnchorOptions
+
+    options = repo_documents.Options(auto_anchor_exclude=("../x", "**/adr/**"))
+    assert [g.text for g in RepoAnchorOptions.of(options).exclude] == ["**/adr/**"]

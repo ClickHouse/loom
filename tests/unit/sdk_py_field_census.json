@@ -267,6 +267,8 @@
   "namespace.register::conversation_logging_enabled": 1,
   "namespace.register::daily_cost_cap_usd": 1,
   "namespace.register::daily_user_cost_cap_usd": 1,
+  "namespace.register::document_auto_anchors": 1,
+  "namespace.register::document_repo": 1,
   "namespace.register::join_policy": 1,
   "namespace.register::kind": 1,
   "namespace.register::requires_approval": 1,

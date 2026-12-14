@@ -177,6 +177,9 @@ class _BulkWriteState:
     deleted_heads: dict[str, Any] = field(default_factory=dict)
     # Under the Postgres authority: the scope generations the verdicts are reached at.
     generations: dict[tuple[str, str], int] = field(default_factory=dict)
+    # The memory ids of the rows the verdicts were reached on: a commit whose gap
+    # changed one goes back to its verdicts (`pg_admission.batch_gap_check`).
+    peer_ids: set[str] = field(default_factory=set)
     # Each memory type's (conflict threshold, reach), read once per call.
     floors: dict[str, tuple[float, float]] = field(default_factory=dict)
     # The namespace's write-time conflict columns, read once by the verdicts; None when not
