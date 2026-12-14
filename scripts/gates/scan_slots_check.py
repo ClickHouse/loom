@@ -1,38 +1,8 @@
 """Watch a cell under load and judge the bound its scan slots put on each org's ClickHouse
-work (docs/operations/cell-administration.md#check-a-cells-scan-slots-under-load).
+work. The checks, their pass lines and how to run them under load are in
+docs/operations/cell-administration.md#check-a-cells-scan-slots-under-load.
 
     uv run python -P -m scripts.gates.scan_slots_check --org <org> --org <org> --minutes 10
-
-A slot runs at most LOOM_MEMORY_SEARCH_SLOT_STATEMENTS statements of
-LOOM_MEMORY_SEARCH_SCAN_MAX_THREADS threads, so an org runs at most (its own slots + the
-pool) x statements x threads threads, and the orgs past their own slots at most pool x
-statements x threads together (docs/architecture/failure-and-recovery.md#search-cost-per-tenant).
-A counted statement is one whose log_comment carries `scan_slots.MARK`.
-
-(a) Each org's ClickHouse CPU: the CPU of all its statements (system.query_log, by the
-    org its quota key names), each statement's spread over the time it ran, in every
-    10 s of the window: at most an org's threads, in busy vCPU.
-(b) Each org's threads: the `max_threads` of its counted statements running at once
-    (system.processes, one sample a second): at most an org's threads.
-(c) Pool rows held: the cell's pool rows of loom.org_scan_slots held at once, one sample a
-    second: at most LOOM_MEMORY_SEARCH_CELL_POOL_SLOTS. A run whose load never reached the
-    pool does not measure it.
-(d) The pin and the permits: every counted statement that ended in the window at
-    `max_threads` = LOOM_MEMORY_SEARCH_SCAN_MAX_THREADS (system.query_log), and no request
-    with more than LOOM_MEMORY_SEARCH_SLOT_STATEMENTS counted statements running at once
-    (system.processes, by request id).
-(e) The CPU a held slot-second, by shape: for each operation and caller (the subject of
-    the quota key), the CPU of its requests' counted statements over the time their
-    requests held a slot: while a counted statement ran, and the linger after each.
-    Recorded.
-
-`--org` names the orgs (a) and (b) judge and (e) reports, every org by default. The tool is
-not in the image: run it from a clone at the deployed version with the deployment's `LOOM_*`
-environment, under the Postgres authority, while the load runs. It reads the slot settings
-the cell serves, its live overrides included, samples for `--minutes`, then waits a minute,
-so every statement that ran in the window has ended inside its hold and been logged, and
-reads the log over the window. It sends SELECTs only. Each system table is read on every
-replica of LOOM_CH_CLUSTER through `clusterAllReplicas`, and every replica must answer.
 
 Exit codes: 0 every check passed or was recorded, 1 a check failed or the settings bound no
 org's threads, 2 a check could not be measured: nothing to judge in the window, a read that
@@ -47,7 +17,7 @@ import math
 import sys
 import time
 from collections import defaultdict
-from collections.abc import Awaitable, Callable, Collection, Sequence
+from collections.abc import Awaitable, Callable, Collection, Mapping, Sequence
 from pathlib import Path
 from typing import Any, NamedTuple
 
@@ -67,22 +37,20 @@ from scripts.gates.cell_reads import (
 from server.core import pg, pg_profile, scan_slots, settings_overrides
 from server.settings import settings
 
-CPU = "(a) each org's ClickHouse CPU"
-THREADS = "(b) each org's threads"
-POOL = "(c) pool rows held"
-PIN = "(d) the pin and the permits"
-SHAPES = "(e) the CPU a held slot-second, by shape"
+CHECK_CPU = "(a) each org's ClickHouse CPU"
+CHECK_THREADS = "(b) each org's threads"
+CHECK_POOL = "(c) pool rows held"
+CHECK_PIN = "(d) the pin and the permits"
+CHECK_SHAPES = "(e) the CPU a held slot-second, by shape"
 
 # The log_comment of every statement the tool sends.
 TAG = "gate.scan_slots_check"
-# not settings: one sample a second; the CPU judged over every 10 s; and the wait before the
-# log is read, for every statement that ran in the window to end inside its hold and be
-# logged (the log flushes every 7.5 s by default)
-SAMPLE_S = 1.0
-BUCKET_S = 10
-LOG_WAIT_S = scan_slots.HOLD_S + 20
-# not a setting: a bound on each Postgres read of the watch
-STATEMENT_MS = 5000
+SAMPLE_S = 1.0  # not a setting: one sample a second
+BUCKET_S = 10  # not a setting: the CPU is judged over every 10 s
+# Every statement that ran in the window ends inside its hold and is logged before the log is
+# read (the log flushes every 7.5 s by default).
+LOG_WAIT_S = scan_slots.HOLD_S + 20  # not a setting: the wait before the log is read
+STATEMENT_MS = 5000  # not a setting: a bound on each Postgres read of the watch
 # The most orgs or shapes one check lists.
 SHOWN = 10
 
@@ -92,6 +60,10 @@ _sleep = asyncio.sleep  # the waits of the run; a test replaces it without patch
 # org's callers share (server/auth/context.py); the tool's own statements carry none.
 _ORG = "splitByChar(':', quota_key)[1]"
 _OF_AN_ORG = "position(quota_key, ':') > 1"
+# A statement of a request has an initial query id `<request>:<n>:<nonce>`
+# (server/core/ch_request_cost.py). Private work and work outside a request name none.
+_NAMED = "position(initial_query_id, ':') > 0"
+_REQUEST = f"if({_NAMED}, splitByChar(':', initial_query_id)[1], '')"
 _CPU_S = "(ProfileEvents['UserTimeMicroseconds'] + ProfileEvents['SystemTimeMicroseconds']) / 1e6"
 _STARTED = "toUnixTimestamp64Micro(query_start_time_microseconds) / 1e6"
 _ENDED = "toUnixTimestamp64Micro(event_time_microseconds) / 1e6"
@@ -103,22 +75,30 @@ _SINCE_START = (
 # The statements that ran in the window, and those that ended in it.
 _RAN = f"{_SINCE_START} AND query_start_time <= toDateTime({{end_s:UInt32}}) AND {_FINISHED}"
 _ENDED_IN = f"{_SINCE_START} AND event_time <= toDateTime({{end_s:UInt32}}) AND {_FINISHED}"
-_COUNTED = "has(splitByChar(' ', log_comment), {mark:String})"
+
+
+def _ends_with_mark(comment: str) -> str:
+    """Whether the last word of `comment` is the mark: a counted statement's."""
+    return f"splitByChar(' ', {comment})[-1] = {{mark:String}}"
+
+
+_COUNTED = _ends_with_mark("log_comment")  # in system.query_log
+_COUNTED_NOW = _ends_with_mark("Settings['log_comment']")  # in system.processes
 
 # ClickHouse's clock, which the log windows are read by.
-CLOCK = "SELECT toUnixTimestamp64Milli(now64(3)) / 1000 AS now_s"
+CLOCK_SQL = "SELECT toUnixTimestamp64Milli(now64(3)) / 1000 AS now_s"
 # Each statement of an org running now, on each replica it runs on: a secondary query names
 # its request's statement by `initial_query_id`.
-RUNNING = (
-    f"SELECT {_ORG} AS org, splitByChar(':', initial_query_id)[1] AS request, "
+RUNNING_SQL = (
+    f"SELECT {_ORG} AS org, {_REQUEST} AS request, "
     "initial_query_id AS statement, is_initial_query AS initial, "
     "toUInt64OrZero(Settings['max_threads']) AS threads, "
-    "has(splitByChar(' ', Settings['log_comment']), {mark:String}) AS counted "
+    f"{_COUNTED_NOW} AS counted "
     f"FROM system.processes WHERE {_OF_AN_ORG}"
 )
 # Each org's CPU in each whole 10 s of the window, each statement's spread evenly over the
 # time it ran.
-ORG_CPU = (
+ORG_CPU_SQL = (
     "SELECT org, toUInt32(n * {bucket:UInt32}) AS at, "
     "sum(if(e > s, cpu * (least(e, toFloat64(at) + {bucket:UInt32}) - "
     "greatest(s, toFloat64(at))) / (e - s), cpu)) AS cpu_s "
@@ -129,9 +109,11 @@ ORG_CPU = (
     "WHERE at >= {start_s:UInt32} AND at + {bucket:UInt32} <= {end_s:UInt32} "
     "GROUP BY org, at"
 )
-# The counted statements that ended in the window, by the max_threads each carried.
-PINS = (
-    "SELECT toUInt64OrZero(Settings['max_threads']) AS threads, count() AS statements "
+# The counted statements that ended in the window, by the max_threads each carried, and the
+# initial ones of them that name no request.
+PINS_SQL = (
+    "SELECT toUInt64OrZero(Settings['max_threads']) AS threads, count() AS statements, "
+    f"countIf(is_initial_query = 1 AND NOT {_NAMED}) AS unnamed "
     f"FROM system.query_log WHERE {_ENDED_IN} AND {_COUNTED} GROUP BY threads"
 )
 # Each request's counted statements of the window, by operation and caller: their CPU on
@@ -145,12 +127,12 @@ SHAPES_SQL = (
     f"sum({_CPU_S}) AS cpu_s, "
     f"intervalLengthSumIf({_STARTED}, {_ENDED} + {{linger_s:Float64}}, is_initial_query = 1) "
     f"AS held_s FROM system.query_log WHERE {_ENDED_IN} AND {_COUNTED} AND {_OF_AN_ORG} "
-    f"AND (empty({{orgs:Array(String)}}) OR has({{orgs:Array(String)}}, {_ORG})) "
+    f"AND {_NAMED} AND (empty({{orgs:Array(String)}}) OR has({{orgs:Array(String)}}, {_ORG})) "
     "GROUP BY request) GROUP BY op, subject ORDER BY held_s DESC LIMIT {shown:UInt32}"
 )
-STATEMENTS = (CLOCK, RUNNING, ORG_CPU, PINS, SHAPES_SQL)
+STATEMENTS = (CLOCK_SQL, RUNNING_SQL, ORG_CPU_SQL, PINS_SQL, SHAPES_SQL)
 # The pool rows held now in Postgres, by the org holding each.
-POOL_HELD = (
+POOL_HELD_SQL = (
     "SELECT holder_org, count(*) AS held FROM loom.org_scan_slots "
     "WHERE org = $1 AND held_until > clock_timestamp() GROUP BY holder_org"
 )
@@ -206,6 +188,7 @@ class Running(NamedTuple):
     """A statement of an org running on one replica in one sample."""
 
     org: str
+    # '' for a statement that names no request
     request: str
     # Its initial query's id: one statement on each replica it runs on.
     statement: str
@@ -224,6 +207,15 @@ class Watched(NamedTuple):
     samples: list[Sample]
     # Why the sampling stopped before its minutes; '' when it did not.
     error: str = ""
+
+
+class Ended(NamedTuple):
+    """The counted statements that ended in the window."""
+
+    # by the max_threads each carried
+    threads: dict[int, int]
+    # the initial ones that name no request
+    unnamed: int = 0
 
 
 class OrgSeconds(NamedTuple):
@@ -254,7 +246,7 @@ def _verdict(name: str, lines: list[str], *, failed: bool, measured: bool, error
     """A check of sampled figures: a failure stands on the samples taken, a pass needs the
     whole watch."""
     if error:
-        lines.append(f"sampling stopped early: {error}")
+        lines = [*lines, f"sampling stopped early: {error}"]
     if failed:
         return Check(name, FAIL, lines)
     return Check(name, PASS if measured and not error else UNMEASURED, lines)
@@ -285,8 +277,8 @@ def check_cpu(rows: Sequence[OrgSeconds], bounds: Bounds, orgs: Collection[str])
     if missing:
         lines.append(f"no statement in the window: {', '.join(missing)}")
     if any(r.cpu_s / BUCKET_S > limit for r in found):
-        return Check(CPU, FAIL, lines)
-    return Check(CPU, PASS if found and not missing else UNMEASURED, lines)
+        return Check(CHECK_CPU, FAIL, lines)
+    return Check(CHECK_CPU, PASS if found and not missing else UNMEASURED, lines)
 
 
 # (b)
@@ -330,7 +322,7 @@ def check_threads(watched: Watched, bounds: Bounds, orgs: Collection[str]) -> Ch
     if missing:
         lines.append(f"no counted statement sampled: {', '.join(missing)}")
     return _verdict(
-        THREADS,
+        CHECK_THREADS,
         lines,
         failed=any(p.threads > limit for _, p in found),
         measured=bool(found) and not missing,
@@ -357,7 +349,7 @@ def check_pool(watched: Watched, bounds: Bounds) -> Check:
     elif bounds.pool:
         lines.append("no pool row held: the load never reached the pool")
     return _verdict(
-        POOL,
+        CHECK_POOL,
         lines,
         failed=peak > bounds.pool,
         measured=bool(held) and (peak > 0 or bounds.pool == 0),
@@ -372,31 +364,38 @@ def _at(threads: int) -> str:
     return "unpinned" if threads == 0 else f"at {threads}"
 
 
-def check_pin(pins: dict[int, int], watched: Watched, bounds: Bounds) -> Check:
-    """Every counted statement at the pin, and at most the permits of one request's
+def check_pin(ended: Ended, watched: Watched, bounds: Bounds) -> Check:
+    """Every counted statement at most at the pin, and at most the permits of one request's
     counted statements running at once."""
-    counted = sum(pins.values())
-    off = {t: n for t, n in pins.items() if t != bounds.pin}
+    counted = sum(ended.threads.values())
+    off = {t: n for t, n in ended.threads.items() if t == 0 or t > bounds.pin}
     most, request = 0, ""
     for sample in watched.samples:
         statements: dict[str, set[str]] = defaultdict(set)
         for r in sample.running:
-            if r.counted and r.initial:
+            if r.counted and r.initial and r.request:
                 statements[r.request].add(r.statement)
         for rid, running in statements.items():
             if len(running) > most:
                 most, request = len(running), rid
     lines = [
-        f"counted statements that ended in the window {counted:,}, at another max_threads "
-        f"than {bounds.pin}: {sum(off.values()):,}"
+        f"counted statements that ended in the window {counted:,}, unpinned or above "
+        f"{bounds.pin} threads: {sum(off.values()):,}"
         + "".join(f"; {n:,} {_at(t)}" for t, n in sorted(off.items())),
         f"most counted statements of one request running at once {most:,}"
         + (f" (request {request})" if request else ""),
-        f"pass line: every counted statement at max_threads {bounds.pin}, and at most "
-        f"{bounds.permits} of one request running at once",
     ]
+    if ended.unnamed:
+        lines.append(
+            f"{ended.unnamed:,} of them name no request (private work, or work outside a "
+            "request), so their permits are not judged"
+        )
+    lines.append(
+        f"pass line: every counted statement pinned, at max_threads {bounds.pin} or below, "
+        f"and at most {bounds.permits} of one request running at once"
+    )
     return _verdict(
-        PIN,
+        CHECK_PIN,
         lines,
         failed=bool(off) or most > bounds.permits,
         measured=counted > 0 and most > 0,
@@ -416,10 +415,15 @@ def record_shapes(shapes: Sequence[Shape]) -> Check:
         for s in shapes
         if s.held_s > 0
     ]
-    return Check(SHAPES, RECORDED, lines or ["no counted request in the window"])
+    return Check(CHECK_SHAPES, RECORDED, lines or ["no counted request in the window"])
 
 
 # The reads
+
+
+def window_params(start_s: float, end_s: float) -> dict[str, Any]:
+    """The parameters of a log read over the window, in whole seconds that cover it."""
+    return {"start_s": math.floor(start_s), "end_s": math.ceil(end_s), "mark": scan_slots.MARK}
 
 
 class Cell(ClusterReads):
@@ -428,8 +432,21 @@ class Cell(ClusterReads):
     def __init__(self, ch: Any, *, cluster: str) -> None:
         super().__init__(ch, cluster=cluster, tag=TAG)
 
+    # The reads the server's settings and authority readers call on a client, so the run
+    # reads those on this connection; an unknown keyword is refused, not dropped.
+    async def query_all(
+        self, sql: str, params: Mapping[str, Any] | None = None
+    ) -> list[dict[str, Any]]:
+        return self.rows(sql, params)
+
+    async def query_one(
+        self, sql: str, params: Mapping[str, Any] | None = None
+    ) -> dict[str, Any] | None:
+        rows = self.rows(sql, params)
+        return rows[0] if rows else None
+
     def now_s(self) -> float:
-        return float(self.rows(CLOCK)[0]["now_s"])
+        return float(self.rows(CLOCK_SQL)[0]["now_s"])
 
     def running(self) -> list[Running]:
         return [
@@ -441,29 +458,28 @@ class Cell(ClusterReads):
                 int(r["threads"]),
                 bool(r["counted"]),
             )
-            for r in self.rows(RUNNING, {"mark": scan_slots.MARK})
+            for r in self.rows(RUNNING_SQL, {"mark": scan_slots.MARK})
         ]
-
-    @staticmethod
-    def _window(start_s: float, end_s: float) -> dict[str, Any]:
-        return {"start_s": math.floor(start_s), "end_s": math.ceil(end_s), "mark": scan_slots.MARK}
 
     def org_cpu(self, start_s: float, end_s: float) -> list[OrgSeconds]:
-        params = {**self._window(start_s, end_s), "bucket": BUCKET_S}
+        params = {**window_params(start_s, end_s), "bucket": BUCKET_S}
         return [
             OrgSeconds(str(r["org"]), int(r["at"]), float(r["cpu_s"]))
-            for r in self.rows(ORG_CPU, params)
+            for r in self.rows(ORG_CPU_SQL, params)
         ]
 
-    def pins(self, start_s: float, end_s: float) -> dict[int, int]:
-        rows = self.rows(PINS, self._window(start_s, end_s))
-        return {int(r["threads"]): int(r["statements"]) for r in rows}
+    def ended(self, start_s: float, end_s: float) -> Ended:
+        rows = self.rows(PINS_SQL, window_params(start_s, end_s))
+        return Ended(
+            {int(r["threads"]): int(r["statements"]) for r in rows},
+            sum(int(r["unnamed"]) for r in rows),
+        )
 
     def shapes(
         self, start_s: float, end_s: float, *, linger_s: float, orgs: Collection[str]
     ) -> list[Shape]:
         params = {
-            **self._window(start_s, end_s),
+            **window_params(start_s, end_s),
             "linger_s": linger_s,
             "orgs": sorted(orgs),
             "shown": SHOWN,
@@ -481,7 +497,7 @@ class Cell(ClusterReads):
 
 
 async def pool_held(conn: Any) -> dict[str, int]:
-    rows = await conn.fetch(POOL_HELD, scan_slots.POOL)
+    rows = await conn.fetch(POOL_HELD_SQL, scan_slots.POOL)
     return {str(r["holder_org"]): int(r["held"]) for r in rows}
 
 
@@ -504,7 +520,7 @@ async def watch(
 async def run(cell: Cell, *, minutes: int, orgs: Collection[str]) -> int:
     # The slot settings the cell serves, its live overrides included; a Postgres of another
     # deployment than this ClickHouse's is refused.
-    await settings_overrides.refresh(ch=cell)  # type: ignore[arg-type]
+    await settings_overrides.refresh(ch=cell)  # type: ignore[arg-type]  # reads only: no execute
     await pg_profile.check_configured(cell)
     bounds = Bounds.in_force()
     print(bounds.describe(), flush=True)
@@ -521,12 +537,12 @@ async def run(cell: Cell, *, minutes: int, orgs: Collection[str]) -> int:
     )
     await _sleep(LOG_WAIT_S)
     steps: list[tuple[str, Callable[[], Check]]] = [
-        (CPU, lambda: check_cpu(cell.org_cpu(start_s, end_s), bounds, orgs)),
-        (THREADS, lambda: check_threads(watched, bounds, orgs)),
-        (POOL, lambda: check_pool(watched, bounds)),
-        (PIN, lambda: check_pin(cell.pins(start_s, end_s), watched, bounds)),
+        (CHECK_CPU, lambda: check_cpu(cell.org_cpu(start_s, end_s), bounds, orgs)),
+        (CHECK_THREADS, lambda: check_threads(watched, bounds, orgs)),
+        (CHECK_POOL, lambda: check_pool(watched, bounds)),
+        (CHECK_PIN, lambda: check_pin(cell.ended(start_s, end_s), watched, bounds)),
         (
-            SHAPES,
+            CHECK_SHAPES,
             lambda: record_shapes(cell.shapes(start_s, end_s, linger_s=bounds.linger_s, orgs=orgs)),
         ),
     ]

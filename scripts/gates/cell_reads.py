@@ -66,19 +66,6 @@ class ClusterReads:
                 self.cluster = ""
         return self._select(sql, params)
 
-    # The reads as the server's own readers take a client, so a check reads the cell's
-    # settings and records through them on this connection.
-    async def query_all(
-        self, sql: str, params: Mapping[str, Any] | None = None, **_: Any
-    ) -> list[dict[str, Any]]:
-        return self.rows(sql, params)
-
-    async def query_one(
-        self, sql: str, params: Mapping[str, Any] | None = None, **_: Any
-    ) -> dict[str, Any] | None:
-        rows = self.rows(sql, params)
-        return rows[0] if rows else None
-
     def _select(
         self, sql: str, params: Mapping[str, Any] | None, **settings_: Any
     ) -> list[dict[str, Any]]:

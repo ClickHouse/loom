@@ -21,7 +21,8 @@ from typing import Any
 import pytest
 
 import server.core.ch as ch_mod
-from server.core import pg, scan_slots, tenant_slots
+from server.core import pg, request_work, scan_slots, tenant_slots
+from server.core.diagnostics import private_work
 from server.core.errors import RateLimitedError
 from server.core.pg import PostgresUnavailableError
 from server.settings import settings
@@ -423,10 +424,63 @@ async def test_a_counted_statement_ends_its_log_comment_with_the_mark(table: _Ta
             await client.query_all("SELECT 1")
             with scan_slots.listing():
                 await client.query_all("SELECT 2")
+            with private_work():
+                await client.query_all("SELECT 3")
     assert [s["log_comment"] for s in driver.settings] == [
         "memory.search r1",
         "memory.search r1 scan_slot",
         "memory.search r1",
+        "scan_slot",  # private work logs the mark alone
+    ]
+
+
+async def test_a_knowledge_search_keeps_its_request_on_every_counted_read(
+    table: _Table, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # On a cell that requires auth, a search first reads its namespaces' mirrored sources;
+    # its counted reads, that one and every later one, still carry the request's tag and
+    # query id, by which the cell check groups a request's statements.
+    from server.auth.jwt import AuthInfo
+    from server.knowledge.app import knowledge_search, source_access
+    from server.operations.base import Role
+
+    table.seed("acme", 2, 0)
+    client, driver = _client()
+    auth = AuthInfo(
+        subject="alice",
+        org="acme",
+        namespaces=("ns",),
+        roles=(Role.VIEWER,),
+        is_service_account=False,
+    )
+
+    async def _authorized(*_args: Any) -> None:
+        return None
+
+    async def _no_mirrored_sources(*_args: Any, **_kw: Any) -> list[dict[str, Any]]:
+        await client.query_all("SELECT 'sources'")
+        return []
+
+    async def _scope(input: Any) -> Any:
+        return knowledge_search.SearchRequest(input, ("ns",), ())
+
+    async def _search(*_args: Any) -> Any:
+        await client.query_all("SELECT 'search'")
+        raise LookupError
+
+    monkeypatch.setattr(type(settings), "auth_actually_required", lambda self: True)
+    monkeypatch.setattr(source_access, "current_auth", lambda: auth)
+    monkeypatch.setattr(source_access, "check_authorized", _authorized)
+    monkeypatch.setattr(source_access.store, "active_sources", _no_mirrored_sources)
+    monkeypatch.setattr(knowledge_search, "resolve_search", _scope)
+    monkeypatch.setattr(knowledge_search, "_run_search", _search)
+    search = _with_org("acme", known_as_of=None, live_sources=[])
+    with request_work.bind(request_work.RequestWork()), ch_mod.query_tag("knowledge.search r1"):
+        with pytest.raises(LookupError):
+            await knowledge_search.handle_knowledge_search(search)
+    assert [(s["log_comment"], s.get("query_id", "").split(":")[0]) for s in driver.settings] == [
+        ("knowledge.search r1 scan_slot", "r1"),
+        ("knowledge.search r1 scan_slot", "r1"),
     ]
 
 

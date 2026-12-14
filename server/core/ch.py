@@ -874,7 +874,8 @@ def statement_settings(
     a class above its caller's. A read counted under an org's scan slot
     (`server.core.scan_slots`) runs at most on the slot's `max_threads`, ends
     inside the slot's hold, is sent read-only, as in `stops_when_cut()`, and
-    ends its `log_comment` with `scan_slots.MARK`."""
+    ends its `log_comment` with `scan_slots.MARK`, the whole comment under
+    private work."""
     session = _coordination_session.get()
     if session is not None:
         session.check()
@@ -916,8 +917,8 @@ def statement_settings(
         # statement its search cut rather than run it on past the permit it gave back.
         _lower(out, {"max_threads": counted.threads, "max_execution_time": class_timeout_s(cls)})
         out.setdefault("readonly", _READ_ONLY_WITH_SETTINGS)
-        if not diagnostics.codes_only():
-            out["log_comment"] = f"{out.get('log_comment') or ''} {scan_slots.MARK}".strip()
+        # A constant word, so private work's empty comment carries it too.
+        out["log_comment"] = f"{out.get('log_comment') or ''} {scan_slots.MARK}".strip()
     if cls == "read" and session is None and _stops_when_cut_var.get():
         out.setdefault("readonly", _READ_ONLY_WITH_SETTINGS)
     if session is not None:

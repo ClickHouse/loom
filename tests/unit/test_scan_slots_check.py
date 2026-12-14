@@ -180,28 +180,36 @@ def test_every_counted_statement_pinned_and_two_at_once_pass() -> None:
     watched = ssc.Watched(
         [sample(running(statement="r1:1:n"), running(statement="r1:2:n"), running("beta", "r2"))]
     )
-    check = ssc.check_pin({2: 900}, watched, BOUNDS)
+    check = ssc.check_pin(ssc.Ended({2: 900}), watched, BOUNDS)
     assert check.verdict == ssc.PASS
     assert check.lines == [
-        "counted statements that ended in the window 900, at another max_threads than 2: 0",
+        "counted statements that ended in the window 900, unpinned or above 2 threads: 0",
         "most counted statements of one request running at once 2 (request r1)",
-        "pass line: every counted statement at max_threads 2, and at most 2 of one request "
-        "running at once",
+        "pass line: every counted statement pinned, at max_threads 2 or below, and at most 2 "
+        "of one request running at once",
     ]
 
 
+def test_a_counted_statement_below_the_pin_passes() -> None:
+    # A statement's own `SETTINGS max_threads = 1` beats the slot's pin of 2.
+    check = ssc.check_pin(ssc.Ended({2: 9, 1: 3}), ssc.Watched([sample(running())]), BOUNDS)
+    assert check.verdict == ssc.PASS
+
+
 @pytest.mark.parametrize(
-    ("pins", "said"), [({2: 9, 8: 1}, "; 1 at 8"), ({2: 9, 0: 2}, "; 2 unpinned")]
+    ("threads", "said"), [({2: 9, 8: 1}, "; 1 at 8"), ({2: 9, 0: 2}, "; 2 unpinned")]
 )
-def test_a_counted_statement_off_the_pin_fails(pins: dict[int, int], said: str) -> None:
-    check = ssc.check_pin(pins, ssc.Watched([sample(running())]), BOUNDS)
+def test_a_counted_statement_above_the_pin_or_unpinned_fails(
+    threads: dict[int, int], said: str
+) -> None:
+    check = ssc.check_pin(ssc.Ended(threads), ssc.Watched([sample(running())]), BOUNDS)
     assert check.verdict == ssc.FAIL
     assert check.lines[0].endswith(said)
 
 
 def test_a_request_with_three_counted_statements_at_once_fails() -> None:
     three = [running(statement=f"r1:{n}:n") for n in range(3)]
-    check = ssc.check_pin({2: 3}, ssc.Watched([sample(*three)]), BOUNDS)
+    check = ssc.check_pin(ssc.Ended({2: 3}), ssc.Watched([sample(*three)]), BOUNDS)
     assert check.verdict == ssc.FAIL
     assert check.lines[1] == "most counted statements of one request running at once 3 (request r1)"
 
@@ -213,11 +221,38 @@ def test_a_statement_on_another_replica_or_uncounted_is_not_another_permit() -> 
         running(statement="r1:1:n", initial=False),
         running(statement="r1:3:n", counted=False),
     ]
-    assert ssc.check_pin({2: 2}, ssc.Watched([sample(*rows)]), BOUNDS).verdict == ssc.PASS
+    assert ssc.check_pin(ssc.Ended({2: 2}), ssc.Watched([sample(*rows)]), BOUNDS).verdict == (
+        ssc.PASS
+    )
+
+
+def test_statements_that_name_no_request_are_not_one_request() -> None:
+    # Private work's counted statements carry no request id: each is its own statement, and
+    # the check says how many it could not judge.
+    rows = [running(request="", statement=f"uuid-{n}") for n in range(3)]
+    ended = ssc.Ended({2: 3}, unnamed=3)
+    check = ssc.check_pin(ended, ssc.Watched([sample(*rows, running())]), BOUNDS)
+    assert check.verdict == ssc.PASS
+    assert check.lines[1:3] == [
+        "most counted statements of one request running at once 1 (request r1)",
+        "3 of them name no request (private work, or work outside a request), so their "
+        "permits are not judged",
+    ]
+    only_unnamed = ssc.check_pin(ended, ssc.Watched([sample(*rows)]), BOUNDS)
+    assert only_unnamed.verdict == ssc.UNMEASURED
 
 
 def test_the_pin_with_no_counted_statement_is_not_measured() -> None:
-    assert ssc.check_pin({}, ssc.Watched([sample()]), BOUNDS).verdict == ssc.UNMEASURED
+    check = ssc.check_pin(ssc.Ended({}), ssc.Watched([sample()]), BOUNDS)
+    assert check.verdict == ssc.UNMEASURED
+
+
+def test_sampling_that_stopped_early_is_said_and_passes_nothing() -> None:
+    lines = ["figures"]
+    check = ssc._verdict("x", lines, failed=False, measured=True, error="OSError: gone")
+    assert check.verdict == ssc.UNMEASURED
+    assert check.lines == ["figures", "sampling stopped early: OSError: gone"]
+    assert lines == ["figures"]
 
 
 # (e) the CPU a held slot-second
@@ -290,8 +325,8 @@ def test_an_orgs_cpu_is_spread_over_the_10_s_each_statement_ran_in() -> None:
         _logged(T0, T0 + 10, 99.0, key=""),  # of no org
         _logged(T0 + 25, T0 + 35, 8.0),  # half of it after the window's last whole 10 s
     ]
-    params = {**ssc.Cell._window(T0, T0 + 31.5), "bucket": ssc.BUCKET_S}
-    rows = clickhouse_local.run(setup, _on_stub(ssc.ORG_CPU), params)
+    params = {**ssc.window_params(T0, T0 + 31.5), "bucket": ssc.BUCKET_S}
+    rows = clickhouse_local.run(setup, _on_stub(ssc.ORG_CPU_SQL), params)
     got = sorted((r["org"], int(r["at"]) - T0, round(float(r["cpu_s"]), 3)) for r in rows)
     assert got == [("acme", 0, 10.0), ("acme", 10, 10.0), ("acme", 20, 4.0), ("beta", 0, 1.0)]
 
@@ -306,11 +341,16 @@ def test_the_pins_and_the_shapes_read_only_counted_statements() -> None:
         _logged(T0 + 0.5, T0 + 1.4, 0.5, query_id="r1:2:n", initial=0),
         _logged(T0 + 10, T0 + 10.2, 0.3, comment="memory.search r2 scan_slot", query_id="r2:1:n"),
         _logged(T0 + 3, T0 + 4, 7.0, comment="memory.search r1", query_id="r1:3:n", threads=""),
+        # a statement digest that quotes the mark is not the mark
+        _logged(T0 + 3, T0 + 4, 7.0, comment="memory.search r1 x scan_slot y", query_id="r1:4:n"),
         _logged(T0 + 3, T0 + 4, 7.0, key="beta:bob", query_id="r9:1:n", threads="8"),
+        # private work: the mark alone and no request id
+        _logged(T0 + 5, T0 + 6, 4.0, comment="scan_slot", query_id="uuid-1", threads="1"),
     ]
-    window = ssc.Cell._window(T0, T0 + 60)
-    pins = clickhouse_local.run(setup, _on_stub(ssc.PINS), window)
-    assert sorted((int(r["threads"]), int(r["statements"])) for r in pins) == [(2, 4), (8, 1)]
+    window = ssc.window_params(T0, T0 + 60)
+    pins = clickhouse_local.run(setup, _on_stub(ssc.PINS_SQL), window)
+    got = sorted((int(r["threads"]), int(r["statements"]), int(r["unnamed"])) for r in pins)
+    assert got == [(1, 1, 1), (2, 4, 0), (8, 1, 0)]
     params = {**window, "linger_s": 0.025, "orgs": ["acme"], "shown": ssc.SHOWN}
     shapes = clickhouse_local.run(setup, _on_stub(ssc.SHAPES_SQL), params)
     assert len(shapes) == 1
@@ -330,9 +370,11 @@ def test_the_running_statements_name_their_org_request_and_mark() -> None:
         "('acme:alice', 'r1:1:n', 1, map('max_threads', '2', 'log_comment', 'memory.search r1 scan_slot')), "
         "('acme:', 'r1:1:n', 0, map('max_threads', '2', 'log_comment', 'memory.search r1 scan_slot')), "
         "('acme:alice', 'r1:2:n', 1, map('log_comment', 'memory.search r1')), "
+        "('acme:alice', 'r1:3:n', 1, map('log_comment', 'memory.search r1 x scan_slot y')), "
+        "('acme:alice', 'uuid-1', 1, map('max_threads', '2', 'log_comment', 'scan_slot')), "
         "('', 'x', 1, map())",
     ]
-    rows = clickhouse_local.run(setup, _on_stub(ssc.RUNNING), {"mark": scan_slots.MARK})
+    rows = clickhouse_local.run(setup, _on_stub(ssc.RUNNING_SQL), {"mark": scan_slots.MARK})
     got = sorted(
         (
             r["org"],
@@ -345,16 +387,18 @@ def test_the_running_statements_name_their_org_request_and_mark() -> None:
         for r in rows
     )
     assert got == [
+        ("acme", "", "uuid-1", 1, 2, 1),
         ("acme", "r1", "r1:1:n", 0, 2, 1),
         ("acme", "r1", "r1:1:n", 1, 2, 1),
         ("acme", "r1", "r1:2:n", 1, 0, 0),
+        ("acme", "r1", "r1:3:n", 1, 0, 0),
     ]
 
 
 @needs_clickhouse
 def test_every_statement_parses_on_every_replica() -> None:
     params = {
-        **ssc.Cell._window(T0, T0 + 60),
+        **ssc.window_params(T0, T0 + 60),
         "bucket": 10,
         "linger_s": 0.025,
         "orgs": ["acme"],
@@ -393,7 +437,7 @@ class FakeCH:
             }
         ]
         self.cpu = [{"org": "acme", "at": T0, "cpu_s": 600.0}]
-        self.pins = [{"threads": 2, "statements": 40}]
+        self.pins = [{"threads": 2, "statements": 40, "unnamed": 0}]
         self.fail: str = ""
 
     def query(self, sql: str, parameters: Any = None, settings: Any = None) -> _Result:
@@ -401,7 +445,7 @@ class FakeCH:
         assert sql.lstrip().upper().startswith("SELECT"), sql
         if self.fail and self.fail in sql:
             raise RuntimeError("Code: 241. DB::Exception: Memory limit exceeded")
-        if sql == ssc.CLOCK:
+        if sql == ssc.CLOCK_SQL:
             self.now += 60
             return _Result([{"now_s": self.now}])
         if "system.processes" in sql:
@@ -480,7 +524,7 @@ def test_a_cell_within_every_bound_passes(
     # 60 samples, one a second, then the wait for the log
     assert cell.waits == [ssc.SAMPLE_S] * 59 + [ssc.LOG_WAIT_S]
     assert len(cell.sent) == 60
-    assert cell.sent[0] == (ssc.POOL_HELD, (scan_slots.POOL,))
+    assert cell.sent[0] == (ssc.POOL_HELD_SQL, (scan_slots.POOL,))
     assert all(s["log_comment"] == ssc.TAG for _, _, s in fake.calls)
     system = [sql for sql, _, _ in fake.calls if "system." in sql]
     assert system and all("clusterAllReplicas('default', system." in sql for sql in system)
@@ -488,7 +532,10 @@ def test_a_cell_within_every_bound_passes(
 
 def test_a_failed_check_fails_the_run(cell: _Postgres) -> None:
     fake = FakeCH()
-    fake.pins = [{"threads": 2, "statements": 40}, {"threads": 0, "statements": 1}]
+    fake.pins = [
+        {"threads": 2, "statements": 40, "unnamed": 0},
+        {"threads": 0, "statements": 1, "unnamed": 0},
+    ]
     assert ssc.main(["--minutes", "1"], ch=fake) == 1
 
 
@@ -518,6 +565,14 @@ def test_the_clickhouse_authority_is_not_measured(monkeypatch: pytest.MonkeyPatc
     fake = FakeCH()
     assert ssc.main([], ch=fake) == 2
     assert fake.calls == []
+
+
+async def test_the_cells_reads_refuse_a_keyword_they_do_not_know() -> None:
+    # The settings and authority readers take the cell as their client.
+    cell = ssc.Cell(FakeCH(), cluster="")
+    assert await cell.query_one(ssc.CLOCK_SQL) == {"now_s": T0 + 60}
+    with pytest.raises(TypeError):
+        await cell.query_all(ssc.CLOCK_SQL, settings={"max_threads": 8})  # type: ignore[call-arg]
 
 
 def test_the_arguments_are_checked() -> None:
