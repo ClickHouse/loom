@@ -3,16 +3,16 @@ writes `Loom-Run: $LOOM_RUN_ID` into a commit message, run by a real git in `tmp
 
 These tests fail when a commit gets a second or a forged trailer, or one that is not at
 the end of its message, when a message git prepares for a merge or a squash, an empty
-message, or a commit a rebase replays gets one, when a reused message, a message of `#`
-lines git keeps, a message under the user's `trailer.*` settings, or a cherry-pick or
-revert that stopped gets none, when the block fails a commit or never runs because it
-sits after another hook's `exec`, when install rewrites a hook it cannot own (not a shell
-script, a link) or uninstall leaves another hook changed, when the hook goes anywhere but
-where git runs it (core.hooksPath, the directory a linked worktree shares), when install
-or uninstall is silent about a hooks directory other repositories share or calls one only
-this repository uses shared, when install is silent about a hook a commit can carry or a
-hook git skips, or when a refusal names a temporary file or a bare `.` or omits git's
-reason or a link's target.
+message, a message a person's editor opens on, or a commit a rebase replays gets one,
+when a reused message, a message of `#` lines git keeps, a message under the user's
+`trailer.*` settings, or a cherry-pick or revert that stopped gets none, when the block
+fails a commit or never runs because it sits after another hook's `exec`, when install
+rewrites a hook it cannot own (not a shell script, a link) or uninstall leaves another
+hook changed, when the hook goes anywhere but where git runs it (core.hooksPath, the
+directory a linked worktree shares), when install or uninstall is silent about a hooks
+directory other repositories share or calls one only this repository uses shared, when
+install is silent about a hook a commit can carry or a hook git skips, or when a refusal
+names a temporary file or a bare `.` or omits git's reason or a link's target.
 """
 
 from __future__ import annotations
@@ -342,6 +342,45 @@ def test_an_empty_message_still_aborts_the_commit(
     _git(repo, "add", "staged")
     monkeypatch.setenv("GIT_EDITOR", "true")  # saves the message as git wrote it
     done = _git(repo, "commit", *given, run_id=RUN)
+    assert done.returncode == 1 and "empty commit message" in done.stderr
+    assert _git(repo, "rev-parse", "HEAD").stdout == head
+
+
+@pytest.mark.parametrize(
+    ("before", "given"),
+    [
+        ((), ("--amend",)),
+        ((), ("-c", "HEAD")),
+        ((), ("-m", "x", "-e")),
+        (("cherry-pick", "-n", "picked"), ()),
+    ],
+    ids=["--amend", "-c", "-m -e", "cherry-pick -n then commit"],
+)
+def test_a_message_a_person_clears_in_the_editor_still_aborts_the_commit(
+    repo: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    before: tuple[str, ...],
+    given: tuple[str, ...],
+) -> None:
+    """A trailer written before the editor opens would stay when a person clears the text
+    above it to abort, and git would commit the trailer alone, since its test for an empty
+    message skips only `Signed-off-by:` lines. This editor keeps only `Loom-Run:` lines."""
+    _git(repo, "checkout", "-q", "-b", "picked")
+    (repo / "picked").write_text("picked")
+    _git(repo, "add", "picked")
+    _commit(repo, "-m", "on picked")
+    _git(repo, "checkout", "-q", "main")
+    _loom(capsys, "install", "--path", str(repo))
+    if before:
+        assert _git(repo, *before).returncode == 0
+    head = _git(repo, "rev-parse", "HEAD").stdout
+    editor = tmp_path / "clear-the-text"
+    editor.write_text('#!/bin/sh\ngrep "^Loom-Run: " "$1" >"$1.kept"\nmv "$1.kept" "$1"\n')
+    editor.chmod(0o755)
+    monkeypatch.setenv("GIT_EDITOR", str(editor))
+    done = _git(repo, "commit", "--allow-empty", *given, run_id=RUN)
     assert done.returncode == 1 and "empty commit message" in done.stderr
     assert _git(repo, "rev-parse", "HEAD").stdout == head
 

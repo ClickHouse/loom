@@ -24,12 +24,14 @@ The block adds the trailer to a message given with -m or -F, reused with -c, -C 
 ran with -n, when the message has text and no Loom-Run trailer yet, so git still aborts
 a commit whose message is empty: a `Signed-off-by:` line that -s adds is not text, as
 git counts it. A message git prepares for a merge or a squash gets none, and neither does
-one written in the editor. A commit made while a rebase is in progress gets none either,
-since a rebase replays commits a person or another run may have made. The run id is the
-only thing written: a value longer than 128 characters, or holding a character other
-than a letter, a digit or `._:-`, adds nothing. The block never fails a commit, and on a
-git older than 2.20 it adds nothing. `uninstall` removes only the block, and deletes a
-hook left with nothing else.
+one git opens in an editor, unless GIT_EDITOR is `true`, which saves it unchanged: a
+person who clears the text above the trailer to abort would commit the trailer alone. A
+commit made while a rebase is in progress gets none either, since a rebase replays
+commits a person or another run may have made. The run id is the only thing written: a
+value longer than 128 characters, or holding a character other than a letter, a digit or
+`._:-`, adds nothing. The block never fails a commit, and on a git older than 2.20 it
+adds nothing. `uninstall` removes only the block, and deletes a hook left with nothing
+else.
 
 Exit 0 when done, 1 when git cannot use the directory as a repository (git's own message
 says why) or the hook is refused or cannot be written, 2 for a usage error. It reads and
@@ -53,27 +55,31 @@ BEGIN = "# >>> loom git-hook: Loom-Run trailer >>>"
 END = "# <<< loom git-hook: Loom-Run trailer <<<"
 # Hook sources: `message` is -m, -F or a cherry-pick or revert, `commit` is -c, -C or
 # --amend, and `merge` without a MERGE_HEAD is a cherry-pick or revert that stopped before
-# its commit. The text check drops what git drops from the message: everything from its
-# cut line, below which `-v` writes the diff, and comment lines only when an editor opens.
-# git sets GIT_EDITOR to `:` when none does, and then keeps `#` lines by default. Of what
-# is left, the check skips `Signed-off-by: ` lines, as git's empty-message test does,
-# since `-s` writes one before the hook runs. The text check runs last: it starts three
-# processes, and a rebase replays many commits. interpret-trailers gets every placement
-# option, since one left out comes from the user's trailer.* config. The block sets no
-# variable, since the hook it sits in may use any name.
+# its commit. GIT_EDITOR is `:` when git opens no editor, as git sets it for the hook
+# then, or `true`, which saves the message unchanged. With any other editor a person who
+# clears the text above the trailer to abort would commit the trailer alone, since git's
+# empty-message test skips only `Signed-off-by: ` lines. The text check drops what git
+# drops from the message: everything from its cut line, below which `-v` writes the diff,
+# and comment lines only when the editor is `true`, since with `:` git keeps `#` lines by
+# default. Of what is left, the check skips `Signed-off-by: ` lines, since `-s` writes one
+# before the hook runs. The text check runs last: it starts three processes, and a rebase
+# replays many commits. interpret-trailers gets every placement option, since one left
+# out comes from the user's trailer.* config. The block sets no variable, since the hook
+# it sits in may use any name.
 BLOCK = f"""{BEGIN}
 # Added by `loom git-hook install`; `loom git-hook uninstall` removes this block.
 # Adds `Loom-Run: $LOOM_RUN_ID` when the variable holds a run id and the message has
 # text and no Loom-Run trailer, except to a message git prepares for a merge or a
-# squash, one written in the editor, or a commit made during a rebase. It never fails
-# the commit, and leaves an empty message for git to refuse.
+# squash, one a person can edit after this hook, or a commit made during a rebase. It
+# never fails the commit, and leaves an empty message for git to refuse.
 case "${{2:-}}" in message|commit|merge)
   case "${{LOOM_RUN_ID:-}}" in ''|*[!A-Za-z0-9._:-]*) ;; *)
     if [ "${{#LOOM_RUN_ID}}" -le 128 ] &&
+      {{ [ "${{GIT_EDITOR-}}" = : ] || [ "${{GIT_EDITOR-}}" = true ]; }} &&
       {{ [ "$2" != merge ] || ! git rev-parse -q --verify MERGE_HEAD >/dev/null 2>&1; }} &&
       [ ! -d "$(git rev-parse --git-path rebase-merge 2>/dev/null)" ] &&
       [ ! -d "$(git rev-parse --git-path rebase-apply 2>/dev/null)" ] &&
-      [ -n "$(sed '/^[^ ]* -* >8 -*$/,$d' "$1" 2>/dev/null | if [ "${{GIT_EDITOR-}}" = : ]
+      [ -n "$(sed '/^[^ ]* -* >8 -*$/,$d' "$1" 2>/dev/null | if [ "$GIT_EDITOR" = : ]
         then git stripspace; else git stripspace --strip-comments; fi 2>/dev/null |
         sed '/^Signed-off-by: /d')" ]; then
       git interpret-trailers --in-place --no-divider --where end --if-exists doNothing \\
@@ -171,7 +177,10 @@ def _git(path: Path, *args: str) -> subprocess.CompletedProcess[bytes]:
 
 
 def _git_value(path: Path, *args: str) -> str | None:
-    """`git -C path args`'s standard output less its line end; None when git fails."""
+    """`git -C path args`'s standard output less its line end; None when git fails. Not
+    `loom._checkout.git`, which answers None for output that is not UTF-8 and for a git
+    slower than a second: the answers here are paths and the core.hooksPath setting, and
+    None for one of them would print a wrong warning or drop a right one."""
     done = _git(path, *args)
     return os.fsdecode(done.stdout).removesuffix("\n") if done.returncode == 0 else None
 

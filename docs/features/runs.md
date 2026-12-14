@@ -1411,17 +1411,25 @@ loom git-hook uninstall
   stopped on a conflict or ran with `-n` and is committed afterwards. So does the message
   of a `git commit -m` that ends a merge or a squash. A message git prepares for a merge
   or a squash gets none, and neither does a message written in the editor.
+- Of these, one that git opens in an editor gets none: a person who clears the text above
+  a trailer to abort the commit would commit the trailer alone, since git's test for an
+  empty message skips only `Signed-off-by:` lines. So `-e`, `-c`, `--amend` without
+  `--no-edit`, and a stopped cherry-pick or revert finished in the editor add none. The
+  exception is `GIT_EDITOR=true`, which a coding agent's shell may set so that git never
+  waits on an editor: it saves the message as git wrote it, so those messages get the
+  trailer. The block reads only `GIT_EDITOR`, which git sets to `:` for the hook when no
+  editor opens, so a `true` named by `core.editor`, `VISUAL` or `EDITOR` counts as a
+  person's editor.
 - A message with no text gets none, so git still aborts a commit whose message is empty:
   `-m ""`, an empty `-F` file or an editor left empty. A `Signed-off-by:` line that `-s`
   adds is not text, as git counts it, so `git commit -s -m ""` still aborts. When no
   editor opens, git keeps lines that start with `#`, so they count as text:
-  `-m "#123 Fix the login"` gets the trailer. When an editor opens, git drops those lines
-  and the diff that `-v` writes below its cut line, so neither counts. A hook cannot see
-  `--cleanup`: with `--cleanup=strip` or `commit.cleanup=strip` and no editor, a message
-  of only `#` lines commits holding only the trailer. The block takes `GIT_EDITOR=:` to
-  mean that no editor opens, since git sets it for the hook then: with `GIT_EDITOR=:`
-  exported in the shell, `-e` on a message of only `#` lines also commits holding only
-  the trailer.
+  `-m "#123 Fix the login"` gets the trailer. With `GIT_EDITOR=true`, git drops those
+  lines and the diff that `-v` writes below its cut line, so neither counts. A hook
+  cannot see `--cleanup`: with `--cleanup=strip` or `commit.cleanup=strip` and no editor,
+  a message of only `#` lines commits holding only the trailer. The block takes
+  `GIT_EDITOR=:` to mean that no editor opens: with `GIT_EDITOR=:` exported in the shell,
+  `-e` on a message of only `#` lines also commits holding only the trailer.
 - A commit made while a rebase is in progress gets none, including one made at a stop of
   `git rebase -i`. A rebase replays commits that a person or another run may have made,
   so it leaves each one's trailer, or the lack of one, as it was.
