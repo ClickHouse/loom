@@ -63,8 +63,11 @@ class World:
     retired: list[int] = field(default_factory=list)  # one chunk version each
     dead: set[int] = field(default_factory=set)  # every chunk version retired, however
     cancels: list[str] = field(default_factory=list)  # ingestion ids with a cancel
-    # loom.knowledge_jobs: each job's row, its run token and whether a cancel was asked.
+    # loom.knowledge_jobs: each job's row, its run token, whether a run's lease on it is
+    # ahead (`leased`, its `lease_until`) and whether a cancel was asked.
     held: dict[str, dict[str, Any]] = field(default_factory=dict)
+    # Each lease taken on a job's id: its name and whether it is a lease row (`row=True`).
+    name_leases: list[tuple[str, bool]] = field(default_factory=list)
     lose_projection: bool = False  # a committed version's ClickHouse insert does not land
     fail_document: Exception | None = None
     late_documents: list[dict[str, Any]] = field(default_factory=list)  # timed out, land later
@@ -259,11 +262,42 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
         async def renewed(self) -> Any:
             yield self
 
-    async def take(*a: Any, **k: Any) -> Any:
+    async def take(name: str, **k: Any) -> Any:
+        w.name_leases.append((name, bool(k.get("row"))))
         return _Lease()
 
     async def release_shielded(lease: Any) -> None:
-        return None
+        await lease.release()
+
+    class _JobLease(pg_jobs.JobLease):
+        """A job's row lease on `w.held`: the take claims a job no run has leased."""
+
+        @property
+        def held(self) -> bool:
+            return w.lease_held and super().held
+
+        def let_expire(self) -> None:
+            w.left_to_expire += 1
+            super().let_expire()
+
+        async def _try_take(self) -> bool:
+            job = w.held.get(self.key[2])
+            if job is None or job.get("leased"):
+                return False
+            job["token"] += 1
+            job["leased"] = True
+            self._sent = True
+            self.token, self.row = job["token"], job["row"]
+            return True
+
+        async def _try_renew(self) -> bool:
+            job = w.held.get(self.key[2])
+            return job is not None and job["token"] == self.token
+
+        async def _delete(self) -> None:
+            job = w.held.get(self.key[2])
+            if job is not None and job["token"] == self.token:
+                job["leased"] = False
 
     @asynccontextmanager
     async def holding_all(names: list[str], **k: Any) -> Any:
@@ -287,7 +321,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
             w.jobs.append(row)
 
     async def pg_insert(row: dict[str, Any]) -> None:
-        w.held[row["ingestion_id"]] = {"row": row, "token": 0, "cancel": False}
+        w.held[row["ingestion_id"]] = {"row": row, "token": 0, "leased": False, "cancel": False}
         await pg_project(row)
 
     async def pg_adopt(row: dict[str, Any]) -> None:
@@ -326,12 +360,9 @@ def world(monkeypatch: pytest.MonkeyPatch) -> World:
             return "gone"
         return job["row"] if job["token"] == token else "taken"
 
-    async def pg_take(org: str, ns: str, ingestion_id: str) -> Any:
-        job = w.held.get(ingestion_id)
-        if job is None:
-            return None
-        job["token"] += 1
-        return job["token"], job["row"]
+    async def pg_take(org: str, ns: str, ingestion_id: str, *, ttl_s: float) -> Any:
+        lease = _JobLease(org, ns, ingestion_id, ttl_s=ttl_s)
+        return lease if await lease.attempt() else None
 
     async def pg_save(row: dict[str, Any], token: int) -> str:
         job = w.held.get(row["ingestion_id"])
@@ -2391,6 +2422,31 @@ def test_under_postgres_a_job_is_committed_run_and_projected(world: World, on_pg
     assert _status(job_id).state == "ready"
 
 
+def test_under_postgres_a_run_holds_its_job_by_the_row_and_takes_no_keeper_lease(
+    world: World, on_pg: None
+) -> None:
+    """The run takes its job by the row's token and `lease_until`, and clears the lease when
+    it ends; it takes no lease on the job's id, so the worker sends Keeper nothing."""
+    job_id = _ingest(world, _upload(world))
+    assert _run(world, job_id) == "ready"
+    assert world.name_leases == []
+    held = world.held[job_id]
+    assert held["token"] == 1 and not held["leased"]
+
+
+def test_under_postgres_a_job_another_run_has_leased_is_not_run(world: World, on_pg: None) -> None:
+    """A second runner cannot claim a job whose `lease_until` is ahead: it runs and writes
+    nothing until that lease has passed."""
+    job_id = _ingest(world, _upload(world))
+    world.held[job_id]["leased"] = True  # another run's lease is ahead
+    assert _run(world, job_id) is None
+    held = world.held[job_id]
+    assert held["token"] == 0 and held["row"]["state"] == "pending"
+    assert world.documents == [] and world.chunks == []
+    held["leased"] = False  # that lease passed
+    assert _run(world, job_id) == "ready"
+
+
 def test_under_postgres_a_run_another_took_the_job_from_saves_nothing_more(
     world: World, on_pg: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -2514,6 +2570,8 @@ def test_under_postgres_a_job_only_clickhouse_holds_runs_there(
     assert _run(world, job_id) == "ready"
     assert job_id not in world.held
     assert _status(job_id).state == "ready"
+    # Under a lease row on its id, in Postgres: no Keeper statement.
+    assert world.name_leases == [(f"knowledge-ingest:{job_id}", True)]
 
 
 def test_under_postgres_a_job_waits_for_an_earlier_one_only_clickhouse_holds(
@@ -2594,6 +2652,32 @@ def test_under_postgres_the_two_queues_interleave_and_lead_in_turn(
     # ClickHouse's "b" is Postgres's too: offered once.
     assert ids() == ["a", "c", "b"]
     assert ids() == ["c", "a", "b"]  # the next pass leads with ClickHouse's
+
+
+def test_under_postgres_each_pass_reads_the_queue_of_the_org_past_the_last_one(
+    monkeypatch: pytest.MonkeyPatch, on_pg: None
+) -> None:
+    from server.knowledge.app import ingest_jobs
+
+    asked: list[str] = []
+
+    async def held(limit: int, *, after: str, **_: Any) -> list[dict[str, Any]]:
+        asked.append(after)
+        org = {"": "a", "a": "b"}.get(after)
+        return [] if org is None else [{"org": org, "namespace": "ns", "ingestion_id": org}]
+
+    async def projected(limit: int, **_: Any) -> list[dict[str, Any]]:
+        return []
+
+    monkeypatch.setattr(pg_jobs, "due", held)
+    monkeypatch.setattr(ingestions, "due", projected)
+    monkeypatch.setattr(ingest_jobs, "_last_org", "")
+    for _ in range(3):
+        asyncio.run(ingest_jobs.due(8, stale_after_s=1, refused=[]))
+    # An org with nothing to offer leaves the cursor where it was.
+    assert asked == ["", "a", "b"]
+    asyncio.run(ingest_jobs.due(8, stale_after_s=1, refused=[]))
+    assert asked[-1] == "b"
 
 
 def test_a_job_row_round_trips_through_postgres_json() -> None:
