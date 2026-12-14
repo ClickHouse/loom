@@ -1,4 +1,5 @@
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
+import { NumberField } from "@clickhouse/click-ui/NumberField";
 import { PasswordField } from "@clickhouse/click-ui/PasswordField";
 import { Select } from "@clickhouse/click-ui/Select";
 import { Switch } from "@clickhouse/click-ui/Switch";
@@ -17,6 +18,8 @@ import {
   MAX_GDRIVE_ITEMS,
   MINE_DECISIONS_HELP,
   MINE_DECISIONS_LABEL,
+  MAX_SLACK_CHANNELS,
+  sharedOnlyKind,
   toggleInclude,
   type PlaceNoun,
   type SourceForm,
@@ -106,7 +109,65 @@ function SourceFields({ form, set }: { form: SourceForm; set: SetField }) {
           onChange={(v) => set("meetings", v)}
         />
       );
+    case "slack":
+      return <SlackFields form={form} set={set} />;
   }
+}
+
+/** A slack source's channels, its window of earlier threads, and a contact the notice
+ *  carries, which stays in the form. */
+function SlackFields({ form, set }: { form: SourceForm; set: SetField }) {
+  return (
+    <>
+      <div>
+        <TextAreaField
+          id="ksrc-channels"
+          label="Channels"
+          rows={3}
+          className="font-mono"
+          value={form.channels}
+          onChange={(v) => set("channels", v)}
+          aria-describedby="ksrc-channels-help"
+        />
+        <p id="ksrc-channels-help" className="mt-1 text-xs text-text-muted">
+          Links or ids, one per line; up to {MAX_SLACK_CHANNELS}. Link a channel, not a message.
+        </p>
+      </div>
+      <div>
+        <div className="flex flex-wrap items-center gap-2 text-sm">
+          <span>Also read threads started in the last</span>
+          <div className="w-24">
+            <NumberField
+              value={form.backfillDays}
+              onChange={(v: string) => set("backfillDays", v)}
+              min={0}
+              max={365}
+              aria-label="Days of earlier threads to read, 0 to 365"
+              aria-describedby="ksrc-backfill-help"
+            />
+          </div>
+          <span>days</span>
+        </div>
+        <p id="ksrc-backfill-help" className="mt-1 text-xs text-text-muted">
+          Fixed once the source is added; it also applies to channels added later and to Read again. A thread started
+          earlier is never read, even if people reply to it later.
+        </p>
+      </div>
+      <div>
+        <TextField
+          label="Contact for removal requests (optional)"
+          placeholder="privacy@example.com"
+          autoComplete="off"
+          value={form.contact}
+          onChange={(v) => set("contact", v)}
+          aria-describedby="ksrc-contact-help"
+        />
+        <p id="ksrc-contact-help" className="mt-1 text-xs text-text-muted">
+          An email address or a channel. It is added to the notice; Loom does not store it.
+        </p>
+      </div>
+    </>
+  );
 }
 
 /** The repository a shared source's documents describe: each document it writes is tagged
@@ -165,7 +226,7 @@ export function SourceRegistrationFields({
 }) {
   const connected = form.credentialMode === "connected";
   const worker = form.credentialMode === "worker";
-  // Where the place is picked, a shared credential and a recording, which its admins alone
+  // Where the place is picked, a shared credential, a recording and a slack source, which its admins alone
   // add, stay listed, unavailable, with the role they need on the pick. With no pick there
   // is no place to name, so no reason is given.
   const unavailable = !!destination && !allowShared;
@@ -217,15 +278,15 @@ export function SourceRegistrationFields({
             options={
               destination
                 ? KIND_OPTIONS.map((option) =>
-                    option.value === "recording" && unavailable
+                    sharedOnlyKind(option.value) && unavailable
                       ? { ...option, disabled: true, hint: adminOnly }
                       : option,
                   )
-                : KIND_OPTIONS.filter((option) => allowShared || option.value !== "recording")
+                : KIND_OPTIONS.filter((option) => allowShared || !sharedOnlyKind(option.value))
             }
           />
         )}
-        {form.kind !== "recording" && (
+        {!sharedOnlyKind(form.kind) && (
           <ChoiceGroup
             label="Account"
             value={form.credentialMode}
@@ -241,7 +302,7 @@ export function SourceRegistrationFields({
         )}
         {!worker && (
           <>
-            {connected && form.kind !== "recording" ? (
+            {connected && form.kind !== "recording" && form.kind !== "slack" ? (
               <>
                 <SourceAccountField kind={form.kind} account={account} />
                 {destination?.hint && <p className="text-xs text-text-muted">{destination.hint}</p>}
@@ -262,7 +323,7 @@ export function SourceRegistrationFields({
                 ? "Who can read the copies depends on the provider and on this account. Check states it."
                 : accessRuleWords({ reader_policy: "collection_wide" }, noun).policy}
             </p>
-            {form.kind !== "recording" && (
+            {!sharedOnlyKind(form.kind) && (
               <ChoiceGroup
                 label="Select content"
                 value={form.inputMode}
@@ -273,7 +334,7 @@ export function SourceRegistrationFields({
                 ]}
               />
             )}
-            {form.inputMode === "links" && form.kind !== "recording" ? (
+            {form.inputMode === "links" && !sharedOnlyKind(form.kind) ? (
               <>
                 <TextAreaField
                   id="ksrc-links"

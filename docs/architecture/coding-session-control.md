@@ -151,20 +151,31 @@ then removes it once the transcript it names is gone, and always after 90 days.
 
 ### Applying a switch
 
-`lib/session-switches.mjs` parses the first line of a prompt (`parseSwitch`): the
-switch words in any case and spacing, then any punctuation and the prompt's text
+`lib/session-switches.mjs` parses the first line of a prompt (`parseSwitch`): the switch
+words in any case and spacing, then any punctuation and the prompt's text
 (`loom: off the record, fix it`), the skill form `/…:loom-switch <word>` or
-`$loom-switch <word>`, and a near miss (`loom: offrecrd`, a one-edit typo of `off` or
-`help`), which is refused rather than passed to the model as text. A one-word form
-(`off`, `on`, `help`) with text after it on its line is refused too, since the line may
-be ordinary text. A `loom:` line that names no switch passes through. Claude Code's
-launcher (`hooks/loom-record.mjs`) and the Codex and generic prompt hook
-(`hooks/loom-session-switch.mjs`) call `applyPromptSwitch`, which writes the record and
-returns one line for the person and one for the agent. An `off-record` that neither the
-record nor an offhold file can hold leaves the session on, so the hooks of the prompt's
-later events, such as its tool calls, would read it on: the prompt is not run. Claude Code
-blocks it, and Codex tells the agent not to carry out the prompt and to reply with Loom's
-line alone.
+`$loom-switch <word>`, and a near miss (`loom: offrecrd`, within two edits of a multi-word
+form or one edit of `off` or `help`), which is refused rather than passed to the model as
+text. A one-word form (`off`, `on`, `help`) with text after it on its line is refused too,
+since the line may be ordinary text, and its refusal quotes the word alone (`"off …"`). Past
+a whole-argument near miss, text after the first one to three words before any punctuation
+refuses the line only when running it would keep or search what the person meant to hide: a
+mistyped off-record form whose first word is `off` or one edit from it and that is no nearer
+an on-record form, a no-recall one edit off whose first word is `no`, either of them also
+typed as one word, or a one-edit typo of `off` (`loom: of-record keep this`,
+`loom: offrecord keep this`). A refusal quotes the mistyped words, never the text after
+them. Lines such as `loom: recall …`, `loom: now recall …`, `loom: ok record …`,
+`loom: No, recall …`, `loom: onrecord …` or `loom: held …` stay text. No send keeps a
+refused line, and the importer reads it the same way. A host cannot rewrite a prompt, so the
+agent still sees a refused line wherever it is not blocked: always in Codex, which cannot
+block a prompt, and in Claude Code when more lines follow. A `loom:` line that names no
+switch passes through. Claude Code's launcher (`hooks/loom-record.mjs`) and the Codex and
+generic prompt hook (`hooks/loom-session-switch.mjs`) call `applyPromptSwitch`, which writes
+the record and returns one line for the person and one for the agent. An `off-record` that
+neither the record nor an offhold file can hold leaves the session on, so the hooks of the
+prompt's later events, such as its tool calls, would read it on: the prompt is not run.
+Claude Code blocks it, and Codex tells the agent not to carry out the prompt and to reply
+with Loom's line alone.
 
 Codex runs its prompt hooks side by side, so a hook beside the switch writer may read the
 record first. Every hook therefore reads the session through `offView`, which reads an
@@ -765,13 +776,14 @@ ledger that cannot be read (an HTTP error, a full page of 200 runs, a value of t
 type), or a ledger off mark with more spans than the record holds skips the session
 whole. Otherwise `kept_turns` keeps what the plugin's `keptTurns` sends: it drops
 the turns inside a span, before `inherited_before_ms`, and after an `off-record` line no
-span accounts for up to the next `on-record` line (`switch_word`, the plugin's
-`parseSwitch` with its refusals read as text; a span accounts for a line it covers or
+span accounts for up to the next `on-record` line (`switch_word`, which reads a line as
+the plugin's `parseSwitch` does, refusals included; a span accounts for a line it covers or
 starts within two minutes after, as the plugin's `lineRecorded` reads it). It keeps the
 text typed after an `on-record` whose `closes` key matches the span it ended, and strips
-the switch lines and the switch skill's body. A 429 from `run.list` is waited out, up to
-six times. `tests/unit/test_client_state.py` runs the plugin's `parseSwitch`, `restKey`
-and `keptTurns` over the cases the Python twins are tested with.
+the switch lines, the lines the plugin refuses and the switch skill's body. A 429 from
+`run.list` is waited out, up to six times. `tests/unit/test_client_state.py` runs the
+plugin's `parseSwitch`, `restKey` and `keptTurns` over the cases the Python twins are
+tested with.
 
 ### Batch and undo
 
