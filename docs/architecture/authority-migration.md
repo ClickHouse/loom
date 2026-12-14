@@ -21,10 +21,10 @@ cannot be undone.
 | `loom ch-setup` refusing on a `migrating` record                          | no                                      |
 
 A build refuses to boot, and the CLI refuses to run, on a ClickHouse record of an
-authority other than the configured one. A boot configured for the Postgres authority,
-with `LOOM_BOOT_MIGRATE` on, names this command on a `clickhouse` record; every other
-mismatch says to set `LOOM_STORAGE_AUTHORITY` to match. On a `migrating` record, every
-refusal says to finish with `--apply` or undo with `--abort`.
+authority other than the configured one. On a `migrating` record, every refusal says to
+finish with `--apply` or undo with `--abort`. Otherwise a boot configured for the
+Postgres authority, with `LOOM_BOOT_MIGRATE` on, names this command on a `clickhouse`
+record, and every other mismatch says to set `LOOM_STORAGE_AUTHORITY` to match.
 
 ## Command
 
