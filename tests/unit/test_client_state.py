@@ -590,10 +590,11 @@ _user = partial(_claude_row, "user")
 # are the shapes they read apart on purpose. The import strips every tag block the client
 # wraps around a prompt and keeps the rest, where the plugin strips the blocks that open a
 # text block: a prompt that, past them, opens with `<` or still holds the closing tag of
-# such a block, which the plugin reads as nothing, and a block between two texts, where
-# the import leaves a blank line. Also a compaction summary and the caveat older builds
-# wrote with no tag, which the import leaves out, and a client row that reads as a `loom:`
-# switch, which the import drops as `keptObjs` does.
+# such a block, which the plugin reads as nothing; a block in a text block of its own
+# between two texts, where the import leaves a blank line; and a block inside one text,
+# which the plugin keeps and the import removes. Also a compaction summary and the caveat
+# older builds wrote with no tag, which the import leaves out, and a client row that reads
+# as a `loom:` switch, which the import drops as `keptObjs` does.
 TURN_ROWS: dict[str, dict[str, Any]] = {
     "text_and_image": _user([_text("  look at this  "), _IMAGE]),
     "image_without_media_type": _user([{"type": "image", "source": {"type": "base64"}}]),
@@ -623,6 +624,11 @@ TURN_ROWS: dict[str, dict[str, Any]] = {
         "why is x one?"
     ),
     "ide_block_alone": _user([_text(_IDE_FILE)]),
+    "task_notice_then_reminder": _user(
+        "<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n"
+        "</task-notification>\n<system-reminder>The task finished.</system-reminder>",
+        origin={"kind": "task-notification"},
+    ),
     "client_reminder_then_text": _user(
         "<system-reminder>Remember the plan.</system-reminder>\nKeep going.", isMeta=True
     ),
