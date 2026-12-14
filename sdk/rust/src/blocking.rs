@@ -331,6 +331,16 @@ impl Client {
         })
     }
 
+    /// Return a client whose calls count as sent by the application on its own, as
+    /// [`crate::Client::with_automatic_capture`] does. It shares the worker, the
+    /// connection pool and the session protection store.
+    pub fn with_automatic_capture(&self) -> Self {
+        Self {
+            template: self.template.with_automatic_capture(),
+            ..self.clone()
+        }
+    }
+
     /// Call a dotted operation with the same identity and retry rules as async.
     ///
     /// Returns a configuration error on threads entered into a Tokio runtime.
@@ -509,6 +519,18 @@ impl ClientBuilder {
         self.inner = self.inner.credential_provider(provider);
         self
     }
+    /// Hold the session protection state of this client's conversation in an
+    /// application store, as [`crate::ClientBuilder::session_protection`] does.
+    ///
+    /// The store must be unwind-safe so the builder can cross a `catch_unwind` boundary.
+    pub fn session_protection(
+        mut self,
+        store: impl crate::SessionProtectionStore + std::panic::UnwindSafe + std::panic::RefUnwindSafe,
+    ) -> Self {
+        self.inner = self.inner.session_protection(store);
+        self
+    }
+    setting!(declare_session_protection, bool);
     setting!(user_id, impl Into<String>);
     setting!(session_id, impl Into<String>);
     setting!(run_id, impl Into<String>);

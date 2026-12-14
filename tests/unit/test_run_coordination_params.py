@@ -18,7 +18,8 @@ import pytest
 from server.core.ch_params import FIELD_BYTES, chunks, format_bind_value
 from server.core.repo_base import query_all_sliced
 from server.memory.store import records
-from server.tasks.store import run_state
+from server.tasks.domain.run_states import CHECK_ID_CHARS, CHECKS_PER_CALL
+from server.tasks.store import run_checks, run_state
 from server.tasks.store import runs as runs_store
 from tests.unit.ch_fake import RecordingCH
 
@@ -153,3 +154,30 @@ async def test_fetch_state_binds_no_list() -> None:
     await run_state.fetch_state(ch, "o", "n" * 64, "r" * 128)
     (statement,) = ch.statements()
     assert not any(isinstance(v, list) for v in statement.params.values())
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "pairs", [STATE_PAIRS, [("n", f"{i}") for i in range(20_000)]], ids=["long", "short"]
+)
+async def test_check_summaries_bind_their_pairs_a_slice_at_a_time(
+    pairs: list[tuple[str, str]],
+) -> None:
+    """One row a run and check name: the LIMIT holds ten names for each run of a slice,
+    whether its ids are long or as short as ids get."""
+    ch = RecordingCH().on("FROM loom.run_checks", [])
+    await run_checks.summaries(ch, "o", pairs, concurrency=4)
+    statements = ch.statements()
+    assert len(statements) > 1
+    assert sum(len(s.params["pairs"]) for s in statements) == len(pairs)
+    assert _widest_field(ch) <= FIELD_BYTES
+    assert all(_limit(s.sql) >= 10 * len(s.params["pairs"]) for s in statements)
+
+
+@pytest.mark.asyncio
+async def test_the_check_limit_read_binds_one_calls_ids_in_one_field() -> None:
+    ch = RecordingCH().on("FROM loom.run_checks", [{"n": 0, "present": 0}])
+    ids = ["c" * CHECK_ID_CHARS] * CHECKS_PER_CALL
+    assert await run_checks.counts(ch, "o", "n" * 64, "r" * 128, ids) == (0, 0)
+    (statement,) = ch.statements()
+    assert _fits(statement.params["ids"])

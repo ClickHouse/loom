@@ -1529,7 +1529,7 @@ class Scenario:
         N's `decision.record` and `decision.outcome` add the optional provenance fields to
         that schema, never a second schema of the name, and N-1 records into it after
         them. What N reads of its decision after N-1 records an outcome on it is printed,
-        not checked: a base build that knows the fields keeps them (rule 286)."""
+        not checked: a base build that knows the fields keeps them (rule 287)."""
         scope = {"org": self.org, "namespace": "mixed-decisions"}
         token = mint(self.org, scope["namespace"])
         decision = {

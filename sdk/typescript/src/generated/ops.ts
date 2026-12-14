@@ -15671,6 +15671,19 @@ export interface RunSummary {
   dropped?: string[];
 }
 
+export interface CheckIn {
+  check_id?: string;
+  name: string;
+  command?: string;
+  result: "pass" | "fail" | "error" | "skipped";
+  summary?: string;
+  requirement?: string;
+  source?: "hook" | "agent" | "ci";
+  ran_at?: string | null;
+  duration_ms?: number;
+  subagent?: string;
+}
+
 export interface RunCompleteInput {
   org: string;
   namespace: string;
@@ -15691,6 +15704,7 @@ export interface RunCompleteInput {
   reflection?: RunReflection | null;
   retain?: "" | "keep" | "demote" | "expire";
   summary?: RunSummary | null;
+  checks?: CheckIn[];
 }
 
 export interface RunCompleteOutput {
@@ -15710,6 +15724,7 @@ export interface RunCompleteOutput {
   retained?: number;
   demoted?: number;
   expiring?: number;
+  checks_recorded?: number;
 }
 
 export interface RunGetInput {
@@ -15776,6 +15791,29 @@ export interface RunStateView {
   actor?: string;
 }
 
+export interface CheckSummaryView {
+  name: string;
+  latest: string;
+  streak: number;
+  failures?: number | null;
+  last_ran_at?: string | null;
+  requirements?: string[] | null;
+}
+
+export interface CheckRowView {
+  check_id: string;
+  name: string;
+  command?: string;
+  result: string;
+  summary?: string;
+  requirement?: string;
+  source?: string;
+  subagent?: string;
+  ran_at?: string;
+  duration_ms?: number;
+  actor?: string;
+}
+
 export interface RunGetOutput {
   found: boolean;
   run?: RunRow | null;
@@ -15793,6 +15831,8 @@ export interface RunGetOutput {
   decisions?: DecisionRow[];
   state?: RunStateView | null;
   own?: boolean;
+  checks?: CheckSummaryView[];
+  check_runs?: CheckRowView[];
 }
 
 export interface RunGradeInput {
@@ -15861,11 +15901,13 @@ export interface RunProgressInput {
   head_sha?: string | null;
   base_commit?: string | null;
   task_id?: string | null;
+  checks?: CheckIn[];
 }
 
 export interface RunProgressOutput {
   run_id: string;
   state_recorded?: boolean;
+  checks_recorded?: number;
   live_signal_at?: string;
   skipped?: string[];
 }

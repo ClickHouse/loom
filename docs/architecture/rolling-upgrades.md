@@ -187,7 +187,7 @@ full stop covers it.
    from it for a namespace that has none (`seed_state.load_earlier`, a strict create): a branch
    published from a base keeps its seed, and a build in flight is given up and the branch takes
    the full build. An add asks the fleet nothing, but the copy does: it runs only while every
-   live replica carries migration 240 (`seed.SEED_GATE_MIGRATION`, `machines.fleet_at`), the
+   live replica carries migration 241 (`seed.SEED_GATE_MIGRATION`, `machines.fleet_at`), the
    first build that refuses a read of a namespace being seeded (`gates.refuse_unpublished`), and
    drops the answer of a read that a seed started, went on or ended under
    (`gates.serve_published`, by the `rev` of the seed document). A build without it never sees
@@ -5630,7 +5630,7 @@ full stop covers it.
      `tests/unit/test_code_repo_remove.py` checks N's side; the mixed-version gate does
      not check this rule.
 
-286. **Decision provenance is stored by N only** (no migration; three optional fields of
+287. **Decision provenance is stored by N only** (no migration; three optional fields of
      the built-in `decision` record schema): N-1 names `answered_via` on
      `decision.record` in `ignored_args` and stores the decision without it, so an
      in-session decision a client sends to N-1 is a plain decision. It names
@@ -5665,6 +5665,20 @@ full stop covers it.
      leaves the row, so a source registered again under that name answers the earlier
      report until its next reported run. A rollback leaves the rows; nothing reads
      them, and N reads them again with their own time.
+
+289. **Checks are recorded by N only** (`loom.run_checks`, migration
+     `239_run_checks.sql`): N-1 answers 404 to `run.progress`, or, when it serves live
+     state, stores the report's other fields and names `checks` in `ignored_args`; it
+     drops `checks` on `run.complete` and names the field there too, so the close is
+     stored without its checks. The checks a client reports to N-1 are lost unless it
+     reads `ignored_args` and sends them again once N answers, which stores each check id
+     once. N-1's `run.get` answers no `checks` or
+     `check_runs`, every requirement uncovered and no `repeated_failure` state; a client
+     reads a missing field as none. N-1's erasure has no step for `loom.run_checks`:
+     `loom erasure-re-verify --completed-since <rollout start> --resume` deletes the
+     rows in its scope. A rollback leaves the rows, which N-1 neither reads nor writes
+     and which stay until an erasure deletes them. The mixed-version gate does not check
+     this rule.
 
 ## What checks them
 
@@ -5744,7 +5758,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   provenance fields, and the base build records a decision into it after them. What N
   reads of its decision after the base build records an outcome on it is printed and not
   judged: a base build that knows the fields keeps them (`decision_schema_across`,
-  rule 286);
+  rule 287);
 - a build on a ledger newer than itself logs the WARNING;
 - every asset each dashboard page names loads from a replica of the other build
   (rule 9);

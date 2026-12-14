@@ -34,6 +34,7 @@ from server.identity.app.skill_save import handle_skill_save
 from server.identity.app.skills import handle_skill_check, handle_skill_get, handle_skill_list
 from server.observability.consumer import CLI_INSPECT_CONSUMER
 from tests.unit import skill_store
+from tests.unit.cli_notes import NOTED, NOTES, noted
 from tests.unit.principals import acting_as, principal
 from tests.unit.skill_store import Skills
 
@@ -404,6 +405,89 @@ def test_diff_exits_without_a_diff_when_a_side_is_missing(
     assert cli.main(["skill", "diff", SKILL, str(folder), "--from", "1"]) == 2
     assert cli.main(["skill", "diff", SKILL, str(folder / "missing"), "--to", "1"]) == 2
     assert cli.main(["skill", "diff", "deploy-notes"]) == 2
+
+
+def test_diff_prints_the_notes_of_both_reads_once(
+    server: _Server,
+    folder: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails if a diff is printed without what its two reads say the server did not apply
+    or could not read, in text or under `--json`, whose object is built from the reads
+    and holds neither key; if a line both reads carry is printed twice; if the notes
+    change the diff; or if a side that is missing is said without them or before them."""
+    first = _saved(server, folder, "Roll back with the last tag.", 0)
+    publish = ["skill", "publish", SKILL, "--revision", "1", "--sha256", first, "--apply"]
+    assert cli.main(publish) == 0
+    _saved(server, folder, "Roll back with the tag before the last.", 1)
+    capsys.readouterr()
+    diff = ["skill", "diff", SKILL]
+    plain = []
+    for flags in ((), ("--json",)):
+        assert cli.main([*diff, *flags]) == 0
+        plain.append(capsys.readouterr())
+        assert plain[-1].err == ""
+    noted(monkeypatch, HANDLERS, "skill.get")
+    for flags, before in zip(((), ("--json",)), plain, strict=True):
+        assert cli.main([*diff, *flags]) == 0
+        printed = capsys.readouterr()
+        assert (printed.out, printed.err) == (before.out, NOTES)
+    # The first read finds no such skill; then the second finds no such revision.
+    assert cli.main(["skill", "diff", "team/no-such-skill"]) == 1
+    missing = "loom skill diff: no such skill or revision; name the revision with --to\n"
+    assert capsys.readouterr().err == NOTES + missing
+    assert cli.main([*diff, "--to", "7"]) == 1
+    assert capsys.readouterr().err == (
+        f"{NOTES}loom skill diff: there is no revision 7 of {SKILL}\n"
+    )
+
+
+@pytest.mark.parametrize("decision", ["publish", "reject", "archive"])
+def test_a_decision_prints_the_servers_notes_on_standard_error(
+    server: _Server,
+    folder: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+    decision: str,
+) -> None:
+    """Fails if the plan of a decision is printed without the notes of the read it was
+    made from, in text or under `--json`, whose object is the plan and holds neither
+    key; if the line that says there is no such skill comes without them or before them;
+    if a decision prints its text without the notes of its answer; or if `--apply
+    --json`, whose answer holds both keys, prints them a second time."""
+    sha = _saved(server, folder, "First.", 0)
+    publish = ["skill", "publish", SKILL, "--revision", "1", "--sha256", sha]
+    flags = {
+        "publish": publish[3:],
+        "reject": ["--revision", "1", "--note", "Names the wrong tag."],
+        "archive": [],
+    }[decision]
+    if decision == "archive":
+        assert cli.main([*publish, "--apply"]) == 0
+    run = ["skill", decision, SKILL, *flags]
+    capsys.readouterr()
+    plain = []
+    for more in ((), ("--json",)):
+        assert cli.main([*run, *more]) == 0
+        plain.append(capsys.readouterr())
+        assert plain[-1].err == ""
+    noted(monkeypatch, HANDLERS, "skill.get")
+    noted(monkeypatch, HANDLERS, "skill.decide")
+    for more, before in zip(((), ("--json",)), plain, strict=True):
+        assert cli.main([*run, *more]) == 0
+        printed = capsys.readouterr()
+        assert (printed.out, printed.err) == (before.out, NOTES)
+    assert cli.main(["skill", decision, "team/no-such-skill", *flags]) == 1
+    assert capsys.readouterr().err == (f"{NOTES}loom skill {decision}: no such skill or revision\n")
+    assert cli.main([*run, "--apply"]) == 0
+    printed = capsys.readouterr()
+    assert printed.out.startswith(SKILL) and printed.err == NOTES
+    # Decided already: the server answers the same state again.
+    assert cli.main([*run, "--apply", "--json"]) == 0
+    printed = capsys.readouterr()
+    answer = json.loads(printed.out)
+    assert printed.err == "" and {name: answer[name] for name in NOTED} == NOTED
 
 
 # A text that names an operation the server serves, one it does not, and a tool no

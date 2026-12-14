@@ -18,7 +18,8 @@ up its rows of every client and week. "not measured" stands where no client of t
 repository has a measured saving. Then the report's notes, one per line, and how the
 saving is estimated.
 
-`--json` prints the server's answer as served.
+`--json` prints the server's answer as served. Without it, what the answer says the
+server did not apply or could not read is printed on standard error, after the report.
 
 Exit 0 for an answer, an empty one included: its summary says why it is empty. Exit 1
 when the server refuses the request, as it does with SCOPE_TOO_LARGE when the scope holds
@@ -37,6 +38,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from loom.cli_curator import _line, _session_options
+from loom.cli_output import print_notes
 from loom.cli_repo_groups import _agent
 
 OP = "code.agent_use"
@@ -179,6 +181,8 @@ async def _run(args: argparse.Namespace, base_url: str | None) -> int:
         }
         answer = await agent.call(OP, body)
         print(json.dumps(answer, indent=2, default=str) if args.json else render(answer))
+        if not args.json:
+            print_notes(answer)
         return 0
 
 

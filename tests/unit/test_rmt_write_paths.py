@@ -207,6 +207,7 @@ WRITE_PATHS: dict[str, tuple[str, str]] = {
     "qa_sources": ("gap", "platform"),
     "qa_test_daily": ("builder", "test_repository_column_sets_match_schema.py"),
     "revoked_tokens": ("gap", "platform"),
+    "run_checks": ("builder", "test_run_checks_store.py"),
     "run_state": ("builder", "test_run_state_store.py"),
     "service_accounts": ("gap", "platform"),
     "session_briefs": ("builder", "test_session_brief.py"),

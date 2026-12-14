@@ -2640,7 +2640,7 @@ decides again (`mutate`). The `rev` is the fence a reader waits on, never a cloc
 backend per authority, chosen where the server starts (`control_state()`, `pg.enabled()`):
 
 1. ClickHouse authority, Loom Lite included: `KeeperControlState`, a key of the KeeperMap table
-   (migration 239) under `keeper_map_strict_mode = 1`, as `server/core/leases.py` takes a lease.
+   (migration 240) under `keeper_map_strict_mode = 1`, as `server/core/leases.py` takes a lease.
    Keeper runs everywhere and chDB embeds one (`server/core/chdb.py`). A ClickHouse-authority
    server imports no Postgres backend and opens no Postgres connection.
 2. Postgres authority: `pg_control_state.PgControlState`, a row of the table of the same name

@@ -5,7 +5,7 @@
 -- replaces `body` and tested in its WHERE (`UPDATE … WHERE key = $1 AND rev = $2`), so of two
 -- writers that read one value one lands and `rev` is the fence a reader waits on, never a
 -- clock; `by` is a nonce of the write that made the value. The ClickHouse authority keeps the
--- same documents in the KeeperMap table of the same name (ClickHouse migration 239); the table
+-- same documents in the KeeperMap table of the same name (ClickHouse migration 240); the table
 -- knows no feature.
 --
 -- Numbered one above the highest on origin/main (046_jobs.sql): a branch whose journal ends

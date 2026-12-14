@@ -1,13 +1,14 @@
-"""The reconcile leg's paging: a pass pages each org until its cycle ends, an org's first
-cycle pages its trunk code namespaces first, a cycle that re-parsed nothing rests the
-org and starts its probe where the cycle started, focus items are split, served and
-deleted, and claim waves are bounded by count, by text and by plan concurrency and share
-their reads; a wave's re-parse links its documents' frontmatter replaces.
+"""The reconcile leg's paging: a pass pages each org until its cycle ends, an org's
+first cycle pages its trunk code namespaces first, a cycle that re-parsed nothing rests
+the org and starts its probe where the cycle started, focus items are split, served and
+deleted, and claim waves are bounded by count and by text, run at most their concurrency
+setting of plans at once, and share their reads; a wave's re-parse links its documents'
+frontmatter replaces.
 
 A defect these fail on: a pass that reads one page of an org with pages left (a large
 org's backfill then takes days), a first cycle that reaches repository documents last
 (their baselines start hours late), a cursor left on the trunk phase after it ended, an
-org that pages again before its configured rest ends after a quiet cycle, a probe that
+org that, after a quiet cycle, pages again before its configured rest ends, a probe that
 walks the org's documents from the oldest, a focus item that names more than 1,000
 documents or outlives its pass, an erasure's focus that binds every address in one list,
 focus items served past the pass's budget, a setter's item served from rules a replica

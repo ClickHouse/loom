@@ -1198,14 +1198,14 @@ token, answers 403 `AUTH_INSUFFICIENT` with `reason: "person_only"`
 (`Only a person can change protection. Tell the user.`). Both fields are hidden from MCP
 tools.
 
-| Case                                                                        | Answer                                                                                              |
-| --------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| `protected: false` from neither the protector nor an admin of the namespace | 403, `reason: "protection_owner"`, with `can_remove`                                                |
-| `protected: false` when the setter or admin check cannot be read            | 503 `BACKEND_UNAVAILABLE`, `retry_after_s: 1`; nothing is written                                   |
-| `protected: true` on a repository's document                                | 409 `PRECONDITION_FAILED`, `reason: "mirrored_from_repository"`: protect the file in the repository |
-| Turning protection on where the server does not require sign-in             | 422, `reason: "signed_out"`; on a single-user server, the user's own call is accepted               |
-| Turning protection on before every replica runs a build that enforces it    | 503 `OVERLOADED`, `reason: "rollout_incomplete"`, `retry_after_s: 30`                               |
-| An agent's write whose namespace's review settings could not be read        | 503 `OVERLOADED`, `reason: "rules_unread"`, `retry_after_s: 5`; nothing is written                  |
+| Case                                                                     | Answer                                                                                              |
+| ------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------- |
+| `protected: false` from neither protector nor admin, both checks read    | 403, `reason: "protection_owner"`, with `can_remove`                                                |
+| `protected: false` when a check cannot be read and none allows it        | 503 `BACKEND_UNAVAILABLE`, `retry_after_s: 1`; nothing is written                                   |
+| `protected: true` on a repository's document                             | 409 `PRECONDITION_FAILED`, `reason: "mirrored_from_repository"`: protect the file in the repository |
+| Turning protection on where the server does not require sign-in          | 422, `reason: "signed_out"`; on a single-user server, the user's own call is accepted               |
+| Turning protection on before every replica runs a build that enforces it | 503 `OVERLOADED`, `reason: "rollout_incomplete"`, `retry_after_s: 30`                               |
+| An agent's write whose namespace's review settings could not be read     | 503 `OVERLOADED`, `reason: "rules_unread"`, `retry_after_s: 5`; nothing is written                  |
 
 `knowledge.get` serves `protected`, `protected_by`, `protected_at` and, when a prefix
 covers the document, `protected_prefix`; a `knowledge.list` row carries them only for a

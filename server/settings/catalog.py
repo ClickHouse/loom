@@ -6800,8 +6800,8 @@ class TaskSettings(BaseModel):
     # Seconds with an open turn and no activity after which a run reads as stuck
     # (reason idle); 0 turns the rule off.
     run_stuck_idle_seconds: Annotated[int, LIVE] = Field(default=1800, ge=0, le=86_400)
-    # Failing results (fail or error) of one check in a row that make a run read stuck
-    # (reason repeated_failure; 0 = off). No op records check results: it matches no run.
+    # Failing results (fail or error) of one check name in a row, over its 50 newest, that
+    # make a run read stuck (reason repeated_failure; 0 = off).
     run_stuck_fail_streak: Annotated[int, LIVE] = Field(default=3, ge=0, le=50)
 
 
@@ -7984,13 +7984,15 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # one join of the two revisions' run labels to the run rows of the namespaces read.
     "run.compare_revisions": 800,
     "run.complete": 800,
-    # The run row; then its live state, its decisions and the reads of what it wrote,
-    # observed and recalled, concurrent; then its cost.
+    # The run row; then its live state, its checks (one grouped read of the run's key
+    # prefix and one of its newest 200 rows), its decisions and the reads of what it
+    # wrote, observed and recalled, concurrent; then its cost.
     "run.get": 400,
     "run.grade": 800,
     "run.list": 200,
     # Two point reads with sequential consistency (the run row and its live state,
-    # concurrent; two Keeper transactions each), then one batched insert. With every table
+    # concurrent; two Keeper transactions each); with checks, one count of the run's check
+    # ids over its key prefix; then the batched inserts, concurrent. With every table
     # replicated and its own Keeper, p99 was 127 ms at 50 reports a second on one namespace
     # and 361 ms at 250 a second over ten (bench/run_coordination_seed.py --progress-rate).
     "run.progress": 400,
