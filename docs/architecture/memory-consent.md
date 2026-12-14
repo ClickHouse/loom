@@ -64,18 +64,46 @@ grow with the distinct lengths and the fingerprints it looks up, not with how ma
 a scope deleted. With ClickHouse alone a read of the past folds the sizes of its scopes
 into the erasure ledger read ([reads of the past](../features/memory/past-time-reads.md)).
 
-ClickHouse writers share admission leases with deletion and erasure. A successful delete
-records refusal under the exact head's write fence and every admission stripe of its user,
-or of its namespace when the user id is `'-'`, the default shared across namespaces. Every
-publisher takes one admission stripe of its organization, namespace and user. Erasure
-drains every stripe of its scope before capture, and a user erasure every organization
-stripe as well; it drains admitted sends before deleting content. Postgres stores policy
+ClickHouse writers and deletions share admission fences. Every scope (organization,
+namespace, user id) has 32 admission stripes and a gate. A publisher takes, in each scope
+its rows are in, the stripe each row's identity hashes to. A deletion takes the gate of
+each scope it covers, then every stripe of it, in one order shared by all deletions,
+holding what it has while it waits for the rest: a successful delete covers its user's
+scope, or its namespace's when the user id is `'-'`, the default shared across
+namespaces, records refusal under the exact head's write fence, and takes one free stripe
+of each other scope its rows are in; an erasure covers its scope, and a user erasure the
+organization's too. A deletion and a publisher of one scope therefore always share a
+stripe, so one waits for the other, and a write waits while a deletion holds a stripe it
+needs. Each pass of a deletion's wait ends once its gate has used half its work time, so
+the deletion's own work keeps the other half; it then releases what it holds and takes
+again, until the 60 s write limit. A deletion that meets a stripe another write left to
+expire releases what it holds, so writes are not held back meanwhile, and takes
+everything again once the stripe expires. When that is past its wait, a forget answers
+503 `BACKEND_UNAVAILABLE` with `retry_after_s`, the seconds until that stripe expires (1
+to 60), and an erasure step fails without spending one of the saga's attempts. A stripe
+already expired it takes over at once. Erasure drains every stripe of its scope before
+capture, and a user erasure every organization stripe as well; it drains admitted sends
+before deleting content. Postgres stores policy
 beside canonical memory. Native writers share the organization policy lock before namespace,
 user, generation and head locks. Erasure takes its scope's lock exclusively; a user erasure
 also takes the organization lock exclusively, and a namespace erasure shares it, including
 when it spans several namespaces. Under Postgres, once the erasure has waited out the
 publishers of the deliveries it removed, its next step captures the scope's memory rows and
 search documents again, so a send that lands after the first capture is refused too.
+
+Why the fences hold: a deletion holds every stripe of each scope it covers, and a write
+holds at least one stripe of each scope it is in, so the two hold a common key, and a
+strict Keeper insert lets only one holder have it. A write whose turn came first has
+landed, stopped or left its stripe to expire before the deletion records its refusal or
+captures; a write whose turn came after reads that refusal or the open erasure at its
+policy read. Which stripe of a scope a write holds does not matter, since a deletion takes
+all of them; so a forget takes any free stripe of the scopes it does not cover whole. A
+deletion takes its gates first and its names in one sorted order, so two deletions never
+wait on each other in a cycle, and it never defers to another deletion's gate while it
+holds its own. The gate carries no safety: one that is missing, stale or ignored never
+admits a send a stripe would refuse. The number of stripes is a protocol constant that
+every build shares: a deletion of a build with fewer stripes would miss a write on a
+stripe beyond them.
 
 An unfinished erasure blocks the new intake it may reach until it completes or is
 abandoned. A namespace erasure blocks writes to its own namespaces. A user erasure
