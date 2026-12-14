@@ -3,14 +3,14 @@
 `namespace.delete` alone soft-deletes a directory row and nothing else; a retired index must
 leave no readable rows.
 
-Retiring does four things in order: registry row `active = false` (the worker stops on its next
-refresh), directory row `active = false` (the page and tokens stop listing it), an erasure saga
-over the namespaces retired (everything Loom stores there: every code_* table keyed by
-(org, namespace), and the memories and documents, through the saga's count-then-mutate,
-checkpointed, resumed by erasure_recovery, proven by the residue census —
-`code_tables_keyed_by_namespace` below is the table scan both the saga step and the handler's count
-use), and then the bare mirror on disk when no other active entry of the same repository still
-uses it.
+Retiring, in order: the namespace's tracker links are emptied and its document sources turned
+off; the registry row goes `active = false` (the worker stops on its next refresh), or an operator
+entry gets a removed page row; the directory row goes `active = false` (the page and tokens stop
+listing it); an erasure saga runs over the namespaces retired (the index's code_* rows, which
+`code_tables_keyed_by_namespace` below scans for both the saga step and the handler's count, and
+the memories and documents, through the saga's count-then-mutate, checkpointed, resumed by
+erasure_recovery, proven by the residue census; the registry keeps its inactive row); and then the
+bare mirror on disk goes when no other active entry of the same repository still uses it.
 Reads for the namespace are refused the moment the directory row is inactive; the saga runs in the
 background.
 """
