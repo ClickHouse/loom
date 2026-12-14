@@ -137,12 +137,31 @@ def entities_for(ctx: SearchContext, ns: str) -> list[str]:
     return ctx.entity_filter_by_ns.get(ns, ctx.effective_entity_filter)
 
 
-def entity_groups_for(ctx: SearchContext, ns: str) -> list[list[str]]:
-    """`entities_for(ctx, ns)` by entity: the names of one cluster in `ns`'s identity are
-    one group, so a rank term that counts the entities a row shares with the filter
-    counts a cluster once, however many of its names the filter binds."""
+def hidden_in(ctx: SearchContext, ns: str, name: str) -> bool:
+    """Whether `ns`'s identity hides the asked or extracted name `name`."""
     identity = ctx.identity_by_ns.get(ns)
-    groups: dict[str, list[str]] = {}
-    for name in entities_for(ctx, ns):
-        groups.setdefault(identity.display(name) if identity else name, []).append(name)
-    return list(groups.values())
+    return identity is not None and identity.hidden(name)
+
+
+def entity_groups_for(ctx: SearchContext, ns: str) -> list[list[str]]:
+    """`entities_for(ctx, ns)` by asked entity: an asked or extracted name and the names it
+    matches in `ns`'s identity (its cluster and its other spellings, `repos` for `repo`)
+    are one group, and asked names that match a common name share one. A rank term that
+    counts the entities a row shares with the filter then counts each once, however many
+    names it binds."""
+    names = entities_for(ctx, ns)
+    identity = ctx.identity_by_ns.get(ns)
+    if identity is None:
+        return [[n] for n in names]
+    bound = set(names)
+    groups: list[set[str]] = []
+    for asked in (*identity.asked, *identity.extracted):
+        group = {n for n in (asked, *identity.matching(asked)) if n in bound}
+        for other in [g for g in groups if g & group]:
+            group |= other
+            groups.remove(other)
+        if group:
+            groups.append(group)
+    grouped = set().union(*groups)
+    groups += ({n} for n in names if n not in grouped)
+    return [[n for n in names if n in g] for g in groups]

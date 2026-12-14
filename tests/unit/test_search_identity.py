@@ -13,7 +13,7 @@ import pytest
 from server.identity.domain.read_scope import ReadFilters
 from server.memory.api.models_search import MemorySearchInput, _MemorySearchHit
 from server.memory.app import identity as identity_app
-from server.memory.app.search import computed, output, scope, side_legs
+from server.memory.app.search import computed, context, output, scope, side_legs
 from tests.unit.ch_fake import RecordingCH, identity_has_time
 from tests.unit.test_identity import _ch, _decision
 
@@ -89,6 +89,7 @@ async def test_a_hidden_filter_name_boosts_and_seeds_nothing(
         embedder=None,
         namespaces=["n"],
         effective_entity_filter=run.effective_entity_filter,
+        identity_by_ns=run.identity_by_ns,
     )
     task = side_legs._launch_entity_boost(ctx)  # type: ignore[arg-type]
     assert task is not None
@@ -101,6 +102,61 @@ async def test_a_hidden_filter_name_boosts_and_seeds_nothing(
     assert run.effective_entity_filter == []
     ctx.effective_entity_filter = run.effective_entity_filter
     assert side_legs._launch_entity_boost(ctx) is None  # type: ignore[arg-type]
+
+
+async def test_a_name_one_namespace_hides_boosts_only_the_others_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """R1.10: `todo` is hidden in the personal namespace and not in the team's. The ANN
+    entity boost still embeds it, for the team namespace's rows only. Fails when the
+    personal rows that name `todo` are boosted."""
+
+    class ByNamespace(RecordingCH):
+        async def query_all(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> Any:
+            hides = (params or {}).get("ns") == "me"
+            ch = _ch(made=[_decision("not_entity", "todo")] if hides else [])
+            return await ch.query_all(sql, params, **kw)
+
+    found, _ = await identity_app.search_names(
+        "o", ["me", "team"], [], extracted=["todo"], op="t", ch=ByNamespace()
+    )
+    assert identity_app.visible_names(found) == ["todo"]
+    scoped: list[Any] = []
+
+    async def boosts(*, namespaces_of: dict[str, list[str]], **_kw: Any) -> dict:
+        scoped.append(namespaces_of)
+        return {}
+
+    monkeypatch.setattr(side_legs, "_ann_entity_boosts", boosts)
+    ctx = SimpleNamespace(
+        input=MemorySearchInput(org="o", namespace="me", query="what is on my todo list"),
+        actual_work={"embedding_calls": 0},
+        embedder=None,
+        namespaces=["me", "team"],
+        effective_entity_filter=identity_app.visible_names(found),
+        identity_by_ns=found,
+    )
+    task = side_legs._launch_entity_boost(ctx)  # type: ignore[arg-type]
+    assert task is not None
+    await task
+    assert scoped == [{"todo": ["team"]}]
+
+
+async def test_an_asked_name_counts_once_in_the_entity_boost(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """An asked name's cluster and its other spellings are one group of the boost: `tom`
+    with `thomas` (joined), and `repos` with the held spelling `repo`, which the map
+    does not join. Fails when `repo` and `repos` each earn a share."""
+    ch = _ch({"tom": "thomas"}, held=["repo"])
+    monkeypatch.setattr(identity_app, "get_client", lambda: ch)
+    found, by_ns = await identity_app.search_names("o", ["n"], ["Tom", "repos"], op="t", ch=ch)
+    ctx = SimpleNamespace(
+        identity_by_ns=found, entity_filter_by_ns=by_ns, effective_entity_filter=["tom", "repos"]
+    )
+    groups = context.entity_groups_for(ctx, "n")  # type: ignore[arg-type]
+    assert sorted(map(sorted, groups)) == [["repo", "repos"], ["thomas", "tom"]]
+    assert context.entity_groups_for(ctx, "other") == [["tom"], ["repos"]]  # type: ignore[arg-type]
 
 
 async def test_a_hidden_aggregate_term_counts_nothing(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -2,7 +2,7 @@
 cluster is one node under its display name, a hidden name is no node and takes no place
 in a later hop, and a node's `path` names nodes, so a reader can hang each node off its
 parent. facts.list and facts.related (`facts._visible`): rows a hidden far side took
-are refilled, so a page is not short."""
+are refilled, at most twice, so a page is not short."""
 
 from __future__ import annotations
 
@@ -129,12 +129,40 @@ async def test_rows_a_hidden_far_side_took_are_refilled(monkeypatch: Any) -> Non
         "SELECT DISTINCT name FROM loom.entity_decisions",
         lambda _sql, p: [{"name": n} for n in p["names"] if n in {"todo", "the team"}],
     )
-    rows = await _visible(read, 3, EntityIdentity("o", "n"), sides=("neighbor",), op="t", ch=ch)
-    assert [r["neighbor"] for r in rows] == ["acme", "globex", "initech"]
+    rows, cut = await _visible(
+        read, 3, EntityIdentity("o", "n"), sides=("neighbor",), op="t", ch=ch
+    )
+    assert [r["neighbor"] for r in rows] == ["acme", "globex", "initech"] and not cut
     assert limits == [3, 6]
     names_read = [s.params["names"] for s in ch.statements("SELECT DISTINCT name")]
     assert names_read == [["acme", "the team", "todo"], ["globex", "initech", "umbrella"]]
 
     limits.clear()
-    rows = await _visible(read, 10, EntityIdentity("o", "n"), sides=("neighbor",), op="t", ch=ch)
+    rows, cut = await _visible(
+        read, 10, EntityIdentity("o", "n"), sides=("neighbor",), op="t", ch=ch
+    )
     assert len(rows) == 4 and limits == [10], "a store with no more rows is read once"
+    assert not cut
+
+
+async def test_the_refill_stops_after_two_rereads_and_says_so(monkeypatch: Any) -> None:
+    """A hidden hub that holds the top of the store: the statement is read at most three
+    times (the limit, twice it, four times it), and the short page says more may be
+    left. Fails when the refill doubles until the store runs out."""
+    identity_has_time(monkeypatch)
+    ranked = [f"noise {i}" for i in range(100)] + ["acme"]
+    limits: list[int] = []
+
+    async def read(lim: int) -> list[dict[str, Any]]:
+        limits.append(lim)
+        return [{"neighbor": n} for n in ranked[:lim]]
+
+    ch = RecordingCH(strict=False).on(
+        "SELECT DISTINCT name FROM loom.entity_decisions",
+        lambda _sql, p: [{"name": n} for n in p["names"] if n.startswith("noise")],
+    )
+    rows, cut = await _visible(
+        read, 2, EntityIdentity("o", "n"), sides=("neighbor",), op="t", ch=ch
+    )
+    assert rows == [] and cut
+    assert limits == [2, 4, 8]

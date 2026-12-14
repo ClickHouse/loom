@@ -143,9 +143,10 @@ namespace reranker (a reranker is a model call, so only one the request names ru
 a name expands to its cluster in that namespace's identity ([a name's cluster](../entity-graph.md#a-names-cluster))
 and to the other spellings of it that the namespace holds (`repo` for `repos`, a stored `toma` for `Tomas`; see
 [looking a name up](../entity-graph.md#looking-a-name-up)), the asked names first, at most 256 names. A larger
-expansion is cut to 256 and the answer lists `identity_capped` in `degraded`. Like an alias, such a name counts in
-the share of filter names that sets a row's boost. The answer's `identity` list names each asked name a namespace
-widened or hides, and a hit matched through another name of the cluster carries it in `entity_via`.
+expansion is cut to 256 and the answer lists `identity_capped` in `degraded`. A row's entity boost is the share of
+asked names it names, and an asked name counts once whichever of its cluster's names and spellings the row holds.
+The answer's `identity` list names each asked name a namespace widened or hides, and a hit matched through another
+name of the cluster carries it in `entity_via`.
 Entity-summary seeds use the ordered distinct union of the asked names, query handles and query tokens found in the
 summary vocabulary; the 257th distinct seed returns 422 `VECTOR_INPUT_TOO_LARGE`. Narrow the query or filter before
 retrying. This refusal propagates through search retries, `memory.ask` and `loom_search`; these paths do not replace

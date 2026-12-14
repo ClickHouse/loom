@@ -110,6 +110,8 @@ class FactsListOutput(OmitsEmptyIdentity):
     # True when more triples matched than `limit`, and when a list with no `subject`,
     # `object`, `entity` or `relation` stopped after testing 50 times `limit`
     # candidates with fewer than `limit` found: filter by a name for the exact list.
+    # Also true when triples naming a name a person hides filled the page on its third
+    # read, at four times `limit`.
     truncated: bool = False
     # One entry for each asked name the namespace's identity widened to more stored
     # names or hides; omitted when there is none.

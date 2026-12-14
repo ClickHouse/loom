@@ -7,7 +7,7 @@ import logging
 from collections.abc import Awaitable, Callable, Collection, Iterable, Mapping
 from dataclasses import dataclass
 from datetime import datetime, timedelta
-from typing import TYPE_CHECKING, Any, NamedTuple
+from typing import TYPE_CHECKING, Any, Final, NamedTuple
 
 from pydantic import BaseModel
 
@@ -201,10 +201,10 @@ async def _facts_list(input: FactsListInput) -> FactsListOutput:
         cut_short = any(r.get("short") for r in rows)
         return [r for r in rows if r.get("ok", True)]
 
-    rows = await _visible(
+    rows, refill_cut = await _visible(
         relations, input.limit + 1, identity, sides=("subject", "object"), op="facts.list", ch=ch
     )
-    has_more = len(rows) > input.limit
+    has_more = len(rows) > input.limit or refill_cut
     page = rows[: input.limit]
 
     types = await _types_of(
@@ -253,6 +253,11 @@ async def _facts_list(input: FactsListInput) -> FactsListOutput:
     return FactsListOutput(rows=served, truncated=has_more or cut_short, identity=block)
 
 
+# not a setting: the times a page that hidden rows shortened is read again, each time
+# with twice the limit
+REFILLS: Final = 2
+
+
 async def _visible(
     read: Callable[[int], Awaitable[list[dict[str, Any]]]],
     lim: int,
@@ -261,24 +266,27 @@ async def _visible(
     sides: tuple[str, ...],
     op: str,
     ch: Any,
-) -> list[dict[str, Any]]:
-    """The first `lim` rows of `read(n)`, a statement cut at `n` rows, that name no name a
-    person hides in `sides`. Whether a far side is hidden is known only once its rows
-    are read, so they take places under the statement's limit: when they did and the
-    statement was full, it is read again with twice the limit, until `lim` rows are
-    visible or the store has no more."""
+) -> tuple[list[dict[str, Any]], bool]:
+    """(the first `lim` rows of `read(n)`, a statement cut at `n` rows, that name no name
+    a person hides in `sides`; whether the store may hold more of them). Whether a far
+    side is hidden is known only once its rows are read, so they take places under the
+    statement's limit: when they did and the statement was full, it is read again with
+    twice the limit, until `lim` rows are visible or the store has no more, at most
+    `REFILLS` times."""
     n = lim
     hidden: set[str] = set()
     checked: set[str] = set()
-    while True:
+    visible: list[dict[str, Any]] = []
+    for _ in range(REFILLS + 1):
         rows = await read(n)
         names = {str(r[side]) for r in rows for side in sides} - checked
         hidden |= await identity_app.hidden_among(identity, names, op=op, ch=ch)
         checked |= names
         visible = [r for r in rows if not any(str(r[side]) in hidden for side in sides)]
         if len(visible) >= lim or len(rows) < n:
-            return visible[:lim]
+            return visible[:lim], False
         n *= 2
+    return visible, True
 
 
 async def _one_current_across_names(
@@ -426,7 +434,9 @@ async def _facts_related(input: FactsRelatedInput) -> FactsRelatedOutput:
             return await _supported_rows(ch, "facts.related", first, second, at)
         return await ch.query_all(fact_relations.related_sql(past=past), params=at)
 
-    rows = await _visible(
+    # A list whose refills ran out is served short: more than three in four of the
+    # strongest four times `top_k` neighbours are hidden.
+    rows, _ = await _visible(
         neighbours, input.top_k, identity, sides=("neighbor",), op="facts.related", ch=ch
     )
     related = [
@@ -650,12 +660,7 @@ async def _handle_facts_traverse_uncached(input: FactsTraverseInput) -> FactsTra
     raw = input.seed_entity.strip().lower()
     spellings = entity_spellings(input.seed_entity) or [raw]
     identity = await identity_app.resolve(
-        input.org,
-        input.namespace,
-        [input.seed_entity],
-        slice_s=identity_app.SLICE_WALK_S,
-        op="facts.traverse",
-        ch=ch,
+        input.org, input.namespace, [input.seed_entity], op="facts.traverse", ch=ch
     )
     identity_app.note_capped("facts.traverse", identity, [input.seed_entity])
     block = identity.block() or None
@@ -1058,12 +1063,7 @@ async def _path_between(input: FactsPathInput) -> FactsPathOutput:
     a_text, b_text = a_spellings[0], b_spellings[0]
     asked = [input.entity_a, input.entity_b]
     identity = await identity_app.resolve(
-        input.org,
-        input.namespace,
-        asked,
-        slice_s=identity_app.SLICE_WALK_S,
-        op="facts.path",
-        ch=get_client(),
+        input.org, input.namespace, asked, op="facts.path", ch=get_client()
     )
     identity_app.note_capped("facts.path", identity, asked)
     block = identity.block() or None

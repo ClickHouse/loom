@@ -13,7 +13,7 @@ from server.core.ch import get_client
 from server.core.errors import VectorInputTooLargeError
 from server.core.vectors.private_first import each
 from server.memory.app.search.ann_entity_boosts import _ann_entity_boosts
-from server.memory.app.search.context import SearchContext, entities_for
+from server.memory.app.search.context import SearchContext, entities_for, hidden_in
 from server.memory.app.search.scope import _retain_task_result
 from server.memory.app.search.vector_legs import _leg_or_empty
 from server.memory.domain.search_types import SearchHit
@@ -95,6 +95,12 @@ def _launch_entity_boost(
         actual_work["embedding_calls"] = int(actual_work["embedding_calls"]) + len(
             ctx.effective_entity_filter
         )
+        # Each name boosts the rows of the namespaces whose identity does not hide it: a
+        # namespace's identity applies to its own rows only.
+        namespaces_of = {
+            name: [ns for ns in ctx.namespaces if not hidden_in(ctx, ns, name)]
+            for name in ctx.effective_entity_filter
+        }
         _entity_boost_task = create_deferred_task(
             _ann_entity_boosts(
                 org=input.org,
@@ -104,6 +110,7 @@ def _launch_entity_boost(
                 query_entities=ctx.effective_entity_filter,
                 embedder=embedder,
                 actual_work=actual_work,
+                namespaces_of=namespaces_of,
             )
         )
         _entity_boost_task.add_done_callback(_retain_task_result)

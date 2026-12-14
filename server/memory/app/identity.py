@@ -58,13 +58,17 @@ log = logging.getLogger(__name__)
 NAME_CAP: Final = 1024
 # not a setting: gather rounds; a `same` chain costs one round a hop
 ROUNDS: Final = 8
-# not a setting: the slice of facts.list, facts.related, memory.timeline, memory.related
-# and search's identity read
-SLICE_S: Final = 0.010
-# not a setting: the slice of facts.traverse's and facts.path's identity reads
-SLICE_WALK_S: Final = 0.020
-# not a setting: the slice once a namespace's identity key is in the window
-SLICE_FRESH_S: Final = 0.050
+# The most a request's identity read waits (facts.*, memory.timeline, memory.related,
+# search, and each hop of a walk). A gather is one or two rounds of concurrent point
+# reads, 17 ms at p50 and up to 29 ms on a local ClickHouse whose round trip is 5.5 ms.
+# The ops' added budgets (10 ms, 20 ms for a walk) are p99 targets, not this cut: cut
+# there, every read on such a store matched names as written.
+# not a setting: `latency_budget_multiplier` scales it, as it scales op budgets
+SLICE_S: Final = 0.050
+# The slice once a namespace's identity key is in the window, whose decision reads are
+# sequential: one more round trip each, about 10 ms on a replicated store.
+# not a setting: `latency_budget_multiplier` scales it
+SLICE_FRESH_S: Final = 0.100
 # not a setting: a strict read's slice (`entity.decide`)
 SLICE_DECIDE_S: Final = 0.150
 # not a setting: the stored names an identity entry lists
@@ -72,8 +76,8 @@ MEMBERS_USED: Final = 10
 
 
 def _scaled(slice_s: float) -> float:
-    """A slice is its op's added budget, scaled as the deployment scales op budgets: a
-    ClickHouse across a WAN needs more than a local round trip."""
+    """A slice scaled as the deployment scales op budgets: a ClickHouse across a WAN needs
+    more than a local round trip."""
     return slice_s * settings.latency_budget_multiplier
 
 
@@ -434,7 +438,6 @@ async def resolve(
     asked: Sequence[str],
     *,
     extracted: Sequence[str] = (),
-    slice_s: float = SLICE_S,
     strict: bool = False,
     op: str,
     ch: Any = None,
@@ -442,7 +445,7 @@ async def resolve(
     """The identity of `namespace` for the asked names (as the caller gave them) and the
     names the server extracted from text (`resolve_many`)."""
     found = await resolve_many(
-        org, [namespace], asked, extracted=extracted, slice_s=slice_s, strict=strict, op=op, ch=ch
+        org, [namespace], asked, extracted=extracted, strict=strict, op=op, ch=ch
     )
     return found[namespace]
 
@@ -453,15 +456,14 @@ async def resolve_many(
     asked: Sequence[str],
     *,
     extracted: Sequence[str] = (),
-    slice_s: float = SLICE_S,
     strict: bool = False,
     op: str,
     ch: Any = None,
 ) -> dict[str, EntityIdentity]:
     """Each namespace's identity for the same names, every namespace concurrently under
-    one deadline. With no name only the identity key is read, which sets the mode
-    `hidden_among` reads in. `strict` reads everything with sequential consistency under
-    `SLICE_DECIDE_S` and raises `IdentityUnavailable` instead of degrading."""
+    one deadline (`SLICE_S`). With no name only the identity key is read, which sets the
+    mode `hidden_among` reads in. `strict` reads everything with sequential consistency
+    under `SLICE_DECIDE_S` and raises `IdentityUnavailable` instead of degrading."""
     ch = ch or get_client()
     namespaces = list(dict.fromkeys(namespaces))
     asked_c, asked_s = _canonical(asked)
@@ -476,7 +478,7 @@ async def resolve_many(
             )
         )
     began = asyncio.get_running_loop().time()
-    timeout = asyncio.timeout_at(began + _scaled(SLICE_DECIDE_S if strict else slice_s))
+    timeout = asyncio.timeout_at(began + _scaled(SLICE_DECIDE_S if strict else SLICE_S))
     if keys is not None:
         keys.add_done_callback(partial(_fresh_in_window, timeout, began + _scaled(SLICE_FRESH_S)))
 
@@ -529,6 +531,12 @@ def _fresh_in_window(
             timeout.reschedule(fresh)
 
 
+def _more(identity: EntityIdentity) -> float:
+    """The slice of one more read for `identity`: the fresh one when it reads decisions
+    sequentially, since each sequential statement adds a round trip."""
+    return _scaled(SLICE_FRESH_S if identity.sequential else SLICE_S)
+
+
 async def widen(
     identity: EntityIdentity, names: Iterable[str], *, op: str, ch: Any = None
 ) -> EntityIdentity:
@@ -543,7 +551,7 @@ async def widen(
     gather = _Gather.of(identity)
     gather.names.update(need)
     try:
-        async with asyncio.timeout(_scaled(SLICE_S)) as timeout:
+        async with asyncio.timeout(_more(identity)) as timeout:
             reads = _Reads(ch or get_client(), identity.org, identity.namespace, timeout.when)
             await gather.round(reads, need)
             await gather.close(reads)
@@ -565,7 +573,7 @@ async def hidden_among(
     if identity.degraded or not unknown:
         return frozenset(known)
     try:
-        async with asyncio.timeout(_scaled(SLICE_S)) as timeout:
+        async with asyncio.timeout(_more(identity)) as timeout:
             reads = _Reads(ch or get_client(), identity.org, identity.namespace, timeout.when)
             found = await reads.hidden(unknown, sequential=identity.sequential)
     except Exception as e:  # noqa: BLE001 — an unread far side hides nothing

@@ -181,10 +181,12 @@ async def test_a_failed_read_answers_names_as_written() -> None:
 async def test_a_slow_read_runs_out_of_its_slice_scaled_as_op_budgets(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """A map read slower than the 50 ms slice degrades at a multiplier of 1 and not at 20."""
+
     class Slow(RecordingCH):
         async def query_all(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> Any:
             if "entity_canonical_map" in sql:
-                await asyncio.sleep(0.05)
+                await asyncio.sleep(0.1)
             return await super().query_all(sql, params, **kw)
 
     monkeypatch.setattr(settings, "latency_budget_multiplier", 1.0)
@@ -217,6 +219,35 @@ async def test_the_far_side_is_read_for_names_the_gather_did_not_reach() -> None
     assert hidden == {"tom", "misc"}
     [far] = ch.statements("SELECT DISTINCT name")[before:]
     assert far.params["names"] == ["acme", "misc"], "a gathered name is not read again"
+
+
+async def test_a_frontier_read_in_the_window_gets_the_fresh_slice(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """§1.13: `widen` and `hidden_among` read decisions sequentially for an identity in the
+    window, so they get the fresh slice. Fails when a far-side read slower than the plain
+    slice hides nothing in the 20 s after a decision."""
+
+    class SlowDecisions(RecordingCH):
+        async def query_all(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> Any:
+            if "FROM loom.entity_decisions" in sql:
+                await asyncio.sleep(0.15)
+            return await super().query_all(sql, params, **kw)
+
+    inner = _ch(made=[_decision("not_entity", "misc")])
+    ch = SlowDecisions(strict=False)
+    ch._routes = inner._routes
+    # 100 ms plain slice and 200 ms fresh slice around a 150 ms decision read
+    monkeypatch.setattr(settings, "latency_budget_multiplier", 2.0)
+    fresh = identity_app.EntityIdentity("o", "n", sequential=True)
+    plain = identity_app.EntityIdentity("o", "n")
+    with degradations.scoped() as notes:
+        assert await identity_app.hidden_among(fresh, ["misc"], op="t", ch=ch) == {"misc"}
+        assert (await identity_app.widen(fresh, ["misc"], op="t", ch=ch)).hidden("misc")
+    assert list(notes) == []
+    with degradations.scoped() as notes:
+        assert await identity_app.hidden_among(plain, ["misc"], op="t", ch=ch) == set()
+    assert [str(n) for n in notes] == ["t: identity_unavailable (TimeoutError)"]
 
 
 async def test_an_unread_far_side_hides_nothing() -> None:
@@ -359,7 +390,7 @@ async def test_the_fresh_slice_starts_when_the_key_read_answers(
     class SlowMap(RecordingCH):
         async def query_all(self, sql: str, params: dict[str, Any] | None = None, **kw: Any) -> Any:
             if "SELECT mention_text, canonical_text, strategy" in sql:
-                await asyncio.sleep(0.1)
+                await asyncio.sleep(0.15)
             return await super().query_all(sql, params, **kw)
 
     def slow(keys: Iterable[str]) -> SlowMap:
@@ -368,8 +399,8 @@ async def test_the_fresh_slice_starts_when_the_key_read_answers(
         ch._routes = inner._routes
         return ch
 
-    # 40 ms plain slice and 200 ms fresh slice around a 100 ms map read
-    monkeypatch.setattr(settings, "latency_budget_multiplier", 4.0)
+    # 100 ms plain slice and 200 ms fresh slice around a 150 ms map read
+    monkeypatch.setattr(settings, "latency_budget_multiplier", 2.0)
     with degradations.scoped() as notes:
         fresh = await _resolve(slow(["n"]), "tom")
     assert not fresh.degraded and fresh.sequential

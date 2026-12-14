@@ -308,8 +308,8 @@ hides. A search lists them per namespace, and each hit that matched through anot
 in `entity_via`. Under a token whose read scope is narrowed to a user or a session, an entry names only the asked
 name and the stored names the answer's own rows matched. A cluster matches at most 256 stored names, the asked
 name first; past that the read matches the first 256 and lists `identity_capped` in `degraded`. When the identity
-cannot be read in its time slice (10 ms for a list, 20 ms for a walk or a path, each times
-`LOOM_LATENCY_BUDGET_MULTIPLIER`), the read matches each name as written and lists `identity_unavailable`.
+cannot be read in its time slice (50 ms times `LOOM_LATENCY_BUDGET_MULTIPLIER`, which a ClickHouse across a WAN
+raises to about 20), the read matches each name as written and lists `identity_unavailable`.
 
 Rows keep the names they were stored under. In `facts.list`, a single-valued relation stated under two names of one
 cluster keeps the value seen last current; the other values carry `current: false` and a `not_current_reason`
