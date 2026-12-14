@@ -51,7 +51,7 @@ worker's log names it. The open parts of the repository's marks are then compare
 unit before.
 
 It writes to `out/`: `marks.jsonl` (each part opened or closed), `suppressed.jsonl` (each
-change the `doc_only`, `member_only` or `companion` rule advanced without a part),
+change the `doc_only`, `member_only` or `companion` rule advanced without a `changed` part),
 `per_unit.csv`, `corpus.jsonl`, `repos.json` and `state.json`. A killed run continues at
 the unit it was in, with the quiet-rule changes that unit had already made.
 

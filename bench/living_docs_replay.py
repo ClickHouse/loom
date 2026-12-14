@@ -28,11 +28,11 @@ the id of URL, so a document's `loom-repo: <host>/<owner>/<name>` resolves to it
 Writes to --out, appending one unit at a time:
 
     marks.jsonl       a row per mark part opened (`event: opened`) or closed (`closed`)
-    suppressed.jsonl  a row per change a quiet rule advanced without a part: `doc_only`
-                      (only a docstring changed), `member_only` (the container decision:
-                      only members its section does not cite changed), `companion` (a
-                      frontmatter file anchor's section row left fresh for a state other
-                      than `changed`, which its document row raises)
+    suppressed.jsonl  a row per change a quiet rule advanced without a `changed` part:
+                      `doc_only` (only a docstring changed), `member_only` (the container
+                      decision: only members its section does not cite changed),
+                      `companion` (a frontmatter file anchor's section row left fresh for
+                      a state other than `changed`, which its document row raises)
     per_unit.csv      a row per unit: the marks it opened (one per section, as Loom counts
                       them), those with a part of each channel, and the parts it opened
                       and closed
@@ -85,7 +85,6 @@ DAYS = 90
 PASSES_MAX = 50  # code.refresh calls a unit may take before the replay stops on it
 ROUNDS_MAX = 10  # anchor worker rounds a unit may take before the replay stops on it
 WAIT_S = 900  # code.refresh's longest wait
-HISTORY_MAX = 500  # episodes of a document read to find the parts a unit closed
 CORPUS_PAGE = 200
 OUTPUTS = ("marks.jsonl", "suppressed.jsonl", "per_unit.csv")
 UNIT_COLUMNS = (
@@ -334,14 +333,13 @@ def part_row(
 
 
 async def open_parts(org: str, repo_id: str) -> dict[str, tuple[Any, Any]]:
-    """part id -> (mark, part) for each open part of the repository's open marks, read in
-    chunks of documents one bound parameter carries."""
-    from server.core import ch_params
+    """part id -> (mark, part) for each open part of the repository's open marks, read a
+    page of documents at a time."""
     from server.knowledge.domain import marks
     from server.knowledge.store import document_marks
 
     out: dict[str, tuple[Any, Any]] = {}
-    for docs in ch_params.chunks(await document_marks.open_keys_for_repo(org, repo_id)):
+    async for docs in document_marks.open_key_pages(org, repo_id):
         found = await document_marks.open_of_documents(org, docs)
         out |= {
             part_id(m, p): (m, p)
@@ -355,16 +353,25 @@ async def open_parts(org: str, repo_id: str) -> dict[str, tuple[Any, Any]]:
 
 async def closed_parts(org: str, gone: Mapping[str, Sequence[str]]) -> list[tuple[Any, Any]]:
     """The (mark, part) of each part id in `gone` (part id -> [namespace, source_uri]), as
-    its document's history holds it now; a part the history no longer holds is left out."""
-    from server.knowledge.store import document_marks
+    the newest version of its episode holds it now; a part the episode no longer holds is
+    left out."""
+    from server.core.ch import get_client
+    from server.knowledge.store.document_marks import EPISODES, mark_of
 
     by_doc: dict[tuple[str, str], list[str]] = defaultdict(list)
     for pid, (ns, uri) in gone.items():
         by_doc[(ns, uri)].append(pid)
     out = []
     for (ns, uri), pids in sorted(by_doc.items()):
-        episodes = await document_marks.history_of(org, ns, uri, limit=HISTORY_MAX)
-        held = {part_id(m, p): (m, p) for m in episodes for p in m.parts}
+        ids = sorted({episode_of(pid) for pid in pids})
+        # a prefix of the episode key, one row per episode however many the document holds
+        rows = await get_client().query_all(
+            f"SELECT * FROM {EPISODES} FINAL WHERE org = {{org:String}}"
+            " AND namespace = {ns:String} AND source_uri = {uri:String}"
+            " AND mark_id IN {ids:Array(UUID)} LIMIT {n:UInt32}",
+            {"org": org, "ns": ns, "uri": uri, "ids": ids, "n": len(ids)},
+        )
+        held = {part_id(m, p): (m, p) for m in map(mark_of, rows) for p in m.parts}
         out += [held[pid] for pid in sorted(pids) if pid in held]
     return out
 
@@ -384,8 +391,8 @@ class Notes:
 
 @contextmanager
 def quiet_rules_watched(notes: Notes) -> Iterator[None]:
-    """The anchor engine with each change a quiet rule advances without a part added to
-    `notes`: the rules themselves run unchanged."""
+    """The anchor engine with each change a quiet rule advances without a `changed` part
+    added to `notes`: the rules themselves run unchanged."""
     from server.knowledge.app.anchor_subject import DocumentAnchors
     from server.knowledge.domain import marks
     from server.knowledge.domain.anchor_rows import full_key, is_companion
