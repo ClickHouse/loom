@@ -704,7 +704,8 @@ async def _insert(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 async def _insert_sessions(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """One namespace's rows, a session at a time; a lone session is the held one."""
+    """One namespace's rows, a session at a time; a lone session is the held one. An erasure that
+    reaches the whole namespace stops the rest: none of their sends can land."""
     sessions = _split(rows, "session_id")
     if len(sessions) == 1:
         return []
@@ -715,8 +716,10 @@ async def _insert_sessions(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         except refusals.RefusalLocked:
             # A page holds the namespace, or a user of these rows, not the session.
             log.info("embedding worker: an erasure lock holds session %s's stubs", session)
-        except refusals.ErasureUnfinished:
+        except refusals.ErasureUnfinished as e:
             log.info("embedding worker: an erasure holds session %s; its stubs wait", session)
+            if e.whole_namespace:
+                break
     return inserted
 
 

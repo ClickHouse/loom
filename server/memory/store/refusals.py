@@ -465,8 +465,8 @@ def _wait_for_erasures(
     ]
     full = len(erasures) >= _ERASURE_ROWS
     if full or any(may_cover_intake(*e, namespace, sessions) for e in erasures):
-        # Asked about no session, only a readable session scope answers no: any other
-        # erasure reaches every row of the namespace.
+        # Asked about no session, an erasure answers yes only if it reaches every row of
+        # the namespace; a readable session scope reaches only its own session's rows.
         whole = full or any(may_cover_intake(*e, namespace, ()) for e in erasures)
         raise ErasureUnfinished(
             "Memory intake waits for an unfinished erasure that may reach it",

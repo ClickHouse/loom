@@ -4572,13 +4572,14 @@ async def test_a_failed_last_publish_counts_when_an_unfinished_erasure_refuses_i
     """A claim's last full publish fails, and an unfinished erasure refuses the stub sent in
     its place: the failed publish counts, unparked, so the next pass finds the claim past
     the limit and sends only the stub. A refusal of the whole namespace then releases the
-    namespace's claims."""
+    namespace's claims, and its other claim (2) is not sent alone."""
     from server.memory.app import pg_delivery
     from server.memory.store import refusals
     from server.settings import settings
 
     async def _publish(batch: list[Any]) -> None:
-        raise RuntimeError("the embedder failed")
+        if any(c.seq == 1 for c in batch):
+            raise RuntimeError("the embedder failed")
 
     seen = _delivery_pass(monkeypatch, _publish)
     parked: list[bool] = []
@@ -4593,10 +4594,14 @@ async def test_a_failed_last_publish_counts_when_an_unfinished_erasure_refuses_i
 
     monkeypatch.setattr(pg_memory, "record_failure", _record)
     monkeypatch.setattr(pg_delivery, "_publish_stub", _stub)
-    claims = [_pass_claim(1, ns="a", attempts=settings.pg_delivery_max_attempts - 1)]
-    assert await pg_delivery.publish_claims(claims, refused=[]) == (0, 1)
+    claims = [
+        _pass_claim(1, ns="a", attempts=settings.pg_delivery_max_attempts - 1),
+        _pass_claim(2, ns="a"),
+    ]
+    assert await pg_delivery.publish_claims(claims, refused=[]) == (0 if whole else 1, 1)
     assert seen["counted"] == [1] and parked == [False]
-    assert seen["released"] == ([1] if whole else [])
+    assert seen["released"] == ([1, 2] if whole else [])
+    assert seen["published"] == [[1, 2], [1]] + ([] if whole else [[2]])
 
 
 @pytest.mark.asyncio
