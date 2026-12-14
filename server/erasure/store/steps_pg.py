@@ -891,11 +891,11 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
 # The Postgres tables a namespace's memory, knowledge documents, ingestion jobs,
 # datasets or source worker metadata live in, which the in-use check reads. A redaction's
 # row is not among them: it would hold the namespace in use for the journal's horizon
-# after its last memory went.
+# after its last memory went. Nor is the journal: each of its rows has its revision, and
+# a statement on it plans and locks every hourly partition.
 PG_IN_USE_TABLES = (
     "loom.memory_current",
     "loom.memory_revisions",
-    "loom.memory_journal",
     "loom.memory_vector_stage",
     "loom.knowledge_heads",
     "loom.knowledge_deliveries",
@@ -907,9 +907,9 @@ PG_IN_USE_TABLES = (
 
 
 async def pg_holds_namespace(org: str, namespace: str) -> bool:
-    """Whether the Postgres authority holds a memory head, revision, journal row or staged
-    vectors, a knowledge document head or delivery, an ingestion job, a dataset catalog
-    row or a source worker enrollment challenge, approval, account or reader row of (org,
+    """Whether the Postgres authority holds a memory head, revision or staged vectors, a
+    knowledge document head or delivery, an ingestion job, a dataset catalog row or a
+    source worker enrollment challenge, approval, account or reader row of (org,
     namespace): one committed but not yet delivered to ClickHouse is in no census table
     there."""
     if not pg.enabled() or pg.unstorable(org) or pg.unstorable(namespace):
@@ -944,8 +944,9 @@ async def pg_residue(org: str, scope_type: str, scope_value: str | Sequence[str]
     # residue.
     census = pg_census(scope_type)
     async with pg.dedicated(session_class="long") as conn:
-        # A redaction's row is counted though it does not hold its namespace in use.
-        for table in (*PG_IN_USE_TABLES, "loom.memory_redactions"):
+        # The journal's and the redactions' rows count though neither holds a namespace in
+        # use.
+        for table in (*PG_IN_USE_TABLES, "loom.memory_journal", "loom.memory_redactions"):
             if "pg:" + table not in census:
                 continue
             in_scope = await conn.fetchval(

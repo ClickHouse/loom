@@ -419,12 +419,12 @@ failover. A redaction's row records the redacted version and its identity.
 
 An erasure page deletes the journal, stage and redaction rows of its memories in its
 transaction ([erasure](#erasure)). The residue census counts each table by `user_id` or
-namespace; the in-use check reads the journal and the stage, but not the redactions, so
-a redaction does not hold its namespace in use. A redaction scrubs the same versions in
-the journal's payloads as in the revisions, and deletes the staged vectors of every
-version it scrubs, in its transaction ([redaction](#redaction)). An org's deletion walks
-each table, and a cell's org triggers guard the journal through its parent
-([cells](cells.md)).
+namespace. The in-use check reads the stage and not the journal, since each journal row
+has its revision, which it reads. It leaves out the redactions too, so a redaction does
+not hold its namespace in use. A redaction scrubs the same versions in the journal's
+payloads as in the revisions, and deletes the staged vectors of every version it scrubs,
+in its transaction ([redaction](#redaction)). An org's deletion walks each table, and a
+cell's org triggers guard the journal through its parent ([cells](cells.md)).
 
 ### Rejected layouts
 
