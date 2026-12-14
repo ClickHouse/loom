@@ -330,8 +330,7 @@ const cutLine = (card: HTMLElement, heading: string) =>
 
 /** The card's block of notes, by its lead-in; null for an answer that carries none. */
 const MISSING = "Part of this answer is missing:";
-const notesOf = (within_: HTMLElement) =>
-  within(within_).queryByText(MISSING)?.closest<HTMLElement>("[role=status]") ?? null;
+const notesOf = (root: HTMLElement) => within(root).queryByText(MISSING)?.closest<HTMLElement>("[role=status]") ?? null;
 
 const UNREAD_NOTE = "namespace.worklist: kind_unavailable (review)";
 const RUNS_NOTE = "namespace.worklist: runs_unavailable";

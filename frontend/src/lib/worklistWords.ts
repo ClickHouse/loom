@@ -1,4 +1,4 @@
-// The words of the worklist card's cut list and of the audit card's Over time window.
+// The words of the worklist card's notes and cut list, and of the audit card's Over time window.
 import type { WorklistKind } from "../api";
 import { fmtInt } from "./format";
 

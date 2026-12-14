@@ -890,6 +890,11 @@ describe("Assistant: the audit card", () => {
   // Fails when the select is offered where no stored count was read: its choice would
   // read nothing the card shows.
   it("no Over time select where the counts were not read", async () => {
+    // Where the counts were read the select is offered: each absence below is the card's choice.
+    expect(overTimeSelect(await openAudit())).not.toBeNull();
+    cleanup();
+    resetInsights();
+
     // A token narrowed to one user: the server refuses it the stored counts.
     localStorage.setItem("loom_token_v1", token({ read_user_id: "ada" }));
     const narrowed = await openAudit();
