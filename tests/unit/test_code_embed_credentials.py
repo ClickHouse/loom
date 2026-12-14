@@ -71,7 +71,7 @@ def test_geminis_400_for_a_bad_key_is_a_refused_key_and_another_400_is_not() -> 
     google_other = httpx.HTTPStatusError(
         "400", request=request, response=httpx.Response(400, request=request, json=quota)
     )
-    assert refused_credentials(google_other) == ""  # only API_KEY_INVALID names the key
+    assert refused_credentials(google_other) == ""  # another reason, and no key message
     argument = {"error": {"code": 400, "message": "Invalid input", "status": "INVALID_ARGUMENT"}}
     invalid_input = httpx.HTTPStatusError(
         "400", request=request, response=httpx.Response(400, request=request, json=argument)
@@ -85,6 +85,11 @@ def test_geminis_400_for_a_bad_key_is_a_refused_key_and_another_400_is_not() -> 
         "400", request=request, response=httpx.Response(400, request=request, json=expired)
     )
     assert refused_credentials(renew) == "HTTP 400 API_KEY_INVALID"
+    quoted = {"error": {**argument["error"], "message": "Invalid value at 'input': API key"}}
+    quoting = httpx.HTTPStatusError(
+        "400", request=request, response=httpx.Response(400, request=request, json=quoted)
+    )
+    assert refused_credentials(quoting) == ""  # a message about an input, not the key
 
 
 class _Refusing:

@@ -78,15 +78,21 @@ def _google_reason(resp: httpx.Response) -> str:
         return ""
 
 
+_KEY_MESSAGES = ("API key", "Please pass a valid API key")
+
+
 def _google_refused_key(resp: httpx.Response) -> bool:
     """Gemini's 400 for a key it does not accept. Its own API names `API_KEY_INVALID` in the
     body's ErrorInfo; its OpenAI-compatible endpoint sends no ErrorInfo, only the status
-    `INVALID_ARGUMENT` and a message about the API key ("Please pass a valid API key")."""
+    `INVALID_ARGUMENT` and a message about the key: "Please pass a valid API key", or as
+    the native API words it, "API key not valid…" or "API key expired…". Anchored at the
+    start, so a message that quotes an input naming a key is not read as one."""
     if _google_reason(resp) == "API_KEY_INVALID":
         return True
     try:
         err = resp.json()["error"]
-        return err["status"] == "INVALID_ARGUMENT" and "API key" in str(err["message"])
+        message = str(err["message"])
+        return err["status"] == "INVALID_ARGUMENT" and message.startswith(_KEY_MESSAGES)
     except Exception:  # noqa: BLE001 — any other body names no key
         return False
 
