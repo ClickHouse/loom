@@ -43,6 +43,7 @@ from server.core.past_time import (
 )
 from server.core.repo_base import _default_client
 from server.embedding import get_embedder
+from server.embedding.bound import bounded_embed
 from server.erasure.app import ledger_reads
 from server.erasure.domain.scopes import may_cover
 from server.identity.app.registration import namespace_retention_days
@@ -533,7 +534,7 @@ async def search_past(input: KnowledgeSearchInput) -> KnowledgeSearchOutput:
     async with pg_validation.published_reads(org, [ns]):
         with sequential_reads(), query_tag("knowledge.past_time.search"):
             embedder = get_embedder()
-            query_vec = await embedder.embed(input.query)
+            query_vec = await bounded_embed(embedder, input.query)
             endpoint = live._rerank_endpoint(input)
             pool = live._rerank_pool(endpoint)
             query = _query_at(input, asked, embedder.model_name, query_vec, pool)

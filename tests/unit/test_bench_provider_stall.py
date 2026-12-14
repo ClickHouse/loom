@@ -184,16 +184,16 @@ def test_a_known_gap_covers_only_the_problem_it_leaves() -> None:
     row = ROWS["ask_knowledge_embed"]
     query = row.queries[0]
     reference = [_answer(query=query, calls=[("query", "nothing")], held_s=[], degraded=[])]
-    unbounded = _answer(
+    bounded = _answer(
         query=query,
-        elapsed_s=61.7,
-        calls=[("query", "stall")] * 3,
-        held_s=[20.0] * 3,
-        degraded=["memory.ask: knowledge_dropped (ReadTimeout)"],
+        elapsed_s=5.1,
+        calls=[("query", "stall")] * 2,
+        held_s=[2.5, 2.5],
+        degraded=["memory.ask: knowledge_dropped (EMBED_TIMEOUT: did not answer)"],
     )
-    assert verdict(row, unbounded, reference) == "gap"
-    bounded = dataclasses.replace(unbounded, held_s=[2.5, 2.5])
-    assert verdict(row, bounded, reference) == "FAIL"
+    assert verdict(row, bounded, reference) == "ok"
+    unbounded = dataclasses.replace(bounded, held_s=[20.0] * 3)
+    assert verdict(row, unbounded, reference) == "FAIL"
     # Bounded, but the ask refuses instead of answering without the knowledge read.
     timed_out = dataclasses.replace(bounded, status=503, error_code="EMBED_TIMEOUT")
     assert verdict(row, timed_out, reference) == "FAIL"
@@ -203,11 +203,9 @@ def test_a_known_gap_covers_only_the_problem_it_leaves() -> None:
 
 
 def test_the_summary_counts_a_gap_row_that_holds_as_holding() -> None:
-    unbounded = "'What did Priya Nair visit yesterday?' waited 20.00s on a call, bound 2.5s"
-    results = [
-        (row, [unbounded] if row.name == "ask_knowledge_embed" else []) for row in ps.contract()
-    ]
-    assert ps.summary(results) == "15 of 16 rows hold, 1 on a known gap, 3 with a gap mark to drop"
+    crash = "answered 500 'INTERNAL_ERROR' (internal), written: False"
+    results = [(row, [crash] if row.name == "set_embed_fail" else []) for row in ps.contract()]
+    assert ps.summary(results) == "15 of 16 rows hold, 1 on a known gap, 2 with a gap mark to drop"
 
 
 def test_every_row_stalls_its_call_and_keeps_its_own_texts() -> None:
