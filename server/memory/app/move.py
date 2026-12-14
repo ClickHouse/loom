@@ -388,9 +388,10 @@ async def handle_memory_move(input: MemoryMoveInput) -> MemoryMoveOutput:
         raise
     dest_id = await _destination_id(set_out, set_input, source)
     if set_out.noop:
-        # Merged into a row the store held: nothing stands at the new key to carry the
-        # edges or the marker, so the edges stay and the source reads as departed.
-        edges = _EdgeMove()
+        # Merged into a row the store held: the write stored no row at the new key to
+        # carry the edges or the marker, so the old key keeps its edges and the source
+        # reads as departed.
+        edges = _EdgeMove(old_edges_kept=bool(edges.edges_carried))
     # The copies land before the source is retired and the old key's edges go after it:
     # a move that fails between them leaves the source live and resting on its edges.
     if edges.copies:

@@ -158,7 +158,7 @@ def _matches(input: MemoryListInput, tag_filter: TagFilter | None, row: MemoryRo
     """The list's content filters on the version an entry serves."""
     if input.memory_type and row.memory_type != input.memory_type:
         return False
-    if input.source_trace and row.source_trace != input.source_trace:
+    if input.source_trace and trace_body(row.source_trace) != input.source_trace:
         return False
     if input.pinned_only and not row.pinned:
         return False

@@ -1086,15 +1086,15 @@ def test_a_row_a_marked_move_wrote_keeps_the_chain_after_a_later_version(
 def test_a_write_merged_into_a_row_the_store_held_carries_no_edge(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Nothing is written at the new key: no copy lands there, the old key keeps its
-    edges, and the answer names none."""
+    """Nothing is written at the new key: no copy lands there, and the answer carries
+    no edge and says the old key keeps its edges."""
     h = _Harness(monkeypatch, source=_source())
     third = _source(memory_id=_THIRD_ID, memory_key="replica_lag_runbook", value=_NEW_VALUE)
     _merging_into(monkeypatch, h, third)
     e = _Edges(monkeypatch, h, out=[_edge()])
     out = _move(_inp(value=_NEW_VALUE))
     assert _redirect_row(h.ch)["duplicate_of"] == _THIRD_ID
-    assert e.links == [] and out.edges_carried == [] and out.old_edges_kept is False
+    assert e.links == [] and out.edges_carried == [] and out.old_edges_kept is True
 
 
 def test_a_row_without_counted_edges_moves_without_the_marker(

@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import os
 import uuid
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -292,6 +293,17 @@ async def test_a_marked_row_matches_its_trace_and_its_profile_redaction(ns: str)
     assert [(e.memory_key, e.source_trace) for e in listed.entries] == [
         (RENAMED, "observed://runbook")
     ]
+    # a read of another time matches it the same way
+    now = datetime.now(UTC)
+    for at in ({"known_as_of": now}, {"as_of": now}):
+        past = await handle_memory_list(
+            MemoryListInput(
+                org=ORG, namespace=ns, agent=AGENT, source_trace="observed://runbook", **at
+            )
+        )
+        assert [(e.memory_key, e.source_trace) for e in past.entries] == [
+            (RENAMED, "observed://runbook")
+        ], at
     # the answer serves the trace its writer stored, which a write accepts back
     got = await handle_memory_get(
         MemoryGetInput(org=ORG, namespace=ns, agent=AGENT, memory_key=RENAMED)

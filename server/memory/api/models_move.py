@@ -120,8 +120,9 @@ class MemoryMoveOutput(BaseModel):
     # written one second after that removal, so it reads as a fresh re-link that settles
     # its notes on every row at the new key.
     edges_refreshed: list[CarriedEdge] = Field(default_factory=list)
-    # True when other live rows remain at the old key, which keeps its edges for them;
-    # with none left, the carried edges are removed from the old key.
+    # True when the old key keeps the edges out of it, because other live rows remain
+    # there or the write merged into a row the store already held; false when it had none
+    # or they were removed from it with its last live row.
     old_edges_kept: bool = False
     # How many other live rows at the new key, among those the caller may read, rest on
     # the carried edges.
