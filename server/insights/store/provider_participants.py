@@ -229,31 +229,3 @@ async def running_queries(
             return None
         return int(row["running"]) if row is not None and type(row.get("running")) is int else None
     return None
-
-
-def running_queries_sync(ch: Any, identity: UUID | str) -> int | None:
-    """`running_queries` on a clickhouse-connect sync client (the Keeper lock's)."""
-    sqls, params = _statements(identity)
-    if not sqls:
-        return 0
-    for sql in sqls:
-        try:
-            rows = ch.query(sql, parameters=params).result_rows
-        except Exception as e:  # noqa: BLE001 — only a missing cluster asks the local server
-            if error_code(e) == CLUSTER_DOESNT_EXIST:
-                continue
-            return None
-        return int(rows[0][0]) if len(rows) == 1 and type(rows[0][0]) is int else None
-    return None
-
-
-def participant_sync(ch: Any, identity: UUID | str) -> dict[str, Any] | None:
-    rows = ch.query(ONE_SQL, parameters={"id": str(identity)}, settings=SEQUENTIAL).result_rows
-    if not rows:
-        return None
-    state, version, expired = rows[0]
-    return {
-        "state": str(state),
-        "version": int(version),
-        "expired": bool(expired),
-    }

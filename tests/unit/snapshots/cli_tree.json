@@ -14354,7 +14354,7 @@
            "nargs": null,
            "type": null,
            "required": true,
-           "help": "The holder the lock names (`holder` in loom._migration_lock, name = 'provider_configuration')",
+           "help": "The holder the lock names (lease `provider_configuration`, as the boot or `loom migrate` that waits on it prints)",
            "metavar": null
           }
          ]
@@ -16030,7 +16030,8 @@
         "namespace",
         "format",
         "output",
-        "all"
+        "all",
+        "no_identity"
        ]
       }
      ],
@@ -16128,6 +16129,21 @@
        "type": null,
        "required": false,
        "help": "Also export the facts whose interval has ended and the facts no live memory states, and say so in the export (default: only what a live memory states)",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--no-identity"
+       ],
+       "dest": "no_identity",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "Export the names as stored: no node joins two names, a name marked not an entity stays, and no alias or decision is exported",
        "metavar": null
       }
      ]
@@ -28022,7 +28038,7 @@
     },
     {
      "dest": "entity-export",
-     "help": "Export a namespace's entity graph (co-occurrence edges + triples) to GraphML or JSON-LD for an external graph or RDF tool. Read-only; every edge carries its provenance and a note that a path is declared, not proven.",
+     "help": "Export a namespace's entity graph (co-occurrence edges + triples) to GraphML or JSON-LD for an external graph or RDF tool: one node per entity of the namespace's identity, with its other names as aliases, and the identity decisions. Read-only; every edge carries its provenance and a note that a path is declared, not proven.",
      "metavar": "entity-export"
     },
     {

@@ -96,6 +96,7 @@ from server.knowledge.api.models_sources import (
 from server.knowledge.app import (
     copy_bounds,
     copy_freshness,
+    document_rules,
     source_access,
     source_probes,
     source_publication,
@@ -1464,6 +1465,15 @@ async def handle_knowledge_source_update(
 
         return await slack_sources.update(src, input)
     repo = await _source_repo(input.org, input.repo) if input.repo is not None else None
+    if repo not in (None, src.repo):
+        # The sync retags the source's documents: an agent may not close marks on
+        # protected ones that way.
+        await document_rules.judge_scope_change(
+            input.org,
+            act="source_repo",
+            actor=document_rules.review_actor(),
+            namespaces=[input.namespace],
+        )
     plan = None
     # A switch alone changes no item, so it is set on a source that has none.
     switches = input.mine_decisions is not None or repo is not None

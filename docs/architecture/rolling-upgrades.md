@@ -155,7 +155,11 @@ full stop covers it.
    index N records; when they do not, each build restarts the heal onto its own stamp, and
    until N-1 records its restart (and for up to the five minutes N keeps a state read) N
    places lines on the rows N-1 rewrote in files N's record covers, the same gap as the rows
-   of the commits N-1 ingests.
+   of the commits N-1 ingests. The edge walk N starts after a walk that re-derived symbols
+   is a record of the same fields whose `stages` name `edge` and `guard`, and it moves no
+   stage key until it completes. N-1 on the same stamp continues and completes it, and a
+   symbol walk that N-1 completes has no edge walk; on another stamp N-1 restarts the heal
+   from the recorded keys, as it does mid-walk.
 5. **Signing keys:** rotate with `--activate-in` of at least twice the slowest keyring
    refresh interval (the command refuses less), so no process signs with a kid an N-1
    replica cannot verify yet.
@@ -5550,6 +5554,30 @@ full stop covers it.
      the server CLI and the dashboard report them as not applied. The answer fields
      `channels`, `notice`, `backfill_days`, `participants` and `missing_scope` are
      additive; an older dashboard ignores them.
+
+285. **A document's protection and a namespace's protected prefixes**
+     (`loom.documents.protected_by`, `protected_at` and `protected_channel`;
+     `loom.document_rules.protected_prefixes`; migration `238_document_protection.sql`):
+     turning protection on is gated. N's `update_metadata` `protected: true` and a
+     `namespace.register` that adds a prefix answer 503 `rollout_incomplete` until
+     every live replica runs migration 238 (`machines.fleet_at`), since N-1 judges no
+     agent write against protection. Removing protection or a prefix is not gated. N-1
+     names `protected` and `protected_prefixes` in `ignored_args` and stores nothing;
+     `APPLIED_FIELDS` names `protected` and `document_rules` as the proof, so the SDKs
+     raise `NotAppliedError`. What a document N-1 rewrites keeps depends on the storage
+     authority. Under the ClickHouse authority its version row keeps the three columns
+     (rule 2), except the copy a move makes, which is a new key. Under the Postgres
+     authority N-1 commits a head without them: until ClickHouse holds that version N
+     reads the document as unprotected, and a publication N's worker makes stores it
+     unprotected (N knows the columns, so nothing carries them); one N-1 makes keeps
+     them (rule 2). N's `knowledge.get` and `knowledge.list` rows carry `protected`,
+     `protected_by`, `protected_at` and `protected_prefix`, its `update_metadata`
+     answers carry the first three, and its `namespace.get` carries
+     `document_rules.protected_prefixes` and `document_rules_note`; N-1 serves none of
+     them, and a client reads an absent field as not served. A
+     rollback leaves the columns and the stored protection, which N-1 enforces nowhere,
+     so list what is protected before rolling back
+     ([upgrades](../operations/upgrades.md)).
 
 ## What checks them
 

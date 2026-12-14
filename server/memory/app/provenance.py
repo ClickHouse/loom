@@ -80,8 +80,9 @@ def acting_actor() -> str:
     reaches (`server.auth.single_user`): the person, `human:you`, on the user's own call
     over HTTP from this machine (`deciding_actor`); the user's agent, `process:you`, on
     any other call, as a token that stands for no person writes as `process:<subject>`.
-    The name a correction, a copy and a copy rule's proposals are recorded under.
-    Ordinary row stamps keep `writer_actor`."""
+    The name a correction, a copy, a copy rule's proposals and a knowledge document's
+    rows (`server.knowledge.app.document_rules.review_actor`) are recorded under. Other
+    row stamps keep `writer_actor`."""
     from server.auth.single_user import single_user_subject
 
     actor = deciding_actor()
@@ -118,8 +119,8 @@ def label_actor() -> str:
 
 
 def setter_actor() -> str:
-    """The principal a setting records as its setter (a namespace's anchor rules, a
-    repository's automatic-anchor switches): `writer_actor()`, case-folded as
-    `label_actor` is, so a user erasure finds it exactly among the user's folded
-    spellings (`server.erasure.store.predicates.label_actors`)."""
+    """The principal a setting records as its setter (a repository's automatic-anchor
+    switches): `writer_actor()`, case-folded as `label_actor` is, so a user erasure finds
+    it exactly among the user's folded spellings
+    (`server.erasure.store.predicates.label_actors`)."""
     return trust.fold_principal(writer_actor())

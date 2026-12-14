@@ -288,6 +288,7 @@ def test_the_journal_files() -> None:
         "235_code_repo_embed_exclude.sql",
         "236_code_repo_indexing_fields.sql",
         "237_slack_source_gate.sql",
+        "238_document_protection.sql",
     ]
 
 

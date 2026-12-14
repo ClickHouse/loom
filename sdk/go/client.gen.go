@@ -3953,6 +3953,9 @@ type ProposalPolicy = wire.ProposalPolicy
 // ProposalSource is a model used by Loom operations.
 type ProposalSource = wire.ProposalSource
 
+// ProtectedPrefixOut is a model used by Loom operations.
+type ProtectedPrefixOut = wire.ProtectedPrefixOut
+
 // PushConfigureInput is a model used by Loom operations.
 type PushConfigureInput = wire.PushConfigureInput
 

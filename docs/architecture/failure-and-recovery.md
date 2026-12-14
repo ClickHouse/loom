@@ -864,10 +864,10 @@ The metrics are described in [monitoring](../operations/monitoring.md).
   sign-up attempt limits are counted across every process in `loom.auth_attempts`.
 - **Check-then-insert across replicas** (a sign-up's name and email, a personal
   namespace, an OAuth code or refresh token, an idempotency key in flight) runs under a
-  deployment-wide claim, a strict KeeperMap key in `loom._migration_lock`, with the
-  check read sequentially. A second
-  contender gets a 409; a claim store that cannot answer is a 503 (an idempotency key
-  then runs as a plain miss).
+  deployment-wide claim, a strict KeeperMap key in `loom._migration_lock` (a
+  `loom.leases` row under the Postgres authority), with the check read sequentially. A
+  second contender gets a 409; a claim store that cannot answer is a 503 (an idempotency
+  key then runs as a plain miss).
 - **Events-stream telemetry** (budget violations) is drained on `SIGTERM`; a `SIGKILL` or
   OOM loses at most one flush interval of it, never audit or memory rows.
 - **Namespace size drives read latency**, because vector reads scan the namespace's rows

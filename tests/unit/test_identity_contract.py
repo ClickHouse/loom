@@ -34,7 +34,9 @@ MAP_STATEMENTS = frozenset(
 # Not converted yet: the write path's resolution reads the map itself.
 MAP_STATEMENTS_PENDING = frozenset({"server/memory/app/entity_resolution.py"})
 
-# The name-matching reads: each resolves its names through the helper.
+# The name-matching reads, and the aggregate readers that sum names per cluster
+# (`namespace.summary` and `memory.outline` through `graph_entities`): each resolves its
+# names through the helper.
 IMPORTERS = frozenset(
     {
         "server/memory/app/facts.py",
@@ -43,13 +45,7 @@ IMPORTERS = frozenset(
         "server/memory/app/search/scope.py",
         "server/memory/app/search/computed.py",
         "server/memory/app/search/graph.py",
-    }
-)
-# Not converted yet: the aggregate readers, which sum per cluster.
-IMPORTERS_PENDING = frozenset(
-    {
         "server/memory/app/graph_entities.py",
-        "server/identity/app/namespace_summary.py",
         "server/identity/app/namespace_catalog.py",
         "server/memory/app/entity_communities.py",
         "server/memory/app/entity_export.py",
@@ -128,8 +124,6 @@ def test_every_name_matching_read_resolves_through_the_helper() -> None:
     modules = _modules()
     missing = {path for path in IMPORTERS if not _imports_helper(modules[path])}
     assert missing == set()
-    converted = {path for path in IMPORTERS_PENDING if _imports_helper(modules[path])}
-    assert converted == set(), "converted: move it to IMPORTERS"
 
 
 def test_the_replaced_resolution_helpers_are_gone() -> None:

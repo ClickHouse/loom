@@ -283,10 +283,12 @@ async def scrub_rules(
     before: datetime | None = None,
     ch: _CHClient | None = None,
 ) -> int:
-    """Rewrite the anchor rules rows that name the user, as the last setter's identity or
-    as the setter of a switch, with those names blank; with `before`, only rows written
-    before that time. The rows rewritten. A setter is stored case-folded
-    (`provenance.setter_actor`), as `label_actors` spells the user's principals."""
+    """Rewrite the document rules rows that name the user, as the last setter's identity,
+    as the setter of a switch or as the setter of a protected prefix, with those names
+    blank (the prefix stays protected); with `before`, only rows written before that
+    time. The rows rewritten. A setter is stored case-folded
+    (`server.knowledge.app.document_rules.review_setter`), as `label_actors` spells the
+    user's principals."""
     params: dict[str, Any] = {
         "org": org,
         "uids": list(spellings),
@@ -295,15 +297,18 @@ async def scrub_rules(
     user = _USER_IN
     set_by = "auto_anchors_set_by IN {actors:Array(String)}"
     updated_by = "updated_by IN {actors:Array(String)}"
+    prefix_by = "arrayExists(p -> has({actors:Array(String)}, p.set_by), protected_prefixes)"
     cut = _written_before(before, params)
     return await rewrite_live_rows(
         RULES,
-        f"org = {{org:String}} AND ({user} OR {set_by} OR {updated_by}){cut}",
+        f"org = {{org:String}} AND ({user} OR {set_by} OR {updated_by} OR {prefix_by}){cut}",
         f"if({user}, '-', agent) AS agent, if({user}, '-', user_id) AS user_id,"
         f" if({user}, '-', session_id) AS session_id,"
         f" if({set_by}, '', auto_anchors_set_by) AS auto_anchors_set_by,"
         f" if({set_by}, '', auto_anchors_channel) AS auto_anchors_channel,"
-        f" if({updated_by}, '', updated_by) AS updated_by, {NEW_VERSION} AS version",
+        f" if({updated_by}, '', updated_by) AS updated_by,"
+        " arrayMap(p -> (p.prefix, if(has({actors:Array(String)}, p.set_by), '', p.set_by),"
+        f" p.set_at), protected_prefixes) AS protected_prefixes, {NEW_VERSION} AS version",
         params,
         ch or _default_client(),
     )

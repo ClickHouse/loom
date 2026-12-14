@@ -287,9 +287,9 @@ async def test_a_replaced_document_resolves_in_its_namespace_or_one_the_writer_c
         ORG, NS, PAGE, derived_from=None, replaces=["kb/a.md", "knowledge:team/kb/old.md"]
     )
     assert plan is not None and plan.derived_from is None
-    assert [(r.index, r.namespace, r.source_uri, r.declared) for r in plan.replaces] == [
-        (0, NS, "kb/a.md", "kb/a.md"),
-        (1, "team", "kb/old.md", "knowledge:team/kb/old.md"),
+    assert [(r.index, r.namespace, r.source_uri, r.declared, r.linked) for r in plan.replaces] == [
+        (0, NS, "kb/a.md", "kb/a.md", False),
+        (1, "team", "kb/old.md", "knowledge:team/kb/old.md", False),
     ]
     empty = await link_targets.resolve(ORG, NS, PAGE, derived_from=None, replaces=[])
     assert empty == link_targets.LinkPlan(None, ())
@@ -372,9 +372,10 @@ async def test_a_deleted_document_the_page_already_replaces_stays_replaced(
         ORG, NS, PAGE, derived_from=None, replaces=["knowledge:team/kb/gone.md", "kb/mine.md"]
     )
     assert plan is not None and plan.replaces is not None
-    assert [(r.namespace, r.source_uri, r.head.deleted) for r in plan.replaces] == [
-        ("team", "kb/gone.md", True),
-        (NS, "kb/mine.md", True),
+    # each is `linked`: the write closes none of its marks
+    assert [(r.namespace, r.source_uri, r.head.deleted, r.linked) for r in plan.replaces] == [
+        ("team", "kb/gone.md", True, True),
+        (NS, "kb/mine.md", True, True),
     ]
     world.writes["team"] = False  # the grant is still needed
     await _replaces_refusal("knowledge:team/kb/gone.md")

@@ -339,6 +339,9 @@ def _public(row: dict[str, Any], item: Admitted) -> DocumentListRow:
         "source_name": row.get("source_name") or "",
         "repo_path": row.get("repo_path") or "",
         "stored_at": (item.candidate["namespace"], item.candidate["source_uri"]),
+        # A mirrored copy stores no protection of its own.
+        "protected_by": "",
+        "protected_at": None,
     }
 
 
