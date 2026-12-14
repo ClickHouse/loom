@@ -10,7 +10,12 @@ import pytest
 
 from server.insights.api.models_provider_setup import ProviderSetupInput
 from server.insights.app import provider_validation as validation
-from tests.unit.test_code_embed_credentials import _gemini_bad_key, _gemini_compatible_bad_key
+from tests.unit.test_code_embed_credentials import (
+    _ARGUMENT,
+    _gemini_bad_key,
+    _gemini_compatible_bad_key,
+    _google_400,
+)
 
 
 def setup_input(**changes: object) -> ProviderSetupInput:
@@ -188,6 +193,16 @@ async def test_geminis_400_for_a_bad_key_is_invalid_credentials(
     result = await validation._check("embedding", provider, "gemini-embedding-001", "key", 768)
     assert (result.code, result.detail) == ("invalid_credentials", "HTTP 400 (API_KEY_INVALID)")
     assert "valid API key" not in result.model_dump_json()
+
+
+@pytest.mark.asyncio
+async def test_geminis_400_about_an_input_is_a_provider_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    error = _google_400({**_ARGUMENT, "message": "Invalid input"})
+    monkeypatch.setattr(validation, "_probe_embedding", AsyncMock(side_effect=error))
+    result = await validation._check("embedding", "compatible", "gemini-embedding-001", "key", 768)
+    assert (result.code, result.detail) == ("provider_error", "HTTP 400 (400)")
 
 
 @pytest.mark.asyncio

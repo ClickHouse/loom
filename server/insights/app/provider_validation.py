@@ -139,7 +139,7 @@ async def _check(
         status = exc.response.status_code
         # Gemini refuses a key with a 400 (refused_credentials).
         refused = status == 400 and bool(refused_credentials(exc))
-        # The body's error code only: its message can quote part of the key.
+        # An error code only, never the message, which can quote part of the key.
         code = REFUSED_KEY_CODE if refused else provider_error_code(exc)
         check.detail = f"HTTP {status} ({code})" if code else f"HTTP {status}"
         if status in (401, 403) or refused:
