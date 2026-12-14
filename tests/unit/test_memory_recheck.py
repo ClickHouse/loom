@@ -36,7 +36,7 @@ from server.memory.app.ask.rendering import _memory_line
 from server.memory.app.ask.result import cited_rows, due_keys
 from server.memory.app.bulk_rows import _BulkWriteState, _full_version_row
 from server.memory.app.consolidate import _consolidation_canonical_row
-from server.memory.domain import recheck
+from server.memory.domain import code_change, recheck
 from server.memory.domain.evidence_pack import EvidenceItem, _line
 from server.memory.domain.recheck import MAX_RECHECK_SECONDS, next_columns, state
 from server.memory.domain.search_types import SHARED_AGENT
@@ -645,6 +645,21 @@ def test_the_line_of_a_due_row_says_so_on_every_text_surface() -> None:
     assert len(marked) == 1 and "[vendor/rate_limit]" in marked[0]
     assert for_file._status_notes({"recheck_due": True}, decision=False) == recheck.RECHECK_NOTE
     assert for_file._status_notes({}, decision=False) == ""
+
+
+def test_an_upstream_label_is_the_line_s_one_parenthetical() -> None:
+    from server.memory.api.models_upstream import UpstreamFlag
+
+    flag = UpstreamFlag(key="vendor/plan", change="revised", changed_at=_NOW)
+    code = {"code_state": "changed", "code_changed_since": "c0ffee" * 6}
+    hit = _hit(recheck_due=True, upstream_changed=True, upstream_change=flag, **code)
+    block = render_reader_block([hit])
+    assert "(upstream changed: vendor/plan revised" in block
+    note = code_change.hit_note(hit)
+    assert note and note not in block and recheck.RECHECK_NOTE not in block
+    (line,) = [x for x in _memory_section_lines({}, [hit.model_dump()], top_k=5) if "[vendor/" in x]
+    assert "(upstream changed: vendor/plan revised" in line
+    assert note not in line and recheck.RECHECK_NOTE not in line
 
 
 def test_a_for_file_hit_carries_the_due_state_of_its_guidance() -> None:
