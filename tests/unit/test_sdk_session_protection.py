@@ -359,8 +359,8 @@ async def test_a_body_with_a_constant_that_is_not_json_is_withheld(
 
 
 @pytest.mark.asyncio
-async def test_a_number_of_any_size_is_read(family: SessionProtection) -> None:
-    """A number too large for a float is still JSON: the body parse and the walk's parse
+async def test_a_float_of_any_magnitude_is_read(family: SessionProtection) -> None:
+    """A float past the double range is still JSON: the body parse and the walk's parse
     of a text block both read it, and neither protects the capsule."""
     transport = Transport("http://inert.invalid", session_protection=family)
     transport._client._transport = httpx.MockTransport(

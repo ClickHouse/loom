@@ -120,6 +120,11 @@
       "expect": "clean"
     },
     {
+      "name": "content-text-float-past-double-range",
+      "envelope": { "content": [{ "type": "text", "text": "{\"value\":1e999}" }] },
+      "expect": "clean"
+    },
+    {
       "name": "content-text-nested",
       "envelope": { "content": [{ "type": "text", "text": "{\"result\":{\"mirrored\":true}}" }] },
       "expect": "mirrored"
@@ -142,6 +147,21 @@
     {
       "name": "content-text-escape-is-text",
       "envelope": { "content": [{ "type": "text", "text": "\u001b{" }] },
+      "expect": "clean"
+    },
+    {
+      "name": "content-text-mongolian-vowel-separator-is-text",
+      "envelope": { "content": [{ "type": "text", "text": "\u180e{" }] },
+      "expect": "clean"
+    },
+    {
+      "name": "content-text-replacement-character-is-text",
+      "envelope": { "content": [{ "type": "text", "text": "\ufffd{" }] },
+      "expect": "clean"
+    },
+    {
+      "name": "content-text-array-is-text",
+      "envelope": { "content": [{ "type": "text", "text": "[{\"mirrored\":true}]" }] },
       "expect": "clean"
     },
     {
@@ -186,6 +206,16 @@
     {
       "name": "content-text-padded-truncated-json",
       "envelope": { "content": [{ "type": "text", "text": "\u0000{\"mirrored\":true" }] },
+      "expect": "refused"
+    },
+    {
+      "name": "content-text-data-after-object",
+      "envelope": { "content": [{ "type": "text", "text": "{\"mirrored\":false}{\"mirrored\":true}" }] },
+      "expect": "refused"
+    },
+    {
+      "name": "content-text-padding-inside-object",
+      "envelope": { "content": [{ "type": "text", "text": "{\u00a0\"mirrored\":true}" }] },
       "expect": "refused"
     },
     {
