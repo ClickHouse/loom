@@ -194,7 +194,8 @@ async def test_a_wave_reads_its_parse_records_once_and_hands_each_plan_its_own(
 ) -> None:
     """Fails when a plan reads its own record or open marks (a statement per document),
     or a wave's read hands a document another one's record."""
-    ch = _ch(monkeypatch, [{"source_uri": "doc://d1.md", "sections": [], "fm_links": []}])
+    record = {"source_uri": "doc://d1.md", "sections": [], "fm_links": [], "md_links": []}
+    ch = _ch(monkeypatch, [dict(record)])
     seen: dict[str, ParseRow | None] = {}
 
     async def revision(row: DocumentRow, *, wave: anchoring.WaveReads, **_: Any) -> RevisionPlan:
@@ -213,7 +214,7 @@ async def test_a_wave_reads_its_parse_records_once_and_hands_each_plan_its_own(
     assert [len(c.params["uris"]) for c in reads] == [100, 50]  # one read a wave
     mark_reads = [c for c in ch.calls if c.kind != "insert" and OPEN_MARKS in c.sql]
     assert [len(c.params["docs"]) for c in mark_reads] == [100, 50]
-    assert seen.pop("doc://d1.md") == {"source_uri": "doc://d1.md", "sections": [], "fm_links": []}
+    assert seen.pop("doc://d1.md") == record
     assert set(seen) == {c.source_uri for c in ctxs} - {"doc://d1.md"}
     assert set(seen.values()) == {None}
 
