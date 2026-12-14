@@ -1562,6 +1562,9 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
     ("org.issuers.set", true, false, &["org"], &[]),
     ("org.issuers.get", true, false, &["org"], &[]),
     ("org.issuers.delete", true, false, &["org"], &[]),
+    ("org.domain.add", true, false, &["org"], &[]),
+    ("org.domain.verify", true, false, &["org"], &[]),
+    ("org.domain.remove", true, false, &["org"], &[]),
     ("facts.list", true, true, &["namespace", "org"], &[]),
     ("facts.related", true, true, &["namespace", "org"], &[]),
     ("facts.traverse", true, true, &["namespace", "org"], &[]),
@@ -74148,6 +74151,124 @@ impl OrgDeleteInput {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<Org>, crate::CallFailure> {
         client.call("org.delete", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgDomainAddOutput {
+    pub org: String,
+    pub domain: String,
+    pub txt_name: String,
+    pub txt_value: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgDomainAddInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    pub domain: String,
+}
+impl OrgDomainAddInput {
+    pub fn new(domain: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            domain: domain.into(),
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<OrgDomainAddOutput>, crate::CallFailure> {
+        client.call("org.domain.add", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgDomainRemoveOutput {
+    pub org: String,
+    pub domain: String,
+    pub removed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgDomainRemoveInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    pub domain: String,
+}
+impl OrgDomainRemoveInput {
+    pub fn new(domain: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            domain: domain.into(),
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<OrgDomainRemoveOutput>, crate::CallFailure> {
+        client.call("org.domain.remove", &self, options).await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgDomainVerifyOutput {
+    pub org: String,
+    pub domain: String,
+    pub verified_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct OrgDomainVerifyInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    pub domain: String,
+}
+impl OrgDomainVerifyInput {
+    pub fn new(domain: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            domain: domain.into(),
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<OrgDomainVerifyOutput>, crate::CallFailure> {
+        client.call("org.domain.verify", &self, options).await
     }
 }
 

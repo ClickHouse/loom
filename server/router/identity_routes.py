@@ -9,7 +9,9 @@ body for the named cell's own credential, so no email is ever in a URL:
   {email, org} and `.../identity/check` {email, org}: an org's own cell writes its rows and
   asks whether an email owns a personal org;
 - `.../identity/reconcile_begin` {org} and `.../identity/reconcile_finish` {org, t0,
-  keep_owner}: a cell's reconcile pass over one of its orgs.
+  keep_owner}: a cell's reconcile pass over one of its orgs;
+- `.../identity/domain_claim` {org, domain} and `.../identity/domain_release` {org,
+  domain}: an org's own cell records a mail domain the org verified, or releases it.
 
 Each is under `/cells/v1/cells/<cell>`. A router of an earlier build answers them 404 with
 no code, which the cell answers as for an unreachable router. Each path's check of its body
@@ -27,6 +29,7 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 
 from server.core import cell as cell_state
+from server.core import mail_domains
 from server.router import identity
 from server.router.org_routes import OrgRoutes
 
@@ -74,7 +77,7 @@ def _lookup(body: dict[str, Any]) -> Work | str:
         return "a lookup posts an email"
 
     async def work(cell: str, presented: str) -> Any:
-        return {"orgs": await identity.lookup(cell, presented, email)}
+        return await identity.lookup(cell, presented, email)
 
     return work
 
@@ -116,7 +119,38 @@ def _check(body: dict[str, Any]) -> Work | str:
         return "a check posts an email and an org"
 
     async def work(cell: str, presented: str) -> Any:
-        return {"admission": await identity.check(cell, presented, *pair)}
+        return {"admissions": await identity.check(cell, presented, *pair)}
+
+    return work
+
+
+def _org_domain(body: dict[str, Any]) -> tuple[str, str] | None:
+    """The org and the domain, normalized as a cell normalizes it."""
+    if set(body) != {"org", "domain"}:
+        return None
+    org, domain = cell_state.named_org(body["org"]), body["domain"]
+    if org is None or mail_domains.normalized(domain) != domain:
+        return None
+    return org, domain
+
+
+def _domain_claim(body: dict[str, Any]) -> Work | str:
+    pair = _org_domain(body)
+    if pair is None or pair[1] in mail_domains.PUBLIC:  # no org verifies a public one
+        return "a domain claim posts an org and a normalized domain no public mail provider serves"
+
+    async def work(cell: str, presented: str) -> Any:
+        return {"verified_at": (await identity.domain_claim(cell, presented, *pair)).isoformat()}
+
+    return work
+
+
+def _domain_release(body: dict[str, Any]) -> Work | str:
+    if (pair := _org_domain(body)) is None:
+        return "a domain release posts an org and a normalized domain"
+
+    async def work(cell: str, presented: str) -> Any:
+        return {"released": await identity.domain_release(cell, presented, *pair)}
 
     return work
 
@@ -154,6 +188,8 @@ PATHS: dict[str, Callable[[dict[str, Any]], Work | str]] = {
     "check": _check,
     "reconcile_begin": _reconcile_begin,
     "reconcile_finish": _reconcile_finish,
+    "domain_claim": _domain_claim,
+    "domain_release": _domain_release,
 }
 
 

@@ -1,7 +1,8 @@
 """A cell's side of the router's email-to-org index (server/router/identity.py,
 docs/architecture/cells.md, "Platform sign-in"): the posts that keep its rows following each
 account's contact email, its active flag and its link state, and each grant stored under an
-email, and the reads the shared host's platform sign-in makes.
+email; the reads the shared host's platform sign-in makes; and its orgs' verified mail
+domains.
 
 Only a cell with a router writes the index (`on`); elsewhere nothing here posts or reads.
 Every address is posted and compared as the router keys it (`hashing.index_email`).
@@ -24,9 +25,9 @@ import logging
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NamedTuple
 
-from server.core import cell_router, shielded
+from server.core import cell_router, mail_domains, shielded
 from server.core.hashing import index_email
 from server.settings import settings
 
@@ -212,10 +213,18 @@ async def unlinked(email: str, org: str) -> None:
         await _best_effort("index add", "add", {"rows": [row]}, org)
 
 
-async def lookup(email: str) -> list[dict[str, Any]]:
-    """The active orgs `email` reaches, from the router (the first cell's read)."""
+class Reach(NamedTuple):
+    """What the router's index answers for an email."""
+
+    orgs: list[dict[str, Any]]  # the active orgs it reaches, verified rows first
+    domain: dict[str, Any] | None  # the active org that verified its domain
+
+
+async def lookup(email: str) -> Reach:
+    """The active orgs `email` reaches, and the org of its verified domain, from the router
+    (the first cell's read; a later cell's of its own orgs)."""
     answer = await _ask("index lookup", "lookup", {"email": email})
-    return list(answer.get("orgs") or [])
+    return Reach(list(answer.get("orgs") or []), answer.get("domain") or None)
 
 
 async def personal_org(email: str) -> dict[str, Any]:
@@ -223,10 +232,37 @@ async def personal_org(email: str) -> dict[str, Any]:
     return await _ask("personal org", "personal_org", {"email": email})
 
 
-async def owner_admitted(email: str, org: str) -> bool:
-    """Whether `email` holds the owner row of `org`, a personal org."""
+async def admissions(email: str, org: str) -> list[str]:
+    """What the router knows admits `email` to `org`: `owner` (the owner row of a personal
+    org) and `domain` (the org verified the email's domain)."""
     answer = await _ask("index check", "check", {"email": email, "org": org}, org)
-    return answer.get("admission") == "owner"
+    return [str(a) for a in answer.get("admissions") or []]
+
+
+def joins_by_domain(email: str, hd: str) -> bool:
+    """Whether a first sign-in of `email` through the deployment's IdP may join the org
+    that verified its domain (`oidc_domain_authority`): under `hd` only when `hd`, the
+    verified ID token's claim, is that domain, since an IdP verifies addresses it does not
+    administer too; under `issuer` always; under `off` never. Never at a public mail
+    domain."""
+    domain = mail_domains.of_email(email)
+    if not domain or mail_domains.public(domain):
+        return False
+    authority = settings.oidc_domain_authority
+    return authority == "issuer" or (authority == "hd" and mail_domains.normalized(hd) == domain)
+
+
+async def domain_claim(org: str, domain: str) -> str:
+    """Record that `org` verified `domain` (`DomainClaimedError` when another org holds
+    it). When it was verified."""
+    answer = await _ask("domain claim", "domain_claim", {"org": org, "domain": domain}, org)
+    return str(answer["verified_at"])
+
+
+async def domain_release(org: str, domain: str) -> bool:
+    """Release `org`'s claim of `domain`; whether it held one."""
+    answer = await _ask("domain release", "domain_release", {"org": org, "domain": domain}, org)
+    return bool(answer["released"])
 
 
 # A reconcile's calls, through the one client its pass keeps (`tenancy.router_client`).

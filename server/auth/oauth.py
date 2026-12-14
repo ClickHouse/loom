@@ -953,7 +953,7 @@ async def _finish_oidc_login(request: Request) -> Response:
         return sign_in_unavailable(restart_url(pending))
     finally:
         _exchanging.discard(state)
-    _note_vouched_roles(pending, connection, id_claims)
+    _note_vouched(pending, connection, id_claims)
     upstream = str(tokens.get("refresh_token") or "")
     # The IdP vouched for this person: only now is the round trip marked used,
     # so a callback nobody signed in for writes nothing.
@@ -1008,20 +1008,23 @@ def _platform_org(pending: dict[str, Any]) -> str:
     return str(pending.get("org", ""))
 
 
-def _note_vouched_roles(
+def _note_vouched(
     pending: dict[str, Any],
     connection: org_connections.Connection | None,
     id_claims: dict[str, Any],
 ) -> None:
-    """Set from the verified claims (the ID token's, completed from UserInfo), whatever
-    the sealed round trip carried: an account link finishes from the stored sign-in,
-    without the token. An org's own IdP confers no platform role: its sign-in carries the
+    """Set the roles and the hosted domain (`hd`, which a domain join reads) from the
+    verified claims (the ID token's, completed from UserInfo), whatever the sealed round
+    trip carried: an account link or a chooser finishes from the stored sign-in, without
+    the token. An org's own IdP confers no platform role: its sign-in carries the
     connection's roles."""
     from server.auth import oidc
 
     if connection is None:
         matched = oidc.in_platform_admin_group(id_claims)
         pending["matched_admin_group"] = settings.oidc_platform_admin_group if matched else ""
+        hd = id_claims.get("hd")
+        pending["hd"] = hd if isinstance(hd, str) else ""
     else:
         pending["matched_admin_group"] = ""
         pending["connection_roles"] = connection.roles(id_claims)
@@ -1142,7 +1145,9 @@ async def _account_for(
             # Their password account: proving it links it, no new one is made.
             return await _offer_link(pending, email, upstream, sorted({a["org"] for a in unlinked}))
         # No account — auto-provision one if JIT is on (else stay fail-closed).
-        return await jit_provision_for_email(email, connection=connection, platform_org=within)
+        return await jit_provision_for_email(
+            email, connection=connection, platform_org=within, hd=str(pending.get("hd", ""))
+        )
     except SignInUnavailable as e:
         log.warning("oidc callback: the account could not be read: %s", e)
         await revoke_at(pending, upstream)
@@ -1441,7 +1446,7 @@ async def _declined_password_account(
         reason, advice = "no loom account for this email", "ask your Loom operator for access"
         try:
             identity = await jit_provision_for_email(
-                email, connection=connection, platform_org=within
+                email, connection=connection, platform_org=within, hd=str(sign_in.get("hd", ""))
             )
         except SignInUnavailable:
             await revoke_at(sign_in, upstream)

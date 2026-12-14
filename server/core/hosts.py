@@ -90,6 +90,22 @@ async def _resolve_in_loop(host: str) -> list[str]:
     return list(dict.fromkeys(addrs))
 
 
+async def txt_records(name: str, *, timeout_s: float) -> list[str]:
+    """The TXT records published at `name`, each one's strings joined, looked up on the
+    event loop as `_resolve_in_loop` looks up addresses; [] when the name or its TXT
+    records do not exist. A lookup past `timeout_s`, or one no nameserver answers, raises."""
+    import dns.resolver
+
+    async with asyncio.timeout(timeout_s):
+        try:
+            answer = await _async_resolver().resolve(
+                name, "TXT", lifetime=timeout_s, raise_on_no_answer=False
+            )
+        except dns.resolver.NXDOMAIN:
+            return []
+    return [b"".join(record.strings).decode("utf-8", "replace") for record in answer]
+
+
 async def vet_host(
     host: str, *, allow_private: bool = False, name_address: bool = True
 ) -> tuple[str, str]:

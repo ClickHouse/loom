@@ -408,6 +408,9 @@ module ClickHouse
         "ops.projection_failures.retry" => OpSpec.new("ops.projection_failures.retry", "ops", "projection_failures_retry", true, false, "org_admin", "experimental", %w[org namespace projection limit].freeze, %w[org].freeze),
         "org.create" => OpSpec.new("org.create", "org", "create", true, false, "platform_admin", "experimental", %w[name display_name].freeze, %w[name].freeze),
         "org.delete" => OpSpec.new("org.delete", "org", "delete", true, false, "platform_admin", "experimental", %w[name immediate reason].freeze, %w[name].freeze),
+        "org.domain.add" => OpSpec.new("org.domain.add", "org", "domain_add", true, false, "org_admin", "experimental", %w[org domain].freeze, %w[org domain].freeze),
+        "org.domain.remove" => OpSpec.new("org.domain.remove", "org", "domain_remove", true, false, "org_admin", "experimental", %w[org domain].freeze, %w[org domain].freeze),
+        "org.domain.verify" => OpSpec.new("org.domain.verify", "org", "domain_verify", true, false, "org_admin", "experimental", %w[org domain].freeze, %w[org domain].freeze),
         "org.get" => OpSpec.new("org.get", "org", "get", true, false, "platform_admin", "experimental", %w[name].freeze, %w[name].freeze),
         "org.issuers.delete" => OpSpec.new("org.issuers.delete", "org", "issuers_delete", true, false, "org_admin", "experimental", %w[org issuer].freeze, %w[org issuer].freeze),
         "org.issuers.get" => OpSpec.new("org.issuers.get", "org", "issuers_get", true, false, "org_admin", "experimental", %w[org].freeze, %w[org].freeze),
@@ -3292,6 +3295,24 @@ module ClickHouse
         # Required: name.
         def delete(body = nil, request_options: nil, **fields)
           call_op("org.delete", body, fields, request_options)
+        end
+
+        # `org.domain.add` (org_admin, Idempotency-Key, experimental).
+        # Required: org, domain.
+        def domain_add(body = nil, request_options: nil, **fields)
+          call_op("org.domain.add", body, fields, request_options)
+        end
+
+        # `org.domain.remove` (org_admin, Idempotency-Key, experimental).
+        # Required: org, domain.
+        def domain_remove(body = nil, request_options: nil, **fields)
+          call_op("org.domain.remove", body, fields, request_options)
+        end
+
+        # `org.domain.verify` (org_admin, Idempotency-Key, experimental).
+        # Required: org, domain.
+        def domain_verify(body = nil, request_options: nil, **fields)
+          call_op("org.domain.verify", body, fields, request_options)
         end
 
         # `org.get` (platform_admin, Idempotency-Key, experimental).

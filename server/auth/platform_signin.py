@@ -6,8 +6,8 @@ oauth.py hands on:
   whose callback the IdP calls, and takes the verified email back under a ticket that only
   the starting browser's cookie redeems;
 - under `oidc_jit_org_mode=personal`, a cell host's choice of org from the router's
-  email-to-org index (`identity_index`): the person's one verified org, a chooser, or, on
-  the shared host, a new org of their own.
+  email-to-org index (`identity_index`): the person's one verified org, a chooser, the org
+  that verified their email's domain, or, on the shared host, a new org of their own.
 
 Each ends in oauth.py's own sign-in steps, from whose callback it is reached.
 """
@@ -168,7 +168,7 @@ async def finish_hand_off(request: Request) -> Response:
         return oauth.expired_sign_in()  # the other load of the ticket carries on
     upstream = unseal(UPSTREAM_PURPOSE, held["upstream_refresh"])
     pending = {k: v for k, v in started.items() if k not in ("binder", "host_org")}
-    pending["matched_admin_group"] = held["matched_admin_group"]
+    pending["matched_admin_group"], pending["hd"] = held["matched_admin_group"], held["hd"]
     if pending["kind"] == "org_claim":
         from server.auth import org_claims
 
@@ -201,28 +201,37 @@ async def route_platform_sign_in(
 ) -> Response:
     """A cell host's choice of org for a verified email (docs/architecture/cells.md,
     "Platform sign-in"): its one verified org; a chooser when it has several, or an
-    invitation, which never routes a sign-in on its own; else, on the shared host, a new
-    org of its own. A later cell's index rows are its own orgs'; with none it resolves the
-    accounts of its orgs, as under `fixed`, and makes no org. A row of a password-only
-    account is not verified, so it sends nobody to its org."""
+    invitation, which never routes a sign-in on its own; else the org that verified the
+    email's domain, where the IdP is trusted for it (`identity_index.joins_by_domain`);
+    else, on the shared host, a new org of its own. A later cell's index rows and domain
+    org are its own orgs'; with none it resolves the accounts of its orgs, as under
+    `fixed`, and makes no org. A row of a password-only account is not verified, so it
+    sends nobody to its org."""
     try:
-        rows = await identity_index.lookup(email)
+        reach = await identity_index.lookup(email)
     except LoomServerError as e:
         log.warning("oidc callback: the email-to-org index did not answer: %s", e.code)
         await oidc.revoke(upstream)
         return oauth.sign_in_unavailable(oauth.restart_url(pending))
-    verified = [r for r in rows if r["verified"]]
-    invited = [r for r in rows if r["role"] == "invited"]
+    verified = [r for r in reach.orgs if r["verified"]]
+    invited = [r for r in reach.orgs if r["role"] == "invited"]
     hd, iss = id_claims.get("hd"), id_claims.get("iss")
     vouched = {
         "email": email,
         "iss": iss if isinstance(iss, str) else "",
         "hd": hd if isinstance(hd, str) else "",
     }
+    # The domain's org stands where a new org of the person's own would: only while no
+    # verified row routes them.
+    domain = None
+    if not verified and identity_index.joins_by_domain(email, vouched["hd"]):
+        domain = reach.domain
     if len(verified) == 1 and not invited:
         return await _land(pending, verified[0], email, vouched, upstream)
     if verified or invited:
-        return await _offer_choice(pending, email, vouched, upstream, verified + invited)
+        return await _offer_choice(pending, email, vouched, upstream, verified + invited, domain)
+    if domain is not None:
+        return await _land(pending, domain, email, vouched, upstream)
     if not _shared_host():
         return await oauth.finish_sign_in(pending, email, id_claims, upstream)
     return await _land_new(address, pending, email, vouched, upstream)
@@ -337,19 +346,22 @@ async def _offer_choice(
     vouched: dict[str, Any],
     upstream: str,
     rows: list[dict[str, Any]],
+    domain: dict[str, Any] | None,
 ) -> Response:
-    """The chooser of `rows`' orgs, invitations marked, and, on the shared host, a new org
-    of the person's own while none is verified. As the link offer does, the record stays
-    here under a ticket and the browser holds only the binding, a few dozen bytes however
-    long the list. A device or a client's sign-in lists the orgs of other cells as their
-    addresses."""
+    """The chooser of `rows`' orgs, invitations marked, and the org of the email's
+    `domain`, or else, on the shared host, a new org of the person's own, while none is
+    verified. As the link offer does, the record stays here under a ticket and the browser
+    holds only the binding, a few dozen bytes however long the list. A device or a client's
+    sign-in lists the orgs of other cells as their addresses."""
     if pending["kind"] == "dashboard":
         await oidc.revoke(upstream)  # the chosen org's host signs in again
         upstream = ""
+    if domain is not None and all(r["org"] != domain["org"] for r in rows):
+        rows = [*rows, domain]
     on_cell = pending["kind"] == "dashboard"
     choices = [r for r in rows if on_cell or r["cell"] == settings.cell]
     elsewhere = [r for r in rows if r not in choices]
-    new = _shared_host() and not any(r["verified"] for r in rows)
+    new = _shared_host() and domain is None and not any(r["verified"] for r in rows)
     ticket, binding = secrets.token_urlsafe(32), secrets.token_urlsafe(16)
     try:
         await oauth.store.save_pending(

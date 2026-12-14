@@ -12,8 +12,13 @@ The cells write rows only for the orgs placed on them: `add` raises a row's role
 verified flag and never lowers them, but with a reconcile pass's `t0` writes them as sent
 to a row last seen before it; `remove` deletes. The first cell reads them all (`lookup`)
 and creates personal orgs (`orgs.create_personal`); a later cell reads those of its own
-orgs; an org's own cell asks `check` whether an email is the owner of a personal org. The
-reconcile begins with `t0` and finishes by deleting what its pass did not see.
+orgs; an org's own cell asks `check` whether an email is the owner of a personal org or at
+a domain the org verified. The reconcile begins with `t0` and finishes by deleting what its
+pass did not see.
+
+`loom_router.org_domains` (router migration 011) holds the mail domains orgs verified, one
+org a domain: an org's own cell claims and releases them (`domain_claim`, `domain_release`),
+and `lookup` answers the org of an email's domain beside its rows.
 """
 
 from __future__ import annotations
@@ -26,6 +31,7 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+from server.core import mail_domains
 from server.core.hashing import index_email
 from server.router import directory, orgs
 from server.settings import settings
@@ -113,15 +119,18 @@ async def _refuse_unplaced(conn: Any, cell_name: str, wanted: set[str], *, lock:
         )
 
 
-async def lookup(cell_name: str, presented: str, email: str) -> list[dict[str, Any]]:
-    """The active orgs `email` reaches: every cell's for the first cell, the shared host,
-    and only its own for a later cell, which holds their accounts and grants already. At
-    most LOOKUP_MAX, verified rows first, then by role, owner and member before invited.
+async def lookup(cell_name: str, presented: str, email: str) -> dict[str, Any]:
+    """The active orgs `email` reaches (`orgs`): every cell's for the first cell, the shared
+    host, and only its own for a later cell, which holds their accounts and grants already.
+    At most LOOKUP_MAX, verified rows first, then by role, owner and member before invited.
     Each answers its display name, its highest role, whether any row is verified, its cell
-    and the cell's host, and whether its name is legacy (it has no org host)."""
+    and the cell's host, and whether its name is legacy (it has no org host). Beside them,
+    the active org that verified the email's domain (`domain`), in the same shape as a
+    member's unverified row, on the same cells; None with none."""
     keys = _all(email)
     async with directory.session() as conn:
         caller = await orgs.calling_cell(conn, cell_name, presented)
+        cell_filter = None if caller["is_first"] else cell_name
         rows = await conn.fetch(
             "SELECT i.org, d.display_name, d.legacy_name, p.cell, c.host, "
             f"max(array_position({_ROLE_ARRAY}, i.role)) AS rank, bool_or(i.verified) AS verified "
@@ -135,20 +144,32 @@ async def lookup(cell_name: str, presented: str, email: str) -> list[dict[str, A
             "ORDER BY verified DESC, rank DESC, i.org LIMIT $2",
             keys,
             LOOKUP_MAX,
-            None if caller["is_first"] else cell_name,
+            cell_filter,
         )
-    return [
-        {
-            "org": r["org"],
-            "display_name": r["display_name"],
-            "legacy_name": r["legacy_name"],
-            "role": ROLES[r["rank"] - 1],
-            "verified": r["verified"],
-            "cell": r["cell"],
-            "host": r["host"],
-        }
-        for r in rows
-    ]
+        domain = await conn.fetchrow(
+            "SELECT o.org, d.display_name, d.legacy_name, p.cell, c.host "
+            "FROM loom_router.org_domains o "
+            "JOIN loom_router.org_directory d ON d.org = o.org "
+            "JOIN loom_router.placements p ON p.org = o.org "
+            "JOIN loom_router.cells c ON c.cell = p.cell "
+            "WHERE o.domain = $1 AND d.state = 'active' AND ($2::text IS NULL OR p.cell = $2)",
+            mail_domains.of_email(email),
+            cell_filter,
+        )
+    found = [_listed(r, ROLES[r["rank"] - 1], r["verified"]) for r in rows]
+    return {"orgs": found, "domain": None if domain is None else _listed(domain, "member", False)}
+
+
+def _listed(row: Any, role: str, verified: bool) -> dict[str, Any]:
+    return {
+        "org": row["org"],
+        "display_name": row["display_name"],
+        "legacy_name": row["legacy_name"],
+        "role": role,
+        "verified": verified,
+        "cell": row["cell"],
+        "host": row["host"],
+    }
 
 
 def _merged(entries: list[Entry]) -> list[tuple[bytes, int, str, str, bool]]:
@@ -209,21 +230,56 @@ async def remove(cell_name: str, presented: str, email: str, org: str) -> int:
     return int(status.split()[-1])
 
 
-async def check(cell_name: str, presented: str, email: str, org: str) -> str | None:
-    """`owner` when `email` holds the owner row of `org`, a personal org (origin `jit`)
-    placed on the calling cell; else None. A member or an invited row never answers."""
+async def check(cell_name: str, presented: str, email: str, org: str) -> list[str]:
+    """What admits `email` to `org`, placed on the calling cell, that the router knows of:
+    `owner` when it holds the owner row of a personal org (origin `jit`), `domain` when the
+    org verified its domain. The org's cell decides which it takes. A member or an invited
+    row never answers."""
     keys = _all(email)
     async with directory.session() as conn:
         await orgs.calling_cell(conn, cell_name, presented)
         await _refuse_unplaced(conn, cell_name, {org}, lock=False)
-        owner = await conn.fetchval(
+        row = await conn.fetchrow(
             "SELECT EXISTS (SELECT 1 FROM loom_router.identity_orgs i "
             "JOIN loom_router.org_directory d ON d.org = i.org WHERE i.email_key = "
-            "ANY($1::bytea[]) AND i.org = $2 AND i.role = 'owner' AND d.origin = 'jit')",
+            "ANY($1::bytea[]) AND i.org = $2 AND i.role = 'owner' AND d.origin = 'jit') "
+            "AS owner, EXISTS (SELECT 1 FROM loom_router.org_domains "
+            "WHERE domain = $3 AND org = $2) AS domain",
             keys,
             org,
+            mail_domains.of_email(email),
         )
-    return "owner" if owner else None
+    return [admission for admission in ("owner", "domain") if row[admission]]
+
+
+async def domain_claim(cell_name: str, presented: str, org: str, domain: str) -> datetime:
+    """Record that `org`, placed on the calling cell, verified normalized `domain`: 409
+    `DOMAIN_CLAIMED` when another org holds it, writing nothing; the same org's claim only
+    moves its time. The time it was verified."""
+    async with directory.session() as conn, conn.transaction():
+        await orgs.calling_cell(conn, cell_name, presented)
+        await _refuse_unplaced(conn, cell_name, {org}, lock=True)
+        verified_at: datetime | None = await conn.fetchval(
+            "INSERT INTO loom_router.org_domains AS o (domain, org) VALUES ($1, $2) "
+            "ON CONFLICT (domain) DO UPDATE SET verified_at = now() WHERE o.org = excluded.org "
+            "RETURNING o.verified_at",
+            domain,
+            org,
+        )
+    if verified_at is None:
+        raise orgs.OrgRefused(f"another org verified {domain!r}", status=409, code="DOMAIN_CLAIMED")
+    return verified_at
+
+
+async def domain_release(cell_name: str, presented: str, org: str, domain: str) -> int:
+    """Delete `org`'s claim of `domain`, for the org's cell. The rows deleted."""
+    async with directory.session() as conn:
+        await orgs.calling_cell(conn, cell_name, presented)
+        await _refuse_unplaced(conn, cell_name, {org}, lock=False)
+        status = await conn.execute(
+            "DELETE FROM loom_router.org_domains WHERE domain = $1 AND org = $2", domain, org
+        )
+    return int(status.split()[-1])
 
 
 async def personal_org(

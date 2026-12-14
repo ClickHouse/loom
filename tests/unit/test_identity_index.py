@@ -34,7 +34,7 @@ def router(monkeypatch: pytest.MonkeyPatch) -> list[tuple[str, dict[str, Any]]]:
 
     async def ask(org: str, what: str, method: str, path: str, **kw: Any) -> dict[str, Any]:
         posted.append((path.rsplit("/", 1)[1], kw["json"]))
-        return {"admission": "", "orgs": []}
+        return {"admissions": [], "orgs": [], "domain": None}
 
     monkeypatch.setattr(tenancy, "ask_router", ask)
     return posted
@@ -158,7 +158,7 @@ async def test_an_account_gone_removes_a_personal_orgs_owner_row(
     address is not admitted to the org that still holds the owner's data."""
     monkeypatch.setattr(settings, "oidc_jit_org_mode", "personal")
     monkeypatch.setattr(identity_index, "named", AsyncMock(return_value=False))
-    monkeypatch.setattr(identity_index, "owner_admitted", AsyncMock(return_value=True))
+    monkeypatch.setattr(identity_index, "admissions", AsyncMock(return_value=["owner"]))
     await identity_index.account_gone("a@x.com", "u-abcdefghijkl")
     await shielded.drain()
     assert router == [("remove", {"email": "a@x.com", "org": "u-abcdefghijkl"})]
@@ -265,10 +265,19 @@ def personal_jit(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
     return seen
 
 
-def _admits(monkeypatch: pytest.MonkeyPatch, *, owner: bool, held: bool, granted: bool) -> None:
-    """The router's `check` answers owner or not; the org's loom.namespaces holds a row or
-    not; a live grant of the org is stored under the email or not."""
-    monkeypatch.setattr(identity_index, "owner_admitted", AsyncMock(return_value=owner))
+def _admits(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    owner: bool,
+    held: bool,
+    granted: bool,
+    domain: bool = False,
+) -> None:
+    """The router's `check` answers owner or not, and domain or not; the org's
+    loom.namespaces holds a row or not; a live grant of the org is stored under the email
+    or not."""
+    known = [a for a, on in (("owner", owner), ("domain", domain)) if on]
+    monkeypatch.setattr(identity_index, "admissions", AsyncMock(return_value=known))
     monkeypatch.setattr(identity_index, "holds_registry_rows", AsyncMock(return_value=held))
 
     class Client:
@@ -323,7 +332,7 @@ async def test_an_org_connection_provisions_under_personal_without_index_admissi
 ) -> None:
     from tests.unit.org_connection_fake import connection
 
-    monkeypatch.setattr(identity_index, "owner_admitted", AsyncMock(side_effect=AssertionError))
+    monkeypatch.setattr(identity_index, "admissions", AsyncMock(side_effect=AssertionError))
     made = connection("acme", email_domains=("acme.com",))
     out = await jit.jit_provision_for_email("Bob@Acme.com", connection=made)
     assert out is not None and personal_jit["account"]["org"] == "acme"
@@ -338,7 +347,92 @@ async def test_an_invitation_admits_a_member_with_no_admin_row(
     assert await jit.jit_provision_for_email("bob@acme.com", platform_org="acme") is not None
     assert personal_jit["account"]["index_role"] == "member"
     assert personal_jit["granted"] == []
-    identity_index.owner_admitted.assert_not_awaited()  # type: ignore[attr-defined]
+    identity_index.admissions.assert_not_awaited()  # type: ignore[attr-defined]
+
+
+async def test_a_domain_join_admits_a_member_with_no_admin_row(
+    monkeypatch: pytest.MonkeyPatch, personal_jit: dict[str, Any]
+) -> None:
+    """The org verified the email's domain and the ID token's hd is that domain: an account
+    with its own namespace's owner grant and no grant of the org's, nor its admin row."""
+    _admits(monkeypatch, owner=False, held=True, granted=False, domain=True)
+    out = await jit.jit_provision_for_email("bob@acme.com", platform_org="corp", hd="ACME.com")
+    assert out is not None and personal_jit["account"]["org"] == "corp"
+    assert personal_jit["account"]["index_role"] == "member" and personal_jit["granted"] == []
+    identity_index.admissions.assert_awaited_once_with("bob@acme.com", "corp")  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize(
+    ("authority", "hd"), [("hd", ""), ("hd", "other.example"), ("off", "acme.com")]
+)
+async def test_a_domain_admits_nobody_the_idp_is_not_trusted_for(
+    monkeypatch: pytest.MonkeyPatch, personal_jit: dict[str, Any], authority: str, hd: str
+) -> None:
+    """A consumer account made under a work address has no hd: it does not join, and an
+    org past its first account is not even asked about at the router."""
+    monkeypatch.setattr(settings, "oidc_domain_authority", authority)
+    _admits(monkeypatch, owner=False, held=True, granted=False, domain=True)
+    assert await jit.jit_provision_for_email("bob@acme.com", platform_org="corp", hd=hd) is None
+    assert personal_jit["account"] == {}
+    assert personal_jit["removed"] == [("bob@acme.com", "corp")]
+    identity_index.admissions.assert_not_awaited()  # type: ignore[attr-defined]
+
+
+async def test_under_issuer_a_domain_admits_an_email_with_no_hd(
+    monkeypatch: pytest.MonkeyPatch, personal_jit: dict[str, Any]
+) -> None:
+    monkeypatch.setattr(settings, "oidc_domain_authority", "issuer")
+    _admits(monkeypatch, owner=False, held=True, granted=False, domain=True)
+    assert await jit.jit_provision_for_email("bob@acme.com", platform_org="corp") is not None
+    assert personal_jit["account"]["index_role"] == "member"
+
+
+async def test_an_owner_row_of_an_org_past_its_first_account_admits_only_by_domain(
+    monkeypatch: pytest.MonkeyPatch, personal_jit: dict[str, Any]
+) -> None:
+    """The router answers both: the cell takes the one that holds, a member's."""
+    _admits(monkeypatch, owner=True, held=True, granted=False, domain=True)
+    out = await jit.jit_provision_for_email("bob@acme.com", platform_org="corp", hd="acme.com")
+    assert out is not None and personal_jit["account"]["index_role"] == "member"
+    assert personal_jit["granted"] == []
+
+
+async def test_a_sign_in_hands_its_hd_to_jit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The callback, a chooser's record and a declined link all carry the hd the IdP
+    vouched for to the account's admission."""
+    from server.auth import oauth, scim, sso_links
+
+    made = AsyncMock(return_value=None)
+    monkeypatch.setattr(jit, "jit_provision_for_email", made)
+    monkeypatch.setattr(jit, "finish_unfinished_account", AsyncMock())
+    monkeypatch.setattr(login, "resolve_identity_for_email", AsyncMock(return_value=None))
+    monkeypatch.setattr(scim, "refuses_subject", AsyncMock(return_value=False))
+    monkeypatch.setattr(sso_links, "reaching", AsyncMock(return_value=False))
+    monkeypatch.setattr(sso_links, "unlinked_accounts", AsyncMock(return_value=[]))
+    pending = {"kind": "dashboard", "org": "corp", "hd": "acme.com"}
+    assert await oauth._account_for("bob@acme.com", pending, "up") is None
+    assert made.await_args.kwargs == {"connection": None, "platform_org": "corp", "hd": "acme.com"}
+    declined = [{"org": "other", "namespace": "bob"}]
+    monkeypatch.setattr(sso_links, "unlinked_accounts", AsyncMock(return_value=declined))
+    monkeypatch.setattr(oauth.audit, "emit", AsyncMock())
+    monkeypatch.setattr(oauth, "signin_denied", AsyncMock())
+    monkeypatch.setattr(oauth, "revoke_at", AsyncMock())
+    r = await oauth._declined_password_account("bob@acme.com", pending, "up")
+    assert r.status_code == 403
+    assert made.await_args.kwargs["hd"] == "acme.com"
+
+
+def test_the_callback_notes_the_hd_only_for_the_deployments_idp() -> None:
+    from server.auth import oauth
+    from tests.unit.org_connection_fake import connection
+
+    pending: dict[str, Any] = {"kind": "dashboard"}
+    oauth._note_vouched(pending, None, {"hd": "acme.com"})
+    assert pending["hd"] == "acme.com"
+    oauth._note_vouched(pending := {"kind": "dashboard"}, None, {"hd": ["acme.com"]})
+    assert pending["hd"] == ""
+    oauth._note_vouched(pending := {"kind": "dashboard"}, connection("acme"), {"hd": "acme.com"})
+    assert "hd" not in pending
 
 
 async def test_a_member_row_alone_admits_nobody_and_its_row_is_removed(
@@ -406,7 +500,7 @@ async def test_under_fixed_an_org_hosts_sign_in_makes_an_account_only_in_the_jit
     monkeypatch.setattr(settings, "oidc_jit_provision", True)
     monkeypatch.setattr(settings, "oidc_jit_email_domains", "")
     monkeypatch.setattr(settings, "oidc_jit_org", "pub")
-    monkeypatch.setattr(identity_index, "owner_admitted", AsyncMock(side_effect=AssertionError))
+    monkeypatch.setattr(identity_index, "admissions", AsyncMock(side_effect=AssertionError))
     assert await jit.jit_provision_for_email("bob@acme.com", platform_org="acme") is None
     assert personal_jit["account"] == {}  # nothing written in pub for acme's host
     await jit.finish_unfinished_account("bob@acme.com", platform_org="acme")

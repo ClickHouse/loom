@@ -15109,6 +15109,58 @@ type OrgDeleteInput struct {
 // OrgDeleteOutput is the response from org.delete.
 type OrgDeleteOutput = OrgHTTPResponse
 
+// OrgDomainAddInput is the request to org.domain.add.
+type OrgDomainAddInput struct {
+	Org    string `json:"org"`
+	Domain string `json:"domain"`
+}
+
+// OrgDomainAddOutput is the response from org.domain.add.
+type OrgDomainAddOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Org         string             `json:"org"`
+	Domain      string             `json:"domain"`
+	TxtName     string             `json:"txt_name"`
+	TxtValue    string             `json:"txt_value"`
+}
+
+// OrgDomainRemoveInput is the request to org.domain.remove.
+type OrgDomainRemoveInput struct {
+	Org    string `json:"org"`
+	Domain string `json:"domain"`
+}
+
+// OrgDomainRemoveOutput is the response from org.domain.remove.
+type OrgDomainRemoveOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Org         string             `json:"org"`
+	Domain      string             `json:"domain"`
+	Removed     bool               `json:"removed"`
+}
+
+// OrgDomainVerifyInput is the request to org.domain.verify.
+type OrgDomainVerifyInput struct {
+	Org    string `json:"org"`
+	Domain string `json:"domain"`
+}
+
+// OrgDomainVerifyOutput is the response from org.domain.verify.
+type OrgDomainVerifyOutput struct {
+	IgnoredArgs *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored    *bool              `json:"mirrored,omitempty"`
+	Degraded    *[]string          `json:"degraded,omitempty"`
+	Org         string             `json:"org"`
+	Domain      string             `json:"domain"`
+	VerifiedAt  string             `json:"verified_at"`
+}
+
 // OrgGetInput is the request to org.get.
 type OrgGetInput struct {
 	Name string `json:"name"`

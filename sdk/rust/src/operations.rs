@@ -5762,6 +5762,60 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::OrgIssuersDeleteOutput>, crate::CallFailure> {
         self.call("org.issuers.delete", &request, options).await
     }
+    /// Call `org.domain.add`.
+    pub async fn org_domain_add(
+        &self,
+        request: crate::OrgDomainAddInput,
+    ) -> Result<crate::OrgDomainAddOutput, crate::Error> {
+        self.org_domain_add_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `org.domain.add` with per-request options and metadata.
+    pub async fn org_domain_add_with_options(
+        &self,
+        request: crate::OrgDomainAddInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::OrgDomainAddOutput>, crate::CallFailure> {
+        self.call("org.domain.add", &request, options).await
+    }
+    /// Call `org.domain.verify`.
+    pub async fn org_domain_verify(
+        &self,
+        request: crate::OrgDomainVerifyInput,
+    ) -> Result<crate::OrgDomainVerifyOutput, crate::Error> {
+        self.org_domain_verify_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `org.domain.verify` with per-request options and metadata.
+    pub async fn org_domain_verify_with_options(
+        &self,
+        request: crate::OrgDomainVerifyInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::OrgDomainVerifyOutput>, crate::CallFailure> {
+        self.call("org.domain.verify", &request, options).await
+    }
+    /// Call `org.domain.remove`.
+    pub async fn org_domain_remove(
+        &self,
+        request: crate::OrgDomainRemoveInput,
+    ) -> Result<crate::OrgDomainRemoveOutput, crate::Error> {
+        self.org_domain_remove_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `org.domain.remove` with per-request options and metadata.
+    pub async fn org_domain_remove_with_options(
+        &self,
+        request: crate::OrgDomainRemoveInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::OrgDomainRemoveOutput>, crate::CallFailure> {
+        self.call("org.domain.remove", &request, options).await
+    }
     /// Call `facts.list`.
     pub async fn facts_list(
         &self,

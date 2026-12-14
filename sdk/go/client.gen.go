@@ -3644,6 +3644,24 @@ type OrgDeleteInput = wire.OrgDeleteInput
 // OrgDeleteOutput is the response from org.delete.
 type OrgDeleteOutput = wire.OrgDeleteOutput
 
+// OrgDomainAddInput is the request to org.domain.add.
+type OrgDomainAddInput = wire.OrgDomainAddInput
+
+// OrgDomainAddOutput is the response from org.domain.add.
+type OrgDomainAddOutput = wire.OrgDomainAddOutput
+
+// OrgDomainRemoveInput is the request to org.domain.remove.
+type OrgDomainRemoveInput = wire.OrgDomainRemoveInput
+
+// OrgDomainRemoveOutput is the response from org.domain.remove.
+type OrgDomainRemoveOutput = wire.OrgDomainRemoveOutput
+
+// OrgDomainVerifyInput is the request to org.domain.verify.
+type OrgDomainVerifyInput = wire.OrgDomainVerifyInput
+
+// OrgDomainVerifyOutput is the response from org.domain.verify.
+type OrgDomainVerifyOutput = wire.OrgDomainVerifyOutput
+
 // OrgGetInput is the request to org.get.
 type OrgGetInput = wire.OrgGetInput
 
@@ -10788,6 +10806,39 @@ func (s OrgService) Delete(ctx context.Context, name string, opts ...Option[OrgD
 	return callOperation[OrgDeleteOutput](s.client, ctx, "org.delete", in)
 }
 
+// DomainAdd calls org.domain.add.
+// Use WithInput to supply additional request fields.
+func (s OrgService) DomainAdd(ctx context.Context, domain string, opts ...Option[OrgDomainAddInput]) (*OrgDomainAddOutput, error) {
+	in := applyOptions(opts)
+	in.Domain = domain
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[OrgDomainAddOutput](s.client, ctx, "org.domain.add", in)
+}
+
+// DomainRemove calls org.domain.remove.
+// Use WithInput to supply additional request fields.
+func (s OrgService) DomainRemove(ctx context.Context, domain string, opts ...Option[OrgDomainRemoveInput]) (*OrgDomainRemoveOutput, error) {
+	in := applyOptions(opts)
+	in.Domain = domain
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[OrgDomainRemoveOutput](s.client, ctx, "org.domain.remove", in)
+}
+
+// DomainVerify calls org.domain.verify.
+// Use WithInput to supply additional request fields.
+func (s OrgService) DomainVerify(ctx context.Context, domain string, opts ...Option[OrgDomainVerifyInput]) (*OrgDomainVerifyOutput, error) {
+	in := applyOptions(opts)
+	in.Domain = domain
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[OrgDomainVerifyOutput](s.client, ctx, "org.domain.verify", in)
+}
+
 // Get calls org.get.
 // Use WithInput to supply additional request fields.
 func (s OrgService) Get(ctx context.Context, name string, opts ...Option[OrgGetInput]) (*OrgGetOutput, error) {
@@ -12744,6 +12795,9 @@ var operationPolicies = map[string]operationPolicy{
 	"ops.projection_failures.retry":          {idempotent: true, readOnly: false},
 	"org.create":                             {idempotent: true, readOnly: false},
 	"org.delete":                             {idempotent: true, readOnly: false},
+	"org.domain.add":                         {idempotent: true, readOnly: false},
+	"org.domain.remove":                      {idempotent: true, readOnly: false},
+	"org.domain.verify":                      {idempotent: true, readOnly: false},
 	"org.get":                                {idempotent: true, readOnly: false},
 	"org.issuers.delete":                     {idempotent: true, readOnly: false},
 	"org.issuers.get":                        {idempotent: true, readOnly: false},

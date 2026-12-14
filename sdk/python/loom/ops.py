@@ -439,6 +439,9 @@ OpName = Literal[
     "ops.projection_failures.retry",
     "org.create",
     "org.delete",
+    "org.domain.add",
+    "org.domain.remove",
+    "org.domain.verify",
     "org.get",
     "org.issuers.delete",
     "org.issuers.get",
@@ -951,6 +954,9 @@ OP_NAMES: tuple[str, ...] = (
     "ops.projection_failures.retry",
     "org.create",
     "org.delete",
+    "org.domain.add",
+    "org.domain.remove",
+    "org.domain.verify",
     "org.get",
     "org.issuers.delete",
     "org.issuers.get",
@@ -5814,6 +5820,42 @@ OPS: dict[str, OpSpec] = {
         "platform_admin",
         "experimental",
         300,
+        True,
+        False,
+    ),
+    "org.domain.add": OpSpec(
+        "org.domain.add",
+        "OrgDomainAddInput",
+        "OrgDomainAddBody",
+        "OrgDomainAddOutput",
+        True,
+        "org_admin",
+        "experimental",
+        50,
+        False,
+        False,
+    ),
+    "org.domain.remove": OpSpec(
+        "org.domain.remove",
+        "OrgDomainRemoveInput",
+        "OrgDomainRemoveBody",
+        "OrgDomainRemoveOutput",
+        True,
+        "org_admin",
+        "experimental",
+        400,
+        True,
+        False,
+    ),
+    "org.domain.verify": OpSpec(
+        "org.domain.verify",
+        "OrgDomainVerifyInput",
+        "OrgDomainVerifyBody",
+        "OrgDomainVerifyOutput",
+        True,
+        "org_admin",
+        "experimental",
+        1500,
         True,
         False,
     ),
@@ -28025,6 +28067,55 @@ class Org(TypedDict, total=False):
     suspended_at: NotRequired[Optional[str]]
     deleting_at: NotRequired[Optional[str]]
     deleted_at: NotRequired[Optional[str]]
+
+
+class OrgDomainAddInput(TypedDict, total=False):
+    org: Required[str]
+    domain: Required[str]
+
+
+class OrgDomainAddBody(TypedDict, total=False):
+    org: NotRequired[str]
+    domain: Required[str]
+
+
+class OrgDomainAddOutput(TypedDict, total=False):
+    org: Required[str]
+    domain: Required[str]
+    txt_name: Required[str]
+    txt_value: Required[str]
+
+
+class OrgDomainRemoveInput(TypedDict, total=False):
+    org: Required[str]
+    domain: Required[str]
+
+
+class OrgDomainRemoveBody(TypedDict, total=False):
+    org: NotRequired[str]
+    domain: Required[str]
+
+
+class OrgDomainRemoveOutput(TypedDict, total=False):
+    org: Required[str]
+    domain: Required[str]
+    removed: Required[bool]
+
+
+class OrgDomainVerifyInput(TypedDict, total=False):
+    org: Required[str]
+    domain: Required[str]
+
+
+class OrgDomainVerifyBody(TypedDict, total=False):
+    org: NotRequired[str]
+    domain: Required[str]
+
+
+class OrgDomainVerifyOutput(TypedDict, total=False):
+    org: Required[str]
+    domain: Required[str]
+    verified_at: Required[str]
 
 
 class OrgGetInput(TypedDict, total=False):

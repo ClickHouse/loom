@@ -541,14 +541,35 @@ with accounts in several orgs signs in to the one it names, and nothing is place
   the index: one verified org signs in there, a dashboard at the org's host, which starts
   its own round trip (the provider usually signs the person in without asking). Several
   verified orgs, or any invitation, show a chooser by display name, so an admin who types
-  someone's address offers them the org without capturing their sign-in. None at all makes
-  the person an org of their own. The chooser's list stays on the server under a ticket; the
-  browser holds only its binding (path `/oauth/choose`, `SameSite=Strict`). A device or a
-  client's sign-in is bound to the shared host's issuer, so one for an org of another cell
-  answers a page naming that org's address, and the client is refused. A later cell's own
-  host, where that page sends it, routes the same way among its own orgs, the only rows the
-  router answers it, but makes no org: with no row there it resolves the accounts of that
-  cell's orgs, as under `fixed`.
+  someone's address offers them the org without capturing their sign-in. None at all joins
+  the org that verified the email's domain (below), or else makes the person an org of their
+  own; a chooser of invitations alone offers that org, or else a new one, as one more
+  choice. The chooser's list stays on the server under a ticket; the browser holds only its
+  binding (path `/oauth/choose`, `SameSite=Strict`). A device or a client's sign-in is bound
+  to the shared host's issuer, so one for an org of another cell answers a page naming that
+  org's address, and the client is refused. A later cell's own host, where that page sends
+  it, routes the same way among its own orgs, the only rows and domains the router answers
+  it, but makes no org: with neither it resolves the accounts of that cell's orgs, as under
+  `fixed`.
+- **Verified domains.** An org's admin calls `org.domain.add` with a mail domain and
+  publishes the TXT record it answers at `_loom-challenge.<domain>`: an HMAC of the org and
+  the domain under a key of the root secret, so nothing is stored before `org.domain.verify`
+  recomputes it, finds it in DNS (one TXT query, 5 seconds at most) and records the claim at
+  the router, in `loom_router.org_domains`. One org holds a domain: another org's verify
+  answers 409 `DOMAIN_CLAIMED`, and a cell claims only for its own orgs. A domain is spelled
+  one way for the claim, the TXT name, an email and the `hd` claim: NFKC, lowercase, no
+  trailing dot, its IDNA ASCII form, two DNS labels or more. Public mail domains, built in
+  or listed in `LOOM_PLATFORM_PUBLIC_EMAIL_DOMAINS`, are never claimed or joined. A
+  root-secret rotation or a move of the org to another cell changes the value, so an admin
+  runs add again before verify; a verified domain is not checked again. `org.domain.remove`
+  stops new joins and removes no account. The ops need a cell with a router (409 elsewhere).
+  A sign-in joins only where the deployment's provider is trusted for the email's domain,
+  `LOOM_OIDC_DOMAIN_AUTHORITY`: `hd`, the default, when the verified ID token's `hd` claim
+  is that domain, since a provider can verify a consumer account made under a work address,
+  with no `hd`, and that account outlives its owner's job; `issuer` always, for a provider
+  that signs only addresses of domains it administers; `off` never. The shared host checks
+  it before it routes to the domain's org, and the org host, on the `hd` the hand-off
+  carried, before it admits.
 - **Finding one's org.** The shared host's `/org/find` form, which the dashboard's sign-in
   links to, takes an email and mails it the sign-in link of each org where the index lists
   an account for it, verified or not: the org host's dashboard, or for an org with no host
@@ -571,8 +592,11 @@ with accounts in several orgs signs in to the one it names, and nothing is place
 - **Admission.** A member or invited row only routes. The org host makes an account only for
   the owner of a personal org (the router's `check`) in which no account was ever made, so
   its `loom.namespaces` holds no row, active or not; that account also becomes the org's
-  admin. It also makes one for an email a live grant of the org is stored under, in any
-  case, as an invitation under the OIDC provider is. A release and a delete keep the
+  admin. It also makes one for an email at a domain the org verified, where the provider is
+  trusted for it (`check` answers both, and the cell takes the one that holds), and for an
+  email a live grant of the org is stored under, in any case, as an invitation under the
+  OIDC provider is. Those two get their own namespace and no grant on the org's others,
+  which an admin gives (`namespace.join` asks the admins). A release and a delete keep the
   account's row, so an owner row admits only the org's first account. The owner's admin row
   is written before the account and kept when the account write fails, as the write may
   still land. The owner's next sign-in finds the account that landed and writes any owner
@@ -598,10 +622,10 @@ with accounts in several orgs signs in to the one it names, and nothing is place
   with no account, and a failed post fails the write; an owner claim's redeem posts the
   owner's row before it spends the claim. Under `fixed` every post is best effort and runs
   on its own, so no write waits for the router; a failed one is counted on
-  `loom.identity_index.posts_skipped`. A deleted org's rows go with its deleted post. The
-  router holds a keyed hash of each account's contact email, deleted with the account, at
-  the latest by the next daily reconcile, and every row of an org at its deletion. The
-  reconcile keeps an owner row it did not see only while the personal org's
+  `loom.identity_index.posts_skipped`. A deleted org's rows and verified domains go with its
+  deleted post. The router holds a keyed hash of each account's contact email, deleted with
+  the account, at the latest by the next daily reconcile, and every row of an org at its
+  deletion. The reconcile keeps an owner row it did not see only while the personal org's
   `loom.namespaces` holds no row, so one whose account was released or deleted goes within a
   day. One of a personal org that never got an account goes at the first reconcile a week
   after the org was made, or once a newer key is set; the org stays, empty, for a platform

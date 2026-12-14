@@ -3692,6 +3692,32 @@ class OrgOps:
         """`org.delete`."""
         return cast("_ops.Org", await self._agent.call("org.delete", body, **options))
 
+    async def domain_add(
+        self, body: _ops.OrgDomainAddBody | None = None, /, **options: Any
+    ) -> _ops.OrgDomainAddOutput:
+        """`org.domain.add`."""
+        return cast(
+            "_ops.OrgDomainAddOutput", await self._agent.call("org.domain.add", body, **options)
+        )
+
+    async def domain_remove(
+        self, body: _ops.OrgDomainRemoveBody | None = None, /, **options: Any
+    ) -> _ops.OrgDomainRemoveOutput:
+        """`org.domain.remove`."""
+        return cast(
+            "_ops.OrgDomainRemoveOutput",
+            await self._agent.call("org.domain.remove", body, **options),
+        )
+
+    async def domain_verify(
+        self, body: _ops.OrgDomainVerifyBody | None = None, /, **options: Any
+    ) -> _ops.OrgDomainVerifyOutput:
+        """`org.domain.verify`."""
+        return cast(
+            "_ops.OrgDomainVerifyOutput",
+            await self._agent.call("org.domain.verify", body, **options),
+        )
+
     async def get(self, body: _ops.OrgGetBody | None = None, /, **options: Any) -> _ops.Org:
         """`org.get`."""
         return cast("_ops.Org", await self._agent.call("org.get", body, **options))

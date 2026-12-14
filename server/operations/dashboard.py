@@ -220,6 +220,11 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
         "with values from their identity provider's console",
     ),
     dict.fromkeys(
+        ("org.domain.add", "org.domain.remove", "org.domain.verify"),
+        "an org admin verifies the org's mail domain once, from the API or an SDK, and "
+        "publishes the TXT record it answers in their DNS provider's console",
+    ),
+    dict.fromkeys(
         ("org.issuers.delete", "org.issuers.get", "org.issuers.set"),
         "an org admin registers the org's own end-user token issuer once, from the API or an "
         "SDK, with the issuer and key URL of the service that signs its users' tokens",
