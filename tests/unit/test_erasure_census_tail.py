@@ -1361,7 +1361,7 @@ async def test_completed_since_deletes_parse_records_and_anchors_up_to_the_censu
 
     async def by_namespace(org, namespace, *, before=None, ch=None):
         steps.append((org, namespace, before, erasure_mutations.current_saga()))
-        return 5
+        return 5, {("notes", "doc://built.md")}
 
     async def by_user(org, folded, *, before=None, ch=None):
         steps.append((org, list(folded), before, erasure_mutations.current_saga()))
@@ -1385,10 +1385,11 @@ async def test_completed_since_deletes_parse_records_and_anchors_up_to_the_censu
     assert left == 0
     named = scope if scope_type == "namespace" else spellings
     assert steps == [("o", named, since, ("c1", "living_documents.delete"))]
-    # a user's repair has the reconcile parse the touched documents still live again
-    want = [("o", [("docs", "doc://a.md")], True)] if scope_type == "user" else []
-    assert focused == want
-    assert "parse records, anchors and marks before the census: deleted 5; left 0" in (
+    # a user's repair has the reconcile parse the touched documents still live again, a
+    # namespace's observe the pages whose edges to its documents were scrubbed
+    touched = ("docs", "doc://a.md") if scope_type == "user" else ("notes", "doc://built.md")
+    assert focused == [("o", [touched], True)]
+    assert "parse records, anchors, marks and links before the census: deleted 5; left 0" in (
         capsys.readouterr().out
     )
     assert erasure_mutations.current_saga() == ("", "")

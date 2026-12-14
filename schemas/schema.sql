@@ -16,13 +16,13 @@
 -- Do NOT hand-edit. Edit schemas/migrations/*.sql and re-dump.
 -- CI verifies this file matches what migrations would produce.
 --
--- Counts: 243 tables + 6 views + 25 materialized views.
+-- Counts: 245 tables + 6 views + 26 materialized views.
 
 CREATE DATABASE IF NOT EXISTS `loom`;
 CREATE DATABASE IF NOT EXISTS `loom_telemetry`;
 
 -- ======================================================================
--- Tables (243)
+-- Tables (245)
 -- ======================================================================
 
 -- loom.acl_versions
@@ -2010,6 +2010,57 @@ CREATE TABLE IF NOT EXISTS loom.document_blobs
 ENGINE = ReplacingMergeTree(created_at)
 ORDER BY (org, namespace, sha256)
 SETTINGS index_granularity = 128, non_replicated_deduplication_window = 1000;
+
+-- loom.document_link_targets
+CREATE TABLE IF NOT EXISTS loom.document_link_targets
+(
+    `org` LowCardinality(String),
+    `target_namespace` LowCardinality(String),
+    `target_key` UInt64,
+    `kind` Enum8('derived_from' = 1, 'replaces' = 2),
+    `namespace` LowCardinality(String),
+    `source_uri` String,
+    `edge_id` UUID,
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `actor` String DEFAULT '',
+    `target_user_id` String DEFAULT '',
+    `tombstoned_at` Nullable(DateTime64(3)) DEFAULT NULL,
+    `version` UInt64
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, target_namespace, target_key, kind, namespace, source_uri, edge_id)
+SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;
+
+-- loom.document_links
+CREATE TABLE IF NOT EXISTS loom.document_links
+(
+    `org` LowCardinality(String),
+    `namespace` LowCardinality(String),
+    `source_uri` String,
+    `kind` Enum8('derived_from' = 1, 'replaces' = 2),
+    `edge_id` UUID,
+    `agent` LowCardinality(String) DEFAULT '-',
+    `user_id` String DEFAULT '-',
+    `session_id` String DEFAULT '-',
+    `actor` String DEFAULT '',
+    `declared_by` Enum8('field' = 1, 'frontmatter' = 2),
+    `target_namespace` LowCardinality(String) DEFAULT '',
+    `target_uri` String DEFAULT '',
+    `target_key` UInt64 DEFAULT 0,
+    `target_user_id` String DEFAULT '',
+    `target_revision` UInt64 DEFAULT 0,
+    `target_sha256` String DEFAULT '',
+    `state` Enum8('live' = 1, 'revised' = 2, 'deleted' = 3, 'gone' = 4),
+    `target_revision_now` UInt64 DEFAULT 0,
+    `checked_at` DateTime64(3) DEFAULT now64(3),
+    `tombstoned_at` Nullable(DateTime64(3)) DEFAULT NULL,
+    `version` UInt64
+)
+ENGINE = ReplacingMergeTree(version)
+ORDER BY (org, namespace, source_uri, kind, edge_id)
+SETTINGS index_granularity = 1024, non_replicated_deduplication_window = 1000;
 
 -- loom.document_mark_events
 CREATE TABLE IF NOT EXISTS loom.document_mark_events
@@ -6793,7 +6844,7 @@ GROUP BY
     kind;
 
 -- ======================================================================
--- Materialized views (25)
+-- Materialized views (26)
 -- ======================================================================
 
 -- loom.agent_cost_rollup_refresh
@@ -7480,6 +7531,42 @@ GROUP BY
     namespace,
     month,
     term_hash;
+
+-- loom.document_link_targets_mv
+CREATE MATERIALIZED VIEW IF NOT EXISTS loom.document_link_targets_mv TO loom.document_link_targets
+(
+    `org` LowCardinality(String),
+    `target_namespace` LowCardinality(String),
+    `target_key` UInt64,
+    `kind` Enum8('derived_from' = 1, 'replaces' = 2),
+    `namespace` LowCardinality(String),
+    `source_uri` String,
+    `edge_id` UUID,
+    `agent` LowCardinality(String),
+    `user_id` String,
+    `session_id` String,
+    `actor` String,
+    `target_user_id` String,
+    `tombstoned_at` Nullable(DateTime64(3)),
+    `version` UInt64
+)
+AS SELECT
+    org,
+    target_namespace,
+    target_key,
+    kind,
+    namespace,
+    source_uri,
+    edge_id,
+    agent,
+    user_id,
+    session_id,
+    actor,
+    target_user_id,
+    tombstoned_at,
+    version
+FROM loom.document_links
+WHERE target_key != 0;
 
 -- loom.entity_degree_mv
 CREATE MATERIALIZED VIEW IF NOT EXISTS loom.entity_degree_mv TO loom.entity_degree

@@ -86,7 +86,10 @@ _CODE_LINKS = (
 
 # The parse records, anchors and marks, lightweight deletes: a user's by whole key.
 # A namespace's anchor rules go with it; a user erasure rewrites the rules rows, then
-# the repository documents options, that name the user.
+# the repository documents options, that name the user. The edges naming an erased
+# document are scrubbed first (a rewrite), so the stub counts no edge left in scope and
+# only the reverse rows are deleted: a user's by key and by owner, a namespace's by its
+# documents and its targets.
 _LIVING_TABLES = (
     (L, "loom.document_parses"),
     (L, "loom.document_anchors"),
@@ -94,11 +97,23 @@ _LIVING_TABLES = (
     (L, "loom.document_marks"),
     (L, "loom.document_mark_events"),
 )
+_LINKS_SCRUB = ("OTHER", "INSERT")
+_LINK_TARGETS = (L, "loom.document_link_targets")
 _LIVING_DOCUMENTS_USER = (
     "living_documents.delete",
-    (*_LIVING_TABLES, ("OTHER", "INSERT"), ("OTHER", "INSERT")),
+    (
+        *_LIVING_TABLES,
+        _LINKS_SCRUB,
+        _LINK_TARGETS,
+        _LINK_TARGETS,
+        ("OTHER", "INSERT"),
+        ("OTHER", "INSERT"),
+    ),
 )
-_LIVING_DOCUMENTS_NS = ("living_documents.delete", (*_LIVING_TABLES, (L, "loom.document_rules")))
+_LIVING_DOCUMENTS_NS = (
+    "living_documents.delete",
+    (_LINKS_SCRUB, *_LIVING_TABLES, _LINK_TARGETS, (L, "loom.document_rules")),
+)
 
 # The stub answers one namespace that holds sources: its lease taken and released (every
 # erased namespace's lease and the turn lease are only read, which writes nothing).

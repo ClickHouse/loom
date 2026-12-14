@@ -823,11 +823,13 @@ text again.
 the claim and every transition it makes (`MarkPlan.changes`); `mark_refs.settled` turns
 them into the answer's `marks_cleared` (each mark with the parts this write closed) and
 `marks_open` (the document's marks open after it), named by the sections of the text the
-write stored. A plan reads the open marks of a document whose parse record holds anchors
-(one without holds no open mark): beside the parse, or on their own for a metadata write
-whose parse record is still current, which inserts nothing, so that write answers a
-current `marks_open` too. A write whose effects were deferred (`AnchorOutcome.deferred`)
-answers neither list from them.
+write stored. A wave reads the open marks of all its documents at once, beside their
+parse records (`WaveReads`), whatever a record holds, since a page built from sources
+holds its source mark without any anchor. So a metadata write whose parse record is
+still current, which inserts nothing, answers a current `marks_open` too, and a delete
+or a move closes a source mark as it closes a code mark. A restore opens again every
+mark its delete closed, whether or not that delete tombstoned an anchor row. A write
+whose effects were deferred (`AnchorOutcome.deferred`) answers neither list from them.
 
 **Close precedence.** A part one write closes for several reasons records one: the first
 in `marks.CLOSE_ORDER`, `moved` > `document_deleted` > `section_removed` >
@@ -1443,6 +1445,102 @@ worded by whether the caller administers the trunk code namespace, the gate
 `namespace|source_uri#section_key`, the URI cut at 160 characters) and the argument
 `session_document_tokens`, the plugin's printed total for the session.
 
+## Built from
+
+A page's `derived_from` is a set of edges from the page to the documents it was built
+from, each with the revision used. Feature: [built from](../features/living-documents.md#built-from).
+
+**Tables.** `loom.document_links` holds one row per version of an edge, keyed
+`(org, namespace, source_uri, kind, edge_id)`: the declaring page, then a UUID per edge.
+The target is an address (`target_namespace`, `target_uri`) and `target_key`, the first
+8 bytes of `sha256(org \0 namespace \0 source_uri)`; an erased target leaves the key 0
+and the address blank, so current edges are always keyed by `edge_id`. A version holds
+the revision and `content_sha256` used, the state the links leg last saw (`live`,
+`revised`, `deleted`, `gone`), the target's revision now and its writer. The reverse
+table `loom.document_link_targets`, sorted by target, is written only by
+`document_link_targets_mv`: a reverse read takes candidate keys from it and decides on
+`document_links FINAL`, matching the exact address, so a stale reverse row or a key
+collision names nothing. `document_links.insert` sends
+`ch_writes.mirrored_insert_settings()`, so a retried block still reaches the view.
+
+**Writes.** `link_targets.resolve` checks a write's sources before anything is
+embedded, with reads shared by every entry of a bulk call: one permission check per
+source namespace; for each source namespace, a withheld-copy read when it names a copy
+address and a heads read per form field's worth of its addresses; a parse-record read
+(`document_parses.currency`, the first revision of each source's live text) per form
+field's worth of the sources found; and the declaring pages' live edges, a form field's
+worth of pages a read. Every unusable entry is refused with one text, and an unverified
+permission answers 503. Under the page's claim,
+`link_effects.plan_links` reads the page's edges and its source mark once and plans
+`document_links.plan_derived`'s diff into the wave: new edges, carried ones, a rebuild
+at the live revision (its part closes `rebuilt`), an older revision (revised, a part
+opened at once), dropped sources (ended, their parts closed `source_dropped`). The edge
+versions are rows of the wave's `WavePlan.links`, inserted by `mark_writes.write_wave`
+with its marks; `link_effects` never inserts. A write whose text is unchanged still
+applies the list. A delete leaves the page's edges live and inert: `knowledge.restore`
+observes them again, and any other write over the deleted document is a new document,
+which names only the sources it sends, so the others end (`LinkItem.inert_edges`).
+`knowledge.move` copies the page's live edges to its new address under
+new ids (`link_effects.carry_on_move`, in `anchoring.carry_code_state`'s wave) and ends
+the edges a deleted document left live there, so the page names each source once; the
+edges at the old address stay, inert, with its tombstone.
+
+**Effects.** A write that gives a document a new revision, deletes it or restores it
+observes the pages built from it against the hash each edge recorded (a first write of
+an address reads nothing: no edge names it): `link_effects.source_changes` reads the
+edges naming the wave's documents once, and `write_effects` composes every effect on a
+page into one version, in claim waves of 100 (`for_each_claimed_wave`, `wait_s=0`). It
+writes at most `INLINE_DOCS_MAX` pages inline; the rest, and the pages another holder
+kept, become reconcile focus items, whose step runs `link_pass.observe_documents`. An
+observation of a page that is not live is skipped. A part is raised only on a transition
+(`document_links.observe`): a newer revision whose hash differs, a deletion, a target
+gone, or a revised source that moved on again; a reindex or a same-revision edit raises
+nothing, and a source back to the text used marks its part `returned`. A source part's
+key is its `edge_id` and its `row_version` the edge's version read under the claim.
+
+**The links leg.** The `code_doc_anchors_reconcile` pass gives a fifth of its budget to
+`link_pass.verify_links`, which pages each org's live edges from the `links` cursor with
+`key_range_where` (`slice_end` without `FINAL`, then `page`), observes each live page's
+edges against their targets' heads, and writes again an edge whose reverse row is
+missing (`document_links.indexed_keys` looks up each edge's whole reverse key). After a
+full cycle that wrote nothing it rests `LINKS_REST_S`; a cycle that wrote something runs
+again on the next pass. It is the backstop for an older build's writes, a crash between
+a publish and its effects, a failed view write and an erasure's scrub.
+
+**Reads.** `marks_read.marks_for` reads the page's edges beside its two rounds
+(`links_read.page_served`: `page_links`, then `serve`): one readability read
+(`link_targets.readable`: VIEWER reach and not a withheld copy) for every source of the
+page and one title read for the readable live ones. A failed links read is noted
+`links_unread` and leaves the sources out (`derived_from` is null on `knowledge.get`),
+never the code marks. A source the reader cannot read, or one gone, is served by its
+state alone, with no address, title or revision, and its note is worded from the served
+view (`mark_notes.source_clause`). `use_guidance.document_guidance(built_from=...)` sets
+`freshness.source`, the worse of it and a sync state. `knowledge.inspect` serves
+`derived_from` and `derived_into`, the readable live pages naming the document: one
+reverse read takes the first 101 edges of each document, and a document left short of
+101 pages with edges left (a deleted page keeps its edges live) reads twice as many
+again, while a read takes at most 10,000 edges.
+
+**Confirm.** `link_confirm.confirm_sources` checks that the caller reads every
+`seen_source` before any part is looked up (a grant it could not read answers 503, not
+the final 403), then compares each with the source's head read under the page's claim:
+the live revision (the last, with `deleted`) closes its part and re-anchors the edge at
+that revision; any other is a conflict and nothing of the call is written. A `mark_id`
+entry closes the parts that name no source once every part that names one is closed by
+the same call. An entry that names more than one of `seen_commit`, `seen_source` and
+`mark_id` is refused (`forms_combined`) before any read, as one of them would be
+dropped.
+
+**Erasure.** `living_documents.delete` first scrubs every live edge outside the scope
+that names a document in it (`steps_living_documents.scrub_link_targets`: a version with
+the address blank and the key 0, read through the reverse table), then deletes both
+tables' rows the scope declares or names; a user scope also deletes, whole, each edge
+the user wrote a version of and each whose newest version still names the user's
+document (an ended one, which the scrub leaves), so an older live version naming another
+owner never serves again. The scrubbed pages become reconcile focus items, so the links
+leg marks them `gone`. The links cursor is reset when it names an erased document, and
+the tombstone purge pages both tables.
+
 ## Invariants
 
 - The engine imports only the code plane and `server.core`; the memory plane imports the
@@ -1474,6 +1572,11 @@ worded by whether the caller administers the trunk code namespace, the gate
   section's slice and only when its offsets fit the budget, and escapes every line it
   hands to the agent; a request without `include_documents` gets the answer it got
   before.
+- Every edge version and source-mark version is a row of a wave plan written under the
+  declaring page's claim; a reverse read decides on `document_links FINAL`, never on the
+  reverse table alone.
+- No address enters `loom.document_marks`: a source part stores its `edge_id` and revision
+  numbers, and a reader is told the address only through the served view.
 
 ## Source entry points
 
@@ -1568,6 +1671,12 @@ worded by whether the caller administers the trunk code namespace, the gate
   `sdk/typescript/src/not-applied.ts` raise on an answer that did not apply a field.
 - `extractor/loom_extractor/hidden.py`: `REASONS`, the thresholds, `Passages`; each format's
   rules in its parser module.
+- `server/knowledge/domain/document_links.py`: `observe`, `plan_derived`, `target_key`;
+  `server/knowledge/store/document_links.py`; `server/knowledge/app/link_targets.py`:
+  `resolve`, `readable`, `heads`; `server/knowledge/app/link_effects.py`: `plan_links`,
+  `source_changes`, `write_effects`; `server/knowledge/app/link_pass.py`: `verify_links`,
+  `observe_documents`; `server/knowledge/app/links_read.py`: `serve`, `derived_into`;
+  `server/knowledge/app/link_confirm.py`: `confirm_sources`.
 
 ## Related
 

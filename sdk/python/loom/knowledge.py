@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from loom.errors import LoomError
-from loom.ops import CodeLink, PartOut, TextOwner, UseGuidance
+from loom.ops import CodeLink, DerivedFromOut, PartOut, TextOwner, UseGuidance
 
 if TYPE_CHECKING:
     from loom.agent import Agent
@@ -62,6 +62,9 @@ class SearchHit:
     # Why the original file hid the chunk's text: `hidden_slide` or `hidden_sheet` on any
     # hit, any other reason only with include_hidden; '' for none.
     hidden: str = ""
+    # The documents this page was built from that changed since (`revised`, `deleted`,
+    # `gone`, or `returned` to the text used), each as its reader may know of it.
+    derived_from_changes: list[DerivedFromOut] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -117,6 +120,7 @@ def _hit(payload: dict[str, Any]) -> SearchHit:
         text_owner=payload.get("text_owner") or None,
         use_guidance=payload.get("use_guidance") or None,
         hidden=str(payload.get("hidden") or ""),
+        derived_from_changes=list(payload.get("derived_from_changes") or []),
     )
 
 
@@ -140,6 +144,12 @@ def _guard(expected_revision: int | None) -> dict[str, int]:
     """The `expected_revision` of a write, sent only when given, so an unguarded write
     carries no field a server a release behind would name in `ignored_args`."""
     return {} if expected_revision is None else {"expected_revision": expected_revision}
+
+
+def _sources(derived_from: list[dict[str, Any]] | None) -> dict[str, Any]:
+    """The `derived_from` of a write, sent only when given: omitted keeps the stored
+    list, `[]` ends every link."""
+    return {} if derived_from is None else {"derived_from": list(derived_from)}
 
 
 def _date_range(since: datetime | str | None, until: datetime | str | None) -> dict[str, str]:
@@ -182,11 +192,15 @@ class KnowledgeClient:
         source_link: str | None = None,
         source_modified_at: str | None = None,
         expected_revision: int | None = None,
+        derived_from: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """Add a document. `description` is stored with the title in each chunk's
         context; `source_link` is an https link to where it came from;
         `source_modified_at` is when its source last changed, ISO 8601 with an offset.
         `expected_revision=0` stores only when no document is live at `source_uri`.
+        `derived_from` names the documents it was built from, each
+        `{"source_uri", "revision"}` (and `"namespace"` for another namespace's), as
+        `upsert` takes it.
 
         The answer's `outcome` says what the call did: `published`, or with
         `expected_revision`, `unchanged` (the live document already holds this write)
@@ -206,6 +220,7 @@ class KnowledgeClient:
         payload.update(_description(description))
         payload.update(_source_fields(source_link, source_modified_at))
         payload.update(_guard(expected_revision))
+        payload.update(_sources(derived_from))
         return await self._agent.transport.post("/v1/knowledge.add", payload)
 
     async def dedup_list(
@@ -258,12 +273,21 @@ class KnowledgeClient:
         source_link: str | None = None,
         source_modified_at: str | None = None,
         expected_revision: int | None = None,
+        derived_from: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """Insert (or replace) content for a source_uri. Prior chunks are
         soft-superseded; search returns the latest content by default. The title,
         description, tags, metadata, `source_link` and `source_modified_at` are replaced
         whole: an upsert that omits the description, the link or the date stores a
         document with none.
+
+        `derived_from` names the documents this text was built from, each
+        `{"source_uri", "revision"}` (and `"namespace"` for another namespace's): the
+        page is marked when one of them changes or is deleted. Omitted keeps the stored
+        list; `[]` ends every link. Sent with the text the document already holds, it
+        still applies: naming a source's live revision clears its mark. Without
+        `expected_revision`, such a rebuild that another write overtook fails with 409;
+        send it again.
 
         `expected_revision` stores only over that live revision: the `revision` your
         `get` returned (0 creates only), sent with the `title`, `description`, `tags`
@@ -284,6 +308,7 @@ class KnowledgeClient:
         payload.update(_description(description))
         payload.update(_source_fields(source_link, source_modified_at))
         payload.update(_guard(expected_revision))
+        payload.update(_sources(derived_from))
         return await self._agent.transport.post("/v1/knowledge.upsert", payload)
 
     async def bulk_delete(
@@ -311,18 +336,23 @@ class KnowledgeClient:
     ) -> dict[str, Any]:
         """Batched ingestion. Each entry is a dict with at least
         `content` and `source_uri`. Optional: `title`, `tags`, `metadata`,
-        `source_link`, `source_modified_at`.
+        `source_link`, `source_modified_at`, `expected_revision`, `derived_from`.
         `replace=True` reloads a corpus: each entry replaces the document at its
         `source_uri`, and one its live document already matches is skipped.
         `source_class` declares content that is not the writer's own (`derived`,
         `external` or `imported`). An entry's `expected_revision` stores it only over
-        that live revision, as `upsert`'s does.
+        that live revision, and its `derived_from` names the documents it was built
+        from, as `upsert` takes each.
         Returns {"written": [{source_uri, doc_id, chunks_created}, ...],
-        "unchanged": [source_uri, ...], "outcomes": [...]}: one outcome per entry, in
-        input order (`published`, `unchanged`, `conflict` or `refused`). A result whose
-        `ignored_args` names `replace` came from a server that added the entries without
-        replacing. Raises `OlderReplicaError` when an entry sent `expected_revision` and
-        the answer has no `outcomes`: the server dropped the guard."""
+        "unchanged": [source_uri, ...], "outcomes": [...], "sources_linked": N}: one
+        outcome per entry, in input order (`published`, `unchanged`, `conflict` or
+        `refused`), and how many documents the `derived_from` lists of the entries
+        written or rebuilt name. A result whose `ignored_args` names `replace` came from
+        a server that added the entries without replacing. Raises `OlderReplicaError`
+        when an entry sent `expected_revision` and the answer has no `outcomes`: the
+        server dropped the guard. Raises `NotAppliedError` when an entry sent
+        `derived_from` and the answer has no `sources_linked`: the server stored the
+        entries without their sources."""
         payload = self._scope()
         payload["entries"] = entries
         if replace:

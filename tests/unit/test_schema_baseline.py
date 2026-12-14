@@ -278,6 +278,7 @@ def test_the_journal_files() -> None:
         "226_agent_runs_summary.sql",
         "227_hidden_text_marks.sql",
         "228_entity_decisions.sql",
+        "229_document_links.sql",
     ]
 
 

@@ -19,6 +19,7 @@ from typing import Any
 
 from server.code.app.repo_scope import Repository
 from server.knowledge.app import marks_read
+from server.knowledge.app.links_read import NO_LINKS
 from server.knowledge.app.marks_read import (
     AnchorView,
     DocumentMarks,
@@ -32,6 +33,7 @@ from server.knowledge.domain.hidden_text import Part
 from server.knowledge.domain.marks import Mark, PartChange
 from server.knowledge.domain.text_owner import TextOwner
 from server.knowledge.store.document_marks import OpenRead
+from server.observability import degradations
 
 AT = datetime(2026, 12, 1, 9, 0)
 NS, URI = "docs", "doc://auth.md"
@@ -454,12 +456,12 @@ def test_served_is_pure(monkeypatch: Any) -> None:
     assert _page(_mark(), index=_index()).marks[0].latest_commit == LATEST
 
 
-async def test_two_dependent_rounds(monkeypatch: Any) -> None:
-    """Round 1 reads the open marks and the parse records together; round 2, from the
-    repositories they name, the tracking sections, readability and check states
-    together; nothing more."""
+def _install_reads(monkeypatch: Any, links: Any = None) -> dict[str, frozenset[str]]:
+    """Each read of `marks_for` answers one code mark of KEY, a tracked repository the
+    caller reads and its check state; the edges read is `links`. Each read records the
+    reads finished when it began."""
     done: set[str] = set()
-    began: dict[str, frozenset[str]] = {}  # each read: the reads finished when it began
+    began: dict[str, frozenset[str]] = {}
 
     def step(name: str, answer: Any) -> Any:
         async def run(*_a: Any, **_k: Any) -> Any:
@@ -470,14 +472,13 @@ async def test_two_dependent_rounds(monkeypatch: Any) -> None:
 
         return run
 
-    record = _index().sections
     row = {
         "content_sha256": LIVE,
         "doc_version": 3,
         "repo_ids": ["r1"],
         "scope_via": "tag",
         "scope_ref": "",
-        "sections": sections.to_record(record),
+        "sections": sections.to_record(_index().sections),
     }
     widgets = Repository("r1", "acme/widgets", "widgets")
     monkeypatch.setattr(marks_read, "configured_repositories", lambda _org: {"r1": widgets})
@@ -488,11 +489,23 @@ async def test_two_dependent_rounds(monkeypatch: Any) -> None:
     monkeypatch.setattr(marks_read.document_anchors, "tracking_of", step("tracking", {}))
     monkeypatch.setattr(marks_read.CodeReaders, "reads_many", step("reads", {"widgets": True}))
     monkeypatch.setattr(marks_read.check_state, "check_states", step("checks", {"r1": _check()}))
+    monkeypatch.setattr(marks_read.links_read, "page_links", links or step("links", {}))
+    monkeypatch.setattr(marks_read.links_read, "serve", step("sources", NO_LINKS))
+    return began
+
+
+async def test_two_dependent_rounds(monkeypatch: Any) -> None:
+    """Round 1 reads the open marks and the parse records together; round 2, from the
+    repositories they name, the tracking sections, readability and check states
+    together. The edges are read beside round 1, and what the reader may know of their
+    sources once they are; nothing more."""
+    began = _install_reads(monkeypatch)
     page = await marks_read.marks_for("acme", [KEY, KEY])
-    first = frozenset({"marks", "parses"})
-    assert began == dict.fromkeys(first, frozenset()) | dict.fromkeys(
-        ("tracking", "reads", "checks"), first
-    )
+    first = {"marks", "parses"}
+    assert set(began) == {*first, "links", "tracking", "reads", "checks", "sources"}
+    assert began["marks"] == began["parses"] == began["links"] == frozenset()
+    assert all(began[name] >= first for name in ("tracking", "reads", "checks"))
+    assert "links" in began["sources"]
     assert marks_read.served(page)[KEY].marks[0].latest_commit == LATEST
 
 
@@ -549,6 +562,24 @@ async def test_a_read_without_tracking_reads_only_what_the_code_marks_name(
     marked = {}
     page = await marks_read.marks_for("acme", [KEY], tracking=False)
     assert asked == {} and page.checks == {} and page.code_reads == {}
+
+
+async def test_a_failed_links_read_keeps_the_code_marks(monkeypatch: Any) -> None:
+    """The edges cannot be read: the page still serves its code mark, a hit on its section
+    still reads changed, and its sources are unknown (null on knowledge.get), with a
+    `links_unread` note."""
+
+    async def fails(*_a: Any, **_k: Any) -> Any:
+        raise ConnectionError("clickhouse is away")
+
+    _install_reads(monkeypatch, fails)
+    degradations.begin()
+    page = await marks_read.marks_for("acme", [KEY])
+    assert any("links_unread" in n for n in degradations.current())
+    doc = marks_read.served(page)[KEY]
+    assert [m.cause for m in doc.marks] == ["code"] and doc.sources is None
+    view = marks_read.section_view(doc, ["Guide", "Auth"], live_sha256=LIVE, live_version=3)
+    assert view.code_state == "changed" and doc.built_from is None
 
 
 async def test_an_empty_page_reads_nothing(monkeypatch: Any) -> None:
@@ -680,6 +711,8 @@ async def test_history_reads_the_episodes_beside_the_open_marks(monkeypatch: Any
     monkeypatch.setattr(marks_read.document_anchors, "tracking_of", step("tracking", {}))
     monkeypatch.setattr(marks_read.CodeReaders, "reads_many", step("reads", {"widgets": True}))
     monkeypatch.setattr(marks_read.check_state, "check_states", step("checks", {"r1": _check()}))
+    monkeypatch.setattr(marks_read.links_read, "page_links", step("links", {}))
+    monkeypatch.setattr(marks_read.links_read, "serve", step("sources", NO_LINKS))
     page = await marks_read.marks_for("acme", [KEY], history=True)
     assert began["history"] == frozenset() and began["tracking"] >= {"marks", "history"}
     (served,) = marks_read.served(page)[KEY].marks

@@ -2,10 +2,11 @@
 
 A wave's plan is computed from rows read under its documents' claims; `write_wave`
 inserts it before those claims are released, one insert per table in a fixed order:
-episode versions, then open marks, then the anchors (with the repositories' write
-stamps), then the parse records with the events. Marks land before anchors: a crash in
-between leaves an anchor the next pass still sees as moved, so its mark is raised again,
-where the other order would leave a changed anchor that never raises.
+episode versions, then open marks, then the anchors and the document links (with the
+repositories' write stamps), then the parse records with the events. Marks land before
+anchors: a crash in between leaves an anchor the next pass still sees as moved, so its
+mark is raised again, where the other order would leave a changed anchor that never
+raises.
 """
 
 from __future__ import annotations
@@ -36,7 +37,13 @@ from server.knowledge.app import source_claims
 from server.knowledge.domain import marks
 from server.knowledge.domain.anchor_rows import AnchorRow, version_after
 from server.knowledge.domain.marks import BodyMarks, Mark, iso
-from server.knowledge.store import document_anchors, document_marks, document_parses
+from server.knowledge.store import (
+    document_anchors,
+    document_links,
+    document_marks,
+    document_parses,
+)
+from server.knowledge.store.document_links import LinkRow
 from server.knowledge.store.document_marks import (
     DocIdentity,
     DocRow,
@@ -145,11 +152,13 @@ class WavePlan:
     anchors: list[AnchorRow] = field(default_factory=list)
     parses: list[ParseRow] = field(default_factory=list)
     touched: set[tuple[str, str]] = field(default_factory=set)  # (org, code namespace) to stamp
+    links: list[LinkRow] = field(default_factory=list)
 
     def extend(self, other: WavePlan) -> None:
         self.marks.extend(other.marks)
         self.anchors += other.anchors
         self.parses += other.parses
+        self.links += other.links
         self.touched |= other.touched
 
 
@@ -275,8 +284,8 @@ async def _stamp(stamps: dict[tuple[str, str], tuple[str, str]]) -> None:
 
 async def write_wave(plan: WavePlan, *, at: datetime | None = None) -> None:
     """Insert `plan` under the caller's claims: one insert per non-empty table, in four
-    steps: episode versions; open marks; anchors with the write stamps; parse records with
-    the events. Counts the parts raised and cleared once for the wave."""
+    steps: episode versions; open marks; anchors and edges with the write stamps; parse
+    records with the events. Counts the parts raised and cleared once for the wave."""
     floors = await _floors(_unread_keys(plan.marks)) if plan.marks else {}
     options = await _wave_body_marks(plan.marks)
     rows = _rows(plan.marks, options, at or naive_utc_now_ms(), floors)
@@ -284,7 +293,9 @@ async def write_wave(plan: WavePlan, *, at: datetime | None = None) -> None:
     await document_marks.insert(document_marks.OPEN, rows.open_rows)
     stamps = _stamps(plan)
     await gather_or_cancel(
-        document_anchors.insert(plan.anchors), *([_stamp(stamps)] if stamps else [])
+        document_anchors.insert(plan.anchors),
+        document_links.insert(plan.links),
+        *([_stamp(stamps)] if stamps else []),
     )
     await gather_or_cancel(
         document_parses.insert(plan.parses),
