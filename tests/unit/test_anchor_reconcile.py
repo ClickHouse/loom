@@ -202,6 +202,8 @@ async def test_an_org_that_fails_joins_the_errors_by_kind_and_the_next_org_is_se
 async def test_an_org_rests_after_a_cycle_that_reparsed_nothing(
     world: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(settings, "code_doc_anchors_reconcile_cycle_seconds", 900)
+    monkeypatch.setattr(anchor_reconcile, "naive_utc_now", lambda: datetime(2026, 11, 2))
     world["state"]["stale"] = False
     await anchor_reconcile.reconcile_cursor(ORG).write(
         {"after": None, "reconciled_at": "2026-11-01T00:00:00.000+00:00"}
@@ -219,8 +221,12 @@ async def test_an_org_rests_after_a_cycle_that_reparsed_nothing(
     # the short one that ends it
     assert [p["namespaces"] for p in world["pages"]] == [None, None, None]
     cur = await anchor_reconcile.reconcile_cursor(ORG).read()
-    assert cur["rest_until"] and cur["reconciled_at"] == "2026-11-01T00:00:00.000+00:00"
+    assert cur["rest_until"] == "2026-11-02T00:15:00.000+00:00"
+    assert cur["reconciled_at"] == "2026-11-01T00:00:00.000+00:00"
     assert probes == [ORG]  # the fourth turn only probes
+    monkeypatch.setattr(anchor_reconcile, "naive_utc_now", lambda: datetime(2026, 11, 2, 0, 15))
+    assert await anchor_reconcile._org(ORG, result, until=float("inf")) is True
+    assert [p["after"] for p in world["pages"]][-1] is None
 
 
 async def test_a_cycle_that_ends_starts_the_probe_where_the_cycle_started(
@@ -364,6 +370,30 @@ async def test_a_plan_that_fails_is_noted_on_the_pass_and_the_others_written(
     assert (len(written), result.reparsed) == (1, 1)
     assert result.errors == [f"reconcile {ORG}/docs/doc://bad.md: did not parse"]
     assert noted == [f"{ORG}:reconcile"]
+
+
+@pytest.mark.parametrize("limit", [1, 2])
+async def test_a_reconcile_wave_limits_concurrent_plans(
+    limit: int, monkeypatch: pytest.MonkeyPatch, written: list[Any]
+) -> None:
+    monkeypatch.setattr(settings, "code_doc_anchors_reconcile_concurrency", limit)
+    rows = [_stored("docs", f"doc://{i}.md") for i in range(4)]
+    _stored_rows(monkeypatch, rows)
+    active = peak = 0
+
+    async def plan(row: Any, at: Any, wave: Any) -> Any:
+        nonlocal active, peak
+        active += 1
+        peak = max(peak, active)
+        await asyncio.sleep(0)
+        active -= 1
+        return _PLANNED
+
+    monkeypatch.setattr(anchor_reconcile, "_plan", plan)
+    wave = [_row(row.namespace, row.source_uri) for row in rows]
+    assert await anchor_reconcile._wave(ORG, wave, AnchorPassResult()) == 4  # type: ignore[arg-type]
+    assert len(written) == 4
+    assert peak == limit
 
 
 async def test_a_waves_plans_share_one_record_read_a_namespace_and_one_target_read(
