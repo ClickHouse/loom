@@ -8,15 +8,17 @@ windows are days namespace.findings_history answers, its bulk label takes as man
 memory.apply, a report's reason and a report id are cut to what knowledge.reports.update
 and knowledge.corrections.list take, a hit it names in a report's search reference has a key
 knowledge.reports.submit takes, its passage search's folder is one `uri_prefix` entry
-knowledge.search takes, and its confirms keep to the note and entry bounds of
-knowledge.update_metadata. Each constant in frontend/src/api, the session id pattern in
-frontend/src/lib/sessionId.ts and the folder's length in
-frontend/src/views/LibraryPassageFilters.tsx must equal the server's bound, or the request
-is a 422."""
+knowledge.search takes, its add dialog sends a document date only inside the range a write
+stores, and its confirms keep to the note and entry bounds of knowledge.update_metadata.
+Each constant in frontend/src/api, the session id pattern in frontend/src/lib/sessionId.ts,
+the folder's length in frontend/src/views/LibraryPassageFilters.tsx and the date range in
+frontend/src/flows/AddDocumentDialog.tsx must equal the server's bound, or the request is
+a 422."""
 
 from __future__ import annotations
 
 import re
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -38,6 +40,7 @@ from server.knowledge.api.models_reports import (
     KnowledgeReportSearchHit,
     KnowledgeReportsUpdateInput,
 )
+from server.knowledge.domain.source_fields import stored_date
 from server.memory.api.models_apply import ApplyLabel
 from server.tasks.api.models_run import RunListInput
 
@@ -169,3 +172,19 @@ def test_the_folder_filter_is_one_uri_prefix_entry() -> None:
     assert took.uri_prefix == ["x" * longest]
     with pytest.raises(ValidationError):
         KnowledgeSearchInput(org="o", namespace="n", query="q", uri_prefix=["x" * (longest + 1)])
+
+
+def test_the_document_date_range_is_what_a_write_stores() -> None:
+    src = (FRONTEND_API.parent / "flows/AddDocumentDialog.tsx").read_text()
+    bounds = {}
+    for name in ("SOURCE_DATE_FIRST", "SOURCE_DATE_END"):
+        m = re.search(rf'export const {name} = "([^"]+)";', src)
+        assert m, f"{name} not found in frontend/src/flows/AddDocumentDialog.tsx"
+        bounds[name] = datetime.fromisoformat(m.group(1))
+    first, end = bounds["SOURCE_DATE_FIRST"], bounds["SOURCE_DATE_END"]
+    millisecond = timedelta(milliseconds=1)
+    # The dialog sends a day whose start is at or after the first and before the end.
+    assert stored_date(first.isoformat()) is not None
+    assert stored_date((first - millisecond).isoformat()) is None
+    assert stored_date(end.isoformat()) is None
+    assert stored_date((end - millisecond).isoformat()) is not None

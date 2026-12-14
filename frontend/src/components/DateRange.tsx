@@ -1,4 +1,5 @@
 import { useId } from "react";
+import { parseChTime } from "../lib/chTime";
 
 /** Two local days, each `YYYY-MM-DD` or "" for no bound. */
 export interface DayRange {
@@ -21,6 +22,15 @@ export function dayBound(day: string, end = false): string {
   const [year, month, date] = [Number(m[1]), Number(m[2]) - 1, Number(m[3])];
   const at = end ? new Date(year, month, date, 23, 59, 59, 999) : new Date(year, month, date);
   return Number.isNaN(at.getTime()) ? "" : at.toISOString();
+}
+
+/** The local day an instant falls on, as `YYYY-MM-DD`: the day `dayBound` starts at that
+ *  instant's date. "" for a text that is no time. */
+export function dayAt(time: string): string {
+  const at = parseChTime(time);
+  if (!at) return "";
+  const two = (n: number) => String(n).padStart(2, "0");
+  return `${String(at.getFullYear()).padStart(4, "0")}-${two(at.getMonth() + 1)}-${two(at.getDate())}`;
 }
 
 /** A date range as two native date fields (Click UI's `DatePicker` takes no label). A

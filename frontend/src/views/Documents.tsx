@@ -101,6 +101,7 @@ import { useTreeHeight } from "../lib/useTreeHeight";
 import { DocumentAtTime, DocumentRevisions, PAST_READ_ONLY } from "./DocumentAtTime";
 import { LibraryPassages, PASSAGES_PANEL_ID } from "./LibraryPassages";
 import { CheckQuote } from "./CheckQuote";
+import { ReportProblemButton } from "../flows/ReportProblemButton";
 import { SchemaCheckSection } from "../flows/SchemaCheckSection";
 import { EditDocumentMetadataDialog } from "../flows/EditDocumentMetadataDialog";
 import { PageContainer } from "../layout/PageContainer";
@@ -2494,6 +2495,24 @@ export function Documents() {
                   closePreview();
                 }}
               />
+              {/* At a record time nothing is offered until the document of that time is on
+                  screen: the dialog's own read would name today's revision. */}
+              {(!then || previewDoc?.found) && (
+                <ReportProblemButton
+                  place={placeOf(previewEntry)}
+                  target={{ kind: "document", uri: previewEntry.source_uri }}
+                  name={previewEntry.title || previewEntry.original_filename || previewEntry.source_uri}
+                  read={{
+                    // The copy and the revision the preview read; neither while it holds none,
+                    // and the dialog then reads the document itself.
+                    write: {
+                      kind: "document",
+                      docId: previewDoc?.found ? (previewDoc.doc_id ?? "") : "",
+                      revision: previewDoc?.found ? (previewDoc.revision ?? 0) : 0,
+                    },
+                  }}
+                />
+              )}
               <Tip
                 content={
                   hasOriginalFile(previewEntry) ? "Download the original file" : "Save the stored text as Markdown"

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { Alert } from "../components/ui/Alert";
 import { Button } from "@clickhouse/click-ui/Button";
+import { Label } from "@clickhouse/click-ui/Label";
 import { Tabs } from "@clickhouse/click-ui/Tabs";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import { TextField } from "@clickhouse/click-ui/TextField";
@@ -13,10 +14,12 @@ import {
   type LiveRevision,
   type RevisionGuard,
 } from "../api";
+import { dayAt, dayBound } from "../components/DateRange";
 import { type SuiteHold, SuiteHoldNotice, suiteHold } from "../components/SuiteHoldNotice";
 import { errorToastMs, toast, toastError } from "../components/Toast";
 import { WriteConflictNotice } from "../components/WriteConflictNotice";
 import { displayLink } from "../lib/displayLink";
+import { DATE_NOT_STORED, DOCUMENT_DATE, DOCUMENT_DATE_HINT, DOCUMENT_DATE_RANGE } from "../lib/documentWords";
 import { humanizeError, toastCommitted } from "../lib/errorWords";
 import { isPublicationPending } from "../lib/errors";
 import {
@@ -89,8 +92,9 @@ interface Props {
     title?: string;
     description?: string;
     tags?: string[];
-    /** The document's source link, which fills the input, and its source date, which is
-     *  sent back as read: a write that leaves either out stores the document without it. */
+    /** The document's source link, which fills the input, and its source date, whose
+     *  local day fills the date field: a write that leaves either out stores the document
+     *  without it. */
     sourceLink?: string | null;
     sourceModifiedAt?: string | null;
     /** A Replace of text Loom owns: the form opens on this text, as `live` was read. */
@@ -103,6 +107,12 @@ interface Props {
 
 /** Whether this browser offers a folder to the file input. */
 const canPickFolder = "webkitdirectory" in document.createElement("input");
+
+// The times a write stores as a document's date: from the first, and before the end.
+export const SOURCE_DATE_FIRST = "1970-01-01T00:00:00.000Z";
+export const SOURCE_DATE_END = "2100-01-01T00:00:00.000Z";
+/** The request field that carries the date, as a write's answer names it when ignored. */
+const DATE_FIELD = "source_modified_at";
 
 /** What a job the dialog stops following does: it goes on, and a reload shows it (a
  *  replaced document shows its new revision). */
@@ -167,6 +177,12 @@ export function AddDocumentDialog({
   const [content, setContent] = useState("");
   const [tagsInput, setTagsInput] = useState("");
   const [sourceLink, setSourceLink] = useState("");
+  // The document's date as the field holds it, a local day or "", and why a press refused it.
+  const [sourceDay, setSourceDay] = useState("");
+  const [dateError, setDateError] = useState<string | null>(null);
+  // Whether the answer of the write being sent named the date among the fields the server
+  // did not read: a server a release behind stores the document without it.
+  const dateIgnored = useRef(false);
   const [allowPartial, setAllowPartial] = useState(false);
   // "upload" can be cancelled (nothing is queued yet); "queue" and "save" hold the dialog
   // open (the call may have taken effect); "follow" closes, the job going on on the server.
@@ -247,6 +263,7 @@ export function AddDocumentDialog({
       setDescription(replaceMode.description || "");
       setTagsInput((replaceMode.tags || []).join(", "));
       setSourceLink(replaceMode.sourceLink || "");
+      setSourceDay(replaceMode.sourceModifiedAt ? dayAt(replaceMode.sourceModifiedAt) : "");
       if (replaceMode.text !== undefined) {
         setMode("paste");
         setContent(replaceMode.text);
@@ -274,6 +291,9 @@ export function AddDocumentDialog({
     setContent("");
     setTagsInput("");
     setSourceLink("");
+    setSourceDay("");
+    setDateError(null);
+    dateIgnored.current = false;
     setAllowPartial(false);
     setError(null);
     setHold(null);
@@ -365,12 +385,30 @@ export function AddDocumentDialog({
   }, [initialDrop]);
 
   const tags = () => tagsFrom(tagsInput);
-  // What both writes send of the document's source: the link in the input and, on a
-  // replace, the date the document had. Neither key when there is none.
-  const sourceFields = () => ({
-    ...(sourceLink.trim() ? { source_link: sourceLink.trim() } : {}),
-    ...(replaceMode?.sourceModifiedAt ? { source_modified_at: replaceMode.sourceModifiedAt } : {}),
-  });
+  // The date a replace read, while the field still shows its day: it goes back exactly as
+  // read, so a replace that leaves the field alone keeps the time of day.
+  const dateAsRead = () => {
+    const read = replaceMode?.sourceModifiedAt;
+    return read && dayAt(read) === sourceDay ? read : "";
+  };
+  // What both writes send of the document's source: the link in the input and the date in
+  // the field, as read or as the instant that local day starts. Neither key for an empty
+  // field: the document is stored without it.
+  const sourceFields = () => {
+    const date = sourceDay && (dateAsRead() || dayBound(sourceDay));
+    return {
+      ...(sourceLink.trim() ? { source_link: sourceLink.trim() } : {}),
+      ...(date ? { source_modified_at: date } : {}),
+    };
+  };
+  // Whether the field holds a day outside the times a write stores. The three texts are
+  // `toISOString()` forms of a four-digit year, so their text order is their time order. A
+  // day `dayBound` cannot read is refused too: sent, it would store the document undated.
+  const dateRefused = () => {
+    if (!sourceDay || dateAsRead()) return false;
+    const at = dayBound(sourceDay);
+    return !at || at < SOURCE_DATE_FIRST || at >= SOURCE_DATE_END;
+  };
   const canSubmit =
     sourceUri.trim() !== "" &&
     busy === null &&
@@ -384,8 +422,15 @@ export function AddDocumentDialog({
     reset();
     onOpenChange(false);
   };
+  // A line about the write that was sent. One whose answer named the date as ignored ends
+  // by saying the date was not stored, and stays as long as a failure's line of its length.
+  const say = (line: string, level: "ok" | "info") => {
+    if (!dateIgnored.current) return toast(line, level);
+    const whole = `${line}. ${DATE_NOT_STORED}`;
+    toast(whole, "info", { durationMs: errorToastMs(whole) });
+  };
   const finish = (msg: string, level: "ok" | "info" = "ok") => {
-    toast(msg, level);
+    say(msg, level);
     closeAdded();
   };
   // A write its revision guard refused: the notice says what is live. An Add's address counts
@@ -430,7 +475,13 @@ export function AddDocumentDialog({
           setStep(line);
           setBusy(phase);
         },
-        { signal: ctrl.signal, onQueued: setJobId },
+        {
+          signal: ctrl.signal,
+          onQueued: (id, ignored) => {
+            setJobId(id);
+            dateIgnored.current = ignored.includes(DATE_FIELD);
+          },
+        },
       );
       if (status.state === "ready" || status.state === "partial") {
         const what = `${adds ? "Added" : "Replaced"} ${uri}: revision ${status.revision}`;
@@ -452,7 +503,7 @@ export function AddDocumentDialog({
       if (ctrl.signal.aborted) return; // closed while following: the job goes on
       if (e instanceof FollowLost) {
         // Queued, but no longer heard of: say it goes on rather than offer to send it again.
-        toast(goesOn(uri, !adds), "info");
+        say(goesOn(uri, !adds), "info");
         reset();
         onOpenChange(false);
         return;
@@ -476,6 +527,7 @@ export function AddDocumentDialog({
       });
       const conflicted = conflictOf(uri, r);
       if (conflicted) return showConflict(conflicted);
+      dateIgnored.current = (r.ignored_args ?? []).includes(DATE_FIELD);
       // Heads-up when this text duplicates an existing doc under a different source_uri.
       if (r.duplicate_of_uri && r.duplicate_of_uri !== uri) {
         toast(`Same content already in your library as "${r.duplicate_of_uri}" — keeping both`, "info");
@@ -508,16 +560,24 @@ export function AddDocumentDialog({
     setHold(null);
     setConflict(null);
     setError(null);
+    dateIgnored.current = false;
     return mode === "file" ? submitFile(uri, guard) : submitText(uri, guard);
   };
   const onSubmit = async () => {
     if (!canSubmit) return;
-    // The server's rule for a link it stores, checked before anything is sent.
-    if (sourceLink.trim() && !displayLink(sourceLink.trim())) {
+    // The server's rules for a link and a date it stores, both checked before anything is
+    // sent: one press says each that is wrong.
+    const linkRefused = !!sourceLink.trim() && !displayLink(sourceLink.trim());
+    const dayRefused = dateRefused();
+    setDateError(dayRefused ? DOCUMENT_DATE_RANGE : null);
+    if (linkRefused) {
       setHold(null);
       setError("Source link: an https link with a host and no user name, such as https://wiki.example.com/page.");
-      return;
+    } else if (dayRefused) {
+      // The line an earlier press left is not this one's: a link it refused passes now.
+      setError(null);
     }
+    if (linkRefused || dayRefused) return;
     typedUri.current = sourceUri.trim();
     // A Replace writes over the revision opened; an Add only where no document is live.
     await send(typedUri.current, replaceMode ? overRevision(opened.revision ?? 0) : CREATE_ONLY);
@@ -542,7 +602,7 @@ export function AddDocumentDialog({
       batchClose.current();
       return;
     }
-    if (!v && busy === "follow") toast(goesOn(sourceUri.trim(), !!replaceMode), "info");
+    if (!v && busy === "follow") say(goesOn(sourceUri.trim(), !!replaceMode), "info");
     if (!v) reset();
     onOpenChange(v);
   };
@@ -756,6 +816,33 @@ export function AddDocumentDialog({
               onChange={setSourceLink}
               placeholder="https://wiki.example.com/page"
             />
+            <div>
+              <Label htmlFor="add-doc-source-date" className="mb-1 block">
+                {DOCUMENT_DATE}
+              </Label>
+              <input
+                id="add-doc-source-date"
+                type="date"
+                value={sourceDay}
+                disabled={busy !== null}
+                aria-invalid={dateError ? true : undefined}
+                aria-describedby={
+                  dateError ? "add-doc-source-date-hint add-doc-source-date-error" : "add-doc-source-date-hint"
+                }
+                onChange={(e) => {
+                  setSourceDay(e.target.value);
+                  setDateError(null);
+                }}
+              />
+              <p id="add-doc-source-date-hint" className="mt-1 text-xs text-text-muted">
+                {DOCUMENT_DATE_HINT}
+              </p>
+              {dateError && (
+                <p id="add-doc-source-date-error" role="alert" className="mt-1 text-xs text-danger">
+                  {dateError}
+                </p>
+              )}
+            </div>
             <IngestProgress step={step} />
             {errorLine && <Alert role="alert" state="danger" text={errorLine} />}
             {shownConflict && (
