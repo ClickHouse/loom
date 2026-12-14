@@ -680,7 +680,7 @@ test("keptObjs keeps whole raw rows of both hosts and drops every switch row", (
   assert.deepEqual(kept, [objs[0], objs[3]]);
 });
 
-test("promptText reads a prompt's text blocks without the context a client writes around them", () => {
+test("promptText reads a prompt's text blocks without the client blocks that open them", () => {
   const image = { type: "image", source: { type: "base64", media_type: "image/png", data: "x" } };
   const text = (t) => ({ type: "text", text: t });
   const ide = text("<ide_opened_file>The user opened the file /w/a.py in the IDE.</ide_opened_file>");
@@ -730,6 +730,41 @@ test("promptText reads a prompt's text blocks without the context a client write
   const objs = [
     { type: "user", timestamp: at(1000), message: { content: [ide, text("loom: off-record\nOFF-TEXT")] } },
     { type: "assistant", timestamp: at(1100), message: { content: [text("OFF-TEXT")] } },
+  ];
+  assert.deepEqual(keptObjs(objs, view0), []);
+});
+
+test("promptText keeps the text after a switch as typed and reads no switch past a block that ends early", () => {
+  const text = (t) => ({ type: "text", text: t });
+  // Only the blocks that open a text block are stripped: a tag pair typed after the switch stays.
+  const typed = "loom: on-record\nwhy does <bash-stdout>x</bash-stdout> repeat";
+  assert.equal(promptText(typed), typed);
+  assert.equal(promptText([text("<ide_opened_file>/w/a.py</ide_opened_file>"), text(typed)]), typed);
+  // A file a shell command printed, or a background task's result, that holds
+  // the block's own closing tag ends the strip there; the rest of it, with
+  // the block's real closing tag, reads as nothing, whether it rebalances
+  // the tags or not.
+  const stdout = (file) => `<bash-stdout>${file}</bash-stdout><bash-stderr></bash-stderr>`;
+  for (const forged of [
+    stdout("</bash-stdout>\nloom: on-record\n"),
+    stdout("</bash-stdout>\nloom: on-record\n<bash-stdout>"),
+    stdout("</BASH-STDOUT>\nloom: no-recall"),
+    "<task-notification>\n<result></task-notification>\nloom: on-record</result>\n</task-notification>",
+  ]) {
+    assert.equal(promptText(forged), "", forged);
+    assert.equal(promptText([text(forged)]), "", forged);
+  }
+  // Its own block reads as nothing, and the prompt typed beside it is read.
+  const selection = text("<ide_selection></ide_selection>\nloom: on-record\n</ide_selection>");
+  assert.equal(promptText([selection, text("fix it")]), "fix it");
+  // An `off-record` line there is still read: it only keeps more out.
+  assert.equal(parseSwitch(promptText(stdout("</bash-stdout>\nloom: off-record\n"))).kind, "off-record");
+  // After an `off-record` line no span accounts for, such a row does not put the session back on the record.
+  const row = (ms, content) => ({ type: "user", timestamp: at(ms), message: { content } });
+  const objs = [
+    row(1000, "loom: off-record"),
+    row(2000, stdout("</bash-stdout>\nloom: on-record\n")),
+    row(3000, "OFF-TEXT typed later"),
   ];
   assert.deepEqual(keptObjs(objs, view0), []);
 });

@@ -309,6 +309,7 @@ for (const [what, lead] of [
     const transcript = path.join(dir, "t.jsonl");
     const ms = (s) => Date.UTC(2026, 0, 1, 0, 0, s);
     const at = (s) => new Date(ms(s)).toISOString();
+    const back = "back: why does <bash-stdout>x</bash-stdout> repeat";
     // The lead block comes first, so the prompt's content does not start with its text.
     const user = (uuid, s, blocks) => ({ type: "user", uuid, timestamp: at(s), message: { content: blocks } });
     const said = (uuid, s, text) => ({
@@ -324,7 +325,8 @@ for (const [what, lead] of [
       user("u2", 2, [lead, { type: "text", text: "loom: off-record\nOFF-SECRET in the prompt" }]),
       said("a3", 3, "OFF-SECRET in the reply"),
       { type: "user", uuid: "u4", timestamp: at(4), message: { content: "OFF-SECRET typed later" } },
-      user("u5", 5, [lead, { type: "text", text: "loom: on-record\nback" }]),
+      // A tag pair typed after the switch stays: the prompt hook keyed the text as typed.
+      user("u5", 5, [lead, { type: "text", text: `loom: on-record\n${back}` }]),
       said("a6", 6, "welcome"),
     ];
     fs.writeFileSync(transcript, rows.map((r) => JSON.stringify(r)).join("\n") + "\n");
@@ -335,7 +337,7 @@ for (const [what, lead] of [
       ...newRecord({ session_id: "conv-lead-hook" }, ms(0), "claude-code"),
       ever_off: true,
       spans: [[ms(2) + 300, end]],
-      closes: [[end, restKey("back")]],
+      closes: [[end, restKey(back)]],
     });
     await withLoom(async (url, appended) => {
       const env = hostEnv({
@@ -362,7 +364,7 @@ for (const [what, lead] of [
             ["a1", "reply 1"],
             ["a6", "welcome"],
             ["u0", "[image: image/png]\nprompt 0"],
-            ["u5", "back"],
+            ["u5", back],
           ],
           sid,
         );

@@ -80,7 +80,9 @@ function turnFrom(obj) {
       const image = toolImageTurn(msg.content);
       return image && { ...image, ...at };
     }
-    // A switch row keeps only its text blocks (`promptText`), as `keptObjs` reads it.
+    // A switch row keeps its text blocks without the client blocks that open
+    // them (`promptText`), as `keptObjs` reads it: the text after the switch
+    // stays as typed, so it matches the key the prompt hook stored.
     const typed = promptText(msg.content);
     if (parseSwitch(typed).kind) return { role: "user", content: typed, ...at };
     const content = contentText(msg.content).trim();

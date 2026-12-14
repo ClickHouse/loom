@@ -79,7 +79,10 @@ const INJECTED_TAGS = [
   "bash-stdout",
   "bash-stderr",
 ];
-const INJECTED_CONTEXT_RE = new RegExp(`<(${INJECTED_TAGS.join("|")})\\b[^>]*>[\\s\\S]*?</\\1>`, "gi");
+// One such block at the start of a text, and the space after it. A block ends
+// at the first closing tag of its name, even one inside its own content.
+const LEAD_BLOCK_RE = new RegExp(`^<(${INJECTED_TAGS.join("|")})\\b[^>]*>[\\s\\S]*?</\\1>\\s*`, "i");
+const BLOCK_CLOSE_RE = new RegExp(`</(?:${INJECTED_TAGS.join("|")})\\s*>`, "i");
 
 // --- the words the person and the agent read ----------------------------------
 
@@ -455,20 +458,36 @@ export function keptTurns(turns, view) {
   return out;
 }
 
-/** The text a prompt's switch is read from: a string, or the text blocks
- *  (`text`, Codex `input_text`) of its content, each trimmed and joined by
- *  newlines, without the context blocks a client writes around a prompt. */
-export function promptText(content) {
-  let text = "";
-  if (typeof content === "string") text = content;
-  else if (Array.isArray(content)) {
-    text = content
-      .filter((b) => (b?.type === "text" || b?.type === "input_text") && typeof b.text === "string")
-      .map((b) => b.text.trim())
-      .filter(Boolean)
-      .join("\n");
+/** A text block as typed: without the client blocks that open it. Where one
+ *  of them held a closing tag of such a block in its own content, the strip
+ *  ended there and what is left may be that block's text, such as a file a
+ *  shell command printed: text that still holds such a closing tag reads as
+ *  nothing unless it is an `off-record` line, which only keeps more out. */
+function typedText(block) {
+  let text = block.trim();
+  let stripped = false;
+  for (let m = LEAD_BLOCK_RE.exec(text); m; m = LEAD_BLOCK_RE.exec(text)) {
+    text = text.slice(m[0].length);
+    stripped = true;
   }
-  return text.replace(INJECTED_CONTEXT_RE, "").trim();
+  if (stripped && BLOCK_CLOSE_RE.test(text) && parseSwitch(text).kind !== "off-record") return "";
+  return text;
+}
+
+/** The text a prompt's switch is read from: a string, or the text blocks
+ *  (`text`, Codex `input_text`) of its content, each without the client
+ *  blocks that open it (`typedText`), joined by newlines. The text after
+ *  them stays as typed, so the rest of a switch matches the key its prompt
+ *  hook stored. */
+export function promptText(content) {
+  let blocks = [];
+  if (typeof content === "string") blocks = [content];
+  else if (Array.isArray(content)) {
+    blocks = content
+      .filter((b) => (b?.type === "text" || b?.type === "input_text") && typeof b.text === "string")
+      .map((b) => b.text);
+  }
+  return blocks.map(typedText).filter(Boolean).join("\n");
 }
 
 /** A raw transcript row's user text (Claude Code or Codex shape, read by

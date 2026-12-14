@@ -103,9 +103,10 @@ async function main() {
   // here too: this hook reads only the transcript's ends and the journal's
   // last rows, so once later turns push the line out of them, only the span
   // still says the session went off. One that cannot be kept writes no note.
-  const prompts = [personTurns(objs), journal];
-  const noted = prompts.reduce((v, turns) => noteLineSpans(sessionId, turns, v), view);
-  if (noted.everOff || prompts.some((turns) => unrecordedLines(turns, noted).length)) {
+  const lines = personTurns(objs);
+  let noted = noteLineSpans(sessionId, lines, view);
+  noted = noteLineSpans(sessionId, journal, noted);
+  if (noted.everOff || [lines, journal].some((turns) => unrecordedLines(turns, noted).length)) {
     scheduleExit(0);
     return;
   }
