@@ -105,8 +105,9 @@ class ConversationProtection
   end
 
   def read
-    # find raises when the row is missing: a state that was not found is never clean.
-    Conversation.find(@conversation_id).loom_protected ? :protected : :clean
+    # find raises when the row is missing, and only a stored false is clean: a state
+    # that was not found is never clean.
+    Conversation.find(@conversation_id).loom_protected == false ? :clean : :protected
   end
 
   def mark
