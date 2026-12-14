@@ -592,31 +592,31 @@ def test_a_function_a_fixture_decorator_marks_has_its_scope_marked() -> None:
     ("source", "dynamic"),
     [
         ("exec(code)\n", True),
-        ("def load():\n    exec(code)\n", True),  # `global` or a dict may name the module's
-        ("globals().update(plugins)\n", True),
-        ("def load():\n    globals().setdefault('Foo', impl)\n", True),
-        ("globals()[name] = impl\n", True),
-        ("del globals()['Foo']\n", True),
-        ("vars().update(plugins)\n", True),
-        # code the dict is handed to may write it
-        ("install_plugins(globals())\n", True),
-        ('g = globals()\ng["Foo"] = 1\n', True),
+        ("def load():\n    exec(code)\n", True),
         ("eval(source)\n", True),  # a walrus binds
+        ("globals().update(plugins)\n", True),
+        ("del globals()['Foo']\n", True),
+        ("install_plugins(globals())\n", True),  # code the dict is handed to may write it
         ("setattr(sys.modules[__name__], name, impl)\n", True),
-        ("def load():\n    vars().update(plugins)\n", False),  # the function's own names
+        ("def init(self, **kw):\n    for k, v in kw.items():\n        setattr(self, k, v)\n", True),
+        ("class Registry:\n    for name in HANDLERS:\n        locals()[name] = make(name)\n", True),
+        ("def load():\n    vars().update(plugins)\n", True),
+        ("obj.__dict__.update(state)\n", True),
+        ("mod = sys.modules[__name__]\n", True),
+        # a read counts too: no rule proves where the dict goes
+        ("x = globals()['Foo']\n", True),
+        ("'Foo' in vars(obj)\n", True),
+        ("same = self.__dict__ == other.__dict__\n", True),
         (
-            "x = globals()['Foo']\nvars(obj).update(plugins)\n'Foo' in globals()\n"
-            "globals().get('Foo')\nlist(globals().items())\nfor k in globals():\n    pass\n"
-            "__all__ = [k for k in globals() if k[0] != '_']\n",
-            False,
-        ),
-        (
-            "job.exec(code)\n# exec(code)\ns = 'globals().update(x)'\n# sys.modules[__name__]\n",
+            "job.exec(code)\nobj.setattr(k)\n# exec(code)\ns = 'globals().update(x)'\n"
+            "# sys.modules[__name__]\nt = 'x.__dict__'\n",
             False,
         ),
     ],
 )
-def test_a_module_that_binds_names_by_computed_ones_is_dynamic(source: str, dynamic: bool) -> None:
+def test_a_file_that_may_bind_a_name_by_a_computed_one_is_dynamic(
+    source: str, dynamic: bool
+) -> None:
     assert _facts(source, "Foo").scopes[0].dynamic is dynamic
 
 
@@ -628,7 +628,11 @@ def test_star_specs_fixture_names_and_line_text() -> None:
         "Foo",
     )
     assert ff.star_specs == (".models", "typing")
-    assert next(s for s in ff.scopes if s.owner == "Foo").fixture_name == "client"
+    client = next(s for s in ff.scopes if s.owner == "Foo")
+    assert (client.fixture_name, client.fixture_decl) == ("client", -1)  # no searched name
+    named = _facts('@pytest.fixture(name="Foo")\ndef Foo(): pass\n', "Foo")
+    fx = next(s for s in named.scopes if s.owner == "Foo")
+    assert (fx.fixture_name, named.occs[fx.fixture_decl].line) == ("Foo", 1)
     assert ff.line_text[0] == (5, "def Foo(): pass")
     assert ff.line_text[1][1].endswith("…") and len(ff.line_text[1][1].encode()) <= 163
     assert not ff.has_error and ff.status == "ok"

@@ -33,6 +33,7 @@ from server.code.domain.rename.facts import (
     RESOLVED,
     ROOT_FREE,
     ROOT_UNREAD,
+    Bindings,
     FileFacts,
     Occ,
     Scope,
@@ -87,7 +88,6 @@ _ATTR_LOOKUPS = frozenset(
         "methodcaller",
         "patch.object",
         "vars",
-        "__dict__",
     }
 )
 # ... and what reads a module or a global by name.
@@ -139,7 +139,8 @@ class Placement:
     # member: (path, occ index) of the owner's name in its class statements
     owner_decls: frozenset[tuple[str, int]]
     # pytest requests it by its old name: a function a fixture decorator marks, to the
-    # index (`pytest.fixture`) or to its facts (`pytest_asyncio.fixture`), without `name=`
+    # index (`pytest.fixture`) or to its facts (`pytest_asyncio.fixture`), without a
+    # `name=` of another name
     fixture: bool
 
 
@@ -180,10 +181,12 @@ def place(ix: IndexFacts, facts: Mapping[str, FileFacts]) -> Placement | None:
     own kind fits the kind of a target row in their file (a stub folded into the target
     may declare a class that its module assigns). A Python instance attribute, a row of a
     field kind, is declared by `self.x = ...` on its row's line; a method by its def
-    alone, so a read on the def's line passes `certain`. Any other binding of the same
-    variable (`Foo = wrap(Foo)`, a try/except fallback import) declares nothing, and
-    `certain` leaves the variable to the agent; nor does a type parameter, which the
-    index does not hold. None when no token is found (`definition_not_placed`)."""
+    alone, so a read on the def's line passes `certain`; a fixture by its decorator's
+    `name=` string too when that is the old name, since pytest serves it by that name.
+    Any other binding of the same variable (`Foo = wrap(Foo)`, a try/except fallback
+    import) declares nothing, and `certain` leaves the variable to the agent; nor does a
+    type parameter, which the index does not hold. None when no token is found
+    (`definition_not_placed`)."""
     head = ix.target[0]
     owners = head.qualified_name.split("::")[1:-1]
     decls, variables, scopes = set(), set(), set()
@@ -216,8 +219,9 @@ def place(ix: IndexFacts, facts: Mapping[str, FileFacts]) -> Placement | None:
     path, scope = min(scopes)
     target_scope = _target_scope(facts[path], scope)
     member = target_scope == "member"
-    defs = [s for p, i in decls for s in facts[p].scopes if s.owner_decl == i]
-    fixture = head.kind == "fixture" or any(s.fixture for s in defs)
+    defs = [(p, s) for p, i in decls for s in facts[p].scopes if s.owner_decl == i]
+    decls |= {(p, s.fixture_decl) for p, s in defs if s.fixture_name == head.name}
+    fixture = head.kind == "fixture" or any(s.fixture for _, s in defs)
     owner_decls = {(p, facts[p].scopes[s].owner_decl) for p, s in scopes} if member else set()
     return Placement(
         scope=target_scope,
@@ -228,7 +232,7 @@ def place(ix: IndexFacts, facts: Mapping[str, FileFacts]) -> Placement | None:
         variables=frozenset(variables),
         owner_scopes=frozenset(scopes) if member else frozenset(),
         owner_decls=frozenset((p, i) for p, i in owner_decls if i >= 0),
-        fixture=fixture and not any(s.fixture_name for s in defs),
+        fixture=fixture and all(s.fixture_name in ("", head.name) for _, s in defs),
     )
 
 
@@ -272,7 +276,7 @@ class _File:
     # imports of it alone
     owner_vars: frozenset[int]
     unbound: frozenset[int]
-    by_scope: dict[tuple[int, str], tuple[Variable, ...]]
+    by_scope: Bindings
     # a module target: the module-scope variables of the old name a star import that may
     # supply the target competes with (`_rivals`)
     rivals: frozenset[int]
@@ -302,7 +306,7 @@ def bind(
     target and of the owner for a member target, and `resolve` the resolver it was
     built with."""
     classes = (ix.family.owner, *ix.family.subclasses) if ix.family is not None else ()
-    mixed = foreign_bases(ix, facts, resolve)
+    mixed = foreign_bases(ix, facts, resolve, modules)
     incomplete = ix.family is not None and not ix.family.complete
     family = frozenset((d.path, d.start_line, d.name) for d in classes)
     overrides = _body_overrides(place, facts, family)
@@ -412,7 +416,7 @@ def _owner_vars(
 
 
 def foreign_bases(
-    ix: IndexFacts, facts: Mapping[str, FileFacts], resolve: Resolver
+    ix: IndexFacts, facts: Mapping[str, FileFacts], resolve: Resolver, modules: ModuleSet
 ) -> dict[tuple[str, int], tuple[str, ...]]:
     """(path, line) of each subclass in a member target's family with a base that is not
     allowlisted and not proven one of the family's classes (`_family_base`), with the
@@ -421,13 +425,14 @@ def foreign_bases(
     old or the new name. A base the parse cannot name (`*bases`, a call) is '', which may
     be any class; so are the bases of a subclass whose class the facts do not read
     cleanly: its file was not parsed, was not searched for its name, or holds syntax
-    errors. `resolve` is the plan's resolver."""
+    errors. `resolve` is the plan's resolver, and `modules` the owner's module set."""
     if ix.family is None:
         return {}
+    owners = modules.import_vars | modules.aliases
     family: dict[str, list[Def]] = {}  # the family's classes by name
     for c in (ix.family.owner, *ix.family.subclasses):
         family.setdefault(c.name, []).append(c)
-    bound: dict[str, dict[tuple[int, str], tuple[Variable, ...]]] = {}
+    bound: dict[str, Bindings] = {}
     out: dict[tuple[str, int], tuple[str, ...]] = {}
     for d in ix.family.subclasses:
         ff = facts.get(d.path)
@@ -445,7 +450,7 @@ def foreign_bases(
             n.rpartition(".")[2] if DOTTED_NAME.fullmatch(n) else ""
             for n in map(_base_name, cls.bases)
             if n not in BASE_ALLOWLIST
-            and not _family_base(ff, bound[d.path], cls, n, family, facts, resolve)
+            and not _family_base(ff, bound[d.path], cls, n, family, facts, resolve, owners)
         )
         if foreign:
             out[d.path, d.start_line] = foreign
@@ -454,31 +459,29 @@ def foreign_bases(
 
 def _family_base(
     ff: FileFacts,
-    bound: Mapping[tuple[int, str], tuple[Variable, ...]],
+    bound: Bindings,
     cls: Scope,
     written: str,
     family: Mapping[str, list[Def]],
     facts: Mapping[str, FileFacts],
     resolve: Resolver,
+    owners: Set[tuple[str, int]],
 ) -> bool:
     """Whether the base `written` of `cls` in `ff` is one of the family's classes, by
-    name in `family`: its root, read from the scope the class statement runs in, is bound
-    by that class's statement alone, or imported alone from that class's file
-    (`_imports_class`). A module-scope root proves nothing beside a star import or a
-    write to the globals, which may bind it after the binding facts read."""
+    name in `family`: its root, read from the scope the class statement runs in, has one
+    variable there (`_reached`), bound by that class's statement alone, imported alone
+    from that class's file (`_imports_class`), or an import of the owner the module set
+    proves (`owners`: (path, variable id), through a re-exporting package too). A
+    module-scope root proves nothing beside a star import or code that may bind a name by
+    a computed one (`Scope.dynamic`), which may bind it after the binding facts read."""
     head, _, last = written.rpartition(".")
-    root = written.partition(".")[0]
-    v = next(
-        (
-            found[0]
-            for s in lookup_chain(ff.scopes, cls.parent)
-            if (found := bound.get((s.id, root)))
-        ),
-        None,
-    )
+    found = _reached(ff, bound, cls.parent, written.partition(".")[0])
+    v = found[0] if len(found) == 1 else None
     if v is None or (v.scope == 0 and (ff.star_specs or ff.scopes[0].dynamic)):
         return False
-    if not head and any(_declares_class(ff, v, c) for c in family.get(last, ())):
+    if not head and (
+        (ff.path, v.id) in owners or any(_declares_class(ff, v, c) for c in family.get(last, ()))
+    ):
         return True
     names = {imp.imported for imp in v.imports} if not head else {last}
     return any(
@@ -572,8 +575,15 @@ def _body_overrides(
 def _bind_file(f: _File, state: str, sites: Sites) -> None:
     """One file's occurrences (`_verdict`), then its state and atomicity: a file with an
     atomic site, or with any site on a read that may be of a target variable, keeps none
-    of its edits, since a partly renamed file neither parses nor resolves."""
+    of its edits, since a partly renamed file neither parses nor resolves. In a file
+    whose names computed ones may bind (`Scope.dynamic`: `exec`, `setattr`, `locals()`,
+    a `__dict__`), any binding or read of the name may be the target's or another's, and
+    every occurrence but one in a comment, a string that is no name or other text is the
+    agent's (`dynamic_scope`); only its definition file names a nested target."""
     p, ff = f.plan, f.ff
+    dynamic = any(s.dynamic for s in ff.scopes) and (
+        p.place.scope != "nested" or f.path in p.def_paths
+    )
     edits: list[Edit] = []
     unresolved: list[Unresolved] = []
     renamed: set[int] = set()  # the variables of the edits
@@ -596,7 +606,10 @@ def _bind_file(f: _File, state: str, sites: Sites) -> None:
         if o.name != p.place.old:
             continue
         answers = _answers(o)
-        what, text = _verdict(f, i, o, answers)
+        if dynamic and o.role not in _MENTION_ROLES:
+            what, text = SITE, "dynamic_scope"
+        else:
+            what, text = _verdict(f, i, o, answers)
         if what == EDIT and file_cause:
             what, text = SITE, file_cause
         elif what == OTHER and doubt and o.role in _CODE_ROLES:
@@ -639,8 +652,10 @@ def _verdict(f: _File, i: int, o: Occ, answers: Iterable[Occ]) -> Verdict:
 
 
 def _classified(f: _File, i: int, o: Occ) -> Verdict:
-    """`o` by its classifier, an edit only through `certain`."""
-    got = _CLASSIFIERS[f.plan.place.scope](f, i, o)
+    """`o` by its classifier, a declaration token of the target as an edit; an edit only
+    through `certain`."""
+    p = f.plan
+    got = (EDIT, p.new) if i in f.decls else _CLASSIFIERS[p.place.scope](f, i, o)
     return (certain(f, i, o) or got) if got[0] == EDIT else got
 
 
@@ -649,28 +664,26 @@ def _classified(f: _File, i: int, o: Occ) -> Verdict:
 
 def certain(f: _File, i: int, o: Occ) -> Verdict | None:
     """None when every binding that can reach `o`, an edit by its classifier, is proven
-    the target's; else the site the agent decides. Every edit passes here: a static name
-    and scope (`_flagged`); a binding at all, since a free read is what a star import
-    supplies, and facts see neither the `__all__` nor the `globals()` of the module it
-    names (`star_import`); a string annotation at module scope, where a type checker
-    and `typing.get_type_hints` read one binding (`annotation_string`); no other binding
-    of its variable (`_binding_doubt`), nor for a member target in the owner's body,
-    which any read of the member may find (`_Plan.rebound`); no strong edge into another
-    definition alone (`_cross_checked`); a proven receiver (`_receiver_doubt`); and a
-    string through the definition's own module (`_string_doubt`). The module set proves
-    imports, re-exports and module receivers: it holds a file only when what the file
-    exports under the name is the target's. A fixture request never gets here: pytest
-    picks the fixture by name when the test runs, so its classifier leaves it to the agent
-    (`fixture_request`)."""
+    the target's; else the site the agent decides. Every edit passes here: a binding at
+    all, since a free read is what a star import supplies, and facts see neither the
+    `__all__` nor the `globals()` of the module it names (`star_import`); a string
+    annotation at module scope, where a type checker and `typing.get_type_hints` read one
+    binding (`annotation_string`); no binding of its name it may stand for besides the
+    target's (`_binding_doubt`), nor for a member target in the owner's body, which any
+    read of the member may find (`_Plan.rebound`); no strong edge into another definition
+    alone (`_cross_checked`); a proven receiver (`_receiver_doubt`); and a string through
+    the definition's own module (`_string_doubt`). The module set proves imports,
+    re-exports and module receivers: it holds a file only when what the file exports
+    under the name is the target's. A file whose names computed ones may bind never gets
+    here, nor does a fixture request: pytest picks the fixture by name when the test
+    runs, so its classifier leaves it to the agent (`fixture_request`)."""
     p = f.plan
-    if (flagged := _flagged(f, o)) is not None:
-        return flagged
     if o.role in RESOLVED and o.var < 0 and f.ff.star_specs:
         return SITE, "star_import"
     if o.role == "string_annotation" and o.scope != 0:
         return SITE, "annotation_string"
     v = _renamed(f, o)
-    if v is not None and (doubt := _binding_doubt(f, v)) is not None:
+    if v is not None and (doubt := _binding_doubt(f, o, v)) is not None:
         return doubt
     if p.rebound:
         return SITE, "rebound_name"
@@ -681,24 +694,6 @@ def certain(f: _File, i: int, o: Occ) -> Verdict | None:
     if o.role == "member":
         return _receiver_doubt(f, o)
     return _string_doubt(f, o) if o.role == "string_dotted" else None
-
-
-def _flagged(f: _File, o: Occ) -> Verdict | None:
-    """An edit through a name both a type and a value declare, or through a scope whose
-    names computed ones may bind (`Scope.dynamic`: a JavaScript `with` or direct `eval`,
-    a Python module's `exec` or write to the dict of its globals)."""
-    ff = f.ff
-    var = ff.variables[o.var] if o.var >= 0 else None
-    if var is not None:
-        same = f.by_scope.get((var.scope, var.name), ())
-        if any(w.type_only for w in same) and any(w.value_only for w in same):
-            return SITE, "rebound_name"
-    for s in chain(ff.scopes, o.scope):
-        if s.dynamic:
-            return SITE, "dynamic_scope"
-        if var is not None and s.id == var.scope:
-            break
-    return None
 
 
 def _cross_checked(f: _File, o: Occ) -> Verdict | None:
@@ -726,21 +721,49 @@ def _renamed(f: _File, o: Occ) -> Variable | None:
     return found[0] if found else None
 
 
-def _binding_doubt(f: _File, v: Variable) -> Verdict | None:
-    """A variable an edit renames, with a binding that may not be the target's: in a
-    definition file, any token besides the declarations (an assignment, an import, a
-    try/except fallback, a `for`, `with` or `except` target, `del`, a `global` or
-    `nonlocal` assignment, a parameter, another def or class, a walrus, a match capture)
-    (`rebound_name`); at module scope, a star import beside it of a module outside the
-    set, which may bind the name after it (`star_import`; `binds_unseen`). The module
-    set marks an import variable only when every binding of it is an import of the
-    target."""
-    p = f.plan
-    if (f.path, v.id) in p.place.variables and not f.decls.issuperset(v.decls):
+def _binding_doubt(f: _File, o: Occ, v: Variable) -> Verdict | None:
+    """`o`, an edit of the variable `v`, may stand for a binding other than the target's
+    declaration or an import of it (`_proven`), whatever its position: one of `v`'s own
+    (an assignment, another import, a try/except fallback, a `for`, `with` or `except`
+    target, `del`, a `global` or `nonlocal` assignment, a parameter, another def or
+    class, a walrus, a match capture); of another variable of its name in `v`'s scope (a
+    TypeScript type beside a value); or for a read, of a variable of its name in any
+    scope it may reach (`_reached`: a later statement of a loop in a class body)
+    (`rebound_name`). At module scope, a star import beside it of a module outside the
+    set, which may bind the name after it (`star_import`; `binds_unseen`)."""
+    seen = (
+        _reached(f.ff, f.by_scope, o.scope, o.name)
+        if o.role in RESOLVED
+        else f.by_scope.get((v.scope, v.name), ())
+    )
+    if not all(_proven(f, w) for w in (v, *seen)):
         return SITE, "rebound_name"
     if v.scope == 0 and v.id in f.targets and f.binds_unseen:
         return SITE, "star_import"
     return None
+
+
+def _proven(f: _File, v: Variable) -> bool:
+    """Whether every binding of `v` is a declaration token of the target or an import of
+    it: the module set marks an import variable only when every binding of it is one."""
+    if (f.path, v.id) in f.plan.place.variables:
+        return f.decls.issuperset(v.decls)
+    return v.id in f.targets
+
+
+def _reached(ff: FileFacts, bound: Bindings, scope: int, name: str) -> list[Variable]:
+    """The variables a read of `name` from `scope` may find, whatever the positions of
+    their bindings: those of each scope its lookup chain holds, innermost first, up to the
+    first function, comprehension or annotation scope that binds the name, where the name
+    is local. A class or module body's binding may not have run when the read does (a
+    later statement of a loop, a branch, a `del`), and the read then passes it."""
+    out: list[Variable] = []
+    for s in lookup_chain(ff.scopes, scope):
+        found = bound.get((s.id, name), ())
+        out += found
+        if found and s.kind not in ("class", "module"):
+            break
+    return out
 
 
 def _receiver_doubt(f: _File, o: Occ) -> Verdict | None:
@@ -749,7 +772,8 @@ def _receiver_doubt(f: _File, o: Occ) -> Verdict | None:
     binding of a function around it late (a method's `self` from a nested def or
     lambda); `super()` in a method's own body (`dynamic_dispatch`); its root, and the
     root of the class a typed root names, bound, since a star import may supply either
-    when nothing in the file binds it (`star_import`), and each proven (`_root_doubt`).
+    when nothing in the file binds it (`star_import`), and each proven (`_root_doubt`):
+    the root read from the occurrence's scope, the class's root from the root's.
     For a member target, a receiver that may be an instance of a subclass (`self`,
     `cls`, `super()`, a typed variable, an edge) reaches the target only when every
     family subclass's bases are family classes the facts read (`dynamic_dispatch`);
@@ -771,8 +795,11 @@ def _receiver_doubt(f: _File, o: Occ) -> Verdict | None:
     free_root = o.receiver_var == ROOT_FREE and not sup  # `super` names the method's class
     if ff.star_specs and (free_root or (cls and typed is None)):
         return SITE, "star_import"
-    for v, dotted in ((root, o.call_name or o.receiver), (typed, cls)):
-        if v is not None and (doubt := _root_doubt(f, v, dotted)) is not None:
+    for v, dotted, scope in (
+        (root, o.call_name or o.receiver, o.scope),
+        (typed, cls, root.scope if root is not None else 0),
+    ):
+        if v is not None and (doubt := _root_doubt(f, v, dotted, scope)) is not None:
             return doubt
     if p.place.scope != "member" or (
         root is not None and _names_owner(f, root, o.call_name or o.receiver)
@@ -785,19 +812,23 @@ def _receiver_doubt(f: _File, o: Occ) -> Verdict | None:
     return None
 
 
-def _root_doubt(f: _File, v: Variable, dotted: str) -> Verdict | None:
-    """A variable a member edit's receiver class is read through, as `dotted`, with a
-    binding that may not be what the classifier read: an import and another binding
-    (`models = load()` beside `from pkg import models`) (`dynamic_dispatch`); at module
-    scope, a star import, which may bind it after its own bindings, unless the module
-    set proves every binding of it: a target variable, or the owner class under its own
-    name. Any star import counts, since facts read what a module binds only under the
-    searched names (`star_import`). A module the receiver reads as an attribute of a
-    repository module that may hold another object under its name (`from pkg import
-    models` beside `pkg/__init__.py`'s `from .db import models`) (`unbound_import`;
-    `may_hold`). For a member target, the owner named by a binding the module set did not
-    prove (`_owner_doubt`)."""
+def _root_doubt(f: _File, v: Variable, dotted: str, scope: int) -> Verdict | None:
+    """A variable a member edit's receiver class is read through, as `dotted`, from
+    `scope`, with a binding that may not be what the classifier read: another variable
+    of its name the read may find (`_reached`: one bound later in a loop of a class body)
+    (`rebound_name`); an import and another binding (`models = load()` beside
+    `from pkg import models`) (`dynamic_dispatch`); at module scope, a star import,
+    which may bind it after its own bindings, unless the module set proves every binding
+    of it: a target variable, or the owner class under its own name. Any star import
+    counts, since facts read what a module binds only under the searched names
+    (`star_import`). A module the receiver reads as an attribute of a repository module
+    that may hold another object under its name (`from pkg import models` beside
+    `pkg/__init__.py`'s `from .db import models`) (`unbound_import`; `may_hold`). For a
+    member target, the owner named by a binding the module set did not prove
+    (`_owner_doubt`)."""
     p = f.plan
+    if any(w.id != v.id for w in _reached(f.ff, f.by_scope, scope, v.name)):
+        return SITE, "rebound_name"
     if v.imports and not imported_only(v):
         return SITE, "dynamic_dispatch"
     proven = v.id in f.targets or (v.id in f.owner_vars and v.name == p.place.owner)
@@ -896,7 +927,7 @@ def _rivals(
     p: _Plan,
     path: str,
     ff: FileFacts,
-    by_scope: Mapping[tuple[int, str], tuple[Variable, ...]],
+    by_scope: Bindings,
     targets: frozenset[int],
 ) -> frozenset[int]:
     """The module-scope variables of the old name, other than the target's, that a star
@@ -1093,7 +1124,7 @@ def _fixture_request(f: _File, param: Variable) -> Verdict:
 
 def _member_target(f: _File, i: int, o: Occ) -> Verdict:
     p = f.plan
-    if i in f.decls or o.var in f.targets:
+    if o.var in f.targets:
         return EDIT, p.new
     if o.var >= 0 and _requests(f, f.ff.variables[o.var]):
         return _fixture_request(f, f.ff.variables[o.var])
@@ -1195,10 +1226,8 @@ def _type_root(f: _File, o: Occ, v: Variable | None) -> Variable | None:
 def _visible(f: _File, scope: int, name: str) -> Variable | None:
     """The variable `name` read late from `scope` finds: a binding anywhere in a scope
     the read sees counts."""
-    for s in lookup_chain(f.ff.scopes, scope):
-        if found := f.by_scope.get((s.id, name)):
-            return found[0]
-    return None
+    found = _reached(f.ff, f.by_scope, scope, name)
+    return found[0] if found else None
 
 
 def _other_class(f: _File, cls: Variable, dotted: str) -> bool:

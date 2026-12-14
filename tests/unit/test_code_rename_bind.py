@@ -22,7 +22,7 @@ from server.code.domain.rename.facts import (
 )
 from server.code.domain.rename.index_facts import Def, EdgeHit, Family, IndexFacts
 from server.code.domain.rename.limits import MAX_FOLLOW, MAX_RECEIVER_ROOTS
-from server.code.domain.rename.modules import ModuleSet, module_set, resolver
+from server.code.domain.rename.modules import ModuleSet, Resolver, module_set, resolver
 
 pytest.importorskip("tree_sitter_python")
 
@@ -178,13 +178,10 @@ def _use(source: str) -> dict[int, str]:
         # a type parameter, which the annotations of its def or class read
         ("from pkg.models import Foo\ndef f[Foo](x: Foo) -> Foo: ...\n", {1: "edit"}),
         ("from pkg.models import Foo\nclass C[Foo](list[Foo]): ...\n", {1: "edit"}),
+        ('getattr(m, "Foo")\nprint("Foo")  # Foo\n', {1: "name_in_string", 2: "mention"}),
         (
-            'getattr(m, "Foo")\nglobals()["Foo"]\nprint("Foo")  # Foo\n',
-            {1: "name_in_string", 2: "name_in_string", 3: "mention"},
-        ),
-        (
-            'patch.object(m, "Foo")\nmock.patch.object(m, "Foo")\nvars(m)["Foo"]\n',
-            {1: "name_in_string", 2: "name_in_string", 3: "name_in_string"},
+            'patch.object(m, "Foo")\nmock.patch.object(m, "Foo")\n',
+            {1: "name_in_string", 2: "name_in_string"},
         ),
         ("f(Foo=1)\n@pytest.mark.usefixtures('Foo')\ndef test(): pass\n", {2: "mention"}),
         # patch.multiple's keywords name the attributes it patches
@@ -213,6 +210,25 @@ def _use(source: str) -> dict[int, str]:
             "import pkg.models as pm\nclass C:\n    try:\n        import compat as pm\n"
             "    except ImportError:\n        pass\n    x = pm.Foo()\n",
             {7: "rebound_name"},
+        ),
+        # a binding of the name in a scope the read sees counts wherever it stands: the
+        # loop's next pass reads the class's Foo, or its pm
+        (
+            'from pkg.models import Foo\nclass C:\n    for kind in ("a", "b"):\n'
+            "        handler = Foo\n        Foo = kind\n",
+            {1: "file_not_edited", 4: "rebound_name"},
+        ),
+        (
+            'import pkg.models as pm\nclass C:\n    for kind in ("a", "b"):\n'
+            "        handler = pm.Foo\n        pm = kind\n",
+            {4: "rebound_name"},
+        ),
+        # a class body's `locals()` is the class's namespace: the loop may bind Foo there,
+        # and any code that may bind a name so leaves the whole file to the agent
+        (
+            "from pkg.models import Foo\nclass Registry:\n    for name in HANDLERS:\n"
+            "        locals()[name] = make(name)\n    default = Foo\n",
+            {1: "dynamic_scope", 5: "dynamic_scope"},
         ),
     ],
 )
@@ -979,18 +995,32 @@ def test_a_fixture_methods_requests_are_left_to_check() -> None:
     }
 
 
-def test_a_fixture_named_by_its_decorator_renames_only_its_function() -> None:
+@pytest.mark.parametrize(
+    ("name", "expected"),
+    [
+        # pytest serves it by `name=`, which declares it, and its requests are the agent's
+        (
+            "db",
+            {
+                ("tests/conftest.py", 1): "edit",
+                ("tests/conftest.py", 2): "edit",
+                **{("tests/test_a.py", n): REQUEST for n in (1, 2, 3)},
+            },
+        ),
+        # another `name=` leaves the old name to the function alone
+        ("database", {("tests/conftest.py", 2): "edit", ("tests/test_a.py", 1): "mention"}),
+    ],
+)
+def test_a_fixture_named_by_its_decorator_is_renamed_there(
+    name: str, expected: dict[tuple[str, int], str]
+) -> None:
     files = {
-        "tests/conftest.py": '@pytest.fixture(name="db")\ndef db():\n    return 1\n',
+        "tests/conftest.py": f'@pytest.fixture(name="{name}")\ndef db():\n    return 1\n',
         "tests/test_a.py": "@pytest.mark.usefixtures('db')\ndef test_a(db):\n    assert db\n",
     }
     labels, found = _run(files, _ix(FIXTURE, edges_at={("tests/test_a.py", 2): (FX_EDGE,)}))
-    assert not found.fixture  # its requests name it by `name=`, which stays
-    assert labels == {
-        ("tests/conftest.py", 1): "mention",
-        ("tests/conftest.py", 2): "edit",
-        ("tests/test_a.py", 1): "mention",
-    }
+    assert found.fixture is (name == "db")
+    assert labels == expected
 
 
 OWNER = Def("pkg.models::Owner", "Owner", "class", "pkg/models.py", 1, 9, ("own",))
@@ -1409,11 +1439,25 @@ def test_a_subclass_with_another_base_beyond_the_parse_leaves_the_familys_receiv
     }
 
 
+def _foreign(
+    ix: IndexFacts, facts: Mapping[str, FileFacts], resolve: Resolver
+) -> dict[tuple[str, int], tuple[str, ...]]:
+    """`foreign_bases`, with the module set of the owner's class statements."""
+    assert ix.family is not None
+    owner = ix.family.owner
+    decls = {
+        (owner.path, s.owner_decl)
+        for s in facts[owner.path].scopes
+        if (s.kind, s.owner) == ("class", owner.name)
+    }
+    return foreign_bases(ix, facts, resolve, module_set(owner.name, decls, facts, resolve))
+
+
 def test_the_bases_of_a_subclass_the_facts_do_not_read_may_be_any_class() -> None:
     ix = _ix(SAVE, family=Family(OWNER, (MID, LEAF, SQL_REPO), (), (), (), (), True))
     resolve = resolver({}, {}, frozenset())
     searched = _parse({"pkg/models.py": MIXED_MODELS}, ("save", "Bar", "Owner", "Mid", "Leaf"))
-    assert foreign_bases(ix, searched, resolve) == {
+    assert _foreign(ix, searched, resolve) == {
         ("pkg/models.py", 9): ("Mixin",),
         ("pkg/sql.py", 1): ("",),  # not parsed
     }
@@ -1421,19 +1465,21 @@ def test_the_bases_of_a_subclass_the_facts_do_not_read_may_be_any_class() -> Non
     unsearched = _parse({"pkg/models.py": MIXED_MODELS}, ("save", "Bar", "Owner"))
     broken = _parse({"pkg/models.py": f"{MIXED_MODELS}def (:\n"}, searched["pkg/models.py"].names)
     for facts in (unsearched, broken):
-        assert foreign_bases(ix, facts, resolve)[("pkg/models.py", 9)] == ("",)
+        assert _foreign(ix, facts, resolve)[("pkg/models.py", 9)] == ("",)
     # a base the parse cannot name
     source = "class Owner:\n    pass\nclass Sub(Owner, make_base()):\n    pass\n"
     facts = _parse({"pkg/models.py": source}, ("Owner", "Sub"))
     sub = replace(OWNER, qualified_name="pkg.models::Sub", name="Sub", start_line=3)
     family = Family(OWNER, (sub,), (), (), (), (), True)
-    assert foreign_bases(_ix(SAVE, family=family), facts, resolve) == {("pkg/models.py", 3): ("",)}
+    assert _foreign(_ix(SAVE, family=family), facts, resolve) == {("pkg/models.py", 3): ("",)}
 
 
 @pytest.mark.parametrize(
     ("imports", "base", "rebind", "foreign"),
     [
         ("from pkg.models import Owner\n", "Owner", "", ()),
+        # through the package's re-export, which the owner's module set proves
+        ("from pkg import Owner\n", "Owner", "", ()),
         ("import pkg.models as pm\n", "pm.Owner", "", ()),
         ("import pkg.models\n", "pkg.models.Owner", "", ()),
         # another module's class of the name, a free name, and one a star import may bind
@@ -1456,14 +1502,18 @@ def test_a_base_is_a_family_class_only_through_a_binding_of_it(
     user = replace(OWNER, qualified_name="pkg.user::User", name="User", path="pkg/user.py")
     family = Family(OWNER, (replace(user, start_line=line),), (), (), (), (), True)
     files = {
-        "pkg/__init__.py": "",
+        "pkg/__init__.py": "from .models import Owner\n",
         "pkg/models.py": f"class Owner:\n    pass\n{rebind}",
         "pkg/user.py": source,
     }
     facts = _parse(files, ("save", "Bar", "Owner", "User"))
-    resolve = resolver({"pkg/user.py": frozenset({"pkg/models.py"})}, {}, frozenset(files))
+    includes = {
+        "pkg/user.py": frozenset(files) - {"pkg/user.py"},
+        "pkg/__init__.py": frozenset({"pkg/models.py"}),
+    }
+    resolve = resolver(includes, {}, frozenset(files))
     expected = {("pkg/user.py", line): foreign} if foreign else {}
-    assert foreign_bases(_ix(SAVE, family=family), facts, resolve) == expected
+    assert _foreign(_ix(SAVE, family=family), facts, resolve) == expected
 
 
 def test_a_base_named_like_a_family_class_in_another_module_is_another_base() -> None:
@@ -1748,7 +1798,7 @@ def test_a_module_that_rebinds_its_globals_by_a_computed_name_proves_no_binding(
         ("pkg/models.py", 1): "dynamic_scope",
         ("pkg/models.py", 4): "dynamic_scope",
         **{(p, n): "unbound_import" for p, n in [("app/use.py", 1), ("app/use.py", 2)]},
-        **{(p, n): "unbound_import" for p, n in [("app/two.py", 1), ("app/two.py", 3)]},
+        **{(p, n): "dynamic_scope" for p, n in [("app/two.py", 1), ("app/two.py", 3)]},
     }
 
 
@@ -2129,4 +2179,4 @@ def test_a_name_both_a_type_and_a_value_declare_or_a_dynamic_scope_keeps_the_fil
     assert rebound == {1: "rebound_name"}  # line 2 reads the type, another variable
     inner = Scope(1, "function", 0, 0, 0, 2, "f", -1, "", False, True, (), False)
     dynamic = _js([_OCC, replace(_OCC, line=2, role="ref", scope=1)], scopes=(_SCOPE, inner))
-    assert dynamic == {1: "file_not_edited", 2: "dynamic_scope"}
+    assert dynamic == {1: "dynamic_scope", 2: "dynamic_scope"}  # any scope's, the file

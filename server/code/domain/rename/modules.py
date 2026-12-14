@@ -10,9 +10,9 @@ that file defines or re-exports the name: the module set, grown to a fixpoint th
 re-exports and star imports. The set holds a file only when what it exports under the
 name is proven: a star import of a module outside the set may bind any name, since facts
 see neither its `__all__` nor what it sets through `globals()`, and so may the file's own
-`exec` (`binds_unseen`); a binding beside an import or a declaration may leave another
-object. `from pkg import Foo` names the target through `pkg` only: when `pkg/Foo.py` is
-a submodule, it binds that module. Pure.
+`exec` or `setattr` (`binds_unseen`); a binding beside an import or a declaration may
+leave another object. `from pkg import Foo` names the target through `pkg` only: when
+`pkg/Foo.py` is a submodule, it binds that module. Pure.
 
 Python is resolved here; TypeScript and JavaScript add their ladder to `_RESOLVERS`.
 """
@@ -278,7 +278,8 @@ def may_hold(a: ModuleAttr, facts: Mapping[str, FileFacts]) -> bool:
     """Whether the module of `a.path` may hold an object of the attribute's name other
     than its submodule: it was not read cleanly for that name and `__getattr__`, it
     binds either at module scope, or something facts do not read may bind any name
-    there (a star import, `exec`, a write to the dict of its globals)."""
+    there (a star import, or code that may bind a name by a computed one:
+    `Scope.dynamic`)."""
     ff = facts.get(a.path)
     if ff is None or ff.status != "ok" or ff.has_error or not {a.name, GETATTR} <= {*ff.names}:
         return True
@@ -302,8 +303,9 @@ def imported_only(v: Variable) -> bool:
 def binds_unseen(path: str, ff: FileFacts, resolve: Resolver, paths: Set[str]) -> bool:
     """Whether what facts do not read may bind any name at module scope in `path`, after
     the file's own binding of it: a star import of a module outside `paths`, since facts
-    see neither its `__all__` nor what it sets through `globals()`, or the module's own
-    `exec` or write to the dict of its globals (`Scope.dynamic`)."""
+    see neither its `__all__` nor what it sets through `globals()`, or the file's own code
+    that may bind a name by a computed one (`Scope.dynamic`: `exec`, `setattr`,
+    `globals()`)."""
     return ff.scopes[0].dynamic or any(
         resolve(path, s, ff.grammar).path not in paths for s in ff.star_specs
     )

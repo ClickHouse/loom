@@ -105,8 +105,7 @@ _OTHER_TYPES = frozenset(
     " delete_statement global_statement nonlocal_statement type generic_type"
     " type_parameter constrained_type splat_type binary_operator none splat_pattern"
     " dictionary_splat_pattern comment dictionary_splat case_pattern"
-    " keyword_pattern future_import_statement pair conditional_expression"
-    " comparison_operator".split()
+    " keyword_pattern future_import_statement pair conditional_expression".split()
 )
 NODE_TYPES = IDENT_TYPES.union(
     SCOPE_KINDS,
@@ -137,12 +136,14 @@ _TYPE_MAKERS = frozenset(
     " ParamSpec TypeVarTuple TypeAliasType make_dataclass make_class create_model".split()
 )
 _STAR = re.compile(rb"\bimport\s*\*")
-# What may bind a module's names by computed ones (`_rebinds_globals`): a call of `exec`
-# or `eval` (a walrus binds), or of what returns the dict of its globals, and the module
-# looked up by its own name (`sys.modules[__name__]`).
-_REBINDERS = re.compile(rb"\b(exec|eval|globals|vars|locals)\s*\(|\bmodules\s*\[\s*(__name__)\s*\]")
-_DICT_READS = frozenset({"get", "keys", "items", "values", "copy"})  # methods that only read
-TOKENS = frozenset({"in", "not in"})  # the anonymous nodes the rules read
+# What may bind a name by a computed one anywhere in a file (`_dynamic`): a call of `exec`
+# or `eval` (a walrus binds), of `setattr`, or of what returns a namespace's dict; a use
+# of an object's `__dict__`; and the module looked up by its own name
+# (`sys.modules[__name__]`).
+_DYNAMIC = re.compile(
+    rb"\b(exec|eval|globals|vars|locals|setattr)\s*\(|\b(__dict__)\b"
+    rb"|\bmodules\s*\[\s*(__name__)\s*\]"
+)
 
 
 def _is(parent: Any, field: str, node: Any) -> bool:
@@ -223,9 +224,9 @@ def _runs_in(
 def scope_info(node: Any, source: bytes) -> ScopeInfo:
     """What a scope node says about its scope: its kind, a class's name and bases (a
     `*bases` splat as written), a function's name, method receiver and fixture mark, and
-    whether the module's code binds names no token shows (`_rebinds_globals`)."""
+    for the module, whether the file's code may bind names no token shows (`_dynamic`)."""
     if node.type == "module":
-        return ScopeInfo("module", dynamic=_rebinds_globals(node, source))
+        return ScopeInfo("module", dynamic=_dynamic(node, source))
     if node.type == "class_definition":
         supers = node.child_by_field_name("superclasses")
         bases = tuple(
@@ -246,45 +247,27 @@ def scope_info(node: Any, source: bytes) -> ScopeInfo:
     return ScopeInfo("annotation" if node.type == "type_parameter" else SCOPE_KINDS[node.type])
 
 
-def _rebinds_globals(module: Any, source: bytes) -> bool:
-    """Whether the module's code may bind any of its names by a computed name: it calls
-    `exec` or `eval`, looks itself up by name (`sys.modules[__name__]`), or uses the dict
-    of its globals other than to read it (`_read_only`), which `globals()` returns, and
-    `vars()` and `locals()` too in the module's own body. Code the dict is handed to may
-    write it."""
-    for m in _REBINDERS.finditer(source):
-        group = 1 if m[1] else 2
+def _dynamic(module: Any, source: bytes) -> bool:
+    """Whether the file's code may bind a name by a computed one anywhere: it calls
+    `exec`, `eval`, `setattr`, `globals`, `vars` or `locals`, uses an object's `__dict__`,
+    or looks its module up by name (`sys.modules[__name__]`). A read of a namespace's dict
+    counts too: code it is handed to may write it, and a class body's `locals()` is the
+    class's own namespace."""
+    for m in _DYNAMIC.finditer(source):
+        group = m.lastindex or 0  # the one alternative that matched
         name = module.descendant_for_byte_range(m.start(group), m.end(group))
-        use = name.parent if name is not None and name.type == "identifier" else None
-        if group == 2:
-            if use is not None and use.type == "subscript" and _is(use, "subscript", name):
-                return True
+        if name is None or name.type != "identifier":
             continue  # in a string or a comment
-        if use is None or use.type != "call" or not _is(use, "function", name):
-            continue  # in a string or a comment, or an attribute (`job.exec(...)`)
-        if m[1] in (b"exec", b"eval"):
-            return True
-        args = use.child_by_field_name("arguments")
-        at_module = m[1] == b"globals" or enclosing(use) is None
-        if not args.named_child_count and at_module and not _read_only(use, source):
+        use = name.parent
+        if group == 1:  # a call, not a method of that name (`job.exec(...)`)
+            hit = use.type == "call" and _is(use, "function", name)
+        elif group == 2:  # `__dict__`, read or written
+            hit = True
+        else:  # `__name__` as the key of `modules[...]`
+            hit = use.type == "subscript" and _is(use, "subscript", name)
+        if hit:
             return True
     return False
-
-
-def _read_only(value: Any, source: bytes) -> bool:
-    """Whether the dict `value` evaluates to is only read: a call of a method that only
-    reads (`.get(...)`), a subscript of it as a load, or what `in` tests or a loop
-    iterates."""
-    use, holder = value.parent, value.parent.parent
-    if use.type == "attribute" and _is(use, "object", value):
-        method = node_text(use.child_by_field_name("attribute"), source)
-        return method in _DICT_READS and holder.type == "call" and _is(holder, "function", use)
-    if use.type == "subscript" and _is(use, "value", value):
-        return _target_role(use)[0] == "ref"  # not assigned, deleted or a loop's target
-    if use.type in ("for_statement", "for_in_clause"):
-        return _is(use, "right", value)
-    op = value.prev_sibling
-    return use.type == "comparison_operator" and op is not None and op.type in TOKENS
 
 
 def _decorators(fn: Any) -> list[Any]:
@@ -656,17 +639,20 @@ def _fixture(fn: Any, source: bytes) -> Any:
     return None
 
 
-def _fixture_name(fn: Any, source: bytes) -> str:
-    """The `name=` a pytest fixture decorator gives the function's requests, else ''."""
+def _fixture_name(fn: Any, source: bytes) -> Any:
+    """The node of the name a pytest fixture decorator's `name=` string gives the
+    function's requests: the string's one part, which an interpolation or an empty string
+    lacks; None without one."""
     call = _fixture(fn, source)
     if call is None or call.type != "call":
-        return ""
+        return None
     for arg in call.child_by_field_name("arguments").named_children:
         value = arg.child_by_field_name("value")
         if arg.type == "keyword_argument" and value is not None and value.type == "string":
             if node_text(arg.child_by_field_name("name"), source) == "name":
-                return _string_content(value, source)
-    return ""
+                parts = value.named_children[1:-1]  # between its start and its end
+                return parts[0] if [p.type for p in parts] == ["string_content"] else None
+    return None
 
 
 # ---------------------------------------------------------------------------- literals

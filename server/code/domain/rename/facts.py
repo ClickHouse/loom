@@ -69,12 +69,14 @@ class Scope:
     owner_decl: int  # Occ index of the owner's name token; -1 when it is no searched name
     receiver: str  # a method's first parameter ('self', 'cls'); '' otherwise
     arrow: bool  # JS arrow function: `this` passes through
-    # names bound by computed ones: JS `with` or a direct `eval(` inside; a Python module
-    # whose code calls `exec` or writes the dict of its globals
+    # names bound by computed ones: JS `with` or a direct `eval(` inside; the module of a
+    # Python file whose code may bind any name so (`py_scopes._dynamic`). Either makes
+    # every occurrence in its file a site.
     dynamic: bool
     bases: tuple[str, ...]  # class scopes: the bases as written
     fixture: bool  # Python: a function a pytest fixture decorator marks
     fixture_name: str = ""  # its decorator's `name=`, '' without one
+    fixture_decl: int = -1  # Occ index of that `name=` text; -1 when it is no searched name
 
 
 class Import(NamedTuple):
@@ -171,7 +173,7 @@ class ScopeInfo(NamedTuple):
     dynamic: bool = False  # as `Scope.dynamic`
     bases: tuple[str, ...] = ()  # a class's bases as written
     fixture: bool = False  # Python: a function a pytest fixture decorator marks
-    fixture_name: str = ""  # its decorator's `name=`
+    fixture_name: Any = None  # the node of the text of its decorator's `name=` string
 
 
 class TextMatch(NamedTuple):
@@ -368,9 +370,9 @@ class _Walk:
     ) -> FileFacts:
         """The file's facts; `unread` holds the roots whose bindings were not read."""
         raws = sorted(self.raws, key=lambda r: r.b0)
-        decl_at = {r.b0: i for i, r in enumerate(raws) if r.kind is not None}
+        occ_at = {r.b0: i for i, r in enumerate(raws)}
         scopes = tuple(
-            self._scope_row(i, node, parent, decl_at)
+            self._scope_row(i, node, parent, occ_at)
             for i, (node, parent) in enumerate(self._scopes)
         )
         binds = self._bindings(raws, scopes)
@@ -439,9 +441,10 @@ class _Walk:
             line_text=_line_text(self.source, newlines, sorted({o.line for o in occs})),
         )
 
-    def _scope_row(self, i: int, node: Any, parent: int, decl_at: Mapping[int, int]) -> Scope:
+    def _scope_row(self, i: int, node: Any, parent: int, occ_at: Mapping[int, int]) -> Scope:
+        """Scope `i`; `occ_at` maps an occurrence's first byte to its index."""
         info = self.lang.scope_info(node, self.source)
-        owner = info.owner
+        owner, named = info.owner, info.fixture_name
         return Scope(
             id=i,
             kind=info.kind,
@@ -450,13 +453,14 @@ class _Walk:
             end_byte=node.end_byte,
             line=node.start_point[0] + 1,
             owner="" if owner is None else node_text(owner, self.source),
-            owner_decl=-1 if owner is None else decl_at.get(owner.start_byte, -1),
+            owner_decl=-1 if owner is None else occ_at.get(owner.start_byte, -1),
             receiver=info.receiver,
             arrow=info.arrow,
             dynamic=info.dynamic,
             bases=info.bases,
             fixture=info.fixture,
-            fixture_name=info.fixture_name,
+            fixture_name="" if named is None else node_text(named, self.source),
+            fixture_decl=-1 if named is None else occ_at.get(named.start_byte, -1),
         )
 
     def _bindings(
@@ -623,6 +627,10 @@ def function_of(ff: FileFacts, scope: int) -> Scope | None:
     """The innermost def or lambda around `scope`, `scope` included; None at module or
     class level."""
     return next((s for s in chain(ff.scopes, scope) if s.kind == "function"), None)
+
+
+# (scope, name) -> the variables bound there (`variables_by_scope`)
+Bindings = Mapping[tuple[int, str], tuple[Variable, ...]]
 
 
 def variables_by_scope(ff: FileFacts) -> dict[tuple[int, str], tuple[Variable, ...]]:

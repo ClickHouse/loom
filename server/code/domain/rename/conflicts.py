@@ -13,6 +13,7 @@ from server.code.domain.index.test_conventions import is_test_unit_path
 from server.code.domain.rename.bind import Placement, Sites
 from server.code.domain.rename.facts import (
     RESOLVED,
+    Bindings,
     FileFacts,
     Scope,
     Variable,
@@ -24,8 +25,6 @@ from server.code.domain.rename.facts import (
 from server.code.domain.rename.index_facts import IndexFacts
 from server.code.domain.rename.limits import MAX_CONFLICTS
 from server.code.domain.rename.modules import ModuleSet
-
-Bindings = Mapping[tuple[int, str], tuple[Variable, ...]]
 
 
 def shadowing(
