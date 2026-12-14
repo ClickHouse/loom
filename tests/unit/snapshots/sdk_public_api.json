@@ -3372,7 +3372,9 @@
           "tags_none",
           "stale",
           "repo",
-          "mine"
+          "mine",
+          "holds_hidden_text",
+          "hidden_not_checked"
         ],
         "outline": [
           "source_uri",

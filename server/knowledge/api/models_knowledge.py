@@ -1243,6 +1243,12 @@ class KnowledgeListInput(BaseModel):
     # Only documents you are responsible for, as stewardship.list's `mine` means it.
     # Default off.
     mine: bool = False
+    # Only documents holding text their original hid (white text, hidden runs, invisible PDF
+    # text): the Library's Holds hidden text. Not with `delimiter`. Default off.
+    holds_hidden_text: bool = False
+    # Only DOCX, HTML and PDF documents whose latest extraction did not check for hidden
+    # text (loom docs recheck-hidden reads it). Not with `delimiter`. Default off.
+    hidden_not_checked: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
 
 
 class _KnowledgeListEntry(ProjectedRow):
@@ -1292,6 +1298,16 @@ class _KnowledgeListEntry(ProjectedRow):
     # degradation notes).
     steward: str | None = None
     responsible: str | None = None
+    # Hidden text
+    # Whether the latest extraction checked the text for passages the original hid; null
+    # for text no extraction checks (written to Loom, mirrored Markdown).
+    hidden_checked: bool | None = None
+    # The text holds a passage the original hid (a detected reason).
+    holds_hidden_text: bool = False
+    # A hidden passage arrived since a person last chose which ones agents read.
+    hidden_new_since_review: bool = False
+    # The person who last chose which hidden passages agents read; '' for nobody.
+    hidden_reviewed_by: str = ""
 
 
 class DirectoryPrefix(BaseModel):
@@ -1484,10 +1500,20 @@ class KnowledgeUpdateMetadataInput(BaseModel):
     # The client the person confirms through; over MCP the channel recorded is `mcp`.
     client_channel: ClientChannelIn = Field(default="http", json_schema_extra=MCP_HIDDEN)
 
+    # --- hidden text ---
+
+    # Hidden passages every reader is served, still labelled: passage hashes from
+    # knowledge.get include_hidden's hidden_passages, or "all_current" for every passage
+    # the document holds now; [] serves none again. A person only, never over MCP. None
+    # leaves it.
+    hidden_visible: list[str] | Literal["all_current"] | None = Field(
+        default=None, json_schema_extra=MCP_HIDDEN
+    )
+
 
 class KnowledgeUpdateMetadataOutput(_DocumentWriteAnswer):
-    # True when the title, description, tags or automatic-anchor switch changed; a
-    # reindex's rewrite shows in chunks_reindexed.
+    # True when the title, description, tags, automatic-anchor switch or the hidden
+    # passages served changed; a reindex's rewrite shows in chunks_reindexed.
     updated: bool
     # Echo the post-update state so the client doesn't need to refetch.
     title: str = ""
@@ -1508,6 +1534,8 @@ class KnowledgeUpdateMetadataOutput(_DocumentWriteAnswer):
     # On a confirm conflict: which section changed again and what to read before
     # confirming it; '' otherwise.
     note: str = ""
+    # The hidden passages served after the call, when it set `hidden_visible`; else null.
+    hidden_visible: list[str] | None = None
 
 
 class KnowledgeBulkDeleteInput(BaseModel):
@@ -1645,8 +1673,9 @@ class KnowledgeIngestInput(BaseModel):
 
     org: str
     namespace: str
-    # The `upload_id` POST /v1/knowledge.upload returned for the file.
-    upload_id: str
+    # The `upload_id` POST /v1/knowledge.upload returned for the file; '' with
+    # `recheck_hidden`.
+    upload_id: str = ""
     # The document's stable identifier in the namespace; a later ingest of the same
     # source_uri publishes its next revision.
     source_uri: str
@@ -1678,6 +1707,10 @@ class KnowledgeIngestInput(BaseModel):
     session_id: str = Field(default="", max_length=256)
     # `derived`, `external` or `imported` when the content is not the writer's own.
     source_class: str | None = None
+    # Re-extract this live document from its stored original to check it for hidden text, in
+    # place of an upload: nothing is published when the extracted text differs from the live
+    # revision (the job fails `text_changed`). Writer role; for loom docs recheck-hidden.
+    recheck_hidden: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
 
 
 class KnowledgeIngestOutput(BaseModel):

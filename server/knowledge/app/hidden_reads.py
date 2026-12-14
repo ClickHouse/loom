@@ -11,29 +11,41 @@ head's a write of the same text keeps.
 from __future__ import annotations
 
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 
 from server.knowledge.domain import hidden_text
 from server.observability import metrics
 
 
-def served(content: str, hidden_json: str, *, op: str, include: bool = False) -> hidden_text.Served:
+def served(
+    content: str,
+    hidden_json: str,
+    visible: Collection[str],
+    *,
+    op: str,
+    include: bool = False,
+) -> hidden_text.Served:
     """`hidden_text.served` for one read of `op`, counted."""
-    s = hidden_text.served(content, hidden_json, include=include)
+    s = hidden_text.served(content, hidden_json, visible, include=include)
     if s.stale or (include and s.passages):
         metrics.record_hidden_read(op=op, stale=s.stale)
     return s
 
 
-def served_slice(body: str, hidden_json: str, *, offset: int, op: str) -> hidden_text.Served:
+def served_slice(
+    body: str, hidden_json: str, visible: Collection[str], *, offset: int, op: str
+) -> hidden_text.Served:
     """`hidden_text.served_slice` for one read of `op`, its stale spans counted."""
-    s = hidden_text.served_slice(body, hidden_json, offset=offset)
+    s = hidden_text.served_slice(body, hidden_json, visible, offset=offset)
     if s.stale:
         metrics.record_hidden_read(op=op, stale=True)
     return s
 
 
-def count_marked(spans: Sequence[hidden_text.HiddenSpan]) -> None:
-    """Count the hidden passages one write stored as its caller marked them."""
+def count_marked(spans: Sequence[hidden_text.HiddenSpan], visible: Collection[str] = ()) -> None:
+    """Count the hidden passages one write stored as its caller marked them; one a person
+    shows (`visible`) is not excluded."""
     if spans:
-        metrics.record_hidden_marked(Counter((s.reason, hidden_text.excluded(s)) for s in spans))
+        metrics.record_hidden_marked(
+            Counter((s.reason, hidden_text.excluded(s, visible)) for s in spans)
+        )
