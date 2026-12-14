@@ -303,20 +303,20 @@ def test_strings_name_the_name_by_where_they_stand() -> None:
         'class C:\n    __slots__ = ("Foo",)\n',
         "Foo",
     )
-    rows = [(o.line, o.role, o.call_name, o.spec, o.mark_line) for o in ff.occs]
+    rows = [(o.line, o.role, o.call_name, o.spec) for o in ff.occs]
     assert rows == [
-        (1, "all_entry", "", "", 0),
-        (2, "string_dotted", "patch", "pkg.models", 0),
-        (3, "string_annotation", "", "Foo", 0),
-        (3, "string_annotation", "", "list[Foo]", 0),
-        (4, "string_exact", "getattr", "", 0),
-        (4, "string_exact", "globals", "", 0),
-        (5, "fixture_mark", "pytest.mark.usefixtures", "", 6),  # the line of the test it marks
-        (7, "fixture_mark", "pytest.mark.usefixtures", "", 0),
-        (8, "ref", "", "", 0),  # an f-string's interpolation is code
-        (8, "string", "", "", 0),
-        (8, "comment", "", "", 0),
-        (10, "string_exact", "__slots__", "", 0),  # a class body's list of its attributes
+        (1, "all_entry", "", ""),
+        (2, "string_dotted", "patch", "pkg.models"),
+        (3, "string_annotation", "", "Foo"),
+        (3, "string_annotation", "", "list[Foo]"),
+        (4, "string_exact", "getattr", ""),
+        (4, "string_exact", "globals", ""),
+        (5, "fixture_mark", "pytest.mark.usefixtures", ""),
+        (7, "fixture_mark", "pytest.mark.usefixtures", ""),
+        (8, "ref", "", ""),  # an f-string's interpolation is code
+        (8, "string", "", ""),
+        (8, "comment", "", ""),
+        (10, "string_exact", "__slots__", ""),  # a class body's list of its attributes
     ]
 
 
@@ -373,12 +373,6 @@ def test_a_dotted_string_holds_the_path_before_the_segment_the_name_is() -> None
         (3, 9, "string_dotted", "pkg"),
         (3, 13, "string_dotted", "pkg.Foo"),
     ]
-
-
-def test_a_fixture_mark_on_a_definition_that_does_not_parse_has_no_line() -> None:
-    ff = _facts('@pytest.mark.usefixtures("db")\nclass (:\n', "db")
-    assert ff.has_error
-    assert [(o.role, o.mark_line) for o in ff.occs] == [("fixture_mark", 0)]
 
 
 def test_a_future_feature_is_no_read_of_a_name() -> None:
@@ -592,64 +586,6 @@ def test_a_function_a_fixture_decorator_marks_has_its_scope_marked() -> None:
     )
     marked = {s.owner: s.fixture for s in ff.scopes if s.owner}
     assert marked == {"a": True, "b": True, "c": False, "d": False, "e": False}
-
-
-def test_a_scope_holds_the_names_its_parametrize_marks_give_values() -> None:
-    ff = _facts(
-        'pytestmark = [pytest.mark.slow, pytest.mark.parametrize("m", [1])]\n'
-        '@pytest.mark.parametrize(("a", "db"), [(1, 2)])\n'
-        '@pytest.mark.parametrize("b, c", [(1, 2)])\n'
-        "def t1(a, b, c, db): pass\n"
-        '@pytest.mark.parametrize("x", [1], indirect=True)\n'
-        "def t2(x, db): pass\n"
-        "@pytest.mark.parametrize(NAMES, VALUES)\n"
-        "def t3(db): pass\n"
-        '@pytest.mark.parametrize(["k"], [1])\n'
-        "class TestA:\n"
-        '    pytestmark = pytest.mark.parametrize(argnames="j", argvalues=[1])\n'
-        "    def t4(self, db): pass\n",
-        "db",
-    )
-    # '' is any name: `indirect=` hands values to a fixture, and NAMES is unread
-    assert {s.owner or s.kind: s.parametrized for s in ff.scopes} == {
-        "module": {"m"},
-        "t1": {"a", "db", "b", "c"},
-        "t2": {""},
-        "t3": {""},
-        "TestA": {"k", "j"},
-        "t4": set(),
-    }
-
-
-@pytest.mark.parametrize(
-    ("source", "expected"),
-    [
-        ("@sqlite_only\ndef t(db): pass\n", {"t": {""}}),  # a name bound to any mark
-        ("@marks.sqlite\ndef t(db): pass\n", {"t": {""}}),
-        ('@pytest.mark.parametrize(f"{N}", [1])\ndef t(db): pass\n', {"t": {""}}),
-        ("@pytest.fixture\n@pytest.mark.slow\ndef t(db): pass\n", {}),
-        ("pytestmark = MARKS\ndef t(db): pass\n", {"module": {""}}),
-        ("pytestmark = [*MARKS]\ndef t(db): pass\n", {"module": {""}}),
-        ("pytestmark.extend(MARKS)\ndef t(db): pass\n", {"module": {""}}),
-        ('pytestmark += [pytest.mark.parametrize("m", [1])]\ndef t(db): pass\n', {"module": {"m"}}),
-        (
-            'try:\n    pytestmark = pytest.mark.parametrize("m", [1])\nexcept E:\n    pass\n'
-            "def t(db): pass\n",
-            {"module": {"m"}},
-        ),
-        (
-            'class TestA:\n    if X:\n        pytestmark = pytest.mark.parametrize("k", [1])\n'
-            "    def t(self, db): pass\n",
-            {"TestA": {"k"}},
-        ),
-    ],
-)
-def test_a_mark_the_parse_cannot_see_through_may_name_any_parameter(
-    source: str, expected: dict[str, set[str]]
-) -> None:
-    ff = _facts(source, "db")
-    found = {s.owner or s.kind: s.parametrized for s in ff.scopes}
-    assert {k: v for k, v in found.items() if v} == expected
 
 
 @pytest.mark.parametrize(

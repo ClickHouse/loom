@@ -75,10 +75,6 @@ class Scope:
     bases: tuple[str, ...]  # class scopes: the bases as written
     fixture: bool  # Python: a function a pytest fixture decorator marks
     fixture_name: str = ""  # its decorator's `name=`, '' without one
-    # Python: the names the pytest `parametrize` marks of a def, of a class, or of a class
-    # or module body's `pytestmark` give values; '' for any name (`indirect=`, argnames
-    # or a mark the parse cannot read)
-    parametrized: frozenset[str] = frozenset()
 
 
 class Import(NamedTuple):
@@ -126,9 +122,6 @@ class Occ:
     # the whole annotation; type_name (the first argument of `namedtuple(...)` and other
     # calls that make a type): the name the call's value is assigned to, or ''
     spec: str
-    # fixture_mark: the line of the function it decorates; 0 on a class or in a module's
-    # `pytestmark`
-    mark_line: int
     # the other values `var`, or a member's `receiver_var`, may take: in an annotation, its
     # answer by position, which an eager evaluation reads, when its late one differs; and
     # past a class or module binding that may leave the name unbound
@@ -179,7 +172,6 @@ class ScopeInfo(NamedTuple):
     bases: tuple[str, ...] = ()  # a class's bases as written
     fixture: bool = False  # Python: a function a pytest fixture decorator marks
     fixture_name: str = ""  # its decorator's `name=`
-    parametrized: frozenset[str] = frozenset()  # as `Scope.parametrized`
 
 
 class TextMatch(NamedTuple):
@@ -189,7 +181,6 @@ class TextMatch(NamedTuple):
     role: Role
     call_name: str = ""
     spec: str = ""
-    mark_line: int = 0
 
 
 class Language(Protocol):
@@ -247,7 +238,6 @@ class _Raw:
     call: bool = False
     call_name: str = ""
     spec: str = ""
-    mark_line: int = 0
     binding: Binding = Binding()
     # a binding token: the byte from which a read in its class or module body sees it
     bound_at: int = 0
@@ -343,7 +333,6 @@ class _Walk:
                         self._scope_of(node),
                         call_name=m.call_name,
                         spec=m.spec,
-                        mark_line=m.mark_line,
                     )
                 )
 
@@ -467,7 +456,6 @@ class _Walk:
             bases=info.bases,
             fixture=info.fixture,
             fixture_name=info.fixture_name,
-            parametrized=info.parametrized,
         )
 
     def _bindings(
@@ -564,7 +552,6 @@ def _occ(
         call=r.call,
         call_name=r.call_name,
         spec=r.spec,
-        mark_line=r.mark_line,
         also=also,
     )
 

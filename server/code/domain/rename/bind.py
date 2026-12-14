@@ -46,7 +46,6 @@ from server.code.domain.rename.facts import (
     variables_by_scope,
 )
 from server.code.domain.rename.index_facts import CALL_EDGE_KINDS, Def, IndexFacts, strong
-from server.code.domain.rename.limits import MAX_SAME_NAME_DEFS
 from server.code.domain.rename.modules import (
     ModuleSet,
     Resolver,
@@ -89,14 +88,14 @@ _ATTR_LOOKUPS = frozenset(
         "__dict__",
     }
 )
-# ... and what reads a module, a fixture or a global by name.
-_NAME_LOOKUPS = _ATTR_LOOKUPS | {
-    "import_module",
-    "__import__",
-    "getfixturevalue",
-    "globals",
-    "locals",
-}
+# ... and what reads a module or a global by name.
+_NAME_LOOKUPS = _ATTR_LOOKUPS | {"import_module", "__import__", "globals", "locals"}
+# Callees, by their last segment, whose string argument names a fixture as a request
+# does: a lookup (`request.getfixturevalue("db")`) and a parametrize call, whose
+# argnames (`pytest.mark.parametrize`, `metafunc.parametrize`, pytest-cases'
+# `parametrize_with_cases`) override the fixture of the name or, with `indirect=`,
+# request it.
+_FIXTURE_LOOKUPS = frozenset({"getfixturevalue", "parametrize", "parametrize_with_cases"})
 # Bases every class may have that define no member a rename could collide with.
 BASE_ALLOWLIST = frozenset(
     {"object", "ABC", "abc.ABC", "Generic", "typing.Generic", "Protocol", "typing.Protocol"}
@@ -114,7 +113,6 @@ _TEXT_ROLES = _MENTION_ROLES | {
     "all_entry",
     "fixture_mark",
 }
-_FIXTURE_EDGE = 0.8  # own module or a conftest on the way up: pytest's nearest fixture
 _SUPER_ARGS = re.compile(r"super\(\s*(\w+)\s*,\s*(\w+)\s*\)")  # super(C, self)
 _TARGET_SCOPE: dict[str, TargetScope] = {"module": "module", "class": "member", "object": "member"}
 _LINE = attrgetter("line")
@@ -124,6 +122,7 @@ EDIT, SITE, MENTION, OTHER = "edit", "site", "mention", "other"
 Verdict = tuple[str, str]
 _OTHER: Verdict = (OTHER, "")
 _MENTION: Verdict = (MENTION, "")
+_REQUEST: Verdict = (SITE, "fixture_request")
 _FIRST = (EDIT, SITE, OTHER)  # of two readings of one occurrence, the one that counts
 
 
@@ -140,7 +139,9 @@ class Placement:
     owner_scopes: frozenset[tuple[str, int]]  # member: (path, scope id) of the owner's body
     # member: (path, occ index) of the owner's name in its class statements
     owner_decls: frozenset[tuple[str, int]]
-    fixture_name: str  # a fixture declared with `name=`: the name its requests use
+    # pytest requests it by its old name: a function a fixture decorator marks, to the
+    # index (`pytest.fixture`) or to its facts (`pytest_asyncio.fixture`), without `name=`
+    fixture: bool
 
 
 class Unresolved(NamedTuple):
@@ -156,8 +157,7 @@ class Sites:
     edits: dict[str, list[Edit]] = field(default_factory=dict)  # path -> edits by position
     unresolved: list[Unresolved] = field(default_factory=list)
     mentions: list[tuple[str, int]] = field(default_factory=list)
-    # path -> the variables a file that keeps its edits renames: the target's, and the
-    # parameters that request a fixture target
+    # path -> the variables a file that keeps its edits renames
     targets: dict[str, frozenset[int]] = field(default_factory=dict)
     # a member target: the last names of the bases besides the family's classes that a
     # family subclass may reach the member through, '' for one that may be any class
@@ -214,7 +214,8 @@ def place(ix: IndexFacts, facts: Mapping[str, FileFacts]) -> Placement | None:
     path, scope = min(scopes)
     target_scope = _target_scope(facts[path], scope)
     member = target_scope == "member"
-    named = (s.fixture_name for p, i in decls for s in facts[p].scopes if s.owner_decl == i)
+    defs = [s for p, i in decls for s in facts[p].scopes if s.owner_decl == i]
+    fixture = head.kind == "fixture" or any(s.fixture for s in defs)
     owner_decls = {(p, facts[p].scopes[s].owner_decl) for p, s in scopes} if member else set()
     return Placement(
         scope=target_scope,
@@ -225,7 +226,7 @@ def place(ix: IndexFacts, facts: Mapping[str, FileFacts]) -> Placement | None:
         variables=frozenset(variables),
         owner_scopes=frozenset(scopes) if member else frozenset(),
         owner_decls=frozenset((p, i) for p, i in owner_decls if i >= 0),
-        fixture_name=next((n for n in named if n), ""),
+        fixture=fixture and not any(s.fixture_name for s in defs),
     )
 
 
@@ -249,8 +250,6 @@ class _Plan:
     mixed: bool
     # the family defines the member elsewhere too: an override or an overridden member
     overridden: bool
-    # a fixture target is the only fixture of its name the index knows (`_sole_fixture`)
-    sole_fixture: bool
     # (path, class) of each class outside the family that defines the old name
     other_owners: frozenset[tuple[str, str]]
 
@@ -298,7 +297,6 @@ def bind(
     classes = (ix.family.owner, *ix.family.subclasses) if ix.family is not None else ()
     mixed = foreign_bases(ix, facts, resolve)
     incomplete = ix.family is not None and not ix.family.complete
-    target_ids = ix.target_ids()
     plan = _Plan(
         place=place,
         ix=ix,
@@ -306,13 +304,12 @@ def bind(
         modules=modules,
         resolve=resolve,
         new=new,
-        target_ids=target_ids,
+        target_ids=ix.target_ids(),
         other_ids=ix.other_ids(),
         def_paths=frozenset(p for p, _ in place.decls),
         family=frozenset((d.path, d.start_line, d.name) for d in classes),
         mixed=bool(mixed) or incomplete,
         overridden=ix.family is not None and bool(ix.family.overriders or ix.family.overridden),
-        sole_fixture=_sole_fixture(place, ix, facts, target_ids),
         other_owners=_other_owners(ix, facts, classes),
     )
     # Only a module target is imported; a nested one is named in its own file alone.
@@ -353,44 +350,6 @@ def bind(
     mixins = {b for bases in mixed.values() for b in bases}
     sites.mixins = frozenset(mixins | {""} if incomplete else mixins)
     return sites
-
-
-def _sole_fixture(
-    place: Placement, ix: IndexFacts, facts: Mapping[str, FileFacts], target_ids: frozenset[str]
-) -> bool:
-    """Whether a fixture target is the only fixture of its name the index and the facts
-    know, at module scope, with no definition of the name past the census cap
-    (`MAX_SAME_NAME_DEFS`): no other fixture the repository defines may answer a request
-    of the name. The facts hold every file with the name, so they read the fixtures the
-    index names otherwise (`named_fixtures`). pytest's conftest and class visibility is
-    not modelled: any other fixture of the name, or a fixture method, leaves every
-    request to the agent."""
-    return (
-        place.kind == "fixture"
-        and place.scope == "module"
-        and len(ix.same_name) < MAX_SAME_NAME_DEFS
-        and all(d.kind != "fixture" or not target_ids.isdisjoint(d.ids) for d in ix.same_name)
-        and all(
-            (path, i) in place.decls
-            for path, ff in facts.items()
-            for _, i in named_fixtures(ff, place.old)
-        )
-    )
-
-
-def named_fixtures(ff: FileFacts, name: str) -> list[tuple[int, int]]:
-    """(line, occ index) of each fixture `ff` serves as `name` that the index may name
-    otherwise, since it reads `pytest.fixture` alone and names a fixture by its
-    function: a def of the name any fixture decorator marks (`pytest_asyncio.fixture`,
-    a function to the index), at its name token, and a string that is the name in a
-    fixture decorator's call (`fixture(name="db")`)."""
-    out = [(s.line, s.owner_decl) for s in ff.scopes if s.fixture and s.owner == name]
-    out += [
-        (o.line, i)
-        for i, o in enumerate(ff.occs)
-        if o.name == name and o.role == "string_exact" and o.call_name.endswith("fixture")
-    ]
-    return out
 
 
 def _other_owners(
@@ -656,12 +615,12 @@ def certain(f: _File, i: int, o: Occ) -> Verdict | None:
     supplies, and facts see neither the `__all__` nor the `globals()` of the module it
     names (`star_import`); a string annotation at module scope, where a type checker
     and `typing.get_type_hints` read one binding (`annotation_string`); no other binding
-    of its variable (`_binding_doubt`); a fixture request only the target can answer
-    (`_request_doubt`); no strong edge into another definition alone (`_cross_checked`);
-    a proven receiver (`_receiver_doubt`); and a string through the definition's own
-    module (`_string_doubt`). The module set proves imports, re-exports and module
-    receivers: it holds a file only when what the file exports under the name is the
-    target's."""
+    of its variable (`_binding_doubt`); no strong edge into another definition alone
+    (`_cross_checked`); a proven receiver (`_receiver_doubt`); and a string through the
+    definition's own module (`_string_doubt`). The module set proves imports, re-exports
+    and module receivers: it holds a file only when what the file exports under the name
+    is the target's. A fixture request never gets here: pytest picks the fixture by name
+    when the test runs, so its classifier leaves it to the agent (`fixture_request`)."""
     p = f.plan
     if (flagged := _flagged(f, o)) is not None:
         return flagged
@@ -671,9 +630,6 @@ def certain(f: _File, i: int, o: Occ) -> Verdict | None:
         return SITE, "annotation_string"
     v = _renamed(f, o)
     if v is not None and (doubt := _binding_doubt(f, v)) is not None:
-        return doubt
-    request = o.role == "fixture_mark" or (v is not None and _requests(f, v))
-    if request and (doubt := _request_doubt(f, o, v)) is not None:
         return doubt
     if i in f.decls:
         return None
@@ -742,37 +698,6 @@ def _binding_doubt(f: _File, v: Variable) -> Verdict | None:
     if v.scope == 0 and v.id in f.targets and f.binds_unseen:
         return SITE, "star_import"
     return None
-
-
-def _request_doubt(f: _File, o: Occ, v: Variable | None) -> Verdict | None:
-    """A fixture request, the parameter `v` or a `usefixtures` mark, is the target's
-    only when no other value may answer it: a parameter its function binds again is
-    `rebound_name`; and a request is `weak_binding` unless the target is the only
-    fixture of its name (`_Plan.sole_fixture`), an edge at 0.8 or more binds the
-    requesting function to it (from its own module or a conftest.py on the way up, so
-    no fixture outside the index, a plugin's, answers instead; a mark on a class or in
-    `pytestmark` has no function), no `parametrize` mark that reaches the function names
-    the parameter or may (`Scope.parametrized`), and a fixture's parameter does not name
-    the fixture's own function, which requests the fixture it overrides while the
-    index's nearest-first edge names the function. A fixture that overrides the target
-    under `name=` is another fixture of the name, which `sole_fixture` counts."""
-    p = f.plan
-    if v is None:
-        line, supplied = o.mark_line, False
-    elif len(v.decls) > 1:
-        return SITE, "rebound_name"
-    else:
-        fn = f.ff.scopes[v.scope]
-        line = fn.line
-        supplied = (fn.fixture and v.name == fn.owner) or any(
-            {v.name, ""} & s.parametrized for s in chain(f.ff.scopes, fn.id)
-        )
-    hits = p.ix.edges_at.get((f.path, line), ()) if line else ()
-    edge = any(
-        e.kind == "fixture_use" and e.to_id in p.target_ids and e.confidence >= _FIXTURE_EDGE
-        for e in hits
-    )
-    return None if p.sole_fixture and edge and not supplied else (SITE, "weak_binding")
 
 
 def _receiver_doubt(f: _File, o: Occ) -> Verdict | None:
@@ -1024,10 +949,13 @@ def _annotation(f: _File, i: int, o: Occ) -> Verdict:
 
 def _lookup(lookups: frozenset[str]) -> Callable[[_File, int, Occ], Verdict]:
     """A string that reads a name: one of `lookups` by its callee's last segment
-    (`getattr`) or last two (`mock.patch.object`)."""
+    (`getattr`) or last two (`mock.patch.object`); for a fixture target, a request of it
+    by name (`_FIXTURE_LOOKUPS`)."""
 
     def rule(f: _File, i: int, o: Occ) -> Verdict:
         parts = o.call_name.rsplit(".", 2)
+        if f.plan.place.fixture and parts[-1] in _FIXTURE_LOOKUPS:
+            return _REQUEST
         hit = parts[-1] in lookups or ".".join(parts[-2:]) in lookups
         return (SITE, "name_in_string") if hit else _MENTION
 
@@ -1055,10 +983,8 @@ def _keyword(f: _File, i: int, o: Occ) -> Verdict:
 
 
 def _fixture_mark(f: _File, i: int, o: Occ) -> Verdict:
-    """`usefixtures("old")` requests a fixture target declared without `name=`, which
-    `certain` leaves to the agent unless the target alone answers it (`_request_doubt`)."""
-    p = f.plan.place
-    return (EDIT, f.plan.new) if p.kind == "fixture" and not p.fixture_name else _MENTION
+    """`usefixtures("old")` requests a fixture target by name (`_fixture_request`)."""
+    return _REQUEST if f.plan.place.fixture else _MENTION
 
 
 _MODULE_ROLES: dict[str, Callable[[_File, int, Occ], Verdict]] = {
@@ -1090,22 +1016,22 @@ def _compiler_edge_into_target(f: _File, o: Occ) -> bool:
 
 def _requests(f: _File, v: Variable) -> bool:
     """Whether `v` is a parameter that may request a fixture target."""
-    return f.plan.place.kind == "fixture" and v.id not in f.targets and "param" in v.kinds
+    return f.plan.place.fixture and v.id not in f.targets and "param" in v.kinds
 
 
 def _fixture_request(f: _File, param: Variable) -> Verdict:
-    """A parameter named like a fixture target declared without `name=` requests it
-    when its function is a test (`test*`) or a fixture, or the index's `fixture_use`
-    edges leave from it; `certain` leaves the request to the agent unless the target
-    alone answers it (`_request_doubt`). A fixture declared with `name=` is requested by
-    that name instead."""
-    p = f.plan
+    """A parameter of a test (`test*`), of a fixture, or of a function the index's
+    `fixture_use` edges leave from requests the fixture of its name, and every read of
+    it is the request's value. pytest picks that fixture when the test runs: a conftest
+    or class nearer the test, a plugin, a parametrize mark or hook, or the fixture the
+    requesting one overrides may answer, which no static rule proves, so each is the
+    agent's (`fixture_request`)."""
     fn = f.ff.scopes[param.scope]
-    edges = p.ix.edges_at.get((f.path, fn.line), ())
+    edges = f.plan.ix.edges_at.get((f.path, fn.line), ())
     requests = (
         fn.fixture or fn.owner.startswith("test") or any(e.kind == "fixture_use" for e in edges)
     )
-    return (EDIT, p.new) if requests and not p.place.fixture_name else _OTHER
+    return _REQUEST if requests else _OTHER
 
 
 # ---------------------------------------------------------------------------- member targets
@@ -1283,7 +1209,7 @@ _MEMBER_ROLES: dict[str, Callable[[_File, int, Occ], Verdict]] = {
     "key": _structural,
     "kwarg": _keyword,
     "type_name": _type_name,
-    "string_exact": _lookup(_ATTR_LOOKUPS | ATTRIBUTE_LISTS | {"getfixturevalue"}),
+    "string_exact": _lookup(_ATTR_LOOKUPS | ATTRIBUTE_LISTS),
     "string_dotted": _member_dotted,
     "fixture_mark": _fixture_mark,
 }

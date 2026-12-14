@@ -137,10 +137,6 @@ _TYPE_MAKERS = frozenset(
     " ParamSpec TypeVarTuple TypeAliasType make_dataclass make_class create_model".split()
 )
 _STAR = re.compile(rb"\bimport\s*\*")
-_PYTESTMARK = re.compile(rb"pytestmark\b")  # a statement on a body's marks
-# A decorator or mark the parse reads as no parametrize mark, besides a call: a
-# `mark.<name>` attribute (`pytest.mark.slow`) and a fixture decorator.
-_PLAIN_MARK = re.compile(r"(?:^|\.)mark\.\w+$|fixture$")
 # What may bind a module's names by computed ones (`_rebinds_globals`): a call of `exec`
 # or `eval` (a walrus binds), or of what returns the dict of its globals, and the module
 # looked up by its own name (`sys.modules[__name__]`).
@@ -226,15 +222,10 @@ def _runs_in(
 
 def scope_info(node: Any, source: bytes) -> ScopeInfo:
     """What a scope node says about its scope: its kind, a class's name and bases (a
-    `*bases` splat as written), a function's name, method receiver and fixture mark, the
-    names its `parametrize` marks give values (`_parametrized`), and whether the module's
-    code binds names no token shows (`_rebinds_globals`)."""
+    `*bases` splat as written), a function's name, method receiver and fixture mark, and
+    whether the module's code binds names no token shows (`_rebinds_globals`)."""
     if node.type == "module":
-        return ScopeInfo(
-            "module",
-            dynamic=_rebinds_globals(node, source),
-            parametrized=_parametrized(node, source),
-        )
+        return ScopeInfo("module", dynamic=_rebinds_globals(node, source))
     if node.type == "class_definition":
         supers = node.child_by_field_name("superclasses")
         bases = tuple(
@@ -242,12 +233,7 @@ def scope_info(node: Any, source: bytes) -> ScopeInfo:
             for b in (supers.named_children if supers is not None else ())
             if b.type not in ("keyword_argument", "dictionary_splat", "comment")
         )
-        return ScopeInfo(
-            "class",
-            owner=node.child_by_field_name("name"),
-            bases=bases,
-            parametrized=_parametrized(node, source),
-        )
+        return ScopeInfo("class", owner=node.child_by_field_name("name"), bases=bases)
     if node.type == "function_definition":
         return ScopeInfo(
             "function",
@@ -255,7 +241,6 @@ def scope_info(node: Any, source: bytes) -> ScopeInfo:
             receiver=_method_receiver(node, source),
             fixture=_fixture(node, source) is not None,
             fixture_name=_fixture_name(node, source),
-            parametrized=_parametrized(node, source),
         )
     # a def's or class's `type_parameters`, the one scope node SCOPE_KINDS does not hold
     return ScopeInfo("annotation" if node.type == "type_parameter" else SCOPE_KINDS[node.type])
@@ -684,71 +669,6 @@ def _fixture_name(fn: Any, source: bytes) -> str:
     return ""
 
 
-def _parametrized(node: Any, source: bytes) -> frozenset[str]:
-    """The names the pytest `parametrize` marks of a def or class give values: its
-    decorators', and for a class or a module, those of each `pytestmark = ...` or
-    `pytestmark += ...` in its body, its blocks included, a mark or a list or tuple of
-    them. '' stands for any name: a mark that passes `indirect=`, which hands its values
-    to the fixture of the name, or whose argnames the parse cannot read; a mark the
-    parse cannot see through, any but a call, a `mark.<name>` attribute and a fixture
-    decorator (`@sqlite_only`, `pytestmark = MARKS`); and any other statement on
-    `pytestmark` (`pytestmark.append(...)`)."""
-    module = node.type == "module"
-    marks = [] if module else [d.named_children[0] for d in _decorators(node) if d.named_children]
-    names: set[str] = set()
-    body = node if module else node.child_by_field_name("body")
-    walked = node.type != "function_definition" and body is not None
-    todo = list(body.named_children) if walked else []
-    while todo:
-        stmt = todo.pop()
-        if stmt.type in _COMPOUND:
-            todo += stmt.named_children
-            continue
-        first = stmt.named_children[0] if stmt.type == "expression_statement" else None
-        if first is None or not _PYTESTMARK.match(source, first.start_byte):
-            continue
-        assigned = first.type in ("assignment", "augmented_assignment")
-        left = first.child_by_field_name("left") if assigned else None
-        right = first.child_by_field_name("right") if left is not None else None
-        if right is None or node_text(left, source) != "pytestmark":
-            names.add("")
-        elif right.type in ("list", "tuple"):
-            marks += [m for m in right.named_children if m.type != "comment"]
-        else:
-            marks.append(right)
-    for mark in marks:
-        if mark.type == "call":
-            if _callee(mark, source).endswith("parametrize"):
-                names |= _argnames(mark, source)
-        elif not _PLAIN_MARK.search(node_text(mark, source)):
-            names.add("")
-    return frozenset(names)
-
-
-def _argnames(call: Any, source: bytes) -> set[str]:
-    """The names a `parametrize(argnames, ...)` call gives values: a comma-separated
-    string, or a tuple or list of strings, positional or `argnames=`; {''} for any name:
-    `indirect=`, or argnames that are no such strings or interpolate a value."""
-    args = call.child_by_field_name("arguments")
-    given = [a for a in args.named_children if a.type != "comment"] if args is not None else []
-    keywords = {
-        node_text(a.child_by_field_name("name"), source): a.child_by_field_name("value")
-        for a in given
-        if a.type == "keyword_argument"
-    }
-    first = given[0] if given and given[0].type != "keyword_argument" else None
-    names = keywords.get("argnames", first)
-    items = (
-        names.named_children if names is not None and names.type in ("list", "tuple") else [names]
-    )
-    if "indirect" in keywords or any(
-        n is None or n.type != "string" or any(c.type == "interpolation" for c in n.children)
-        for n in items
-    ):
-        return {""}
-    return {part.strip() for n in items for part in _string_content(n, source).split(",")}
-
-
 # ---------------------------------------------------------------------------- literals
 
 
@@ -775,7 +695,7 @@ def literal(node: Any, name: str, source: bytes, start: int) -> TextMatch:
     if _all_entry(string, source):
         return TextMatch("all_entry", call_name)
     if call_name.endswith("usefixtures"):
-        return TextMatch("fixture_mark", call_name, mark_line=_decorated_line(string))
+        return TextMatch("fixture_mark", call_name)
     if (made := _type_made(string, source)) is not None:
         return TextMatch("type_name", call_name, made)
     typed = in_annotation(string) or call_name.rsplit(".", 1)[-1] in _FORWARD_REFS
@@ -816,18 +736,6 @@ def _dotted_prefix(string: Any, name: str, source: bytes, start: int) -> str:
     if before[-1:] != b"." or after[:1] not in (b"", b"."):
         return ""
     return before[:-1].decode("utf-8", "replace")
-
-
-def _decorated_line(string: Any) -> int:
-    """The line of the function whose decorator holds `string`, as pytest's fixture
-    requests record a `usefixtures` mark; 0 outside a function's decorator."""
-    node = string.parent
-    while node is not None and node.type not in ("decorator", "block"):
-        node = node.parent
-    if node is None or node.type != "decorator":
-        return 0
-    fn = node.parent.child_by_field_name("definition")  # None under a syntax error
-    return int(fn.start_point[0]) + 1 if fn is not None and fn.type == "function_definition" else 0
 
 
 def _type_value(string: Any, source: bytes) -> bool:

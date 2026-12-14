@@ -12,7 +12,7 @@ from server.code.domain.declaration import parser_for
 from server.code.domain.rename.bind import bind, place
 from server.code.domain.rename.conflicts import shadowing
 from server.code.domain.rename.facts import FileFacts, file_facts
-from server.code.domain.rename.index_facts import Def, EdgeHit, Family, IndexFacts
+from server.code.domain.rename.index_facts import Def, Family, IndexFacts
 from server.code.domain.rename.limits import MAX_CONFLICTS
 from server.code.domain.rename.modules import module_set, resolver
 
@@ -113,38 +113,14 @@ def test_a_barrel_that_binds_the_new_name_beside_a_star_import_of_the_target() -
     assert found == [("pkg/__init__.py", 2)]
 
 
-FIXTURE = Def("m::db", "db", "fixture", "m.py", 2, 3, ("t",))
-
-
-@pytest.mark.parametrize(
-    ("test", "line", "lines"),
-    [
-        ("def test_a(db, database):\n    assert db\n", 1, [1]),  # a duplicate parameter
-        ("database = 1\ndef test_a(db):\n    return database\n", 2, [3]),  # reverse capture
-    ],
-)
-def test_a_renamed_fixture_parameter_is_checked_in_its_function(
-    test: str, line: int, lines: list[int]
-) -> None:
-    hit = EdgeHit("t", "t", "fixture_use", "treesitter", 1.0)  # at the test's own line
-    found = _conflicts(
-        "@pytest.fixture\ndef db():\n    return 1\n",
-        "database",
-        FIXTURE,
-        others={"tests/test_a.py": test},
-        edges_at={("tests/test_a.py", line): (hit,)},
-    )
-    assert found == [("tests/test_a.py", n) for n in lines]
-
-
 CONFTEST_DB = Def("tests.conftest::db", "db", "fixture", "tests/conftest.py", 2, 3, ("t",))
 
 
 @pytest.mark.parametrize(
     "database",
     [
-        # pytest gives the tests below tests/sub/ that request `user` this `database`
-        # once `user(db)` is renamed: the conftest's request follows the test's location
+        # pytest gives the tests below tests/sub/ this `database`, not the renamed target,
+        # once `user` requests `database`: a request follows the test's location
         "tests/sub/conftest.py",
         "conftest.py",
         "tests/other/conftest.py",
@@ -153,21 +129,13 @@ CONFTEST_DB = Def("tests.conftest::db", "db", "fixture", "tests/conftest.py", 2,
     ],
 )
 def test_every_fixture_of_the_new_name_is_a_conflict(database: str) -> None:
-    hit = EdgeHit("t", "t", "fixture_use", "treesitter", 1.0)
     others = {
         "tests/conftest.py": "@pytest.fixture\ndef db():\n    return 1\n"
         "@pytest.fixture\ndef user(db):\n    return db.user()\n",
         "tests/sub/test_x.py": "def test_x(user):\n    assert user\n",
     }
     defs = (Def("x::database", "database", "fixture", database, 2, 3, ("d",)),)
-    found = _conflicts(
-        "",
-        "database",
-        CONFTEST_DB,
-        others=others,
-        edges_at={("tests/conftest.py", 5): (hit,)},
-        new_name_defs=defs,
-    )
+    found = _conflicts("", "database", CONFTEST_DB, others=others, new_name_defs=defs)
     assert found == [(database, 2)]
 
 
@@ -183,15 +151,12 @@ def test_every_fixture_of_the_new_name_is_a_conflict(database: str) -> None:
 def test_a_fixture_of_the_new_name_the_index_names_otherwise_is_a_conflict(
     database: str, line: int
 ) -> None:
-    hit = EdgeHit("t", "t", "fixture_use", "treesitter", 1.0)
     others = {
         "tests/conftest.py": "@pytest.fixture\ndef db():\n    return 1\n"
         "@pytest.fixture\ndef user(db):\n    return db.user()\n",
         "tests/sub/conftest.py": database,
     }
-    found = _conflicts(
-        "", "database", CONFTEST_DB, others=others, edges_at={("tests/conftest.py", 5): (hit,)}
-    )
+    found = _conflicts("", "database", CONFTEST_DB, others=others)
     assert found == [("tests/sub/conftest.py", line)]
 
 

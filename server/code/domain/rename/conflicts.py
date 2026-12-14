@@ -9,7 +9,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping
 
-from server.code.domain.rename.bind import Placement, Sites, named_fixtures
+from server.code.domain.rename.bind import Placement, Sites
 from server.code.domain.rename.facts import (
     RESOLVED,
     FileFacts,
@@ -57,7 +57,7 @@ def shadowing(
             out.update((path, line) for line in _star_taken(facts[path], new))
     if place.scope == "member":
         out.update(_members(facts, ix, place, new, sites.mixins))
-    if place.kind == "fixture" and not place.fixture_name:
+    if place.fixture:
         out.update(_fixtures(ix, facts, new))
     return sorted(out)[:MAX_CONFLICTS]
 
@@ -157,12 +157,20 @@ def _members(
 
 
 def _fixtures(ix: IndexFacts, facts: Mapping[str, FileFacts], new: str) -> set[tuple[str, int]]:
-    """Each fixture of the new name in the repository: one may answer an edited request
-    in place of the target, or a request of it may get the renamed target. The index's,
-    and in the files the facts hold, those it names otherwise (`named_fixtures`): one
-    under `name=` or a decorator besides `pytest.fixture` in a file the plan does not
-    read stays unseen. pytest's conftest and class visibility is not modelled, so any of
-    them is a conflict."""
+    """Each fixture of the new name in the repository: once the target takes the name, a
+    request of either may get the other. The index's, and in the files the facts hold,
+    those it names otherwise, since it reads `pytest.fixture` alone and names a fixture
+    by its function: a def of the name any fixture decorator marks
+    (`pytest_asyncio.fixture`, a function to the index), and a string that is the name
+    in a fixture decorator's call (`fixture(name="db")`). One of those in a file the plan
+    does not read stays unseen. pytest's conftest and class visibility is not modelled,
+    so any of them is a conflict."""
     out = {(d.path, d.start_line) for d in ix.new_name_defs if d.kind == "fixture"}
-    out.update((path, line) for path, ff in facts.items() for line, _ in named_fixtures(ff, new))
+    for path, ff in facts.items():
+        out.update((path, s.line) for s in ff.scopes if s.fixture and s.owner == new)
+        out.update(
+            (path, o.line)
+            for o in ff.occs
+            if o.name == new and o.role == "string_exact" and o.call_name.endswith("fixture")
+        )
     return out
