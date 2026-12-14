@@ -1089,17 +1089,23 @@ def test_a_new_name_census_cut_short_leaves_a_module_or_nested_rename_complete(
 
 @pytest.mark.parametrize(
     ("barrel", "census"),
-    [('export * from "./w";\n', True), ('export { Widget } from "./w";\n', False)],
+    [
+        ('export * from "./w";\nexport * from "./x";\n', True),
+        ('export * from "./w";\nexport { Gizmo } from "./x";\n', False),
+        ('export { Widget } from "./w";\n', False),
+    ],
 )
 def test_a_new_name_census_cut_short_leaves_a_typescript_rename_through_a_barrel_unsure(
     world: World, monkeypatch: pytest.MonkeyPatch, barrel: str, census: bool
 ) -> None:
-    """A barrel's `export *` makes the shadowing check read the census for another
-    `export *` that reaches a module defining the new name; a named re-export does not."""
+    """A barrel's other `export *` makes the shadowing check read the census, since it
+    may reach a module defining the new name; one `export *`, or a named re-export, does
+    not."""
     _add(
         world,
         {
             "src/w.ts": b"export class Widget {}\n",
+            "src/x.ts": b"export class Gizmo {}\n",
             "src/index.ts": barrel.encode(),
             "src/use.ts": b'import { Widget } from "./index";\nnew Widget();\n',
         },
@@ -1115,9 +1121,44 @@ def test_a_new_name_census_cut_short_leaves_a_typescript_rename_through_a_barrel
     assert ("new_name_too_common" in out.causes) == census, (out.causes, out.unresolved)
     assert out.verdict == ("review_unresolved" if census else "complete")
     assert {f.path for f in out.files} == {"src/w.ts", "src/use.ts"} | (
-        set() if census else {"src/index.ts"}
+        {"src/index.ts"} if "{ Widget }" in barrel else set()
     )
     _apply(world, out.diff)
+
+
+@pytest.mark.parametrize(("defines", "verdict"), [("Gadget", "shadowing"), ("Gizmo", "complete")])
+def test_a_barrels_other_export_star_is_read_through_a_nested_barrel(
+    world: World, monkeypatch: pytest.MonkeyPatch, defines: str, verdict: str
+) -> None:
+    """While the index defines the new name, the plan reads the modules a barrel's other
+    `export *` reaches, a nested barrel's included: one that defines the new name makes
+    the barrel export it ambiguously."""
+    _add(
+        world,
+        {
+            "src/w.ts": b"export class Widget {}\n",
+            "src/g.ts": b"export class Gadget {}\n",
+            "src/index.ts": b'export * from "./w";\nexport * from "./services";\n',
+            "src/services/index.ts": b'export * from "./account";\n',
+            "src/services/account.ts": f"export class {defines} {{}}\n".encode(),
+            "src/use.ts": b'import { Widget } from "./index";\nnew Widget();\n',
+        },
+    )
+    world.rows["Widget"] = [_row("src.w::Widget", "class", "src/w.ts", 1, 1)]
+    world.rows["Gadget"] = [
+        _row("src.g::Gadget", "class", "src/g.ts", 1, 1),
+        *(
+            [_row("src.services.account::Gadget", "class", "src/services/account.ts", 1, 1)]
+            * (defines == "Gadget")
+        ),
+    ]
+    monkeypatch.setattr(index_reads, "defs_named", _DEFS_NAMED)
+    out = _call(name="Widget", new_name="Gadget")
+    assert out.verdict == verdict, (out.causes, out.unresolved)
+    if verdict == "shadowing":
+        assert [(u.site, u.cause) for u in out.unresolved] == [("src/index.ts:0:", "shadowing")]
+    else:
+        _apply(world, out.diff)
 
 
 def _parsed(monkeypatch: pytest.MonkeyPatch) -> list[str]:

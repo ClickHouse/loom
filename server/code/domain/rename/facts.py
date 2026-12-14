@@ -386,8 +386,8 @@ class _Walk:
         else:
             raw.annotation = lang.in_annotation(node)
             raw.loop_end = lang.loop_end(node)
-            if role in ("member", "kwarg"):
-                raw.receiver, raw.root, raw.call_name = lang.receiver(node, role, self.source)
+        if role in ("member", "kwarg"):  # a pattern's shorthand binds and reads a member
+            raw.receiver, raw.root, raw.call_name = lang.receiver(node, role, self.source)
         self.raws.append(raw)
 
     def facts(
@@ -445,7 +445,9 @@ class _Walk:
                 return -1 if (got := find(s, n, before)) in skip else got
 
             look = past if skip else find
-            return self.lang.resolve(name, lookup_chain(scopes, scope), look, redirected, at)
+            return self.lang.resolve(
+                name, lookup_chain(scopes, scope, self.grammar), look, redirected, at
+            )
 
         def read(
             name: str, scope: int, at: int, late: bool, loop_end: int, space: str
@@ -634,10 +636,14 @@ def chain(scopes: Sequence[Scope], scope: int) -> list[Scope]:
     return out
 
 
-def lookup_chain(scopes: Sequence[Scope], scope: int) -> list[Scope]:
-    """The scopes a name read from `scope` is looked up in, innermost first: `chain`
-    less the class bodies it cannot see. A class body is invisible to the scopes nested
-    in it, except to the annotation scopes directly inside it (PEP 695)."""
+def lookup_chain(scopes: Sequence[Scope], scope: int, grammar: str) -> list[Scope]:
+    """The scopes a name read from `scope` is looked up in, innermost first. In Python,
+    `chain` less the class bodies it cannot see: a class body is invisible to the scopes
+    nested in it, except to the annotation scopes directly inside it (PEP 695). A
+    TypeScript or JavaScript class body binds its members, which no read finds, and a
+    class expression's name, which the whole body sees."""
+    if grammar != "python":
+        return chain(scopes, scope)
     out = []
     sees_class = True  # every scope before is an annotation scope
     for s in chain(scopes, scope):
@@ -697,6 +703,12 @@ def lexical(v: Variable) -> bool:
     """Whether a read of `v`'s name may find it: any binding but a member's, which only a
     receiver reaches."""
     return "member" not in v.kinds
+
+
+def exports_by_name(ff: FileFacts) -> bool:
+    """Whether `ff`'s module exports only what an `export` names, one binding per name: a
+    TypeScript or JavaScript module. A Python module exports every module-level binding."""
+    return ff.grammar != "python"
 
 
 def star_binds(ff: FileFacts) -> tuple[str, ...]:

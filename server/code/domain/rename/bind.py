@@ -657,7 +657,7 @@ def _bind_file(f: _File, state: str, sites: Sites) -> None:
             what, text = SITE, doubt
         if what == EDIT:
             edits.append((o.line, o.col, o.end_col, text))
-            if o.var >= 0:
+            if o.var >= 0 and o.role != "member":  # a member keeps its pattern's variable
                 renamed.add(o.var)
         elif what == SITE:
             unresolved.append(Unresolved(f.path, o.line, text))
@@ -751,9 +751,12 @@ def _cross_checked(f: _File, o: Occ) -> Verdict | None:
 
 
 def _renamed(f: _File, o: Occ) -> Variable | None:
-    """The variable an edit of `o` renames or reads: its own; the module's binding of the
-    name for an `__all__` entry or a string annotation; the binding in its scope for a
-    type's own name in the call that makes it."""
+    """The variable an edit of `o` renames or reads: its own, except a member's, which
+    keeps the variable a pattern's shorthand binds (`{ Foo } = m`); the module's binding
+    of the name for an `__all__` entry or a string annotation; the binding in its scope
+    for a type's own name in the call that makes it."""
+    if o.role == "member":
+        return None
     if o.var >= 0:
         return f.ff.variables[o.var]
     if o.role in ("all_entry", "string_annotation"):
@@ -799,7 +802,7 @@ def _reached(ff: FileFacts, bound: Bindings, scope: int, name: str) -> list[Vari
     is local. A class or module body's binding may not have run when the read does (a
     later statement of a loop, a branch, a `del`), and the read then passes it."""
     out: list[Variable] = []
-    for s in lookup_chain(ff.scopes, scope):
+    for s in lookup_chain(ff.scopes, scope, ff.grammar):
         found = [v for v in bound.get((s.id, name), ()) if lexical(v)]
         out += found
         if found and s.kind not in ("class", "module"):
@@ -1031,7 +1034,10 @@ def _module_member(f: _File, i: int, o: Occ) -> Verdict:
     a computed name (`importlib.import_module(x).Foo`), when its root's bindings were
     not read, or when its root is free and a star import may supply it (`certain`); a
     module `require` or `import()` loads is CommonJS's, or a dynamic import's
-    (`commonjs_module`)."""
+    (`commonjs_module`). `{ Foo } = m` reads `m.Foo` and keeps its variable
+    (`Bar: Foo`). A JavaScript receiver through a repository module's export, which may
+    be a module (`export * as ns from`) or an object holding the target, is left to the
+    agent (`unbound_import`)."""
     dynamic = o.receiver.partition("(")[0].strip() in DYNAMIC_IMPORTS
     if dynamic or o.receiver_var == ROOT_UNREAD:
         return SITE, "dynamic_dispatch"
@@ -1048,8 +1054,25 @@ def _module_member(f: _File, i: int, o: Occ) -> Verdict:
         return SITE, "unbound_import"
     into = _into(f, receiver_specs(v, o.receiver, f.ff.grammar))
     if not any(into):
-        return _OTHER
-    return (EDIT, f.plan.new) if all(into) else (SITE, "unbound_import")
+        return (SITE, "unbound_import") if _exported(f, v, o.receiver) else _OTHER
+    if not all(into):
+        return SITE, "unbound_import"
+    return EDIT, f"{f.plan.new}: {o.name}" if o.var >= 0 else f.plan.new
+
+
+def _exported(f: _File, v: Variable, receiver: str) -> bool:
+    """Whether `receiver`, a dotted name from `v`, may be a module through a JavaScript
+    import of `v` other than a namespace import, which names a repository module's export
+    (`ns.Foo` after `import { ns } from "./index"`)."""
+    return (
+        f.ff.grammar != "python"
+        and DOTTED_NAME.fullmatch(receiver) is not None
+        and any(
+            imp.kind != "namespace_import"
+            and f.plan.resolve(f.path, imp.module_spec, f.ff.grammar).kind != "external"
+            for imp in v.imports
+        )
+    )
 
 
 def _all_entry(f: _File, i: int, o: Occ) -> Verdict:

@@ -992,13 +992,15 @@ The reply holds, in this order: `verdict`, `epistemic`, `causes`, `next_steps`, 
 Each `unresolved` entry is `path:line:text` with a cause, and `next_steps` gives one step
 per cause. The causes say why a site is not in the diff: a receiver whose type the index
 does not know (`dynamic_dispatch`), a lookup by a string (`name_in_string`), a string
-annotation, an import whose module is not an indexed file, a star import, a weak or
-ambiguous binding, another class of the hierarchy that defines the member
-(`override_family`), a base class outside the index (`external_base`), or a file the plan
-could not edit as a whole: changed locally, not yet read by the index at `as_of`, not
-parsed cleanly or in time, outside the index, not UTF-8 or too large. A file with one such
-site keeps none of its edits, and its other sites are listed as `file_not_edited`: a
-partly renamed file neither parses nor resolves.
+annotation, an import whose module is not an indexed file, a star import, a CommonJS
+export or require, or a dynamic import (`commonjs_module`), a weak or ambiguous binding,
+another class of the hierarchy that defines the member (`override_family`), a base class
+outside the index (`external_base`), or a file the plan could not edit as a whole:
+changed locally, not yet read by the index at `as_of`, not parsed cleanly or in time,
+outside the index, not UTF-8 or too large. A file with one such site keeps none of its
+edits, and its other sites are listed as `file_not_edited`: a partly renamed file neither
+parses nor resolves. A component file (`.vue`, `.svelte`, `.astro`, `.mdx`) that names
+the definition is listed as an unresolved site and never edited.
 
 Pages hold whole files. Pass `next_offset` as `offset` for the next page; every page
 applies alone, and `plan_id` is the same on each page of one plan. Apply the whole plan

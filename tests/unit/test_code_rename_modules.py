@@ -119,6 +119,8 @@ def _set(
     facts: dict[str, FileFacts],
     includes: dict[str, frozenset[str]],
     followed: Set[str] = frozenset(),
+    *,
+    barrels: bool = False,
 ) -> ModuleSet:
     """The module set of `name` declared by its module-scope binding tokens in
     `def_paths`, with every file read or named by an include indexed."""
@@ -129,7 +131,8 @@ def _set(
         if v.scope == 0 and v.name == name
         for i in v.decls
     }
-    return module_set(name, decls, facts, resolver(includes, {}, _live(facts, includes)), followed)
+    resolve = resolver(includes, {}, _live(facts, includes))
+    return module_set(name, decls, facts, resolve, followed, barrels=barrels)
 
 
 def _var(facts: dict[str, FileFacts], path: str, line: int) -> tuple[str, int]:
@@ -503,9 +506,19 @@ def test_a_barrel_with_another_star_import_is_lost_and_its_module_is_not_followe
         ("../shared/x", {"shared/x.tsx"}, set(), Resolved("path", "shared/x.tsx")),
         # a relative specifier reads no input but the paths, which the index holds
         ("./models", set(), {"src/models.ts"}, Resolved("path", "src/models.ts")),
-        # a `tsconfig` path alias only the ingest resolved: the include it names
+        # a `tsconfig` path alias or `baseUrl` only the ingest resolved: the include it
+        # names past the alias head, or unbound when it may be several, or one ending
+        # with its last segment
         ("@app/models/user", {"src/models/user.ts"}, set(), Resolved("path", "src/models/user.ts")),
-        ("@app/models/user", {"a/models/user.ts", "b/models/user.ts"}, set(), EXTERNAL),
+        ("@app/models", {"src/app/models.ts"}, set(), Resolved("path", "src/app/models.ts")),
+        ("@app/models.js", {"src/models/index.ts"}, set(), Resolved("path", "src/models/index.ts")),
+        ("models", {"src/models.ts"}, set(), Resolved("path", "src/models.ts")),
+        ("@app/models/user", {"a/models/user.ts", "b/models/user.ts"}, set(), UNBOUND),
+        ("@app/models/user", {"src/entities/user.ts"}, set(), UNBOUND),
+        # a workspace package's `exports` table maps a subpath into its directory
+        ("@acme/shared/query", {"packages/shared/src/q/index.ts"}, set(), UNBOUND),
+        ("/src/models", set(), set(), UNBOUND),
+        ("$lib/models", set(), set(), UNBOUND),
         ("./gone", set(), {"src/models.ts"}, UNBOUND),
         ("@/models", set(), set(), UNBOUND),
         ("#internal", set(), set(), UNBOUND),
@@ -567,6 +580,22 @@ def test_a_re_export_through_an_unread_typescript_module_is_followed() -> None:
     assert second.follow == () and not second.unbound_sites and not second.unbound_vars
     assert second.paths >= {"src/mid.ts", "src/reexp.ts"}
     assert second.import_vars == {_var(facts, "src/use.ts", 1)}
+
+
+@pytest.mark.parametrize("barrels", [True, False])
+def test_a_barrels_other_export_star_is_followed_when_asked(barrels: bool) -> None:
+    """For the shadowing check, the set asks for the module a barrel's other `export *`
+    names, after the imports; a module read so asks for its own in turn (`_pending`)."""
+    files = {
+        **TS_MODELS,
+        "src/index.ts": 'export * from "./models";\nexport * from "./services";\n',
+        "src/use.ts": 'import { Foo } from "./index";\n',
+    }
+    includes = {"src/index.ts": frozenset({"src/models.ts", "src/services/index.ts"})}
+    facts = _facts(files, "Foo")
+    got = _set("Foo", {"src/models.ts"}, facts, includes, barrels=barrels)
+    assert got.import_vars == {_var(facts, "src/use.ts", 1)}
+    assert got.follow == ((("src/services/index.ts", ()),) if barrels else ())
 
 
 def test_a_namespace_import_is_the_only_typescript_module_receiver() -> None:

@@ -339,7 +339,19 @@ def test_a_member_of_the_new_name_on_a_base_named_like_a_family_class_is_a_confl
 
 
 TS_FOO = Def("src.m::Foo", "Foo", "class", "src/m.ts", 1, 1, ("t",))
-TS_PATHS = frozenset({"src/m.ts", "src/index.ts", "src/other.ts", "src/use.ts"})
+TS_PATHS = frozenset(
+    {
+        "src/m.ts",
+        "src/index.ts",
+        "src/other.ts",
+        "src/use.ts",
+        "src/reexp.ts",
+        "src/services/index.ts",
+        "src/services/account.ts",
+        "src/services/gone.ts",
+    }
+)
+NESTED = 'export * from "./m";\nexport * from "./services";\n'
 
 
 @pytest.mark.parametrize(
@@ -359,6 +371,41 @@ TS_PATHS = frozenset({"src/m.ts", "src/index.ts", "src/other.ts", "src/use.ts"})
             "export class Foo {}\n",
             {"src/index.ts": 'export * from "./m";\nexport * from "./other";\n'},
             [("src/index.ts", 0)],
+        ),
+        # ... or one through a barrel the facts read, or one they did not read while the
+        # index defines the new name
+        (
+            "export class Foo {}\n",
+            {
+                "src/index.ts": NESTED,
+                "src/services/index.ts": 'export * from "./account";\n',
+                "src/services/account.ts": "export class Bar {}\n",
+            },
+            [("src/index.ts", 0)],
+        ),
+        (
+            "export class Foo {}\n",
+            {
+                "src/index.ts": NESTED,
+                "src/services/index.ts": 'export * from "./account";\nexport * from "./gone";\n',
+                "src/services/account.ts": "export class Account {}\n",
+            },
+            [("src/index.ts", 0)],
+        ),
+        (
+            "export class Foo {}\n",
+            {
+                "src/index.ts": NESTED,
+                "src/services/index.ts": 'export * from "./account";\n',
+                "src/services/account.ts": "export class Account {}\n",
+            },
+            [],
+        ),
+        # a file that only re-exports the target declares the new name
+        (
+            "export class Foo {}\n",
+            {"src/reexp.ts": 'export { Foo } from "./m";\nexport class Bar {}\n'},
+            [("src/reexp.ts", 2)],
         ),
         # a member or a type of the new name elsewhere shadows nothing
         (

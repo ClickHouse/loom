@@ -16,13 +16,15 @@ leave another object. `from pkg import Foo` names the target through `pkg` only:
 
 A TypeScript or JavaScript specifier resolves with the ingest's candidate ladder against
 the importer's include edges (`_typescript`). Only a namespace import (`import * as m`)
-binds a module, so `m.Foo` is the only receiver through a module; an import binds the
-name it imports from the module, and re-exports it when an `export` names it; a barrel
-re-exports what `export { Foo } from` and `export * from` name, and binds none of it.
+binds a module the set follows, so `m.Foo` and `const { Foo } = m` are the receivers
+through a module; an import binds the name it imports from the module, and re-exports it
+when an `export` names it; a barrel re-exports what `export { Foo } from` and
+`export * from` name, and binds none of it.
 """
 
 from __future__ import annotations
 
+import re
 from collections.abc import Callable, Iterable, Mapping, Set
 from dataclasses import dataclass, field
 from typing import Literal, NamedTuple
@@ -35,9 +37,15 @@ from server.code.domain.extract.lang_python import (
     module_scope,
     roots_for,
 )
-from server.code.domain.extract.lang_typescript import IMPORT_EXTS
-from server.code.domain.extract.lang_typescript_imports import import_candidates
-from server.code.domain.rename.facts import DOTTED_NAME, FileFacts, Variable, star_binds
+from server.code.domain.extract.lang_typescript import _ROOT_ALIASES, IMPORT_EXTS
+from server.code.domain.extract.lang_typescript_imports import import_candidates, package_dirs_for
+from server.code.domain.rename.facts import (
+    DOTTED_NAME,
+    FileFacts,
+    Variable,
+    exports_by_name,
+    star_binds,
+)
 from server.code.domain.rename.limits import MAX_FOLLOW
 
 
@@ -191,30 +199,48 @@ def _submodule(
 
 
 # TypeScript and JavaScript specifiers that name a repository file whether or not one
-# matches: relative ones, and the root aliases and subpath imports a bundler or
-# `package.json` maps.
-_LOCAL_SPECS = (".", "@/", "~/", "#")
+# matches: relative and absolute ones, and the root aliases, subpath imports and
+# SvelteKit's `$lib` that a bundler or `package.json` maps.
+_LOCAL_SPECS = (".", "/", "#", "$lib", *_ROOT_ALIASES)
+# The head of a path alias, which names no directory: `@app/`, `~/`, `#`, `$lib/`.
+_ALIAS_HEAD = re.compile(r"@[^/]*/|[~#]/?|\$lib/")
 
 
 def _typescript(
     path: str, spec: str, includes: frozenset[str], roots: tuple[str, ...], indexed: Set[str]
 ) -> Resolved:
     """The first file of the ingest's candidate ladder among the importer's includes; for
-    a relative specifier, among the indexed files, since the ladder reads no other input;
-    for another, the one include whose path, without its extension or `/index`, ends with
-    the specifier's last two segments, which covers a `tsconfig` path alias only the
-    ingest resolves. Else a local specifier is unbound and any other a package."""
+    a relative specifier, among the indexed files, since the ladder reads no other input.
+    Another specifier may name an include the ingest resolved through a `tsconfig` path
+    alias or `baseUrl`, or a workspace package's `exports` table, which only the ingest
+    reads: the one include whose path, without its extension or `/index`, ends with the
+    specifier's last two segments past an alias head and without them too
+    (`@app/models.js` is `.../models`). Else
+    a relative or local specifier is unbound, and so is one that an include may be:
+    several match, one ends with its last segment, or one is under a directory of the
+    workspace package it names. Any other is a package."""
     cands = import_candidates(path, spec)
     hit = next((c for c in cands if c in includes), "")
     if not hit and spec.startswith("."):
         hit = next((c for c in cands if c in indexed), "")
-    if not hit and not spec.startswith(".") and len(parts := spec.split("/")) >= 2:
-        tail = "/" + "/".join(parts[-2:])
-        found = [p for p in includes if f"/{_stem(p)}".endswith(tail)]
-        hit = found[0] if len(found) == 1 else ""
     if hit:
         return Resolved("path", hit)
-    return UNBOUND if spec.startswith(_LOCAL_SPECS) else EXTERNAL
+    if spec.startswith("."):
+        return UNBOUND
+    head = _ALIAS_HEAD.match(spec)
+    parts = _stem(spec[head.end() if head else 0 :].strip("/")).split("/")
+    stems = [(p, f"/{_stem(p)}") for p in includes]
+    tail = "/" + "/".join(parts[-2:])
+    found = [p for p, stem in stems if stem.endswith(tail)]
+    if len(found) == 1:
+        return Resolved("path", found[0])
+    dirs = tuple(f"{d}/" for d in package_dirs_for(spec))
+    may = (
+        found
+        or spec.startswith(_LOCAL_SPECS)
+        or any(stem.endswith(f"/{parts[-1]}") or p.startswith(dirs) for p, stem in stems)
+    )
+    return UNBOUND if may else EXTERNAL
 
 
 def _stem(path: str) -> str:
@@ -401,6 +427,8 @@ def module_set(
     facts: Mapping[str, FileFacts],
     resolve: Resolver,
     followed: Set[str] = frozenset(),
+    *,
+    barrels: bool = False,
 ) -> ModuleSet:
     """The files that define or re-export `name`, and the import variables, at module or
     function scope, whose every binding is an import of it from one of them. `decls` holds
@@ -412,7 +440,10 @@ def module_set(
     for it in `follow`, up to MAX_FOLLOW files a plan, and is unbound until it is read, or
     past that cap. Rounds run until one adds no file: the sets only grow, so there are at
     most as many rounds as files. The caller's rounds of reading `follow` and calling again
-    are bounded apart (MODULE_ROUNDS)."""
+    are bounded apart (MODULE_ROUNDS). With `barrels`, `follow` also asks for the modules
+    a JavaScript barrel of the set re-exports through its other `export *` lines, after
+    the imports, and in turn for the ones a module read so re-exports (`_pending`): the
+    shadowing check reads whether one of them exports the new name."""
     defs, untraced = _traced(name, decls, facts, resolve)
     g = _Growth(set(defs))
     parsed = [(path, ff) for path, ff in sorted(facts.items()) if ff.status == "ok"]
@@ -424,6 +455,12 @@ def module_set(
         grown = len(g.paths) > size
     reads = _Follow(facts, followed)
     unbound, sites, lost = _pending(name, parsed, resolve, g, reads, untraced)
+    if barrels:  # after the imports, which `follow` reads first
+        for path in sorted(g.stars):
+            ff = facts[path]
+            if exports_by_name(ff):
+                stars = _resolved(resolve, path, ff, ff.star_specs)
+                reads.ask(r for r in stars if r.path not in g.paths)
     return ModuleSet(
         paths=frozenset(g.paths),
         defs=frozenset(defs),

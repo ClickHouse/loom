@@ -1212,13 +1212,20 @@ nothing but its cache rows; the agent applies the diff.
   `tsx` and `javascript` grammars. A TypeScript name binds in the type space, the value
   space or both, so an interface and a value of one name are two bindings, and a type
   reference reads only the type space. An import resolves through its relative specifier
-  and the index's include edges. `export *` and named re-exports join their files to the
+  and the index's include edges; a path alias only the ingest resolved names the one
+  include that ends with the specifier's segments past the alias head, and several
+  leave the import unresolved. `export *` and named re-exports join their files to the
   module set, and `export *` binds no local name in its own file. A namespace import
-  (`import * as m`) is the one receiver that reads a module's names. `require`,
-  `exports`, `module.exports` and a dynamic `import()` are not bound: their sites are
-  `commonjs_module`, left to the agent. A class member binds through `this` in the
-  class's methods, field initializers and static blocks, and through a receiver whose
-  annotated or constructed type is the class.
+  (`import * as m`) is the one binding whose members (`m.Foo`, `const { Foo } = m`) the
+  plan renames; a member read through another import of a repository module may be an
+  `export * as` namespace and is left to the agent. `require`, `exports`,
+  `module.exports` and a dynamic `import()`, the parameter of its `.then` callback
+  included, are not bound: their sites are `commonjs_module`, left to the agent. A
+  class member binds through `this` in the class's methods, field initializers and
+  static blocks, and through a receiver whose annotated or constructed type is the
+  class. A barrel whose other `export *` reaches a module of the new name, through the
+  nested barrels the plan reads, is a shadowing conflict; while the index defines the
+  new name, so is one that reaches a module the plan could not read.
 - **Edges check; they do not drive.** For a module-level target, a binding comes from
   scope resolution and the module set; an index edge at the same line that names another
   definition makes the site `ambiguous_binding`. A member target, whose receiver a parse

@@ -16,7 +16,8 @@ other read those of values. A member of a class, an interface, an enum or an obj
 literal binds in that body's scope under a space no read finds: only a receiver reaches
 it. A JavaScript `export * from` re-exports its module's names and binds none in the
 file (`facts.star_binds`). CommonJS (`require`, `module.exports`, `exports.X`) and a
-dynamic `import()` are `commonjs` sites, which the plan leaves to the agent.
+dynamic `import()`, with the parameters of its `.then` callback, are `commonjs` sites,
+which the plan leaves to the agent.
 """
 
 from __future__ import annotations
@@ -151,7 +152,7 @@ _OTHER_TYPES = frozenset(
     " nested_type_identifier generic_type type_annotation variable_declarator"
     " lexical_declaration variable_declaration formal_parameters arrow_function"
     " assignment_expression pair enum_body enum_assignment private_property_identifier"
-    " binary_expression call_expression new_expression member_expression import"
+    " binary_expression call_expression new_expression member_expression import arguments"
     " this super with_statement union_type literal_type null undefined type_arguments".split()
 )
 NODE_TYPES = IDENT_TYPES.union(
@@ -464,14 +465,36 @@ def _binding_kind(holder: Any, child: Any) -> tuple[bool, VarKind | None]:
 
 
 def _loaded(holder: Any) -> bool:
-    """Whether a declarator's value is a module `require` or `import()` loads, or a member
-    of one (`require("./m").Foo`)."""
+    """Whether what `holder` binds is a module `require` or `import()` loads, or a member
+    of one: a declarator's value (`require("./m").Foo`), or a parameter of the callback a
+    dynamic import's promise passes the module to (`import("./m").then((m) => m.Foo)`)."""
     if holder.type != "variable_declarator":
-        return False
+        return _module_callback(holder)
     value = _unwrap(holder.child_by_field_name("value"))
     while value is not None and value.type == "member_expression":
         value = _unwrap(value.child_by_field_name("object"))
     return _loader_call(value)
+
+
+def _module_callback(holder: Any) -> bool:
+    """Whether `holder`, a function's parameter list, one of its parameters or an arrow
+    function with a lone parameter, is of the first argument of `.then(...)` on a
+    `require` or `import()` call, which passes that function the module."""
+    fn = holder.parent if holder.type in _PARAMETERS else holder
+    fn = fn.parent if fn.type == "formal_parameters" else fn
+    args = _outer(fn)
+    if args is None or args.type != "arguments":
+        return False
+    first = next(c for c in args.named_children if c.type not in _TEXT_TYPES)
+    if _unwrap(first) != fn:
+        return False
+    then = _unwrap(args.parent.child_by_field_name("function"))
+    return (
+        then is not None
+        and then.type == "member_expression"
+        and _text(then.child_by_field_name("property")) == "then"
+        and _loader_call(_unwrap(then.child_by_field_name("object")))
+    )
 
 
 def _loader_call(node: Any) -> bool:
@@ -543,12 +566,6 @@ def _nested_role(parent: Any, node: Any) -> tuple[Role, VarKind | None]:
     return ("ref" if parent.named_children[0] == node else "member"), None
 
 
-def _field_decl(
-    field: str, kind: VarKind
-) -> Callable[[Any, Any], tuple[Role, VarKind | None] | None]:
-    return lambda parent, node: ("decl", kind) if _is(parent, field, node) else None
-
-
 _IDENT_RULES: dict[str, Callable[[Any, Any], tuple[Role, VarKind | None] | None]] = {
     "import_specifier": _import_role,
     "export_specifier": _export_role,
@@ -557,7 +574,6 @@ _IDENT_RULES: dict[str, Callable[[Any, Any], tuple[Role, VarKind | None] | None]
     "namespace_export": lambda parent, node: ("key", None),
     "import_require_clause": lambda parent, node: ("commonjs", "const"),
     "nested_identifier": _nested_role,
-    "arrow_function": _field_decl("parameter", "param"),
 }
 
 
@@ -674,18 +690,35 @@ def _callee(node: Any, source: bytes) -> str:
 
 def receiver(node: Any, role: Role, source: bytes) -> tuple[str, str, str]:
     """(receiver as written, its root name, the callee when it is a call or a `new`) of
-    a member token; a type's namespace path for `M.Foo` in a type; none for a pattern's
-    key."""
+    a member token; a type's namespace path for `M.Foo` in a type; the value a
+    declaration's pattern destructures for its key (`m` of `const { Foo } = m`); none
+    for a key of a nested pattern, a parameter's or an assignment's."""
     parent = node.parent
     if role != "member":
         return "", "", ""
-    if parent.type == "member_expression":
-        obj = parent.child_by_field_name("object")
-        return node_text(obj, source), root_name(obj, source), _callee(obj, source)
     if parent.type in ("nested_type_identifier", "nested_identifier"):
         prefix = source[parent.start_byte : node.start_byte].decode("utf-8", "replace")
         return prefix.rstrip(". "), root_name(parent.named_children[0], source), ""
-    return "", "", ""
+    obj = (
+        parent.child_by_field_name("object")
+        if parent.type == "member_expression"
+        else _destructured(node)
+    )
+    if obj is None:
+        return "", "", ""
+    return node_text(obj, source), root_name(obj, source), _callee(obj, source)
+
+
+def _destructured(key: Any) -> Any:
+    """The value a key of a declaration's own object pattern reads a member of; None for
+    a key of any other pattern."""
+    pattern = key.parent
+    if pattern.type in ("pair_pattern", "object_assignment_pattern"):
+        pattern = pattern.parent
+    holder = pattern.parent if pattern.type == "object_pattern" else None
+    if holder is None or holder.type != "variable_declarator" or not _is(holder, "name", pattern):
+        return None
+    return holder.child_by_field_name("value")
 
 
 def loop_end(node: Any) -> int:

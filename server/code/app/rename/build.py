@@ -43,6 +43,7 @@ from server.code.domain.index.repos import repo_for_namespace
 from server.code.domain.rename import assemble
 from server.code.domain.rename.assemble import OWNER_KINDS, RENAME_GRAMMARS, RENAME_KINDS, Reads
 from server.code.domain.rename.bind import Placement, place
+from server.code.domain.rename.conflicts import module_definers
 from server.code.domain.rename.facts import FileFacts, failed_facts
 from server.code.domain.rename.index_facts import Def, IndexFacts
 from server.code.domain.rename.limits import (
@@ -754,10 +755,12 @@ async def _modules(b: _Build, placed: Placement) -> tuple[ModuleSet, Resolver]:
     member = placed.scope == "member"
     name = placed.owner if member else b.t.info.old_name
     decls = placed.owner_decls if member else placed.decls
+    # a barrel's other `export *` may reach a module of the new name (`conflicts`)
+    barrels = not member and bool(module_definers(b.index()))
     followed: set[str] = set()
     with code_span("rename.modules"):
         for _ in range(MODULE_ROUNDS):
-            found, resolve = await _module_set(b, name, decls, followed)
+            found, resolve = await _module_set(b, name, decls, followed, barrels)
             if not member:
                 await _star_importers(b, found.paths)
             skip = followed | {p for p, _ in found.follow}
@@ -773,10 +776,10 @@ async def _modules(b: _Build, placed: Placement) -> tuple[ModuleSet, Resolver]:
                 return found, resolve
             await _follow(b, asks)
             followed.update(p for p, _ in asks)
-        found, resolve = await _module_set(b, name, decls, followed)
+        found, resolve = await _module_set(b, name, decls, followed, barrels)
         if found.follow:  # asked for past MODULE_ROUNDS: followed and not read
             found, resolve = await _module_set(
-                b, name, decls, followed | {p for p, _ in found.follow}
+                b, name, decls, followed | {p for p, _ in found.follow}, barrels
             )
         if not member:  # the star importers of files the last round added stay unread
             await _star_importers(b, found.paths)
@@ -857,12 +860,16 @@ def _unchecked(b: _Build, late: Collection[str]) -> dict[str, tuple[str, bytes]]
 
 
 async def _module_set(
-    b: _Build, name: str, decls: frozenset[tuple[str, int]], followed: set[str]
+    b: _Build,
+    name: str,
+    decls: frozenset[tuple[str, int]],
+    followed: set[str],
+    barrels: bool,
 ) -> tuple[ModuleSet, Resolver]:
     ix = b.index()
     resolve = resolver(ix.includes, ix.roots, ix.indexed)
     found = await parse_pool.run(
-        module_set, name, decls, b.facts, resolve, followed=frozenset(followed)
+        module_set, name, decls, b.facts, resolve, followed=frozenset(followed), barrels=barrels
     )
     return found, resolve
 

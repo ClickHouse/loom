@@ -74,14 +74,15 @@ def _occs(source: str, name: str = "Foo", path: str = "src/m.ts") -> list[tuple[
                 (3, "decl", "module:"),
             ],
         ),
-        # a function or class expression's name binds inside it alone
+        # a function or class expression's name binds inside it alone, and the class's
+        # methods see it
         (
             "const f = function Foo() { return Foo; };\nFoo;\n",
             [(1, "decl", "function:Foo"), (1, "ref", "function:Foo"), (2, "ref", "free")],
         ),
         (
             "const C = class Foo { static m() { return Foo; } };\nFoo;\n",
-            [(1, "decl", "class:C"), (1, "ref", "free"), (2, "ref", "free")],
+            [(1, "decl", "class:C"), (1, "ref", "class:C"), (2, "ref", "free")],
         ),
         # parameters, defaults and `catch` bind in their function or clause
         (
@@ -241,27 +242,61 @@ def test_a_generic_class_reads_its_type_parameters_in_its_methods_and_bases() ->
     ]
 
 
+_THEN = (
+    'import("./m").then((m) => m.Foo);\n',
+    'import("./m").then(m => m.Foo);\n',
+    'import("./m").then(function (m) { return m.Foo; });\n',
+    'import("./m").then(({ Foo }) => Foo);\n',
+    'import("./m").then(/* lazy */ (m) => m.Foo);\n',
+)
+
+
 @pytest.mark.parametrize(
-    "source",
+    ("source", "path"),
     [
-        'const { Foo } = require("./m");\n',
-        'const Foo = require("./m").Foo;\n',
-        'const m = require("./m");\nm.Foo;\n',
-        "exports.Foo = 1;\n",
-        "module.exports = { Foo };\n",
-        "module.exports = { Foo: 1 };\n",
-        'import Foo = require("./m");\n',
-        'const { Foo } = await import("./m");\n',
+        *(
+            (source, "src/m.ts")
+            for source in (
+                'const { Foo } = require("./m");\n',
+                'const Foo = require("./m").Foo;\n',
+                'const m = require("./m");\nm.Foo;\n',
+                "exports.Foo = 1;\n",
+                "module.exports = { Foo };\n",
+                "module.exports = { Foo: 1 };\n",
+                'import Foo = require("./m");\n',
+                'const { Foo } = await import("./m");\n',
+                *_THEN,
+            )
+        ),
+        *((source, "src/m.js") for source in _THEN),
     ],
 )
-def test_commonjs_sites(source: str) -> None:
+def test_commonjs_sites(source: str, path: str) -> None:
     """A name CommonJS exports or loads, or a member of what `require` or `import()`
-    loads, read through the variable it is bound to."""
-    ff = _facts(source, "Foo")
+    loads, read through the variable it is bound to: a declarator's, or a parameter of
+    the callback `.then` passes the module to."""
+    ff = _facts(source, "Foo", path=path)
+    assert any(o.name == "Foo" for o in ff.occs)
     for o in ff.occs:
         if o.name == "Foo" and o.role != "commonjs":
-            assert o.role == "member"
-            assert ff.occs[ff.variables[o.receiver_var].decls[0]].role == "commonjs"
+            assert o.role in ("member", "ref")
+            var = o.receiver_var if o.role == "member" else o.var
+            assert ff.occs[ff.variables[var].decls[0]].role == "commonjs"
+
+
+def test_a_declarations_pattern_reads_the_members_of_the_value_it_destructures() -> None:
+    source = (
+        "const { Foo, Bar: b } = m;\nconst { a: { Foo: c } } = m;\nfunction f({ Foo }) {}\n"
+        "({ Foo } = m);\n"
+    )
+    ff = _facts(source, "Foo", "Bar")
+    assert [(o.line, o.name, o.role, o.receiver) for o in ff.occs] == [
+        (1, "Foo", "member", "m"),
+        (1, "Bar", "member", "m"),
+        (2, "Foo", "member", ""),  # a member of `m.a`
+        (3, "Foo", "member", ""),
+        (4, "Foo", "shorthand", ""),
+    ]
 
 
 def test_strings_name_their_lookup() -> None:
@@ -286,11 +321,17 @@ def test_strings_name_their_lookup() -> None:
 
 
 def _plan(
-    files: Mapping[str, str], target: Def, new: str = "Bar", **kw: object
+    files: Mapping[str, str],
+    target: Def,
+    new: str = "Bar",
+    includes: Mapping[str, frozenset[str]] | None = None,
 ) -> dict[tuple[str, int], str]:
-    """(path, line) -> each site's label ('edit', a cause, 'mention') of renaming `target`."""
+    """(path, line) -> each site's label ('edit', a cause, 'mention') of renaming `target`,
+    with the include edges the ingest resolved (`includes`)."""
     facts = {path: _facts(text, target.name, new, path=path) for path, text in files.items()}
-    ix = IndexFacts((target,), (target,), (), {}, {}, {}, frozenset(files), frozenset(), None, ())
+    ix = IndexFacts(
+        (target,), (target,), (), {}, includes or {}, {}, frozenset(files), frozenset(), None, ()
+    )
     found = place(ix, facts)
     assert found is not None
     resolve = resolver(ix.includes, ix.roots, ix.indexed)
@@ -326,6 +367,45 @@ def test_a_module_target_renames_imports_namespace_members_barrels_and_shorthand
     }
 
 
+@pytest.mark.parametrize(
+    ("spec", "includes", "label"),
+    [
+        # a `tsconfig` path alias or `baseUrl` only the ingest resolved
+        ("@app/models", {"src/models.ts"}, "edit"),
+        ("models", {"src/models.ts"}, "edit"),
+        ("@app/models", {"src/models.ts", "src/legacy/models.ts"}, "unbound_import"),
+    ],
+)
+def test_an_import_the_ingest_resolved_through_a_path_alias(
+    spec: str, includes: set[str], label: str
+) -> None:
+    files = {
+        "src/models.ts": "export class Foo {}\n",
+        "src/use.ts": f'import {{ Foo }} from "{spec}";\nnew Foo();\n',
+    }
+    got = _plan(files, FOO, includes={"src/use.ts": frozenset(includes)})
+    assert got == {("src/models.ts", 1): "edit", ("src/use.ts", 1): label, ("src/use.ts", 2): label}
+
+
+def test_a_module_read_through_a_pattern_or_another_modules_export() -> None:
+    """`{ Foo } = m` reads `m.Foo` and keeps its variable; `ns.Foo` through an import of
+    a repository module's export may read `export * as ns`, which the set does not
+    follow, while what a call returns is no module."""
+    files = {
+        "src/models.ts": "export class Foo {}\n",
+        "src/index.ts": 'export * as ns from "./models";\n',
+        "src/use.ts": (
+            'import * as m from "./models";\nimport { ns, make } from "./index";\n'
+            "const { Foo } = m;\nnew Foo();\nnew ns.Foo();\nmake().Foo;\n"
+        ),
+    }
+    assert _plan(files, FOO) == {
+        ("src/models.ts", 1): "edit",
+        ("src/use.ts", 3): "edit",
+        ("src/use.ts", 5): "unbound_import",
+    }
+
+
 def test_a_type_beside_a_value_of_the_name_is_the_agents() -> None:
     files = {"src/models.ts": "export class Foo {}\nexport interface Foo { x: number }\n"}
     assert set(_plan(files, FOO).values()) == {"rebound_name"}
@@ -336,12 +416,18 @@ def test_commonjs_and_a_dynamic_scope_are_the_agents() -> None:
         "src/models.ts": "export class Foo {}\n",
         "src/a.js": 'const { Foo } = require("./models");\nnew Foo();\n',
         "src/b.js": "with (o) { Foo; }\n",
+        "src/routes.ts": (
+            'const lazy = () => import("./models").then((m) => m.Foo);\n'
+            'import("./models").then(({ Foo }) => new Foo());\n'
+        ),
     }
     assert _plan(files, FOO) == {
         ("src/models.ts", 1): "edit",
         ("src/a.js", 1): "commonjs_module",
         ("src/a.js", 2): "commonjs_module",
         ("src/b.js", 1): "dynamic_scope",
+        ("src/routes.ts", 1): "commonjs_module",
+        ("src/routes.ts", 2): "commonjs_module",
     }
 
 
@@ -350,6 +436,7 @@ def test_a_method_renames_through_this_and_a_typed_receiver() -> None:
     source = (
         "export class Foo {\n  save() {}\n  run() { this.save(); }\n}\n"
         "const f = new Foo();\nf.save();\nfunction g(x: Foo) { x.save(); }\n"
+        "const { save } = f;\n"
     )
     owner = Def("src.models::Foo", "Foo", "class", "src/models.ts", 1, 4, ("o",))
     assert _plan_member({"src/models.ts": source}, save, owner) == {
@@ -357,6 +444,7 @@ def test_a_method_renames_through_this_and_a_typed_receiver() -> None:
         ("src/models.ts", 3): "edit",
         ("src/models.ts", 6): "edit",
         ("src/models.ts", 7): "edit",
+        ("src/models.ts", 8): "edit",  # `{ store: save } = f`
     }
 
 
