@@ -1,16 +1,19 @@
 // The Regression suites page: a namespace's suites with New suite and Retire, and one
 // suite at its address (`?suite=<name>`), where the keys and documents it covers and its
-// cases are edited and
-// the draft cases agents filed are added or dismissed. Edits are unpublished changes
-// until Publish sends them as one revision, on the revision the page read. Every name,
+// cases are edited and the draft cases agents filed are opened, added or dismissed. Edits
+// are unpublished changes until Publish sends them as one revision, on the revision the
+// page read. The Revision select opens a past revision at its own address
+// (`?suite=<name>&revision=<n>`), where it is read and nothing is edited. Every name,
 // count and revision shown is the server's.
-import { useId, useState } from "react";
+import { type ReactNode, useCallback, useEffect, useId, useRef, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Icon } from "@clickhouse/click-ui/Icon";
 import { Link } from "@clickhouse/click-ui/Link";
+import { Select } from "@clickhouse/click-ui/Select";
 import { Switch } from "@clickhouse/click-ui/Switch";
 import { Table } from "@clickhouse/click-ui/Table";
+import { getSuiteAt } from "../../api/suiteResults";
 import {
   documentsIgnored,
   getSuite,
@@ -38,8 +41,8 @@ import { ApiError } from "../../lib/errors";
 import { fmtInt } from "../../lib/format";
 import { useAbortableEffect } from "../../lib/hooks";
 import { isOpAbsent } from "../../lib/opAbsent";
-import { readBackLabel } from "../../lib/place";
-import { useIdentity, useStore } from "../../lib/state";
+import { focusViewHeading, keyedTarget, readBackLabel } from "../../lib/place";
+import { setViewParam, useIdentity, useStore } from "../../lib/state";
 import {
   applyChanges,
   bothChanged,
@@ -60,7 +63,18 @@ import { useRowNav } from "../../lib/useRowNav";
 import { useUrlParam } from "../../lib/useUrlParam";
 import { NewSuiteDialog, NOT_SERVED } from "./NewSuiteDialog";
 import { KINDS, kindLabel } from "../../lib/suiteCaseWords";
-import { SuiteCaseForm } from "./SuiteCaseForm";
+import {
+  BACK_TO_CURRENT,
+  currentRevision,
+  noRevision,
+  readOnlyRevision,
+  REVISION,
+  revisionUnread,
+  SHOW_OLDER,
+  showingNewest,
+} from "../../lib/suiteWords";
+import { CaseDetail, CaseToggle, useOpenCases } from "./SuiteCaseDetail";
+import { Origins, SuiteCaseForm } from "./SuiteCaseForm";
 import { SuiteDrafts } from "./SuiteDrafts";
 import { SELECTION, SelectionField } from "./SuiteSelection";
 
@@ -90,6 +104,8 @@ function casesByKind(counts: Record<string, number>): string {
 
 const DASH = <span className="text-text-muted">—</span>;
 const MUTED_LINE = "m-0 text-sm text-text-muted";
+const NO_SUCH_SUITE = "No regression suite with this name in this namespace.";
+const NO_CASE = "This suite holds no case.";
 
 /** What the page says in place of its content on a server that does not serve suites (a
  *  replica of the build before this one, during a rolling upgrade): one line, with no
@@ -98,15 +114,46 @@ function NotServed() {
   return <p className={MUTED_LINE}>{NOT_SERVED}</p>;
 }
 
+/** The revision an address asks for: a whole number from 1, else none. */
+function revisionAsked(value: string | null): number | null {
+  const n = Number(value);
+  return value !== null && Number.isInteger(n) && n > 0 ? n : null;
+}
+
 export function Suites() {
-  // A namespace switch drops `?suite=` and draws the page again.
+  // A namespace switch drops `?suite=` and `?revision=` and draws the page again.
   const identity = useIdentity();
   // The open suite is the address's (`?suite=`): a row opened here, Back and Forward, a
   // reload and a copied link all show the same page.
   const name = useUrlParam("suite");
+  // A past revision of it is the address's too (`?revision=`); without one the page is
+  // the current revision's, where the suite is edited.
+  const revision = useUrlParam("revision");
+  const asked = name === null ? null : revisionAsked(revision);
+  // A key the page does not read (no suite, or no such number) leaves the address.
+  useEffect(() => {
+    if (revision !== null && asked === null) setViewParam("revision", null);
+  }, [revision, asked]);
+  // The address named the current revision: the key leaves it and the editable page is
+  // drawn. That unmounts the page heading, so a heading that held the focus hands it to
+  // the next one.
+  const [handed, setHanded] = useState(0);
+  const refocus = useRef(false);
+  const toCurrent = useCallback(() => {
+    refocus.current = document.activeElement?.tagName === "H1";
+    setViewParam("revision", null);
+    setHanded((n) => n + 1);
+  }, []);
+  useEffect(() => {
+    if (handed === 0 || !refocus.current) return;
+    refocus.current = false;
+    focusViewHeading();
+  }, [handed]);
   // Keyed by the namespace: nothing read for one namespace is drawn under another.
   const scope = `${identity.org}/${identity.namespace}`;
-  return name === null ? <SuiteList key={scope} /> : <SuitePage key={`${scope}/${name}`} name={name} />;
+  if (name === null) return <SuiteList key={scope} />;
+  if (asked === null) return <SuitePage key={`${scope}/${name}`} name={name} />;
+  return <SuiteRevision key={`${scope}/${name}/${asked}`} name={name} revision={asked} onCurrent={toCurrent} />;
 }
 
 /** The list's answer, or its failure, with the read it answers. */
@@ -399,9 +446,161 @@ interface Moved {
 
 const plural = (n: number, one: string) => `${fmtInt(n)} ${n === 1 ? one : `${one}s`}`;
 
-function SuitePage({ name }: { name: string }) {
+/** The frame of a suite's page, at its current revision or a past one: the way back, the
+ *  suite's name as the title once the suite was read, and the namespace. */
+function SuiteFrame({
+  name,
+  found,
+  actions,
+  children,
+}: {
+  name: string;
+  /** The suite was read: the title is its name. */
+  found: boolean;
+  actions?: ReactNode;
+  children: ReactNode;
+}) {
   const identity = useIdentity();
   const navigate = useStore((s) => s.navigate);
+  // The way back: the entry the row was opened from (its scroll and focus restored), else
+  // the list, for a page a link or a reload opened. With unpublished changes either asks.
+  const back = readBackLabel();
+  return (
+    <PageContainer>
+      <div className="mb-2">
+        <Link
+          component="button"
+          type="button"
+          size="sm"
+          onClick={() => (back ? history.back() : navigate("admin:suites", { query: {} }))}
+        >
+          <Icon name="arrow-left" size="sm" aria-hidden="true" />
+          Back to {back ?? PAGE}
+        </Link>
+      </div>
+      <PageHeader title={found ? name : PAGE} tab={found ? PAGE : undefined} actions={actions}>
+        <span className="hidden sm:contents">
+          <ScopeBadge kind="namespace" value={identity.namespace} />
+        </span>
+      </PageHeader>
+      {children}
+    </PageContainer>
+  );
+}
+
+/** The key of the Revision select: the arrival of a choice focuses it. */
+const REVISION_FOCUS = "suite-revision";
+
+/** A suite's page while its read is out. The mark holds the arrival of a choice in the
+ *  Revision select until the read decides whether the page draws the select. */
+function ReadingSuite() {
+  return (
+    <>
+      <span data-focus-pending={REVISION_FOCUS} hidden />
+      <Loading label="Loading regression suite" />
+    </>
+  );
+}
+
+/** The revisions the Revision select lists at first, and the number Show older adds. */
+const REVISIONS_LISTED = 100;
+
+/** The revision on screen as a select of the suite's revisions, the current one first:
+ *  another number opens that revision at its own address, as a new history entry. */
+function RevisionSelect({ name, current, shown }: { name: string; current: number; shown: number }) {
+  const navigate = useStore((s) => s.navigate);
+  const [limit, setLimit] = useState(REVISIONS_LISTED);
+  const listed = Math.min(limit, current);
+  const numbers = Array.from({ length: listed }, (_, i) => current - i);
+  // The revision on screen is always an item, so the select shows its value.
+  if (shown <= current - listed) numbers.push(shown);
+  return (
+    <div className="space-y-1">
+      <div data-focus-key={REVISION_FOCUS} className="w-64 max-w-full">
+        <Select
+          label={REVISION}
+          orientation="horizontal"
+          value={String(shown)}
+          onSelect={(value) => {
+            const n = Number(value);
+            if (n === shown) return;
+            const query: Record<string, string> = { suite: name };
+            if (n !== current) query.revision = String(n);
+            navigate("admin:suites", { query, arriveFocus: REVISION_FOCUS });
+          }}
+        >
+          {numbers.map((n) => (
+            <Select.Item key={n} value={String(n)}>
+              {n === current ? currentRevision(n) : fmtInt(n)}
+            </Select.Item>
+          ))}
+        </Select>
+      </div>
+      {listed < current && (
+        <div className={`${MUTED_LINE} flex flex-wrap items-center gap-x-2`}>
+          <span>{showingNewest(listed)}</span>
+          <Button
+            type="empty"
+            htmlType="button"
+            onClick={() => {
+              setLimit(limit + REVISIONS_LISTED);
+              // The line leaves, and this button with it, once revision 1 is listed.
+              if (limit + REVISIONS_LISTED >= current) keyedTarget(REVISION_FOCUS)?.focus();
+            }}
+          >
+            {SHOW_OLDER}
+          </Button>
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Which revision is on screen, who wrote it and when. From its second revision on a
+ *  suite's number is the Revision select; `required` adds the word a past revision says
+ *  in place of the switch. */
+function RevisionLine({
+  name,
+  detail,
+  current,
+  required = false,
+}: {
+  name: string;
+  detail: SuiteDetail;
+  /** The suite's current revision. */
+  current: number;
+  required?: boolean;
+}) {
+  const written = (
+    <>
+      {detail.written_by && (
+        <>
+          , written by <span className="break-all font-mono text-xs">{detail.written_by}</span>
+        </>
+      )}{" "}
+      <ListTime time={detail.written_at} />
+    </>
+  );
+  if (current < 2) {
+    return (
+      <p className={MUTED_LINE}>
+        Revision {fmtInt(detail.revision)}
+        {written}
+      </p>
+    );
+  }
+  // Not a paragraph: the select draws blocks.
+  return (
+    <div className={`${MUTED_LINE} flex flex-wrap items-start gap-y-1`}>
+      <RevisionSelect name={name} current={current} shown={detail.revision} />
+      <span className="min-w-0 py-1.5">{written}</span>
+      {required && <span className="py-1.5 pl-3">Required</span>}
+    </div>
+  );
+}
+
+function SuitePage({ name }: { name: string }) {
+  const identity = useIdentity();
   const reason = useOpReason("knowledge.suites.get", identity.namespace);
   const [retry, setRetry] = useState(0);
   const [read, setRead] = useState<SuiteRead | null>(null);
@@ -519,39 +718,20 @@ function SuitePage({ name }: { name: string }) {
     }
   };
 
-  // The way back: the entry the row was opened from (its scroll and focus restored), else
-  // the list, for a page a link or a reload opened. With unpublished changes either asks.
-  const back = readBackLabel();
   return (
-    <PageContainer>
-      <div className="mb-2">
-        <Link
-          component="button"
-          type="button"
-          size="sm"
-          onClick={() => (back ? history.back() : navigate("admin:suites", { query: {} }))}
-        >
-          <Icon name="arrow-left" size="sm" aria-hidden="true" />
-          Back to {back ?? PAGE}
-        </Link>
-      </div>
-      <PageHeader
-        title={detail ? name : PAGE}
-        tab={detail ? PAGE : undefined}
-        actions={
-          detail && (
-            <Unavailable reason={unavailable}>
-              <Button type="primary" htmlType="button" onClick={() => setConfirming(true)}>
-                {count > 0 ? `Publish (${fmtInt(count)})` : "Publish"}
-              </Button>
-            </Unavailable>
-          )
-        }
-      >
-        <span className="hidden sm:contents">
-          <ScopeBadge kind="namespace" value={identity.namespace} />
-        </span>
-      </PageHeader>
+    <SuiteFrame
+      name={name}
+      found={detail !== null}
+      actions={
+        detail && (
+          <Unavailable reason={unavailable}>
+            <Button type="primary" htmlType="button" onClick={() => setConfirming(true)}>
+              {count > 0 ? `Publish (${fmtInt(count)})` : "Publish"}
+            </Button>
+          </Unavailable>
+        )
+      }
+    >
       {reason && <p className={MUTED_LINE}>{reason}</p>}
       {/* One state for a name the namespace does not hold, and nothing of the address in it. */}
       {missing &&
@@ -562,7 +742,7 @@ function SuitePage({ name }: { name: string }) {
             text="This suite no longer exists in this namespace, so your changes were not published."
           />
         ) : (
-          <Alert role="status" state="info" text="No regression suite with this name in this namespace." />
+          <Alert role="status" state="info" text={NO_SUCH_SUITE} />
         ))}
       {!reason &&
         read?.error != null &&
@@ -579,7 +759,7 @@ function SuitePage({ name }: { name: string }) {
             }}
           />
         ))}
-      {!reason && read === null && <Loading label="Loading regression suite" />}
+      {!reason && read === null && <ReadingSuite />}
       {detail && moved && count > 0 && (
         <Alert
           role="alert"
@@ -630,11 +810,11 @@ function SuitePage({ name }: { name: string }) {
           changes={changes}
           onChange={edit}
           onDrafting={setDrafting}
-          // The draft leaves this read alone: a second read here would move the
+          // The drafts leave this read alone: a second read here would move the
           // unpublished changes to a newer revision unseen.
-          onDismissed={(caseId) =>
+          onDismissed={(caseIds) =>
             setRead({
-              detail: { ...detail, drafts: (detail.drafts ?? []).filter((d) => d.case_id !== caseId) },
+              detail: { ...detail, drafts: (detail.drafts ?? []).filter((d) => !caseIds.includes(d.case_id)) },
               error: null,
             })
           }
@@ -651,7 +831,7 @@ function SuitePage({ name }: { name: string }) {
           onPublish={() => void publish()}
         />
       )}
-    </PageContainer>
+    </SuiteFrame>
   );
 }
 
@@ -765,8 +945,8 @@ function SuiteBody({
   onChange: (next: SuiteChanges) => void;
   /** Whether the case form holds typed text that is not saved. */
   onDrafting: (drafting: boolean) => void;
-  /** A draft case was dismissed. */
-  onDismissed: (caseId: string) => void;
+  /** Draft cases were dismissed. */
+  onDismissed: (caseIds: string[]) => void;
 }) {
   const panels = useId();
   // The case the dialog holds: an id, or null for a case being added.
@@ -812,15 +992,7 @@ function SuiteBody({
   };
   return (
     <div className="space-y-5">
-      <p className={MUTED_LINE}>
-        Revision {fmtInt(detail.revision)}
-        {detail.written_by && (
-          <>
-            , written by <span className="break-all font-mono text-xs">{detail.written_by}</span>
-          </>
-        )}{" "}
-        <ListTime time={detail.written_at} />
-      </p>
+      <RevisionLine name={name} detail={detail} current={detail.revision} />
       <section aria-labelledby={`${panels}covers`} className="space-y-3">
         <SectionHeading id={`${panels}covers`} level={2} label="Covers" />
         {coversNothing(covered) && (
@@ -873,7 +1045,7 @@ function SuiteBody({
           }
         />
         {rows.length === 0 ? (
-          <p className={MUTED_LINE}>This suite holds no case.</p>
+          <p className={MUTED_LINE}>{NO_CASE}</p>
         ) : (
           <Table
             aria-label="Cases"
@@ -960,5 +1132,201 @@ function SuiteBody({
         />
       )}
     </div>
+  );
+}
+
+/** What a past revision's page read: the suite's current revision, then the one asked for. */
+interface PastRead {
+  /** The current revision; null when the namespace holds no suite of this name. */
+  head: SuiteDetail | null;
+  /** The revision asked for; null when the suite has none of that number. */
+  detail: SuiteDetail | null;
+  /** Why the head, or with a head the revision, could not be read. */
+  error: unknown;
+}
+
+/** A past revision of a suite at its address (`?suite=<name>&revision=<n>`): what it
+ *  covered and its cases, read-only. It sends no write. The suite's current number in
+ *  the address is the editable page's, which `onCurrent` hands the address to. */
+function SuiteRevision({ name, revision, onCurrent }: { name: string; revision: number; onCurrent: () => void }) {
+  const identity = useIdentity();
+  const navigate = useStore((s) => s.navigate);
+  const reason = useOpReason("knowledge.suites.get", identity.namespace);
+  const [retry, setRetry] = useState(0);
+  const [read, setRead] = useState<PastRead | null>(null);
+
+  useAbortableEffect(
+    async (signal, live) => {
+      if (reason) return;
+      // A name or a number the server refuses (422) is one no suite has.
+      const refused = (e: unknown) => e instanceof ApiError && e.status === 422;
+      let head: SuiteDetail;
+      try {
+        head = await getSuite(identity, name, { signal });
+      } catch (e) {
+        if (live()) setRead({ head: null, detail: null, error: refused(e) ? null : e });
+        return;
+      }
+      if (!live()) return;
+      if (!head.found) return setRead({ head: null, detail: null, error: null });
+      if (revision === head.revision) return onCurrent();
+      // A number above the current one names no revision: nothing more is read.
+      if (revision > head.revision) return setRead({ head, detail: null, error: null });
+      try {
+        const detail = await getSuiteAt(identity, name, revision, { signal });
+        if (live()) setRead({ head, detail: detail.found ? detail : null, error: null });
+      } catch (e) {
+        if (live()) setRead({ head, detail: null, error: refused(e) ? null : e });
+      }
+    },
+    [identity.org, identity.namespace, name, revision, retry, reason],
+  );
+
+  const head = reason ? null : (read?.head ?? null);
+  const again = () => {
+    setRead(null);
+    setRetry((n) => n + 1);
+  };
+  const toCurrent = (
+    <Button type="secondary" htmlType="button" onClick={() => navigate("admin:suites", { query: { suite: name } })}>
+      {BACK_TO_CURRENT}
+    </Button>
+  );
+  const body = () => {
+    if (reason) return <p className={MUTED_LINE}>{reason}</p>;
+    if (read === null) return <ReadingSuite />;
+    if (read.error != null && isOpAbsent(read.error)) return <NotServed />;
+    if (head === null) {
+      return read.error != null ? (
+        <ListState kind="error" things="this regression suite" error={read.error} onRetry={again} />
+      ) : (
+        <Alert role="status" state="info" text={NO_SUCH_SUITE} />
+      );
+    }
+    if (read.error == null && read.detail === null) {
+      return (
+        <div className="space-y-3">
+          <Alert role="status" state="info" text={noRevision(revision)} />
+          {toCurrent}
+        </div>
+      );
+    }
+    return (
+      <div className="space-y-5">
+        <div className="space-y-3">
+          <Alert role="status" state="info" text={readOnlyRevision(revision, head.revision)} />
+          {toCurrent}
+        </div>
+        {read.detail ? (
+          <PastRevision name={name} detail={read.detail} current={head.revision} />
+        ) : (
+          <>
+            <RevisionSelect name={name} current={head.revision} shown={revision} />
+            <div role="alert" className="space-y-3">
+              <p className="m-0 text-sm">
+                {revisionUnread(revision)} {errorLine(read.error, { read: true })}
+              </p>
+              <Button
+                type="secondary"
+                htmlType="button"
+                onClick={() => {
+                  // Retry leaves with this block.
+                  focusViewHeading();
+                  again();
+                }}
+              >
+                Retry
+              </Button>
+            </div>
+          </>
+        )}
+      </div>
+    );
+  };
+  return (
+    <SuiteFrame name={name} found={head !== null}>
+      {body()}
+    </SuiteFrame>
+  );
+}
+
+const PAST_CASE_HEADERS = [{ label: "Case" }, { label: "Kind", width: "150px" }, { label: "Prompt" }];
+
+/** A past revision as it was published: who wrote it, what it covered and its cases,
+ *  each opened in place to its expectation, its withdrawn statement and its origin. A read
+ *  that names a revision serves no draft, and nothing here edits. */
+function PastRevision({ name, detail, current }: { name: string; detail: SuiteDetail; current: number }) {
+  const panels = useId();
+  const [open, toggle] = useOpenCases();
+  const covered: Array<[string, string[]]> = [
+    [SELECTION.keys.label, detail.memory_keys],
+    [SELECTION.prefixes.label, detail.memory_key_prefixes],
+    [SELECTION.documents.label, detail.source_uris ?? []],
+    [SELECTION.documentPrefixes.label, detail.source_uri_prefixes ?? []],
+  ];
+  return (
+    <>
+      <RevisionLine name={name} detail={detail} current={current} required={detail.required === true} />
+      <section aria-labelledby={`${panels}covers`} className="space-y-3">
+        <SectionHeading id={`${panels}covers`} level={2} label="Covers" />
+        {coversNothing(detail) && <p className={MUTED_LINE}>Covers nothing</p>}
+        {covered
+          .filter(([, names]) => names.length > 0)
+          .map(([label, names]) => (
+            <div key={label}>
+              <div className="text-xs text-text-muted">{label}</div>
+              <ul aria-label={label} className="m-0 list-none space-y-0.5 p-0">
+                {names.map((n) => (
+                  <li key={n} className="break-all font-mono text-sm">
+                    {n}
+                  </li>
+                ))}
+              </ul>
+            </div>
+          ))}
+      </section>
+      <section aria-labelledby={`${panels}cases`}>
+        <SectionHeading id={`${panels}cases`} level={2} label="Cases" count={detail.cases.length} />
+        {detail.cases.length === 0 ? (
+          <p className={MUTED_LINE}>{NO_CASE}</p>
+        ) : (
+          <Table
+            aria-label="Cases"
+            size="sm"
+            headers={PAST_CASE_HEADERS}
+            rows={detail.cases.map((c, i) => {
+              const isOpen = open.has(c.case_id);
+              const panel = `${panels}case-${i}`;
+              return {
+                id: c.case_id,
+                items: [
+                  {
+                    label: <CaseToggle caseId={c.case_id} open={isOpen} panel={panel} onToggle={toggle} />,
+                    overflowMode: "wrap" as const,
+                  },
+                  { label: kindLabel(c.kind) },
+                  {
+                    label: (
+                      <div className="min-w-0">
+                        <p className={`m-0 whitespace-pre-wrap wrap-anywhere ${isOpen ? "" : "line-clamp-2"}`}>
+                          {c.prompt}
+                        </p>
+                        {isOpen && (
+                          <div id={panel} className="space-y-2">
+                            <CaseDetail id={`${panel}-text`} suiteCase={c} />
+                            <Origins origin={c.origin} />
+                          </div>
+                        )}
+                      </div>
+                    ),
+                    overflowMode: "wrap" as const,
+                  },
+                ],
+              };
+            })}
+          />
+        )}
+      </section>
+    </>
   );
 }
