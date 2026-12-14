@@ -83,6 +83,33 @@ describe("The state of a request for opinions", () => {
     expect(line().textContent).toBe("1 of 3 proposals got an opinion.");
   });
 
+  it("done says what the calls cost", () => {
+    // Fails when a request that spent money ends with no figure, when one call reads
+    // "calls", or when the cost pushes out why the model work stopped early.
+    const { line, redraw } = show(request({ state: "done", answered: 3, calls: 3, usd: 0.0123 }));
+    expect(line().textContent).toBe("3 of 3 proposals got an opinion, $0.0123 for 3 model calls.");
+    redraw(request({ state: "done", asked: 1, answered: 1, calls: 1, usd: 0.004 }));
+    expect(line().textContent).toBe("1 of 1 proposal got an opinion, $0.0040 for 1 model call.");
+    const stopped = "The curator's share of the namespace's daily cost cap is spent";
+    redraw(request({ state: "done", answered: 1, calls: 2, usd: 0.01, model: "over_cap", model_title: stopped }));
+    expect(line().textContent).toBe(`1 of 3 proposals got an opinion, $0.0100 for 2 model calls. ${stopped}.`);
+  });
+
+  it("done says the cost is unknown for a model with no listed price", () => {
+    // Fails when calls the server could not price read as free.
+    const { line } = show(request({ state: "done", answered: 3, calls: 3, usd: null }));
+    expect(line().textContent).toBe("3 of 3 proposals got an opinion, cost unknown.");
+  });
+
+  it("mode changed says what the calls made before it cost", () => {
+    // Fails when a request cut short by the mode shows no cost for the calls it had made.
+    const left = "The namespace left assist mode before the request finished. Opinions are asked for in assist mode.";
+    const { line, redraw } = show(request({ state: "mode_changed", answered: 1, calls: 2, usd: 0.0061 }));
+    expect(line().textContent).toBe(`${left} It made 2 model calls, $0.0061.`);
+    redraw(request({ state: "mode_changed", answered: 1, calls: 1, usd: null }));
+    expect(line().textContent).toBe(`${left} It made 1 model call, cost unknown.`);
+  });
+
   it("expired says the request was dropped and what to do", () => {
     expect(show(request({ state: "expired", filed_at: ago(25 * MINUTE) })).line().textContent).toBe(
       `The request was not started within 20 minutes and was dropped. ${ASK_AGAIN}`,
