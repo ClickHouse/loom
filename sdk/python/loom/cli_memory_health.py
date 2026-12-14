@@ -18,8 +18,8 @@ days; `conflicted`, the ones in a conflict; `out of date`; and `saved outside Lo
 share of the coding agents' saves that went to the agent's own memory and not to Loom,
 over the sessions closed in the window. Then come the live and recalled counts of each
 memory type and the most recalled keys. A row the server did not count is left out.
-`--json` carries the rest of the answer: the age buckets, the stored size and the weekly
-user corrections, which `loom memory user-corrections list` also prints.
+`--json` carries the rest of the answer: the age buckets, the stored size and the user
+corrections of each week, which `loom memory user-corrections list` prints as one total.
 
 `health --out-of-date` lists the memories that name a PR or issue as unfinished that has
 since merged or closed, newest event first, at most 50. It reads no window. Under each
@@ -64,7 +64,7 @@ from typing import Any
 
 from loom.cli_curator import _count, _line, _plural, _session, _session_options
 from loom.cli_fields import FieldError, with_flags
-from loom.cli_output import notes
+from loom.cli_output import _entries, notes
 
 HEALTH_OP = "memory.health"
 RUNS_OP = "consolidations.list"
@@ -252,19 +252,15 @@ def render_health(answer: Mapping[str, Any], namespace: str) -> list[str]:
     ]
 
 
-def _entries(value: object) -> list[Any]:
-    return value if isinstance(value, list) else []
-
-
 def _not_listed(answer: Mapping[str, Any]) -> str:
     """Why the answer holds no out-of-date list, "" when it holds one. A server that did
     not apply `events_only` and one that could not read the events both leave the event
     fields at their defaults, which is not an empty list."""
-    if "events_only" in _entries(answer.get("ignored_args")):
+    if "events_only" in _entries(answer, "ignored_args"):
         return BEHIND
     unread = (
         isinstance(entry, str) and entry.startswith(_EVENTS_UNREAD)
-        for entry in _entries(answer.get("degraded"))
+        for entry in _entries(answer, "degraded")
     )
     return UNREAD if any(unread) else ""
 
