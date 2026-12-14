@@ -1348,6 +1348,49 @@ the stored text, every passage listed with its offsets. Hidden slides and sheets
 - **Capability.** Health warns (`extractor_hidden_text_missing`) about an extractor route that takes DOCX, HTML or PDF
   without declaring `hidden_text`, from a snapshot a background loop refreshes; `ops.capabilities` lists the routes.
 
+### Review
+
+A person decides which passages agents read: `knowledge.update_metadata hidden_visible` takes a list of passage hashes,
+`"all_current"` for every detected passage the document holds now, or `[]` to show none
+(`hidden_visible.plan_visible`). It is refused for anyone but a person over HTTP (403 `person_only`, before any read),
+for a hash that is not a detected passage of the document (422 `hidden_passage_unknown`, with the entry's index), and
+while a replica still runs a build without the columns (503 `rollout_incomplete`: an older build would serve a shown
+passage as hidden, or drop the choice on its next write).
+
+- **Stored on the document.** `hidden_visible`, `hidden_visible_by`, `hidden_visible_at` and `hidden_reviewed` (every
+  detected passage the person saw when choosing) are sticky columns: every write carries them, whatever its text. A
+  passage counts as shown only while the text still holds it, since spans verify against the text they serve.
+- **Chunks follow.** When the choice changes a chunk's `hidden`, the edit copies the revision's chunks in place with the
+  new flags (`chunks.copy_revision` with `ChunkFlags`, one entry per `chunk_idx`; a chunk the flags do not name is
+  written hidden), the index rows first for the chunks it shows, then writes the row over them. A choice that changes
+  no flag writes the row alone.
+- **Audited.** The edit audits `knowledge.hidden_visible` with the hashes and counts, never the text. A write that
+  brings a detected passage nobody reviewed into a reviewed document audits `knowledge.hidden_text_new` once, and the
+  list row says `hidden_new_since_review`.
+
+### Recheck
+
+Documents written before their extractor checked for hidden text read as not checked. `knowledge.ingest recheck_hidden`
+queues a job for one live document with a stored original (409 `no_original` without one, 422 `not_extracted` for text
+no extraction checks, 422 `recheck_fields` for a field that describes an upload), carrying the document's identity and
+actor and its revision as the expected one. The job extracts the original again, renders it as the live text was
+rendered (blocks for an ingested file, Markdown for a synced one) and compares the text with the live revision's
+exactly, not by `content_sha256`, which folds whitespace and NFKC forms while the spans are offsets into the text: a
+difference fails the job `text_changed` and publishes nothing. Otherwise it publishes the same revision again, under the
+source's claim, through the internal route `internal:recheck-hidden`, which the document review lets through:
+
+- **Re-flag.** The revision's chunks are copied with flags from the new spans, as a review's edit copies them, or kept
+  when no flag changes.
+- **Re-cut.** A synced document whose new spans change its section split (a hidden line that reads as a heading,
+  `hidden_text.shape_changed`) is cut again with the passages apart, each chunk's stored vector reused when its embedding
+  input is unchanged. An ingested document's chunks follow its blocks, which a hidden passage never opens.
+- **Rolling upgrade.** The request waits for the whole fleet (503 `rollout_incomplete`): an older worker would read the
+  job as an upload and publish a new revision.
+
+`loom docs recheck-hidden` counts the not-checked documents per namespace (`knowledge.inspect hidden_text`), and with
+`--apply` queues the jobs a few at a time from the `knowledge.list hidden_not_checked` listing, keeping its progress in
+`~/.loom/recheck-hidden/` for `--resume`. With `--json` its standard output is one JSON object per namespace.
+
 ## Coverage
 
 `knowledge.covering` (`server/knowledge/app/covering.py`) answers the sections that

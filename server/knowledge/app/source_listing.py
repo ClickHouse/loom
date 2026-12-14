@@ -322,6 +322,11 @@ def _public(row: dict[str, Any], item: Admitted) -> DocumentListRow:
         "original_filename": row.get("original_filename") or "",
         "content_preview": row.get("content_preview") or "",
         "hidden_json": row.get("hidden_json") or "",  # `list_entries` cuts the preview
+        "hidden_checked": int(row.get("hidden_checked") or 0),
+        "hidden_visible": list(row.get("hidden_visible") or []),
+        "hidden_visible_by": row.get("hidden_visible_by") or "",
+        "hidden_reviewed": list(row.get("hidden_reviewed") or []),
+        "ingested_format": "",  # a copy reads as text no extraction checks
         "source_link": row.get("source_link") or "",
         "source_modified_at": row.get("source_modified_at") or "",
         "version": int(item.document["version"]),

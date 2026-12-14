@@ -431,7 +431,6 @@ P_KEPT: tuple[Kept, ...] = (
         _seq(
             "memory.app.search.handler._admit",
             "entity_summaries",
-            "memory",
             "memory_belief_sources",
             "memory_chunks",
             "memory_code_links",

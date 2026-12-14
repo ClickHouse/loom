@@ -2987,6 +2987,32 @@ document extracted by a service without the capability is not checked:
 are carried and served is in
 [living documents](../architecture/living-documents.md#hidden-text).
 
+A person decides which passages agents read with `knowledge.update_metadata` and
+`hidden_visible`: the passage hashes `hidden_passages` lists, `"all_current"` for every
+passage the document holds now, or `[]` to show none again. Agents then read the shown
+passages, labelled; the others stay out. The choice stays across writes, and applies to a
+passage only while the text still holds it. Only a person over HTTP may make it (403
+`person_only`); a hash that is not a passage of the document is refused with 422
+`hidden_passage_unknown`. The dashboard's document page shows a banner over a document
+that holds hidden text, with the passages and the buttons that show or hide them.
+
+`knowledge.list` with `holds_hidden_text: true` lists the documents that hold hidden text,
+and with `hidden_not_checked: true` the DOCX, HTML and PDF documents no extraction checked.
+A row says `holds_hidden_text`, `hidden_checked` (null for text no extraction checks),
+`hidden_reviewed_by`, and `hidden_new_since_review` when a passage arrived after the
+review; the arrival is audited as `knowledge.hidden_text_new`. `knowledge.inspect` counts
+them per namespace in `hidden_text`.
+
+Documents extracted before the extractor checked for hidden text are checked again from
+their stored originals with `loom docs recheck-hidden`: without `--apply` it prints how
+many are not checked in each namespace, and with it queues one `knowledge.ingest` job with
+`recheck_hidden: true` per document. A job publishes the same revision again with the
+passages marked, or, when the extracted text differs from the live revision, fails
+`text_changed` and changes nothing. A document without a stored original stays not
+checked, and one deleted after it was listed is counted as `gone`. A count the server
+could not read is said, never printed as zero, and the command then exits 1. With
+`--json` it prints one JSON object per namespace, and every other line on standard error.
+
 ## Browsing documents like files
 
 Addresses read as paths: `knowledge.list` with `delimiter` lists one folder of a

@@ -529,7 +529,7 @@ Extract an uploaded file (the extractor service parses it, the server checks wha
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
 | `namespace` | `str` | required | The namespace the op reads or writes. |
-| `upload_id` | `str` | required | The `upload_id` POST /v1/knowledge.upload returned for the file. |
+| `upload_id` | `str` | `''` | The `upload_id` POST /v1/knowledge.upload returned for the file; '' with `recheck_hidden`. |
 | `source_uri` | `str` | required | The document's stable identifier in the namespace; a later ingest of the same source_uri publishes its next revision. |
 | `title` | `str` | `''` | Document title; empty takes the upload's file name. |
 | `description` | `str` | `''` | Prepended with the title to each chunk before embedding. |
@@ -543,6 +543,7 @@ Extract an uploaded file (the extractor service parses it, the server checks wha
 | `agent` | `str` | `''` | The agent writing the document; an end-user token's signed agent takes its place. |
 | `session_id` | `str` | `''` | The session the document was written in. |
 | `source_class` | `str \| None` | `None` | `derived`, `external` or `imported` when the content is not the writer's own. |
+| `recheck_hidden` | `bool` | `False` | Re-extract this live document from its stored original to check it for hidden text, in place of an upload: nothing is published when the extracted text differs from the live revision (the job fails `text_changed`). |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -635,6 +636,7 @@ Report a namespace's documents, read-only.
 | `extraction` | `ExtractionTotals` | What the extractor kept of the live ingested documents. |
 | `ingest_findings` | `list[IngestFinding]` | One per ingestion and extraction check that ran: a backlog, an extractor unavailable, missing access, content the extractor rejected, jobs that failed on the server's side, extractions that lost structure. |
 | `memory_findings` | `list[MemoryFindingRef]` | namespace.audit's `oversized_values` and `episodic_blobs`, the memory rows that may belong in documents; mentor.brief reports the same shape per agent as `documents_as_memories`. |
+| `hidden_text` | `HiddenTextTotals` | Text the originals hid (white text, hidden runs, invisible PDF text). |
 | `anchors` | `AnchorTotals` | The namespace's anchors and open marks. |
 | `repositories` | `list[RepoAnchorTotals]` | Each repository you can read that the namespace's documents describe, by name. |
 | `skipped` | `list[str]` | Sections not read or read in part (under the Postgres authority, also what a read section may miss), as "section: reason"; an unread section's fields are null or empty, not zero. |
@@ -666,6 +668,8 @@ Paginated listing of the documents of one namespace or several, for curation too
 | `stale` | `bool` | `False` | Only documents with an open mark: a section whose described code changed, moved or went, or a source it was built from changed. |
 | `repo` | `str` | `''` | With `stale`: the stale sections of this repository (its id, owner/name or a code namespace), in its trunk code namespace and every namespace you can read, in place of `namespace` and `namespaces`; an unknown repository lists nothing. ''… |
 | `mine` | `bool` | `False` | Only documents you are responsible for, as stewardship.list's `mine` means it. |
+| `holds_hidden_text` | `bool` | `False` | Only documents holding text their original hid (white text, hidden runs, invisible PDF text): the Library's Holds hidden text. |
+| `hidden_not_checked` | `bool` | `False` | Only DOCX, HTML and PDF documents whose latest extraction did not check for hidden text (loom docs recheck-hidden reads it). |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -2107,6 +2111,7 @@ Edit doc-level metadata (title, description, tags, automatic anchors), or confir
 | `confirm` | `list[ConfirmIn] \| None` | `None` | Close the stale mark of each listed section after you read its change; each entry names the commit you read. |
 | `note` | `str` | `''` | Why the sections still hold; required from an agent when `confirm` is sent. |
 | `client_channel` | `Literal['dashboard', 'cli', 'cli_unattended', 'http']` | `'http'` | The client the person confirms through; over MCP the channel recorded is `mcp`. |
+| `hidden_visible` | `list[str] \| Literal['all_current'] \| None` | `None` | Hidden passages every reader is served, still labelled: passage hashes from knowledge.get include_hidden's hidden_passages, or "all_current" for every passage the document holds now; [] serves none again. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -2117,7 +2122,7 @@ Edit doc-level metadata (title, description, tags, automatic anchors), or confir
 | `current` | `DocumentCurrent \| None` | With `conflict`: the live revision, its content hash, who wrote it and when; null otherwise. |
 | `marks_cleared` | `list[MarkRef]` | The stale marks this call settled: each section's mark and the anchors it closed (a text change, a removed section or anchor, a delete). |
 | `marks_open` | `list[MarkRef]` | The document's marks still open after the call, with their open anchors, as the call last read them; empty when it read none, as when it stored nothing or its anchoring was deferred. |
-| `updated` | `bool` | True when the title, description, tags or automatic-anchor switch changed; a reindex's rewrite shows in chunks_reindexed. |
+| `updated` | `bool` | True when the title, description, tags, automatic-anchor switch or the hidden passages served changed; a reindex's rewrite shows in chunks_reindexed. |
 | `title` | `str` | Echo the post-update state so the client doesn't need to refetch. |
 | `description` | `str` | The document's description after the call. |
 | `tags` | `list[str]` | The document's tags after the call. |
@@ -2125,6 +2130,7 @@ Edit doc-level metadata (title, description, tags, automatic anchors), or confir
 | `chunks_reindexed` | `int` | Count of chunks re-embedded when reindex=True; 0 otherwise. |
 | `confirm_results` | `list[ConfirmResultOut]` | One result per `confirm` entry, in the order sent. |
 | `note` | `str` | On a confirm conflict: which section changed again and what to read before confirming it; '' otherwise. |
+| `hidden_visible` | `list[str] \| None` | The hidden passages served after the call, when it set `hidden_visible`; else null. |
 
 ## `knowledge.upsert`
 

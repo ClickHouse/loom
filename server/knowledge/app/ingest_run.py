@@ -43,9 +43,10 @@ import contextvars
 import hashlib
 import json
 import logging
+from collections.abc import Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from server.core import org_quota, pg
 from server.core.ch import sequential_reads
@@ -82,6 +83,7 @@ from server.knowledge.app.extractors import (
 from server.knowledge.domain import hidden_text
 from server.knowledge.domain.chunking import chunk_context, embedding_text
 from server.knowledge.domain.document_gate import DocumentAdmission
+from server.knowledge.domain.document_review import RECHECK_HIDDEN_ACTOR
 from server.knowledge.domain.extract.artifact import Artifact
 from server.knowledge.domain.extract.structural import StructuralChunk, chunk_artifact
 from server.knowledge.domain.ingest_states import OPEN_STATES
@@ -90,7 +92,11 @@ from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import ingestions, pg_datasets, pg_jobs
 from server.knowledge.store.documents import DocumentInsertRow, DocumentRow, OlderNotRetired
 from server.knowledge.store.pg_documents import HeadMoved
+from server.observability import metrics
 from server.settings import settings
+
+if TYPE_CHECKING:
+    from server.knowledge.store.chunks import ChunkInsertRow
 
 log = logging.getLogger(__name__)
 
@@ -309,7 +315,9 @@ def render_text(artifact: Artifact) -> hidden_text.Rendered:
     return hidden_text.join_parts(parts)
 
 
-async def _parse(job: dict[str, Any]) -> Parsed:
+async def _extract(job: dict[str, Any]) -> tuple[Artifact, int]:
+    """The job's original sent to the extractor service its format is routed to: the
+    artifact it returned, checked, and the original's size in bytes."""
     from server.knowledge.store import blobs
 
     org, ns, sha = job["org"], job["namespace"], job["sha256"]
@@ -333,6 +341,13 @@ async def _parse(job: dict[str, Any]) -> Parsed:
         raise JobFailed(e.code, str(e)) from e
     except FormatUnavailable as e:  # the deployment's extractors, which retries do not change
         raise JobFailed("format_unavailable", str(e)) from e
+    return artifact, len(data)
+
+
+async def _parse(job: dict[str, Any]) -> Parsed:
+    from server.knowledge.store import blobs
+
+    artifact, size_bytes = await _extract(job)
     if not artifact.coverage.complete and not job["allow_partial"]:
         raise JobFailed(
             "incomplete_extraction",
@@ -355,7 +370,7 @@ async def _parse(job: dict[str, Any]) -> Parsed:
     sha = await blobs.put(
         job["org"], job["namespace"], artifact.to_json(), uploader=str(job["user_id"])
     )
-    return Parsed(artifact, sha, rendered, chunks, len(data), admission)
+    return Parsed(artifact, sha, rendered, chunks, size_bytes, admission)
 
 
 async def _admitted(job: dict[str, Any], content: str) -> DocumentAdmission:
@@ -516,8 +531,10 @@ def _chunk_rows(
     version: int,
     revision: int,
     now: datetime,
+    visible: Sequence[str],
 ) -> list[Any]:
-    """The new version's chunk rows, embedded with the configured model."""
+    """The new version's chunk rows, embedded with the configured model; a chunk of a
+    passage a person shows to agents (`visible`, which the row keeps) is not hidden."""
     from server.embedding import get_embedder
     from server.knowledge.store import chunks as chunks_repo
 
@@ -529,7 +546,10 @@ def _chunk_rows(
         source_uri=job["source_uri"],
         title=job["title"],
         chunks=parsed.chunks,
-        hidden=[hidden_text.mark_for(*marks.get(c.block_ids[0], ("", ""))) for c in parsed.chunks],
+        hidden=[
+            hidden_text.mark_for(*marks.get(c.block_ids[0], ("", "")), visible)
+            for c in parsed.chunks
+        ],
         contexts=[_context(job, c) for c in parsed.chunks],
         embeddings=vectors,
         tags=list(job["tags"]),
@@ -562,7 +582,10 @@ async def _publish(
     now = datetime.now(UTC).replace(tzinfo=None)
     version = documents_repo.version_past(documents_repo.version_of(prior))
     _refuse_unstorable_keys(job)  # refused before any chunk is written
-    rows = _chunk_rows(job, parsed, vectors, version=version, revision=revision, now=now)
+    visible = prior.hidden_visible if prior is not None else []
+    rows = _chunk_rows(
+        job, parsed, vectors, version=version, revision=revision, now=now, visible=visible
+    )
     if not lease.held:  # another worker may have taken the job: it publishes, not this run
         raise LeaseLost(f"knowledge-ingest:{job['ingestion_id']}")
     # Recorded before the insert, so a run that stops after it is retired; the
@@ -596,7 +619,7 @@ async def _publish(
                 await document_effects.after_publish(effects)
                 raise
             in_flight, published = False, True
-            hidden_reads.count_marked(parsed.rendered.spans)
+            hidden_reads.count_marked(parsed.rendered.spans, visible)
             await datasets_repo.forget(org, ns, [uri], before=version)
             if landed:
                 await document_effects.after_publish(effects)
@@ -665,20 +688,24 @@ def _may_have_landed(e: Exception) -> bool:
 
 
 async def _insert_document(
-    row: DocumentInsertRow, prior: DocumentRow | None, admission: DocumentAdmission
+    row: DocumentInsertRow,
+    prior: DocumentRow | None,
+    admission: DocumentAdmission,
+    *,
+    rechunked: bool = True,
 ) -> bool:
-    """The document row, then the older versions' chunks retired (`retire_older`); False
-    when the row is committed and still owed to ClickHouse (Postgres authority).
-    OlderNotRetired when only the retirement failed, the row in; JobFailed when a write
-    of the source committed since `prior` was read, or the source is new and its org at
-    its documents limit."""
+    """The document row, then, when the run wrote chunks at its version (`rechunked`),
+    the older versions' chunks retired (`retire_older`); False when the row is committed
+    and still owed to ClickHouse (Postgres authority). OlderNotRetired when only the
+    retirement failed, the row in; JobFailed when a write of the source committed since
+    `prior` was read, or the source is new and its org at its documents limit."""
     try:
         await documents_repo.insert_one(
             row,
             admission=admission,
             over=documents_repo.version_of(prior),
-            retire_older=True,
-            chunked=True,
+            retire_older=rechunked,
+            chunked=rechunked,
         )
     except HeadMoved as e:
         raise JobFailed("revision_conflict", "another write of the source committed first") from e
@@ -738,6 +765,38 @@ async def _run_again(job: dict[str, Any]) -> str:
     return "pending"
 
 
+async def _after_failure(job: dict[str, Any], e: Exception) -> str:
+    """The state a run that raised `e` leaves its job in; JobGone and LeaseLost propagate
+    (`take_and_run`: nothing more is written for the run). Called while `e` is handled."""
+    if isinstance(e, JobFailed):
+        return await _end(job, "cancelled" if e.code == "cancelled" else "failed", e.code, str(e))
+    if isinstance(e, _AfterRow):  # the row was written: the retire of older chunks runs again
+        log.warning(
+            "knowledge_ingest: job %s published; a step after its row failed: %s",
+            job["ingestion_id"],
+            error_summary(e.cause),
+            exc_info=e.cause,  # its own cause chain, as the funnel raised it
+        )
+        return await _finish_published(await _current(job), e.revision)
+    if isinstance(e, _InsertUncertain):
+        log.warning(
+            "knowledge_ingest: job %s: the document insert failed (%s) and may yet land;"
+            " its next run settles it",
+            job["ingestion_id"],
+            type(e.cause).__name__,
+        )
+        return "processing"
+    if isinstance(e, datasets.ApprovalLanded):
+        return await _run_again(job)
+    if isinstance(e, _TRANSIENT):
+        return await _retry_or_fail(job, e)
+    if isinstance(e, JobGone | LeaseLost):
+        raise e
+    # one defective job must not stall the queue (logged with its traceback)
+    log.exception("knowledge_ingest: job %s failed", job["ingestion_id"])
+    return await _end(job, "failed", "internal", type(e).__name__)
+
+
 async def run(job: dict[str, Any], lease: Any) -> str:
     """Run one open job to its next state; returns that state. The caller
     holds the job's `lease`, renewed; the publish refuses once it is lost.
@@ -751,6 +810,8 @@ async def run(job: dict[str, Any], lease: Any) -> str:
     job = await _save(
         job, state="processing", stage=ingestions.PARSE, attempts=int(job["attempts"]) + 1
     )
+    if _is_recheck(job):
+        return await _run_recheck(job, lease)
     try:
         await _refuse_early(job)
         parsed = await _parse(job)
@@ -765,33 +826,8 @@ async def run(job: dict[str, Any], lease: Any) -> str:
         inputs = [embedding_text(_context(job, c), c.text) for c in parsed.chunks]
         vectors, reused = await _vectors(job, inputs)
         job, revision = await _publish(job, parsed, vectors, lease)
-    except JobFailed as e:
-        return await _end(job, "cancelled" if e.code == "cancelled" else "failed", e.code, str(e))
-    except _AfterRow as e:  # the row was written: the retire of older chunks runs again
-        log.warning(
-            "knowledge_ingest: job %s published; a step after its row failed: %s",
-            job["ingestion_id"],
-            error_summary(e.cause),
-            exc_info=e.cause,  # its own cause chain, as the funnel raised it
-        )
-        return await _finish_published(await _current(job), e.revision)
-    except _InsertUncertain as e:
-        log.warning(
-            "knowledge_ingest: job %s: the document insert failed (%s) and may yet land;"
-            " its next run settles it",
-            job["ingestion_id"],
-            type(e.cause).__name__,
-        )
-        return "processing"
-    except datasets.ApprovalLanded:
-        return await _run_again(job)
-    except _TRANSIENT as e:
-        return await _retry_or_fail(job, e)
-    except (JobGone, LeaseLost):
-        raise  # take_and_run: nothing more is written for this run
-    except Exception as e:  # one defective job must not stall the queue (logged with its traceback)
-        log.exception("knowledge_ingest: job %s failed", job["ingestion_id"])
-        return await _end(job, "failed", "internal", type(e).__name__)
+    except Exception as e:  # noqa: BLE001 — every failure ends in a job state (`_after_failure`)
+        return await _after_failure(job, e)
     state = "ready" if parsed.artifact.coverage.complete else "partial"
 
     await _save(
@@ -813,6 +849,302 @@ async def run(job: dict[str, Any], lease: Any) -> str:
         reused,
     )
     return state
+
+
+# ---- Hidden-text recheck (`knowledge.ingest recheck_hidden`) ----
+
+# What a recheck run that raised counts as in `loom.knowledge.hidden_recheck`: a changed
+# text or revision by its code, else the state `_after_failure` left the job in. A job back
+# to pending, or whose insert may yet land, runs again (`retried`); one whose row landed is
+# `published`; a failed or cancelled one counts as itself.
+_RECHECK_FAILED = {"text_changed": "text_changed", "revision_conflict": "conflict"}
+_RECHECK_SETTLED = {
+    "pending": "retried",
+    "processing": "retried",
+    "ready": "published",
+    "partial": "published",
+}
+
+
+def _raised_outcome(e: Exception, state: str) -> str:
+    if isinstance(e, JobFailed) and e.code in _RECHECK_FAILED:
+        return _RECHECK_FAILED[e.code]
+    return _RECHECK_SETTLED.get(state, state)
+
+
+def _is_recheck(job: dict[str, Any]) -> bool:
+    return json.loads(job["options"] or "{}").get("recheck_hidden") is True
+
+
+@dataclass(frozen=True)
+class _Recheck:
+    """What a recheck read and extracted, for its publish."""
+
+    live: DocumentRow  # the live row whose text the extraction matched
+    rendered: hidden_text.Rendered
+    checked: bool  # whether the extraction checked for hidden text
+    artifact: Artifact
+    artifact_sha256: str  # '' for a synced document, whose artifact is not stored
+
+
+async def _rechecked(job: dict[str, Any]) -> _Recheck:
+    """The live document's original extracted again and rendered as its text was;
+    JobFailed `revision_conflict` when the revision is no longer the one asked for, and
+    `text_changed` when the text differs from it (nothing is published either way)."""
+    from server.knowledge.domain import convert
+    from server.knowledge.store import blobs
+
+    artifact, _ = await _extract(job)
+    blocks = json.loads(job["options"])["rendering"] == "blocks"
+    rendered = render_text(artifact) if blocks else convert.artifact_markdown(artifact)
+    # not served: the live row a recheck compares its extraction with
+    live = await documents_repo.get_one(job["org"], job["namespace"], job["source_uri"])
+    if live is None or live.revision != int(job["expected_revision"]):
+        raise JobFailed("revision_conflict", "the document changed before it was re-checked")
+    # Exactly, not by `content_sha256`, which folds whitespace and NFKC forms: the spans are
+    # offsets into this text, and on a text that differs they would mark the wrong words.
+    if rendered.content != live.content:
+        raise JobFailed(
+            "text_changed",
+            f"the extracted text differs from revision {live.revision}; nothing was published",
+        )
+    sha = ""
+    if blocks:  # an ingested document serves its artifact
+        await _current(job)  # an erased job stores no extracted text
+        sha = await blobs.put(
+            job["org"], job["namespace"], artifact.to_json(), uploader=str(job["user_id"])
+        )
+    return _Recheck(live, rendered, artifact.attrs.get("hidden_checked") is True, artifact, sha)
+
+
+async def _run_recheck(job: dict[str, Any], lease: Any) -> str:
+    """A hidden-text recheck: the live revision published again, its text unchanged, with
+    the passages its original hid marked (`_publish_recheck`)."""
+    try:
+        r = await _rechecked(job)
+        job = await _save(
+            job,
+            format=r.artifact.format,
+            artifact_sha256=r.artifact_sha256,
+            coverage=json.dumps(r.artifact.coverage.to_dict(), sort_keys=True),
+            warnings=list(r.artifact.warnings),
+        )
+        chunks, rechunked = await _publish_recheck(job, r, lease)
+    except Exception as e:  # noqa: BLE001 — every failure ends in a job state (`_after_failure`)
+        # JobGone and LeaseLost propagate uncounted: the job was erased or is another run's.
+        state = await _after_failure(job, e)
+        metrics.record_hidden_recheck(outcome=_raised_outcome(e, state))
+        return state
+    metrics.record_hidden_recheck(outcome="reflagged" if rechunked else "checked")
+    await _save(
+        job,
+        state="ready",
+        stage="",
+        revision=r.live.revision,
+        chunks=chunks,
+        error_code="",
+        error_message="",
+    )
+    log.info(
+        "knowledge_ingest: %s/%s %s rechecked for hidden text at revision %d (%d passages)",
+        job["org"],
+        job["namespace"],
+        job["source_uri"],
+        r.live.revision,
+        len(r.rendered.spans),
+    )
+    return "ready"
+
+
+async def _recut_rows(job: dict[str, Any], r: _Recheck, *, version: int) -> list[ChunkInsertRow]:
+    """A synced document's chunks cut again with its new hidden passages apart, so no
+    context or section path names a heading the original hid: each one's stored vector
+    reused when its embedding input is unchanged, the rest embedded."""
+    from server.embedding import get_embedder
+    from server.knowledge.app.writes import chunk_contexts, chunk_text, embedding_texts
+    from server.knowledge.store import chunks as chunks_repo
+
+    live = r.live
+    chunks = chunk_text(
+        live.content,
+        what="the document",
+        marks=hidden_text.HiddenMarks(r.rendered.spans, r.checked),
+    )
+    contexts = chunk_contexts(chunks, live.title, live.description)
+    vectors, _ = await _vectors(job, embedding_texts(chunks, contexts))
+    ranges = [(c.char_start, c.char_start + len(c.text)) for c in chunks]
+    embedder = get_embedder()
+    return chunks_repo.build_chunk_rows(
+        org=live.org,
+        namespace=live.namespace,
+        source_uri=live.source_uri,
+        title=live.title,
+        chunks=chunks,
+        hidden=hidden_text.chunk_marks(ranges, r.rendered.spans, live.hidden_visible),
+        contexts=contexts,
+        embeddings=vectors,
+        tags=list(live.tags),
+        metadata=live.metadata,
+        doc_version=version,
+        revision=live.revision,
+        doc_format=live.format,
+        embedding_model=embedder.model_name,
+        embedding_dim=embedder.dim,
+        now=datetime.now(UTC).replace(tzinfo=None),
+        author={c: str(getattr(live, c)) for c in datasets_repo.AUTHOR},
+    )
+
+
+async def _rechunk_or_reflag(job: dict[str, Any], r: _Recheck, version: int) -> tuple[int, bool]:
+    """The revision's chunks for the recheck's row at `version`: cut again when the new
+    passages change the section split of a synced document's text (`shape_changed`), else
+    copied with their hidden flags set from the new passages when any changes. The chunk
+    count, and whether chunks were written at `version`."""
+    from server.knowledge.store import chunks as chunks_repo
+
+    # not served: the chunks' text is only located in the extracted text
+    live = r.live
+    org, ns, uri = live.org, live.namespace, live.source_uri
+    new_ranges = [(sp.start, sp.end) for sp in r.rendered.spans]
+    # An ingested document's chunks follow its blocks, which a hidden passage never opens.
+    if not live.format and hidden_text.shape_changed(
+        live.content, hidden_text.row_ranges(live), new_ranges
+    ):
+        rows = await _recut_rows(job, r, version=version)
+        # Recorded before the insert, so a run that stops after it is retired.
+        await _save(job, stage=ingestions.PUBLISH, doc_version=version)
+        await chunk_writes.insert_chunks(rows)
+        return len(rows), True
+    stored = await chunks_repo.revision_chunks(
+        org, ns, uri, revision=live.revision, upto_version=live.version, content=True
+    )
+    marks = hidden_text.chunk_marks(
+        hidden_text.locate(r.rendered.content, [c.content for c in stored]),
+        r.rendered.spans,
+        live.hidden_visible,
+    )
+    if all(
+        (m.reason, m.passage, m.hidden) == (c.reason, c.passage, c.hidden)
+        for m, c in zip(marks, stored, strict=True)
+    ):
+        return len(stored), False
+    flags = chunks_repo.ChunkFlags(
+        idx=tuple(c.chunk_idx for c in stored),
+        reason=tuple(m.reason for m in marks),
+        passage=tuple(m.passage for m in marks),
+        hidden=tuple(m.hidden for m in marks),
+    )
+    await _save(job, stage=ingestions.PUBLISH, doc_version=version)
+    if not await chunk_writes.copy_revision(
+        org,
+        ns,
+        uri,
+        revision=live.revision,
+        upto_version=live.version,
+        to_namespace=ns,
+        to_version=version,
+        to_revision=live.revision,
+        flags=flags,
+    ):
+        raise BackendUnavailableError(
+            "the re-marked chunks did not all land", operation="knowledge.ingest"
+        )
+    return len(stored), True
+
+
+def _recheck_row(
+    job: dict[str, Any], r: _Recheck, head: DocumentRow, version: int
+) -> DocumentInsertRow:
+    """The recheck's row over `head`: its text, revision and writer kept, the passages the
+    original hid marked, and for an ingested document the new artifact."""
+    artifact = r.artifact
+    extracted: dict[str, Any] = (
+        {
+            "artifact_sha256": r.artifact_sha256,
+            "parser": f"{artifact.parser}/{artifact.parser_version}",
+            "coverage": json.dumps(artifact.coverage.to_dict(), sort_keys=True),
+        }
+        if r.artifact_sha256
+        else {}
+    )
+    return documents_repo.build_document_row(
+        head,
+        version=version,
+        ingestion_id=job["ingestion_id"],
+        hidden_checked=int(r.checked),
+        hidden_json=hidden_text.spans_json(r.rendered.spans, checked=r.checked),
+        **extracted,
+    )
+
+
+async def _head_to_recheck(live: DocumentRow) -> DocumentRow:
+    """The source's head, read under its claim and judged for the recheck's route;
+    JobFailed `revision_conflict` when it moved since `live` was read."""
+    org, ns, uri = live.org, live.namespace, live.source_uri
+    heads = await source_claims.heads_under_claim(org, ns, {uri: live})
+    head = heads.rows[uri]
+    if uri in heads.moved or head is None or head.superseded_at is not None:
+        raise JobFailed("revision_conflict", "the document changed while it was re-checked")
+    document_rules.judge(
+        "internal:recheck-hidden", org=org, uri=uri, actor=RECHECK_HIDDEN_ACTOR, prior=head
+    )
+    return head
+
+
+async def _publish_recheck(job: dict[str, Any], r: _Recheck, lease: Any) -> tuple[int, bool]:
+    """The recheck's row over the live head, under the source's claim, after its chunks
+    (`_rechunk_or_reflag`); JobFailed `revision_conflict` when the head moved since it was
+    read. Returns the chunk count and whether chunks were written. Failures are settled
+    as `_publish`'s are."""
+    org, ns, uri = job["org"], job["namespace"], job["source_uri"]
+    if await _cancelled(job):
+        raise JobFailed("cancelled", "cancelled before it was published")
+    await _retire_unpublished(job)  # an earlier run's half-done publish
+    live = r.live
+    version = documents_repo.version_past(live.version)
+    chunks, rechunked = await _rechunk_or_reflag(job, r, version)
+    if not lease.held:  # another worker may have taken the job: it publishes, not this run
+        raise LeaseLost(f"knowledge-ingest:{job['ingestion_id']}")
+    in_flight = published = carried = False
+    try:
+        async with source_claims.holding_source(org, ns, uri):
+            if await _cancelled(job):
+                raise JobFailed("cancelled", "cancelled before it was published")
+            head = await _head_to_recheck(live)
+            row = _recheck_row(job, r, head, version)
+            # The row keeps the head's text, and so its hash: the suites' read admits it.
+            admission = await document_gate.admit(org, ns, [(uri, row["content_sha256"])])
+            if head.format:  # an ingested document's tables keep serving
+                await datasets.carry(org, ns, uri, head.version, version)
+                carried = True
+            effects = WriteContext.stored(
+                row, route="knowledge.ingest", actor=RECHECK_HIDDEN_ACTOR, prior=head
+            )
+            await _current(job)  # an erased job writes no document row
+            in_flight = True
+            try:
+                landed = await _insert_document(row, head, admission, rechunked=rechunked)
+            except OlderNotRetired:  # the row is in: the publish stands, and its effects
+                in_flight, published = False, True
+                await document_effects.after_publish(effects)
+                raise
+            in_flight, published = False, True
+            if landed:
+                await document_effects.after_publish(effects)
+    except asyncio.CancelledError:
+        if in_flight:
+            lease.let_expire()
+        raise
+    except Exception as e:
+        if in_flight and isinstance(e, _TRANSIENT) and _may_have_landed(e):
+            lease.let_expire()
+            raise _InsertUncertain(e) from e
+        if published:
+            raise _AfterRow(live.revision, OlderNotRetired.unwrap(e)) from e
+        if carried:  # shielded: a cancelled run's cleanup still runs
+            await asyncio.shield(datasets_repo.forget(org, ns, [uri], only=version))
+        raise
+    return chunks, rechunked
 
 
 async def take_and_run(job: dict[str, Any]) -> str | None:
