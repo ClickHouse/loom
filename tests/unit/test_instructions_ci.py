@@ -104,9 +104,26 @@ def test_job_level_permissions_only() -> None:
     }
 
 
+ENABLED_GATE = "vars.LOOM_INSTRUCTIONS_ENABLED == 'true' && ("
+
+
 def condition(job: str) -> str:
-    """`job`'s `if:` on one line."""
-    return " ".join(JOBS[job]["if"].split())
+    """`job`'s own condition on one line: its `if:` without the enabled gate around it."""
+    gated = " ".join(JOBS[job].get("if", "").split())
+    assert gated.startswith(ENABLED_GATE) and gated.endswith(")"), (job, gated)
+    return gated[len(ENABLED_GATE) : -1]
+
+
+def test_every_job_waits_until_the_repository_turns_it_on() -> None:
+    """A repository that copies the template runs no job, so makes no Loom call, push, PR or
+    comment, until its variable LOOM_INSTRUCTIONS_ENABLED is `true`. The gate's parentheses
+    hold the job's whole condition: in `gate && (a) || (b)`, `b` would run without it."""
+    for job in JOBS:
+        depth = 0
+        for char in condition(job):
+            depth += {"(": 1, ")": -1}.get(char, 0)
+            assert depth >= 0, f"{job}: a `)` closes the gate's parentheses early"
+        assert depth == 0, job
 
 
 def test_plan_runs_on_default_branch_only() -> None:

@@ -9,7 +9,7 @@ from typing import Any
 
 import httpx
 import pytest
-from loom import cli
+from loom import cli, cli_history_restore
 
 from tests.unit.test_cli_curator import _wired
 
@@ -528,6 +528,87 @@ def test_versions_prints_why_a_revision_was_rejected(
     ]
     code, out, _ = _run_history(capsys, "versions", "deploy/window", "--json")
     assert code == 0 and json.loads(out) == answer
+
+
+def test_versions_prints_the_world_period_and_the_marks(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A revision's line names the world-time period it holds for with where its start
+    came from, that it amends a past period, when and why it was redacted and why its
+    text is withheld, between the status and the record-time period. Fails when a mark
+    is missing, when a line break in a redaction reason starts a new line, when the
+    rejection reason is no longer last, or when a row with none of the fields changes."""
+    stamp, written = 1893488400000000000, "2029-12-30T10:00:00Z"
+    row: dict[str, Any] = {
+        "version": stamp,
+        "version_text": str(stamp),
+        "written_at": written,
+        "actor": "human:ana",
+        "status": "active",
+        "held_for": {"start": written, "end": None},
+    }
+    start, end, redacted = "2029-12-01T00:00:00Z", "2030-01-01T00:00:00Z", "2030-01-03T08:00:00Z"
+    stated = {"valid_from": start, "valid_basis": "stated"}
+    rows = [
+        {**row, **stated, "valid_to": end},
+        {**row, "valid_from": written, "valid_basis": "first_write", "amend": True},
+        {**row, "valid_from": None, "valid_to": end},
+        {**row, "redacted_at": redacted, "redaction_reason": "an address\nsee the request"},
+        {**row, "redacted_at": redacted, "redaction_reason": ""},
+        {**row, "withheld": "refused"},
+        {**row, **stated, "status": "rejected", "rejection_reason": "the board withdrew it"},
+        row,
+    ]
+    answer = {"rows": rows}
+    _wired(monkeypatch, tmp_path, _Ops(history=[answer, answer]))
+    code, out, err = _run_history(capsys, "versions", "deploy/window")
+    assert (code, err) == (0, "")
+    head, held = f"{stamp}  {written}  human:ana  active", f"held {written} to now"
+    assert out.splitlines() == [
+        f"{head}  holds from {start} (stated) to {end}  {held}",
+        f"{head}  holds from {written} (first_write)  amended  {held}",
+        f"{head}  holds until {end}  {held}",
+        f"{head}  redacted {redacted} (an address\\nsee the request)  {held}",
+        f"{head}  redacted {redacted}  {held}",
+        f"{head}  text withheld: refused  {held}",
+        f"{head.replace('active', 'rejected')}  holds from {start} (stated)  {held}"
+        "  rejection reason: the board withdrew it",
+        f"{head}  {held}",
+    ]
+    assert cli_history_restore.version_marks({}) == []
+    code, out, _ = _run_history(capsys, "versions", "deploy/window", "--json")
+    assert code == 0 and json.loads(out) == answer
+
+
+def test_versions_and_get_print_the_servers_notes_on_standard_error(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """What an answer is missing is printed after the text, on standard error, by
+    `versions` and by `get` of a key: standard output is the same with it and without.
+    `--json` prints no note, since the answer holds it. Fails when either command drops
+    the note or writes it where a script reads the text."""
+    missing = {"degraded": ["recall counts not read"]}
+    row = {
+        "version": 1893488400000000000,
+        "written_at": "2029-12-30T10:00:00Z",
+        "actor": "human:ana",
+        "status": "active",
+        "held_for": {"start": "2029-12-30T10:00:00Z", "end": None},
+    }
+    whole, partial = {"rows": [row]}, {"rows": [row], **missing}
+    read = {**ANSWER, **missing}
+    _wired(monkeypatch, tmp_path, _Ops(history=[whole, partial, partial], get=[ANSWER, read, read]))
+    note = ["degraded: recall counts not read"]
+    for command in (
+        ("versions", "deploy/window"),
+        ("get", "deploy/window", "--known-as-of", "2030-01-01T09:00:00Z"),
+    ):
+        code, text, err = _run_history(capsys, *command)
+        assert (code, err) == (0, "")
+        code, out, err = _run_history(capsys, *command)
+        assert (code, out, err.splitlines()) == (0, text, note)
+        code, out, err = _run_history(capsys, *command, "--json")
+        assert (code, err) == (0, "") and json.loads(out)["degraded"] == missing["degraded"]
 
 
 class _Coverage:

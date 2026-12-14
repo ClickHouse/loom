@@ -12,6 +12,7 @@ import { useStore } from "../lib/state";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import type { MyNamespaceEntry, NamespaceInfo } from "../api";
 import type { CuratorStatus } from "../api/curator";
+import { toast } from "../components/Toast";
 
 vi.mock("../components/Toast", () => ({ toast: vi.fn(), toastError: vi.fn(), ToastViewport: () => null }));
 
@@ -42,6 +43,8 @@ const base: NamespaceInfo = {
 let stored: NamespaceInfo;
 // What curator.status answers; null fails the read.
 let needs: CuratorStatus | null;
+// The fields a register call answers in `ignored_args`, as a server a release behind does.
+let ignoring: string[] = [];
 const fetchMock = vi.fn(async (path: string, init: { body: string }) => {
   const answer = (body: unknown) => new Response(JSON.stringify(body), { status: 200 });
   const body = JSON.parse(init.body) as Partial<NamespaceInfo>;
@@ -56,7 +59,7 @@ const fetchMock = vi.fn(async (path: string, init: { body: string }) => {
   if (path !== "/v1/namespace.register") throw new Error(`unexpected call: ${path}`);
   if (body.curator_mode !== undefined) stored = { ...stored, curator_mode: body.curator_mode };
   if (body.requires_approval !== undefined) stored = { ...stored, requires_approval: body.requires_approval };
-  return answer({ registered: true, namespace: stored.namespace, updated_at: "" });
+  return answer({ registered: true, namespace: stored.namespace, updated_at: "", ignored_args: ignoring });
 });
 
 // The clients are real, so a read or a save is several promise turns: a task later, every
@@ -122,6 +125,7 @@ async function pick(label: string, option: string) {
 beforeEach(() => {
   vi.clearAllMocks();
   needs = NEEDS;
+  ignoring = [];
   resetNamespaceRoleCache();
   vi.stubGlobal("fetch", fetchMock);
 });
@@ -173,6 +177,21 @@ describe("NamespaceSettingsDialog curator mode", () => {
     expect(registered()).toHaveLength(1);
     expect(registered()[0]).toMatchObject({ requires_approval: true });
     expect("curator_mode" in registered()[0]).toBe(false);
+  });
+
+  it("says a field the server ignored was not saved, in place of Settings saved", async () => {
+    await open();
+    await userEvent.click(screen.getByLabelText("Require approval for viewer (read-only) joins too"));
+    await settle();
+    expect(toast).toHaveBeenCalledWith("Settings saved", "ok");
+    vi.mocked(toast).mockClear();
+    ignoring = ["requires_approval"];
+    await userEvent.click(screen.getByLabelText("Require approval for viewer (read-only) joins too"));
+    await settle();
+    expect(toast).toHaveBeenCalledExactlyOnceWith(
+      "requires_approval was not saved: this server does not support it.",
+      "info",
+    );
   });
 
   // Fails when the note or an unmet entry appears only after the save, when a met entry or

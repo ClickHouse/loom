@@ -9,6 +9,7 @@ import hashlib
 import math
 import re
 import secrets
+import shlex
 import shutil
 import sys
 import tempfile
@@ -104,10 +105,6 @@ EXPORT_ONLY = "ERROR: --list, --title, --since, --until and --select require a .
 
 def new_batch_id() -> str:
     return "imp_" + secrets.token_hex(8)
-
-
-def undo_line(batch: str, namespace: str) -> str:
-    return f"undo: loom ingest-transcript --undo {batch} --namespace {namespace}"
 
 
 # ---- the status line -------------------------------------------------------------------
@@ -265,6 +262,12 @@ class ImportTarget:
     agent: str
     batch: str
     token: str = field(default="", repr=False)
+    profile: str = ""  # the `--profile` the run was given
+
+
+def _token_org(token: str) -> str:
+    """The org a call signed by `token` names when no `--org` is given."""
+    return str(jwt_claims(token).get("org") or "") or "dev"
 
 
 def import_target(args: argparse.Namespace, token: str, batch: str) -> ImportTarget:
@@ -275,12 +278,29 @@ def import_target(args: argparse.Namespace, token: str, batch: str) -> ImportTar
         base=str(args.server_url).rstrip("/"),
         headers=headers,
         # The token's org: authz checks the body's org against it.
-        org=str(_arg(args, "org") or "") or str(jwt_claims(token).get("org") or "") or "dev",
+        org=str(_arg(args, "org") or "") or _token_org(token),
         namespace=str(_arg(args, "namespace") or ""),
         agent=str(_arg(args, "agent") or "ingest-cli"),
         batch=batch,
         token=token,
+        profile=str(_arg(args, "profile") or ""),
     )
+
+
+def undo_line(target: ImportTarget) -> str:
+    """The `undo:` line of a run: the `--undo` of its batch as any shell runs it. The
+    server is always named, since a shell given none resolves its own, from its
+    `LOOM_BASE_URL`, its `loom login` session or its config file. The `--profile` is
+    named when the import was given one, so the undo signs with that session on its
+    server, and the org when it is not the token's. The line holds no token, and no
+    `--apply`: as printed it counts the batch's turns."""
+    argv = ["loom", "ingest-transcript", "--undo", target.batch, "--namespace", target.namespace]
+    argv += ["--server-url", target.base]
+    if target.profile:
+        argv += ["--profile", target.profile]
+    if target.org != _token_org(target.token):
+        argv += ["--org", target.org]
+    return "undo: " + shlex.join(argv)
 
 
 @dataclass
@@ -406,7 +426,11 @@ def session_export_turns(
     ]
     off = 0
     if c.plugin:
-        export, off = kept_turns(export, view)
+        switch_texts = [
+            body if t.switch_text is None else redact_secrets(t.switch_text, token)
+            for t, body in zip(turns, contents, strict=True)
+        ]
+        export, off = kept_turns(export, view, switch_texts)
     export = normalize_turn_timestamps(export, conv_ts=_parse_iso_ts(info.first_ts))
     return [t for t in export if t.content.strip()], off
 
@@ -433,7 +457,7 @@ def interrupted(target: ImportTarget, tally: Tally) -> int:
     post in flight may have been stored (exit 130)."""
     print(f"interrupted after {tally.written} new turn(s)")
     if tally.sent:
-        print(undo_line(target.batch, target.namespace))
+        print(undo_line(target))
     return 130
 
 
@@ -449,7 +473,7 @@ def finish_import(target: ImportTarget, tally: Tally, done: str, *, use_import: 
     if unembedded := unembedded_line(tally, use_import=use_import):
         print(unembedded)
     if tally.written:
-        print(undo_line(target.batch, target.namespace))
+        print(undo_line(target))
     return tally.rc
 
 
@@ -709,7 +733,7 @@ def _session_line(info: SessionInfo, p: _Prepared) -> str:
     if p.off:
         line += f"  ({p.off} kept off the record)"
     if p.skip:
-        line += f"  (skipped: {p.skip})"
+        line += f"  (skipped: {sanitize_display_title(p.skip)})"  # can name the store's path
     return line
 
 
@@ -773,7 +797,7 @@ def _import_sessions(run: _Run, sessions: list[SessionInfo], past: int) -> int:
             run.status.clear()
             head = f"[{i}/{len(sessions)}] {info.client} {sanitize_display_title(info.session_id)}"
             if p.skip:
-                print(f"{head}: skipped: {p.skip}")
+                print(f"{head}: skipped: {sanitize_display_title(p.skip)}")
                 continue
             before = replace(total)
             import_turns(
@@ -789,7 +813,7 @@ def _import_sessions(run: _Run, sessions: list[SessionInfo], past: int) -> int:
                     print(recording_off_line(t.org, t.namespace, run.policy, run.who))
                     print(f"stopped after {total.written} turn(s)")
                 if total.written:
-                    print(undo_line(t.batch, t.namespace))
+                    print(undo_line(t))
                 return total.rc
             new = total.written - before.written
             stored += new > 0
@@ -807,7 +831,7 @@ def _import_sessions(run: _Run, sessions: list[SessionInfo], past: int) -> int:
     if unembedded_note := unembedded_line(total, use_import=True):
         print(unembedded_note)
     if total.written:
-        print(undo_line(t.batch, t.namespace))
+        print(undo_line(t))
     _old_sessions_hint(imported)
     return 0
 
@@ -827,7 +851,11 @@ def run_sessions(
     if not args.dry_run and not _arg(args, "namespace"):
         return _usage("--apply needs --namespace")
     status = StatusLine()
-    ctx = ScanContext(home, env, platform, [], say=status.say, show=status.show)
+
+    def say(line: str) -> None:  # a scan's `copying <path> …` line names a store's path
+        status.say(sanitize_display_title(line))
+
+    ctx = ScanContext(home, env, platform, [], say=say, show=status.show)
     target = import_target(args, token, new_batch_id())
     run = _Run(args, home, env, status, ctx, target)
     try:
@@ -836,7 +864,9 @@ def run_sessions(
         ctx.copies.close()
         status.clear()
         for skipped in ctx.skipped:
-            print(f"skipped {skipped.path}: {skipped.reason}", file=sys.stderr)
+            # The path is a scanned file's name, and the reason can repeat it.
+            line = sanitize_display_title(f"{skipped.path}: {skipped.reason}")
+            print(f"skipped {line}", file=sys.stderr)
 
 
 def _run_sessions(run: _Run, cwd: Path) -> int:

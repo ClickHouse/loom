@@ -136,10 +136,10 @@ def test_a_metadata_that_holds_no_text_there_serves_neither(metadata: Any) -> No
     got = document_reads._get_output(_document(metadata), "plan")
     assert got.found and (got.source_link, got.source_modified_at) == (None, None)
     stored = metadata if isinstance(metadata, str) else json.dumps(metadata)
-    neither = {"source_link": "", "source_modified_at": ""}
-    assert source_documents._source_fields(stored) == neither
-    assert source_documents._source_fields("[1, 2]") == neither
-    assert source_documents._source_fields(None) == neither
+    neither = {"source_link": "", "source_modified_at": "", "source_name": "", "repo_path": ""}
+    assert source_documents._metadata_fields(stored) == neither
+    assert source_documents._metadata_fields("[1, 2]") == neither
+    assert source_documents._metadata_fields(None) == neither
 
 
 def test_list_fields_accepts_the_two_names() -> None:
@@ -197,7 +197,13 @@ async def test_a_mirrored_copy_lists_its_link_and_date_under_both_authorities(
     fetch = AsyncMock(return_value={**saved, "preview": ""})
     monkeypatch.setattr(source_documents.pg, "fetchrow", fetch)
     from_pg = await source_documents.list_projection("acme", "acl-1", "gdrive:file#1", 3, 1)
-    assert from_pg == {"title": "Plan", "content_preview": "", **held}
+    assert from_pg == {
+        "title": "Plan",
+        "content_preview": "",
+        **held,
+        "source_name": "",
+        "repo_path": "",
+    }
     assert "'metadata', h.row -> 'metadata'" in fetch.await_args.args[0]
 
     class _Item:

@@ -9,9 +9,12 @@
  * person picks the destination (the Library), every call goes to the pick, and Add reads
  * who can see it once more and adds only when that is what the check's review said. Own
  * connected accounts use the server's caller binding. Shared credentials remain in dialog
- * memory, clear when their provider or account mode changes, and are never displayed.
+ * memory, clear when their provider or account mode changes, and are never displayed. A
+ * worker subject's connection, the third account, takes no kind, content or credential:
+ * the same dialog shows the assignment's form in place of them, with Review and Save in
+ * place of Check and Add, and nothing of it is sent as an add.
  */
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { lazy, type ReactNode, Suspense, useCallback, useEffect, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Checkbox } from "@clickhouse/click-ui/Checkbox";
 import { PasswordField } from "@clickhouse/click-ui/PasswordField";
@@ -25,11 +28,14 @@ import {
   parseKnowledgeSourceLinks,
   type KnowledgeSourceParsedLink,
 } from "../api/knowledgeSources";
+import { docsText } from "../lib/docsText";
 import { ApiError, writeWarning } from "../lib/errors";
 import { humanizeError } from "../lib/errorWords";
+import { notApplied } from "../lib/notApplied";
 import { canCallOwnConnections } from "../lib/ownConnections";
 import { useStore } from "../lib/state";
 import { useAbortableEffect, useMounted } from "../lib/hooks";
+import { useReadableRepos } from "../lib/readableRepos";
 import { useSourceAccount } from "./SourceAccountField";
 import { SourceRegistrationFields, type SetField } from "./SourceRegistrationFields";
 import { SourceLinkPreview, validateSourceLinkPreview } from "./SourceLinkPreview";
@@ -42,8 +48,10 @@ import {
   acceptAbsentTitle,
   accessRuleWords,
   actorScope,
+  ASSIGN_WORDS,
   copiesWords,
   credentialLabel,
+  emptyAssignmentDraft,
   emptySourceForm,
   KIND_FORM,
   KIND_OPTIONS,
@@ -55,9 +63,11 @@ import {
   sourceFormProblems,
   sourceFormTouched,
   sourceLinks,
+  sourceNameProblem,
   syncRequestWords,
   WORKER_CONTROL_UNSERVED,
   type AccessRule,
+  type AssignmentDraft,
   type KnowledgeSource,
   type KnowledgeSourceCheckResult,
   type KnowledgeSourceProbe,
@@ -69,6 +79,11 @@ import { toast } from "../components/Toast";
 import { Alert } from "../components/ui/Alert";
 import { Loading } from "../components/ui/Loading";
 import { CancelButton, DialogFrame, ErrorNote } from "./TaskDialogFrame";
+
+// The form of a worker subject's connection, fetched when that account is chosen.
+const AssignedSourceCreate = lazy(() =>
+  import("./AssignedSourceEdit").then((m) => ({ default: m.AssignedSourceCreate })),
+);
 
 interface DialogProps {
   open: boolean;
@@ -164,6 +179,9 @@ type AddSourceProps = DialogProps & {
   /** `to`: with a `destination`, where the source was added. `shared`: the stored source's
    *  answer says everyone who can see that place reads the copies. */
   onAdded: (name: string, to: { namespace: string; title: string } | undefined, shared: boolean) => void;
+  /** A source was assigned to a worker subject. `answered`: the server answered the save;
+   *  false when its answer was lost, so the source may or may not be stored. */
+  onAssigned?: (name: string, to: { namespace: string; title: string } | undefined, answered: boolean) => void;
   allowShared?: boolean;
   /** The person picks where the copies go; without it the place is fixed to `namespace`. */
   destination?: SourceDestination;
@@ -184,6 +202,7 @@ function SourceRegistration({
   label,
   noun: openedNoun,
   onAdded,
+  onAssigned,
   allowShared: fixedShared = true,
   destination,
 }: AddSourceProps) {
@@ -205,9 +224,27 @@ function SourceRegistration({
       : f;
   });
   const connected = form.credentialMode === "connected";
+  const worker = form.credentialMode === "worker";
+  // A worker subject's connection: what is typed for it is held here, so a switch of
+  // account and back keeps it, and so is its call in flight, which locks the fields above
+  // the form and, while it saves, the dialog.
+  const [draft, setDraft] = useState<AssignmentDraft>(emptyAssignmentDraft);
+  const [assigning, setAssigning] = useState<"reviewing" | "saving" | null>(null);
+  // What a save that left the dialog open said, for the one render after it. A pick that
+  // stopped being administered while the save was in flight withdraws the choice in that
+  // render, and the dialog then says it in the form's place.
+  const [saveSaid, setSaveSaid] = useState<string | null>(null);
+  const onAssigning = useCallback((phase: "reviewing" | "saving" | null, said?: string) => {
+    setAssigning(phase);
+    setSaveSaid(said ?? null);
+  }, []);
+  // Where the form puts Review and Save.
+  const [assignFooter, setAssignFooter] = useState<HTMLSpanElement | null>(null);
   const closed = destination?.closed ?? null;
   // No form, so no account to read for it.
   const account = useSourceAccount(org, form.kind === "recording" ? null : form.kind, connected && closed === null);
+  // A shared source's documents may describe a repository the person reads.
+  const repos = useReadableRepos(org, form.credentialMode === "shared");
   // The rule is kept with the check that answered it: null when the server stated none.
   const [checked, setChecked] = useState<{
     fingerprint: string;
@@ -218,9 +255,10 @@ function SourceRegistration({
   const [dropped, setDropped] = useState(false);
   // Add found another audience on the destination than the check saw: nothing was added.
   const [audienceChanged, setAudienceChanged] = useState(false);
-  // The pick, by title, that took the shared credential back: the caller does not administer
-  // it. `recording`: the kind went with it.
-  const [withdrawn, setWithdrawn] = useState<{ title: string; recording: boolean } | null>(null);
+  // The pick, by title, that took the shared credential or the worker subject's connection
+  // back: the caller does not administer it. `recording`: the kind went with it. `worker`:
+  // the account was the worker subject's connection.
+  const [withdrawn, setWithdrawn] = useState<{ title: string; recording: boolean; worker: boolean } | null>(null);
   const checkButton = useRef<HTMLSpanElement>(null);
   const [preview, setPreview] = useState<{
     fingerprint: string;
@@ -244,10 +282,13 @@ function SourceRegistration({
     }));
   };
   // A pick the caller does not administer withdraws the shared credential, and with it a
-  // recording, which has no other account: the form falls back to their own connected
-  // account and keeps its name and links.
+  // recording, which has no other account, or the worker subject's connection: the form
+  // falls back to their own connected account and keeps its name, its links and what was
+  // typed for the worker subject. A save in flight is waited for: its form reports a saved
+  // source, and what a save that saved none said stays as the dialog's error.
   const picked = destination?.namespace ?? null;
-  const withdrawnOn = destination && picked !== null && !allowShared && !connected ? destination.title : null;
+  const withdrawnOn =
+    destination && picked !== null && !allowShared && !connected && assigning !== "saving" ? destination.title : null;
   const recording = form.kind === "recording";
   useEffect(() => {
     if (withdrawnOn === null) return;
@@ -257,9 +298,13 @@ function SourceRegistration({
       credentialMode: "connected",
       credential: "",
     }));
-    setError(null);
-    setWithdrawn({ title: withdrawnOn, recording });
-  }, [withdrawnOn, recording]);
+    setError(saveSaid);
+    setWithdrawn({ title: withdrawnOn, recording, worker });
+  }, [withdrawnOn, recording, worker, saveSaid]);
+  // Wherever the choice stays, the form says it itself.
+  useEffect(() => {
+    if (saveSaid !== null) setSaveSaid(null);
+  }, [saveSaid]);
   useEffect(() => {
     // The line belongs to the pick whose audience changed.
     setAudienceChanged(false);
@@ -268,7 +313,10 @@ function SourceRegistration({
   useEffect(() => {
     if (audienceChanged && busy === null) checkButton.current?.querySelector("button")?.focus();
   }, [audienceChanged, busy]);
-  const problems = sourceFormProblems(form);
+  // A worker subject's connection has no kind and no credential: only the name is the
+  // add form's to check, once it holds text.
+  const problems = worker ? [sourceNameProblem(form.name)].filter(Boolean) : sourceFormProblems(form);
+  const problemsShown = worker ? form.name !== "" : sourceFormTouched(form);
   // The dialog's key resets it for another caller or place; this covers the form, the
   // account, and the picked destination with the audience read on it.
   const fingerprint = JSON.stringify([
@@ -290,6 +338,9 @@ function SourceRegistration({
   const passed = answered && rule.stated;
 
   const run = async (dryRun: boolean) => {
+    // An add reads every account but the connected one as a shared credential: nothing of
+    // a worker subject's connection is sent as one.
+    if (worker) return;
     if (!current() || running.current || problems.length || !accountReady || !destinationReady) return;
     if (!dryRun && !passed) return;
     running.current = true;
@@ -344,6 +395,9 @@ function SourceRegistration({
       else {
         const shared = out.access_rule?.reader_policy === "collection_wide";
         onAdded(out.name, destination ? { namespace, title: destination.title } : undefined, shared);
+        // A server a release behind adds the source without the repository it ignored.
+        const [unsaved] = notApplied(out, ["repo"]);
+        if (unsaved) toast(docsText("ui.not_saved_write", { field: unsaved }), "info");
         onOpenChange(false);
       }
     } catch (e) {
@@ -381,38 +435,49 @@ function SourceRegistration({
     <DialogFrame
       open={open}
       onOpenChange={(v) => {
-        // A pending Add cannot be dismissed: its answer reports the stored source.
-        if (v || busy !== "add") onOpenChange(v);
+        // A pending Add or Save cannot be dismissed: its answer reports the stored source.
+        if (v || (busy !== "add" && assigning !== "saving")) onOpenChange(v);
       }}
       width={560}
       title={destination ? "Add a document source" : `Add a document source · ${label}`}
       description={
-        connected ? "Choose your account and the content to keep in this destination." : KIND_FORM[form.kind].about
+        worker
+          ? ASSIGN_WORDS.about
+          : connected
+            ? "Choose your account and the content to keep in this destination."
+            : KIND_FORM[form.kind].about
       }
       footer={
-        <>
-          <CancelButton disabled={busy === "add"} />
-          <span ref={checkButton} className="contents">
+        worker ? (
+          <>
+            <CancelButton disabled={assigning === "saving"} />
+            <span key="assign" ref={setAssignFooter} className="contents" />
+          </>
+        ) : (
+          <>
+            <CancelButton disabled={busy === "add"} />
+            <span ref={checkButton} className="contents">
+              <Button
+                type="secondary"
+                htmlType="button"
+                loading={busy === "check"}
+                disabled={busy !== null || problems.length > 0 || !accountReady || !destinationReady}
+                onClick={() => void run(true)}
+              >
+                Check
+              </Button>
+            </span>
             <Button
-              type="secondary"
+              type="primary"
               htmlType="button"
-              loading={busy === "check"}
-              disabled={busy !== null || problems.length > 0 || !accountReady || !destinationReady}
-              onClick={() => void run(true)}
+              loading={busy === "add"}
+              disabled={busy !== null || !passed}
+              onClick={() => void run(false)}
             >
-              Check
+              Add source
             </Button>
-          </span>
-          <Button
-            type="primary"
-            htmlType="button"
-            loading={busy === "add"}
-            disabled={busy !== null || !passed}
-            onClick={() => void run(false)}
-          >
-            Add source
-          </Button>
-        </>
+          </>
+        )
       }
     >
       <SourceRegistrationFields
@@ -421,17 +486,39 @@ function SourceRegistration({
         label={label}
         noun={noun}
         account={account}
-        busy={busy !== null}
+        busy={busy !== null || assigning !== null}
         allowShared={allowShared}
         destination={destination}
+        repos={repos}
       />
+      {worker && (
+        <Suspense fallback={<Loading layout="inline" label="Loading the form" />}>
+          <AssignedSourceCreate
+            org={org}
+            namespace={namespace}
+            name={form.name}
+            noun={noun}
+            draft={draft}
+            onDraft={setDraft}
+            destination={destination}
+            destinationReady={destinationReady}
+            phase={assigning}
+            onPhase={onAssigning}
+            footer={assignFooter}
+            onAssigned={onAssigned}
+            onOpenChange={onOpenChange}
+          />
+        </Suspense>
+      )}
       {withdrawn !== null && (
         <p className="text-xs text-text-muted" role="status">
-          {`Only an admin of ${withdrawn.title} adds a source with a shared credential there${
-            withdrawn.recording
-              ? `, the only account for ${kindChoice("recording")}: the kind is now ${kindChoice(emptySourceForm().kind)}, `
-              : ": "
-          }the account is now My connected account, and the typed credential was cleared.`}
+          {withdrawn.worker
+            ? ASSIGN_WORDS.withdrawn(withdrawn.title)
+            : `Only an admin of ${withdrawn.title} adds a source with a shared credential there${
+                withdrawn.recording
+                  ? `, the only account for ${kindChoice("recording")}: the kind is now ${kindChoice(emptySourceForm().kind)}, `
+                  : ": "
+              }the account is now My connected account, and the typed credential was cleared.`}
         </p>
       )}
       {destination && picked === null && (
@@ -439,14 +526,18 @@ function SourceRegistration({
           Pick where the copies go.
         </p>
       )}
-      {problems.length > 0 && sourceFormTouched(form) && (
-        <ul className="text-xs text-text-muted list-disc pl-5" aria-label="Before checking">
+      {problems.length > 0 && problemsShown && (
+        <ul
+          className="text-xs text-text-muted list-disc pl-5"
+          aria-label={worker ? ASSIGN_WORDS.beforeReviewing : "Before checking"}
+        >
           {problems.map((p) => (
             <li key={p}>{p}</li>
           ))}
         </ul>
       )}
-      {checked && answered && (
+      {/* Nothing of a check is shown under a worker subject's connection, which has none. */}
+      {!worker && checked && answered && (
         <ProbeResult
           connected={connected}
           probe={checked.probe}
@@ -471,18 +562,18 @@ function SourceRegistration({
             [rule.policy, ...rule.limits, rule.later].filter(Boolean).map((line) => <p key={line}>{line}</p>)}
         </ProbeResult>
       )}
-      {answered && !rule.stated && (
+      {!worker && answered && !rule.stated && (
         <p className="text-xs text-text-muted" role="status">
           This server did not say who can read the copies, so the source cannot be added yet. Check again in a moment.
         </p>
       )}
-      {audienceChanged && destination && (
+      {!worker && audienceChanged && destination && (
         <p className="text-xs text-text-muted" role="status">
           Who can see {destination.title} changed since the check. Nothing was added: check again.
         </p>
       )}
       {/* A pick that left the list took its check with it: the destination says so. */}
-      {(!destination || picked !== null) && ((checked && !answered) || (dropped && !checked)) && (
+      {!worker && (!destination || picked !== null) && ((checked && !answered) || (dropped && !checked)) && (
         <p className="text-xs text-text-muted" role="status">
           {!accountReady
             ? account.expired
@@ -493,7 +584,9 @@ function SourceRegistration({
               : "The account or form changed since the check: check again."}
         </p>
       )}
-      {preview?.fingerprint === fingerprint && <SourceLinkPreview links={preview.links} expectedKind={form.kind} />}
+      {!worker && preview?.fingerprint === fingerprint && (
+        <SourceLinkPreview links={preview.links} expectedKind={form.kind} />
+      )}
       {error && <ErrorNote>{error}</ErrorNote>}
     </DialogFrame>
   );

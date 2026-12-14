@@ -159,7 +159,7 @@ LABELS: dict[str, Text] = {
     "integrations/claude-code-plugin/skills/loom-promote": Text(),
     "integrations/claude-code-plugin/skills/loom-session": Text(),
     "integrations/claude-code-plugin/skills/loom-setup": Text(
-        operation=_names("loom_code_search"),
+        operation=_names("code.repo.set_documents loom_code_search"),
     ),
     "integrations/claude-code-plugin/skills/loom-status": Text(
         operation=_names("memory.get"),

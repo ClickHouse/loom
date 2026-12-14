@@ -51,7 +51,7 @@ listed index or a conversation id. `--list` does not need a token.
 ```console
 $ loom ingest-transcript --file export.zip --namespace local --title Cache
 ✓ ingested 2 turns across 1 claude conversation(s) on local (0 skipped)
-undo: loom ingest-transcript --undo imp_5e81f2c04a9d7b36 --namespace local
+undo: loom ingest-transcript --undo imp_5e81f2c04a9d7b36 --namespace local --server-url http://localhost:7777
 ```
 
 Each selected conversation is its own thread. The thread id is the export's conversation
@@ -123,7 +123,7 @@ importing 2 session(s) into local (0 past retention)
 [1/2] gemini 0c5e3f2a-9d41-4b7e-a2f6-1d8b7c3e5a90: 6 new, 0 already stored, 0 skipped
 [2/2] claude-code 5d1c2b8e-3a6f-4e21-9b0d-7f4c8a2e6d13: 14 new, 0 already stored, 0 skipped, 2 kept off the record
 ✓ imported 2 session(s) (20 new turns) into local
-undo: loom ingest-transcript --undo imp_3c0d9a71e25b4f86 --namespace local
+undo: loom ingest-transcript --undo imp_3c0d9a71e25b4f86 --namespace local --server-url http://localhost:7777
 ```
 
 Each session is one thread, whose id is the session id. Each turn keeps the time the tool
@@ -142,13 +142,16 @@ conversation's thread is its composer or agent id, so one the
 ### Undo an import
 
 An import that wrote a turn ends with its `undo:` line, and so does one that Ctrl-C stops
-after it sent a turn. `--undo` with the batch id removes the turns that run wrote. Alone
-it counts them; `--apply` removes them:
+after it sent a turn. The line names the server the import wrote to, the `--profile` it
+was given and, when it is not the token's, the `--org`, so the command reaches the batch
+from any shell. It carries no token: run it signed in as you were for the import.
+`--undo` with the batch id removes the turns that run wrote. Alone it counts them;
+`--apply` removes them:
 
 ```console
-$ loom ingest-transcript --undo imp_3c0d9a71e25b4f86 --namespace local
+$ loom ingest-transcript --undo imp_3c0d9a71e25b4f86 --namespace local --server-url http://localhost:7777
 would remove 20 turns in 2 threads of batch imp_3c0d9a71e25b4f86 from local; turns removed this way are not imported again by a later run
-$ loom ingest-transcript --undo imp_3c0d9a71e25b4f86 --namespace local --apply
+$ loom ingest-transcript --undo imp_3c0d9a71e25b4f86 --namespace local --server-url http://localhost:7777 --apply
 removed 20 turns…
 ✓ removed 20 turns of batch imp_3c0d9a71e25b4f86 from local
 ```
@@ -195,6 +198,34 @@ copied: the line says to close the tool and run again. A file or store in a form
 command does not know is listed on standard error (`skipped <path>: <reason>`) and the
 rest are read.
 
+### What a session's turns hold
+
+A Claude Code or Codex session's turns are the person's prompts and the assistant's text.
+They also hold the rows Claude Code writes as user turns: the body of a slash command or
+of a skill, whether the person ran it or the model loaded it, and the notes of an active
+goal (`Goal check-in: …`).
+
+In a Claude Code session, a pasted image is an `[image: <media type>]` line, with its URL
+after the type when it was given by URL. The images a tool returned are one `tool` turn,
+`[image: <N> image results returned by a tool]` (for one image,
+`[image: 1 image result returned by a tool]`). A `loom:` switch is read from a prompt's
+text, so an image pasted before it does not hide it. An image in a Codex session leaves
+no line, and a Codex message of images alone is not a turn.
+
+A session's turns leave out:
+
+- tool calls and their other results;
+- a subagent's turns and the summary a compaction writes;
+- hook feedback, and the caveat Claude Code writes before a local command's output;
+- the rows older Claude Code builds wrote for an @-mentioned file
+  (`Called the Read tool with the following input: …`, then
+  `Result of calling the Read tool: …` with the file's text);
+- any other row Claude Code writes that opens with a tag or with a `loom:` switch, since
+  only the person's own prompt turns the record off or on;
+- the blocks the client wraps around a prompt (`<system-reminder>`, `<command-name>`,
+  bash mode's `<bash-input>` and `<bash-stdout>`);
+- the `AGENTS.md` instructions Codex sends as a user message.
+
 ## One file
 
 A `.md` file is alternating `# user` and `# assistant` sections (also `# system` and
@@ -212,7 +243,7 @@ would ingest 2 turns into thread ingest-6b36fd0e6c333f63
   [1] 72 bytes
 $ loom ingest-transcript --file notes.md --namespace local --thread-id notes-demo
 ✓ ingested 2 turns into thread notes-demo on local
-undo: loom ingest-transcript --undo imp_9b2e4c61d07a3f58 --namespace local
+undo: loom ingest-transcript --undo imp_9b2e4c61d07a3f58 --namespace local --server-url http://localhost:7777
 $ loom ingest-transcript --file notes.md --namespace local --thread-id notes-demo
 ✓ ingested 0 turns into thread notes-demo on local
 ```

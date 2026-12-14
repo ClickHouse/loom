@@ -11,13 +11,14 @@ of its documents. The erasure statements live in
 from __future__ import annotations
 
 from collections import defaultdict
-from collections.abc import AsyncIterator, Mapping, Sequence
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from datetime import UTC, date, datetime
 from typing import Any, NamedTuple, TypedDict, cast
 
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.knowledge.domain import marks
 from server.knowledge.domain.marks import BodyMarks, Mark, Part
+from server.knowledge.store.documents import excluded_sql, prefixes_sql
 
 EPISODES = "loom.document_marks"
 OPEN = "loom.document_open_marks"
@@ -31,7 +32,7 @@ _DOCUMENT_EPISODES = (
     " AND source_uri = {uri:String}"
 )
 _OPEN_READ_MAX = 10_000  # not a setting: the open marks of one page of hits
-_NAMESPACES_PAGE = 1_000  # not a setting: namespaces one candidate read pages
+NAMESPACES_PAGE = 1_000  # not a setting: namespaces one candidate read pages
 _REPO_OPEN_PAGE = 10_000  # not a setting: documents one page of a repository's open marks names
 
 
@@ -397,6 +398,55 @@ async def open_reads(
     return dict(out)
 
 
+async def repo_namespaces_page(
+    org: str,
+    repo_id: str,
+    *,
+    after: str,
+    limit: int = NAMESPACES_PAGE,
+    ch: _CHClient | None = None,
+) -> list[str]:
+    """The namespaces after `after`, in order, that may hold an open mark in `repo_id`, at
+    most `limit`: read without FINAL, so a namespace whose mark closed since may be among
+    them (a read under FINAL checks again)."""
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT DISTINCT namespace FROM {OPEN} WHERE org = {{org:String}}"
+        " AND has(repo_ids, {repo:String}) AND tombstoned_at IS NULL"
+        " AND namespace > {after:String} ORDER BY namespace LIMIT {n:UInt32}",
+        {"org": org, "repo": repo_id, "after": after, "n": int(limit)},
+    )
+    return [str(r["namespace"]) for r in rows]
+
+
+async def event_namespaces_page(
+    org: str,
+    repo_id: str,
+    *,
+    first: date,
+    last: date,
+    after: str,
+    limit: int = NAMESPACES_PAGE,
+    ch: _CHClient | None = None,
+) -> list[str]:
+    """The namespaces after `after`, in order, with a code mark opened or closed in
+    `repo_id` from `first` to `last` (UTC days), at most `limit`: one key range of the
+    events' sort key."""
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT DISTINCT namespace FROM {EVENTS} WHERE org = {{org:String}}"
+        " AND repo_id = {repo:String} AND day >= {first:Date} AND day <= {last:Date}"
+        " AND cause = 'code' AND namespace > {after:String} ORDER BY namespace LIMIT {n:UInt32}",
+        {
+            "org": org,
+            "repo": repo_id,
+            "first": first,
+            "last": last,
+            "after": after,
+            "n": int(limit),
+        },
+    )
+    return [str(r["namespace"]) for r in rows]
+
+
 async def open_key_pages(
     org: str, repo_id: str, *, ch: _CHClient | None = None
 ) -> AsyncIterator[list[tuple[str, str]]]:
@@ -434,22 +484,13 @@ async def open_key_pages(
 
 async def _repo_namespaces(client: _CHClient, org: str, repo_id: str) -> list[str]:
     """The namespaces that may hold an open mark in `repo_id`: a superset read without
-    FINAL, a page of _NAMESPACES_PAGE at a time."""
+    FINAL, a page of NAMESPACES_PAGE at a time (`repo_namespaces_page`)."""
     namespaces: list[str] = []
     while True:
-        page = await client.query_all(
-            f"SELECT DISTINCT namespace FROM {OPEN} WHERE org = {{org:String}}"
-            " AND has(repo_ids, {repo:String}) AND tombstoned_at IS NULL"
-            " AND namespace > {after:String} ORDER BY namespace LIMIT {n:UInt32}",
-            {
-                "org": org,
-                "repo": repo_id,
-                "after": namespaces[-1] if namespaces else "",
-                "n": _NAMESPACES_PAGE,
-            },
-        )
-        namespaces += [str(r["namespace"]) for r in page]
-        if len(page) < _NAMESPACES_PAGE:
+        after = namespaces[-1] if namespaces else ""
+        page = await repo_namespaces_page(org, repo_id, after=after, ch=client)
+        namespaces += page
+        if len(page) < NAMESPACES_PAGE:
             return namespaces
 
 
@@ -487,6 +528,250 @@ async def history_reads(
         OpenRead(mark_of(r), str(r["worst_state"]), bool(r["demotes"]), bool(r["sorts_last"]))
         for r in rows
     ]
+
+
+def _repo_term(params: dict[str, Any], repo_id: str) -> str:
+    """' AND has(repo_ids, …)' for a repository filter, which a read under FINAL evaluates
+    on each key's newest version (a section open in two repositories is under both); ''
+    for none."""
+    if not repo_id:
+        return ""
+    params["repo"] = repo_id
+    return " AND has(repo_ids, {repo:String})"
+
+
+class StaleKey(NamedTuple):
+    """A document of a stale list: its oldest open alarm (or opening), whether every open
+    mark sorts last, whether one demotes, and how many are open."""
+
+    namespace: str
+    source_uri: str
+    since: datetime
+    sorts_last: bool
+    demotes: bool
+    marks: int
+
+
+# Where a stale list's first page starts: before every document.
+STALE_START: tuple[bool, datetime, str, str] = (False, datetime(1970, 1, 1), "", "")
+
+
+async def stale_page(
+    org: str,
+    namespaces: Sequence[str],
+    *,
+    repo_id: str,
+    after: tuple[bool, datetime, str, str],
+    limit: int,
+    uri_prefixes: Sequence[str] = (),
+    documents_term: Callable[[dict[str, Any]], str] | None = None,
+    ch: _CHClient | None = None,
+) -> list[StaleKey]:
+    """The documents of `namespaces` with an open mark (in `repo_id` when set), after the
+    keyset `after` (sorts last, since, namespace, source_uri), in that order, at most
+    `limit`. `uri_prefixes` and `documents_term` (a term over the two key columns, its
+    values set in the parameters) narrow the documents."""
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": list(namespaces),
+        "c_last": int(after[0]),
+        "c_since": _naive(after[1]),
+        "c_ns": after[2],
+        "c_uri": after[3],
+        "lim": int(limit),
+    }
+    where = _repo_term(params, repo_id) + prefixes_sql(params, uri_prefixes)
+    where += excluded_sql(params, documents_term)
+    rows = await (ch or _default_client()).query_all(
+        f"""
+        SELECT namespace, source_uri, min(ifNull(oldest_alarm_at, opened_at)) AS since,
+               max(demotes) AS demotes, min(sorts_last) AS sorts_last, count() AS marks
+        FROM {OPEN} FINAL
+        WHERE org = {{org:String}} AND namespace IN {{ns:Array(String)}}
+          AND tombstoned_at IS NULL{where}
+        GROUP BY namespace, source_uri
+        HAVING (sorts_last, since, namespace, source_uri)
+               > ({{c_last:UInt8}}, {{c_since:DateTime64(3)}}, {{c_ns:String}}, {{c_uri:String}})
+        ORDER BY sorts_last, since, namespace, source_uri
+        LIMIT {{lim:UInt32}}
+        """,
+        params,
+    )
+    return [
+        StaleKey(
+            str(r["namespace"]),
+            str(r["source_uri"]),
+            r["since"],
+            bool(r["sorts_last"]),
+            bool(r["demotes"]),
+            int(r["marks"]),
+        )
+        for r in rows
+    ]
+
+
+def open_documents_term(
+    org: str, namespaces: Sequence[str], repo_id: str
+) -> Callable[[dict[str, Any]], str]:
+    """A term over `namespace` and `source_uri` (a list's `exclude`) that keeps the
+    documents of `namespaces` with an open mark, in `repo_id` when set."""
+
+    def term(params: dict[str, Any]) -> str:
+        params["om_org"], params["om_ns"] = org, list(namespaces)
+        repo = ""
+        if repo_id:
+            params["om_repo"] = repo_id
+            repo = " AND has(repo_ids, {om_repo:String})"
+        return (
+            f"(namespace, source_uri) IN (SELECT namespace, source_uri FROM {OPEN} FINAL"
+            " WHERE org = {om_org:String} AND namespace IN {om_ns:Array(String)}"
+            f" AND tombstoned_at IS NULL{repo})"
+        )
+
+    return term
+
+
+async def open_counts(
+    org: str, namespace: str, uris: Sequence[str], *, ch: _CHClient | None = None
+) -> dict[str, int]:
+    """source_uri -> how many marks are open on each of `uris` that has one."""
+    wanted = sorted(set(uris))
+    if not wanted:
+        return {}
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT source_uri, count() AS marks FROM {OPEN} FINAL"
+        " WHERE org = {org:String} AND namespace = {ns:String}"
+        " AND source_uri IN {uris:Array(String)} AND tombstoned_at IS NULL"
+        " GROUP BY source_uri LIMIT {n:UInt32}",
+        {"org": org, "ns": namespace, "uris": wanted, "n": len(wanted)},
+    )
+    return {str(r["source_uri"]): int(r["marks"]) for r in rows}
+
+
+async def open_summary(
+    org: str, namespace: str, *, ch: _CHClient | None = None
+) -> tuple[int, datetime | None]:
+    """How many marks are open in the namespace, and the earliest opening of an open part
+    that is not back to the text (None when no open mark alarms)."""
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT count() AS marks, min(oldest_alarm_at) AS oldest FROM {OPEN} FINAL"
+        " WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL",
+        {"org": org, "ns": namespace},
+    )
+    if not rows:
+        return 0, None
+    oldest: datetime | None = rows[0]["oldest"]
+    return int(rows[0]["marks"]), oldest
+
+
+_ALARMING = (
+    "org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL AND returned_only = 0"
+)
+
+
+async def open_count(
+    org: str,
+    namespace: str,
+    cap: int,
+    *,
+    exclude: Callable[[dict[str, Any]], str] | None = None,
+    ch: _CHClient | None = None,
+) -> int:
+    """How many open marks of the namespace alarm (some open part is not back to the
+    text), counted up to `cap`, on the documents `exclude` keeps (`excluded_sql`)."""
+    params: dict[str, Any] = {"org": org, "ns": namespace, "cap": int(cap)}
+    where = _ALARMING + excluded_sql(params, exclude)
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT count() AS n FROM (SELECT 1 FROM {OPEN} FINAL WHERE {where} LIMIT {{cap:UInt32}})",
+        params,
+    )
+    return int(rows[0]["n"]) if rows else 0
+
+
+async def open_oldest(
+    org: str,
+    namespace: str,
+    limit: int,
+    *,
+    exclude: Callable[[dict[str, Any]], str] | None = None,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The open marks of the namespace that alarm, the oldest alarm first, at most
+    `limit`, on the documents `exclude` keeps (`excluded_sql`), which the statement
+    leaves out before its LIMIT: `source_uri`, `section_key`, `section_path`, `mark_id`,
+    `worst_state` and `since`."""
+    params: dict[str, Any] = {"org": org, "ns": namespace, "limit": int(limit)}
+    where = _ALARMING + excluded_sql(params, exclude)
+    return await (ch or _default_client()).query_all(
+        f"""
+        SELECT source_uri, section_key, section_path, toString(mark_id) AS mark_id,
+               toString(worst_state) AS worst_state, ifNull(oldest_alarm_at, opened_at) AS since
+        FROM {OPEN} FINAL
+        WHERE {where}
+        ORDER BY since, source_uri, section_key
+        LIMIT {{limit:UInt32}}
+        """,
+        params,
+    )
+
+
+async def namespace_states(
+    org: str, namespace: str, *, ch: _CHClient | None = None
+) -> dict[str, int]:
+    """ "<cause>.<worst state>" -> the open marks of the namespace."""
+    rows = await (ch or _default_client()).query_all(
+        "SELECT toString(cause) AS cause, toString(worst_state) AS state, count() AS marks"
+        f" FROM {OPEN} FINAL WHERE org = {{org:String}} AND namespace = {{ns:String}}"
+        " AND tombstoned_at IS NULL GROUP BY cause, state LIMIT 100",
+        {"org": org, "ns": namespace},
+    )
+    return {f"{r['cause']}.{r['state']}": int(r["marks"]) for r in rows}
+
+
+async def repo_open_count(
+    org: str, namespaces: Sequence[str], repo_id: str, *, ch: _CHClient | None = None
+) -> int:
+    """How many code marks of `namespaces` are open in `repo_id`. No namespace, no read."""
+    if not namespaces:
+        return 0
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT count() AS open FROM {OPEN} FINAL WHERE org = {{org:String}}"
+        " AND namespace IN {ns:Array(String)} AND tombstoned_at IS NULL AND cause = 'code'"
+        " AND has(repo_ids, {repo:String})",
+        {"org": org, "ns": list(namespaces), "repo": repo_id},
+    )
+    return int(rows[0]["open"]) if rows else 0
+
+
+async def daily_events(
+    org: str,
+    namespaces: Sequence[str],
+    repo_id: str,
+    *,
+    first: date,
+    last: date,
+    ch: _CHClient | None = None,
+) -> dict[date, tuple[int, int]]:
+    """day -> (code marks opened, closed) in `repo_id` and `namespaces`, from `first` to
+    `last` (UTC days): one key range of the events' sort key. A day with neither is
+    absent. No namespace, no read."""
+    if not namespaces:
+        return {}
+    rows = await (ch or _default_client()).query_all(
+        "SELECT day, countIf(event = 'opened') AS raised, countIf(event = 'closed') AS cleared"
+        f" FROM {EVENTS} WHERE org = {{org:String}} AND repo_id = {{repo:String}}"
+        " AND day >= {first:Date} AND day <= {last:Date} AND cause = 'code'"
+        " AND namespace IN {ns:Array(String)} GROUP BY day ORDER BY day LIMIT {n:UInt32}",
+        {
+            "org": org,
+            "repo": repo_id,
+            "first": first,
+            "last": last,
+            "ns": list(namespaces),
+            "n": (last - first).days + 1,
+        },
+    )
+    return {date.fromisoformat(str(r["day"])): (int(r["raised"]), int(r["cleared"])) for r in rows}
 
 
 async def repository_counts(

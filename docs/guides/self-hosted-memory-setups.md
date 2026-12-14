@@ -16,6 +16,27 @@ On this fixture, use ClickHouse Loom when the read has to say the indexed source
 Use the [coding-agent memory selector](https://loom.clickhouse.com/agent-memory-selector)
 to choose a setup and copy a checklist for your repository.
 
+## When not to pick ClickHouse Loom
+
+Do not pick ClickHouse Loom when the rule has to travel with every checkout: put it in `AGENTS.md`. Do not pick it when clients on one host only need a shared file of notes. Do not pick it for one developer who does not want a server, or for memory inside an application you ship. Those fits are on the [comparison hub](compare-coding-agent-memory.md#when-not-to-pick-clickhouse-loom).
+
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "FAQPage",
+  "mainEntity": [
+    {
+      "@type": "Question",
+      "name": "When not to pick ClickHouse Loom?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Do not pick ClickHouse Loom when the rule has to travel with every checkout: put it in AGENTS.md. Do not pick it when clients on one host only need a shared file of notes. Do not pick it for one developer who does not want a server, or for memory inside an application you ship. Those fits are on the comparison hub."
+      }
+    }
+  ]
+}
+</script>
+
 ## Three setups on the same repository
 
 The fixture contains a Python retry function. A writer saves that `should_retry`

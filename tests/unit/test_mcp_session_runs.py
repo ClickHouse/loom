@@ -122,6 +122,22 @@ def test_a_conversation_update_keeps_the_threads_run() -> None:
     assert not mcp_runs.stamps_run(OPERATIONS_BY_NAME["conversation.update"])
 
 
+def test_a_brief_save_that_names_no_run_is_labelled_and_fills_none(ledger: _Ledger) -> None:
+    """A brief save's `run_id` names the run whose change summary the save fills, which
+    the session's run is not: a save over MCP that names no run still names none, so no
+    summary is filled, and the call is labelled with the session's run."""
+    save = OPERATIONS_BY_NAME["session.brief_save"]
+
+    async def _run() -> None:
+        arguments = {"sections": {"done": [{"what": "pinned the runner image"}]}}
+        _, stamped = await _call(save, arguments)
+        assert not stamped and "run_id" not in arguments
+        assert run_context.current_ledger_run() == rid("s")
+        assert [b.run_id for b in ledger.begins] == [rid("s")]
+
+    asyncio.run(_run())
+
+
 def test_writes_stamp_reads_label_ledger_and_code_never() -> None:
     ops = OPERATIONS_BY_NAME
     assert mcp_runs.stamps_run(ops["memory.set"])

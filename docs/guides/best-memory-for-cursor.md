@@ -56,9 +56,26 @@ Restart Cursor. Then add `.cursor/rules/loom.mdc` from [agent instructions](../f
 
 Save and recall across clients is [verify shared memory through MCP](../features/integrations/mcp-clients.md#verify-shared-memory-through-mcp).
 
-## Where another tool fits
+## When not to pick ClickHouse Loom
 
 Stay with claude-mem when one person wants notes from tool calls on that machine and does not want to run a server or ClickHouse. Stay with Mem0 when the memory lives inside an application, or when you want the Cursor hooks its integration page documents. ClickHouse Loom's Cursor plugin does not install those hooks. Stay with Supermemory when you want its memory API or the hosted plugin. Keep standing rules in Cursor rules or `AGENTS.md`. ClickHouse Loom stores what agents learn while they work. It does not replace those files.
+
+<script type="application/ld+json">
+{
+  "@context": "https://schema.org",
+  "@type": "FAQPage",
+  "mainEntity": [
+    {
+      "@type": "Question",
+      "name": "When not to pick ClickHouse Loom?",
+      "acceptedAnswer": {
+        "@type": "Answer",
+        "text": "Stay with claude-mem when one person wants notes from tool calls on that machine and does not want to run a server or ClickHouse. Stay with Mem0 when the memory lives inside an application, or when you want the Cursor hooks its integration page documents. ClickHouse Loom's Cursor plugin does not install those hooks. Stay with Supermemory when you want its memory API or the hosted plugin. Keep standing rules in Cursor rules or AGENTS.md. ClickHouse Loom stores what agents learn while they work. It does not replace those files."
+      }
+    }
+  ]
+}
+</script>
 
 ## Sources
 

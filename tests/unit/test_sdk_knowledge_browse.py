@@ -1,6 +1,7 @@
-"""The Python SDK's `knowledge.list(delimiter=...)` and `knowledge.get(lines=...)`: each
-sends its field only when given, and raises `NotAppliedError` when the server that answered
-names the field in `ignored_args`, as a server a release behind does."""
+"""The Python SDK's `knowledge.list(delimiter=...)`, its stale list (`stale`, `repo`,
+`mine`, order `stale_since`) and `knowledge.get(lines=...)`: each sends its field only when
+given, and raises `NotAppliedError` when the server that answered names the field in
+`ignored_args`, as a server a release behind does."""
 
 from __future__ import annotations
 
@@ -53,6 +54,29 @@ def test_list_sends_delimiter_and_raises_when_ignored() -> None:
             lambda a: a.knowledge.list(delimiter="/"),
         )
     assert (raised.value.fields, raised.value.stored) == (("delimiter",), False)
+
+
+def test_list_sends_the_stale_fields_and_raises_when_ignored() -> None:
+    """Fails when a Python program cannot ask for the stale list, a plain list sends a
+    stale field an older server would name, or a list an older server answered without
+    `stale` reads as the stale list."""
+    answer = {"rows": [], "next_cursor": None, "checked": [], "mine_note": ""}
+    out, body = _call(
+        answer,
+        lambda a: a.knowledge.list(stale=True, repo="acme/widgets", order="stale_since"),
+    )
+    assert (body["stale"], body["repo"], body["order"]) == (True, "acme/widgets", "stale_since")
+    assert "mine" not in body and out["checked"] == []
+    _, mine = _call(answer, lambda a: a.knowledge.list(mine=True))
+    assert mine["mine"] is True and not {"stale", "repo", "order"} & mine.keys()
+    _, plain = _call({"rows": []}, lambda a: a.knowledge.list())
+    assert not {"stale", "repo", "mine", "order"} & plain.keys()
+    with pytest.raises(NotAppliedError) as raised:
+        _call(
+            {"rows": [], "ignored_args": ["stale", "mine"]},
+            lambda a: a.knowledge.list(stale=True, mine=True),
+        )
+    assert (raised.value.fields, raised.value.stored) == (("mine", "stale"), False)
 
 
 def test_get_sends_lines_and_raises_when_ignored() -> None:

@@ -3007,7 +3007,8 @@ full stop covers it.
      undid is lost once the saga has run the ClickHouse steps after the captures
      (`memory_versions.delete` among them), and so is every refusal a completed erasure
      recorded after the restore's point, since its Postgres-restore replay runs no
-     capture. That holds for both captures' refusals, with or without the Keeper fence.
+     capture. That holds for both captures' refusals, with or without the Keeper fence. Rule
+     265's twin gives those back for every capture page that a build writing it recorded.
      N-1 does not know the step, so a saga N-1 resumes leaves it out, and one N resumes
      after N-1's `pg_memory.delete` runs it, past that step's wait. N still holds the
      `memory_refusal/` Keeper fence through a delivery's own send, since N-1's refusal
@@ -5007,17 +5008,25 @@ full stop covers it.
      `living_documents.delete` step runs for that scope again. A rollback leaves the
      table and the column, which N-1 ignores.
 
-256. **Memory deletions gate their scope** (no migration, no setting). A memory deletion
-     (a forget, an erasure's drain) takes a gate key for each scope it covers whole, then
-     every one of the scope's 32 refusal stripes in one sorted order, holding what it has
-     while it waits; N-1's deletions take the same stripes all at once. Writes of both
-     builds take the stripes their rows hash to and read no gate. Every deletion of either
-     build takes every stripe, and every write of either build holds at least one stripe
-     of each of its scopes, on the same names, so a deletion and a write of one scope
-     never run together in any pairing: a deletion waits for a write as for any held
-     stripe. `_STRIPES` stays 32 in both builds: a deletion of a build with fewer stripes
-     would miss a write on a stripe beyond them. A rollback leaves gate keys that expire
-     with their lease and that N-1 never reads.
+256. **Memory deletions gate their scope; writes take one stripe of each scope** (no
+     migration, no setting). A memory deletion (a forget, an erasure's drain) takes a gate
+     key for each scope it covers whole, then every one of the scope's 32 refusal stripes
+     in one sorted order, holding what it has while it waits; N-1's deletions take the
+     same stripes all at once. A write takes one free stripe of each of its scopes (N), or
+     the stripes its rows hash to (N-1). Every deletion of either build takes every
+     stripe, and every write of either build holds at least one stripe of each of its
+     scopes, on the same names, so a deletion and a write of one scope never run together
+     in any pairing. N-1 writes do not read gates: a deletion waits for them as for any
+     held stripe. A promotion holds its source key's `memory_insert/` fence on the
+     ClickHouse authority, so a value write of that key cannot land between its head
+     check and its shared send; an N-1 promotion without it relies on both hashing to the
+     same stripes. So the write half ships in a release after the one that carries the
+     promotion's fence and the ordered deletions. Against an N-1 promotion that holds
+     hashed stripes only, an N value write of its key would share no fence 91% of the
+     time; against N-1 deletions that take every stripe at once, a busy organization's
+     deletions would starve. `_STRIPES` stays 32 in both builds: a deletion of a build
+     with fewer stripes would miss a write on a stripe beyond them. A rollback leaves gate
+     keys that expire with their lease and that N-1 never reads.
      `tests/integration/test_fence_admission_live_ch.py` checks the mixed pairs.
 
 257. **Knowledge reads serve marks, and repository documents refuse new text**: nothing
@@ -5086,7 +5095,82 @@ full stop covers it.
      shown lives in the plugin's own session state (`doc-context`), so a rollback of
      either side leaves nothing behind.
 
-262. **A recheck time on a memory** (migration `226_memory_recheck.sql`: `recheck_at` and
+262. **A run row N-1 writes again stores no summary or requirements** (migration
+     `226_agent_runs_summary.sql`): nothing is gated. N-1 serves a `run.begin` that
+     carries `requirements` and a `run.complete` that carries `summary`: it stores
+     neither and names the field in `ignored_args`. A `session.brief_save` that carries
+     `run_id` it accepts silently, since its input declares `run_id` as an identity
+     field: it stores the brief, names nothing and fills no summary. N-1's MCP transport
+     also stamps the session's run into a brief save that names none, which N-1 ignores
+     and N does not do. The run ledger is rewritten whole on a grade, a `run.begin` sent
+     again, a close and the idle close, and N-1 writes the row without the two columns,
+     so after any N-1 write they read `''` and `[]` (rule 217). The next brief save under
+     the run on N starts the summary again from that save's additions, and a `run.begin`
+     sent again to N with the requirements stores them; otherwise the requirements of a
+     run N-1 rewrote stay lost. N reads a stored value that does not parse as none.
+     N-1's idle close writes one version above the row it read, as N's brief fill does,
+     so a fill from the same row ties with it and a fill after that one lands above it:
+     the run may read `active` again until the next sweep closes it, or the fill's
+     additions are lost.
+     Erasure is unchanged: `agent_runs.delete` removes the row with both columns. A
+     rollback leaves the columns, which N-1 neither reads nor writes.
+     `tests/unit/test_run_writers_carry_columns.py` checks that every writer of N carries
+     them; the mixed-version gate does not check this rule.
+
+263. **The stale list and check state**: nothing is gated and nothing stored changes.
+     N-1 does not know `knowledge.list`'s `stale`, `repo` and `mine`: it names them in
+     `ignored_args` and lists every document, so a client reads a stale list only from
+     an answer whose `ignored_args` names none of them. N-1 refuses
+     `order: "stale_since"` with 422 `VALIDATION_FAILED`, and N refuses a `stale_since`
+     cursor sent with another order as `CURSOR_ORDER_CHANGED`; a cursor of either order
+     N-1 made reads on N, and N-1 refuses a `repo` list's cursor, which N binds to the
+     repository. N's list rows carry `text_owner`, `marks`, `tracks_code_in`,
+     `steward` and `responsible`, and its answer `checked` and `mine_note`, whatever
+     `fields` names, so a reader never names them in `fields`, which N-1 refuses. N's
+     `knowledge.inspect` answers `anchors`, `repositories` and each listed document's
+     `anchors` and `marks`, and the stewardship item of each `stewardship.list`,
+     `stewardship.get`, `stewardship.assign` and `stewardship.review` answer carries
+     `open_marks`; N-1 serves none of them, and a client reads an absent field as not
+     served. N-1's `namespace.worklist` names `stale_section` in `unknown_kinds`. A
+     reminder N-1 posts has no `stale_sections` and `stale_sections_oldest_days` keys
+     and is not posted for an old mark alone; the week's create key is the same, so the
+     fleet posts one reminder a week either way. A rollback leaves nothing behind.
+
+264. **Repository-document notices and the terminal commands that confirm**: nothing is
+     gated and nothing stored changes. N's `code.repos` `documents` carries `repo_id`,
+     `can_enable`, `notice` and `enable_effects`; N-1 serves none of them. Against an
+     N-1 answer `loom docs enable` says the server does not support it and exits 2
+     before it asks or writes, `/loom-setup` prints no notice, a `loom docs` command
+     whose target is a path with `--repo` exits 2 in place of addressing
+     `repo-doc:<repo_id>:<path>`, and a file of the checkout is read as a source_uri.
+     `loom docs stale` and `confirm` call only fields of rules 260 and 263, and exit 2
+     on an answer that did not apply them. A rollback leaves nothing behind.
+
+265. **The refusal twin** (Postgres authority; no migration, no setting and no gate): each
+     page of N's `memory.refusals` and `memory.refusals.delivered` also writes its refusal
+     rows to ClickHouse's `loom.memory_refusals` once its Postgres transaction has
+     committed, before the step's checkpoint, and each page of N's `pg_memory.delete` before
+     it commits, since that commit removes the history its refusals come from. N's
+     `loom reconcile --restored postgres` copies the rows of each erasure it lists, and of
+     each abandoned since the point or left pending by a replay, back into Postgres before
+     any step runs again. The table is migration 115's, which N-1 writes only under the
+     ClickHouse authority and does not read under the Postgres one, so N's rows change
+     nothing N-1 serves. A page N-1 captured has no twin row: after a Postgres restore to a
+     point before N first ran, an erasure N-1 completed after that point loses its refusals
+     as rule 153 says, until no restore point predates the upgrade. Under [the full
+     stop](../operations/upgrades.md#the-full-stop-from-14) that holds for every erasure a
+     1.4 process captured. Nothing writes the twin again after a ClickHouse restore: its
+     reconcile's captures record only what the restored ClickHouse holds, so a memory
+     written and erased after that restore's point has its refusals in Postgres alone, and a
+     later Postgres restore to a point between that write and its erasure loses them as rule
+     153 says. `tests/unit/test_memory_refusals.py` checks a page's order (its commit, its
+     twin rows, then the next page; the twin rows of a page of `pg_memory.delete` before its
+     commit) and the rows a copy reads, `tests/unit/test_restore_reconcile.py` that the copy
+     runs before any erasure and that its failure runs none, and
+     `tests/integration/test_restore_reconcile.py` an erased value refused again after a
+     Postgres restore; the mixed-version gate does not check this rule.
+
+266. **A recheck time on a memory** (migration `227_memory_recheck.sql`: `recheck_at` and
      `recheck_after_seconds` on `loom.memory` and `loom.memory_versions`; the fields
      `recheck_at`, `recheck_after_seconds` and `clear_recheck` on `memory.set`,
      `memory.pin`, `memory.update` and `memory.update_by_id`; `recheck_due` on the reads,
@@ -5161,7 +5245,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - a column added as N+1's migration would survives a version write by each build, made
   as soon as every process has acknowledged the column (rule 2);
 - a recheck time this build set survives a tags write by a base build without the
-  recheck columns (rule 262);
+  recheck columns (rule 266);
 - a lexical `knowledge.search` with `order: "recent"` over one document is answered with
   that document as one unscored hit by a build that knows `order` and named in
   `ignored_args` by one that does not, and neither refuses it (rule 117);

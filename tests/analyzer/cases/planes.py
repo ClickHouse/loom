@@ -1530,6 +1530,18 @@ async def _session_runs(ch: RecordingCH, c: dict[str, Any]) -> None:
     await runs.request_rows(ch, ORG, [NS], 1_700_000_000, 5)
 
 
+async def _run_story_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The run reads no handler drive here reaches: a run's row with its version (the
+    summary fill of a session brief), the heads of several runs in one read, and the keys
+    of the decisions each of several runs recorded."""
+    from server.memory.store import records
+    from server.tasks.store import runs
+
+    await runs.fetch_run(ch, ORG, NS, "r1", versioned=True)
+    await runs.run_heads(ch, ORG, [(NS, "r1"), ("team", "r2")])
+    await records.decision_keys_for_runs(ORG, NS, ["r1", "r2"], per_run=50, ch=ch)
+
+
 async def _runs_without_passes(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads that leave a curator pass's row out and that no other drive reaches:
     run.list's ungraded page and its count (a filled input takes the first value of
@@ -2472,15 +2484,18 @@ async def _recent_search_leg(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 def _ranked_lexical_rows(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-    """The ranking's answer: a full window of one score, so the leg also orders the
-    tie group and reads the page's rows."""
+    """The ranking's answer, for the lexical leg and for the exact-key leg: a full
+    window of one score, so the leg also orders the tie group and reads the page's
+    rows."""
     key = {"namespace": NS, "source_uri": "policies/refunds.md", "doc_version": 2}
     if "lexical_bits" in sql:
         return [
             {**key, "chunk_idx": i, "lexical": 1.0, "lexical_bits": 7}
             for i in range(params["window"])
         ]
-    if "{bits:UInt64}" in sql:
+    if "AS matched_n" in sql:
+        return [{**key, "chunk_idx": i, "matched_n": 1} for i in range(params["window"])]
+    if "{bits:UInt64}" in sql or "{matched_n:UInt32}" in sql:
         return [{**key, "chunk_idx": 0, "distance": 0.5}]
     return []
 
@@ -2491,7 +2506,8 @@ async def _ranked_lexical_leg(ch: RecordingCH, c: dict[str, Any]) -> None:
     bare and narrowed by every tag, by the time Loom wrote the chunk and by the
     document's date. Then a fused search's reads at keys: which ranked keys the scope
     holds, the distances of hits that share a score, and the rows of the page's hits,
-    one of them with the distance a tie gave it."""
+    one of them with the distance a tie gave it. Last, the same three statements of
+    the exact-key leg."""
     import math
     from dataclasses import replace
 
@@ -2525,6 +2541,7 @@ async def _ranked_lexical_leg(ch: RecordingCH, c: dict[str, Any]) -> None:
     await source_candidates.chunks_at([search.key_of(hit) for hit in hits], "", where, held, ch=ch)
     await lexical_leg.distances(query, hits, ch=ch)
     await lexical_leg.read(query, [hits[0], replace(hits[1], distance=0.5)], ch=ch)
+    await lexical_leg.keys_page(replace(query, keys=["refund"]), ch=ch)
 
 
 async def _matched_search_legs(ch: RecordingCH, c: dict[str, Any]) -> None:
@@ -2765,6 +2782,7 @@ def cases() -> list[Case]:
         )
     )
     out.append(Case("session_runs.ledger", "server.tasks.store.runs", _session_runs, {}))
+    out.append(Case("runs.story_reads", "server.tasks.store.runs", _run_story_reads, {}))
     out.append(
         Case(
             "user_corrections.reads",

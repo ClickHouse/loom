@@ -75,16 +75,18 @@ def is_current(rec: TextStamp | None, *, content_sha256: str, version: int) -> b
     return rec["doc_version"] == version
 
 
-def current_semi_join(params: dict[str, Any], *, namespaces: Sequence[str], where: str) -> str:
-    """`is_current` as a term of a statement over the documents: those of `namespaces`
-    whose current record also holds `where` (a predicate over the record's columns, its
-    values already in `params`). The statement binds `{org:String}`; this binds the
-    namespaces. Matching the text's hash keeps a document after a metadata-only write,
-    which moves its version but leaves its hash; a document stored without a hash
-    matches by version."""
-    params["parsed_ns"] = list(namespaces)
+def current_semi_join(
+    params: dict[str, Any], *, org: str, namespaces: Sequence[str], where: str
+) -> str:
+    """`is_current` as a term of a statement over the documents: those of `org`'s
+    `namespaces` whose current record also holds `where` (a predicate over the record's
+    columns, its values already in `params`). It binds the org and namespaces it reads, so
+    it needs no parameter of the statement it is nested in. Matching the text's hash keeps
+    a document after a metadata-only write, which moves its version but leaves its hash; a
+    document stored without a hash matches by version."""
+    params["parsed_org"], params["parsed_ns"] = org, list(namespaces)
     records = (
-        f"FROM {TABLE} FINAL WHERE org = {{org:String}}"
+        f"FROM {TABLE} FINAL WHERE org = {{parsed_org:String}}"
         " AND namespace IN {parsed_ns:Array(String)} AND tombstoned_at IS NULL"
         f" AND {where}"
     )
@@ -340,6 +342,29 @@ async def scoped_page(
         {"org": org, "rid": repo_id, "batch": int(batch), **after_key_params(after or ())},
     )
     return [(str(r["namespace"]), str(r["source_uri"])) for r in rows]
+
+
+REPOS_OF_NAMESPACES_MAX = 200  # not a setting: the repositories an inspect or list names
+
+
+async def repos_of_namespaces(
+    org: str,
+    namespaces: Sequence[str],
+    *,
+    limit: int = REPOS_OF_NAMESPACES_MAX,
+    ch: _CHClient | None = None,
+) -> list[str]:
+    """The repositories (ids) the live records of `namespaces` are scoped to, readable or
+    not, at most `limit`."""
+    if not namespaces:
+        return []
+    rows = await (ch or _default_client()).query_all(
+        f"SELECT DISTINCT arrayJoin(repo_ids) AS repo_id FROM {TABLE} FINAL"
+        " WHERE org = {org:String} AND namespace IN {ns:Array(String)}"
+        " AND tombstoned_at IS NULL LIMIT {limit:UInt32}",
+        {"org": org, "ns": list(namespaces), "limit": int(limit)},
+    )
+    return sorted(str(r["repo_id"]) for r in rows if r["repo_id"])
 
 
 def tombstone(row: ParseRow, at: datetime, *, actor: str) -> ParseRow:

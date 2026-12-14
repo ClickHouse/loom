@@ -286,8 +286,9 @@ same script with `--ci` in the repository itself:
 The workflow needs a `LOOM_API_KEY` with writer on the namespaces it plans from
 (`LOOM_NAMESPACES`), and a token that may open pull requests: a GitHub App, for which it
 mints a token each run, a fine-grained personal access token, or the default
-`GITHUB_TOKEN`, with which the PR's own checks wait for one approval click. The setup is in
-`integrations/instructions-ci/README.md`.
+`GITHUB_TOKEN`, with which the PR's own checks wait for one approval click. It runs no job
+until the repository variable `LOOM_INSTRUCTIONS_ENABLED` is `true`, which the setup sets
+last. The setup is in `integrations/instructions-ci/README.md`.
 
 ## Empty answers
 

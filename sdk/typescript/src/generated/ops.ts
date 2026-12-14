@@ -2212,6 +2212,10 @@ export interface CodeRepoDocuments {
   auto_anchors?: boolean;
   auto_anchor_exclude?: string[];
   body_marks?: "demote" | "label";
+  repo_id?: string;
+  can_enable?: boolean;
+  notice?: string;
+  enable_effects?: string;
 }
 
 export interface CodeReposOutput {
@@ -6211,6 +6215,8 @@ export interface InspectDocument {
   deleted_at?: string | null;
   stale_history?: MarkOut[] | null;
   stale_history_more?: boolean;
+  anchors?: AnchorOut[] | null;
+  marks?: MarkOut[] | null;
 }
 
 export interface DocumentChunks {
@@ -6264,6 +6270,27 @@ export interface DocumentRevision {
   recorded_at: string; // date-time
   retired_at?: string | null;
   passages: number;
+}
+
+export interface AnchorOut {
+  anchor_key: string;
+  section: string;
+  section_key: string;
+  channel: "frontmatter" | "inline" | "automatic";
+  kind: "symbol" | "file" | "glob";
+  declared: string;
+  state: "fresh" | "moved" | "changed" | "missing" | "pending" | "unresolved";
+  reason?: string;
+  tracks: boolean;
+  coverage_only?: "" | "glob" | "file_no_names" | "auto_off";
+  code_details?: boolean;
+  repo_id?: string;
+  path?: string;
+  name?: string;
+  start_line?: number;
+  end_line?: number;
+  anchored_commit?: string;
+  checked_commit?: string;
 }
 
 export interface DocumentFinding {
@@ -6366,6 +6393,34 @@ export interface MemoryFindingRef {
   remedy: string;
 }
 
+export interface AnchorTotals {
+  anchored_documents?: number | null;
+  anchors?: AnchorStateCount[];
+  open_marks?: number | null;
+  open_marks_by_state?: Record<string, number>;
+}
+
+export interface AnchorStateCount {
+  state: string;
+  channel: string;
+  anchors: number;
+  tracking: number;
+}
+
+export interface RepoAnchorTotals {
+  repo: string;
+  checked: CheckStateOut;
+  open_marks?: number;
+  trend?: MarkTrendDay[];
+}
+
+export interface MarkTrendDay {
+  day: string; // date
+  open: number;
+  raised: number;
+  cleared: number;
+}
+
 export interface KnowledgeInspectOutput {
   org: string;
   namespace: string;
@@ -6382,6 +6437,8 @@ export interface KnowledgeInspectOutput {
   extraction: ExtractionTotals;
   ingest_findings?: IngestFinding[];
   memory_findings?: MemoryFindingRef[];
+  anchors?: AnchorTotals;
+  repositories?: RepoAnchorTotals[];
   skipped?: string[];
 }
 
@@ -6397,11 +6454,14 @@ export interface KnowledgeListInput {
   uri_prefix?: string[];
   include_superseded?: boolean;
   property_equals?: Record<string, string>;
-  order?: "ingested" | "recent";
+  order?: "ingested" | "recent" | "stale_since";
   limit?: number;
   cursor?: string | null;
   delimiter?: "/" | null;
   fields?: string[] | null;
+  stale?: boolean;
+  repo?: string;
+  mine?: boolean;
 }
 
 export interface KnowledgeListEntry {
@@ -6422,6 +6482,11 @@ export interface KnowledgeListEntry {
   source_modified_at?: string | null;
   anchor_warnings?: number;
   properties?: Record<string, string> | null;
+  text_owner?: TextOwner | null;
+  marks?: MarkOut[];
+  tracks_code_in?: string[];
+  steward?: string | null;
+  responsible?: string | null;
 }
 
 export interface DirectoryPrefix {
@@ -6434,6 +6499,8 @@ export interface KnowledgeListOutput {
   rows: KnowledgeListEntry[];
   prefixes?: DirectoryPrefix[];
   next_cursor?: string | null;
+  checked?: CheckStateOut[];
+  mine_note?: string;
 }
 
 export interface KnowledgeMoveInput {
@@ -6474,27 +6541,6 @@ export interface OutlineEntry {
   section_sha256?: string;
   anchors?: AnchorOut[];
   mark?: MarkOut | null;
-}
-
-export interface AnchorOut {
-  anchor_key: string;
-  section: string;
-  section_key: string;
-  channel: "frontmatter" | "inline" | "automatic";
-  kind: "symbol" | "file" | "glob";
-  declared: string;
-  state: "fresh" | "moved" | "changed" | "missing" | "pending" | "unresolved";
-  reason?: string;
-  tracks: boolean;
-  coverage_only?: "" | "glob" | "file_no_names" | "auto_off";
-  code_details?: boolean;
-  repo_id?: string;
-  path?: string;
-  name?: string;
-  start_line?: number;
-  end_line?: number;
-  anchored_commit?: string;
-  checked_commit?: string;
 }
 
 export interface AutomaticOut {
@@ -14931,6 +14977,11 @@ export interface ProfileSchemaSetInput {
   json_schema: Record<string, unknown>;
 }
 
+export interface Requirement {
+  id: string;
+  text?: string;
+}
+
 export interface RunBeginInput {
   org: string;
   namespace: string;
@@ -14948,6 +14999,7 @@ export interface RunBeginInput {
   metadata?: Record<string, unknown>;
   budget_usd?: number;
   budget_seconds?: number;
+  requirements?: Requirement[];
 }
 
 export interface RunBeginOutput {
@@ -15073,6 +15125,11 @@ export interface RunReflection {
   expires_in_days?: number;
 }
 
+export interface RunSummary {
+  done?: string;
+  dropped?: string[];
+}
+
 export interface RunCompleteInput {
   org: string;
   namespace: string;
@@ -15092,6 +15149,7 @@ export interface RunCompleteInput {
   metadata?: Record<string, unknown>;
   reflection?: RunReflection | null;
   retain?: "" | "keep" | "demote" | "expire";
+  summary?: RunSummary | null;
 }
 
 export interface RunCompleteOutput {
@@ -15149,6 +15207,12 @@ export interface RunRow {
   budget_seconds?: number;
 }
 
+export interface RequirementView {
+  id: string;
+  text?: string;
+  covered?: boolean;
+}
+
 export interface RunGetOutput {
   found: boolean;
   run?: RunRow | null;
@@ -15161,6 +15225,9 @@ export interface RunGetOutput {
   cost_usd?: number;
   elapsed_seconds?: number;
   over_budget?: Array<"cost" | "time">;
+  summary?: RunSummary | null;
+  requirements?: RequirementView[];
+  decisions?: DecisionRow[];
 }
 
 export interface RunGradeInput {
@@ -15986,6 +16053,7 @@ export interface StewardshipItem {
   next_review_at?: string | null;
   last_review?: StewardshipReview | null;
   rewritten_since_review?: boolean;
+  open_marks?: number | null;
 }
 
 export interface StewardshipReview {
@@ -18179,7 +18247,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.ingest_cancel", group: "knowledge", method: "ingestCancel", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: false },
   { name: "knowledge.ingest_status", group: "knowledge", method: "ingestStatus", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 40, audit: false, readOnly: true },
   { name: "knowledge.inspect", group: "knowledge", method: "inspect", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 4000, audit: false, readOnly: true },
-  { name: "knowledge.list", group: "knowledge", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"delimiter": "", "property_equals": ""} },
+  { name: "knowledge.list", group: "knowledge", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"delimiter": "", "mine": "", "property_equals": "", "repo": "", "stale": ""} },
   { name: "knowledge.move", group: "knowledge", method: "move", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 8000, audit: true, readOnly: false, clientTimeoutMs: 300000 },
   { name: "knowledge.outline", group: "knowledge", method: "outline", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true },
   { name: "knowledge.query", group: "knowledge", method: "query", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true },

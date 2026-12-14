@@ -36,7 +36,7 @@ import importlib
 import json
 import re
 import sys
-from collections import Counter, defaultdict
+from collections import defaultdict
 from collections.abc import Callable
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -436,23 +436,6 @@ def _setting_default(name: str | None) -> str:
     return str(getattr(_loaded_defaults(), name))
 
 
-def _module_summary(module: str, pass_attr: str | None = None) -> str:
-    """The first sentence of the worker module's docstring, or of its `pass_attr`
-    function's (a second row that runs a module another row runs)."""
-    path = ROOT / (module.replace(".", "/") + ".py")
-    if not path.exists():
-        return ""
-    tree = ast.parse(path.read_text(encoding="utf-8"))
-    if pass_attr is not None:
-        node = next(
-            n
-            for n in tree.body
-            if isinstance(n, ast.FunctionDef | ast.AsyncFunctionDef) and n.name == pass_attr
-        )
-        return first_sentence(ast.get_docstring(node))
-    return first_sentence(ast.get_docstring(tree))
-
-
 def render_workers() -> str:
     from server.workers import registry
 
@@ -460,9 +443,9 @@ def render_workers() -> str:
         "| Worker | What it does | Switched on by | Default | Cadence setting | Default (s) |",
         "| --- | --- | --- | --- | --- | --- |",
     ]
-    shared = {m for m, n in Counter(w.module for w in registry._WORKERS).items() if n > 1}
+    # The sentence `/v1/admin/workers.status` answers as the worker's `description`.
+    described = registry.worker_descriptions()
     for w in sorted(registry._WORKERS, key=lambda w: w.name):
-        own_pass = w.pass_attr if w.module in shared and w.pass_attr != "run_pass" else None
         enabled = f"`LOOM_{w.enabled.upper()}`" if w.enabled else "always on"
         if w.also_requires:
             enabled += f" + `LOOM_{w.also_requires.upper()}`"
@@ -476,7 +459,7 @@ def render_workers() -> str:
             cadence = "fixed"
             cadence_default = str(w.interval)
         out.append(
-            f"| `{w.name}` | {_cell(_module_summary(w.module, own_pass))} | {enabled} | "
+            f"| `{w.name}` | {_cell(described[w.name])} | {enabled} | "
             f"{default} | {cadence} | {cadence_default} |"
         )
     return "\n".join(out) + "\n"

@@ -479,7 +479,7 @@ def test_every_chunk_statement_goes_through_the_checked_where() -> None:
             for n in ast.walk(node)
         )
     }
-    assert reading == {"_scan", "keys_search"}
+    assert reading == {"_scan"}
     for name in reading:
         assert "_where" in _called(functions[name]), name
 

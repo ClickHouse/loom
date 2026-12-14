@@ -7,6 +7,7 @@ statements run against ClickHouse in tests/integration/test_namespace_worklist.p
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Callable
 from datetime import datetime, timedelta
 from typing import Any
 
@@ -14,7 +15,9 @@ import pytest
 
 from server.core.errors import BackendUnavailableError
 from server.identity.domain.read_scope import WHOLE_NAMESPACE
+from server.knowledge.app import copy_freshness
 from server.knowledge.app import worklist as knowledge_worklist
+from server.knowledge.domain import sections
 from server.knowledge.domain.assigned_source import assigned_uri
 from server.knowledge.domain.reports import OPEN_STATES
 from server.knowledge.store import documents as documents_repo
@@ -26,6 +29,8 @@ from tests.unit.ch_fake import RecordingCH
 from tests.unit.withheld_copies import withhold
 
 FILED = datetime(2026, 1, 5, 9, 30)
+# A WHERE term a store read takes as `exclude`.
+Term = Callable[[dict[str, Any]], str]
 ADMIN = Caller("admin", "ann")
 # What a report holds that no entry may carry.
 WORDS = {
@@ -271,3 +276,142 @@ def test_a_caller_below_admin_never_reaches_the_report_reads(
     found = _waiting(ADMIN)
     assert [(e.kind, e.ref) for e in found.entries] == [("report", "r-0")]
     assert found.not_listed == []
+
+
+# ---- Stale sections ----
+
+
+class _Marks:
+    """The namespace's open marks that alarm, oldest first, and the parse records of their
+    documents. The two mark reads answer as their statements do: without the rows of the
+    copies their `exclude` term leaves out, before the cap or limit."""
+
+    def __init__(self, monkeypatch: pytest.MonkeyPatch, rows: list[dict[str, Any]]) -> None:
+        self.rows = rows
+        self.counted: list[int] = []
+        self.indexed: list[list[tuple[str, str]]] = []
+        monkeypatch.setattr(knowledge_worklist.document_marks, "open_count", self.open_count)
+        monkeypatch.setattr(knowledge_worklist.document_marks, "open_oldest", self.open_oldest)
+        monkeypatch.setattr(knowledge_worklist.document_parses, "section_index", self.index)
+
+    async def open_count(self, org: str, namespace: str, cap: int, *, exclude: Term) -> int:
+        self.counted.append(cap)
+        return min(len(await self._kept(org, namespace, exclude)), cap)
+
+    async def open_oldest(
+        self, org: str, namespace: str, limit: int, *, exclude: Term
+    ) -> list[dict[str, Any]]:
+        return (await self._kept(org, namespace, exclude))[:limit]
+
+    async def _kept(self, org: str, namespace: str, exclude: Term) -> list[dict[str, Any]]:
+        """The rows a statement keeps; fails unless `exclude` is the term of the
+        namespace's withheld copies."""
+        held = await copy_freshness.withheld(org, [namespace])
+        sent: dict[str, Any] = {}
+        want: dict[str, Any] = {}
+        assert (exclude(sent), sent) == (held.sql(want), want)
+        return [r for r in self.rows if not held.hides(namespace, r["source_uri"])]
+
+    async def index(self, org: str, keys: list[tuple[str, str]]) -> dict[Any, Any]:
+        self.indexed.append(keys)
+        text = "# Guide\n## Auth\n\nbody\n"
+        return {
+            k: {"sections": sections.to_record(sections.keyed(k[1], text, []))}
+            for k in keys
+            if k[1] == "doc://indexed.md"
+        }
+
+
+def _open(uri: str, key: str, path: tuple[str, ...], n: int) -> dict[str, Any]:
+    return {
+        "source_uri": uri,
+        "section_key": key,
+        "section_path": list(path),
+        "mark_id": f"m-{n}",
+        "worst_state": "changed",
+        "since": FILED + timedelta(days=n),
+        # What a mark holds that no entry may carry.
+        "latest_commit": "a1b2c3d4e5f6",
+        "latest_commit_author": "Ada Lovelace",
+    }
+
+
+def test_stale_section_entries_oldest_first_with_address_and_mark_id(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when an entry leaves the read's order, names a section by anything but its
+    address, or carries a commit or author."""
+    auth = sections.keyed("doc://indexed.md", "# Guide\n## Auth\n\nbody\n", [])[1]
+    reads = _Marks(
+        monkeypatch,
+        [
+            _open("doc://indexed.md", auth.key, ("Guide", "Auth"), 0),
+            _open("doc://plain.md", "", (), 1),
+            _open("doc://plain.md", "k9", ("Guide", "x" * 200), 2),
+        ],
+    )
+    total, capped, entries = asyncio.run(
+        knowledge_worklist.stale_sections("o", "n", 10, Caller("viewer", "bob"))
+    )
+    assert (total, capped) == (3, False)
+    assert [(e.target_key, e.ref, e.label, e.state) for e in entries] == [
+        ("doc://indexed.md", "m-0", "Auth", "changed"),
+        ("doc://plain.md", "m-1", "(whole document)", "changed"),
+        ("doc://plain.md", "m-2", f"Guide > {'x' * 112}", "changed"),
+    ]
+    assert all(
+        (e.kind, e.target_kind, e.agent) == ("stale_section", "document", "-") for e in entries
+    )
+    assert [e.waiting_since for e in entries] == [FILED + timedelta(days=n) for n in range(3)]
+    assert not [e for e in entries if "a1b2c3d4e5f6" in str(e) or "Ada" in str(e)]
+    assert reads.indexed == [[("n", "doc://indexed.md"), ("n", "doc://plain.md")]]
+
+
+def test_withheld_copies_take_no_place_of_the_stale_count_or_page(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when a withheld copy's marks are counted, or fill the page so the marks a
+    reader is served are not listed: here the oldest marks, as many as the limit, sit on
+    a copy of an assigned source nobody verified within the bound."""
+    withheld = withhold("o", "n")
+    _Marks(
+        monkeypatch,
+        [
+            *(_open(withheld, f"k{n}", ("Copy",), n) for n in range(2)),
+            _open("doc://plain.md", "", (), 2),
+            _open("doc://plain.md", "k9", ("Guide",), 3),
+        ],
+    )
+    total, capped, entries = asyncio.run(
+        knowledge_worklist.stale_sections("o", "n", 2, Caller("viewer", "bob"))
+    )
+    assert (total, capped) == (2, False)
+    assert [(e.target_key, e.ref) for e in entries] == [
+        ("doc://plain.md", "m-2"),
+        ("doc://plain.md", "m-3"),
+    ]
+
+
+def test_stale_section_listed_for_viewers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a viewer of the namespace is not listed its stale sections, or one
+    caller's read is not shared with another's."""
+    _Marks(monkeypatch, [_open("doc://plain.md", "", (), 0)])
+    kinds = tuple(k for k in KINDS if k.row or k.kind == "stale_section")
+    monkeypatch.setattr(worklist_app, "KINDS", kinds)
+    monkeypatch.setattr(
+        worklist_app, "LISTERS", {"stale_section": knowledge_worklist.stale_sections}
+    )
+    RecordingCH(strict=False).install(monkeypatch)
+    found = _waiting(Caller("viewer", "bob"))
+    assert [(e.kind, e.ref) for e in found.entries] == [("stale_section", "m-0")]
+    assert found.not_listed == [] and "stale_section" in worklist_app.ANY_CALLER
+
+
+def test_stale_section_count_caps(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when the count reads past its cap or says it is whole when it is not."""
+    cap = knowledge_worklist.STALE_COUNT_CAP
+    reads = _Marks(monkeypatch, [_open("doc://plain.md", "", (), 0)] * (cap + 5))
+    total, capped, entries = asyncio.run(
+        knowledge_worklist.stale_sections("o", "n", 0, Caller("viewer", "bob"))
+    )
+    assert (total, capped, entries, reads.counted) == (cap, True, [], [cap + 1])

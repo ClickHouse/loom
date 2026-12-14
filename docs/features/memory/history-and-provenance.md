@@ -782,9 +782,12 @@ steward is a group or has a problem. `stewardship.list` takes `state`, `problems
 and `mine` (the items the caller is responsible for) as filters; its `counts` cover
 every item whatever the filters. `counts.nobody_to_act` is the number of items that
 have a state and nobody responsible: no steward that can act and no fallback steward
-that can. A namespace that named a reminder inbox gets a
+that can. A document's item carries `open_marks`, the open marks on its sections
+([stale documents](../living-documents.md#the-stale-list)): null for a memory and when
+the count could not be read, which the answer's `degraded` names as
+`open_marks_unread`. A namespace that named a reminder inbox gets a
 [weekly reminder task](../../architecture/stewardship.md#reminders) while an item
-waits.
+waits; it also counts the namespace's document sections to recheck.
 
 An item reads `missing` when its memory was deleted or renamed, was superseded,
 rejected or left as a proposal, is a duplicate of another row, is of high sensitivity,

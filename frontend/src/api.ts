@@ -395,6 +395,11 @@ export interface MemoryApplyRow {
   pinned?: boolean;
   verified?: boolean;
   has_files?: boolean;
+  /** For a lowering, on a row that would be written, was written or needed no change: the
+   *  confidence the call read and the one the lowering leaves. Absent or null on every
+   *  other row, and from a server one release behind. */
+  confidence?: number | null;
+  confidence_after?: number | null;
 }
 
 /** A bulk change's answer: its counts, and one row per memory it selected. */
@@ -426,42 +431,61 @@ export interface MemoryApplyFilter {
   has_files?: false;
 }
 
+/** A bulk expiry's block: how long until the memories expire and, when the request names
+ *  one, what each does then. Without `on_expire` each memory keeps what it is set to do. */
+export interface MemoryApplyExpire {
+  ttl_seconds: number;
+  on_expire?: "tombstone" | "demote" | "anonymize";
+}
+
+/** The block of a label, a lock or a lowered confidence: the one its action names. A lock
+ *  with no `ttl_seconds` lasts until it is unlocked; a lowering multiplies the confidence
+ *  by `confidence_factor` or adds the negative `confidence_delta`, and leaves no memory
+ *  below `floor`. */
+export interface MemoryApplyChange {
+  lock?: { mode: "read_only" | "no_delete"; ttl_seconds?: number };
+  label?: { tags: string[]; mode: "add" | "replace" | "remove" };
+  demote?: { confidence_factor: number; floor: number } | { confidence_delta: number; floor: number };
+}
+
 /** The preview of a bulk expire of one agent's memories filed under no user and no
  *  session: what a filter selects, with nothing written. */
 export interface MemoryApplyBody {
   agent: string;
   target: { filter: MemoryApplyFilter };
   action: "expire";
-  expire: { ttl_seconds: number };
+  expire: MemoryApplyExpire;
   reason: string;
   limit: number;
   dry_run: true;
 }
 
 /** The preview of a change to the memories of one writer that a page lists: the keys, read
- *  under that writer's agent, user and session, with nothing written. */
-export interface MemoryApplyKeys {
+ *  under that writer's agent, user and session, with nothing written. Every action but
+ *  `delete` carries its own block. */
+export interface MemoryApplyKeys extends MemoryApplyChange {
   agent: string;
   user_id: string;
   session_id: string;
   target: { keys: string[] };
-  action: "delete" | "expire";
+  action: "delete" | "expire" | "lock" | "label" | "demote";
   /** Sent with `expire`. */
-  expire?: { ttl_seconds: number };
+  expire?: MemoryApplyExpire;
   reason: string;
   dry_run: true;
 }
 
 /** The write of a previewed change: the previewed rows to change, each at the version the
- *  preview showed. A row written since is refused, not written over. Without a user and a
- *  session the rows are read under none, as a filter's preview reads them. */
-export interface MemoryApplyWrite {
+ *  preview showed, with the action, its block and the reason that were previewed. A row
+ *  written since is refused, not written over. Without a user and a session the rows are
+ *  read under none, as a filter's preview reads them. */
+export interface MemoryApplyWrite extends MemoryApplyChange {
   agent: string;
   user_id?: string;
   session_id?: string;
   target: { rows: Array<{ memory_key: string; version: string }> };
-  action: "delete" | "expire";
-  expire?: { ttl_seconds: number };
+  action: "delete" | "expire" | "lock" | "label" | "demote";
+  expire?: MemoryApplyExpire;
   reason: string;
   dry_run: false;
 }

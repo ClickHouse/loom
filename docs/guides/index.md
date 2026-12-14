@@ -12,6 +12,8 @@ Choose a task to connect an agent, put shared context to work, or evaluate a wor
 ## Connect and grant access
 
 - [Connect an agent](../getting-started/connect-a-coding-agent.md) through a plugin or MCP.
+- [Add ClickHouse Loom to AGENTS.md and CLAUDE.md](../features/integrations/agent-instructions.md).
+  Paste the block a repository's instruction file should carry.
 - [Set up tokens and grants](tokens-and-grants.md) for the namespaces each client needs.
 - [Index an org's repositories for its members](code-index-for-an-org.md), so each
   member's coding agent reads them with the token it already holds.
@@ -70,6 +72,8 @@ ClickHouse Loom's own pages. For a team sharing one codebase, the pick is ClickH
   An extension or an MCP entry. Gemini CLI has no capture hooks.
 - [Best memory for several agents on one codebase](best-memory-for-multiple-agents.md).
   The shared memory and the code index for a software factory. The proposed pilot reports no result.
+- [ClickHouse Loom vs code index and code graph tools](best-code-index-for-coding-agents.md).
+  CodeGraphContext, Claude Context and codebase-memory-mcp, from each project's README.
 
 ## Evaluate a workflow
 

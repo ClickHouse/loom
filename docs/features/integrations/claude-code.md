@@ -588,6 +588,13 @@ What a run of setup does and leaves alone:
   answer. `LOOM_SETUP_LINE=off` drops the SessionStart line, for a repository that
   declines the block and for a harness that runs each session in a fresh directory. No
   hook writes to the repository.
+- **Repository documents off.** When the session's lookup found that the repository's
+  own Markdown files are not Loom documents, setup prints one more line: `loom:` and the
+  server's notice, which says what turning them on does and who can, with the
+  [`loom docs enable`](../code-index/repositories.md#turning-them-on-from-a-terminal)
+  command for an admin of the repository. The skill relays the line as it is; the person
+  runs the command in their own terminal, and the plugin never runs it or calls
+  `code.repo.set_documents`. `--remove` prints no notice.
 - **Scripted setup.** Run `node <plugin root>/bin/loom-setup.mjs` from the repository.
   Setup uses the Claude MCP endpoint's mode or the mode saved by the last session.
   Without either, it uses `LOOM_MODE`.

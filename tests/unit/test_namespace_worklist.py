@@ -157,6 +157,7 @@ FIXED_ORDER = [
     "definition_dispute",
     "user_contradicted",
     "evidence_changed",
+    "stale_section",
     "report",
     "stale_verification",
     "recheck_due",
@@ -322,6 +323,31 @@ class _CitingRead:
     def finds(self, n: int, code: str = curator_codes.SOURCE_CHANGED) -> None:
         """Row `n` cites a document that reads `code`."""
         self.findings.append(curator_citing.CitingFinding(_id(n), code, f"document:kb://{n}.md"))
+
+
+class _StaleMarks:
+    """The namespace's open marks that alarm, oldest first, as the open-mark table
+    answers them: none until a test adds one."""
+
+    def __init__(self) -> None:
+        self.rows: list[dict[str, Any]] = []
+
+    async def open_count(self, org: str, namespace: str, cap: int, **_: Any) -> int:
+        return min(len(self.rows), cap)
+
+    async def open_oldest(
+        self, org: str, namespace: str, limit: int, **_: Any
+    ) -> list[dict[str, Any]]:
+        return self.rows[:limit]
+
+
+@pytest.fixture(autouse=True)
+def stale_marks(monkeypatch: pytest.MonkeyPatch) -> _StaleMarks:
+    """The namespace's stale sections: none until a test adds one."""
+    read = _StaleMarks()
+    monkeypatch.setattr(knowledge_worklist.document_marks, "open_count", read.open_count)
+    monkeypatch.setattr(knowledge_worklist.document_marks, "open_oldest", read.open_oldest)
+    return read
 
 
 @pytest.fixture(autouse=True)
@@ -629,6 +655,7 @@ def test_a_waiting_item_with_no_time_leaves_the_review_kind_unavailable(
         "definition_dispute",
         "user_contradicted",
         "evidence_changed",
+        "stale_section",
         "report",
         "stale_verification",
         "recheck_due",
@@ -723,6 +750,7 @@ def test_a_stewardship_read_that_raises_makes_the_review_kind_unavailable(
         ("definition_dispute", 0),
         ("user_contradicted", 0),
         ("evidence_changed", 0),
+        ("stale_section", 0),
         ("report", 0),
         ("stale_verification", 0),
         ("recheck_due", 0),
@@ -889,6 +917,7 @@ def test_a_dispute_read_that_raises_makes_the_kind_unavailable_and_the_rest_answ
         ("conflict", 4),
         ("user_contradicted", 0),
         ("evidence_changed", 0),
+        ("stale_section", 0),
         ("report", 0),
         ("stale_verification", 0),
         ("recheck_due", 0),
@@ -1120,7 +1149,10 @@ def test_every_kind_names_a_registered_settling_op_a_listing_role_and_a_rule_ver
         "review": ("viewer", "stewardship.review", "writer", 1),
         # A draft is its writers' to read and an admin's to decide.
         "skill_draft": ("writer", "skill.decide", "admin", 1),
+        # A stale section is every reader's to see and a writer's to fix or confirm.
+        "stale_section": ("viewer", "knowledge.update_metadata", "writer", 1),
     }
+    assert worklist_app.LISTERS["stale_section"] is knowledge_worklist.stale_sections
     assert worklist_app.LISTERS["skill_draft"] is skill_worklist.waiting_drafts
     assert worklist_app.LISTERS["report"] is knowledge_worklist.open_reports
     assert worklist_app.LISTERS["curator_draft"] is worklist_app._curator_drafts
@@ -1536,6 +1568,7 @@ def test_a_lister_whose_read_every_caller_shares_never_reads_its_caller(
         "report": 1,
         "review": 1,
         "skill_draft": 1,
+        "stale_section": 0,
         "user_contradicted": 1,
     }
 
@@ -1837,6 +1870,7 @@ def test_an_unknown_kind_name_is_skipped_and_returned(monkeypatch: pytest.Monkey
         ("definition_dispute", 0),
         ("user_contradicted", 0),
         ("evidence_changed", 0),
+        ("stale_section", 0),
         ("report", 0),
         ("stale_verification", 0),
         ("recheck_due", 0),
@@ -1981,6 +2015,7 @@ def test_sections_follow_the_kind_table_and_a_row_is_listed_once_per_kind(
         "definition_dispute",
         "user_contradicted",
         "evidence_changed",
+        "stale_section",
         "report",
         "stale_verification",
         "recheck_due",

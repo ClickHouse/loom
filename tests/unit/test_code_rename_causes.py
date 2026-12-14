@@ -113,11 +113,14 @@ def _says_cause(node: ast.AST) -> bool:
 
 def cause_literals(tree: ast.AST) -> set[str]:
     """The strings a module writes as causes: a `cause=` or `causes=` argument, a value
-    bound to or compared with a name that says cause, and the arguments of a call whose
-    name says cause. A rename module writes every cause in one of these forms."""
+    bound to or compared with a name that says cause, the arguments of a call whose name
+    says cause, and the rest of a tuple led by the name `SITE` (a site verdict). A rename
+    module writes every cause in one of these forms."""
     found: set[str] = set()
     for node in ast.walk(tree):
         match node:
+            case ast.Tuple(elts=[ast.Name(id="SITE"), *rest]):
+                found |= set().union(*map(_strings, rest))
             case ast.keyword(arg=str() as arg, value=value) if "cause" in arg:
                 found |= _strings(value)
             case ast.Assign(targets=targets, value=value) if any(map(_says_cause, targets)):
@@ -139,9 +142,19 @@ cause: str = "d" if x else "e"
 if cause == "f" or "g" in causes: pass
 add_cause(site, "h")
 self.causes = frozenset({"i"}) | {"j"}
+return SITE, "k"
+what, text = (SITE, "l") if x else (OTHER, "")
 not_a_cause = d["key"]
 """
-    assert cause_literals(ast.parse(source)) == set("abcdefghij")
+    assert cause_literals(ast.parse(source)) == set("abcdefghijkl")
+
+
+def test_the_scan_reads_every_site_cause_bind_writes() -> None:
+    written = cause_literals(ast.parse((RENAME / "bind.py").read_text()))
+    # set by the app's parse loop and file states, by the shadowing check, and a file
+    # status bind passes through
+    elsewhere = {"parse_deadline", "unsupported_file", "outside_index", "shadowing", "not_utf8"}
+    assert SITE_CAUSES - written == elsewhere
 
 
 def test_every_cause_the_rename_domain_writes_is_in_a_set() -> None:

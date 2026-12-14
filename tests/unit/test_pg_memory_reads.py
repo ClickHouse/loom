@@ -140,8 +140,8 @@ async def test_a_first_page_of_live_heads_reads_the_whole_namespace(fake: _PG) -
 async def test_chunk_heads_group_each_writers_values(fake: _PG, servable: bool) -> None:
     ident = {"namespace": "n", "agent": "a", "user_id": "u", "memory_key": "k"}
     fake.rows = [
-        {**ident, "value": '{"x": 1}', "memory_type": "semantic"},
-        {**ident, "value": "plain text", "memory_type": None},
+        {**ident, "content": {"value": '{"x": 1}'}, "content_key": None, "memory_type": "semantic"},
+        {**ident, "content": {"value": "plain text"}, "content_key": None, "memory_type": None},
     ]
     out = await pg_memory.chunk_heads("o", [("n", "a", "u", "k")], servable=servable)
     assert out == {("n", "a", "u", "k"): [({"x": 1}, "semantic"), ("plain text", "")]}
@@ -195,7 +195,15 @@ async def test_duplicate_status_sends_nothing_for_rows_it_cannot_hold(fake: _PG)
 @pytest.mark.asyncio
 async def test_parked_heads_page_by_namespace_and_seq(fake: _PG) -> None:
     mid = uuid.uuid4()
-    fake.rows = [{"namespace": "n", "seq": 7, "memory_id": mid, "value_text": "v"}]
+    fake.rows = [
+        {
+            "namespace": "n",
+            "seq": 7,
+            "memory_id": mid,
+            "content": {"value": "v"},
+            "content_key": None,
+        }
+    ]
     heads = await pg_memory.parked_heads("o", "n", after=("n", 3), limit=10)
     assert heads == [pg_memory.ParkedHead("n", 7, str(mid), "v")]
     sql, args = fake.only()
@@ -387,7 +395,7 @@ async def test_high_entities_by_ids_keep_a_deleted_high_head(
 
     monkeypatch.setattr(pg, "durable_transaction", durable_transaction)
     a = str(uuid.uuid4())
-    fake.rows = [{"memory_id": uuid.UUID(a), "entities": None}]
+    fake.rows = [{"memory_id": uuid.UUID(a), "content": {}, "content_key": None}]
     assert await pg_memory.high_entities_by_ids("o", "n", [a]) == {a: []}
     sql, args = fake.only()
     assert args == ([uuid.UUID(a)], "o", "n")
@@ -713,7 +721,14 @@ async def test_heads_at_values_reads_the_named_values(fake: _PG) -> None:
     the one key when given, with only the fields a fence tests; text Postgres cannot store
     reads no head and sends nothing."""
     mid = str(uuid.uuid4())
-    fake.rows = [{"memory_id": uuid.UUID(mid), "content_sha256": "h", "head": {"status": "active"}}]
+    fake.rows = [
+        {
+            "memory_id": uuid.UUID(mid),
+            "content_sha256": "h",
+            "head": {"status": "active"},
+            "content_key": None,
+        }
+    ]
     key = ("a", "u", "s", "k")
     (head,) = await pg_memory.heads_at_values("o", "n", [(mid, "h")], key=key)
     assert (head["memory_id"], head["content_sha256"], head["status"]) == (mid, "h", "active")

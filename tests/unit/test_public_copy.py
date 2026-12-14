@@ -240,6 +240,7 @@ COMPARISON_COPY = (
     "docs/guides/best-memory-for-cursor.md",
     "docs/guides/best-memory-for-gemini-cli.md",
     "docs/guides/best-memory-for-multiple-agents.md",
+    "docs/guides/best-code-index-for-coding-agents.md",
     "docs/guides/self-hosted-memory-setups.md",
     "docs/guides/software-factory-tools.md",
     "docs/guides/index.md",

@@ -3,10 +3,12 @@ past the largest `offset` an op serves, its Runs search is cut to the longest `q
 check refuses a quote outside the lengths a citation takes, its Agent use windows are days
 code.agent_use reports, its session list, timeline pages, timeline window and session
 ids are what code.agent_sessions and code.session_timeline take, its worklist card lists a
-kind in full at the largest `limit` namespace.worklist takes, and its audit card's Over time
-windows are days namespace.findings_history answers. Each constant in frontend/src/api, and
-the session id pattern in frontend/src/lib/sessionId.ts, must equal the server's bound, or
-the request is a 422."""
+kind in full at the largest `limit` namespace.worklist takes, its audit card's Over time
+windows are days namespace.findings_history answers, its bulk label takes as many tags as
+memory.apply, a report's reason and a report id are cut to what knowledge.reports.update
+and knowledge.corrections.list take, and its confirms keep to the note and entry bounds of
+knowledge.update_metadata. Each constant in frontend/src/api, and the session id pattern in
+frontend/src/lib/sessionId.ts, must equal the server's bound, or the request is a 422."""
 
 from __future__ import annotations
 
@@ -25,6 +27,10 @@ from server.identity.api.models_findings_history import NamespaceFindingsHistory
 from server.identity.api.models_worklist import NamespaceWorklistInput
 from server.knowledge.api.models_citations import MAX_QUOTE_CHARS, MIN_QUOTE_CHARS
 from server.knowledge.api.models_conversations import ConversationThreadsInput
+from server.knowledge.api.models_corrections import KnowledgeCorrectionsListInput
+from server.knowledge.api.models_knowledge import KnowledgeUpdateMetadataInput
+from server.knowledge.api.models_reports import KnowledgeReportsUpdateInput
+from server.memory.api.models_apply import ApplyLabel
 from server.tasks.api.models_run import RunListInput
 
 FRONTEND_API = Path(__file__).resolve().parents[2] / "frontend/src/api"
@@ -62,6 +68,12 @@ def test_the_runs_search_limit_is_run_list_q_max_length() -> None:
 def test_the_quote_bounds_are_the_citation_checks() -> None:
     assert _constant("knowledge.ts", "QUOTE_MIN") == MIN_QUOTE_CHARS
     assert _constant("knowledge.ts", "QUOTE_MAX") == MAX_QUOTE_CHARS
+
+
+def test_the_confirm_bounds_are_update_metadata_bounds() -> None:
+    model = KnowledgeUpdateMetadataInput
+    assert _constant("livingDocs.ts", "CONFIRM_NOTE_MAX") == _bound(model, "note", "max_length")
+    assert _constant("livingDocs.ts", "CONFIRM_MAX") == _bound(model, "confirm", "max_length")
 
 
 def test_the_agent_use_windows_are_since_days_bounds() -> None:
@@ -117,3 +129,17 @@ def test_the_over_time_windows_are_days_bounds() -> None:
     default = NamespaceFindingsHistoryInput.model_fields["days"].default
     assert _constant("assistant.ts", "FINDINGS_HISTORY_DEFAULT_DAYS") == default
     assert default in windows
+
+
+def test_a_bulk_label_takes_as_many_tags_as_memory_apply() -> None:
+    assert _constant("memory.ts", "APPLY_MAX_TAGS") == _bound(ApplyLabel, "tags", "max_length")
+
+
+def test_a_report_reason_and_id_are_within_the_wire_bounds() -> None:
+    assert _constant("reports.ts", "REASON_MAX") == _bound(
+        KnowledgeReportsUpdateInput, "reason", "max_length"
+    )
+    # The link form's field and the Corrections tab's report filter are both cut to it.
+    report_id_max = _constant("reports.ts", "REPORT_ID_MAX")
+    assert report_id_max == _bound(KnowledgeReportsUpdateInput, "report_id", "max_length")
+    assert report_id_max == _bound(KnowledgeCorrectionsListInput, "report_id", "max_length")

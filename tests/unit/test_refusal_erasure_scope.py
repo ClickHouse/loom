@@ -291,11 +291,13 @@ def test_an_erasure_takes_every_stripe_of_its_scope_and_a_user_erasure_the_organ
     user = refusals.erasure_fence("o", "user_id", "u")
     assert set(user.names) == _stripes("user_id", "u") | _stripes("org", "")
     assert set(user.gates) == {_gate("user_id", "u"), _gate("org", "")}
-    # A writer takes one stripe of its namespace, its user and the organization: each
-    # erasure that may reach it holds that stripe.
-    writer = set(refusals.fence_names([_ROW]))
-    assert writer & _stripes("namespace", "n") and writer & _stripes("org", "")
-    assert not writer & set(refusals.erasure_fence("o", "namespace", "other").names)
+    # A writer takes one stripe, any one, of its namespace, its user and the organization:
+    # each erasure that may reach it holds every stripe of that scope.
+    writer = [set(group.slots) for group in refusals.fence_slots([_ROW])]
+    assert writer == [_stripes("namespace", "n"), _stripes("org", ""), _stripes("user_id", "u")]
+    assert writer[0] <= set(namespace.names) and writer[1] | writer[2] <= set(user.names)
+    other = set(refusals.erasure_fence("o", "namespace", "other").names)
+    assert not any(group & other for group in writer)
 
 
 @pytest.mark.parametrize(("user", "whole"), [("u", "user_id"), ("-", "namespace")])
@@ -320,8 +322,9 @@ def test_a_forget_takes_every_stripe_of_one_scope_its_writers_share(user: str, w
         )
     )
     for other_key in ("k1", "k2", "k3"):
-        writer = set(refusals.fence_names([{**row, "memory_key": other_key}]))
-        assert writer & set(forget.names)
+        # Whichever stripe a writer of the scope takes, the forget holds it.
+        writer = refusals.fence_slots([{**row, "memory_key": other_key}])
+        assert any(set(group.slots) <= set(forget.names) for group in writer)
     # Every stripe of the user's or namespace's erasure meets the forget's whole scope, or
     # a group of which the forget takes one stripe.
     for kind in ("user_id", "namespace"):
