@@ -332,11 +332,12 @@ def _dispute_lines(dispute: Mapping[str, Any], *, text: bool) -> list[str]:
     return lines + [f"  {_record_line(kind, record)}" for kind, record in _records(dispute)]
 
 
-def _closing(answer: Mapping[str, Any], found: int, term: str | None) -> list[str]:
+def _closing(
+    answer: Mapping[str, Any], found: int, term: str | None, *, filtered: bool
+) -> list[str]:
     """The lines after the disputes: how many names differ among how many definitions,
-    then what the read did not compare."""
+    then what the read did not compare. `filtered` says the answer is `term`'s alone."""
     compared = _line(answer.get("compared", 0))
-    filtered = term is not None and "term" not in (answer.get("ignored_args") or [])
     if found:
         lines = [f"names with definitions that differ: {found}; definitions compared: {compared}"]
     elif filtered:
@@ -362,13 +363,16 @@ def _closing(answer: Mapping[str, Any], found: int, term: str | None) -> list[st
 
 
 def render_disputes(answer: Mapping[str, Any], term: str | None) -> str:
-    """The dispute read as lines: each dispute, with its definitions' texts when `term`
-    names one, then the closing lines."""
+    """The dispute read as lines: each dispute, with its definitions' texts when the
+    answer is the one of `term`, then the closing lines."""
     disputes = _rows(answer.get("disputes"))
+    # An answer the server did not filter by the name is the namespace's listing, which
+    # prints no text.
+    filtered = term is not None and "term" not in (answer.get("ignored_args") or [])
     lines: list[str] = []
     for dispute in disputes:
-        lines += _dispute_lines(dispute, text=term is not None)
-    return "\n".join(lines + _closing(answer, len(disputes), term))
+        lines += _dispute_lines(dispute, text=filtered)
+    return "\n".join(lines + _closing(answer, len(disputes), term, filtered=filtered))
 
 
 def _dump(answer: Mapping[str, Any]) -> str:

@@ -440,6 +440,30 @@ def test_disputes_json_is_the_answer_and_notes_go_to_standard_error(
     assert out == "No name has definitions that differ, among 4 compared.\n"
 
 
+def test_an_answer_the_server_did_not_filter_prints_as_the_namespace_listing(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when `--term` alone decides that texts are printed: an answer the server did
+    not filter by the name holds every dispute of the namespace, and that listing
+    prints no definition's text."""
+    other = _dispute(
+        _claim("definition/sla-a", "id-sla-a", "c" * 64, term="SLA", body="Four hours."),
+        _claim("definition/sla-b", "id-sla-b", "d" * 64, term="SLA", body="Eight hours."),
+        names=("sla",),
+    )
+    server = _wired(monkeypatch, tmp_path, _Server([_dispute(), other]))
+    code, filtered, err = _run(capsys, "disputes", "--term", "rw")
+    assert (code, err) == (0, "")
+    assert "      No fee applies." in filtered.split("\n") and "definition/sla-a" not in filtered
+    server.lacks = {"term"}
+    code, out, err = _run(capsys, "disputes", "--term", "rw")
+    assert code == 0 and err == "not applied by the server: term\n"
+    code, listing, _ = _run(capsys, "disputes")
+    assert out == listing and "definition/sla-a" in out
+    assert "    text" not in out and "Four hours." not in out and "No fee applies." not in out
+    assert out.split("\n")[-2] == "names with definitions that differ: 2; definitions compared: 4"
+
+
 def test_allow_without_apply_prints_both_texts_both_hashes_and_the_command(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
