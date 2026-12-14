@@ -41,8 +41,8 @@ import random
 import socket
 import time
 import uuid
-from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
-from contextlib import AsyncExitStack, asynccontextmanager
+from collections.abc import AsyncIterator, Awaitable, Callable, Iterator, Sequence
+from contextlib import AsyncExitStack, asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -153,16 +153,19 @@ class PostgresLeaseUnavailable(LeaseUnavailable):
     code = pg.PostgresUnavailableError.code
 
 
-def _unavailable(e: Exception, operation: str) -> LeaseUnavailable:
-    """The LeaseUnavailable that a store failure `e` answers with."""
-    if isinstance(e, pg.PostgresUnavailableError):
-        return PostgresLeaseUnavailable("the lease store did not answer", operation=operation)
-    return LeaseUnavailable("the lease store did not answer", operation=operation)
-
-
-# A store call refused for its arguments: a retry fails alike, so it is no outage and
-# goes up as it is.
-_REFUSED = (ValidationError, pg.PostgresRefusedError)
+@contextmanager
+def _store_call(operation: str) -> Iterator[None]:
+    """Raise a store failure in the block as LeaseUnavailable, Postgres's outage as
+    PostgresLeaseUnavailable. A call refused for its arguments goes up as it is: a retry
+    fails alike, so it is no outage."""
+    try:
+        yield
+    except (ValidationError, pg.PostgresRefusedError):
+        raise
+    except pg.PostgresUnavailableError as e:
+        raise PostgresLeaseUnavailable("the lease store did not answer", operation=operation) from e
+    except Exception as e:
+        raise LeaseUnavailable("the lease store did not answer", operation=operation) from e
 
 
 def _storable(names: Sequence[str]) -> None:
@@ -684,27 +687,26 @@ async def _attempts(
     """`lease` taken by attempts until `wait_s`, as `take` describes."""
     until = time.monotonic() + wait_s
     announced: str | None = None
-    try:
-        # No attempt starts after the wait, however late we woke; 0 is one attempt.
-        won = await lease.attempt() if wait_s <= 0 or time.monotonic() < until else False
-        while not won:
-            if on_wait is not None and lease.blocker not in (None, announced):
-                announced = lease.blocker
-                on_wait(announced)
-            if (left := until - time.monotonic()) <= 0:
-                break
-            await asyncio.sleep(_pause(min(poll_s, left), jitter))
-            if time.monotonic() >= until:
-                break
-            poll_s = min(poll_s * 1.5, poll_max_s)
-            won = await lease.attempt()
-    except BaseException as e:
-        # A failed statement may have landed; caller cancellation must wait
-        # for this release even when the backend failed before the caller.
-        await finish_cleanup(lease.release(), name="lease.take.release")
-        if isinstance(e, Exception) and not isinstance(e, _REFUSED):
-            raise _unavailable(e, lease.name) from e
-        raise
+    with _store_call(lease.name):
+        try:
+            # No attempt starts after the wait, however late we woke; 0 is one attempt.
+            won = await lease.attempt() if wait_s <= 0 or time.monotonic() < until else False
+            while not won:
+                if on_wait is not None and lease.blocker not in (None, announced):
+                    announced = lease.blocker
+                    on_wait(announced)
+                if (left := until - time.monotonic()) <= 0:
+                    break
+                await asyncio.sleep(_pause(min(poll_s, left), jitter))
+                if time.monotonic() >= until:
+                    break
+                poll_s = min(poll_s * 1.5, poll_max_s)
+                won = await lease.attempt()
+        except BaseException:
+            # A failed statement may have landed; caller cancellation must wait
+            # for this release even when the backend failed before the caller.
+            await finish_cleanup(lease.release(), name="lease.take.release")
+            raise
     if not won:
         await lease.release()  # a key my attempt may have written
         if raise_busy:
@@ -724,12 +726,8 @@ async def take_free(names: list[str], *, ttl_s: float, ch: Any = None) -> list[L
     `release` of one releases them all. Raises LeaseUnavailable when the store cannot
     answer."""
     store = _store(ch)
-    try:
+    with _store_call(names[0]):
         row = await store.any_held(names)
-    except _REFUSED:
-        raise
-    except Exception as e:
-        raise _unavailable(e, names[0]) from e
     if row is not None:
         if not row["stale"]:
             raise LeaseBusy(str(row["name"]))
@@ -802,25 +800,29 @@ class _Keys:
         "Node exists"). LeaseUnavailable when the store cannot answer; what the insert
         may have landed is released first."""
         wave = [self.lease(n, ttl_s=ttl_s, holder=holder) for n in names]
-        try:
-            sent = time.monotonic()
-            for lease in wave:
-                lease._sent = True
+        with _store_call(names[0]):
             try:
-                params = {"names": list(names), "me": holder, "ttl": math.ceil(ttl_s), "commit": ""}
-                await self.ch.execute(LOCK_INSERT_WAVE, params=params)
-            except Exception as e:
-                if not key_exists(e):
-                    raise
-                # A retry of an insert that landed reads as taken too: delete what is ours
+                sent = time.monotonic()
+                for lease in wave:
+                    lease._sent = True
+                try:
+                    params = {
+                        "names": list(names),
+                        "me": holder,
+                        "ttl": math.ceil(ttl_s),
+                        "commit": "",
+                    }
+                    await self.ch.execute(LOCK_INSERT_WAVE, params=params)
+                except Exception as e:
+                    if not key_exists(e):
+                        raise
+                    # A retry of an insert that landed reads as taken too: delete what is ours
+                    await finish_cleanup(release_wave(wave), name="leases.insert_wave.release")
+                    return None
+            except BaseException:
+                # A failed insert may have landed; caller cancellation waits for this release.
                 await finish_cleanup(release_wave(wave), name="leases.insert_wave.release")
-                return None
-        except BaseException as e:
-            # A failed insert may have landed; caller cancellation waits for this release.
-            await finish_cleanup(release_wave(wave), name="leases.insert_wave.release")
-            if isinstance(e, Exception):
-                raise _unavailable(e, names[0]) from e
-            raise
+                raise
         for lease in wave:
             lease._renewed = sent
             lease.wave = wave
@@ -874,22 +876,21 @@ class _Rows:
         row with a token of its own and the wave's one nonce."""
         nonce = uuid.uuid4()
         wave: list[Lease] = [RowLease(n, ttl_s=ttl_s, holder=holder, nonce=nonce) for n in names]
-        try:
-            sent = time.monotonic()
-            for lease in wave:
-                lease._sent = True
+        with _store_call(names[0]):
             try:
-                tokens = await _row_wave_tokens(names, holder, nonce, ttl_s)
-            except _WaveHeld:  # rolled back: nothing of the wave landed
+                sent = time.monotonic()
                 for lease in wave:
-                    lease._sent = False
-                return None
-        except BaseException as e:
-            # A commit whose answer was lost may have landed; caller cancellation waits too.
-            await finish_cleanup(release_wave(wave), name="leases.insert_wave.release")
-            if isinstance(e, Exception) and not isinstance(e, _REFUSED):
-                raise _unavailable(e, names[0]) from e
-            raise
+                    lease._sent = True
+                try:
+                    tokens = await _row_wave_tokens(names, holder, nonce, ttl_s)
+                except _WaveHeld:  # rolled back: nothing of the wave landed
+                    for lease in wave:
+                        lease._sent = False
+                    return None
+            except BaseException:
+                # A commit whose answer was lost may have landed; caller cancellation waits too.
+                await finish_cleanup(release_wave(wave), name="leases.insert_wave.release")
+                raise
         for lease in wave:
             lease.token = tokens[lease.name]
             lease._renewed = sent
@@ -985,13 +986,13 @@ async def held_by(name: str, holder: str, *, ch: Any = None) -> bool:
     """Whether `holder` holds `name` now, on the store's clock: a third party's
     fence for work a holder hands off. LeaseUnavailable when the store cannot answer."""
     try:
-        live = await _store(ch).live_holder(name)
-    except _REFUSED:
-        raise
-    except Exception as e:
+        with _store_call(name):
+            live = await _store(ch).live_holder(name)
+    except LeaseUnavailable as e:
         # The driver's text can carry a statement or the server's address: logged only.
-        log.warning("lease %s: the holder read failed: %s: %s", name, type(e).__name__, e)
-        raise _unavailable(e, name) from e
+        cause = e.__cause__
+        log.warning("lease %s: the holder read failed: %s: %s", name, type(cause).__name__, cause)
+        raise
     return live == holder
 
 
@@ -1300,12 +1301,8 @@ async def _held(store: _Keys | _Rows, names: Sequence[str]) -> dict[str, Held]:
     """The held names among `names`, each in its state, read with `LOCK_HELD` or
     `ROW_HELD`. LeaseUnavailable when the store cannot answer."""
     held: dict[str, Held] = {}
-    try:
+    with _store_call(names[0]):
         rows = await store.held(names)
-    except _REFUSED:
-        raise
-    except Exception as e:
-        raise _unavailable(e, names[0]) from e
     for row in rows:
         stale = bool(row["stale"])
         # Idle past its holder's block deadline (its own TTL's) and the margin: no live

@@ -278,9 +278,12 @@ MOVE_IT = (
 def _other_authority(recorded: dict[str, Any]) -> AuthorityMismatch:
     if recorded["authority"] == "migrating":
         return AuthorityMismatch(MIGRATING.format(epoch=recorded["epoch"]))
+    fix = "set LOOM_STORAGE_AUTHORITY to match"
+    if recorded["authority"] == "clickhouse" and pg.enabled():
+        fix += f"; {MOVE_IT}"
     return AuthorityMismatch(
         f"this deployment's memory authority is {recorded['authority']} "
-        f"(epoch {recorded['epoch']}); set LOOM_STORAGE_AUTHORITY to match"
+        f"(epoch {recorded['epoch']}); {fix}"
     )
 
 
@@ -294,11 +297,7 @@ async def _require_authority(ch: Any) -> None:
         return
     held = await _pg_record()
     if recorded is not None and recorded["authority"] != "postgres":
-        if recorded["authority"] == "migrating":
-            raise _other_authority(recorded)
-        raise AuthorityMismatch(
-            f"this ClickHouse holds memory under the ClickHouse authority; {MOVE_IT}"
-        )
+        raise _other_authority(recorded)
     if recorded is None:
         if await _ch_holds_memory(ch):
             raise AuthorityMismatch(

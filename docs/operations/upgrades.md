@@ -17,10 +17,11 @@ The journal, numbering, runner directives and the rules for writing a migration 
   (`LOOM_BOOT_MIGRATE=true`, the default). Every process, in any container, takes the
   `KeeperMap` lock in `loom._migration_lock`, so each file applies once. A server without a
   Keeper is refused. Under the Postgres authority, the boot and `loom migrate` apply
-  Postgres's files first, on every run that applies files (not `--status` or `--dry-run`),
-  whether ClickHouse has files pending or not: the provider configuration lock below is a
-  row of its `loom.leases` table. Before those files, they refuse a `LOOM_PG_DSN` that names
-  another database than the deployment ClickHouse records; a fresh install records none.
+  Postgres's files after ClickHouse's preflight and before its files, on every run that
+  applies files (not `--status` or `--dry-run`), whether ClickHouse has files pending or
+  not: the provider configuration lock below is a row of its `loom.leases` table. Before
+  those files, they refuse a `LOOM_PG_DSN` that names another database than the deployment
+  ClickHouse records; a fresh install records none.
 - **Provider rebuilds.** No file applies while a model change is pending. A boot or
   `loom migrate` with files pending takes the provider configuration lock (one Keeper key,
   or a `loom.leases` row under the Postgres authority) and refuses while a change is

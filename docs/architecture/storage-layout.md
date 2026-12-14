@@ -641,9 +641,9 @@ none. A process that holds no lease of a name reads its holder with `holder_row`
 it with `release_as`, matched by the holder name its take used, which no other take uses
 (`loom provider-lock clear`, a source worker's turn). A name Postgres cannot store (a NUL
 character, a lone surrogate) is refused before any statement. Postgres's migrations apply
-before ClickHouse's, at boot and in `loom migrate`, once the deployment ClickHouse records
-is checked: the provider configuration lock fences ClickHouse's files. ClickHouse-only sends
-the KeeperMap statements it always sent.
+after ClickHouse's preflight and before its files, at boot and in `loom migrate`, once the
+deployment ClickHouse records is checked: the provider configuration lock fences
+ClickHouse's files. ClickHouse-only sends the KeeperMap statements it always sent.
 
 ### Cursors
 

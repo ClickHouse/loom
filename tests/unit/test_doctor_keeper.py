@@ -47,9 +47,9 @@ def test_an_unreadable_catalog_warns() -> None:
 
 @pytest.mark.parametrize(
     ("enabled", "says"),
-    [(False, "leases and claims are KeeperMap keys"), (True, "loom.leases rows")],
+    [(False, "leases and claims are KeeperMap keys"), (True, "the boot migrator's lock")],
 )
-def test_the_pass_line_names_where_the_leases_are(
+def test_the_pass_line_names_what_keeper_holds(
     monkeypatch: pytest.MonkeyPatch, enabled: bool, says: str
 ) -> None:
     from server.core import pg

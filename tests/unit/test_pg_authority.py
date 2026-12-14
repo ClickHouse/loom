@@ -1143,19 +1143,23 @@ async def test_a_clickhouse_replica_records_its_authority_once(
 async def test_a_replica_of_the_other_authority_refuses(
     monkeypatch: pytest.MonkeyPatch, authority: dict[str, object]
 ) -> None:
+    """A Postgres replica on a ClickHouse deployment is told how to move it, at the boot's
+    record check and at the deployment check before Postgres's migrations alike."""
     from server.core.pg import AuthorityMismatch
-    from server.core.pg_profile import _require_authority
+    from server.core.pg_profile import _require_authority, check_recorded_deployment
 
     _configure(monkeypatch, "clickhouse")
-    with pytest.raises(AuthorityMismatch, match="postgres"):
+    with pytest.raises(AuthorityMismatch, match="postgres") as refused:
         await _require_authority(
             _AuthorityCH({"authority": "postgres", "epoch": 1, "deployment_id": "d"})
         )
+    assert "authority migrate" not in str(refused.value)
     _configure(monkeypatch, "postgres")
+    clickhouse = {"authority": "clickhouse", "epoch": 1, "deployment_id": "d"}
     with pytest.raises(AuthorityMismatch, match="is `loom authority migrate`"):
-        await _require_authority(
-            _AuthorityCH({"authority": "clickhouse", "epoch": 1, "deployment_id": "d"})
-        )
+        await _require_authority(_AuthorityCH(clickhouse))
+    with pytest.raises(AuthorityMismatch, match="is `loom authority migrate`"):
+        await check_recorded_deployment(_AuthorityCH(clickhouse))
 
 
 @pytest.mark.asyncio

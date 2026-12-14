@@ -2490,10 +2490,10 @@ ClickHouse deployment that holds memory keeps the ClickHouse authority.
 
 `schemas/pg_migrations/NNN_*.sql` follows the [ClickHouse journal's rules](../development/migrations.md):
 numbered, additive, never edited once merged. The boot and `loom migrate` apply the pending
-files before ClickHouse's, under a Postgres session advisory lock, each in one transaction
-with its row in `loom.pg_migrations` (the file's SHA-256). Before them, a deployment's
-ClickHouse record is checked against the database `LOOM_PG_DSN` names
-(`pg_profile.check_recorded_deployment`): the provider configuration lock that fences
+files after ClickHouse's preflight and before its files, under a Postgres session advisory
+lock, each in one transaction with its row in `loom.pg_migrations` (the file's SHA-256).
+Before them, a deployment's ClickHouse record is checked against the database `LOOM_PG_DSN`
+names (`pg_profile.check_recorded_deployment`): the provider configuration lock that fences
 ClickHouse's files is a `loom.leases` row, so a wrong DSN would take it beside a rebuild
 running on the deployment's own. A fresh install records none and is not checked. An applied
 file that changed, or a ledger row for a file this build lacks below its last number,

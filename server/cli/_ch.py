@@ -456,10 +456,11 @@ def run_connected[T](
 
 
 def run_postgres_migrations() -> int:
-    """Under Postgres, `loom migrate`'s first step, as at boot: Postgres's pending files,
-    once `LOOM_PG_DSN` is checked against the deployment ClickHouse records
-    (`pg_profile.check_recorded_deployment`). They take no lease; the provider
-    configuration lock that fences ClickHouse's files is a row of a table they create."""
+    """Under Postgres, `loom migrate`'s step after the ClickHouse preflight, as at boot:
+    Postgres's pending files, once `LOOM_PG_DSN` is checked against the deployment
+    ClickHouse records (`pg_profile.check_recorded_deployment`). They take no lease; the
+    provider configuration lock that fences ClickHouse's files is a row of a table they
+    create, in the database this step checked."""
     from server.core import pg, pg_profile
     from server.core.ch import get_client
     from server.core.schema import pg_migrate
@@ -497,7 +498,8 @@ def run_fenced_migrations(
     discarded once the files applied, under the same lock. Not a participant: a run
     killed midway leaves only the lock, which `loom provider-lock clear` frees from any
     host. Ctrl-C waits for the files to end, with the lock held: a thread cannot be
-    stopped between two statements."""
+    stopped between two statements. Under Postgres the lock is a `loom.leases` row, in
+    the database `run_postgres_migrations` checked first."""
     from fastapi import HTTPException
 
     from server import boot
@@ -530,9 +532,6 @@ def run_fenced_migrations(
                 # are not gated.
                 await pg_profile.check_configured(ch)
                 await check_org_free(writes("a failed model change's settings and copies"))
-            # Under Postgres the lock is a row of loom.leases: taken only in the database
-            # of the deployment ClickHouse records.
-            await pg_profile.check_recorded_deployment(ch)
             async with boot.migrations_fence(
                 ch, wait_s=wait_s, discard_failed=discard_failed, on_wait=_waiting
             ) as fenced:

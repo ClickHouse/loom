@@ -96,45 +96,6 @@ def test_the_files_run_with_the_lock_held(fence) -> None:
     client.disconnect.assert_awaited_once()
 
 
-def test_the_lock_waits_for_the_recorded_deployments_check(fence, monkeypatch) -> None:
-    """Under Postgres the lock is a row of `loom.leases`: a `LOOM_PG_DSN` naming another
-    database would take it there, beside a rebuild running on the deployment's."""
-    client, held, _ = fence
-    order: list[str] = []
-
-    async def check(ch) -> None:
-        assert ch is client
-        order.append(f"checked {held}")
-
-    monkeypatch.setattr(pg_profile, "check_recorded_deployment", check)
-
-    def apply() -> int:
-        order.append(f"files {held}")
-        return 0
-
-    assert _ch.run_fenced_migrations(apply, wait_s=7) == 0
-    assert order == ["checked []", "files [True]"]
-
-
-def test_another_deployments_postgres_takes_no_lock(fence, monkeypatch, capsys) -> None:
-    from server.core import pg
-
-    client, _, _ = fence
-    monkeypatch.setattr(
-        pg_profile,
-        "check_recorded_deployment",
-        AsyncMock(side_effect=pg.AuthorityMismatch("LOOM_PG_DSN names another deployment")),
-    )
-    entered = Mock()
-    monkeypatch.setattr(provider_lock, "configuration_lock", entered)
-    apply = Mock(return_value=0)
-    assert _ch.run_fenced_migrations(apply, wait_s=7) == 1
-    apply.assert_not_called()
-    entered.assert_not_called()
-    assert "names another deployment" in capsys.readouterr().err
-    client.disconnect.assert_awaited_once()
-
-
 def _migrate_args(**flags: object) -> argparse.Namespace:
     return argparse.Namespace(
         **{
@@ -147,59 +108,6 @@ def _migrate_args(**flags: object) -> argparse.Namespace:
             **flags,
         }
     )
-
-
-@pytest.mark.parametrize("pending", [False, True])
-def test_under_postgres_loom_migrate_applies_its_files_first(monkeypatch, pending) -> None:
-    """Whether ClickHouse has a file pending or not: a release may add a Postgres file
-    alone."""
-    from server.core import pg
-
-    order: list[str] = []
-
-    def postgres() -> int:
-        order.append("postgres")
-        return 0
-
-    def main(argv, *, fence):
-        order.append("clickhouse")
-        return fence(lambda: 0) if pending else 0
-
-    def fenced(apply, **_):
-        order.append("fenced")
-        return apply()
-
-    monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(_ch, "run_postgres_migrations", postgres)
-    monkeypatch.setattr(migrate, "main", main)
-    monkeypatch.setattr(_ch, "run_fenced_migrations", fenced)
-    assert serve._cmd_migrate(_migrate_args()) == 0
-    assert order == ["postgres", "clickhouse", *(["fenced"] if pending else [])]
-
-
-@pytest.mark.parametrize("flag", ["status", "dry_run"])
-def test_a_read_only_loom_migrate_applies_no_postgres_file(monkeypatch, flag) -> None:
-    from server.core import pg
-
-    monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(_ch, "run_postgres_migrations", Mock(side_effect=AssertionError))
-    monkeypatch.setattr(migrate, "main", lambda argv, *, fence: 0)
-    assert serve._cmd_migrate(_migrate_args(**{flag: True})) == 0
-
-
-def test_a_failed_postgres_step_applies_no_clickhouse_file(monkeypatch) -> None:
-    from server.core import pg
-
-    monkeypatch.setattr(pg, "enabled", lambda: True)
-    monkeypatch.setattr(_ch, "run_postgres_migrations", lambda: 1)
-    monkeypatch.setattr(migrate, "main", Mock(side_effect=AssertionError))
-    assert serve._cmd_migrate(_migrate_args()) == 1
-
-
-def test_clickhouse_only_loom_migrate_has_no_postgres_step(monkeypatch) -> None:
-    monkeypatch.setattr(_ch, "run_postgres_migrations", Mock(side_effect=AssertionError))
-    monkeypatch.setattr(migrate, "main", lambda argv, *, fence: 0)
-    assert serve._cmd_migrate(_migrate_args()) == 0
 
 
 @pytest.fixture
@@ -299,22 +207,35 @@ async def test_an_interrupt_waits_for_the_files_before_it_ends_the_block() -> No
 
 @pytest.fixture
 def runner(monkeypatch: pytest.MonkeyPatch, tmp_path):
+    """`migrate.main` on a journal of one file; `order` records its preflight, its
+    connect and its files."""
     (tmp_path / "900_new.sql").write_text("SELECT 1;\n")
-    monkeypatch.setattr(migrate, "client", lambda: object())
-    monkeypatch.setattr(migrate, "_check_server", lambda args: None)
+    order: list[str] = []
+
+    def connect() -> object:
+        order.append("client")
+        return object()
+
+    monkeypatch.setattr(migrate, "client", connect)
+    monkeypatch.setattr(migrate, "_check_server", lambda args: order.append("preflight"))
     monkeypatch.setattr(migrate, "_plain_install_refused", lambda ch: False)
     monkeypatch.setattr(migrate, "ledger_uses_replicated_mergetree", Mock(return_value=False))
     applied: dict[str, str] = {}
     monkeypatch.setattr(migrate, "applied_migrations", lambda ch: applied)
     monkeypatch.setattr(migrate, "_apply_pending", Mock(return_value=0))
-    apply = Mock(return_value=0)
+
+    def files(*args: object) -> int:
+        order.append("files")
+        return 0
+
+    apply = Mock(side_effect=files)
     monkeypatch.setattr(migrate, "_apply_under_lease", apply)
-    return tmp_path, applied, apply
+    return tmp_path, applied, apply, order
 
 
 @pytest.mark.parametrize("flag", ["--status", "--dry-run"])
 def test_a_read_only_run_needs_no_fence(runner, flag) -> None:
-    mig_dir, _, apply = runner
+    mig_dir, _, apply, _ = runner
     fence = Mock(side_effect=AssertionError)
     assert migrate.main(["--migrations-dir", str(mig_dir), flag], fence=fence) == 0
     fence.assert_not_called()
@@ -322,7 +243,7 @@ def test_a_read_only_run_needs_no_fence(runner, flag) -> None:
 
 
 def test_nothing_pending_needs_no_fence(runner) -> None:
-    mig_dir, applied, apply = runner
+    mig_dir, applied, apply, _ = runner
     applied["900_new.sql"] = ""
     fence = Mock(side_effect=AssertionError)
     assert migrate.main(["--migrations-dir", str(mig_dir)], fence=fence) == 0
@@ -330,7 +251,7 @@ def test_nothing_pending_needs_no_fence(runner) -> None:
 
 
 def test_pending_files_apply_inside_the_fence(runner) -> None:
-    mig_dir, _, apply = runner
+    mig_dir, _, apply, _ = runner
     inside: list[bool] = []
 
     def fence(run):
@@ -344,10 +265,81 @@ def test_pending_files_apply_inside_the_fence(runner) -> None:
     assert migrate.main(["--migrations-dir", str(mig_dir)], fence=fence) == 5
 
 
+@pytest.mark.parametrize("postgres", [False, True])
+@pytest.mark.parametrize("pending", [False, True])
+def test_loom_migrate_applies_postgres_files_after_the_clickhouse_preflight(
+    runner, monkeypatch, postgres, pending
+) -> None:
+    """After the preflight, which creates a missing database and refuses a server the
+    files cannot run on; whether a ClickHouse file is pending or not, as a release may
+    add a Postgres file alone. ClickHouse-only has no Postgres step."""
+    from server.core import pg
+
+    mig_dir, applied, _, order = runner
+    if not pending:
+        applied["900_new.sql"] = ""
+
+    def postgres_files() -> int:
+        order.append("postgres")
+        return 0
+
+    def fenced(apply, **_) -> int:
+        order.append("fence")
+        return apply()
+
+    monkeypatch.setattr(pg, "enabled", lambda: postgres)
+    monkeypatch.setattr(_ch, "run_postgres_migrations", postgres_files)
+    monkeypatch.setattr(_ch, "run_fenced_migrations", fenced)
+    assert serve._cmd_migrate(_migrate_args(migrations_dir=str(mig_dir))) == 0
+    assert order == [
+        "preflight",
+        "client",
+        *(["postgres"] if postgres else []),
+        *(["fence", "files"] if pending else []),
+    ]
+
+
+@pytest.mark.parametrize("flag", ["status", "dry_run"])
+def test_a_read_only_loom_migrate_applies_no_postgres_file(runner, monkeypatch, flag) -> None:
+    from server.core import pg
+
+    mig_dir, _, _, _ = runner
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(_ch, "run_postgres_migrations", Mock(side_effect=AssertionError))
+    assert serve._cmd_migrate(_migrate_args(migrations_dir=str(mig_dir), **{flag: True})) == 0
+
+
+def test_a_failed_postgres_step_applies_no_clickhouse_file(runner, monkeypatch) -> None:
+    from server.core import pg
+
+    mig_dir, _, _, order = runner
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(_ch, "run_postgres_migrations", lambda: 1)
+    monkeypatch.setattr(_ch, "run_fenced_migrations", Mock(side_effect=AssertionError))
+    assert serve._cmd_migrate(_migrate_args(migrations_dir=str(mig_dir))) == 1
+    assert order == ["preflight", "client"]
+
+
+def test_a_refused_preflight_applies_no_postgres_file(runner, monkeypatch, capsys) -> None:
+    from server.core import pg
+    from server.core.schema import preflight
+
+    mig_dir, _, _, _ = runner
+
+    def refuse(args) -> None:
+        raise preflight.PreflightError("the server has no Keeper configured")
+
+    monkeypatch.setattr(migrate, "_check_server", refuse)
+    monkeypatch.setattr(pg, "enabled", lambda: True)
+    monkeypatch.setattr(_ch, "run_postgres_migrations", Mock(side_effect=AssertionError))
+    assert serve._cmd_migrate(_migrate_args(migrations_dir=str(mig_dir))) == 1
+    assert "no Keeper configured" in capsys.readouterr().err
+
+
 def test_loom_migrate_fences_with_the_boot_wait(monkeypatch) -> None:
     seen: dict = {}
 
-    def main(argv, *, fence):
+    def main(argv, *, fence, prepare):
         seen["argv"] = argv
         return fence(lambda: 4)
 
@@ -555,7 +547,7 @@ def test_a_plain_run_reports_a_lost_lock(fence, monkeypatch, capsys) -> None:
 
 def test_the_discard_flag_with_nothing_pending_still_discards(monkeypatch) -> None:
     """A rerun after a discard cut short finds every file applied: the flag still acts."""
-    monkeypatch.setattr(migrate, "main", lambda argv, *, fence: 0)
+    monkeypatch.setattr(migrate, "main", lambda argv, *, fence, prepare: 0)
     calls: list = []
 
     def fenced(apply, *, wait_s, discard_failed):
@@ -576,7 +568,7 @@ def test_the_discard_flag_with_nothing_pending_still_discards(monkeypatch) -> No
 
 
 def test_a_failed_run_with_the_discard_flag_discards_nothing(monkeypatch) -> None:
-    monkeypatch.setattr(migrate, "main", lambda argv, *, fence: 1)
+    monkeypatch.setattr(migrate, "main", lambda argv, *, fence, prepare: 1)
     monkeypatch.setattr(_ch, "run_fenced_migrations", Mock(side_effect=AssertionError))
     ns = argparse.Namespace(
         status=False,
