@@ -1395,6 +1395,39 @@ def test_a_fact_row_whose_recheck_state_no_read_settled_keeps_an_answer_out_of_t
     assert not precedents._has_recheck_time(shared)
 
 
+def test_a_restore_writes_no_recheck_time_on_a_redacted_row() -> None:
+    """Fails when a restore writes a redacted row with the recheck time its snapshot holds:
+    a redacted row never falls due, and under Postgres the rollout check lets a redaction
+    through, so an older build's delivery worker would meet a head with the columns."""
+    from server.identity.api.models import _SnapshotMemoryRow
+    from server.memory.app.snapshot_rows import restore_rows
+
+    def restored(**over: Any) -> dict[str, Any]:
+        row = _SnapshotMemoryRow(
+            memory_id="55555555-5555-5555-5555-555555555555",
+            agent="-",
+            user_id="-",
+            session_id="-",
+            run_id="-",
+            memory_key="deploy_window",
+            memory_type="semantic",
+            value='"v"',
+            confidence=1.0,
+            source_trace="",
+            pinned=False,
+            recheck_at=_NOW,
+            recheck_after_seconds=_WEEK,
+            **over,
+        )
+        (out,) = restore_rows(
+            [row], org="o", target_namespace="n", rebind_agent=None, version_base=7, actor="a"
+        )
+        return {k: out[k] for k in ("recheck_at", "recheck_after_seconds")}
+
+    assert restored() == {"recheck_at": _NOW, "recheck_after_seconds": _WEEK}
+    assert restored(redacted_at=_NOW) == {"recheck_at": None, "recheck_after_seconds": 0}
+
+
 def test_a_copy_into_another_namespace_carries_the_sources_recheck_time() -> None:
     from server.memory.app.copy_ops import copied_memory_row
 
