@@ -25,14 +25,13 @@ from server.settings import settings
 log = logging.getLogger(__name__)
 
 POOL = ""  # the org of the cell's pool rows
-# not settings: the 30 s read bound and a margin, how old a hold is renewed at, and how long
-# before its hold a statement ends
-HOLD_S = 40.0
-RENEW_AFTER_S = 10.0
-END_MARGIN_S = 1.0
-# not settings: the poller's first and longest wait between claims
-FIRST_POLL_S = 0.02
-LAST_POLL_S = 0.5
+# A hold's three bounds are set together: a statement ends before its hold does, and a hold
+# too old for that is renewed first.
+HOLD_S = 40.0  # not a setting: the 30 s read bound and a margin
+RENEW_AFTER_S = 10.0  # not a setting: how old a hold is renewed at
+END_MARGIN_S = 1.0  # not a setting: how long before its hold a statement ends
+FIRST_POLL_S = 0.02  # not a setting: the poller's first wait between claims
+LAST_POLL_S = 0.5  # not a setting: the poller's longest wait between claims
 
 # The org's lowest free row, else the pool's, in one statement; two claims never take one
 # row. The pool is read only when all the org's rows exist and none is free: an org whose

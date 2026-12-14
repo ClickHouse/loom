@@ -1034,6 +1034,10 @@
               "body",
               "options"
             ],
+            "covering": [
+              "body",
+              "options"
+            ],
             "dataset_approve": [
               "body",
               "options"

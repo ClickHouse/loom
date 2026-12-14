@@ -300,31 +300,36 @@ def test_identity_option_replaces_wildcard(
 
 
 @pytest.mark.parametrize(
-    ("code", "detail", "said"),
+    ("http_status", "code", "detail", "said"),
     [
         (
+            409,
             "PRECONDITION_FAILED",
             {},
             "test_policy_this_session changed since it was read; run the command again.",
         ),
         (
+            409,
             "PINNED_CONFLICT",
             {"pinned_blocker_id": OTHER_ID},
             f"test_policy_this_session was not changed: it contradicts pinned memory {OTHER_ID}."
             " Edit or unpin that memory first.",
         ),
-        ("EXPIRED", {}, "test_policy_this_session has expired; nothing was changed."),
+        (409, "EXPIRED", {}, "test_policy_this_session has expired; nothing was changed."),
+        # A locked memory answers 423, which the SDK raises as `Locked`, not as a 409's class.
         (
+            423,
             "LOCKED",
             {"message": "the memory is locked"},
             "test_policy_this_session was not changed: the memory is locked",
         ),
     ],
 )
-def test_409_texts(
+def test_refusal_texts(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     capsys: pytest.CaptureFixture[str],
+    http_status: int,
     code: str,
     detail: dict[str, Any],
     said: str,
@@ -335,7 +340,7 @@ def test_409_texts(
         tmp_path,
         _Wire(
             memory_list={"entries": [_row("test_policy_this_session")]},
-            memory_apply_everywhere=(409, refusal),
+            memory_apply_everywhere=(http_status, refusal),
         ),
     )
     status, out = _run(capsys, "test_policy_this_session", "--namespace", "team")

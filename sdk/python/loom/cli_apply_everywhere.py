@@ -27,7 +27,7 @@ import uuid
 from typing import Any
 
 from loom.cli_curator import _line, _session, _session_options
-from loom.errors import NotFound, PreconditionFailed
+from loom.errors import Locked, NotFound, PreconditionFailed
 
 OP = "memory.apply_everywhere"
 # The tags that keep a memory to one scope; a list of any of them finds the candidates.
@@ -147,8 +147,9 @@ async def _candidates(agent: Any, args: argparse.Namespace, target: str) -> list
     return hits or rows
 
 
-def _refused(e: PreconditionFailed, key: str) -> tuple[int, list[str]]:
-    """What a 409 says, and the exit status: 2 for a key live under several writers."""
+def _refused(e: PreconditionFailed | Locked, key: str) -> tuple[int, list[str]]:
+    """What a 409 or a locked memory's 423 says, and the exit status: 2 for a key live
+    under several writers."""
     detail = e.detail or {}
     if e.code == "AMBIGUOUS_KEY":
         candidates = detail.get("candidates") or []
@@ -249,7 +250,7 @@ async def _run(args: argparse.Namespace, base_url: str | None) -> int:
         except NotFound:
             print(NEWER_SERVER)
             return 1
-        except PreconditionFailed as e:
+        except (PreconditionFailed, Locked) as e:
             status, lines = _refused(e, _line(key))
             print("\n".join(lines))
             return status
