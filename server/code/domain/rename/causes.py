@@ -115,7 +115,8 @@ NEXT_STEP: dict[str, str] = {
     "unbound_import": "This import may not bind the target: its module is not indexed or not"
     " read, hands the name out dynamically, or another binding of the name may replace it;"
     " check what it imports.",
-    "star_import": "A star import may supply the name; import it by name, or rename this site.",
+    "star_import": "A star import may supply the name, or <new> once renamed; import it by"
+    " name, or check this file's uses of <new>.",
     "weak_binding": "Only a low-confidence edge binds this site; check it.",
     "fixture_request": "pytest picks this fixture by name when the test runs; rename the"
     " request if it should keep using the renamed fixture.",

@@ -1173,6 +1173,59 @@ def test_a_star_importer_past_the_follow_cap_is_a_site(
     assert [f.path for f in out.files] == ["app/use.py", "pkg/__init__.py", "pkg/models.py"]
 
 
+@pytest.mark.parametrize(("call", "site"), [("len(df)", 0), ("len(Foo())", 3)])
+def test_a_notebook_that_star_imports_the_set_is_a_site_and_never_parsed(
+    world: World, monkeypatch: pytest.MonkeyPatch, call: str, site: int
+) -> None:
+    """Foo -> len: the index reads the notebook's imports, the plan does not parse it. One
+    that never names Foo is a star_import site at line 0; a candidate notebook keeps its
+    own unsupported_file site, at the old name."""
+    notebook = (
+        b'{"cells": [{"cell_type": "code", "source": [\n'
+        b'  "from pkg.models import *\\n",\n'
+        b'  "n = %s\\n"\n'
+        b"]}]}\n" % call.encode()
+    )
+    _add(world, {"nb/analysis.ipynb": notebook})
+    world.includes["nb/analysis.ipynb"] = frozenset({"pkg/models.py"})
+    parsed = _parsed(monkeypatch)
+    out = _call(name="Foo", new_name="len")
+    assert out.verdict == "review_unresolved", (out.causes, out.unresolved)
+    cause = "unsupported_file" if site else "star_import"
+    assert [(u.site.split(":", 2)[:2], u.cause) for u in out.unresolved] == [
+        (["nb/analysis.ipynb", str(site)], cause)
+    ]
+    assert "nb/analysis.ipynb" not in parsed
+    assert [f.path for f in out.files] == ["app/use.py", "pkg/__init__.py", "pkg/models.py"]
+
+
+@pytest.mark.parametrize("error", ["GrepTimedOut", "ArgumentsTooLong"])
+def test_a_star_grep_cut_short_counts_each_importer_it_did_not_answer_for(
+    world: World, monkeypatch: pytest.MonkeyPatch, error: str
+) -> None:
+    """One importer per grep, and the grep of app/stars.py, which has no star import, is
+    cut short: it is a star importer, a site past the follow cap, while app/plain.py,
+    answered before it, is none. The plan answers instead of a 503 and is not kept."""
+    _with_importers(world, b"from pkg.models import make\n\nn = len(make())\n")
+    grep = build_mod.gitrepo.grep_paths
+
+    async def cut(git_dir: str, rev: str, pattern: Any, paths: Any, **kwargs: Any) -> list[str]:
+        if pattern == build_mod._STAR_IMPORT and "app/stars.py" in paths:
+            raise getattr(build_mod.gitrepo, error)("git grep cut short")
+        return await grep(git_dir, rev, pattern, paths, **kwargs)
+
+    monkeypatch.setattr(build_mod.gitrepo, "grep_paths", cut)
+    monkeypatch.setattr(build_mod, "_STAR_GREP_PATHS", 1)
+    monkeypatch.setattr(build_mod, "MAX_FOLLOW", 0)
+    out = _call(name="Foo", new_name="len")
+    assert out.verdict == "review_unresolved", (out.causes, out.unresolved)
+    assert [(u.site, u.cause) for u in out.unresolved] == [
+        ("app/barrel.py:0:", "star_import"),
+        ("app/stars.py:0:", "star_import"),
+    ]
+    assert len(handler_mod._PLAN_L1) == 0 and world.l2 == {}
+
+
 def test_a_member_rename_reads_no_importers(world: World, monkeypatch: pytest.MonkeyPatch) -> None:
     _with_importers(world, b"from pkg.models import *\n\nn = len([])\n")
 

@@ -10,6 +10,7 @@ and no table stores columns. The index answers what the parse cross-checks again
 from __future__ import annotations
 
 import asyncio
+import itertools
 import logging
 import time
 from collections.abc import Collection, Iterable, Iterator, Mapping
@@ -68,8 +69,10 @@ logger = logging.getLogger(__name__)
 _FALLBACK_SCAN_S = 1.0  # not a setting: the chunk scan of the index fallback
 _FALLBACK_MISSES = 2_000  # declined call sites of the name the fallback reads
 # The first line of every star import: `import *`, or `import \` that a backslash continues
-# onto the star's line. One in a comment or a string matches too, and only adds a read.
+# onto the star's line. One in a comment or a string matches too: it adds a read, or a
+# star_import site past MAX_FOLLOW.
 _STAR_IMPORT = r"import[[:space:]]*[*\\]"
+_STAR_GREP_PATHS = 1_000  # not a setting: importers one star grep names, far under ARG_MAX
 # (git dir, as_of, old name, the entry's path prefixes) -> the paths that hold the name
 _CANDIDATES: TtlCache[tuple[str, str, str, tuple[str, ...]], tuple[str, ...]] = TtlCache(
     900, name="code.rename_candidates", maxsize=256
@@ -743,7 +746,8 @@ async def _modules(b: _Build, placed: Placement) -> tuple[ModuleSet, Resolver]:
             if not member:
                 await _star_importers(b, found.paths)
             skip = followed | {p for p, _ in found.follow}
-            asks = [*found.follow, *((p, ()) for p in b.stars() if p not in skip)]
+            code = (p for p in b.stars() if assemble.file_kind(p, b.t.grammar) == "code")
+            asks = [*found.follow, *((p, ()) for p in code if p not in skip)]
             if not asks:
                 return found, resolve
             await _follow(b, asks)
@@ -759,41 +763,55 @@ async def _modules(b: _Build, placed: Placement) -> tuple[ModuleSet, Resolver]:
 
 
 async def _star_importers(b: _Build, paths: Iterable[str]) -> None:
-    """Record in `b.importers` each code file the build has not read whose include edges
-    reach a file of `paths`, the module set, with whether its text at as_of holds a star
-    import: the shadowing check reads every file that star-imports a file of the set,
-    those that never name the old name included (`conflicts.shadowing`)."""
+    """Record in `b.importers` each file the build has not read, candidates aside, whose
+    include edges reach a file of `paths`, the module set, with whether its text at as_of
+    holds a star import: the shadowing check reads every file that star-imports a file of
+    the set, those that never name the old name included (`conflicts.shadowing`). A
+    notebook is grepped too and never followed (`_unchecked`). Each grep names at most
+    _STAR_GREP_PATHS files, in what the build deadline leaves; one cut short counts each
+    importer it did not answer for as a star importer."""
     new = sorted(set(paths) - b.importers_of)
     if not new:
         return
     b.importers_of.update(new)
     req = b.req
     found = await index_reads.importers(req.repo, req.org, req.ns, new)
+    # a candidate has its facts or its own site; a notebook (`unsupported`) is grepped too
     unread = sorted(
         p
-        for p in found.difference(b.importers, b.facts, b.sources)
-        if assemble.file_kind(p, b.t.grammar) == "code"  # a file the plan parses
+        for p in found.difference(b.importers, b.facts, b.sources, b.meta)
+        if assemble.file_kind(p, b.t.grammar) != "text"
     )
     if not unread:
         return
-    with code_span("rename.stars"), mirror_in_time():
-        stars = await gitrepo.grep_paths(
-            b.git_dir,
-            b.head,
-            _STAR_IMPORT,
-            tuple(unread),
-            limit=len(unread),
-            literal_paths=True,
-            extended=True,
-        )
+    stars: list[str] = []
+    done = 0
+    with code_span("rename.stars"):
+        try:
+            for part in itertools.batched(unread, _STAR_GREP_PATHS):
+                left = req.started + BUILD_DEADLINE_S - time.monotonic()
+                stars += await gitrepo.grep_paths(
+                    b.git_dir,
+                    b.head,
+                    _STAR_IMPORT,
+                    part,
+                    limit=len(part),
+                    timeout_s=max(0.1, left),
+                    literal_paths=True,
+                    extended=True,
+                )
+                done += len(part)
+        except gitrepo.GitError as e:  # a timeout, an argument list too long, a failed run
+            degradations.partial("git_mirror", "rename_star_grep_cut", e)
+            stars += unread[done:]
     b.importers.update(dict.fromkeys(unread, False) | dict.fromkeys(stars, True))
 
 
 def _unchecked(b: _Build, late: Collection[str]) -> dict[str, tuple[str, bytes]]:
     """A `star_import` site at line 0 of each star importer of the module set the build
-    did not parse (`_Build.stars`): past MAX_FOLLOW or the read cap, over the size limit,
-    not UTF-8, or a parse that failed. The shadowing check did not read what it binds or
-    reads under the new name. One parsed late has its `parse_deadline` site."""
+    did not parse (`_Build.stars`): a notebook, past MAX_FOLLOW or the read cap, over the
+    size limit, not UTF-8, or a parse that failed. The shadowing check did not read what
+    it binds or reads under the new name. One parsed late has its `parse_deadline` site."""
     return {
         p: ("star_import", b"")
         for p in b.stars()

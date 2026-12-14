@@ -1178,11 +1178,13 @@ nothing but its cache rows; the agent applies the diff.
   `conftest.py` files among them declare (`py_layouts`, the manifests read from the
   mirror at `as_of`). Re-exporting files join the set. The files they import from, and a
   module a receiver reads the name through (for that name and `__getattr__`), are read
-  in up to four rounds. So, for a module-level target, is each file whose include edges
-  reach a file of the set and whose text at `as_of` holds a star import (`git grep -E`
-  over those files), whether or not it names the old name: the star import would hand it
-  the new name, which it is parsed for. One the plan cannot read is a `star_import` site.
-  An import whose module cannot be traced is unresolved, never guessed.
+  in up to four rounds. For a module-level target, the rounds also read each file whose
+  include edges reach a file of the set and whose text at `as_of` holds a star import
+  (`git grep -E` over those files), whether or not it names the old name: the star import
+  would hand it the new name, so it is parsed for that name. One the plan cannot read, a
+  notebook included, is a `star_import` site, and a grep cut short counts each file it
+  did not answer for as a star importer. An import whose module cannot be traced is
+  unresolved, never guessed.
 - **Edges check; they do not drive.** For a module-level target, a binding comes from
   scope resolution and the module set; an index edge at the same line that names another
   definition makes the site `ambiguous_binding`. A member target, whose receiver a parse
