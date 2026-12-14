@@ -5086,8 +5086,30 @@ full stop covers it.
      shown lives in the plugin's own session state (`doc-context`), so a rollback of
      either side leaves nothing behind.
 
-262. **A session erasure's audit rows around its ledger rows** (migration
-     `226_session_erasure_receipts.sql`, no schema change: its number tells N's heartbeats
+262. **A run row N-1 writes again stores no summary or requirements** (migration
+     `226_agent_runs_summary.sql`): nothing is gated. N-1 serves a `run.begin` that
+     carries `requirements` and a `run.complete` that carries `summary`: it stores
+     neither and names the field in `ignored_args`. A `session.brief_save` that carries
+     `run_id` it accepts silently, since its input declares `run_id` as an identity
+     field: it stores the brief, names nothing and fills no summary. N-1's MCP transport
+     also stamps the session's run into a brief save that names none, which N-1 ignores
+     and N does not do. The run ledger is rewritten whole on a grade, a `run.begin` sent
+     again, a close and the idle close, and N-1 writes the row without the two columns,
+     so after any N-1 write they read `''` and `[]` (rule 217). The next brief save under
+     the run on N starts the summary again from that save's additions, and a `run.begin`
+     sent again to N with the requirements stores them; otherwise the requirements of a
+     run N-1 rewrote stay lost. N reads a stored value that does not parse as none.
+     N-1's idle close writes one version above the row it read, as N's brief fill does,
+     so a fill from the same row ties with it and a fill after that one lands above it:
+     the run may read `active` again until the next sweep closes it, or the fill's
+     additions are lost.
+     Erasure is unchanged: `agent_runs.delete` removes the row with both columns. A
+     rollback leaves the columns, which N-1 neither reads nor writes.
+     `tests/unit/test_run_writers_carry_columns.py` checks that every writer of N carries
+     them; the mixed-version gate does not check this rule.
+
+263. **A session erasure's audit rows around its ledger rows** (migration
+     `227_session_erasure_receipts.sql`, no schema change: its number tells N's heartbeats
      from N-1's): N writes a session saga's `erasure.started` audit row before its
      `in_progress` row and fails the request when the write fails, and its
      `erasure.completed` row before the completed ledger row, recording the saga `failed`
@@ -5097,7 +5119,7 @@ full stop covers it.
      both after those rows and passes a failed write, so a session erasure N-1 ran may have
      neither once the ledger's 6 days have passed, and the export neither carries nor names
      it. N-1 here is a build from migration `205_session_erasure.sql`, which brought the
-     session scope, to 225: a deployment upgraded from 1.4 by the full stop ran none
+     session scope, to 226: a deployment upgraded from 1.4 by the full stop ran none
      before N. The export's file holds session erasures from the last beat of such a
      process in `loom.instances`, or of an older one after migration 205 was applied (a
      rollback past it), plus a live window, the shutdown drain and the 7 days a session

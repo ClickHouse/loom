@@ -14909,6 +14909,11 @@ export interface ProfileSchemaSetInput {
   json_schema: Record<string, unknown>;
 }
 
+export interface Requirement {
+  id: string;
+  text?: string;
+}
+
 export interface RunBeginInput {
   org: string;
   namespace: string;
@@ -14926,6 +14931,7 @@ export interface RunBeginInput {
   metadata?: Record<string, unknown>;
   budget_usd?: number;
   budget_seconds?: number;
+  requirements?: Requirement[];
 }
 
 export interface RunBeginOutput {
@@ -15051,6 +15057,11 @@ export interface RunReflection {
   expires_in_days?: number;
 }
 
+export interface RunSummary {
+  done?: string;
+  dropped?: string[];
+}
+
 export interface RunCompleteInput {
   org: string;
   namespace: string;
@@ -15070,6 +15081,7 @@ export interface RunCompleteInput {
   metadata?: Record<string, unknown>;
   reflection?: RunReflection | null;
   retain?: "" | "keep" | "demote" | "expire";
+  summary?: RunSummary | null;
 }
 
 export interface RunCompleteOutput {
@@ -15127,6 +15139,12 @@ export interface RunRow {
   budget_seconds?: number;
 }
 
+export interface RequirementView {
+  id: string;
+  text?: string;
+  covered?: boolean;
+}
+
 export interface RunGetOutput {
   found: boolean;
   run?: RunRow | null;
@@ -15139,6 +15157,9 @@ export interface RunGetOutput {
   cost_usd?: number;
   elapsed_seconds?: number;
   over_budget?: Array<"cost" | "time">;
+  summary?: RunSummary | null;
+  requirements?: RequirementView[];
+  decisions?: DecisionRow[];
 }
 
 export interface RunGradeInput {

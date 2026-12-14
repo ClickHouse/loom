@@ -44,6 +44,7 @@ from server.memory.app import run_feedback, run_retention
 from server.observability.run_context import current_session_run, set_ledger_run
 from server.operations.read_projection import project_rows
 from server.tasks.api.models_run import (
+    Requirement,
     RunBeginInput,
     RunBeginOutput,
     RunCompleteInput,
@@ -67,6 +68,7 @@ from server.tasks.app import run_as_served
 from server.tasks.app.run_privacy import STORE_WRITES, hide_store_writes, stamp_store_writes
 from server.tasks.domain.budgets import budgets_exceeded
 from server.tasks.domain.reliance import Reliance, Reported, reliance, reported_entries
+from server.tasks.domain.run_summary import brief_summary, requirements_json, summary_json
 from server.tasks.domain.session_runs import (
     PASS_AGENT,
     PASS_ENVIRONMENT,
@@ -98,9 +100,16 @@ IDLE_CLOSES_AT_ONCE = 8
 IDLE_CLOSE_BUDGET_S = 120.0
 # A session run's first begin writes this minus its start (in ns) as its version, so
 # of two web processes that both found no row the earlier start and its owner win
-# under FINAL. Every later write takes the server's ns clock, which is above it
-# while start + now exceeds the base (any start after mid-2025).
+# under FINAL. Every later write is above it: the server's ns clock while start + now
+# exceeds the base (any start after mid-2025), or one above the row it read (a session
+# brief's summary fill).
 _FIRST_BEGIN_VERSION_BASE = 3_500_000_000_000_000_000
+# The idle close writes this far (1 s in ns) above the row the sweep read. That stands
+# over any chain of session brief fills since, each one version above the row it read
+# (`fill_summary_from_brief`), and stays below a begin or complete since, which takes
+# the clock: the sweep picks only rows last written more than `run_idle_close_seconds`
+# (at least 1) ago.
+_IDLE_CLOSE_VERSION_GAP = 1_000_000_000
 
 
 def _iso(value: Any) -> str:
@@ -193,6 +202,37 @@ def _grade_columns(existing: RunLedgerRow | None) -> RunLedgerRow:
         "grade_ref": str(e.get("grade_ref") or ""),
         "graded_at": e.get("graded_at"),
     }
+
+
+def _begin_texts(input: RunBeginInput, prior: RunLedgerRow) -> RunLedgerRow:
+    """The summary and requirements a begin writes: the summary the run's row holds, and
+    the requirements sent, else the stored ones (a begin that sends none clears none)."""
+    return {
+        "summary": str(prior.get("summary") or ""),
+        "requirements": (
+            requirements_json(r.model_dump() for r in input.requirements)
+            if input.requirements
+            else str(prior.get("requirements") or "[]")
+        ),
+    }
+
+
+def _close_summary(input: RunCompleteInput, existing: RunLedgerRow) -> str:
+    """The summary a close writes: the one sent, else the one the run's row holds (a
+    session brief saved under the run may have filled it)."""
+    if input.summary is None:
+        return str(existing.get("summary") or "")
+    return summary_json(input.summary.model_dump())
+
+
+def _repeated_requirement(requirements: Sequence[Requirement]) -> str:
+    """The first requirement id given twice, or ''."""
+    seen: set[str] = set()
+    for requirement in requirements:
+        if requirement.id in seen:
+            return requirement.id
+        seen.add(requirement.id)
+    return ""
 
 
 def _row_to_model(r: RunLedgerRow) -> RunRow:
@@ -502,9 +542,9 @@ async def _complete_idle_client_run(picked: RunLedgerRow, idle_seconds: int) -> 
         existing,
         # The worker has no request scope: count every write under the run's id.
         scope=WHOLE_NAMESPACE,
-        # One above the row the sweep read: a begin or complete that landed since
-        # carries the clock's version and stands under FINAL, whatever the insert order.
-        version=version + 1,
+        # Under FINAL, whatever the insert order, a begin or complete that landed since
+        # stands over the close, and the close over the brief fills since.
+        version=version + _IDLE_CLOSE_VERSION_GAP,
     )
     return True
 
@@ -558,6 +598,8 @@ async def handle_run_begin(input: RunBeginInput) -> RunBeginOutput:
     user's begin can take the id before a row holds it. Without a claim (no
     Keeper, or Keeper failed) a narrowed caller keeps a supplied id only for a
     run of its own that already exists; a new one gets a server-made id."""
+    if repeated := _repeated_requirement(input.requirements):
+        raise ValidationError(f"requirement ids must be unique: {repeated}")
     ch = get_client()
     supplied = (input.run_id or "").strip()
     if named(supplied) is None:
@@ -635,6 +677,7 @@ async def _open_run(
         "metadata": _metadata_json(_begin_metadata(input, prior)),
         "budget_usd": budget_usd,
         "budget_seconds": budget_seconds,
+        **_begin_texts(input, prior),
     }
     if version is not None:
         row["version"] = version
@@ -894,6 +937,7 @@ async def _complete(
             "used_versions": credit.used_versions,
             "memories_written": written,
             "metadata": _metadata_json(meta),
+            "summary": _close_summary(input, existing),
         }
     )
     if version is not None:
@@ -1225,6 +1269,31 @@ async def handle_run_grade(input: RunGradeInput) -> RunGradeOutput:
     )
 
 
+async def fill_summary_from_brief(
+    org: str, namespace: str, run_id: str, done: Sequence[str], dropped: Sequence[str]
+) -> bool:
+    """Add what a session brief saved under the run `run_id` added (`done`, `dropped`) to
+    the run's summary when the run has none or briefs wrote the one it has (`brief_summary`);
+    True when it wrote one. A summary `run.complete` sent is kept, and another user's run
+    and a curator row are left as a missing one is. The row is written one version above
+    the one read, never at the clock, so a close that landed meanwhile stands with the
+    summary it wrote or kept."""
+    if not (any(done) or any(dropped)) or is_curator_run_id(run_id):
+        return False
+    ch = get_client()
+    with sequential_reads():
+        row = await runs_store.fetch_run(ch, org, namespace, run_id, versioned=True)
+    if row is None or not _run_in_scope(row):
+        return False
+    summary = brief_summary(str(row.get("summary") or ""), done, dropped)
+    if not summary:
+        return False
+    filled = RunLedgerRow(**row)
+    filled.update({"summary": summary, "version": int(row["version"]) + 1})
+    await runs_store.insert_runs(ch, [filled])
+    return True
+
+
 async def run_exists(org: str, namespace: str, run_id: str) -> bool:
     """Whether the namespace holds the run `run.get` would answer for, read without
     serving it."""
@@ -1403,6 +1472,8 @@ async def handle_run_get(input: RunGetInput) -> RunGetOutput:
     existing = await runs_store.fetch_run(ch, input.org, input.namespace, input.run_id)
     if existing is None:
         return RunGetOutput(found=False)
+    from server.tasks.app import run_progress
+
     run = _row_to_model(existing)
     await hide_store_writes([run], input.org, input.namespace)
     # run.get is refused to narrowed tokens (in neither SCOPED_OPS nor NARROW_SAFE_OPS),
@@ -1427,6 +1498,7 @@ async def handle_run_get(input: RunGetInput) -> RunGetOutput:
         turns, unpriced, cost = await runs_store.run_cost(
             ch, input.org, input.namespace, run.session_id, since, until
         )
+    story = await run_progress.run_story(existing, input)
     return RunGetOutput(
         found=True,
         run=run,
@@ -1444,6 +1516,7 @@ async def handle_run_get(input: RunGetInput) -> RunGetOutput:
             cost_usd=cost,
             elapsed_seconds=elapsed,
         ),
+        **story,
     )
 
 

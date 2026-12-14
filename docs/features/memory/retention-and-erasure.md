@@ -411,6 +411,13 @@ Session search's word statistics (`loom.session_term_freq`) carry no user either
 namespace and month, hashed terms and turn counts, no words; an erased user's turns stop
 counting once `loom lexical-stats-rebuild` rebuilds the namespace.
 
+A run's row (`loom.agent_runs`) leaves with a `user_id` erasure of the user id it is
+filed under. A run filed under no user, as a coding plugin's are, stays with its goal,
+change summary and requirements, and a `session` erasure deletes no run row; a
+`namespace` erasure removes it. A summary filled from a session brief filed under the
+user can therefore stay after the erasure deletes the brief
+([change summary and requirements](../runs.md#change-summary-and-requirements)).
+
 A `user_id` erasure removes the verbatim chunks stamped with the user, and the chunks
 stamped with no user (`-`) under one of the user's `(namespace, key)` pairs, whoever's
 memory they belong to: a `-` chunk can hold the user's text, and the write path retires
@@ -477,10 +484,10 @@ the lasting record. The request writes the first before the saga's `in_progress`
 one not written fails the request before any delete. The saga writes the second before its
 completed row, and a write that fails fails the saga, which the recovery worker runs
 again, so a session erasure its saga completed has it. A build from migration
-`205_session_erasure.sql` to 225 wrote both after the ledger's rows and passed a failed
+`205_session_erasure.sql` to 226 wrote both after the ledger's rows and passed a failed
 write: [`loom restore-carry`](../../operations/backup-and-recovery.md#a-backup-from-before-a-delete)
 holds session erasures from 7 days after the last time such a build ran, or an older
-build ran after migration 205: a session saga a build from 205 to 225 requested may run
+build ran after migration 205: a session saga a build from 205 to 226 requested may run
 on under a later build for that long.
 
 `erasure.request` refuses the scope with `503 OVERLOADED` (`retry_after_s` 30) until every
