@@ -370,8 +370,8 @@ def _peer_pairs(
     rows: list[dict[str, Any]], entries: list[BatchEntry], user_id: str
 ) -> tuple[list[dict[str, Any]], list[tuple[int, int]]]:
     """The gap rows that could be a peer of some entry, and for each, an (index in that
-    list, entry index) pair per entry it could be one of: of the entry's type and another
-    key, and a row its verdict counts as a peer for `user_id` in the entry's scope
+    list, entry index) pair per entry it could be a peer of: a row of the entry's type and
+    another key that its verdict counts as a peer for `user_id` in the entry's scope
     (`could_be_peer`)."""
     from server.memory.app.conflicts import could_be_peer
 
