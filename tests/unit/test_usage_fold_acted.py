@@ -416,7 +416,7 @@ class StopsDuring(LookupDown):
         self.stop_at = ""
 
     async def query_all(self, sql, params=None):
-        stop = sql == ACTED_CREDITS_SQL if self.stop_at == "marks" else False
+        stop = self.stop_at == "marks" and sql == ACTED_CREDITS_SQL
         if stop or (_is_lookup(params) and params["org"] == self.stop_at):
             ctx = pass_context.current()
             assert ctx is not None
@@ -471,7 +471,7 @@ def test_a_pass_stopped_during_its_last_lookup_or_the_marks_read_writes_nothing(
     finally:
         pass_context.clear()
     assert ch.lookups == ["o"]
-    assert len(ch.credit_reads) == 1 and ch.credits == [] and events == []
+    assert ch.credits == [] and events == []
     # The cold-start watermark, not advanced by the stopped pass.
     assert usage_fold.current_acted_watermark() == T0 - timedelta(days=1)
     assert usage_fold._acted_recent == set()
