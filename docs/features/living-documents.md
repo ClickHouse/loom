@@ -704,6 +704,12 @@ the server's notes (a mark's `note` and `cannot_check_note`, a check's `note` an
   `repo`, so the names its documents write as code become anchors there. A server that
   ignores `repo` adds the source without it, and the dashboard says the repository was not
   saved. The source's edit dialog leaves it as stored.
+- **Explore.** On a repository's Explore tab each result has **Docs covering this file**,
+  and an opened symbol **Docs covering** its name: the sections that cover it, nearest
+  first (`knowledge.covering`, asked as the namespace picked at the top), each with its
+  anchor, its mark's class and note, and why coding sessions' file hook does not offer it
+  when it does not, as [`loom docs covering`](#from-a-terminal-loom-docs-covering) lists
+  them.
 
 ### Repositories
 

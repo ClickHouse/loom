@@ -67,6 +67,7 @@ describe("DocsCovering", () => {
             mark: {
               mark_id: "m1",
               trust: "possibly_stale",
+              cause: "code",
               note: "validateToken's signature changed in a1b2c3d4e5f6.",
             },
           }),
@@ -76,7 +77,7 @@ describe("DocsCovering", () => {
             section: "",
             section_path: [],
             anchor: { declared: "src/auth/**", channel: "frontmatter", kind: "glob", path: "src/auth/", name: "" },
-            mark: { mark_id: "m2", trust: "code_moved", note: "The code moved." },
+            mark: { mark_id: "m2", trust: "code_moved", cause: "code", note: "The code moved." },
             in_hook: false,
             not_in_hook: "not_taken_up",
           }),
@@ -97,6 +98,24 @@ describe("DocsCovering", () => {
     expect(screen.getByText("Not in coding sessions: not taken up")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /Show all/ })).not.toBeInTheDocument();
     expect(await axeViolations(container)).toEqual([]);
+  });
+
+  it("labels a returned mark by its cause, as the Library's callout does", async () => {
+    api.knowledgeCovering.mockResolvedValue(
+      answer([
+        row({ mark: { mark_id: "m1", trust: "back", cause: "code", note: "" } }),
+        row({
+          source_uri: "notes/billing.md",
+          location: "[notes/billing.md] Billing",
+          section: "",
+          section_path: [],
+          mark: { mark_id: "m2", trust: "back", cause: "source", note: "" },
+        }),
+      ]),
+    );
+    await shown();
+    expect(screen.getByText("Code back to anchored text")).toBeInTheDocument();
+    expect(screen.getByText("Source back to the revision it was built from")).toBeInTheDocument();
   });
 
   it("names a symbol anchor served without a name by the part after its path, as the CLI does", async () => {

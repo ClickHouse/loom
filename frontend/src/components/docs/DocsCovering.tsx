@@ -11,6 +11,7 @@ import { useAbortableEffect } from "../../lib/hooks";
 import { isCollectionName } from "../../lib/namespace";
 import { isOpAbsentNotMissing } from "../../lib/opAbsent";
 import { navigationHref, useStore } from "../../lib/state";
+import { markTone, trustLabel } from "../../lib/trust";
 import { SkeletonText } from "../Skeleton";
 import { Alert } from "../ui/Alert";
 import { Chip } from "../ui/Chip";
@@ -91,13 +92,7 @@ function Row({ row, here }: { row: CoveringRow; here: string }) {
       <div className="flex flex-wrap items-center gap-2">
         <RowLocation row={row} here={here} />
         <Chip label={`${anchorPhrase(row)} (${docsText(`ui.channel.${row.anchor.channel}`)})`} mono outline />
-        {mark && (
-          <Badge
-            text={docsText(`ui.label.${mark.trust}`)}
-            state={mark.trust === "possibly_stale" ? "warning" : "neutral"}
-            size="sm"
-          />
-        )}
+        {mark && <Badge text={trustLabel(mark)} state={markTone(mark)} size="sm" />}
       </div>
       {mark?.note && <p className="whitespace-pre-wrap wrap-anywhere">{mark.note}</p>}
       {!row.in_hook && row.not_in_hook && (

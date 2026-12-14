@@ -2,6 +2,7 @@
 // barrel: only Explore's Docs covering calls it, so it loads with that page and not at boot.
 import { post } from "../api";
 import type { Identity } from "../api";
+import type { MarkOut, TextOwner } from "./knowledge";
 
 /** The most rows one `knowledge.covering` call answers. */
 export const COVERING_MAX = 50;
@@ -12,12 +13,7 @@ export interface CoveringRow {
   source_uri: string;
   title: string;
   /** Where the document's text is changed; `repository` names the file at its code host. */
-  text_owner: {
-    kind: "loom" | "repository" | "source" | "file";
-    repo_name?: string;
-    repo_path?: string;
-    link?: string;
-  };
+  text_owner: TextOwner;
   /** How lines name the section, as served. */
   location: string;
   section: string;
@@ -30,7 +26,7 @@ export interface CoveringRow {
     name: string;
   };
   /** The section's open mark, or null; its `note` is printed as served. */
-  mark: { mark_id: string; trust: "possibly_stale" | "code_changed_body" | "code_moved" | "back"; note: string } | null;
+  mark: Pick<MarkOut, "mark_id" | "trust" | "cause" | "note"> | null;
   /** Whether coding sessions' file hooks offer this row, and why not. */
   in_hook: boolean;
   not_in_hook: "" | "not_taken_up" | "host_loaded" | "glob_without_prefix";
