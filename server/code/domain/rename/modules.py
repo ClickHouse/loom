@@ -77,10 +77,10 @@ class ModuleSet:
     # file the set cannot trace or its stub twin with no declaration (`_traced`), and the
     # files `_pending` loses
     lost: frozenset[str]
-    # (path, names) of the indexed files to read and call again with: each for the name,
-    # the names its facts hold when it was read already, and `names`, which a module
-    # read for the attributes of it a receiver reads holds (`module_attrs`). Until then,
-    # the imports and receivers through them are unbound.
+    # Files to read before the next round, each with the names to read it for besides the
+    # set's name and the names its facts already hold: a module a receiver reads an
+    # attribute of is read for that attribute and `__getattr__` (`module_attrs`). Until a
+    # file is read, imports and receivers through it are unbound.
     follow: tuple[tuple[str, tuple[str, ...]], ...]
 
 

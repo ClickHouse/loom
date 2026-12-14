@@ -247,10 +247,15 @@ class _Plan:
     # read, or the family read is incomplete: another definition of the member may come
     # first in an instance's method order
     mixed: bool
-    # the family defines the member elsewhere too: an override or an overridden member
+    # the family defines the member elsewhere too: an override or an overridden member the
+    # index records, or another binding of the name in a family class's body
+    # (`_body_overrides`)
     overridden: bool
     # (path, class) of each class outside the family that defines the old name
     other_owners: frozenset[tuple[str, str]]
+    # a member target's variable in the owner's body has another binding (`save = fast`
+    # under an `if`): a read through any receiver may find that one
+    rebound: bool
 
 
 @dataclass(slots=True)
@@ -296,6 +301,9 @@ def bind(
     classes = (ix.family.owner, *ix.family.subclasses) if ix.family is not None else ()
     mixed = foreign_bases(ix, facts, resolve)
     incomplete = ix.family is not None and not ix.family.complete
+    family = frozenset((d.path, d.start_line, d.name) for d in classes)
+    overrides = _body_overrides(place, facts, family)
+    decls = _by_path(place.decls)
     plan = _Plan(
         place=place,
         ix=ix,
@@ -306,10 +314,16 @@ def bind(
         target_ids=ix.target_ids(),
         other_ids=ix.other_ids(),
         def_paths=frozenset(p for p, _ in place.decls),
-        family=frozenset((d.path, d.start_line, d.name) for d in classes),
+        family=family,
         mixed=bool(mixed) or incomplete,
-        overridden=ix.family is not None and bool(ix.family.overriders or ix.family.overridden),
+        overridden=bool(overrides)
+        or (ix.family is not None and bool(ix.family.overriders or ix.family.overridden)),
         other_owners=_other_owners(ix, facts, classes),
+        rebound=place.scope == "member"
+        and any(
+            not decls[path].issuperset(facts[path].variables[vid].decls)
+            for path, vid in place.variables
+        ),
     )
     # Only a module target is imported; a nested one is named in its own file alone.
     module, nested = place.scope == "module", place.scope == "nested"
@@ -319,7 +333,7 @@ def bind(
         if place.scope == "member"
         else ()
     )
-    unbound, decls = _by_path(modules.unbound_vars), _by_path(place.decls)
+    unbound = _by_path(modules.unbound_vars)
     sites = Sites()
     for path, ff in sorted(facts.items()):
         if path not in candidates:
@@ -343,7 +357,7 @@ def bind(
             binds_unseen=module and binds_unseen(path, ff, resolve, modules.paths),
         )
         _bind_file(f, states.get(path, ""), sites)
-    sites.unresolved.extend(_family_sites(ix, mixed))
+    sites.unresolved += [*_family_sites(ix, mixed), *overrides]
     sites.unresolved = sorted(set(sites.unresolved))
     sites.mentions = sorted(set(sites.mentions))
     mixins = {b for bases in mixed.values() for b in bases}
@@ -532,6 +546,26 @@ def _family_sites(
     return out
 
 
+def _body_overrides(
+    place: Placement, facts: Mapping[str, FileFacts], family: Set[tuple[str, int, str]]
+) -> list[Unresolved]:
+    """Each binding of the old name in the body of a family subclass, which the index may
+    record no member for (one under an `if` or a `try`, an import, a `for` or `with`
+    target): when it runs, an instance of the subclass reads it, not the target, through
+    `self`, `cls` or `super()`. The owner's own other bindings are `_Plan.rebound`."""
+    out = []
+    for path, ff in facts.items():
+        for v in ff.variables:
+            s = ff.scopes[v.scope]
+            if (
+                v.name == place.old
+                and (path, s.line, s.owner) in family
+                and (path, s.id) not in place.owner_scopes
+            ):
+                out += [Unresolved(path, ff.occs[i].line, "override_family") for i in v.decls]
+    return out
+
+
 def _bind_file(f: _File, state: str, sites: Sites) -> None:
     """One file's occurrences (`_verdict`), then its state and atomicity: a file with an
     atomic site, or with any site on a read that may be of a target variable, keeps none
@@ -617,12 +651,14 @@ def certain(f: _File, i: int, o: Occ) -> Verdict | None:
     supplies, and facts see neither the `__all__` nor the `globals()` of the module it
     names (`star_import`); a string annotation at module scope, where a type checker
     and `typing.get_type_hints` read one binding (`annotation_string`); no other binding
-    of its variable (`_binding_doubt`); no strong edge into another definition alone
-    (`_cross_checked`); a proven receiver (`_receiver_doubt`); and a string through the
-    definition's own module (`_string_doubt`). The module set proves imports, re-exports
-    and module receivers: it holds a file only when what the file exports under the name
-    is the target's. A fixture request never gets here: pytest picks the fixture by name
-    when the test runs, so its classifier leaves it to the agent (`fixture_request`)."""
+    of its variable (`_binding_doubt`), nor for a member target in the owner's body,
+    which any read of the member may find (`_Plan.rebound`); no strong edge into another
+    definition alone (`_cross_checked`); a proven receiver (`_receiver_doubt`); and a
+    string through the definition's own module (`_string_doubt`). The module set proves
+    imports, re-exports and module receivers: it holds a file only when what the file
+    exports under the name is the target's. A fixture request never gets here: pytest
+    picks the fixture by name when the test runs, so its classifier leaves it to the agent
+    (`fixture_request`)."""
     p = f.plan
     if (flagged := _flagged(f, o)) is not None:
         return flagged
@@ -633,6 +669,8 @@ def certain(f: _File, i: int, o: Occ) -> Verdict | None:
     v = _renamed(f, o)
     if v is not None and (doubt := _binding_doubt(f, v)) is not None:
         return doubt
+    if p.rebound:
+        return SITE, "rebound_name"
     if i in f.decls:
         return None
     if p.place.scope == "module" and (crossed := _cross_checked(f, o)) is not None:

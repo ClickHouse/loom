@@ -114,6 +114,9 @@ def test_a_barrel_that_binds_the_new_name_beside_a_star_import_of_the_target() -
 
 
 CONFTEST_DB = Def("tests.conftest::db", "db", "fixture", "tests/conftest.py", 2, 3, ("t",))
+CONFTEST = "@pytest.fixture\ndef db():\n    return 1\n@pytest.fixture\ndef user(db):\n    return db.user()\n"
+# a fixture of the new name under a decorator other than `pytest.fixture`: a function
+DATABASE = Def("x::database", "database", "function", "", 2, 3, ("d",))
 
 
 @pytest.mark.parametrize(
@@ -130,8 +133,7 @@ CONFTEST_DB = Def("tests.conftest::db", "db", "fixture", "tests/conftest.py", 2,
 )
 def test_every_fixture_of_the_new_name_is_a_conflict(database: str) -> None:
     others = {
-        "tests/conftest.py": "@pytest.fixture\ndef db():\n    return 1\n"
-        "@pytest.fixture\ndef user(db):\n    return db.user()\n",
+        "tests/conftest.py": CONFTEST,
         "tests/sub/test_x.py": "def test_x(user):\n    assert user\n",
     }
     defs = (Def("x::database", "database", "fixture", database, 2, 3, ("d",)),)
@@ -151,13 +153,36 @@ def test_every_fixture_of_the_new_name_is_a_conflict(database: str) -> None:
 def test_a_fixture_of_the_new_name_the_index_names_otherwise_is_a_conflict(
     database: str, line: int
 ) -> None:
+    # a file the facts hold: it names `db` too
     others = {
-        "tests/conftest.py": "@pytest.fixture\ndef db():\n    return 1\n"
-        "@pytest.fixture\ndef user(db):\n    return db.user()\n",
-        "tests/sub/conftest.py": database,
+        "tests/conftest.py": CONFTEST,
+        "tests/sub/conftest.py": f"{database}def test_db(db):\n    assert db\n",
     }
-    found = _conflicts("", "database", CONFTEST_DB, others=others)
+    defs = (replace(DATABASE, path="tests/sub/conftest.py"),)
+    found = _conflicts("", "database", CONFTEST_DB, others=others, new_name_defs=defs)
     assert found == [("tests/sub/conftest.py", line)]
+
+
+@pytest.mark.parametrize(
+    ("path", "held", "conflict"),
+    [
+        ("tests/sub/conftest.py", "", True),
+        ("tests/test_b.py", "", True),
+        ("test_b.py", "", True),
+        ("app/db.py", "", False),  # no test module
+        # the parse of a file the facts hold shows no fixture decorator
+        ("tests/sub/conftest.py", "import os\ndef database():\n    pass\ndb = 1\n", False),
+    ],
+)
+def test_a_function_of_the_new_name_in_a_test_module_the_plan_does_not_read_is_a_conflict(
+    path: str, held: str, conflict: bool
+) -> None:
+    # `@pytest_asyncio.fixture async def database()` in a file without `db`, which the
+    # index records as a function on line 2
+    others = {"tests/conftest.py": CONFTEST, **({path: held} if held else {})}
+    defs = (replace(DATABASE, path=path),)
+    found = _conflicts("", "database", CONFTEST_DB, others=others, new_name_defs=defs)
+    assert found == ([(path, 2)] if conflict else [])
 
 
 def test_conflicts_are_capped() -> None:
@@ -194,6 +219,29 @@ def test_a_member_targets_conflicts_in_its_class_family(generic: str) -> None:
     found = _conflicts(source, "store", SAVE, "Owner", family=family, new_name_defs=defs)
     # the owner's own binding, `self.store` in a subclass, and a subclass's definition
     assert found == [("m.py", 4), ("m.py", 8), ("m.py", 9)]
+
+
+@pytest.mark.parametrize(
+    ("binding", "line"),
+    [("    if X:\n        store = None\n", 6), ("    from x import store\n", 5)],
+)
+def test_a_subclass_body_binding_of_the_new_name_the_index_records_no_member_for_is_a_conflict(
+    binding: str, line: int
+) -> None:
+    # a Sub's `store` would be its own binding, not the renamed method
+    source = (
+        "class Owner:\n"
+        "    def save(self):\n"
+        "        return 1\n"
+        "class Sub(Owner):\n"
+        f"{binding}"
+        "class Apart:\n"
+        "    store = None\n"
+    )
+    sub = replace(SUB, start_line=4)
+    family = Family(OWNER, (sub,), (), (), (), (), True)
+    found = _conflicts(source, "store", SAVE, "Owner", family=family)
+    assert found == [("m.py", line)]  # and not Apart's
 
 
 def test_a_member_of_the_new_name_on_a_subclasss_other_base_is_a_conflict() -> None:

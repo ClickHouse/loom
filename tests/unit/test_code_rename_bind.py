@@ -1272,6 +1272,52 @@ def test_an_override_family_and_an_external_base_are_reported() -> None:
 
 
 @pytest.mark.parametrize(
+    ("binding", "lines"),
+    [
+        ("    if FAST:\n        save = fast_save\n", (8, 10)),
+        ("    from .fast import save\n", (7, 9)),
+    ],
+)
+def test_a_subclass_body_binding_the_index_records_no_member_for_overrides_the_member(
+    binding: str, lines: tuple[int, int]
+) -> None:
+    # with FAST set, a Sub's `self.save()` calls `fast_save`, in Sub and in Owner alike
+    models = (
+        "class Owner:\n"
+        "    def save(self):\n"
+        "        return 1\n"
+        "    def run(self):\n"
+        "        return self.save()\n"
+        "class Sub(Owner):\n"
+        f"{binding}"
+        "    def go(self):\n"
+        "        return self.save()\n"
+    )
+    sub = replace(OWNER, qualified_name="pkg.models::Sub", name="Sub", start_line=6)
+    labels = _member(
+        "", family=Family(OWNER, (sub,), (), (), (), (), True), files={"pkg/models.py": models}
+    )
+    # the binding, and `self.save()` in Owner and in Sub
+    assert labels == {
+        ("pkg/models.py", 2): "edit",
+        **{("pkg/models.py", n): "override_family" for n in (5, *lines)},
+    }
+
+
+def test_another_binding_in_the_owners_body_leaves_every_read_of_the_member() -> None:
+    # with FAST set, `Owner.save` is `fast`, and the owner's file keeps no edit
+    models = MEMBER_MODELS.replace("    alias = property(save)\n", "    if FAST: save = fast\n")
+    labels = _member(
+        "from pkg.models import Owner\nOwner.save(x)\n", files={"pkg/models.py": models}
+    )
+    assert labels == {
+        ("app/use.py", 2): "rebound_name",
+        **{("pkg/models.py", n): "rebound_name" for n in (2, 3, 6, 9, 11)},
+        ("pkg/models.py", 13): "dynamic_dispatch",
+    }
+
+
+@pytest.mark.parametrize(
     "bases",
     ["Mixin, Owner", "Owner, Mixin", "*mixins, Owner", "pkg.Mixin, Owner[int]"],
 )
