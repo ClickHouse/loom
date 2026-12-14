@@ -299,19 +299,23 @@ P_KEPT: tuple[Kept, ...] = (
         ),
         _CH_ROWS,
     ),
-    # A set of a stored key and one whose text is near another row's: the setups of other
-    # cases send them, the new keys of `memory.set`'s own never.
+    # A set of a stored key: the setups of other cases send it, the new keys of
+    # `memory.set`'s own never.
     *_kept(
         ("memory.set",),
-        [
-            *_seq("memory.app.set_commit._pg_peer_rows", "memory"),
-            *_seq(
-                "memory.app.triple_projections.linked_triples",
-                "entity_triple_rows",
-                "entity_triples",
-            ),
-        ],
+        _seq(
+            "memory.app.triple_projections.linked_triples", "entity_triple_rows", "entity_triples"
+        ),
         _CH_ROWS,
+        sent_by="some_request",
+    ),
+    # The pinned peers outside the rows of a set that names its user, ranked by their
+    # vectors: a user erasure's setups send it. The peers in its scope are read from
+    # their heads.
+    *_kept(
+        ("memory.set",),
+        _seq("memory.app.set_commit._pg_peer_rows", "memory"),
+        _VECTORS,
         sent_by="some_request",
     ),
     # A set whose edges land after a later write of its key moved the key on.

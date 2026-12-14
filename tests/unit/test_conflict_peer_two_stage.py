@@ -1,7 +1,8 @@
 """The write-time conflict peer read is two statements — stage
 A ranks the namespace's vectors alone (the shape the Quantized codec answers
 codes-first), stage B reads the candidates' rows by sort key with the row-side
-filters — and it answers exactly what the one-statement join answered."""
+filters — and it answers exactly what the one-statement join answered. A
+Postgres-authority set's stage B reads the candidates' heads instead."""
 
 from __future__ import annotations
 
@@ -202,3 +203,85 @@ def test_the_pinned_arm_of_a_check_inside_a_move_excludes_the_renamed_key() -> N
     (sql, sent), *_ = seen
     assert (sent["self_key"], sent["renamed_key"]) == ("new", "old")
     assert "m.memory_key != {renamed_key:String}" in sql
+
+
+def _head(key: str, **more: Any) -> dict[str, Any]:
+    """A candidate's Postgres head: live, active, of the write's type, embedded."""
+    return {
+        "org": "o",
+        "namespace": "n",
+        "agent": "a",
+        "user_id": "-",
+        "session_id": "-",
+        "memory_key": key,
+        "memory_id": f"id-{key}",
+        "memory_type": "semantic",
+        "status": "active",
+        "value": f"v {key}",
+        "pinned": 0,
+        "run_id": "-",
+        "valid_at": None,
+        "tags": [],
+        "sensitivity": "",
+        "redacted_at": None,
+        "tombstoned_at": None,
+        **more,
+    }
+
+
+def _from_heads(
+    monkeypatch: pytest.MonkeyPatch, ch: _TwoStageCH, heads: dict[str, dict[str, Any]]
+) -> tuple[list[dict[str, Any]], list[tuple[str, ...]]]:
+    """`nearest_peer_rows` with stage B from `heads` (a deleted head is absent, as
+    `heads_by_keys` leaves it out), and the keys it asked for."""
+    from server.memory.store import pg_memory
+
+    asked: list[tuple[str, ...]] = []
+
+    async def heads_by_keys(keys: list[tuple[str, ...]], **_kw: Any) -> dict[Any, Any]:
+        asked.extend(keys)
+        return {k: heads[k[5]] for k in keys if k[5] in heads}
+
+    monkeypatch.setattr(pg_memory, "heads_by_keys", heads_by_keys)
+    out = asyncio.run(
+        cf.nearest_peer_rows(ch, dict(_BASE), write_scope=EVERYWHERE_KEY, from_heads=True)
+    )
+    return out, asked
+
+
+def test_stage_b_from_the_heads_keeps_what_the_row_statement_keeps(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The heads of the candidates inside the reach, in place of the `loom.memory` read:
+    another type, a retired head, a deleted one and one with no search document are
+    left out, and a head's stage and scope tags are read as the statement's SQL twins
+    compute them."""
+    near = ["keep", "idea", "other_type", "retired", "high", "gone", "session"]
+    ch = _TwoStageCH([(k, 0.01 * (i + 1)) for i, k in enumerate(near)] + [("far", 0.9)], set())
+    heads = {
+        "keep": _head("keep", status="conflicted"),
+        "idea": _head("idea", tags=["decision:proposed"]),
+        "other_type": _head("other_type", memory_type="procedural"),
+        "retired": _head("retired", status="superseded"),
+        "high": _head("high", sensitivity="high"),
+        "session": _head("session", tags=["scope:session"]),
+    }
+    out, asked = _from_heads(monkeypatch, ch, heads)
+    assert [r["memory_key"] for r in out] == ["keep", "idea"]
+    assert [(r["undecided"], r["scope_tags"], r["dist"]) for r in out] == [
+        (False, [], 0.01),
+        (True, [], 0.02),
+    ]
+    assert out[0]["memory_id"] == "id-keep" and out[0]["value"] == "v keep"
+    assert [k[5] for k in asked] == near, "every candidate inside the reach, none past it"
+    assert len(ch.calls) == 1 and "{ids:" not in ch.calls[0][0], "no row read in ClickHouse"
+
+
+def test_heads_the_filters_drop_widen_stage_a_as_rows_do(monkeypatch: pytest.MonkeyPatch) -> None:
+    dead = [(f"dead{i:02d}", 0.01 + i * 0.001) for i in range(40)]
+    alive = [(f"live{i:02d}", 0.2 + i * 0.001) for i in range(12)]
+    ch = _TwoStageCH(dead + alive, set())
+    heads = {k: _head(k) for k, _ in alive}
+    out, _asked = _from_heads(monkeypatch, ch, heads)
+    assert [r["memory_key"] for r in out] == [f"live{i:02d}" for i in range(10)]
+    assert [p["k"] for _, p in ch.calls] == [32, 128], "one widening round, x4"

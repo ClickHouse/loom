@@ -283,11 +283,13 @@ async def nearest_peer_rows(
     *,
     write_scope: tuple[str, ...],
     limit: int = PEER_LIMIT,
+    from_heads: bool = False,
 ) -> list[dict[str, Any]]:
     """A fact's nearest live peers of its type and of the write's scope key
     (`fact_scope.scope_key`), excluding its own key (a re-write is LWW by version, not a
     conflict), at most `limit` (default `PEER_LIMIT`), nearest first: the conflict gate's
-    peers and the value-update links'.
+    peers and the value-update links'. `from_heads`: stage B reads the Postgres heads
+    (`_peer_heads`) instead of `loom.memory`.
 
     Two statements instead of the `memory FINAL JOIN memory_embeddings FINAL` scan.
     Stage A ranks the namespace's vectors alone, in the shape the `Quantized` codec
@@ -312,7 +314,9 @@ async def nearest_peer_rows(
         cand = await ch.query_all(_peer_candidates_sql(k, in_scope), params={**params, "k": k})
         inside = [c for c in cand if float(c["dist"]) <= float(params["max_dist"])]
         live: dict[tuple[str, str, str, str], dict[str, Any]] = {}
-        if inside:
+        if inside and from_heads:
+            live = {_ident(r): r for r in await _peer_heads(params, inside)}
+        elif inside:
             rows = await ch.query_all(
                 _PEER_ROWS_SQL,
                 params={**params, "ids": [_ident(c) for c in inside]},
@@ -338,6 +342,45 @@ def _ident(r: dict[str, Any]) -> tuple[str, str, str, str]:
         str(r.get("session_id") or ""),
         str(r.get("memory_key") or ""),
     )
+
+
+async def _peer_heads(
+    params: Mapping[str, Any], candidates: list[dict[str, Any]]
+) -> list[dict[str, Any]]:
+    """Stage B from the Postgres heads: each candidate's live head that `_PEER_ROWS_SQL`
+    would keep (of the write's type, active or conflicted) and that has a search
+    document, as `peer_row` shapes it."""
+    from server.memory.store import pg_memory
+
+    org, ns = str(params["org"]), str(params["ns"])
+    heads = await pg_memory.heads_by_keys([(org, ns, *_ident(c)) for c in candidates])
+    return [
+        peer_row(h)
+        for h in heads.values()
+        if h.get("memory_type") == params["mt"]
+        and str(h.get("status") or "active") in ("active", "conflicted")
+        and pg_memory.embedded(h)
+    ]
+
+
+def peer_row(r: Mapping[str, Any]) -> dict[str, Any]:
+    """A head or a committed row in the shape `_PEER_ROWS_SQL` reads a peer in, its stage
+    and scope tags read from the row as the statement computes them; no `scope_tags`
+    when its tags were not read (`fact_scope.peers_for` then keeps it out)."""
+    tags = r.get("tags")
+    return {
+        "memory_id": str(r["memory_id"]),
+        "memory_key": r["memory_key"],
+        "value": r["value"],
+        "pinned": int(bool(r.get("pinned"))),
+        "agent": r["agent"],
+        "user_id": r["user_id"],
+        "session_id": r["session_id"],
+        "run_id": r.get("run_id") or "-",
+        "valid_at": r.get("valid_at"),
+        "undecided": memory_stage.row_stage(r) == "undecided",
+        **({} if tags is None else {"scope_tags": fact_scope.scope_tag_subset(tags)}),
+    }
 
 
 async def _peer_rows_joined(
@@ -430,15 +473,22 @@ async def _foreign_pinned_rows(
 
 
 async def _scoped_and_pinned_peers(
-    ch: Any, params: dict[str, Any], scope: ReadFilters | None, *, write_scope: tuple[str, ...]
+    ch: Any,
+    params: dict[str, Any],
+    scope: ReadFilters | None,
+    *,
+    write_scope: tuple[str, ...],
+    from_heads: bool = False,
 ) -> list[dict[str, Any]]:
     """The writer's nearest peers in `scope` and the pinned ones outside it, the two
     statements run together, both of the write's scope key: a write that names its user
-    under a namespace-wide token, the common adapter write, needs both."""
+    under a namespace-wide token, the common adapter write, needs both. `from_heads`: as
+    `nearest_peer_rows` takes it; the pinned statement joins the rows to their vectors,
+    so it reads ClickHouse either way."""
     if scope is None:
         return await _foreign_pinned_rows(ch, params, scope, write_scope=write_scope)
     rows, pinned = await asyncio.gather(
-        nearest_peer_rows(ch, params, scope, write_scope=write_scope),
+        nearest_peer_rows(ch, params, scope, write_scope=write_scope, from_heads=from_heads),
         _foreign_pinned_rows(ch, params, scope, write_scope=write_scope),
     )
     return rows + pinned
@@ -1316,11 +1366,14 @@ async def peer_rows(
     max_distance: float,
     user_id: str,
     write_scope: tuple[str, ...],
+    from_heads: bool = False,
 ) -> list[dict[str, Any]]:
     """The rows `check_on_commit` would read for this write, fetched by the caller so it
     can pass them back (`candidate_rows`) and add what commits next: the writer's peers
     in its scope (`_writer_scope`) and every pinned peer (a scope that does not resolve
-    sees only pinned ones), of the write's scope key, with their distances."""
+    sees only pinned ones), of the write's scope key, with their distances.
+    `from_heads`: the scoped peers' rows come from the Postgres heads
+    (`nearest_peer_rows`)."""
     ch = get_client()
     params: dict[str, Any] = {
         "org": org,
@@ -1332,7 +1385,7 @@ async def peer_rows(
         "dim": len(embedding),
     }
     return await _scoped_and_pinned_peers(
-        ch, params, _writer_scope(user_id), write_scope=write_scope
+        ch, params, _writer_scope(user_id), write_scope=write_scope, from_heads=from_heads
     )
 
 
