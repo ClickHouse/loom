@@ -73,8 +73,11 @@ export interface RunListOptions {
   q?: string;
   fields?: string[];
   memoryActivity?: "" | "with" | "without";
-  // A memory key: the list keeps the runs that were served it.
+  // A memory key, a document's source URI or a skill's name: the list keeps the runs that
+  // were served it.
   servedKey?: string;
+  // What `servedKey` names; a memory when absent.
+  servedKind?: RevisionRunsKind;
   signal?: AbortSignal;
 }
 
@@ -104,6 +107,13 @@ export function isPassRun(r: Pick<RunRow, "agent" | "run_id">): boolean {
 export const RUN_LIST_MAX_OFFSET = 100_000;
 // The longest search run.list takes (its `q` max_length): a longer one is cut, not a 422.
 export const RUN_LIST_MAX_Q = 200;
+// The longest request id run.reliance takes (its `request_id` max_length): a longer one is
+// cut, and reads as a request that never was, not a 422.
+export const REQUEST_ID_MAX = 128;
+// The longest key run.list takes (its `served_key` max_length); a longer one is a 422.
+export const RUN_LIST_MAX_SERVED_KEY = 2048;
+// The most revisions one run.revision_runs read lists (its `limit` le).
+export const REVISION_RUNS_MAX_LIMIT = 50;
 
 // A server a release behind ignores offset / order_by / q (named in its ignored_args)
 // and answers the newest first page without a total.
@@ -132,6 +142,9 @@ export async function listRunsPage(
       ...(opts.orderBy ? { order_by: opts.orderBy } : {}),
       ...(q ? { q } : {}),
       ...(opts.servedKey ? { served_key: opts.servedKey } : {}),
+      // A memory key is sent alone: the op's default kind, and the request a server that
+      // knows no kind reads.
+      ...(opts.servedKey && opts.servedKind && opts.servedKind !== "memory" ? { served_kind: opts.servedKind } : {}),
       ...(opts.fields ? { fields: opts.fields } : {}),
     },
     opts.signal,
@@ -180,7 +193,7 @@ export interface RunRelianceItem {
   // The namespace that holds the item: the run's, or one the read named. Absent from a
   // server a release behind, where every item is the run's.
   namespace?: string;
-  kind: string; // "memory" or "document"
+  kind: string; // "memory", "document" or "skill"
   key: string;
   state: string;
   // Highest version first; a revision held by its hash alone has no version. Versions are
@@ -231,6 +244,23 @@ export async function getRunAsServed(
     namespace: id.namespace,
     run_id: runId,
     include_content: true,
+  });
+}
+
+/** What the one request `requestId` was served in the namespace, at which revisions; with
+ *  `text`, the text each revision held then beside what each item says today. The read
+ *  names no run and no other namespace: the server refuses `namespaces` with a request. */
+export async function getRequestServed(
+  id: { org: string; namespace: string },
+  requestId: string,
+  text: boolean,
+): Promise<RunRelianceResponse> {
+  return post<RunRelianceResponse>("/v1/run.reliance", {
+    org: id.org,
+    namespace: id.namespace,
+    // Cut by characters (code points, as the server counts), never inside one.
+    request_id: Array.from(requestId.trim()).slice(0, REQUEST_ID_MAX).join(""),
+    ...(text ? { include_content: true } : {}),
   });
 }
 
@@ -321,19 +351,28 @@ export interface RevisionRunsResponse {
   reports_truncated?: boolean;
 }
 
-/** The revisions of one item that reads were served since `since`, with the runs that read
- *  each, from the run rows of the item's namespace and of `runNamespaces`. The server refuses
- *  the read (403) when the caller may not read one of them. */
+/** The revisions of one item that reads were served from `since` to `until` (now when
+ *  absent), at most `limit` of them, with the runs that read each, from the run rows of the
+ *  item's namespace and of `runNamespaces`. The item is named by its kind and key, or by
+ *  `reportId`, the problem report that is about it: the server refuses a kind or a key
+ *  beside a report. It refuses the read (403) when the caller may not read one of the
+ *  namespaces. */
 export async function getRevisionRuns(
   id: { org: string; namespace: string },
-  item: { kind: RevisionRunsKind; key: string; since: string; runNamespaces: readonly string[] },
+  item: ({ kind: RevisionRunsKind; key: string } | { reportId: string }) & {
+    since: string;
+    until?: string;
+    limit: number;
+    runNamespaces: readonly string[];
+  },
 ): Promise<RevisionRunsResponse> {
   return post<RevisionRunsResponse>("/v1/run.revision_runs", {
     org: id.org,
     namespace: id.namespace,
-    kind: item.kind,
-    key: item.key,
+    ...("reportId" in item ? { report_id: item.reportId } : { kind: item.kind, key: item.key }),
     since: item.since,
+    ...(item.until ? { until: item.until } : {}),
+    limit: item.limit,
     run_namespaces: item.runNamespaces,
   });
 }

@@ -119,6 +119,7 @@ async def _record(doc: DocumentRow, at: datetime, restored_version: int) -> None
 
 
 async def _restore(input: KnowledgeRestoreInput, call: _Call) -> KnowledgeRestoreOutput:
+    # not served: a restore writes rows back; it serves no text
     org, ns, uri = input.org, input.namespace, input.source_uri
     # Sequential from the first read: a restore right after the caller's delete must see it.
     # Under the Postgres authority the document's head answers for the delete instead.
@@ -143,6 +144,7 @@ async def _restore(input: KnowledgeRestoreInput, call: _Call) -> KnowledgeRestor
 async def _claimed(doc: DocumentRow, at: datetime, call: _Call) -> KnowledgeRestoreOutput:
     """The restore under the source's claim, from the re-read to the write back; `at` is
     the delete's time on the retired row."""
+    # not served: a restore writes rows back; it serves no text
     org, ns, uri = doc.org, doc.namespace, doc.source_uri
     # Under the Postgres authority a document whose keys it cannot store is refused (422)
     # before anything is brought back: its write-back and its undo would both be refused.
@@ -246,7 +248,9 @@ async def _write_back(
             await chunk_writes.reset_after_erasure(org, ns)
         return _answer(doc, restored=False, reason="not_restorable")
     # Only once the restore stands: one taken back leaves the delete's records in place.
-    ctx = WriteContext.stored(row, route="knowledge.restore", actor=writer_actor(), prior=doc)
+    ctx = WriteContext.stored(
+        row, route="knowledge.restore", actor=writer_actor(), prior=doc, inert_edges="revive"
+    )
     assert ctx.row is not None  # a stored write carries its row
     await document_effects.guarded(
         anchoring.revive(doc, ctx.row, actor=ctx.actor, at=naive_utc_now_ms()), ctx
@@ -276,6 +280,7 @@ async def _undo(
     """Take back what this call wrote and retire its ingestions again at the delete's time:
     its row deleted when an erasure may cover it, as the erasure deletes every row it
     reaches, else the newest row written back retired."""
+    # not served: a restore writes rows back; it serves no text
     org, ns, uri = doc.org, doc.namespace, doc.source_uri
     if erased:
         # Under the Postgres authority the restored head and any delivery of it go first,

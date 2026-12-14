@@ -32,13 +32,13 @@ async def dsn(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[str]:
         monkeypatch.setattr(settings, "storage_authority", "postgres")
         monkeypatch.setattr(settings, "cell", "")
         monkeypatch.setattr(settings, "org_host_suffix", "orgs.example.test")
-        org_connections._ROWS_CACHE.clear()
-        org_connections._INDEX._reset_for_tests(None, read_age_s=None, due_in_s=0)
+        org_connections._STORE.cache.clear()
+        org_connections._STORE.index._reset_for_tests(None, read_age_s=None, due_in_s=0)
         try:
             yield target
         finally:
-            org_connections._ROWS_CACHE.clear()
-            org_connections._INDEX._reset_for_tests(None, read_age_s=None, due_in_s=0)
+            org_connections._STORE.cache.clear()
+            org_connections._STORE.index._reset_for_tests(None, read_age_s=None, due_in_s=0)
             await pg.close_pool()
 
 

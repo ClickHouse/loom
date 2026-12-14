@@ -363,6 +363,8 @@ _NOT_A_FILTER = {
     "recent",
     "after",
     "brute_force",
+    "rows_after_fusion",  # when the lexical leg's rows are read; the vector leg reads its own
+    "include_hidden",  # widens the scope past what an index holds: scanned, as a filter is
 }
 _FILTERS: dict[str, Any] = {
     "tags": ["policy"],
@@ -395,14 +397,16 @@ def test_every_field_of_the_query_is_a_filter_or_named_as_none() -> None:
     [
         *(({name: value}, "filtered") for name, value in _FILTERS.items()),
         ({"brute_force": True}, "requested"),
+        ({"include_hidden": True}, "filtered"),
         ({"top_k": 126}, "page_size"),
     ],
 )
 async def test_a_request_the_index_cannot_answer_is_scanned(
     clock: ManualClock, over: dict[str, Any], reason: str
 ) -> None:
-    """A filter, a request for brute force and a page over 125 rows are answered by the
-    scan, with the reason and no note: that is how the method works."""
+    """A filter, a request for brute force, a read of hidden passages (which no index
+    holds) and a page over 125 rows are answered by the scan, with the reason and no
+    note: that is how the method works."""
     _hold(_state())
     ch = _CH(scan=[_scanned("doc://a", 0.4)])
 
@@ -708,10 +712,14 @@ def test_the_answer_carries_the_methods_and_the_skipped_namespaces(
     ch = _CH(candidates=[_candidate("doc://a", 0.1)], scan=[_scanned("doc://a", 0.1)])
     monkeypatch.setattr("server.core.ch.get_client", lambda: ch)
 
-    async def no_documents(*_: Any, **__: Any) -> None:
-        return None
+    async def no_documents(*_: Any, **__: Any) -> dict[Any, Any]:
+        return {}
+
+    async def no_marks(*_: Any, **__: Any) -> Any:
+        return handler.hit_marks.ServedPage({}, {})
 
     monkeypatch.setattr(handler.hit_documents, "fill", no_documents)
+    monkeypatch.setattr(handler.hit_marks, "read", no_marks)
     _hold(_state())
     asked = KnowledgeSearchInput(
         org=ORG, namespace="docs", query="deploys", namespace_scope="this", search_mode="semantic"

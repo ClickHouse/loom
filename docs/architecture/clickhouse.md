@@ -36,10 +36,10 @@ Retention is in [Partitioning and TTL](#partitioning-and-ttl).
 | Write-path state             | `memory_extraction_queue`, `memory_projection_failures`, `memory_drops`, `blacklist`, `blacklist_version`, `conflict_allowlist`, `learnings_queue`, `consolidation_runs`, `memory_ask_precedents`                                                                                                      | Deferred extraction, fail-open projections, `blacklist.*`, `conflicts.resolve`, `memory.consolidate`, `memory.ask`                             |
 | Knowledge                    | `documents`, `document_blobs` (uploaded originals), `chunks`, `chunk_supersessions`, `chunk_term_freq`, `chunk_terms` (the postings), `chunk_vectors` (the index table)                                                                                                                                | `knowledge.add`; `chunk_term_freq_mv`, `chunk_context_term_freq_mv`, `chunk_terms_mv`                                                          |
 | Conversations                | `conversations`, `conversation_threads`, `conversation_embeddings`                                                                                                                                                                                                                                     | `conversation.*`; `conversation_titler`                                                                                                        |
-| Entity graph                 | `entity_edges`, `entity_degree`, `entity_triples`, `entity_edge_memories`, `entity_edge_rows`, `entity_triple_memories`, `entity_triple_rows`, `entity_type_rows`, `entity_vectors`, `entity_summaries`, `entity_canonical_map`, `entity_communities`, `operator_edges`                                | The `memory.set` after-write projection, `entity_extractor`, `entity_communities`; `entity_degree_mv`                                          |
+| Entity graph                 | `entity_edges`, `entity_degree`, `entity_triples`, `entity_edge_memories`, `entity_edge_rows`, `entity_triple_memories`, `entity_triple_rows`, `entity_type_rows`, `entity_vectors`, `entity_summaries`, `entity_canonical_map`, `entity_decisions`, `entity_communities`, `operator_edges`            | The `memory.set` after-write projection, `entity_extractor`, `entity_communities`; `entity_degree_mv`                                          |
 | Code index                   | `code_files`, `code_chunks`, `code_symbols`, `code_edges`, `code_pr_history` and the other `code_*` tables                                                                                                                                                                                             | `code_ingest`, the `code_scip_*` workers, `code_pr_history`, `code_embed_recovery`, `code_summary`, `code_graph_stats`                         |
 | Tracker                      | `qa_sources`, `qa_item_embeddings`, `qa_link_candidates`, `qa_test_daily`, `qa_rollup_days`, `qa_fail_hours`                                                                                                                                                                                           | `tracker.source.add`, `tracker_embed`, `tracker_links`, `tracker_test_daily`                                                                   |
-| Runs, tasks, briefs          | `agent_runs`, `agent_turn_usage`, `session_outcomes_by_user`, `procedure_runs`, `tasks`, `task_events`, `task_leases`, `agent_run_claims`, `task_inboxes`, `session_briefs`, `context_blobs` and neighbours                                                                                            | `run.*`, `task.*` / `inbox.*`, `session.brief_*`, `context.offload`, `reflection_distill`                                                      |
+| Runs, tasks, briefs          | `agent_runs`, `run_state`, `agent_turn_usage`, `session_outcomes_by_user`, `procedure_runs`, `tasks`, `task_events`, `task_leases`, `agent_run_claims`, `task_inboxes`, `session_briefs`, `context_blobs` and neighbours                                                                               | `run.*`, `task.*` / `inbox.*`, `session.brief_*`, `context.offload`, `reflection_distill`                                                      |
 | Namespaces, auth, governance | `namespaces`, `namespace_grants`, `namespace_policies`, `namespace_types`, `namespace_snapshots`, `namespace_calibration_*`, `service_accounts`, `user_state`, `revoked_tokens`, `signing_keys`, `auth_attempts`, `runtime_overrides`, `oauth_state`, `idempotency`, `policy_decisions` and neighbours | `namespace.*`, `grants.*`, sign-up and claim flows, `recalibration`, the idempotency cache                                                     |
 | Telemetry, audit, cost       | `events`, `agent_events`, `agent_cost_rollup_daily`, `audit_log`, `audit_checkpoints`, `search_trace_log`, `memory_exposures`, `read_receipts`, `memory_usage_events`, `memory_usage_totals`, `memory_served_daily`, `code_search_trace`, `worker_status` and neighbours                               | The events stream, the op ledger, `observability/audit.py`, `audit_verifier`, the supervisor                                                   |
 | Service levels               | `loom_telemetry.sli_minute` (its own database: telemetry Loom derives from its tables lives outside `loom`)                                                                                                                                                                                            | `sli_minute_refresh`, once a minute over the `agent_events` request rows with an SLO class                                                     |
@@ -70,7 +70,7 @@ the catalog entry of an object in an S3-compatible bucket, which holds the bytes
 keys (`signing_keys`), admin runtime overrides of rate limits, latency budgets and live
 settings (`runtime_overrides`), sign-in attempt counts (`auth_attempts`), graph-walk
 marks (`graph_projections`: the projections in flight and each namespace's last graph
-write, kept in Postgres beside it under the Postgres authority), each namespace's last
+write, kept in Postgres instead under the Postgres authority), each namespace's last
 write (`namespace_write_keys`) and the supervisor lease are in ClickHouse too, so a new
 Loom pointed at this ClickHouse (and its Postgres, under the Postgres memory authority),
 and the document bucket while rows name objects in it, gets every feature back. On the
@@ -434,8 +434,8 @@ sort key. Every reader of `loom.chunks` takes the test from
 
   ```sql
   doc_superseded_at IS NULL
-  AND (org, namespace, embedding_model, source_uri, doc_version) NOT IN (
-    SELECT org, namespace, embedding_model, source_uri, doc_version
+  AND (namespace, source_uri, doc_version) NOT IN (
+    SELECT namespace, source_uri, doc_version
     FROM loom.chunk_supersessions
     WHERE org = {org:String} AND namespace IN {nss:Array(String)}
       AND embedding_model = {model:String})
@@ -452,11 +452,32 @@ sort key. Every reader of `loom.chunks` takes the test from
   `server/wiring.py`) reads the chunks of the candidate namespaces of one slice of an
   org's memory keys a step.
 
-- **Unscoped**, `LIVE_CHUNK_SQL_ALL`: the subquery reads every retired ingestion. Two
-  statements use it, each of which reads many namespaces at once: the erasure census
-  (`server/erasure/store/census.py`) and the orphan-graph statement of the erasure health
-  check (`server/erasure/store/health.py`). `tests/unit/test_live_chunk_scope.py` fails
-  when another module of the server uses it.
+  The tuple compares the columns of the ingestion key that the scope leaves free.
+  ClickHouse hashes the tuple for every chunk the statement reads, and a column that
+  the statement's own `WHERE` and the subquery's hold to the same bound value is equal
+  on both sides, so it is left out:
+
+  | Scope of the statement          | Tuple                                                   | Readers                                                                   |
+  | ------------------------------- | ------------------------------------------------------- | ------------------------------------------------------------------------- |
+  | One namespace, one model        | `(source_uri, doc_version)`                             | A search at a past time, the vector index build, a document's chunks      |
+  | Several namespaces, one model   | `(namespace, source_uri, doc_version)`                  | The search legs, the lexical statistics, the postings report              |
+  | One namespace, every model      | `(embedding_model, source_uri, doc_version)`            | `knowledge.inspect`, `knowledge.restore`, the counts, the retiring writes |
+  | Several namespaces, every model | `(namespace, embedding_model, source_uri, doc_version)` | `knowledge.list`, the integrity census                                    |
+
+  A statement names several namespaces when it binds them as a list or computes them,
+  whatever the list holds. A read at a past time (`live_chunk_at_sql`) follows the same
+  rule; one that names its documents narrows the subquery by address and still compares
+  the address. `tests/unit/test_live_chunk_scope.py` examines the statements of the
+  request paths it drives and those of the index build, the postings report and the
+  integrity census, and fails when one of them leaves out a column that its chunk read
+  and its subquery do not hold to one value. It examines no other statement: a new
+  reader of live chunks is added to it.
+
+- **Unscoped**, `LIVE_CHUNK_SQL_ALL`: the tuple is the whole key and the subquery reads
+  every retired ingestion. One statement uses it, which reads every namespace at once:
+  the orphan-graph statement of the erasure health check
+  (`server/erasure/store/health.py`). `tests/unit/test_live_chunk_scope.py` fails when
+  another module of the server uses it.
 
 ## Partitioning and TTL
 
@@ -478,6 +499,21 @@ with 100.
 `chunk_vectors` is partitioned by `(org, namespace, embedding_model)`, so a part holds one
 namespace's vectors of one model, and an erasure removes a namespace by `DROP PARTITION`
 ([where there is a vector index](#where-there-is-a-vector-index-and-why-not-elsewhere)).
+
+**Under the Postgres authority** the runner creates the three memory tables (`memory`,
+`memory_versions`, `memory_embeddings`) and every tenant-partitioned table but the index
+tables with no partition key: it drops the `PARTITION BY` line of their `CREATE TABLE`
+(`server/core/schema/partition_layout.py`). Each process publishes its commits to the
+memory tables in batched inserts ([publication](storage-authority.md#publication)), and an
+update keeps its key's `created_at`, so a monthly table takes a part for every month a
+batch touches. A partition per org or namespace holds parts no merge joins with another
+tenant's, and an org's erasure mutation walks every partition. Reads select their rows by
+the sort key, which leads with `(org, namespace)`, and `FINAL` merges a key's rows across
+partitions either way. Each of these statements is `CREATE TABLE IF NOT EXISTS`, so only
+a database that lacks the table runs it: a deployment that already has the tables keeps
+their partitions, and no migration rebuilds them (`tests/unit/test_partition_layout.py`).
+Under the ClickHouse authority, on a server or on chDB, the tables keep the partitions
+`schemas/schema.sql` shows.
 
 **No table deletes memory content by default.** Facts, embeddings, documents, chunks,
 conversations and the graph have no TTL. They leave only by an explicit delete, a
@@ -504,6 +540,8 @@ with `LOOM_TIERING_<TABLE>_WARM_DAYS` plus `LOOM_TIERING_WARM_VOLUME_NAME`. Per-
 (`server/storage/retention_overrides.py`), and every row records its own
 ([retention stamps](#retention-stamps)). Audit deletion uses only its dedicated
 `LOOM_RETENTION_AUDIT_LOG_DAYS`; namespace `warm_days` can still tier audit rows.
+A warm tier moves a part once every row in it is past the window, so on the unpartitioned
+memory tables of a Postgres-mode deployment, whose merged parts mix ages, it moves few.
 The memory window reaches `memory_versions` too, as `created_at + N days` with no warm
 tier, so a key's version history leaves with the key
 ([retention and erasure](../features/memory/retention-and-erasure.md#configured-retention)).
@@ -831,7 +869,16 @@ that is a bare distance call. `ORDER BY 1 - cosineDistance(…) DESC`, a second 
 `LIMIT n BY`, a window function or a `JOIN` fall back to a full scan silently. Vector
 queries order by a bare distance alias and compute similarity in Python. The chunk leg
 reads candidates with no `FINAL` or `JOIN`, then looks them up by primary key under
-`FINAL`. `tests/unit/test_vector_search_query_shape.py` guards the shape. A
+`FINAL`. The entity and date anchor pool has two statements. Read exact, it is one
+read whose sort is the distance and then the row order, with one LIMIT, so rows that hold
+one value are taken in row order and the sort keeps no more rows than the pool has. A
+second sort key is not a shape the codes serve, so codes first an inner read ranks by the
+distance alone and the outer read puts the rows it took in row order where they tie. That
+pool holds the rows the codes kept, as on every codes-first read: of rows that hold one
+value any number can be missing, wherever they rank. A replica that rejects the codes
+flag gets that statement again without it, and that read takes its tied rows in no row
+order either.
+`tests/unit/test_vector_search_query_shape.py` guards the shape. A
 `knowledge.search` ordered by date (`order: "recent"`) therefore runs no vector leg: its
 one statement sorts the lexical matches by `dated_at` with `LIMIT 1 BY` the document
 version, over the two lower-case text columns, the chunk keys and `dated_at`. ClickHouse
@@ -1750,7 +1797,9 @@ rankings hold the same candidates. A query token longer than 128 bytes has no po
 and both rankings drop it. Retired versions are left out by
 `version_id NOT IN (SELECT version_id FROM chunk_supersessions …)` over the namespaces'
 retirements under the request's model, 8 bytes a retired version. `shared_only` is the
-posting's `shared` flag. Any other filter of the request (tags, a source prefix, dates,
+posting's `shared` flag, and a search without `include_hidden` reads only postings whose
+`hidden` flag is 0, so a chunk whose text the original hid takes no place of the ranked
+ids. Any other filter of the request (tags, a source prefix, dates,
 a source whose copies are withheld) is a key set inside the statement:
 `(version_id, chunk_idx) IN (SELECT sipHash64(namespace, source_uri, doc_version),
 chunk_idx FROM chunks WHERE …)` under the request's whole scope, which reads the key
@@ -1815,6 +1864,64 @@ adds statements and leaves the window open for a faster row read. A page whose r
 ran before a replacement's postings and whose row read ran after the retirement holds no
 passage of that document.
 
+**A hybrid search reads rows after fusion.** In hybrid mode each leg returns
+`max(3 × page, 20)` hits and fusion keeps a page of them, so the lexical leg of a hybrid
+search (`rows_after_fusion` on the legs' query) sends no row read. Its hits are keys
+and scores in the leg's order:
+
+- A key whose score no other ranked key has is ordered by the score, and no column of
+  it is read. Keys that share a score are ordered by distance: one read at their keys
+  selects `cosineDistance(embedding, query)` and no text, for the groups inside the list
+  and for a group the cut splits inside the ranked rows (case 2). A group ordered by its
+  own statement (case 3) keeps the distances that statement returned.
+- A namespace ranked from its postings still asks `chunks` which ranked keys the
+  request's scope holds, by a read at the keys that selects no vector and no text.
+
+Fusion scores by rank and orders by `(score DESC, distance, key)`
+(`search.fuse_rrf`). A lexical hit that another leg returned takes that leg's row; one
+no other leg returned stays without a row. When the page's cut falls inside a group of
+equal fused scores, the distances its hits lack are read at their keys, alone. The
+[serving check](storage-authority.md#knowledge-search) then judges the page, so a hit
+it leaves out is never read. Last, the hit columns of the page's remaining lexical hits
+are read at their keys, 64 a statement, under the request's whole scope and filters
+(`LegPools.read` in `server/knowledge/app/search_legs.py`): the stored text is read
+only for hits of the page, and a vector at most once a hit. The serving check judges
+the page again once the rows hold their revisions. A hit whose row that read does not
+return, or that the check then leaves out, gives its place to the next fused hit, which
+the check judges before its row is read. The read runs three rounds at most, each one
+read of rows and one judgement; a hit whose row is still unread after them leaves the
+page, which is served short. A search of the lexical leg alone reads its
+page's rows as described above. So does the lexical leg of a hybrid search over a
+namespace with assigned sources: that search ranks its pools again beside the sources'
+copies, by the distance of every pooled hit (`source_ranking.rank`).
+
+**The exact-key leg** takes the same three steps over its own statements
+(`lexical_leg.keys_page`). Its score is the number of the query's keys a chunk holds:
+
+- The ranking keeps the chunks under the request's filters whose `keys` hold one of the
+  query's (`hasAny`, which the `keys` bloom index prunes by granule) and returns the
+  first `2 × top_k` keys by `length(arrayIntersect(keys, query keys))`, then key, one
+  row a key. It reads `keys`, the key columns and the columns the request filters on:
+  no vector and no text.
+- The row read fetches the hit's columns, the exact distance and the keys matched at the
+  page's keys, as above.
+- The page rule is the one above, with that count in place of the score bits. In
+  case 3 one statement keeps the chunks that hold exactly the group's count and orders
+  them by the bare distance, with `LIMIT` the places the group fills. Its short list
+  is 10 rows for each row of the leg's page, whatever part of the page the group
+  fills, at least the codes-first read's own floor and at most 1,000 rows for each
+  place the group fills, which is ClickHouse's largest multiplier: on 5,000 chunks of
+  one key with vectors of 3,072 dimensions around five centres, the default
+  multiplier of 3 kept 0.84 of the nearest 20, 6 kept 0.95 and 10 kept every one
+  (`tests/integration/test_keys_leg_ch.py`).
+
+A search sends one ranking and at most one group statement for the leg, whatever the
+number of query keys. Each of its pages adds one to `loom.knowledge.keys_tie_group`
+under the same `resolution`, and the answer names `keys` in `tie_shortlisted_legs` when
+the leg's group was ordered through the short list. The leg's hits carry their rows in
+a hybrid search too: most of its chunks tie on the count, and the distance that orders
+them is read with the row.
+
 **Two rankings.** The text ranking is the read of a namespace whose postings are not
 complete: one that holds chunks stored before the table until the fill has written
 their postings, and one that was reset. It can be removed once no namespace is searched
@@ -1832,7 +1939,8 @@ list's, writes one _term row_ for each distinct word of 3 to 128 bytes of its co
 and text, split and lower-cased as the ranking splits them
 (`splitByNonAlpha(lowerUTF8(…))`), and one _chunk row_ whose `term` is `''`. A term row
 carries the word's count in the chunk (`term_count`), the chunk's length in words of
-any length (`doc_len`) and `shared`, 1 when the chunk's `user_id` is `-`. The chunk row
+any length (`doc_len`), `shared`, 1 when the chunk's `user_id` is `-`, and the chunk's
+`hidden` ([hidden text](living-documents.md#exclusion)). The chunk row
 carries the chunk's `source_uri`, `doc_version` and `user_id`, which are empty on a
 term row. It maps a posting's id back to the chunk's key, lets a user erasure find a
 user's postings without `chunks`, and says that the chunk's postings exist. The columns
@@ -2254,7 +2362,9 @@ bundle and older versions.
   serves to the totals by id. That table holds one row per `(agent, user_id, memory_key)`:
   of a key one writer holds in two sessions, only the memory the fold wrote last takes the
   folded totals. The other keeps its own row's counters, its write's values, so the stack's
-  recent section leaves it out and the score list ranks it at its write's counts.
+  recent section leaves it out and the score list ranks it at its write's counts. Under the
+  Postgres authority the score list serves its heads' counter rows, which the same fold
+  writes by memory, and orders its page by them.
 
   A row's counters are those of its last write, so a full-version insert cannot undo a
   fold, and there is nothing to repair. The usage events remain authoritative; the
@@ -2374,15 +2484,15 @@ bundle and older versions.
   graph write raises the namespace's write key with a version-checked UPDATE, one in
   flight per namespace per process. All are Keeper key operations. On a server without a
   Keeper the table is a MergeTree and every begin, end and write is a row under a 1-day
-  TTL. Under the Postgres authority each begin, end and write also goes to Postgres
-  (`loom.graph_inflight`, `loom.graph_writes`) and a walk reads both stores, while a
-  build that knows only this table may serve beside it
+  TTL. Under the Postgres authority each begin, end and write goes to Postgres
+  (`loom.graph_inflight`, `loom.graph_writes`) instead, and a walk reads Postgres alone
   ([rolling upgrades](rolling-upgrades.md), rule 246).
 - **Dead lease and slot keys.** The leader's hourly `keeper_sweep` worker deletes the
   `loom._migration_lock` keys (leases and claims) an hour past their expiry and the
   `loom.graph_projections` slot keys a day old: keys whose holder died before its own
-  delete. One strict-mode Keeper delete per table; a key written meanwhile fails it and
-  the next sweep retries.
+  delete. One strict-mode Keeper delete per table; a key written meanwhile fails it and the
+  next sweep retries. In Postgres mode the same pass deletes the `loom.leases` rows an hour
+  past their expiry ([leases](storage-layout.md#leases)).
 - **Cell probe nonce.** `loom cell prepare` writes a nonce under the `cell-probe` key
   of `loom._migration_lock` for the router to read back through the cell's probe
   listener, then drops that key while it still holds that nonce, as a lease is released:

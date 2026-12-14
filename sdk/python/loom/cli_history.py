@@ -1,8 +1,10 @@
-"""`loom history get`, `list`, `search`, `changes`, `versions`, `coverage`, `run` and
-`amend`: read what one memory key, or a whole namespace, held at another time, search
-it as it was, what changed between two times, the revisions of one key, what a read
-at another time can answer for, and what a run was served; and correct what a key
-says about a past period.
+"""`loom history get`, `list`, `search`, `changes`, `versions`, `coverage`, `run`,
+`revisions`, `compare`, `amend` and `restore`: read what one memory key, or a whole
+namespace, held at another time, search it as it was, what changed between two times,
+the revisions of one key, what a read at another time can answer for, what a run was
+served, and the revisions of one item that reads were served, with two of them compared
+by their runs; correct what a key says about a past period; and write an earlier
+version of a key back.
 
   loom history get deploy_window --namespace team --known-as-of 2030-01-01T09:00:00Z
   loom history get deploy_window --namespace team --as-of 2029-06-01
@@ -22,6 +24,7 @@ says about a past period.
   loom history versions deploy_window --namespace team --since 2030-01-01
   loom history versions deploy_window --namespace team --diff 1893456000000000000 \
       1893542400000000000
+  loom history restore deploy_window --namespace team --version 1893456000000000000
   loom history coverage --namespace team --known-as-of 2030-01-01T09:00:00Z
   loom history coverage --namespace team --since 2029-12-01 --fail-incomplete
   loom history amend oncall_owner --namespace team --from 2030-01-05 --to 2030-01-15 \
@@ -29,6 +32,9 @@ says about a past period.
   loom history run 7c1f0a9e --namespace team --content
   loom history run --request-id 01JAZ9 --namespace team --json --fail-incomplete
   loom history run --served-key deploy_window --namespace team
+  loom history run 7c1f0a9e --namespace team --also-namespace alice-home
+  loom history revisions deploy_window --namespace team
+  loom history compare deploy_window 1893488400000000000 1893574800000000000 --namespace team
 
 `--known-as-of` is a record time: the answer is what a read at that instant would have
 returned. `--as-of` is a world time: the answer is what memory says held on that date.
@@ -109,10 +115,16 @@ agent's, user's and session's keys the token may read; `--agent`, `--user-id` an
 
 `loom history versions` lists the revisions of one key, newest first, with
 `memory.history`: one line a revision (its version, when it was recorded, who wrote it,
-its status, the record-time period it stood for and, for a rejected revision, the
+its status, the world-time period it holds for with where its start came from,
+`amended` for a correction of a past period, when and why it was redacted, why its text
+is withheld, the record-time period it stood for and, for a rejected revision, the
 reason given). `--since` and `--until` keep the revisions recorded in that period.
 `--diff A B` reads the two versions with `memory.get`, prints who wrote each and when,
 and a unified diff of the two texts, or says which side is redacted or withheld.
+
+`loom history restore` writes an earlier version of a key back as a new version, with
+`memory.update_by_id`. It prints what it would do and sends nothing until `--apply`:
+`loom history restore --help` describes it.
 
 `loom history coverage` says what a read of the namespace at another time can answer
 for, with `namespace.history_coverage`, and reads no content: one line a kind of
@@ -145,6 +157,15 @@ says now when that differs; a revision that is not retained, removed or withheld
 and prints no text. `--key` keeps the items with that key and may be repeated.
 `--served-key KEY` lists the runs that were served one item instead, with `run.list`: a
 memory key, or with `--kind` a document's source URI or a skill's name.
+`--also-namespace NS` also lists what the run was served from another namespace you can
+read, and may be repeated (`@me` is the end user's personal collection): an item another
+namespace holds is marked `in NS` after its state. It goes with RUN_ID alone, not with
+`--request-id`, `--served-key` or `--content`, and the command exits 1 when the server
+did not read the namespaces.
+
+`loom history revisions` lists the revisions of one item that reads were served, with
+the runs that read each, and `loom history compare` compares two of them by their runs:
+`loom history revisions --help` describes both.
 
 Exit 0 when the server answered for the time asked, whatever the verdict. Exit 1 when
 the server refuses the call, its answer carries no coverage, or it names a bound in
@@ -171,7 +192,10 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 from typing import Any
 
+from loom import cli_history_restore, cli_history_served
 from loom.cli_curator import _line, _session, _session_options
+from loom.cli_output import notes
+from loom.cli_runs import status_text
 from loom.cli_skill import _text
 from loom.errors import PastTimeNotAnswered
 
@@ -317,6 +341,8 @@ def add_parser(sub: Any) -> None:
     _add_document(actions)
     _add_amend(actions)
     _add_run(actions)
+    cli_history_restore.add_restore(actions)
+    cli_history_served.add_parsers(actions)
 
 
 def _add_search(actions: Any) -> None:
@@ -459,6 +485,15 @@ def _add_run(actions: Any) -> None:
     )
     run.add_argument(
         "--key", action="append", default=[], metavar="KEY", help="only this item; repeatable"
+    )
+    run.add_argument(
+        "--also-namespace",
+        dest="also_namespace",
+        action="append",
+        default=[],
+        metavar="NS",
+        help="also list what the run was served from this namespace; repeatable, "
+        "@me is the end user's personal collection",
     )
     run.add_argument(
         "--served-key", metavar="KEY", help="list the runs that were served this item instead"
@@ -913,6 +948,14 @@ def run_search(args: argparse.Namespace, base_url: str | None) -> int:
     return 0
 
 
+def _print_notes(answer: Mapping[str, Any]) -> None:
+    """After a command's text, on standard error: what the server did not apply and
+    what the answer is missing. A script reads the text alone."""
+    sys.stdout.flush()
+    for note in notes(answer):
+        print(note, file=sys.stderr)
+
+
 def _not_answered(action: str, fail_incomplete: bool) -> int:
     print(
         f"loom history {action}: the server's answer carries no coverage, so it is not an "
@@ -1063,9 +1106,10 @@ class _NotRead(Exception):
 
 
 def _ignored(answer: Mapping[str, Any], sent: Mapping[str, Any]) -> None:
-    """Refuse an answer that names a bound or a filter the request sent in
-    `ignored_args`: the server read something wider than what was asked."""
-    names = ("since", "until", "cursor", "kinds", "agent", "user_id", "session_id")
+    """Refuse an answer that names a bound, a filter or a list of namespaces the
+    request sent in `ignored_args`: the server read something other than what was
+    asked."""
+    names = ("since", "until", "cursor", "kinds", "agent", "user_id", "session_id", "namespaces")
     ignored = [f for f in names if f in sent and f in (answer.get("ignored_args") or ())]
     if ignored:
         raise _NotRead(
@@ -1168,8 +1212,9 @@ def versions_request(args: argparse.Namespace) -> dict[str, Any]:
 
 def render_version(row: Mapping[str, Any]) -> str:
     """One revision on one line: its version, when it was recorded, who wrote it, its
-    status, the record-time period it stood for and, where the server answers one, why
-    it was rejected."""
+    status, the marks it has (its world-time period, an amended period, a redaction,
+    withheld text), the record-time period it stood for and, where the server answers
+    one, why it was rejected."""
     held = row.get("held_for") or {}
     period = f"held {_line(held.get('start') or '')} to {_line(held.get('end') or 'now')}"
     status = "deleted" if row.get("tombstoned_at") else row.get("status") or ""
@@ -1180,6 +1225,7 @@ def render_version(row: Mapping[str, Any]) -> str:
             *(_line(p) for p in parts),
             _line(row.get("actor") or "-"),
             _line(status),
+            *cli_history_restore.version_marks(row),
             period,
             # Named: a delete of a rejected key copies the reason onto its own line.
             *([f"rejection reason: {_line(reason)}"] if reason else []),
@@ -1253,6 +1299,7 @@ def run_versions(args: argparse.Namespace, base_url: str | None) -> int:
             print(render_version(row))
         if answer.get("next_cursor"):
             print(f"more: --cursor {answer['next_cursor']}")
+        _print_notes(answer)
     return 0
 
 
@@ -1494,9 +1541,10 @@ _MATCH_WORDS = {
 }
 
 
-def render_run(answer: Mapping[str, Any], *, content: bool) -> str:
+def render_run(answer: Mapping[str, Any], *, content: bool, namespace: str = "") -> str:
     """What a run was served: one line an item, with `content` each revision's match,
-    what happened since and its text, then the coverage sentence."""
+    what happened since and its text, then the coverage sentence. An item that a
+    namespace other than `namespace`, the run's, holds says which."""
     if not answer.get("found"):
         return _sentence_last(answer, ["no run or request with this id in the namespace"])
     lines: list[str] = []
@@ -1510,6 +1558,8 @@ def render_run(answer: Mapping[str, Any], *, content: bool) -> str:
             for r in revisions
         )
         head = f"{item['kind']}  {item['key']}  {item['state']}"
+        if item.get("namespace") and item["namespace"] != namespace:
+            head += f"  in {_line(item['namespace'])}"
         if item.get("reported_version"):
             head += f"  reported version {item['reported_version']}"
         if versions:
@@ -1558,7 +1608,7 @@ def render_served_runs(answer: Mapping[str, Any]) -> str:
     """The runs an item was served to: one line a run, how many more the answer does
     not list, then the coverage sentence."""
     lines = [
-        f"{run['run_id']}  {run.get('status') or ''}  {run.get('started_at') or ''}  "
+        f"{run['run_id']}  {status_text(run)}  {run.get('started_at') or ''}  "
         f"{_line(str(run.get('goal') or ''))}"
         for run in answer.get("runs") or []
     ]
@@ -1577,10 +1627,15 @@ async def _read_run(args: argparse.Namespace, base_url: str | None) -> dict[str,
             return listed
         answer: dict[str, Any] = await agent.run.reliance(
             args.run_id,
+            namespaces=args.also_namespace,
             request_id=args.request_id,
             include_content=args.content,
             keys=args.key,
         )
+        if args.also_namespace:
+            # A list made without the namespaces named holds the run's own alone, and
+            # nothing in it says so.
+            _ignored(answer, {"namespaces": args.also_namespace})
         return answer
 
 
@@ -1602,17 +1657,33 @@ def run_run(args: argparse.Namespace, base_url: str | None) -> int:
             file=sys.stderr,
         )
         return 2
+    if args.also_namespace and (args.request_id or args.served_key or args.content):
+        # The op refuses the first and the last, and `run.list` has no such field.
+        print(
+            "loom history run: --also-namespace goes with RUN_ID alone, not with "
+            "--request-id, --served-key or --content",
+            file=sys.stderr,
+        )
+        return 2
     try:
         answer = asyncio.run(_read_run(args, base_url))
     except PastTimeNotAnswered:
         return _not_answered("run", args.fail_incomplete)
+    except _NotRead as e:
+        print(f"loom history run: {e}", file=sys.stderr)
+        return 1
     coverage = answer.get("coverage")
     if args.json:
         print(json.dumps(answer, indent=2, default=str))
     elif args.served_key:
         print(render_served_runs(answer))
     else:
-        print(render_run(answer, content=args.content).rstrip("\n"))
+        # The run's namespace as the server resolved it: `--namespace @me` is an alias,
+        # and an item carries the name it stands for.
+        held = (coverage or {}).get("namespace") or args.namespace
+        print(render_run(answer, content=args.content, namespace=held).rstrip("\n"))
+    if not args.json:
+        _print_notes(answer)
     if coverage is None:
         # Only a run id alone gets here: the client refuses an answer with no block to
         # every other call. A server one release behind answers it with the whole list.
@@ -1646,6 +1717,10 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
         return run_amend(args, base_url)
     if args.action == "run":
         return run_run(args, base_url)
+    if args.action == "restore":
+        return cli_history_restore.run_restore(args, base_url)
+    if args.action in cli_history_served.ACTIONS:
+        return cli_history_served.run(args, base_url)
     if args.skill or args.guide:
         return run_kind(args, base_url)
     if not args.key:
@@ -1669,6 +1744,8 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
     except PastTimeNotAnswered:
         return _not_answered("get", args.fail_incomplete)
     print(json.dumps(answer, indent=2, default=str) if args.json else render(answer))
+    if not args.json:
+        _print_notes(answer)
     if args.fail_incomplete and not answer["coverage"].get("complete"):
         return 3
     return 0

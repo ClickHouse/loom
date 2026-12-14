@@ -15,6 +15,7 @@ from __future__ import annotations
 import difflib
 import posixpath
 import re
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Literal
 
@@ -67,10 +68,14 @@ CLAUDE_FILES = ("CLAUDE.md", ".claude/CLAUDE.md")
 AGENTS_FILES = ("AGENTS.md", ".claude/AGENTS.md")
 CODEX_OVERRIDE = "AGENTS.override.md"
 
-# A file Claude Code or Codex loads from the repository by itself.
-_LOADED = re.compile(
-    r"^(?:(?:[^/]+/)*(?:AGENTS|CLAUDE|AGENTS\.override)\.md|\.claude/rules/.+\.md)$"
-)
+# The repository files each coding-agent client loads by itself
+# (tests/fixtures/host_loaded_paths.json holds the cases the plugins' copy also passes).
+HOST_LOADED: Mapping[str, re.Pattern[str]] = {
+    "claude-code": re.compile(
+        r"^(?:(?:[^/]+/)*(?:CLAUDE|CLAUDE\.local)\.md|\.claude/rules/.+\.md)$"
+    ),
+    "codex": re.compile(r"^(?:[^/]+/)*(?:AGENTS|AGENTS\.override)\.md$"),
+}
 MARKER_RE = re.compile(r"<!-- loom:([0-9a-f]{12})\.([0-9a-f]{8}) -->")
 _MARKER_AT_END = re.compile(r"<!-- loom:([0-9a-f]{12})\.([0-9a-f]{8}) -->\s*$")
 _FENCE = re.compile(r"^(`{3,}|~{3,})")
@@ -105,13 +110,23 @@ def parse_marker(marker: str) -> tuple[str, str]:
     return id_part, sha_part
 
 
+def host_loads(client: str, path: str) -> bool:
+    """Whether `client` (`claude-code`, `codex`) loads `path`, a path from the repository
+    root, by itself; for any other value (an unknown client) whether either does.
+    `claude-code` loads CLAUDE.md and CLAUDE.local.md at any depth (.claude/CLAUDE.md
+    included) and .claude/rules/**/*.md; `codex` loads AGENTS.md and AGENTS.override.md
+    at any depth."""
+    known = HOST_LOADED.get(client)
+    patterns = [known] if known is not None else list(HOST_LOADED.values())
+    return any(p.match(path) for p in patterns)
+
+
 def loaded_path(path: str) -> bool:
-    """A file Claude Code or Codex loads from the repository by itself: AGENTS.md, CLAUDE.md
-    or AGENTS.override.md at any depth (.claude/CLAUDE.md included), and .claude/rules/**/*.md.
-    A reviewer may move a line into any of them and tracking follows the marker. Which client
-    loads the file is the marker's `loaded_by`, which only the plugin can work out from the
-    tree."""
-    return bool(_LOADED.match(path))
+    """A file Claude Code or Codex loads from the repository by itself (`host_loads` of an
+    unknown client). A reviewer may move a line into any of them and tracking follows the
+    marker. Which client loads the file is the marker's `loaded_by`, which only the plugin
+    can work out from the tree."""
+    return host_loads("", path)
 
 
 # ---- the document
@@ -182,15 +197,17 @@ def _blocked(lines: list[str]) -> tuple[set[int], set[int], list[tuple[int, int]
     inside a generated block, from its header line through its end marker; and each setup
     or generated block's [start, end) span. A comment block starts at a line that begins
     with `<!--` and does not close it, and runs through the next line holding `-->`: Claude
-    Code strips such a block, so none of its lines is read. A generated block's lines are
-    read, its fences and comment blocks as anywhere else, but `loom instructions sync`
-    rewrites them from their source and reports any other edit. An unterminated block or
-    fence runs to the end of the file: Loom never edits a block it did not see closed."""
+    Code strips such a block, so none of its lines is read. A block's marker line ends a
+    comment block left open above it, as the marker's `-->` does for the client, and the
+    block then starts at the comment's first line. A generated block's lines are read, its
+    fences and comment blocks as anywhere else, but `loom instructions sync` rewrites them
+    from their source and reports any other edit. An unterminated block or fence runs to
+    the end of the file: Loom never edits a block it did not see closed."""
     blocked: set[int] = set()
     generated: set[int] = set()
     spans: list[tuple[int, int]] = []
     fence = ""
-    comment = False
+    comment: int | None = None  # the first line of the open comment block
     # The open setup or generated block: its start, its end marker, the set its lines join.
     span: tuple[int, str, set[int]] | None = None
     for i, line in enumerate(lines):
@@ -200,27 +217,31 @@ def _blocked(lines: list[str]) -> tuple[set[int], set[int], list[tuple[int, int]
             if span[1] in line:
                 # A fence or comment block the copy left open ends with it.
                 spans.append((span[0], i + 1))
-                span, fence, comment = None, "", False
+                span, fence, comment = None, "", None
                 continue
-        elif not (fence or comment) and (SETUP_START in line or stripped.startswith(SYNC_START)):
+        elif not fence and (SETUP_START in line or stripped.startswith(SYNC_START)):
+            # Starting at the open comment keeps a new learned section out of it.
+            start = i if comment is None else comment
             end, into = (SETUP_END, blocked) if SETUP_START in line else (SYNC_END, generated)
-            into.add(i)
+            into.update(range(start, i + 1))
             if end in line:
-                spans.append((i, i + 1))
+                spans.append((start, i + 1))
             else:
-                span = (i, end, into)
+                span = (start, end, into)
+            comment = None
             continue
         if fence:
             blocked.add(i)
             mark = _FENCE.match(stripped)
             if mark and mark.group(1)[0] == fence[0] and len(mark.group(1)) >= len(fence):
                 fence = ""
-        elif comment:
+        elif comment is not None:
             blocked.add(i)
-            comment = "-->" not in line
+            if "-->" in line:
+                comment = None
         elif stripped.startswith("<!--") and "-->" not in stripped[4:]:
             blocked.add(i)
-            comment = True
+            comment = i
         elif mark := _FENCE.match(stripped):
             blocked.add(i)
             fence = mark.group(1)

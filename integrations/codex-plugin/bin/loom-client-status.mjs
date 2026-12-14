@@ -24,9 +24,12 @@ import {
   resolveServerUrl,
   tokenId,
   tokenLookup,
+  tokenSourceName,
   unknownRecallValue,
 } from "../lib/loom-client.mjs";
+import { sessionSearchGaps } from "../lib/attention.mjs";
 import { claudeStartDir } from "../lib/claude-start-dir.mjs";
+import { codeCheck, codeCheckLines } from "../lib/code-check.mjs";
 import { captureReviewCheck, entryKey } from "../lib/capture-review.mjs";
 import { untrustedHooks } from "../lib/hook-trust.mjs";
 import { EndpointError } from "../lib/mcp-endpoint.mjs";
@@ -58,12 +61,6 @@ import { serverVersionMessage } from "../lib/server-version.mjs";
 // A flusher job, or a hook payload handed to hooks/loom-record.mjs (lib/flush-job.mjs).
 const JOB_RE = /^loom-(?:flush|record-[A-Za-z]+)-\d{13}-\d+\.json$/;
 const WRITER_ROLES = new Set(["writer", "admin", "jwt", "org_admin", "platform_admin"]);
-/** What the `source` line calls a `tokenLookup` kind. */
-function tokenSourceName(kind) {
-  if (kind === "config") return loomConfigPath();
-  if (kind === "file") return loomTokenPath();
-  return { env: "LOOM_API_KEY", agent: "the workload-token exchange", option: "the plugin's install option" }[kind];
-}
 
 function staleFlushCount(directory, now) {
   try {
@@ -123,6 +120,12 @@ export async function clientStatus({
   // (`outOfDateCheck`, from the lookup the hooks cached); unset or null, the
   // check is left out.
   outOfDate,
+  // Whether the memory plane runs; only then do the `session search` lines
+  // name the gaps the health answer reports.
+  memoryPlane = false,
+  // What the code hook does in a checkout, `{ cwd }` (`codeCheck`): its lines
+  // follow `pointers` as `code hook: <line>`. Unset, they are left out.
+  codeHook,
   fetchImpl,
   now = Date.now(),
   tempDirectory = tmpdir(),
@@ -135,6 +138,8 @@ export async function clientStatus({
     // The SessionStart line, here too: a check only when the server is older.
     const older = serverVersionMessage(health.body, { serverUrl });
     if (older) add("server version", "WARN", older);
+    // Each gap on its own line: session start prints only the first, once a week.
+    if (memoryPlane) for (const gap of sessionSearchGaps(health.body)) add("session search", "WARN", gap.line);
   } else {
     add(
       "server",
@@ -247,6 +252,10 @@ export async function clientStatus({
   const usable = ["server", "token", "auth"].every(passed) ? token : "";
   const arriving = pointers ? await pointersStatus({ ...pointers, token: usable }) : null;
   if (arriving) add("pointers", arriving.grade, arriving.detail);
+  if (codeHook) {
+    for (const line of codeCheckLines(await codeCheck(codeHook)))
+      add(`code hook: ${line.name}`, line.grade, line.detail);
+  }
   if (unknownRecall) {
     add(
       "prompt recall",
@@ -301,6 +310,7 @@ if (process.env.LOOM_HOOK_NO_MAIN !== "1") {
     // The lookup the hooks cached, and the server their prompts are searched on.
     const asked = { serverUrl: hooksServerUrl() };
     const scope = resolveScope(process.cwd());
+    const memory = planeEnabled("memory", { LOOM_MODE: mode });
     result = await clientStatus({
       serverUrl,
       token,
@@ -348,17 +358,17 @@ if (process.env.LOOM_HOOK_NO_MAIN !== "1") {
             }),
       // The state file the SessionStart sync wrote: useHooksServer above made
       // this process name the hooks' server, which keys it.
-      instructionsSync:
-        planeEnabled("memory", { LOOM_MODE: mode }) && scope.repo ? lastSyncOutcome(root, scope.repo.id) : undefined,
+      instructionsSync: memory && scope.repo ? lastSyncOutcome(root, scope.repo.id) : undefined,
       native: nativeLine(fixed ? "codex" : "claude-code"),
       // The entry the hooks keyed by their server; the plugin option the last
       // SessionStart saved stands in for the one that reaches hooks alone.
-      captureReview: planeEnabled("memory", { LOOM_MODE: mode })
+      captureReview: memory
         ? { key: entryKey(exchangeUrl, scope.org, scope.namespace), env: captureReviewEnv(), config }
         : undefined,
-      outOfDate: planeEnabled("memory", { LOOM_MODE: mode })
-        ? outOfDateCheck(lastLookup(root, undefined, asked), scope.repo?.canonical || "")
-        : null,
+      outOfDate: memory ? outOfDateCheck(lastLookup(root, undefined, asked), scope.repo?.canonical || "") : null,
+      memoryPlane: memory,
+      // The session's own directory where Claude Code names it, as the hook's calls do.
+      codeHook: { cwd: process.env.CLAUDE_PROJECT_DIR || process.cwd() },
     });
   } catch (error) {
     if (!(error instanceof EndpointError)) throw error;

@@ -41,7 +41,13 @@ from server.memory.app.worklist import DRAFT_COUNT_CAP
 from server.memory.domain import trust
 from server.memory.domain.definitions import CURATOR_DRAFT_KIND
 from server.memory.domain.stewardship import MAX_ITEMS
-from server.memory.domain.worklist import EVIDENCE_CHANGED, GRADED_COVERS, RUNS_EXAMINED
+from server.memory.domain.worklist import (
+    EVIDENCE_CHANGED,
+    GRADED_COVERS,
+    RUNS_EXAMINED,
+    STALE_SECTION,
+    UPSTREAM_CHANGED,
+)
 from server.memory.store.curator import SCAN_CAP
 from server.memory.store.rows import version_time
 from server.memory.store.sql import attested_sql
@@ -62,6 +68,8 @@ CONTRADICTED = "user_contradicted"
 DRAFT = "skill_draft"
 REPORT = "report"
 CHANGED = EVIDENCE_CHANGED
+UPSTREAM = UPSTREAM_CHANGED
+SECTION = STALE_SECTION
 ANSWER = "curator_draft"
 CORRECTION = "correction"
 # The plan states the correction list's Awaiting review filter names.
@@ -780,6 +788,8 @@ def test_limit_is_per_kind_and_total_is_exact(tenant: _Tenant) -> None:
         DISPUTE,
         CONTRADICTED,
         CHANGED,
+        UPSTREAM,
+        SECTION,
         REPORT,
         STALE,
         REVIEW,
@@ -820,6 +830,8 @@ def test_a_resolved_or_deleted_row_leaves_the_list(tenant: _Tenant) -> None:
         DRAFT: 0,
         REPORT: 0,
         CHANGED: 0,
+        UPSTREAM: 0,
+        SECTION: 0,
         ANSWER: 0,
         CORRECTION: 0,
     }
@@ -855,6 +867,8 @@ def test_a_resolved_or_deleted_row_leaves_the_list(tenant: _Tenant) -> None:
         DRAFT: 0,
         REPORT: 0,
         CHANGED: 0,
+        UPSTREAM: 0,
+        SECTION: 0,
         ANSWER: 0,
         CORRECTION: 0,
     }
@@ -871,6 +885,8 @@ def test_an_empty_namespace_answers_every_kind_with_zero(tenant: _Tenant) -> Non
         (DISPUTE, 0, False),
         (CONTRADICTED, 0, False),
         (CHANGED, 0, False),
+        (UPSTREAM, 0, False),
+        (SECTION, 0, False),
         (REPORT, 0, False),
         (STALE, 0, False),
         (REVIEW, 0, False),
@@ -1032,6 +1048,8 @@ def test_a_conflicted_stale_row_is_listed_under_both_kinds(tenant: _Tenant) -> N
         (DISPUTE, 0),
         (CONTRADICTED, 0),
         (CHANGED, 0),
+        (UPSTREAM, 0),
+        (SECTION, 0),
         (REPORT, 0),
         (STALE, 1),
         (REVIEW, 0),
@@ -1099,6 +1117,8 @@ def test_the_call_writes_nothing(tenant: _Tenant) -> None:
         DRAFT: 0,
         REPORT: 0,
         CHANGED: 0,
+        UPSTREAM: 0,
+        SECTION: 0,
         ANSWER: 0,
         CORRECTION: 0,
     }
@@ -1128,7 +1148,7 @@ def test_kinds_empty_answers_totals_and_no_item(tenant: _Tenant) -> None:
     conflicts = [tenant.row(f"conflict/{i}", "conflicted") for i in range(3)]
     proposals = [tenant.row(f"proposal/{i}", "proposed") for i in range(2)]
     whole = {"conflict": 3, "proposal": 2, STALE: 0, REVIEW: 0, DISPUTE: 0, DRAFT: 0, REPORT: 0}
-    whole |= {CHANGED: 0, ANSWER: 0, CORRECTION: 0, CONTRADICTED: 0}
+    whole |= {CHANGED: 0, UPSTREAM: 0, SECTION: 0, ANSWER: 0, CORRECTION: 0, CONTRADICTED: 0}
     # An empty list counts every kind and lists none.
     out = tenant.worklist(kinds=[], limit=2)
     assert _totals(out) == whole
@@ -1220,6 +1240,8 @@ def test_forty_parallel_reads_during_writes_stay_inside_the_budget(tenant: _Tena
         REPORT: reported,
         # The newest facts the citing rule scanned, and the drafts counted up to the cap.
         CHANGED: SCAN_CAP,
+        UPSTREAM: 0,
+        SECTION: 0,
         ANSWER: DRAFT_COUNT_CAP,
         CORRECTION: stopped,
         CONTRADICTED: 0,

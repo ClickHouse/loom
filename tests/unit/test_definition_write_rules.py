@@ -227,12 +227,12 @@ async def test_a_bulk_definition_has_no_reach_for_the_gap_check() -> None:
 
     state = _BulkWriteState()
     state.floors = {"semantic": (0.8, 0.2)}
-    row = {"org": "o", "namespace": "n", "embedding": [0.6, 0.8]}
+    row = {"org": "o", "namespace": "n", "embedding": [0.6, 0.8], "tags": [], "session_id": "-"}
     state.embedding_rows = [
         {**row, "memory_type": "definition", "memory_key": "definition/arr"},
         {**row, "memory_type": "semantic", "memory_key": "arr_note"},
     ]
-    assert [key for _, key, _, _ in await bulk_set._reach_of(state)] == ["arr_note"]
+    assert [key for _, key, *_ in await bulk_set._reach_of(state)] == ["arr_note"]
 
 
 async def test_a_postgres_batch_of_definitions_waits_for_no_search(

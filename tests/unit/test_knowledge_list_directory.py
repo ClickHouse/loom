@@ -234,7 +234,11 @@ def test_rows_at_read_the_addresses_asked_with_their_chunk_counts() -> None:
     assert [(r["source_uri"], r["chunk_count"]) for r in rows] == [("docs/a.md", 2)]
     rows = asyncio.run(documents_repo.list_rows_at("o", wanted, include_superseded=True, ch=ch))
     assert sorted(r["source_uri"] for r in rows) == ["docs/a.md", "docs/b.md"]
-    assert set(rows[0]) == set(documents_repo.DocumentListRow.__annotations__)
+    # `stored_at` is set by the source listing on a copy's row, never read.
+    assert set(rows[0]) == set(documents_repo.DocumentListRow.__annotations__) - {"stored_at"}
+    owners = asyncio.run(documents_repo.owner_rows_at("o", wanted, ch=ch))
+    assert [r["source_uri"] for r in owners] == ["docs/a.md"]
+    assert set(owners[0]) == set(documents_repo.DocumentOwnerRow.__annotations__) - {"stored_at"}
 
 
 class _Capture:
@@ -251,11 +255,16 @@ class _Capture:
 # The list statement by time with every term, as `list_with_chunk_counts` writes it.
 _LIST_STATEMENT = (
     "\n"
-    "        SELECT namespace, source_uri, title, description, tags, ingested_at, dated_at,\n"
-    "               superseded_at, blob_path, blob_size,\n"
-    "               toString(blob_content_type) AS blob_content_type,\n"
-    "               original_filename, content_preview, source_link,\n"
+    "        SELECT namespace, source_uri, superseded_at, tags, source_link,\n"
     "               JSONExtractString(metadata, 'source_modified_at') AS source_modified_at,\n"
+    "               actor, toString(format) AS format, ingestion_id,\n"
+    "               JSONExtractString(metadata, 'source_name') AS source_name,\n"
+    "               JSONExtractString(metadata, 'repo_path') AS repo_path,\n"
+    "               title, description, ingested_at, dated_at, blob_path, blob_size,\n"
+    "               toString(blob_content_type) AS blob_content_type, original_filename,\n"
+    "               content_preview, hidden_json,\n"
+    "               hidden_checked, hidden_visible, hidden_visible_by, hidden_reviewed,\n"
+    "               JSONExtractString(metadata, 'ingested_format') AS ingested_format,\n"
     "               version, content_sha256\n"
     "        FROM loom.documents FINAL\n"
     "        WHERE org = {org:String} AND namespace IN {ns:Array(String)}\n"
@@ -297,3 +306,13 @@ def test_list_with_chunk_counts_statement_is_unchanged() -> None:
         )
     )
     assert ch.sql == [_LIST_STATEMENT]
+
+
+def test_owner_rows_read_no_preview_and_count_no_chunk() -> None:
+    """Fails when the owner read of knowledge.inspect's listed documents reads the list
+    row's preview or counts chunks: it needs only what decides where the text is changed."""
+    ch = _Capture()
+    asyncio.run(documents_repo.owner_rows_at("o", [("ns", "doc://a.md")], ch=ch))
+    (sql,) = ch.sql
+    assert "content_preview" not in sql and "superseded_at IS NULL" in sql
+    assert "JSONExtractString(metadata, 'repo_path') AS repo_path" in sql

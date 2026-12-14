@@ -269,15 +269,25 @@ def test_codex_plugin_entry_gives_large_replies_their_token_limit() -> None:
     assert entry["tools"] == codex_tool_limits()
 
 
-def test_codex_page_override_carries_the_shipped_helper() -> None:
+def test_codex_page_override_carries_the_shipped_helper_and_tool_limits() -> None:
     """The config.toml override on the Codex page replaces the plugin's entry
-    whole, so its helper must be the one the plugin ships."""
+    whole, so its helper and tool limits must be the ones the plugin ships."""
     page = (ROOT / "docs" / "features" / "integrations" / "codex.md").read_text()
     block = re.search(r"```toml\n(\[mcp_servers\.loom\]\n.*?)```", page, re.S)
     assert block, "codex.md has no [mcp_servers.loom] override"
     override = tomllib.loads(block.group(1))["mcp_servers"]["loom"]
     entry = json.loads((CODEX / ".mcp.json").read_text())["mcpServers"]["loom"]
     assert override["http_headers_helper"] == entry["http_headers_helper"]
+    assert override["tools"] == entry["tools"]
+
+
+def test_the_mcp_clients_page_appends_the_tables_the_install_appends() -> None:
+    page = (ROOT / "docs" / "features" / "integrations" / "mcp-clients.md").read_text()
+    block = re.search(r"```toml\n(\[mcp_servers\.loom\.tools\..*?)```", page, re.S)
+    assert block, "mcp-clients.md has no tools tables for Codex"
+    assert tomllib.loads(block.group(1)) == {
+        "mcp_servers": {"loom": {"tools": codex_tool_limits()}}
+    }
 
 
 def test_both_plugins_ship_one_version() -> None:

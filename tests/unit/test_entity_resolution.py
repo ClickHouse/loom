@@ -6,7 +6,6 @@ import pytest
 
 from server.memory.app.entity_resolution import (
     choose_canonical_candidate,
-    lookup_canonical_entities,
     resolve_entities_for_write,
 )
 
@@ -82,25 +81,6 @@ async def test_resolve_entities_for_write_is_namespace_scoped_and_persists() -> 
     # must be able to read this resolution back immediately.
     assert settings["async_insert"] == 0
     assert settings["wait_for_async_insert"] == 1
-
-
-@pytest.mark.asyncio
-async def test_lookup_canonical_entities_read_only_expands_aliases() -> None:
-    ch = StubCH()
-    ch.query_all_returns.append([{"canonical_text": "northwindai"}])
-
-    out = await lookup_canonical_entities(
-        ch,
-        org="clickhouse",
-        namespaces=["private-agent"],
-        entity_texts=["Northwind AI"],
-    )
-
-    assert out == ["northwind ai", "northwindai"]
-    assert ch.insert_calls == []
-    sql, params = ch.query_all_calls[0]
-    assert "namespace IN {namespaces:Array(String)}" in sql
-    assert params["namespaces"] == ["private-agent"]
 
 
 # ----------------------------------------------------------------------

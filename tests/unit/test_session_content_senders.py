@@ -26,6 +26,7 @@ FLOOR = frozenset(
         "working_memory.append",
         "run.begin",
         "run.complete",
+        "run.progress",
         "code.outcome",
         "cost.record_turns",
         "ui.vitals",
@@ -98,6 +99,7 @@ def test_independent_delivery_roots_are_present_in_the_actual_census():
         "integrations/cursor/cursor-session-hook.sh",
         "integrations/generic/ingest.sh",
         "server/cli/_ingest_http.py",
+        "server/cli/_ingest_sessions.py",
         "sdk/python/loom/memory.py",
         *(
             f"integrations/{plugin}/{file}"
@@ -211,6 +213,23 @@ def post_turn(base, headers, body, *, use_import):
 """
     sites = python_sites(source, "server/cli/_ingest_http.py", {}, {})
     assert {site.op for site in sites} == {"conversation.append", "conversation.import"}
+
+
+def test_a_session_import_queues_its_transcript_to_the_extraction_op_alone():
+    """Fails when the session import's automatic send of transcript windows leaves the
+    census (a renamed entry, or `post_op` read by its first argument, the server URL), or
+    goes to an op not marked session_content."""
+    path = "server/cli/_ingest_sessions.py"
+    sites = python_sites((ROOT / path).read_text(), path, {}, {})
+    assert {site.op for site in sites} == {"memory.set_from_messages"}
+    assert OPERATIONS_BY_NAME["memory.set_from_messages"].session_content
+    source = """
+def _queue(run, body):
+    return post_op(run.base, run.headers, "conversation.append", body, timeout=30.0)
+def _undo_call(target, body):
+    return post_op(target.base, target.headers, "conversation.undo_import", body, timeout=1)
+"""
+    assert {site.op for site in python_sites(source, path, {}, {})} == {"conversation.append"}
 
 
 def test_unchanged_call_with_changed_argument_provenance_invalidates_source_review(tmp_path):

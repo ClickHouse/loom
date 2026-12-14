@@ -37,7 +37,6 @@ import difflib
 import json
 import os
 import posixpath
-import secrets
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -45,6 +44,7 @@ from typing import Any
 
 from loom import cli_apply
 from loom import instruction_sync as sync
+from loom._files import write_atomic
 
 _MOVE_REASON = "Loom's setup block or a lesson line came after it"
 _DONE = {
@@ -180,28 +180,6 @@ def _deciding(root: Path, rel: str) -> str | None:
     return data.decode(errors="replace").removeprefix(sync.BOM)
 
 
-def write_atomic(path: Path, text: str, bom: bool) -> None:
-    """Write through a temporary file in the same folder, renamed over the file with its
-    mode kept, so a reader sees the old text or the new. The temporary name is random and
-    created only where nothing is, so a link the repository holds under it is refused,
-    never followed."""
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{secrets.token_hex(8)}.tmp")
-    # `O_BINARY` is where an open is otherwise in text mode, which would rewrite line ends.
-    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
-    # 0o666 under the umask, the mode of a file created as usual. Outside the `try`: a
-    # name this run did not create is not its to remove.
-    fd = os.open(tmp, flags, 0o666)
-    try:
-        with os.fdopen(fd, "wb") as f:
-            f.write(((sync.BOM if bom else "") + text).encode())
-        if path.exists():
-            os.chmod(tmp, path.stat().st_mode & 0o7777)
-        os.replace(tmp, path)
-    finally:
-        tmp.unlink(missing_ok=True)
-
-
 def _plan(
     target: sync.Target, bom: bool, source: str, body: str | None, clients: tuple[str, ...]
 ) -> FilePlan | None:
@@ -250,8 +228,9 @@ def plan_files(
     return [p for p in plans if p]
 
 
-def run(args: argparse.Namespace) -> int:
-    """`loom instructions sync`: the exit code. A refusal prints its line and exits 2."""
+def run(args: argparse.Namespace, base_url: str | None = None) -> int:
+    """`loom instructions sync`: the exit code. A refusal prints its line and exits 2.
+    The command calls no server, so `base_url` is not read."""
     try:
         return _sync(args)
     except (sync.SyncRefused, OSError) as e:
@@ -315,13 +294,13 @@ def _sync(args: argparse.Namespace) -> int:
             if p.after is None:
                 path.unlink()
             else:
-                write_atomic(path, p.after, p.bom)
+                write_atomic(path, ((sync.BOM if p.bom else "") + p.after).encode())
         if not args.json:
             print(_line(p, wanted.source, digest, dry=mode == "dry_run"))
             if mode == "dry_run":
                 sys.stdout.writelines(_diff(p))
     if save and mode == "apply":
-        write_atomic(_path(root, sync.CONFIG_PATH), sync.config_text(wanted), bom=False)
+        write_atomic(_path(root, sync.CONFIG_PATH), sync.config_text(wanted).encode())
     if args.json:
         print(json.dumps(_summary(root, wanted, digest, mode, plans), indent=2))
         return 0

@@ -543,3 +543,49 @@ def test_a_target_over_the_cap_is_not_linted_and_has_no_drift(
     assert "  GEMINI.md  (not linted: over code_ingest_max_file_bytes)" in render_report(
         report
     ).split("\n")
+
+
+@pytest.mark.parametrize("source", ["AGENTS.md", "docs/rules.md"], ids=["target", "page"])
+def test_a_source_over_the_cap_leaves_its_copies_their_references_and_no_drift(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, source: str
+) -> None:
+    """The lint does not read a source over the cap, so each copy reports the references
+    the source would have, and how a configured copy differs from the source is unknown:
+    only a block no client takes is drift. The source's line says why, even when it is
+    none of the run's files."""
+    # The copies leave Loom's setup block out, so the source is longer than any of them.
+    setup = "<!-- loom:start -->\n" + "- Use the index.\n" * 40 + "<!-- loom:end -->\n"
+    copy = f"{sync.block_text(source, RULES)}\n"
+    orphan = f"# Mine\n\n{copy}"
+    config = f'source = "{source}"\nclients = ["copilot", "gemini"]\n'
+    files = {source: f"{RULES}\n\n{setup}", COPILOT: copy, "GEMINI.md": copy}
+    cfg = _repo(tmp_path, **files, **{"CLAUDE.md": orphan, ".loom/instructions.toml": config})
+    monkeypatch.setattr(settings, "code_ingest_max_file_bytes", len(orphan) + 10)
+    report = asyncio.run(lint_repo(cfg))
+    # A source outside the run's files is no instruction file of it.
+    page = source != "AGENTS.md"
+    assert {f.path: f.drift_only for f in report.files if f.skipped} == {source: page}
+    line = f"  {source}  (not linted: over code_ingest_max_file_bytes)"
+    assert line in render_report(report).split("\n")
+    stale = {f.path: [x.ref.value for x in f.stale] for f in report.files if f.stale}
+    # The default AGENTS.md is no source on a page's run, and holds the stale reference.
+    holders = ("CLAUDE.md", COPILOT, "GEMINI.md") + (("AGENTS.md",) if page else ())
+    assert stale == {path: ["src/Gone/away.cpp"] for path in holders}
+    assert _drift(report) == {
+        "CLAUDE.md": [
+            (
+                "orphan",
+                "a generated block that .loom/instructions.toml does not name. Delete it, or "
+                "add the client: loom instructions sync --client claude-code,copilot,gemini "
+                "--apply",
+            )
+        ]
+    }
+    linted = [f.path for f in report.files if not f.drift_only]
+    assert linted == sorted(linted)
+    # A run over one copy still says why that copy shows no drift.
+    only = asyncio.run(lint_repo(cfg, files=[COPILOT]))
+    assert [(f.path, f.skipped) for f in only.files] == [
+        (COPILOT, ""),
+        (source, "over code_ingest_max_file_bytes"),
+    ]

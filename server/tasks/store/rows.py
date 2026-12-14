@@ -245,5 +245,51 @@ class RunLedgerRow(TypedDict, total=False):
     budget_seconds: int
     # The version named beside each key of `memories_used`; empty when none was named.
     used_versions: list[int]
-    # Set only by a session run's first begin; every other write takes the server's clock.
+    # The change summary as JSON (`done`, `dropped`); '' when the run has none.
+    summary: str
+    # The requirements run.begin was given, as a JSON list of `{id, text}`.
+    requirements: str
+    # Present when the writer sets it (a session run's first begin from its start, the
+    # idle close and a session brief's summary fill from the row each read, the curator's
+    # rows from `PASS_VERSION_BASE`) or the row was read with it
+    # (`fetch_run(versioned=True)`, the idle sweep's picks). Every other write takes the
+    # server's clock.
+    version: int
+
+
+class RunStateRow(TypedDict, total=False):
+    """One ``loom.run_state`` version (``RUN_STATE_COLUMNS``). Not total: a write builds
+    it from a stored row, a seed or a begin, and `insert_state` refuses one without
+    ``version``."""
+
+    org: str
+    namespace: str
+    agent: str
+    user_id: str
+    session_id: str
+    run_id: str
+    actor: str
+    source_class: str
+    client: str
+    repo_id: str
+    repo_name: str
+    branch: str
+    head_sha: str
+    base_commit: str
+    task_id: str
+    task_inbox: str
+    status: str
+    closed_at: datetime | None
+    presence: str
+    turn_open: bool | None
+    turn_changed_at: datetime | None
+    waiting: str
+    waiting_since: datetime | None
+    signal_seq: int
+    live_signal_at: datetime | None
+    last_activity_at: datetime
+    doing: str
+    last_action: str
+    started_at: datetime
+    updated_at: datetime
     version: int

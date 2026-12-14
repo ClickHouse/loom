@@ -51,23 +51,30 @@ def test_liveness_is_decided_in_one_place() -> None:
 
 
 def test_predicate_shape() -> None:
-    head = (
-        "doc_superseded_at IS NULL AND (org, namespace, embedding_model, source_uri, doc_version)"
-        " NOT IN (SELECT org, namespace, embedding_model, source_uri, doc_version"
-        " FROM loom.chunk_supersessions"
+    def head(columns: str) -> str:
+        return (
+            f"doc_superseded_at IS NULL AND ({columns}) NOT IN (SELECT {columns}"
+            " FROM loom.chunk_supersessions"
+        )
+
+    version = "source_uri, doc_version"
+    assert LIVE_CHUNK_SQL_ALL == head(f"org, namespace, embedding_model, {version}") + ")"
+    scoped = " WHERE org = {org:String} AND namespace"
+    assert live_chunk_sql(namespace="ns") == (
+        head(f"embedding_model, {version}") + scoped + " = {ns:String})"
     )
-    assert LIVE_CHUNK_SQL_ALL == head + ")"
-    scoped = head + " WHERE org = {org:String} AND namespace"
-    assert live_chunk_sql(namespace="ns") == scoped + " = {ns:String})"
-    assert live_chunk_sql(namespaces="nss") == scoped + " IN {nss:Array(String)})"
+    several = head(f"namespace, embedding_model, {version}")
+    assert live_chunk_sql(namespaces="nss") == several + scoped + " IN {nss:Array(String)})"
     assert live_chunk_sql(namespaces="nss", model="model") == (
-        scoped + " IN {nss:Array(String)} AND embedding_model = {model:String})"
+        head(f"namespace, {version}")
+        + scoped
+        + " IN {nss:Array(String)} AND embedding_model = {model:String})"
     )
     assert live_chunk_sql(namespace_set="cands") == (
-        head + " WHERE org = {org:String} AND has(cands, namespace))"
+        several + " WHERE org = {org:String} AND has(cands, namespace))"
     )
     assert live_chunk_sql(namespace="ns", alias="c").startswith(
-        "c.doc_superseded_at IS NULL AND (c.org, c.namespace,"
+        "c.doc_superseded_at IS NULL AND (c.embedding_model, c.source_uri, c.doc_version) NOT IN"
     )
 
 

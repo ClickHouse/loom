@@ -109,3 +109,13 @@ def test_conversation_hits_drop_msg_id_trim_ts_and_home_namespace() -> None:
         {"query": "q", "bodies": "full"},
     )
     assert full["conversations"]["results"][0]["msg_id"] == "m"
+
+
+def test_four_stale_anchors_lean_to_two_and_more() -> None:
+    payload = _payload()
+    anchors = [{"key": f"p{i}", "state": "changed"} for i in range(4)]
+    payload["knowledge"]["results"][0]["stale_anchors"] = anchors
+    out = lr.lean_search_result(payload, {"query": "q"}, home_ns="home")
+    hit = out["knowledge"]["results"][0]
+    assert hit["stale_anchors"] == anchors[:2] and hit["stale_anchors_more"] == 2
+    assert payload["knowledge"]["results"][0]["stale_anchors"] == anchors  # the op keeps all four

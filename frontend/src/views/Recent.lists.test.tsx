@@ -638,7 +638,7 @@ describe("Memories list chrome", () => {
     });
 
     // The server refuses `memory.apply` to a token narrowed to one user or session.
-    it("shows a narrowed token Expire and Delete unavailable with why, sends nothing, and still pins", async () => {
+    it("shows a narrowed token Change, Expire and Delete unavailable with why, sends nothing, and still pins", async () => {
       const claims = { read_scope: "own_user", read_user_id: "alice" };
       vi.mocked(storedToken).mockReturnValue(`h.${btoa(JSON.stringify(claims))}.s`);
       try {
@@ -657,6 +657,12 @@ describe("Memories list chrome", () => {
           "This token is narrowed to one user or session, and Expire here needs one that reads the whole namespace. Open the memory to change its expiry.",
         );
         await user.click(expire);
+        const change = within(toolbar()).getByRole("button", { name: "Change…" });
+        expect(change).toHaveAttribute("aria-disabled", "true");
+        expect(change).toHaveAccessibleDescription(
+          "This token is narrowed to one user or session, and Change here needs one that reads the whole namespace. Open the memory to change its tags or lock it.",
+        );
+        await user.click(change);
         expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
         expect(applyMemories).not.toHaveBeenCalled();
         expect(toolbar()).toHaveTextContent("1 selected");

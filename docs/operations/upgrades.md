@@ -284,6 +284,12 @@ adds an extractor capability, such as hidden-text detection (`hidden_text`), upg
 extractor after them, so every server that reads what the extractor writes knows it. The Helm chart rolls both images
 in one upgrade: pin `extractor.image.tag` to the running version for the server rollout, then raise it.
 
+Documents extracted before the extractor checked for hidden text stay not checked until they are checked again from
+their stored originals. Once every server and the extractor run the new release, run
+`loom docs recheck-hidden --org <org>` to count them and add `--apply` to check them
+([hidden text](../features/knowledge.md#hidden-text)); before the rollout ends the server refuses it with 503
+`rollout_incomplete`.
+
 ## Upgrade procedure
 
 Upgrading to the first release after 1.4 does not roll: it is
@@ -426,11 +432,9 @@ Upgrading to the first release after 1.4 does not roll: it is
    rows of the history of shared copies stamped before that census
    ([rolling upgrades](../architecture/rolling-upgrades.md), rule 158), and the parse
    records and anchors of documents written before it, which an old replica's erasure
-   left (rule 247). Under the Postgres authority it also deletes a namespace's regression
-   suite rows in Postgres whose ClickHouse twin an old replica's erasure deleted (rule
-   252). Without `--resume` it counts them and exits 1 if any are left. Data written
-   after the erasure stays. A run that stops on a store error has not checked the
-   erasures after it ([maintenance](./maintenance.md#erasure)).
+   left (rule 247). Without `--resume` it counts them and exits 1 if any are left. Data
+   written after the erasure stays. A run that stops on a store error has not checked
+   the erasures after it ([maintenance](./maintenance.md#erasure)).
 8. Turn on a feature the previous build cannot honour only once every replica runs
    the new build: `memory_extract_agent_learnings`, since the previous build does not
    erase `loom.learnings_supporters`
@@ -742,6 +746,14 @@ Upgrading to the first release after 1.4 does not roll: it is
     step for the three mark tables: step 7's re-verify deletes their rows in each
     erasure's scope with the parse records and anchors
     ([rolling upgrades](../architecture/rolling-upgrades.md), rule 253).
+25. Moving to a build with the content checks (`near_duplicate_sections`,
+    `document_over_budget`, `section_over_budget`; migration
+    `232_document_check_columns.sql`): its reconcile parses every document again to store
+    its sizes, as in step 24, and until then the budget findings count it as not checked.
+    Under the Postgres memory authority, a write the previous build commits during the
+    rollout drops a document's `check: false`: once every process runs the new build, set
+    it again with `knowledge.update_metadata` on the documents that need it
+    ([rolling upgrades](../architecture/rolling-upgrades.md), rule 279).
 
 While a migration applies, the old build keeps serving: every migration is additive.
 The rules that let the two builds serve side by side are in
@@ -839,9 +851,19 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    ([backup and recovery](./backup-and-recovery.md)). A rollback restores them.
 6. Start the new build. Under the Postgres authority, first run the lock check of step 3 of
    the upgrade procedure until it lists no holder. A router runs `loom router migrate` and
-   starts on the new build before the cells ([the org registry](#the-org-registry)). If the
-   first boot fails or stalls, never start the old build to take the new one out, as step 3
-   of the upgrade procedure does on a rolling upgrade: the old build would serve on a partly
+   starts on the new build before the cells ([the org registry](#the-org-registry)). Then,
+   before any process of a cell with `LOOM_JWT_END_USER_ISSUERS_JSON` set starts, stage the
+   new build's fingerprint of its unchanged configuration, which no longer lists its
+   end-user issuers: run the new build's `loom cell update --cell <cell> --config <file>`
+   with the cell's settings and a file of `version: 1` alone
+   ([rolling upgrades](../architecture/rolling-upgrades.md#the-rules), rule 254). Without it
+   the cell's processes stay unready, their reason naming that command. A platform end-user
+   issuer's token for an org placed nowhere now goes to the first cell, which places the org
+   on itself, where a later cell that alone listed the issuer placed it before: set every
+   platform end-user issuer on the first cell too, with the value the other cells have,
+   before its processes start, or such an org's first sign-in answers 401. If the first boot
+   fails or stalls, never start the old build to take the new one out, as step 3 of the
+   upgrade procedure does on a rolling upgrade: the old build would serve on a partly
    migrated schema. Stop the new build as rollback step 2 does, then start it again once the
    cause is fixed, or roll back (below).
    - **Helm**: `helm upgrade` with the new `image.tag`, `--wait` and a `--timeout` above the
@@ -864,7 +886,9 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
      old colour.
 7. Wait for `/v1/health` to report `status: ok` and an empty `schema.pending`, resume what
    step 2 paused, and run the steps after step 4 of the upgrade procedure that apply. A step
-   that waits for the newer build to serve alone runs now.
+   that waits for the newer build to serve alone runs now. On each cell step 6 staged, run
+   `loom cell update --cell <cell> --finish --wait 600`
+   ([finish or revert](./cell-update.md#finish-or-revert)).
 
 A rollback returns the stores to step 5's backups. Every write the new build accepted is
 lost, and every removal it made comes back: a `memory.delete` or `memory.clear`, a

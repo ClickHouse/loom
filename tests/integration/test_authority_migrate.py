@@ -46,7 +46,9 @@ NAMESPACES = ("mover-a", "mover-b")
 
 @pytest.fixture(scope="module")
 def clickhouse_databases() -> Iterator[tuple[str, str]]:
-    """A migrated ClickHouse database pair of this module's own."""
+    """A ClickHouse database pair of this module's own, migrated under the ClickHouse
+    authority: the layout `loom authority migrate` copies from, whatever the job's
+    LOOM_STORAGE_AUTHORITY."""
     from server.core.schema import migrate
 
     for name in ("LOOM_PG_DSN", "LOOM_CH_HOST"):
@@ -62,6 +64,7 @@ def clickhouse_databases() -> Iterator[tuple[str, str]]:
         with pytest.MonkeyPatch.context() as patch:
             patch.setattr(settings, "ch_database", names[0])
             patch.setattr(settings, "ch_telemetry_database", names[1])
+            patch.setattr(settings, "storage_authority", "clickhouse")
             normal_client = migrate.client
             bootstrap = normal_client()
             patch.setattr(

@@ -230,13 +230,19 @@ def _by_similar_body(c: _Carry, text: str, previous_text: str) -> None:
 
 
 def keyed(
-    source_uri: str, text: str, previous: Sequence[DocSection], *, previous_text: str = ""
+    source_uri: str,
+    text: str,
+    previous: Sequence[DocSection],
+    *,
+    previous_text: str = "",
+    shape: str | None = None,
 ) -> list[DocSection]:
     """The sections of `text` with keys carried from `previous` (the last parse record's
     sections). `previous_text` is passed only when it is the exact text `previous` was
     parsed from; it lets a renamed heading with an edited body keep its key. A section
-    nothing carries to gets `first_key`, with `~2`, `~3` when that key is taken."""
-    new = hashed_sections(text)
+    nothing carries to gets `first_key`, with `~2`, `~3` when that key is taken. `shape`
+    is `text` with its hidden passages blanked (`hashed_sections`)."""
+    new = hashed_sections(text, shape=shape)
     c = _Carry(new, previous)
     _by_explicit_id(c)
     _by_place(c)
@@ -297,17 +303,36 @@ def changed_keys(before: Mapping[str, str], after: Sequence[DocSection]) -> set[
 
 
 class SectionLookup:
-    """One document's sections, read once: the heading section that holds an offset and
-    how a person names a section. Each answer costs a bisection or a path's length, so a
-    caller asking once per marker line, anchor row or outline entry stays linear."""
+    """One document's sections, read once: the heading section that holds an offset, the
+    subsections an empty-bodied heading's text holds and how a person names a section.
+    Each answer costs a bisection, a path's length or a walk over one subtree, so a caller
+    asking once per marker line, anchor row or outline entry stays linear."""
 
     def __init__(self, sections: Sequence[DocSection]) -> None:
+        self._sections = tuple(sections)
         self._heads = [s for s in sections if s.path]
         self._starts = [s.start for s in self._heads]
-        self._by_key = {s.key: s for s in sections}
+        self._position = {s.key: i for i, s in enumerate(self._sections)}
         self._titles = Counter(s.path[-1] for s in self._heads)
         # key -> address: the warnings of one section share one string, however long its path
         self._named: dict[str, str] = {}
+
+    def section(self, key: str) -> DocSection | None:
+        """The section `key` names; None for the document level or a key no section has."""
+        i = self._position.get(key)
+        return self._sections[i] if i is not None else None
+
+    def subsections(self, key: str) -> tuple[DocSection, ...]:
+        """The sections that are the empty-bodied heading `key`'s text: each one after it
+        before the next one at its depth or above. () for a section with a body of its
+        own, the document level or a key no section has."""
+        i = self._position.get(key)
+        if i is None or not self._sections[i].subtree_sha256:
+            return ()
+        depth, end = self._sections[i].depth, i + 1
+        while end < len(self._sections) and self._sections[end].depth > depth:
+            end += 1
+        return self._sections[i + 1 : end]
 
     def at(self, offset: int) -> DocSection | None:
         """The heading section whose body holds `offset`; None above the first heading
@@ -318,7 +343,7 @@ class SectionLookup:
     def start(self, key: str) -> int:
         """Where the section `key` starts in the text; -1 for the document level or a key
         no section has."""
-        section = self._by_key.get(key)
+        section = self.section(key)
         return section.start if section is not None else -1
 
     def address(self, key: str) -> str:
@@ -330,7 +355,7 @@ class SectionLookup:
         return self._named[key]
 
     def _address(self, key: str) -> str:
-        section = self._by_key.get(key)
+        section = self.section(key)
         if section is None:
             return ""
         if not section.path:

@@ -335,6 +335,8 @@ COMMITTED_TABLES = [
     ("server", "loom.user_state"),
     ("server", "loom.namespace_visits"),
     ("server", "loom.working_memory"),
+    # A decision is answered to a person, who reads it back at once on any replica.
+    ("server/memory/store/entity_identity.py", "loom.entity_decisions"),
     # One worker writes it twice a pass, in sequence: batching would save no parts.
     ("server/memory/store/webhooks.py", "loom.memory_webhook_attempts"),
     # Quotes memory content: a batch wait would widen the window in which a precedent

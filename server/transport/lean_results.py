@@ -25,6 +25,7 @@ from typing import Any, get_args
 
 from server.core.naming import SENTINEL
 from server.core.past_time import Coverage
+from server.knowledge.domain import mark_notes
 from server.observability.degradations import on_response
 from server.transport.assistant_call import assistant_call
 
@@ -302,6 +303,27 @@ def _with_ignored_args(op_name: str, out: Any, arguments: dict[str, Any] | None)
     return attach(out, block)
 
 
+# The memory.for_file fields the MCP result leaves out: `printed` and the documents
+# fields repeat lines of `rendered`, for a reader that takes lines out and for the
+# plugins' own block; the anchored symbols and the documents-off notice only the plugins
+# print.
+_FOR_FILE_NOT_IN_MCP = frozenset(
+    {
+        "printed",
+        "documents",
+        "documents_header",
+        "documents_more",
+        "documents_rendered",
+        "document_marks",
+        "document_marks_header",
+        "document_marks_more",
+        "anchored_symbols",
+        "anchored_more",
+        "repository_documents",
+    }
+)
+
+
 def mcp_op_result(
     op_name: str,
     result: Any,
@@ -319,8 +341,7 @@ def mcp_op_result(
     if op_name == "context.pack":
         out = lean_pack(out)
     if op_name == "memory.for_file" and isinstance(out, dict):
-        # `printed` repeats each row's line of `rendered`, for a reader that takes lines out.
-        out = {k: v for k, v in out.items() if k != "printed"}
+        out = {k: v for k, v in out.items() if k not in _FOR_FILE_NOT_IN_MCP}
     if op_name == "namespace.list_mine":
         out = lean_memberships(out)
     if op_name == "tracker.duplicate_check" and not _explained(arguments):
@@ -446,12 +467,19 @@ def lean_knowledge_hits(section: Any, bodies: Any, home_ns: str = "") -> None:
             h.pop(k, None)
         if not h.get("noise"):
             h.pop("noise", None)  # only a noise label reaches the model
+        if not h.get("hidden"):
+            h.pop("hidden", None)  # only a hidden-text label reaches the model
         if mode not in ("full", "unit"):
             h.pop("tags", None)
         if mode == "none":
             h.pop("content", None)
         if home_ns and str(h.get("namespace") or "") == home_ns:
             h.pop("namespace", None)
+        anchors = h.get("stale_anchors")
+        if isinstance(anchors, list) and len(anchors) > mark_notes.NAMED:
+            # the first anchors and how many more: the note already names what changed
+            h["stale_anchors_more"] = len(anchors) - mark_notes.NAMED
+            h["stale_anchors"] = anchors[: mark_notes.NAMED]
 
 
 def lean_conversation_hits(section: Any, bodies: Any, home_ns: str = "") -> None:

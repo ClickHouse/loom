@@ -1624,7 +1624,7 @@ def test_a_stage_read_from_postgres_is_unchanged_when_clickhouse_lags(
 
     async def fetchrow(sql: str, *args: Any) -> dict[str, Any]:
         record = {"folded_evidence": None, "folded_recall": None, "folded_recalled_at": None}
-        return {**record, "row": pg_memory.encode_row(head)}
+        return {**record, **head, "content_sha256": "", "row": pg_memory.encode_row(head)}
 
     async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
         return [

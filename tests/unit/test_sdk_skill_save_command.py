@@ -8,7 +8,11 @@ when a conflict or a refusal exits 0, when the text of a draft is printed withou
 line that says it was not reviewed, when a delete says the text is gone while its
 removal is running, when `--revision 0` is sent as a delete of the whole skill, when
 `--evidence` flags are not sent as given, or when a save whose evidence the server
-ignored exits 0.
+ignored exits 0. They also fail when `--source-class` is not sent and stored as given,
+takes a class a caller may not declare, or is missing from the plan and the command it
+prints, when `show --path` prints a draft's file without the line that says it was not
+reviewed, or when what the server did not apply or could not read is not printed on
+standard error.
 """
 
 from __future__ import annotations
@@ -21,10 +25,11 @@ import pytest
 from loom import cli, cli_skill
 
 from server.core.paths import REPO_ROOT
-from server.identity.api.models_skills import SkillGetInput, SkillSaveInput
+from server.identity.api.models_skills import SkillCheckInput, SkillGetInput, SkillSaveInput
 from server.identity.app.skill_save import handle_skill_save
-from server.identity.app.skills import handle_skill_get
+from server.identity.app.skills import handle_skill_check, handle_skill_get
 from server.identity.domain import skill_drafts
+from server.memory.domain.provenance import CALLER_DECLARABLE
 from tests.unit.skill_cli_server import HANDLERS, wired
 from tests.unit.skill_cli_server import Server as _Server
 
@@ -274,6 +279,18 @@ def test_a_source_with_from_memory_exits_2(
     assert said == "--source-repo, --source-path and --source-commit go with a folder"
 
 
+def test_a_source_class_with_from_memory_exits_2(
+    server: _Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The text is built from stored rows: its class is not the caller's to choose.
+    Fails if the flag is sent, or dropped without a word."""
+    declared = ("--source-class", "external")
+    said = _refused(server, capsys, "--from-memory", "team/a", *LABELS, *declared)
+    assert said == (
+        "--source-class goes with a folder: a draft built from memories is saved as derived"
+    )
+
+
 def test_a_folder_save_is_unchanged(server: _Server, folder: Path) -> None:
     """The requests of a folder's plan and of its save carry no field of a draft built
     from memories."""
@@ -335,6 +352,33 @@ def test_show_of_a_draft_says_the_text_was_not_reviewed_before_it_prints_it(
     (_, first), (_, second) = server.calls[-2:]
     assert not {"revision", "history"} & set(first)
     assert second["revision"] == 1 and "history" not in second
+
+
+def test_show_path_of_a_draft_says_the_text_was_not_reviewed(
+    server: _Server, folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails if one file of a draft is printed without the notice or without the line
+    that says it was not reviewed, `SKILL.md` is printed with it, the revision or the
+    path is not sent, or a skill with nothing published and no revision named is told
+    it holds no such file."""
+    assert _save(folder, "--apply") == 0
+    server.calls.clear()
+    capsys.readouterr()
+    argv = ["skill", "show", "team/deploy-notes", "--path", "reference.md"]
+    assert cli.main([*argv, "--revision", "1"]) == 0
+    out = capsys.readouterr().out
+    ((_, sent),) = server.calls
+    assert (sent["revision"], sent["path"]) == (1, "reference.md")
+    assert out.startswith("Revision 1 is a draft: not reviewed.")
+    assert out.endswith(f"\n\n{cli_skill._UNSERVED}\n\n# Reference\n")
+    assert "Roll back with the last tag." not in out
+    assert cli.main(argv) == 1
+    printed = capsys.readouterr()
+    assert (printed.out, printed.err) == (
+        "",
+        "loom skill show: no revision of team/deploy-notes is published; name one with "
+        "--revision N\n",
+    )
 
 
 def _delete(*flags: str) -> int:
@@ -583,6 +627,7 @@ def test_command_says_when_the_server_ignored_evidence(
     assert _save(folder, "--evidence", RUN, "--apply") == 1
     streams = capsys.readouterr()
     assert streams.err == (
+        "not applied by the server: evidence\n"
         "This server did not record the evidence: it is one release behind. Save again "
         "after the upgrade.\n"
     )
@@ -707,6 +752,127 @@ def test_plan_counts_a_withheld_entry_as_dropped() -> None:
     assert cli_skill.evidence_drop_line(got, [kept]) == (
         "Revision 2 cites 2 entries; this save cites 1."
     )
+
+
+@pytest.mark.parametrize("declared", ["derived", "external", "imported", ""])
+def test_source_class_is_sent_and_stored_only_when_given(
+    server: _Server, folder: Path, declared: str
+) -> None:
+    """Fails if a class given is not the one sent and stored, or a save without the
+    flag sends one: the server then records the text as the writer's own."""
+    flags = ["--source-class", declared] if declared else []
+    assert _save(folder, "--apply", *flags) == 0
+    ((op, sent),) = server.calls
+    assert op == "skill.save" and sent.get("source_class") == (declared or None)
+    assert ("source_class" in sent) == bool(declared)
+    assert server.store.rows[-1]["source_class"] == (declared or "asserted")
+
+
+def test_a_save_of_files_the_revision_holds_keeps_the_class_recorded(
+    server: _Server, folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails if a second save of the same folder under another class writes a row or
+    exits non-zero: the class is recorded with the files, once."""
+    assert _save(folder, "--apply", "--source-class", "external") == 0
+    capsys.readouterr()
+    assert _save(folder, "--apply", "--source-class", "derived") == 0
+    assert capsys.readouterr().out.startswith("unchanged: revision 1 of team/deploy-notes")
+    (row,) = server.store.rows
+    assert row["source_class"] == "external"
+
+
+def test_the_source_classes_are_the_ones_a_caller_may_declare(
+    server: _Server, folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails if the flag takes a class the server refuses, lacks one it takes, or sends
+    a request for a class that is the server's to set."""
+    assert set(cli_skill.DECLARED_SOURCE_CLASSES) == CALLER_DECLARABLE
+    for refused in ("asserted", "extracted"):
+        with pytest.raises(SystemExit) as stopped:
+            _save(folder, "--apply", "--source-class", refused)
+        assert stopped.value.code == 2
+        assert f"argument --source-class: invalid choice: '{refused}'" in capsys.readouterr().err
+    assert server.calls == []
+
+
+def test_the_plan_names_the_source_class_and_its_command_carries_it(
+    server: _Server, folder: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails if a plan made with the flag does not name the class, prints a command
+    without it (the save run from the plan would record the text as the writer's own),
+    puts the flag anywhere but before the evidence, sends the class without `--apply`,
+    or names a class for a run without the flag."""
+    assert _save(folder, "--source-class", "external") == 0
+    out = capsys.readouterr().out
+    assert "replaces: nothing\nsource class: external\nnothing was saved. To save" in out
+    assert out.endswith("--namespace team --apply --source-class external\n")
+    # Over a saved revision that cites four entries, with one entry of this save.
+    _four_cited(server, folder)
+    before = [dict(row) for row in server.store.rows]
+    capsys.readouterr()
+    assert _save(folder, "--source-class", "external", "--evidence", RUN) == 0
+    out = capsys.readouterr().out
+    assert (
+        "Revision 1 cites 4 entries; this save cites 1.\n"
+        "source class: external\n"
+        f"evidence: 1 entries\n  {RUN}\n"
+    ) in out
+    assert out.endswith(f"--apply --expected-revision 1 --source-class external --evidence {RUN}\n")
+    assert _save(folder, "--source-class", "external", "--json") == 0
+    plan = json.loads(capsys.readouterr().out)
+    assert plan["source_class"] == "external" and plan["replaces"]["revision"] == 1
+    # Reads only: no request carries the class and no row is written.
+    assert server.ops() == ["skill.check", "skill.list", "skill.get"] * 2
+    assert not [sent for _, sent in server.calls if "source_class" in sent]
+    assert server.store.rows == before
+    # Without the flag neither the text nor the object names a class.
+    assert _save(folder) == 0
+    out = capsys.readouterr().out
+    assert "source class" not in out and out.endswith("--apply --expected-revision 1\n")
+    assert _save(folder, "--json") == 0
+    assert "source_class" not in json.loads(capsys.readouterr().out)
+
+
+def test_save_prints_the_servers_notes_on_standard_error(
+    server: _Server,
+    folder: Path,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails if what the check of a plan or the save itself could not read is not
+    printed, is printed on standard output or with `--json`, or changes the text."""
+    assert _save(folder) == 0
+    plain = capsys.readouterr()
+    assert plain.err == ""
+
+    async def partial_check(input: SkillCheckInput) -> Any:
+        checked = await handle_skill_check(input)
+        return _Answer(checked.model_dump(mode="json") | {"degraded": ["check: partial"]})
+
+    monkeypatch.setitem(HANDLERS, "skill.check", (SkillCheckInput, partial_check))
+    assert _save(folder) == 0
+    plan = capsys.readouterr()
+    assert (plan.out, plan.err) == (plain.out, "degraded: check: partial\n")
+    assert _save(folder, "--json") == 0
+    printed = capsys.readouterr()
+    assert printed.err == ""
+    assert json.loads(printed.out)["check"]["degraded"] == ["check: partial"]
+
+    async def partial_save(input: SkillSaveInput) -> Any:
+        saved = await handle_skill_save(input)
+        return _Answer(saved.model_dump(mode="json") | {"degraded": ["save: partial"]})
+
+    monkeypatch.setitem(HANDLERS, "skill.save", (SkillSaveInput, partial_save))
+    assert _save(folder, "--apply") == 0
+    saved = capsys.readouterr()
+    sha = server.store.rows[0]["content_sha256"]
+    assert saved.out == (
+        f"{NAMED}\nsaved team/deploy-notes revision 1 as a draft (content_sha256 {sha})\n{WAITS}\n"
+    )
+    assert saved.err == "degraded: save: partial\n"
+    assert _save(folder, "--apply", "--json") == 0
+    printed = capsys.readouterr()
+    assert printed.err == "" and json.loads(printed.out)["degraded"] == ["save: partial"]
 
 
 def _saved(**fields: Any) -> dict[str, Any]:

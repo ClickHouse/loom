@@ -1273,6 +1273,50 @@ async def live_messages(
     )
 
 
+async def removed_msg_ids(
+    org: str,
+    namespace: str,
+    agent: str,
+    thread_id: str,
+    msg_ids: Collection[str],
+    writers: Collection[str],
+    *,
+    ch: _CHClient | None = None,
+) -> set[str]:
+    """Those of `msg_ids` whose turn in one agent's thread, written by one of `writers`,
+    was removed and left its tombstone (`conversation.undo_import`, a compaction): the
+    turns conversation.import answers `deleted` for, read on the rows its existence check
+    reads. A turn a session delete or an erasure purged has no row left and is not among
+    them. Another writer's turn is never read: its removal would answer whether it held a
+    given text."""
+    wanted = sorted({m for m in msg_ids if m})
+    if not wanted or not writers:
+        return set()
+    ch = ch or _default_client()
+    with own_write_reads():
+        rows = await ch.query_all(
+            """
+            SELECT DISTINCT msg_id FROM loom.conversations
+            WHERE org = {org:String} AND namespace = {ns:String}
+              AND thread_id = {tid:String} AND agent = {agent:String}
+              AND msg_id IN {mids:Array(String)}
+              AND writer IN {writers:Array(String)}
+              AND tombstoned_at IS NOT NULL
+            LIMIT {n:UInt32}
+            """,
+            params={
+                "org": org,
+                "ns": namespace,
+                "agent": agent,
+                "tid": thread_id,
+                "mids": wanted,
+                "writers": sorted(set(writers)),
+                "n": len(wanted),
+            },
+        )
+    return {str(r["msg_id"]) for r in rows}
+
+
 async def tombstone_messages(
     org: str,
     namespace: str,

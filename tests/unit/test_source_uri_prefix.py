@@ -277,7 +277,7 @@ def test_the_sources_listing_prints_each_sources_prefix(
     """Fails when `loom knowledge source list` drops the field from what it prints, or
     prints a prefix for a source that has none."""
     answer = {"sources": [entry.model_dump(mode="json") for entry in _listed().values()]}
-    monkeypatch.setattr(cli, "resolve_token", lambda token: ("t", "flag"))
+    monkeypatch.setattr(cli, "connect", lambda args: ("t", "flag"))
     monkeypatch.setattr(cli, "refused_for_agent", lambda source: False)
     monkeypatch.setattr(cli, "post_op", lambda url, op, body, token: (200, answer))
     args = SimpleNamespace(token="t", org=ORG, namespace=HOME, server_url="http://loom.invalid")

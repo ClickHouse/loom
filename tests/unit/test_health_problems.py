@@ -953,3 +953,68 @@ def test_document_anchors_behind_is_a_warning_naming_where_to_look(
         "document_anchors_behind",
     )
     assert "of 1 repository have" in one.message
+
+
+_AUDIT_TAIL = ": each operation succeeded and its row may be missing from the audit log."
+
+
+def test_audit_rows_a_process_could_not_write_are_a_warn(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A fail-open audit write that raised leaves only this process's count: without the
+    problem, nothing on the banner or in the doctor says the audit log may lack a row."""
+    s = _settings(monkeypatch)
+    problems = collect_problems(s, HealthState(audit_dropped={"namespace.register": 1}, env={}))
+    assert _codes(problems).count("audit_writes_dropped") == 1
+    p = _by_code(problems, "audit_writes_dropped")
+    assert (p.severity, p.source) == ("warn", "runtime")
+    assert p.message == (
+        "This process could not write 1 audit row since it started (namespace.register 1)"
+        + _AUDIT_TAIL
+    )
+    assert "`audit.emit`" in p.fix and "system.asynchronous_insert_log" in p.fix
+    # The operations succeeded and the deployment serves: a past loss fails no health gate.
+    assert derive_status(True, [p]) == "ok"
+
+
+def test_no_audit_problem_before_boot_or_with_nothing_dropped(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The doctor's process is not a server (None), and a server that lost no row reports
+    none: a warning on every healthy process would be read past."""
+    s = _settings(monkeypatch)
+    for state in (
+        HealthState(env={}),
+        HealthState(audit_dropped={}, env={}),
+        HealthState(audit_dropped={"memory.set": 0}, env={}),
+    ):
+        assert "audit_writes_dropped" not in _codes(collect_problems(s, state))
+
+
+def test_the_audit_problem_names_five_event_types_and_counts_them_all(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """One problem whatever the number of event types, so its code is one fixed string:
+    most rows first, five named, the total over all of them, a tie by event type."""
+    s = _settings(monkeypatch)
+    dropped = {
+        "skill.save": 2,
+        "blacklist.add": 1,
+        "memory.pin": 12,
+        "namespace.register": 3,
+        "memory.set": 20,
+        "audit.list": 1,
+        "grants.create": 5,
+    }
+    problems = collect_problems(s, HealthState(audit_dropped=dropped, env={}))
+    assert _codes(problems).count("audit_writes_dropped") == 1
+    assert _by_code(problems, "audit_writes_dropped").message == (
+        "This process could not write 44 audit rows since it started (memory.set 20, "
+        "memory.pin 12, grants.create 5, namespace.register 3, skill.save 2, …)" + _AUDIT_TAIL
+    )
+    tied = {"memory.set": 2, "skill.save": 3, "grants.create": 2}
+    message = _by_code(
+        collect_problems(s, HealthState(audit_dropped=tied, env={})), "audit_writes_dropped"
+    ).message
+    assert "7 audit rows" in message
+    assert "(skill.save 3, grants.create 2, memory.set 2)" in message

@@ -6,6 +6,7 @@ import { useStore } from "../lib/state";
 import { resetNamespaceRoleCache } from "../lib/namespaceRole";
 import { PHONE_QUERY } from "../lib/useMedia";
 import { Documents } from "./Documents";
+import { ConfirmViewport } from "../components/ConfirmDialog";
 import { listQueryHistory } from "../api/queryHistory";
 import { axeViolations } from "../test/axe";
 
@@ -17,7 +18,11 @@ const api = vi.hoisted(() => ({
   listCollections: vi.fn(async (): Promise<unknown> => ({ collections: [], next_cursor: null })),
 }));
 vi.mock("../api", async (importOriginal) => ({ ...(await importOriginal<typeof import("../api")>()), ...api }));
-const sources = vi.hoisted(() => ({ listKnowledgeSources: vi.fn() }));
+const sources = vi.hoisted(() => ({
+  listKnowledgeSources: vi.fn(),
+  inspectKnowledgeSource: vi.fn(),
+  excludeFromSource: vi.fn(),
+}));
 vi.mock("../api/knowledgeSources", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../api/knowledgeSources")>()),
   ...sources,
@@ -420,5 +425,108 @@ describe("Library sources", () => {
     await userEvent.setup().click(button);
     expect(button).toHaveAttribute("aria-expanded", "true");
     expect(await screen.findByText("team-notes")).toBeInTheDocument();
+  });
+});
+
+describe("Library sources: a source's documents and exclusions", () => {
+  /** A source assigned to a worker subject by another subject than the caller. */
+  const HANDBOOK = {
+    ...LISTED.sources[0]!,
+    name: "handbook",
+    kind: "mcp",
+    credential_mode: "worker",
+    config: {},
+    items: [{ id: "space-1" }],
+    created_by: "",
+    worker_subject: "sa:docs-sync",
+    managed_by: "sa:host-control",
+    reader: "wiki",
+    paused: false,
+    uri_prefix: "source-doc:11111111-2222-4333-8444-000000000005:",
+  };
+  const BOTH = { ...LISTED, sources: [LISTED.sources[0]!, HANDBOOK] };
+  const COPY = {
+    source_uri: "drive/runbook.md",
+    title: "Runbook",
+    original_filename: "",
+    description: "",
+    tags: ["source:team-notes", "source-kind:design_doc"],
+    has_blob: false,
+  };
+
+  beforeEach(() => {
+    resetNamespaceRoleCache();
+    sources.listKnowledgeSources.mockResolvedValue(BOTH);
+    sources.inspectKnowledgeSource.mockImplementation(async (_id: unknown, name: string) =>
+      name === "handbook"
+        ? { ...HANDBOOK, documents: [], exclusions: [] }
+        : {
+            ...LISTED.sources[0]!,
+            documents: [{ source_uri: COPY.source_uri, title: "Runbook", source_revision: "1", ingested_at: "" }],
+            exclusions: [],
+          },
+    );
+    sources.excludeFromSource.mockResolvedValue({ name: "team-notes", excluded: 1, retired: [COPY.source_uri] });
+    api.listKnowledge.mockResolvedValue({ rows: [COPY], next_cursor: null } as never);
+    vi.mocked(listQueryHistory).mockResolvedValue({ enabled: false, sources: [] });
+  });
+  afterEach(() => {
+    history.replaceState(null, "", "/");
+    cleanup();
+    vi.clearAllMocks();
+    api.listKnowledge.mockImplementation(async () => ({ rows: [], next_cursor: null }));
+    useStore.setState({ identity: null, whoami: null, myNamespaces: null });
+  });
+
+  // Fails when an assigned source's details leave their reader with no list of its
+  // documents: the search must hold the source's tag, the list must be read with it, and
+  // the focus must not stay on a dialog that is gone.
+  it("Show its documents filters the Library to the source", async () => {
+    show("viewer");
+    const user = userEvent.setup();
+    await openSources();
+    await user.click(await screen.findByRole("button", { name: "handbook" }));
+    const dialog = await screen.findByRole("dialog", { name: "handbook" });
+    await user.click(await within(dialog).findByRole("button", { name: "Show its documents" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "handbook" })).toBeNull());
+    const search = screen.getByLabelText("Search library");
+    await waitFor(() => expect(search).toHaveValue("tag:source:handbook"));
+    await waitFor(() => expect(search).toHaveFocus());
+    await waitFor(() =>
+      expect(api.listKnowledge).toHaveBeenLastCalledWith(
+        { org: "acme", namespace: "team" },
+        expect.objectContaining({ tags: ["source:handbook"] }),
+      ),
+    );
+    // The Sources section stays as it was.
+    expect(screen.getByRole("heading", { name: "Sources" })).toBeInTheDocument();
+  });
+
+  // Fails when a copy an exclusion retired stays on the Library's list until a reload, or
+  // when reading the list again takes the focus out of the details that are still open.
+  it("an exclusion made in a source's details reads the Library's list again", async () => {
+    show("admin");
+    render(<ConfirmViewport />);
+    const user = userEvent.setup();
+    await openSources();
+    await user.click(await screen.findByRole("button", { name: "team-notes" }));
+    const dialog = await screen.findByRole("dialog", { name: "team-notes" });
+    await user.click(await within(dialog).findByRole("button", { name: "Exclude Runbook" }));
+    const confirm = await screen.findByRole("dialog", { name: "Exclude this document from team-notes?" });
+    // The copy's row is on the list behind the dialog.
+    const listedRow = () => screen.queryByRole("button", { name: "Actions for Runbook", hidden: true });
+    expect(listedRow()).not.toBeNull();
+    const reads = api.listKnowledge.mock.calls.length;
+    api.listKnowledge.mockResolvedValue({ rows: [], next_cursor: null } as never);
+    await user.click(within(confirm).getByRole("button", { name: "Exclude" }));
+    await waitFor(() => expect(sources.excludeFromSource).toHaveBeenCalledTimes(1));
+    expect(sources.excludeFromSource).toHaveBeenCalledWith({ org: "acme", namespace: "team" }, "team-notes", {
+      add: [COPY.source_uri],
+    });
+    await waitFor(() => expect(api.listKnowledge.mock.calls.length).toBe(reads + 1));
+    await waitFor(() => expect(listedRow()).toBeNull());
+    // The details stay open and keep the focus: on the heading of the list the row moved to.
+    expect(screen.getByRole("dialog", { name: "team-notes" })).toBeInTheDocument();
+    await waitFor(() => expect(within(dialog).getByRole("heading", { name: "Excluded" })).toHaveFocus());
   });
 });

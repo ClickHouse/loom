@@ -18,6 +18,7 @@ import {
   transcriptTurns,
 } from "../lib/session-memory.mjs";
 import { appendRecalledStash, readRecalledStash, recalledStashPath } from "../lib/run-hook.mjs";
+import { durablePath, readDurable } from "../lib/durable-state.mjs";
 import { readCursor, sessionStatePath } from "../lib/tmp-state.mjs";
 import { appendTurn, journalTurns, parseJournal } from "../lib/turn-journal.mjs";
 import { hostEnv } from "./host-env.mjs";
@@ -1301,6 +1302,55 @@ test("a Stop after the idle bound hands off a short window", async () => {
     await w.close();
   }
 });
+
+const pngBlock = { type: "image", source: { type: "base64", media_type: "image/png", data: "iVBORw0KGgo=" } };
+// The block Claude Code writes before a prompt typed with a file open in the IDE.
+const ideFileBlock = {
+  type: "text",
+  text: "<ide_opened_file>The user opened the file /w/app.py in the IDE. This may or may not be related to the current task.</ide_opened_file>",
+};
+
+for (const [what, lead] of [
+  ["a pasted image", pngBlock],
+  ["an IDE's open-file block", ideFileBlock],
+]) {
+  test(`an off-record line behind ${what} that no prompt hook recorded holds back every later window`, async () => {
+    const w = await windows({ LOOM_SESSION_MEMORY_EVERY_TURNS: "4" });
+    try {
+      const at = new Date(Date.now() - 60_000).toISOString();
+      const turn = (role, text, blocks = []) => ({
+        type: role,
+        timestamp: at,
+        message: { role, content: [...blocks, { type: "text", text }] },
+      });
+      const append = (...rows) =>
+        fs.appendFileSync(w.transcript("lead"), rows.map((r) => JSON.stringify(r) + "\n").join(""));
+      const before = w.say("lead", 4, 120_000);
+      // The lead block comes first, so the prompt's content does not start with the switch.
+      // No prompt hook recorded the switch, and no conversation hook runs to record it.
+      append(
+        turn("user", "loom: off-record\nOFF-SECRET typed with the switch", [lead]),
+        turn("assistant", "OFF-SECRET in the reply to the switch"),
+      );
+      await w.fire("Stop", "lead");
+      append(
+        turn("user", "OFF-SECRET typed in the next window, a prompt"),
+        turn("assistant", "OFF-SECRET in the next window, a reply"),
+        turn("user", "OFF-SECRET typed in the next window, a second prompt"),
+        turn("assistant", "OFF-SECRET in the next window, a second reply"),
+      );
+      await w.fire("Stop", "lead");
+      const sent = await w.sent("lead");
+      assert.deepEqual(sent.map(texts), [before]);
+      assert.equal(JSON.stringify(sent).includes("OFF-SECRET"), false);
+      // The line is kept as an open span of the record.
+      const noted = readDurable(durablePath("sessions", "lead", { env: { HOME: w.tmp } }));
+      assert.deepEqual(noted.value?.spans, [[Date.parse(at), null]]);
+    } finally {
+      await w.close();
+    }
+  });
+}
 
 test("a client whose transcript is in a shape of its own is read from the turn journal, by row", async () => {
   const w = await windows({ LOOM_SESSION_MEMORY_EVERY_TURNS: "2" });

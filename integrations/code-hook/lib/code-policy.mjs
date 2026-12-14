@@ -271,7 +271,7 @@ function gitMs(deadline) {
 
 /** One git call bounded by what is left before `deadline` (gitMs): its
  *  stdout, or null when it failed, timed out or had no time to run. */
-function gitBefore(deadline, args, cwd, raw = false) {
+export function gitBefore(deadline, args, cwd, raw = false) {
   const timeoutMs = gitMs(deadline);
   return timeoutMs ? git(args, cwd, { timeoutMs, raw, fallback: null }) : null;
 }

@@ -519,16 +519,19 @@ The `org_delete` worker sets both gauges at the end of each pass
 | `loom.org_delete.waiting_orgs` | gauge | orgs due for the ClickHouse delete past the 1,000 one pass names, left for the next pass                                   |
 | `loom.org_delete.stuck`        | gauge | deletions whose count still found rows after three rounds; each is named in a log line, and `loom org erase` runs it again |
 
-### Org sign-in connections
+### Org sign-in connections and token issuers
 
-Under the Postgres authority each process sets this gauge whenever it reads the set of
+Under the Postgres authority each process sets these gauges whenever it reads the set of
 orgs with an enabled sign-in connection
-([security](../../architecture/security.md#an-orgs-own-sign-in-connection)), with no
+([security](../../architecture/security.md#an-orgs-own-sign-in-connection)) or an enabled
+end-user token issuer of their own
+([security](../../architecture/security.md#an-orgs-own-end-user-issuers)), with no
 attributes.
 
-| Metric                       | Type  | Meaning                                                             |
-| ---------------------------- | ----- | ------------------------------------------------------------------- |
-| `loom.org_identity.sso_orgs` | gauge | orgs with an enabled sign-in connection, at the process's last read |
+| Metric                          | Type  | Meaning                                                                             |
+| ------------------------------- | ----- | ----------------------------------------------------------------------------------- |
+| `loom.org_identity.sso_orgs`    | gauge | orgs with an enabled sign-in connection, at the process's last read                 |
+| `loom.org_identity.issuer_orgs` | gauge | orgs with an enabled end-user token issuer of their own, at the process's last read |
 
 ### Session protection
 
@@ -601,6 +604,7 @@ These catch a search that is fast and wrong, which HTTP metrics cannot see.
 | `loom.search.session_truncated`         | counter   | session searches whose words matched more turns than `LOOM_CONVERSATION_SEARCH_MAX_CANDIDATES`, by `source`                                                                                     |
 | `loom.search.session_hits`              | counter   | session search hits served, by `source` and `match` (`lexical`, `semantic`, `both`)                                                                                                             |
 | `loom.knowledge.lexical_tie_group`      | counter   | ranked lexical pages of `knowledge.search`, by `resolution`: how ties at the page's cut were ordered                                                                                            |
+| `loom.knowledge.keys_tie_group`         | counter   | ranked exact-key pages of `knowledge.search`, by `resolution`: how ties at the page's cut were ordered                                                                                          |
 | `loom.knowledge.lexical_rank`           | counter   | namespaces the lexical leg of `knowledge.search` ranked, by `method`: `postings` or `text`                                                                                                      |
 | `loom.knowledge.lexical_page_short`     | counter   | lexical pages of `knowledge.search` returned short: the postings ranked more ids without a row than one search reads                                                                            |
 | `loom.memory.search.enumeration_shaped` | counter   | searches phrased to enumerate stored records as a class; a signal, not a refusal                                                                                                                |
@@ -612,6 +616,10 @@ These catch a search that is fast and wrong, which HTTP metrics cannot see.
   its nearest: [rank, then read rows](../../architecture/clickhouse.md#rank-then-read-rows)).
   A rising share of `shortlist` means many chunks tie: one text stored many times, or
   chunks of one length that hold the query's words equally often.
+- `resolution` of `loom.knowledge.keys_tie_group`: the same three values for the
+  exact-key leg, whose chunks tie when they hold equally many of the query's keys. A
+  rising share of `shortlist` means one key is held by more chunks than twice the leg's
+  page: a table or a setting that many extracted files name.
 - `method` of `loom.knowledge.lexical_rank`: `postings` (the namespace's postings are
   complete, and the ranking read the stored counts of the query's words) and `text`
   (the ranking split the chunks' text: the namespace's postings are still being
@@ -638,6 +646,11 @@ These catch a search that is fast and wrong, which HTTP metrics cannot see.
 | `loom.knowledge.anchoring_rows`                | counter   | parse records and anchor rows document writes inserted, by `outcome`                                                                                                                                                                                                                        |
 | `loom.knowledge.anchor_marks_raised`           | counter   | parts of stale-section marks opened: code an anchor names moved, changed or went away                                                                                                                                                                                                       |
 | `loom.knowledge.anchor_marks_cleared`          | counter   | parts of stale-section marks closed, by `how` (`text_changed`, `section_removed`, `document_deleted`, `moved`, …)                                                                                                                                                                           |
+| `loom.knowledge.hidden_passages_marked`        | counter   | hidden passages document writes stored as an ingest, a source sync or an instance import marked them (not those a write of the same text keeps), by `reason` and `excluded` (false for a hidden slide or sheet, which reads serve labelled)                                                 |
+| `loom.knowledge.hidden_reads`                  | counter   | reads that served hidden passages to a person who asked with `include_hidden`, by `op`                                                                                                                                                                                                      |
+| `loom.knowledge.hidden_spans_stale`            | counter   | reads whose stored hidden spans did not verify against the text they read, by `op`: the stored text was served, or the file hook printed its pointer; it stays 0 unless an older build wrote other text over the spans or parsed the text with its passages in                              |
+| `loom.knowledge.person_only_refusals`          | counter   | person-only acts refused, by `act` (`include_hidden`, `hidden_visible`) and `why`: `agent`, or `mcp` for a call not over HTTP                                                                                                                                                               |
+| `loom.knowledge.hidden_recheck`                | counter   | hidden-text recheck runs (`knowledge.ingest recheck_hidden`), by `outcome`: `checked` (no chunk written), `reflagged` (chunks copied or cut again), `text_changed`, `conflict`, `failed`, `cancelled`, `retried` (the job runs again) or `published` (the row landed, a later step failed)  |
 | `loom.memory.attribute_tagged`                 | counter   | rows labelled `attribute:<class>` at write time                                                                                                                                                                                                                                             |
 | `loom.policy.decisions`                        | counter   | history-policy gate decisions                                                                                                                                                                                                                                                               |
 | `loom.procedure.runs`, `loom.procedure.evolve` | counter   | procedure runs by outcome; `procedure.evolve` results                                                                                                                                                                                                                                       |
@@ -645,6 +658,12 @@ These catch a search that is fast and wrong, which HTTP metrics cannot see.
 `loom drops --namespace NS [--hours 24]` prints the drop counts by stage and reason. An
 extraction that fails outright is not a drop: `set_from_messages` answers 502
 `EXTRACTION_FAILED`, and partial failures come back in the response's `pipeline_errors`.
+
+### Run coordination
+
+| Metric                    | Type    | Meaning                                                                                                                                                                          |
+| ------------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `loom.run.progress.parts` | counter | the parts of `run.progress` calls, by `part` (`state`) and `accepted` (`true` or `false`); a rising share not applied means clients report on runs that are closed or not theirs |
 
 ### Backlogs and process state
 
@@ -661,7 +680,7 @@ A level is expected to be non-zero and to drain.
 | `loom.vector_index.failed_builds_total`                                                     | gauge     | vector index builds this process wrote as failed since it started, by `index` and `reason`: `cache_too_small` (the ready graphs and this one would fill more than 80% of ClickHouse's `vector_similarity_index_cache_size`) or `recall_check_failed`; each reason of an index whose worker ran a pass here starts at 0                                                                                                                                                                                                                            |
 | `loom.vector_index.document_reads`, `document_cache_misses`                                 | gauge     | document searches that read `loom.chunk_vectors` in the last 10 minutes, and the vector index cache misses they took, by `replica` (the ClickHouse server; census probe, on the workers-lease holder, over every replica of `LOOM_CH_CLUSTER`)                                                                                                                                                                                                                                                                                                    |
 | `loom.process.open_fds`, `loom.process.fd_limit`                                            | gauge     | open descriptors and the soft limit per process (the `service.instance.id` resource attribute); a rising line is a leak                                                                                                                                                                                                                                                                                                                                                                                                                           |
-| `loom.admission.in_use`, `loom.admission.refused_total`                                     | gauge     | what each process admission pool holds (`pool`), and the requests each refused with 429 `SERVER_BUSY` or, for a body larger than its pool, 413 (`reason`, cumulative); per process, see [process admission](../../architecture/failure-and-recovery.md#process-admission)                                                                                                                                                                                                                                                                         |
+| `loom.admission.in_use`, `loom.admission.refused_total`                                     | gauge     | what each process admission pool holds (`pool`), and the requests each refused with 429 `SERVER_BUSY` (`tenant_reserve` when the pool had room and its tenant reserve refused the org) or, for a body larger than its pool less the tenant reserve, 413 (`reason`, cumulative); per process, see [process admission](../../architecture/failure-and-recovery.md#process-admission)                                                                                                                                                                |
 | `loom.event_loop.lag_ms`                                                                    | gauge     | the longest a timer on the server process's event loop ran late since the last export, from a task that sleeps 100 ms at a time: the wait a request sees before its time starts, and the delay every awaited step pays on resume; per process, exported where metrics are on                                                                                                                                                                                                                                                                      |
 | `loom.host.disk.free_bytes`, `loom.host.disk.total_bytes`                                   | gauge     | bytes free and total on the disk that holds `var/`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
 | `loom.ch.mutations_pending`                                                                 | gauge     | unfinished ClickHouse mutations                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   |

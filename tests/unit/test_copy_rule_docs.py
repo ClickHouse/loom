@@ -4,26 +4,32 @@ operation's answer, and the guide's TypeScript block is the example file."""
 
 from __future__ import annotations
 
-import functools
 import json
 import re
 from pathlib import Path
 from typing import Any
 
 import pytest
-from loom import cli
 from loom.client import MemoryOps
 
 from server.memory.api.models_copy_rules import CopyRuleRow, MemoryCopyRuleRunOutput
 from server.operations.reach_manifest import STATIC_REACH
 from server.operations.registry import OPERATIONS_BY_NAME
 from server.operations.toolsets import _MCP_HIDDEN_OPS
+from tests.unit._docs_tables import (
+    cli_commands,
+    cli_help,
+    code_spans,
+    ops_in,
+    section,
+    table,
+    ts_methods,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 FEATURE = ROOT / "docs" / "features" / "namespaces-and-sharing.md"
 GUIDE = ROOT / "docs" / "guides" / "without-the-dashboard.md"
 EXAMPLE = ROOT / "sdk" / "typescript" / "examples" / "copy-rule-preview-and-run" / "index.ts"
-TS_OPS = ROOT / "sdk" / "typescript" / "src" / "generated" / "ops.ts"
 
 COLUMNS = [
     "Action",
@@ -58,63 +64,13 @@ SOURCE_COUNTS = (
 )
 
 
-def _section(page: Path, heading: str) -> str:
-    """The text under `heading`, up to the next heading of its level or above."""
-    level = heading.split(" ", 1)[0]
-    body = page.read_text().split(f"\n{heading}\n", 1)[1]
-    return re.split(rf"\n#{{1,{len(level)}}} ", body, maxsplit=1)[0]
-
-
 def _table() -> list[dict[str, str]]:
-    """The rows of the table, by column. `\\|` inside a cell is a literal bar."""
-    lines = [
-        line
-        for line in _section(FEATURE, "#### Every action on every surface").splitlines()
-        if line.startswith("|")
-    ]
-    rows = [
-        [cell.strip().replace("\\|", "|") for cell in re.split(r"(?<!\\)\|", line)[1:-1]]
-        for line in lines
-    ]
-    assert rows[0] == COLUMNS
-    return [dict(zip(COLUMNS, cells, strict=True)) for cells in rows[2:]]
-
-
-def _code(cell: str) -> list[str]:
-    return re.findall(r"`([^`]+)`", cell)
+    return table(FEATURE, "#### Every action on every surface", COLUMNS)
 
 
 def _ops(row: dict[str, str]) -> list[str]:
     """The operations a row's second cell names."""
-    return [
-        span for span in _code(row["Op and fields"]) if re.fullmatch(r"[a-z_]+(\.[a-z_]+)+", span)
-    ]
-
-
-@functools.cache
-def _ts_methods() -> dict[str, str]:
-    """The method of each operation in the generated TypeScript op table."""
-    return dict(re.findall(r'name: "([^"]+)", group: "\w+", method: "(\w+)"', TS_OPS.read_text()))
-
-
-def _help(argv: list[str], capsys: pytest.CaptureFixture[str]) -> str:
-    """What `loom <argv> --help` prints, for a command that exists."""
-    capsys.readouterr()
-    with pytest.raises(SystemExit) as exit_:
-        cli.main([*argv, "--help"])
-    assert exit_.value.code == 0, f"loom {' '.join(argv)} is not a command"
-    return capsys.readouterr().out
-
-
-def _commands(line: str) -> list[tuple[list[str], list[str]]]:
-    """Each command a documented `loom ...` line stands for, as the words that name it
-    and the flags it passes. `accept|reject` is two commands."""
-    words = line.split()[1:]
-    flags = [word.strip("[]") for word in words if word.strip("[").startswith("--")]
-    named = [word for word in words if re.fullmatch(r"[a-z|._-]+", word)]
-    if named[0] == "call":
-        return [(named[:2], flags)]
-    return [([named[0], action], flags) for action in named[1].split("|")]
+    return ops_in(row["Op and fields"])
 
 
 def test_the_table_has_a_row_for_each_action_and_no_empty_cell() -> None:
@@ -143,16 +99,16 @@ def test_every_cell_names_an_op_or_command_that_exists(capsys: pytest.CaptureFix
         method = op.removeprefix("memory.").replace(".", "_")
         assert re.findall(r"\.(\w+)\(\.\.\.\)", row["Python SDK"]) == [method]
         assert callable(getattr(MemoryOps, method, None)), f"{action}: no Python method {method}"
-        assert re.findall(r"\.(\w+)\(\.\.\.\)", row["TypeScript SDK"]) == [_ts_methods()[op]]
+        assert re.findall(r"\.(\w+)\(\.\.\.\)", row["TypeScript SDK"]) == [ts_methods()[op]]
 
-        lines = [span for span in _code(row["CLI"]) if span.startswith("loom ")]
+        lines = [span for span in code_spans(row["CLI"]) if span.startswith("loom ")]
         assert lines, f"{action}: the CLI cell names no command"
         for line in lines:
-            for path, flags in _commands(line):
+            for path, flags in cli_commands(line):
                 if path[0] == "call":
                     assert path == ["call", op], f"{action}: `{line}` calls another operation"
                     path = ["call"]
-                printed = _help(path, capsys)
+                printed = cli_help(path, capsys)
                 for flag in flags:
                     assert re.search(rf"(?<![\w-]){flag}(?![\w-])", printed), f"`{line}`: no {flag}"
 
@@ -161,8 +117,8 @@ def test_every_cell_names_an_op_or_command_that_exists(capsys: pytest.CaptureFix
 
 
 def _printed() -> list[dict[str, Any]]:
-    section = _section(GUIDE, "## Copy rules from a terminal")
-    return [json.loads(block) for block in re.findall(r"```json\n(.*?)```", section, re.S)]
+    text = section(GUIDE, "## Copy rules from a terminal")
+    return [json.loads(block) for block in re.findall(r"```json\n(.*?)```", text, re.S)]
 
 
 def test_the_printed_json_parses_as_the_run_answer() -> None:
@@ -189,6 +145,6 @@ def test_the_printed_json_parses_as_the_run_answer() -> None:
 
 
 def test_the_guide_embeds_the_example_file() -> None:
-    section = _section(GUIDE, "## Copy rules from a terminal")
-    (block,) = re.findall(r"```ts\n(.*?)```", section, re.S)
+    text = section(GUIDE, "## Copy rules from a terminal")
+    (block,) = re.findall(r"```ts\n(.*?)```", text, re.S)
     assert block == EXAMPLE.read_text()

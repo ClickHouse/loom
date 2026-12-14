@@ -14,7 +14,7 @@ import {
 import type { ItemTarget, ReviewedWrite } from "../api/stewardship";
 import { confirmAction } from "../components/ConfirmDialog";
 import { toast, toastError } from "../components/Toast";
-import { Alert, Loading, Unavailable } from "../components/ui";
+import { Alert, Loading, MetaList, MetaRow, Unavailable } from "../components/ui";
 import { BusyButton } from "../components/ui/BusyButton";
 import { ListState } from "../components/ui/ListState";
 import { ListTime } from "../components/ui/ListTime";
@@ -24,6 +24,11 @@ import { useAbortableEffect, useMounted } from "../lib/hooks";
 import { isOpAbsentNotMissing } from "../lib/opAbsent";
 import {
   ABSENT,
+  ATTACHED,
+  ATTACHED_BY,
+  DECLARED_COLUMNS,
+  DECLARES,
+  declaredCount,
   detachConfirm,
   FINDING_LABEL,
   judged,
@@ -31,6 +36,7 @@ import {
   NO_CHECK,
   NO_HASH,
   okLine,
+  REPORT_RESULT,
   RUN_OUT_OF_DATE,
   runAgainIn,
   STATE_NOTE,
@@ -40,13 +46,15 @@ import {
 import { stewardName } from "../lib/stewardship";
 import { useLastPageFocus } from "../lib/useLastPageFocus";
 import { useOpReason } from "../lib/useOpReason";
+import { ReportProblemButton } from "./ReportProblemButton";
 
 export interface SchemaCheckProps {
   /** The namespace the item was read in: the check is read there, with the caller's role. */
   place: Pick<Identity, "org" | "namespace">;
   target: ItemTarget;
-  /** What the host read: the content hash on screen, and what names that write. The check
-   *  is read again when the hash changes. */
+  /** What the host read: the content hash on screen, and what names that write, which is
+   *  the write a report of the newest result names. The check is read again when the hash
+   *  changes. */
   read: { sha: string | null; write: ReviewedWrite };
 }
 
@@ -149,12 +157,58 @@ function HistoryRow({ result }: { result: SchemaCheckResult }) {
   );
 }
 
+/** What the check declares and who attached it, for every role that reads the check. A row
+ *  is drawn only for a field the answer holds, and no list when it holds none. */
+function Declared({ item }: { item: SchemaCheckItem }) {
+  const [open, setOpen] = useState(false);
+  const id = useId();
+  const { objects } = item;
+  const by = item.defined_by && item.defined_by !== "-" ? runner(item.defined_by) : "";
+  if (objects.length === 0 && !by && !item.defined_at) return null;
+  return (
+    <MetaList>
+      {objects.length > 0 && (
+        <MetaRow label={DECLARES}>
+          <button
+            type="button"
+            aria-expanded={open}
+            aria-controls={id}
+            onClick={() => setOpen((v) => !v)}
+            className="flex items-center gap-1 text-text-muted hover:text-text transition-colors"
+          >
+            <Icon name={open ? "chevron-down" : "chevron-right"} size="xs" aria-hidden="true" />
+            {declaredCount(objects.length)}
+          </button>
+          {open && (
+            <ul id={id} aria-label={DECLARED_COLUMNS} className="m-0 mt-1 pl-4 list-disc space-y-0.5">
+              {objects.map((o) => (
+                // An object with no type declares only that the column exists.
+                <li key={`${o.database}/${o.table}/${o.column}`}>
+                  <span className="font-mono break-all">{`${o.database}.${o.table}.${o.column}`}</span>
+                  {o.type && <span className="font-mono break-all">{`: ${o.type}`}</span>}
+                </li>
+              ))}
+            </ul>
+          )}
+        </MetaRow>
+      )}
+      {by && <MetaRow label={ATTACHED_BY}>{by}</MetaRow>}
+      {item.defined_at && (
+        <MetaRow label={ATTACHED}>
+          <ListTime time={item.defined_at} />
+        </MetaRow>
+      )}
+    </MetaList>
+  );
+}
+
 /**
  * What a namespace admin does with the check: attach one, change it, keep its objects for
  * the content on screen, detach it. Each control stays in view for every role, unavailable
  * with the role it needs. A save carries `sha`, the hash of the content on screen, never one
  * read for the purpose; content served without a hash takes no check, and Detach, which
- * binds no content, stays. `children` is the row's first control.
+ * binds no content, stays. The row has two slots for its host: `children` is its first
+ * control and `last` its last, after Detach.
  */
 function CheckControls({
   place,
@@ -164,6 +218,7 @@ function CheckControls({
   item,
   onChanged,
   children,
+  last,
 }: Pick<SchemaCheckProps, "place" | "target"> & {
   name: string;
   sha: string | null;
@@ -172,6 +227,7 @@ function CheckControls({
   /** After a write that changed the check: the panel reads it again. */
   onChanged: () => void;
   children?: ReactNode;
+  last?: ReactNode;
 }) {
   const roleReason = useOpReason("knowledge.schema_checks.set", place.namespace);
   const bindReason = roleReason ?? (sha === null ? NO_HASH : null);
@@ -255,6 +311,7 @@ function CheckControls({
             </BusyButton>
           </Unavailable>
         )}
+        {last}
       </div>
       {keepLine && keepLine.sha === sha && (
         <Alert role="alert" state={keepLine.state} size="small" text={keepLine.text} />
@@ -278,8 +335,10 @@ function CheckControls({
 
 /**
  * The schema check of one shared memory or document: its state in words, what the newest
- * run found, Run check, the earlier results, and the admin's controls over the check.
- * Every value is the server's; the panel derives none and offers no write to the item.
+ * run found, Run check, the admin's controls over the check, the columns it declares, who
+ * attached it and when, and the earlier results. A drift offers a report of the item that
+ * cites the newest result. Every value is the server's; the panel derives none and offers
+ * no write to the item.
  */
 export function SchemaCheckPanel({ place, target, read }: SchemaCheckProps) {
   const readReason = useOpReason("knowledge.schema_checks.get", place.namespace);
@@ -487,7 +546,24 @@ export function SchemaCheckPanel({ place, target, read }: SchemaCheckProps) {
       )}
       {STATE_NOTE[item.state] && <p className="m-0">{STATE_NOTE[item.state]}</p>}
       {top && <Findings result={top} />}
-      <CheckControls {...controls} item={item}>
+      <CheckControls
+        {...controls}
+        item={item}
+        last={
+          // A drift's newest result alone: a run that could not judge says nothing of the
+          // item, and an earlier result may be of earlier content.
+          item.state === "drift" &&
+          top && (
+            <ReportProblemButton
+              place={place}
+              target={target}
+              read={{ write: read.write }}
+              checkResult={top.result_id}
+              label={REPORT_RESULT}
+            />
+          )
+        }
+      >
         {item.state !== "missing" && (
           <Unavailable reason={runReason}>
             <BusyButton type="secondary" htmlType="button" busy={running} onClick={() => void onRun()}>
@@ -497,6 +573,7 @@ export function SchemaCheckPanel({ place, target, read }: SchemaCheckProps) {
         )}
       </CheckControls>
       {refusedLine}
+      <Declared item={item} />
       <section>
         <button
           ref={historyToggle}

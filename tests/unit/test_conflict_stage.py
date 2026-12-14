@@ -16,7 +16,6 @@ from typing import Any
 import pytest
 
 from server.memory.app import conflicts as cf
-from server.memory.app import pg_admission
 from server.memory.domain import memory_stage
 from server.memory.domain.conflicts import ConflictResult
 from server.memory.domain.fact_scope import EVERYWHERE_KEY
@@ -197,7 +196,7 @@ def test_peer_of_reads_undecided() -> None:
     assert cf._peer_of(pinned).undecided is False
 
 
-def test_pg_admission_peer_row_reads_the_committed_rows_stage() -> None:
+def test_a_peer_row_reads_the_committed_rows_stage() -> None:
     committed = {
         "memory_id": "m1",
         "memory_key": "ci_cache",
@@ -212,9 +211,9 @@ def test_pg_admission_peer_row_reads_the_committed_rows_stage() -> None:
         "verified_sha256": "",
         "content_sha256": "a" * 64,
     }
-    assert pg_admission._peer_row(committed, 0.1)["undecided"] is True
-    assert pg_admission._peer_row({**committed, "pinned": True}, 0.1)["undecided"] is False
-    assert pg_admission._peer_row({**committed, "tags": RULE_TAGS}, 0.1)["undecided"] is False
+    assert cf.peer_row(committed)["undecided"] is True
+    assert cf.peer_row({**committed, "pinned": True})["undecided"] is False
+    assert cf.peer_row({**committed, "tags": RULE_TAGS})["undecided"] is False
 
 
 async def test_same_key_mark_skips_an_undecided_row(monkeypatch: pytest.MonkeyPatch) -> None:

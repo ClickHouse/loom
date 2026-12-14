@@ -12,6 +12,7 @@ from typing import Any
 import pytest
 
 from server.cli import knowledge_source as cli
+from tests.unit.login_session import empty_home, jwt, sign_in
 
 LINK = "https://drive.google.com/drive/folders/1AbCdEfGhIjKlMnOp"
 
@@ -150,7 +151,7 @@ def test_a_failed_call_prints_one_line_and_exits_1(
     answer: dict[str, Any],
     line: str,
 ) -> None:
-    monkeypatch.setattr(cli, "resolve_token", lambda token: ("tok", "flag"))
+    monkeypatch.setattr(cli, "connect", lambda args: ("tok", "flag"))
     monkeypatch.setattr(cli, "refused_for_agent", lambda source: False)
     monkeypatch.setattr(cli, "post_op", lambda *a, **kw: (status, answer))
     args = SimpleNamespace(token=None, org="acme", namespace="docs", server_url="http://x")
@@ -169,7 +170,7 @@ def test_list_prints_the_rule_the_server_answered(
         "limits": ["groups_not_expanded", "link_shares_not_read"],
     }
     answer = {"sources": [{"name": "decks", "kind": "gdrive", "access_rule": rule}]}
-    monkeypatch.setattr(cli, "resolve_token", lambda token: ("tok", "flag"))
+    monkeypatch.setattr(cli, "connect", lambda args: ("tok", "flag"))
     monkeypatch.setattr(cli, "refused_for_agent", lambda source: False)
     monkeypatch.setattr(cli, "post_op", lambda *a, **kw: (200, answer))
     args = SimpleNamespace(token=None, org="acme", namespace="docs", server_url="http://x")
@@ -313,7 +314,7 @@ def _answers(
         sent.append({"op": op, **body})
         return status, answer
 
-    monkeypatch.setattr(cli, "resolve_token", lambda token: ("tok", "flag"))
+    monkeypatch.setattr(cli, "connect", lambda args: ("tok", "flag"))
     monkeypatch.setattr(cli, "refused_for_agent", lambda source: False)
     monkeypatch.setattr(cli, "post_op", post_op)
     return sent
@@ -804,3 +805,67 @@ def test_source_list_prints_no_state_the_server_did_not_serve(
         f"  drive/a  [2Jb.md  {sha}  suite finance revision 3",
         RECORD_RESULTS,
     ]
+
+
+def _parsed(argv: list[str]) -> argparse.Namespace:
+    parser = argparse.ArgumentParser()
+    cli.register_knowledge_source_cli(parser.add_subparsers())
+    return parser.parse_args(["source", *argv])
+
+
+def test_a_signed_in_person_lists_sources_with_no_token_flag(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the command, run after `loom login` with no flag and no saved token,
+    finds no token, or sends the session's token to another server than its own."""
+    token = jwt({"org": "acme"})
+    sign_in(empty_home(monkeypatch, tmp_path), default=("https://loom.example", token))
+    sent: list[tuple[str, str, dict[str, Any], str]] = []
+
+    def post_op(url: str, op: str, body: dict[str, Any], tok: str) -> tuple[int, dict[str, Any]]:
+        sent.append((url, op, body, tok))
+        return 200, {"sources": []}
+
+    monkeypatch.setattr(cli, "post_op", post_op)
+    args = _parsed(["list", "--namespace", "docs"])
+    assert args.func(args) == 0
+    assert sent == [
+        (
+            "https://loom.example",
+            "knowledge.source.list",
+            {"org": "acme", "namespace": "docs"},
+            token,
+        )
+    ]
+    assert capsys.readouterr().err == ""
+
+
+def test_no_token_and_no_org_says_to_sign_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    empty_home(monkeypatch, tmp_path)
+    monkeypatch.setattr(cli, "post_op", lambda *a, **kw: pytest.fail("a request was made"))
+    args = _parsed(["list", "--namespace", "docs"])
+    assert args.func(args) == 2
+    assert capsys.readouterr().err == "not signed in; run `loom login`, or pass --org\n"
+    # A token that names no org keeps its own line.
+    args = _parsed(["list", "--namespace", "docs", "--token", "opaque"])
+    assert args.func(args) == 2
+    assert capsys.readouterr().err == "Could not infer org from the token; pass --org.\n"
+
+
+def test_a_tokenless_401_says_to_sign_in(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a server that requires a token leaves a person who has none with the
+    refusal alone, or when a refused token is told to sign in."""
+    empty_home(monkeypatch, tmp_path)
+    refusal = {"detail": {"code": "AUTH_REQUIRED", "message": "a token is required"}}
+    monkeypatch.setattr(cli, "post_op", lambda *a, **kw: (401, refusal))
+    line = "knowledge.source.list → HTTP 401 AUTH_REQUIRED: a token is required"
+    args = _parsed(["list", "--namespace", "docs", "--org", "acme"])
+    assert args.func(args) == 1
+    assert capsys.readouterr().err.splitlines() == [line, "not signed in; run `loom login`"]
+    args = _parsed(["list", "--namespace", "docs", "--org", "acme", "--token", "refused"])
+    assert args.func(args) == 1
+    assert capsys.readouterr().err.splitlines() == [line]

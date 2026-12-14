@@ -219,18 +219,38 @@ def pr_web_url(repo: str, number: int, *, git_remote: str = "", forge: str = "")
     return f"https://github.com/{repo}/pull/{number}"
 
 
-def repo_tag(remote: str) -> str:
-    """The `repo:<id>` tag the coding plugins stamp on session memories for this remote:
-    10 hex of sha256 over `host/owner/name`, lower-cased, with the scheme, user, port and
-    `.git` dropped (the plugins' `repoIdentity`). '' when the remote has no owner/name."""
+def remote_parts(remote: str) -> list[str]:
+    """The path parts of a remote or a `host/owner/name` reference, lower-cased, with the
+    scheme, user, port and `.git` dropped (the plugins' `repoIdentity`)."""
     u = re.sub(r"^[a-z+]+://", "", (remote or "").strip(), flags=re.I)
     u = re.sub(r"^[^@/]+@", "", u)
     u = re.sub(r":(\d+)?/", "/", u, count=1).replace(":", "/", 1)
     u = re.sub(r"\.git$", "", u.rstrip("/"), flags=re.I).rstrip("/").lower()
-    parts = [p for p in u.split("/") if p]
-    if len(parts) < 3:
-        return ""
-    return "repo:" + hashlib.sha256("/".join(parts[:3]).encode()).hexdigest()[:10]
+    return [p for p in u.split("/") if p]
+
+
+def _host_owner_name(remote: str) -> str:
+    """`host/owner/name` of a remote (`remote_parts`; the plugins' `repoIdentity`); ''
+    when it has no owner/name."""
+    parts = remote_parts(remote)
+    return "/".join(parts[:3]) if len(parts) >= 3 else ""
+
+
+def repo_tag(remote: str) -> str:
+    """The `repo:<id>` tag the coding plugins stamp on session memories for this remote:
+    10 hex of sha256 over its `host/owner/name`. '' when the remote has no owner/name."""
+    path = _host_owner_name(remote)
+    return "repo:" + hashlib.sha256(path.encode()).hexdigest()[:10] if path else ""
+
+
+def written_ref(ref: str) -> str:
+    """A repository reference as it may be shown back: stripped, and a git remote, or
+    any reference with user info, reduced to `host/owner/name` or to as much of it as it
+    names, so no scheme, user info, port or `.git` is kept."""
+    ref = ref.strip()
+    if "://" not in ref and "@" not in ref:
+        return ref
+    return "/".join(remote_parts(ref)[:3])
 
 
 def repo_id_of(ref: str) -> str:

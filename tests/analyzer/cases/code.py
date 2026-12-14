@@ -184,6 +184,8 @@ async def _edges(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.edges_for_symbols(
         ORG, NS, ["s1", "s2"], direction="callees", per_match=24, own_first=True
     )
+    # The review brief's reading order: the calls among its touched definitions
+    await repo.call_edges_among(ORG, NS, ["s1", "s2"], limit=2000)
     await repo.live_edges_to_symbols(
         ORG,
         NS,
@@ -204,6 +206,8 @@ async def _edges(ch: RecordingCH, c: dict[str, Any]) -> None:
     await repo.has_call_guards(ORG, NS)
     await repo.live_edges_for_path(ORG, NS, "src/a.py", "treesitter")
     await repo.include_edges(ORG, NS)
+    # The hierarchies the backfill's edge pass rewrote
+    await repo.inherits_written_since(ORG, NS, 1, after="s1")
     await repo.symbol_fan_in(ORG, NS)
 
 

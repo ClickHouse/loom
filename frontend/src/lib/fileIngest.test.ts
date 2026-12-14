@@ -225,4 +225,46 @@ describe("ingestFile", () => {
     await expect(lost).rejects.toMatchObject({ ingestionId: "job-1" });
     expect(knowledgeIngestStatus).toHaveBeenCalledTimes(3); // since the reset before this run
   });
+
+  // Fails when a dialog cannot tell that a server a release behind left a field unread, or
+  // is handed no list where the answer names none.
+  it("hands the fields the ingest call ignored to onQueued", async () => {
+    vi.mocked(uploadKnowledgeFile).mockResolvedValue({
+      upload_id: "up-1",
+      sha256: "",
+      size: 1,
+      filename: "a.md",
+      format: "markdown",
+      expires_at: "",
+    });
+    vi.mocked(knowledgeIngestStatus).mockResolvedValue({
+      found: true,
+      ingestion_id: "job-1",
+      source_uri: "a",
+      state: "ready",
+      stage: "",
+      error_code: "",
+      error_message: "",
+      format: "markdown",
+      coverage: null,
+      warnings: [],
+      chunks: 1,
+      revision: 1,
+    });
+    ingestClock.sleep = async () => {};
+    const job = { ingestion_id: "job-1", state: "pending", source_uri: "a" };
+    const queued: [string, string[]][] = [];
+    const send = () =>
+      ingestFile({ org: "o", namespace: "n" }, new File(["a"], "a.md"), { source_uri: "a" }, () => {}, {
+        onQueued: (id, ignored) => queued.push([id, ignored]),
+      });
+    vi.mocked(ingestKnowledge).mockResolvedValue({ ...job, ignored_args: ["source_modified_at"] });
+    await send();
+    vi.mocked(ingestKnowledge).mockResolvedValue(job);
+    await send();
+    expect(queued).toEqual([
+      ["job-1", ["source_modified_at"]],
+      ["job-1", []],
+    ]);
+  });
 });

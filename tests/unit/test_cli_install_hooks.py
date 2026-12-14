@@ -534,6 +534,7 @@ def test_a_run_that_leaves_an_installed_hook_gives_it_the_runs_token(
     assert doc["mcpServers"]["loom"]["headers"]["Authorization"] == f"Bearer {renewed}"
     assert doc["hooks"] == entries
     assert "To add the code hook" not in out
+    assert "✓ gemini: wrote url + token → " in out
 
 
 def test_a_config_json_that_already_holds_the_run_is_made_owner_only(
@@ -545,13 +546,13 @@ def test_a_config_json_that_already_holds_the_run_is_made_owner_only(
     config.chmod(0o644)
     assert _install("--client", "gemini") == 0
     assert config.stat().st_mode & 0o777 == 0o600
-    assert f"✓ code hook: made {config} owner-only (0600)" in capsys.readouterr().out
+    assert f"✓ gemini: made {config} owner-only (0600)" in capsys.readouterr().out
 
 
 @pytest.mark.parametrize("hook", ["--hook", "--no-hook"])
 @pytest.mark.parametrize(
     ("clients", "reader"),
-    [(["gemini", "copilot"], "code hook"), (["codex", "gemini"], "codex capture")],
+    [(["gemini", "copilot"], "gemini"), (["codex", "gemini"], "codex capture")],
     ids=["hook-clients", "codex"],
 )
 def test_a_config_json_that_cannot_be_read_is_named_once_a_run(
@@ -673,6 +674,7 @@ def test_cursor_capture_asks_the_record_sessions_question_and_writes_its_wrapper
     assert common.CURSOR_RECORD_SESSIONS_COPY in out
     assert common.RECORD_SESSIONS_COPY not in out
     assert "turns are stored once namespace team-a has Record conversations on" in out
+    assert "✓ cursor capture: wrote url + token → " in out
     wrapper = _bundle(home) / "cursor" / "loom-session-hook.sh"
     assert wrapper.stat().st_mode & 0o777 == 0o700
     text = wrapper.read_text()
@@ -862,6 +864,31 @@ def test_cursor_capture_needs_a_token_with_one_namespace(
     assert cli._cmd_install(args) == 0
     assert "does not name exactly one namespace" in capsys.readouterr().out
     assert not (home / ".cursor" / "hooks.json").exists()
+
+
+@pytest.mark.parametrize("argv", [[], ["--record-sessions"]], ids=["stored", "yes"])
+def test_a_rerun_with_a_token_for_several_namespaces_keeps_the_stored_capture(
+    home: Path, argv: list[str], capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The wrapper names the namespace it was installed for; the rerun leaves it and its
+    hooks.json entry as they are, and gives config.json the run's token."""
+    assert _install("--client", "cursor", "--record-sessions") == 0
+    hooks_json = home / ".cursor" / "hooks.json"
+    wrapper = _bundle(home) / "cursor" / "loom-session-hook.sh"
+    written, script = hooks_json.read_bytes(), wrapper.read_bytes()
+    capsys.readouterr()
+    renewed = _token(["a", "b"])
+    assert _install("--client", "cursor", *argv, token=renewed) == 0
+    out = capsys.readouterr().out
+    assert hooks_json.read_bytes() == written
+    assert wrapper.read_bytes() == script
+    assert (
+        "cursor: transcript capture kept as it is: the token does not name exactly one "
+        "namespace\n" in out
+    )
+    assert "removed transcript capture" not in out
+    assert "was not installed" not in out
+    assert json.loads((home / ".loom" / "config.json").read_text())["token"] == renewed
 
 
 # ---- failures ------------------------------------------------------------------------

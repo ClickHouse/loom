@@ -124,7 +124,7 @@ prompt already carries Loom's answer; it does not change the block.
 | Codex                                                                                                          | Effect                                                                                                                                                                                                                                                   |
 | -------------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | No `Read` / `Grep` tools; files are read and searched through the shell tool, whose input may be an argv array | The shunt watches the shell tool only (`cat`, `rg`, `grep`); `commandText` reads a string or an argv array.                                                                                                                                              |
-| Edits go through `apply_patch` (the input is the patch text)                                                   | File context and blast radius read the target path out of the patch (`*** Update File:` / `*** Add File:`).                                                                                                                                              |
+| Edits go through `apply_patch` (the input is the patch text)                                                   | File context reads every target path out of the patch (`*** Update File:` / `*** Add File:`), up to three; blast radius reads the first.                                                                                                                 |
 | `transcript_path` may be null, or point at a file in Codex's own shape                                         | The hooks keep a **turn journal**: `loom-run` records each prompt, `loom-conversation` records each reply from `last_assistant_message` at `Stop`; the working-memory note, the run's final text, the conversation plane and the session memory read it. |
 | No per-turn token counters in a payload                                                                        | `loom-usage` is not wired; cost rows come from the server's own accounting.                                                                                                                                                                              |
 | `SessionEnd` hooks get one second                                                                              | Only fire-and-forget scripts run there; the conversation hook does its work at `Stop`.                                                                                                                                                                   |
@@ -170,8 +170,9 @@ Trust the plugin's hooks in `/hooks`. Until the prompt hook runs, no switch
 gets an answer: `loom: off-record` takes effect only when the capture at the
 end of the reply finds the line, and `loom: on-record` does nothing, so the
 session stays off until the hook is trusted and the switch typed again. Until
-the tool hold runs, the agent is only told; the `hooks` row of `loom-status`
-names a hook Codex has not run
+the tool hold runs, the agent is only told. Until the start hook runs, a fork
+or a `/clear` of an off session starts on the record. The `hooks` row of
+`loom-status` names a hook Codex has not run
 ([off the record](../../docs/features/integrations/claude-code.md#off-the-record)).
 
 ## Files

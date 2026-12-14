@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping
 from typing import Any
 
 from server.core.ch import get_client
@@ -24,11 +25,13 @@ async def _ann_entity_boosts(
     query_entities: list[str],
     embedder: Any,
     actual_work: dict[str, Any] | None = None,
+    namespaces_of: Mapping[str, list[str]] | None = None,
 ) -> dict[tuple[str, str], float]:
     """Compute per-(namespace, memory_key) entity-boost via ANN over entity_vectors.
 
     For each query entity, embed it and run cosineDistance against the
-    entity_vectors table. Matches above a 0.5 similarity threshold
+    entity_vectors table, in the namespaces `namespaces_of` gives it (every one of
+    `namespaces` when it gives none). Matches above a 0.5 similarity threshold
     contribute boost weighted by similarity, attenuated when a query
     entity links to many memories (the spread factor).
 
@@ -45,6 +48,9 @@ async def _ann_entity_boosts(
     max_pairs = int(_s.memory_search_entity_boost_max_pairs)
 
     async def _one_entity(entity: str) -> list[tuple[str, str, float]]:
+        scoped = (namespaces_of or {}).get(entity, namespaces)
+        if not scoped:
+            return []
         # Two stages, because `loom.entity_vectors` stores one row per
         # (entity_text, memory_key) EDGE with the entity's vector copied onto
         # every edge. A flat `ORDER BY distance LIMIT 20` therefore returns 20
@@ -102,14 +108,14 @@ async def _ann_entity_boosts(
                 "ch.query.entity_vectors",
                 op="entity_boost",
                 entities=len(query_entities),
-                namespaces=len(namespaces),
+                namespaces=len(scoped),
             ):
                 rows = await ch.query_all(
                     sql,
                     params={
                         "q": emb,
                         "org": org,
-                        "namespaces": list(namespaces),
+                        "namespaces": list(scoped),
                         "agent": agent,
                         "uid": user_id or "-",
                     },

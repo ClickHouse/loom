@@ -44,7 +44,7 @@ from __future__ import annotations
 import math
 from collections.abc import Iterable, Mapping, Sequence
 from types import SimpleNamespace
-from typing import Any, Literal, get_args
+from typing import Any, Final, Literal, get_args
 
 from server.memory.domain.lock import effective_mode
 from server.memory.domain.search_types import TIER_COMPONENTS
@@ -260,20 +260,35 @@ def _placed(hit: Any) -> bool:
     return any(k in hit.score_components for k in _PLACED)
 
 
+# The marks a search sets on a hit to move it down, each with the score component that
+# records the places it moved: its code changed, or a memory it rests on changed.
+_RANK_DOWN_MARKS: Final = (
+    ("_code_ranked_down", "code_changed_places"),
+    ("_upstream_ranked_down", "upstream_changed_places"),
+)
+
+
+def _rank_down_terms(hit: Any) -> list[str]:
+    return [term for mark, term in _RANK_DOWN_MARKS if getattr(hit, mark, False)]
+
+
 def spend_marks(hits: list[Any]) -> list[Any]:
-    """The hits marked `_code_ranked_down`, their marks cleared: no later merge moves them,
-    and no later reorder lifts them (`_code_settled`, read by `holds_place`)."""
-    marked = [h for h in hits if getattr(h, "_code_ranked_down", False)]
+    """The hits marked to move down (`_code_ranked_down`, `_upstream_ranked_down`), their
+    marks cleared: no later merge moves them, and no later reorder lifts them
+    (`_code_settled`, read by `holds_place`)."""
+    marked = [h for h in hits if _rank_down_terms(h)]
     for hit in marked:
-        hit._code_ranked_down = False
+        for mark, _ in _RANK_DOWN_MARKS:
+            setattr(hit, mark, False)
         hit._code_settled = True
     return marked
 
 
 def moved_for_stale_code(hit: Any) -> bool:
-    """A row a search moved for stale code (`rank_down`), one recorded at 0 places
-    included: no current row for a later move to pass, nor one a later step may lift."""
-    return "code_changed_places" in hit.score_components
+    """A row a search moved for stale code or a changed upstream (`rank_down`), one
+    recorded at 0 places included: no current row for a later move to pass, nor one a
+    later step may lift."""
+    return any(term in hit.score_components for _, term in _RANK_DOWN_MARKS)
 
 
 def _below_the_floor(hit: Any) -> bool:
@@ -291,7 +306,8 @@ def holds_place(hit: Any) -> bool:
 
 
 def rank_down(hits: list[Any], places: int, *, rescore: bool = True) -> list[Any]:
-    """`hits` with each one marked `_code_ranked_down` moved below the next `places` rows
+    """`hits` with each one marked to move down (its code changed, `_code_ranked_down`, or
+    a memory it rests on changed, `_upstream_ranked_down`) moved once below the next `places` rows
     that are neither marked, already moved, nor placed by an identifier match or a tier,
     never past the last nor below a row served only as filler (`_below_the_floor`). A
     placed row is never counted as a place and never moved down (one the move passes
@@ -300,10 +316,11 @@ def rank_down(hits: list[Any], places: int, *, rescore: bool = True) -> list[Any
     A moved hit scores between the rows around it (or ties the one above, when they
     tie), so a stable sort by score keeps the order; with `rescore` False it keeps its
     score, for a list placed by something other than score.
-    `score_components.code_changed_places` counts the rows it moved below (negative, as
-    a reranker's `rerank_delta`; 0 for one with nothing below it to pass, which a later
-    step still must not lift). The marks are spent, so a search that merges more rows in
-    moves only those."""
+    `score_components.code_changed_places`, `upstream_changed_places` or both, by its
+    marks, count the rows it moved below (negative, as a reranker's `rerank_delta`; 0 for
+    one with nothing below it to pass, which a later step still must not lift). The marks
+    are spent, so a search that merges more rows in moves only those."""
+    terms = {id(h): _rank_down_terms(h) for h in hits}
     marked = spend_marks(hits)
     moving = {id(h) for h in marked if not _placed(h)} if places > 0 else set()
     out = list(hits)
@@ -321,10 +338,10 @@ def rank_down(hits: list[Any], places: int, *, rescore: bool = True) -> list[Any
             ):
                 passed, to = passed + 1, i
         if not passed:
-            hit.score_components = {**hit.score_components, "code_changed_places": 0.0}
+            hit.score_components = {**hit.score_components, **dict.fromkeys(terms[id(hit)], 0.0)}
             continue
         out.insert(to, out.pop(at))
-        record = {"code_changed_places": float(-passed)}
+        record = dict.fromkeys(terms[id(hit)], float(-passed))
         if rescore:
             above = float(out[to - 1].rank_score)
             below = float(out[to + 1].rank_score) if to + 1 < len(out) else None

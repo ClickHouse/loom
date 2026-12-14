@@ -81,9 +81,11 @@ counts for nothing. Nor does it edit a block `loom instructions sync` generated
 (`<!-- loom-sync: generated from …` to `<!-- loom-sync: end -->`): the client reads the
 copy, so its lines state rules and its markers count as they do outside it, and the
 learned section ends at its header, but a change to the copy goes into its source, then
-`loom instructions sync --apply`. A copied line the plan would rewrite, remove or mark is
-listed with `applied` false. Untouched lines keep their bytes, line ends and byte-order
-mark.
+`loom instructions sync --apply`. A comment left open above a setup or generated block ends
+at the block's first line, whose `-->` closes it: the block is read and not edited, and a
+new section that would go above the block goes above that comment. A copied line the
+plan would rewrite, remove or mark is listed with `applied` false. Untouched lines keep
+their bytes, line ends and byte-order mark.
 
 ## What counts as already stated
 
@@ -286,8 +288,9 @@ same script with `--ci` in the repository itself:
 The workflow needs a `LOOM_API_KEY` with writer on the namespaces it plans from
 (`LOOM_NAMESPACES`), and a token that may open pull requests: a GitHub App, for which it
 mints a token each run, a fine-grained personal access token, or the default
-`GITHUB_TOKEN`, with which the PR's own checks wait for one approval click. The setup is in
-`integrations/instructions-ci/README.md`.
+`GITHUB_TOKEN`, with which the PR's own checks wait for one approval click. It runs no job
+until the repository variable `LOOM_INSTRUCTIONS_ENABLED` is `true`, which the setup sets
+last. The setup is in `integrations/instructions-ci/README.md`.
 
 ## Empty answers
 

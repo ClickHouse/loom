@@ -1,0 +1,353 @@
+"""Statements on the entity identity tables: the alias map, read by name and by canonical
+(its `by_canonical` projection), and `loom.entity_decisions`, the identity decisions
+people make about stored names (docs/architecture/storage-layout.md). Every read that
+matches entity names reaches them through `server.memory.app.identity`.
+
+A decision is stored as one row per name it names, sorted by `(org, namespace, name,
+decision_id)`, so the decisions naming a set of names are a primary-key read. A revoke
+inserts a new version of every row of the decision. Map and decision rows are inserted
+committed: the map is partitioned by org, so a shared flush spanning many orgs would fail
+every insert waiting on it, and a decision is read on another replica right after it is
+answered."""
+
+from __future__ import annotations
+
+from collections.abc import Sequence
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any, Final
+
+from server.core.ch_writes import committed_insert_settings
+from server.core.repo_base import _CHClient
+from server.memory.domain.entity_identity import PERSON_KINDS, Decision, MapRow
+from server.memory.domain.trust import fold_principal
+from server.memory.store.graph_support import read_once_sql
+
+DECISIONS = "loom.entity_decisions"
+MAP = "loom.entity_canonical_map"
+# not a setting: confirmed members one head answers; one more than a read uses marks it capped
+MEMBERS_CAP: Final = 257
+# not a setting: candidate rows one head reads from the projection before confirming them
+INNER_CAP: Final = 1024
+
+
+@dataclass(frozen=True, slots=True)
+class DecisionRow:
+    """One decision as a read gives it. `revoked_at`, `version` and the detail columns
+    are filled by the reads that select them."""
+
+    decision_id: str
+    kind: str
+    entity: str
+    other: str
+    keep: str
+    actor: str
+    decided_at: datetime
+    revoked_at: datetime | None = None
+    version: int = 0
+    gate_reason: str = ""
+    reason: str = ""
+    revoked_by: str = ""
+    revoke_reason: str = ""
+
+    def decision(self) -> Decision:
+        """The decision as reads apply it."""
+        return Decision(
+            self.decision_id,
+            self.kind,
+            self.entity,
+            self.other,
+            self.keep,
+            self.actor,
+            self.decided_at,
+        )
+
+
+def decision_rows(
+    *,
+    org: str,
+    namespace: str,
+    decision_id: str,
+    kind: str,
+    entity: str,
+    other: str = "",
+    keep: str = "",
+    reason: str = "",
+    gate_reason: str = "",
+    agent: str = "-",
+    actor: str,
+    source_class: str,
+    decided_at: datetime,
+    version: int,
+    revoked_at: datetime | None = None,
+    revoked_by: str = "",
+    revoke_reason: str = "",
+) -> list[dict[str, Any]]:
+    """The rows of one decision, one per name it names: `entity` and `other` (one row
+    when `other` is empty or the same name), and the name '' for a `pass_summary`. A
+    revoke builds them again with `revoked_at` set and a later `version`. `actor` and
+    `revoked_by` are stored case-folded, the form a user erasure matches
+    (`server.erasure.store.predicates.label_actors`). They are the only people a decision
+    names: `user_id` and `session_id` are '-' on every row, so neither a user nor a
+    session erasure has a decision row to find by them."""
+    names = (
+        ("",) if kind == "pass_summary" else tuple(dict.fromkeys(n for n in (entity, other) if n))
+    )
+    row = {
+        "org": org,
+        "namespace": namespace,
+        "decision_id": decision_id,
+        "kind": kind,
+        "entity": entity,
+        "other": other,
+        "keep": keep,
+        "reason": reason,
+        "gate_reason": gate_reason,
+        "agent": agent,
+        "user_id": "-",
+        "session_id": "-",
+        "actor": fold_principal(actor),
+        "source_class": source_class,
+        "decided_at": decided_at,
+        "revoked_at": revoked_at,
+        "revoked_by": fold_principal(revoked_by),
+        "revoke_reason": revoke_reason,
+        "version": version,
+    }
+    return [{**row, "name": name} for name in names]
+
+
+_COLUMNS = (
+    "toString(decision_id) AS decision_id, toString(kind) AS kind, entity, other, keep, "
+    "actor, decided_at"
+)
+_DETAIL = ", gate_reason, reason, revoked_by, revoke_reason"
+
+
+async def decisions_naming(
+    ch: _CHClient,
+    *,
+    org: str,
+    namespace: str,
+    names: Sequence[str],
+    include_revoked: bool = False,
+    kinds: Sequence[str] = PERSON_KINDS,
+    detail: bool = False,
+) -> list[DecisionRow]:
+    """The decisions of `kinds` that name any of `names`, in force unless
+    `include_revoked`: one granule per name at most. A decision naming two of them comes
+    once per name; callers deduplicate by id. `detail` adds the gate reason and the
+    words, which only a listing of decisions shows."""
+    if not names:
+        return []
+    rows = await ch.query_all(
+        f"""
+        SELECT {_COLUMNS}, revoked_at, version{_DETAIL if detail else ""}
+        FROM {DECISIONS} FINAL
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+          AND name IN {{names:Array(String)}} AND kind IN {{kinds:Array(String)}}
+          AND (revoked_at IS NULL OR {{include_revoked:UInt8}})
+        """,
+        params={
+            "org": org,
+            "ns": namespace,
+            "names": list(names),
+            "kinds": list(kinds),
+            "include_revoked": int(include_revoked),
+        },
+    )
+    return [DecisionRow(**r) for r in rows]
+
+
+async def hidden_names(
+    ch: _CHClient, *, org: str, namespace: str, names: Sequence[str]
+) -> set[str]:
+    """Those of `names` a `not_entity` in force hides: the far side of a read, the names
+    its gather did not reach. One granule per name at most."""
+    if not names:
+        return set()
+    rows = await ch.query_all(
+        f"""
+        SELECT DISTINCT name FROM {DECISIONS} FINAL
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+          AND name IN {{names:Array(String)}} AND kind = 'not_entity' AND revoked_at IS NULL
+        """,
+        params={"org": org, "ns": namespace, "names": list(names)},
+    )
+    return {str(r["name"]) for r in rows}
+
+
+async def namespace_decisions(ch: _CHClient, *, org: str, namespace: str) -> list[DecisionRow]:
+    """Every person decision in force in the namespace, once each: the namespace's
+    decision rows, at most 2 x 10^4 at 10^4 decisions."""
+    rows = await ch.query_all(
+        f"""
+        SELECT {_COLUMNS}
+        FROM {DECISIONS} FINAL
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+          AND kind IN {{kinds:Array(String)}} AND revoked_at IS NULL
+        LIMIT 1 BY decision_id
+        """,
+        params={"org": org, "ns": namespace, "kinds": list(PERSON_KINDS)},
+    )
+    return [DecisionRow(**r) for r in rows]
+
+
+async def pass_summary(ch: _CHClient, *, org: str, namespace: str) -> DecisionRow | None:
+    """The namespace's `pass_summary` row (name ''), whose `reason` holds the one-time
+    pass's counts as JSON; None when the pass has not written one."""
+    row = await ch.query_one(
+        f"""
+        SELECT {_COLUMNS}, revoked_at, version{_DETAIL}
+        FROM {DECISIONS} FINAL
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+          AND name = '' AND kind = 'pass_summary'
+        LIMIT 1
+        """,
+        params={"org": org, "ns": namespace},
+    )
+    return DecisionRow(**row) if row else None
+
+
+async def map_rows(
+    ch: _CHClient, *, org: str, namespace: str, names: Sequence[str]
+) -> dict[str, MapRow]:
+    """Each of `names`' own newest map row; a name with none is absent. A primary-key
+    point read per name."""
+    if not names:
+        return {}
+    rows = await ch.query_all(
+        f"""
+        SELECT mention_text, canonical_text, strategy, confidence, created_at
+        FROM {MAP} FINAL
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+          AND mention_text IN {{names:Array(String)}} AND tombstoned_at IS NULL
+        """,
+        params={"org": org, "ns": namespace, "names": list(names)},
+    )
+    return {
+        str(r["mention_text"]): MapRow(
+            mention=str(r["mention_text"]),
+            canonical=str(r["canonical_text"]),
+            strategy=str(r["strategy"]),
+            confidence=float(r["confidence"]),
+            created_at=r["created_at"],
+        )
+        for r in rows
+    }
+
+
+async def degree(
+    ch: _CHClient, *, org: str, namespace: str, names: Sequence[str]
+) -> dict[str, int]:
+    """Each of `names`' summed co-occurrence degree (`loom.entity_degree`); a name with
+    no edge is absent."""
+    if not names:
+        return {}
+    rows = await ch.query_all(
+        """
+        SELECT entity, sum(degree) AS n FROM loom.entity_degree
+        WHERE org = {org:String} AND namespace = {ns:String}
+          AND entity IN {names:Array(String)}
+        GROUP BY entity
+        """,
+        params={"org": org, "ns": namespace, "names": list(names)},
+    )
+    return {str(r["entity"]): int(r["n"]) for r in rows}
+
+
+# The members of each head from `by_canonical`, read once: no FINAL, so a mention appears
+# once per stored version that points at the head, deduplicated before the per-head cap.
+_MEMBER_ROWS = read_once_sql(
+    (
+        "member_rows",
+        f"""
+        SELECT canonical_text, mention_text
+        FROM {MAP}
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+          AND canonical_text IN {{heads:Array(String)}} AND mention_text != canonical_text
+        GROUP BY canonical_text, mention_text
+        ORDER BY canonical_text, mention_text
+        LIMIT {INNER_CAP} BY canonical_text""",
+        ("canonical_text", "mention_text"),
+    )
+)
+# Each member confirmed by its own newest map row, then each head's inner row count, so a
+# head whose inner read hit INNER_CAP is capped even when fewer than MEMBERS_CAP confirm.
+_MEMBERS_OF = f"""{_MEMBER_ROWS}
+    SELECT canonical_text, mention_text, toUInt64(0) AS inner_rows FROM (
+        SELECT canonical_text, mention_text
+        FROM {MAP} FINAL
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+          AND mention_text IN (SELECT mention_text FROM member_rows)
+          AND canonical_text IN {{heads:Array(String)}} AND mention_text != canonical_text
+          AND tombstoned_at IS NULL
+        ORDER BY canonical_text, mention_text
+        LIMIT {MEMBERS_CAP} BY canonical_text)
+    UNION ALL
+    SELECT canonical_text, '' AS mention_text, count() AS inner_rows
+    FROM member_rows GROUP BY canonical_text"""
+
+
+async def members_of(
+    ch: _CHClient, *, org: str, namespace: str, heads: Sequence[str]
+) -> tuple[dict[str, list[str]], set[str]]:
+    """Each head's members, the mentions whose newest map row points at it, and the
+    heads that are capped: `MEMBERS_CAP` confirmed members, or `INNER_CAP` rows read
+    for them. One statement for every head; a head with no member is absent."""
+    if not heads:
+        return {}, set()
+    rows = await ch.query_all(
+        _MEMBERS_OF, params={"org": org, "ns": namespace, "heads": list(heads)}
+    )
+    members: dict[str, list[str]] = {}
+    capped: set[str] = set()
+    for r in rows:
+        head = str(r["canonical_text"])
+        if int(r["inner_rows"]) >= INNER_CAP:
+            capped.add(head)
+        elif r["mention_text"]:
+            members.setdefault(head, []).append(str(r["mention_text"]))
+    capped |= {head for head, names in members.items() if len(names) >= MEMBERS_CAP}
+    for names in members.values():
+        names.sort()
+    return members, capped
+
+
+async def members_page(
+    ch: _CHClient, *, org: str, namespace: str, head: str, after: str, limit: int
+) -> tuple[list[str], str]:
+    """One page of `head`'s members past `after`, in name order, with no cap on the
+    pages: the members, and where the next page starts ('' after the last). A page
+    reads `limit` mentions from `by_canonical` and keeps those whose newest map row
+    still points at the head, so a page can hold fewer than `limit` members and still
+    not be the last."""
+    rows = await ch.query_all(
+        f"""
+        SELECT mention_text, canonical_text = {{head:String}} AND tombstoned_at IS NULL AS held
+        FROM {MAP} FINAL
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+          AND mention_text IN (
+              SELECT mention_text FROM {MAP}
+              WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                AND canonical_text = {{head:String}} AND mention_text != canonical_text
+                AND mention_text > {{after:String}}
+              GROUP BY mention_text ORDER BY mention_text LIMIT {{limit:UInt32}})
+        ORDER BY mention_text
+        """,
+        params={"org": org, "ns": namespace, "head": head, "after": after, "limit": limit},
+    )
+    members = [str(r["mention_text"]) for r in rows if r["held"]]
+    return members, str(rows[-1]["mention_text"]) if rows and len(rows) >= limit else ""
+
+
+async def insert_map_rows(ch: _CHClient, rows: list[dict[str, Any]]) -> None:
+    """Map rows, committed; `version` defaults to the insert's nanosecond time."""
+    if rows:
+        await ch.insert(MAP, rows, settings=committed_insert_settings())
+
+
+async def insert_decision_rows(ch: _CHClient, rows: list[dict[str, Any]]) -> None:
+    """Decision rows (`decision_rows`), committed."""
+    if rows:
+        await ch.insert(DECISIONS, rows, settings=committed_insert_settings())

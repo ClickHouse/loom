@@ -43,7 +43,6 @@ from typing import Any
 import httpx
 import pytest
 
-from server.code.api.models_agent_use import CodeSessionTimelineInput
 from server.identity.api.models import NamespaceSnapshotOutput
 from server.knowledge.api.models_suites import SuiteCaseDraft
 from server.memory.api.models_apply import ApplyTarget, MemoryApplyInput
@@ -182,10 +181,6 @@ _SHAPED_HINTS: dict[str, dict[type, Any]] = {
 _MODEL_FIELDS: dict[type, dict[str, Any]] = {
     # memory.apply is per agent, so it refuses `*`; its label is a structured change.
     MemoryApplyInput: {"agent": "a", "label": None},
-    # code.session_timeline takes exactly one of session_id and run_id and reads the
-    # identity's '-' as neither: a session id makes its model accept the body, and the
-    # answer is the gate's.
-    CodeSessionTimelineInput: {"session_id": "canary"},
 }
 
 
@@ -1298,6 +1293,42 @@ def test_writes_aimed_at_vs_runs_threads_records_and_blobs_leave_them_alone(
     assert not changed, f"V's rows changed: {changed}"
     assert not leaks, f"V's rows reached W's token: {leaks}"
     assert not bad, f"unexpected answers: {bad}"
+
+
+def test_a_pinned_token_reports_live_state_only_on_its_own_users_run(
+    control_plane_url: str, seed: _Seed, tokens: dict[str, str]
+) -> None:
+    """run.progress under a token pinned to U: U's own run takes the report, and V's run
+    in the same namespace answers as for a missing run and keeps its state."""
+    ns_tok, u_tok = tokens["namespace"], tokens["pinned_u"]
+    tag = uuid.uuid4().hex[:8]
+    base = {"org": seed.org, "namespace": seed.ns, "agent": "a", "session_id": "sess-1"}
+    u_run, v_run = f"run-u-{tag}", f"run-v-{tag}"
+    _write(
+        control_plane_url,
+        u_tok,
+        "run.begin",
+        {**base, "user_id": U, "run_id": u_run, "goal": "u's run"},
+    )
+    _write(
+        control_plane_url,
+        ns_tok,
+        "run.begin",
+        {**base, "user_id": V, "run_id": v_run, "goal": "v's run"},
+    )
+    report = {**base, "user_id": U, "doing": f"u reports {tag}", "turn_open": True}
+    own = _write(control_plane_url, u_tok, "run.progress", {**report, "run_id": u_run})
+    assert (own["state_recorded"], own["skipped"]) == (True, []), own
+    r = _post(control_plane_url, u_tok, "run.progress", {**report, "run_id": v_run})
+    assert r.status_code == 404, r.text[:200]
+    assert seed.nonce_v not in r.text
+    got = _write(
+        control_plane_url,
+        ns_tok,
+        "run.get",
+        {"org": seed.org, "namespace": seed.ns, "run_id": v_run},
+    )
+    assert got["state"]["doing"] == "" and got["state"]["live_signal_at"] == "", got["state"]
 
 
 def _rows_by_user(ch: Any, org: str, ns: str) -> dict[str, list[tuple[Any, ...]]]:

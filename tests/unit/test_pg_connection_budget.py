@@ -375,6 +375,36 @@ def test_a_busy_postgres_gives_its_attempt_back_and_other_overload_does_not() ->
     assert saga._gives_back_attempt(_busy_step(erasure)) is erasure.by_erasure
 
 
+def _drain_step(kind: str, **extra: Any) -> ErasureStepError:
+    from server.core.lease_writes import _LEFT_TO_EXPIRE, FenceUnavailableError
+
+    return ErasureStepError(
+        "memory.refusals", FenceUnavailableError(_LEFT_TO_EXPIRE, kind=kind, **extra)
+    )
+
+
+def test_a_drain_meeting_a_fence_left_to_expire_gives_its_erasure_attempt_back() -> None:
+    """The fence frees by its TTL, and the open erasure refuses new intake of its scope
+    meanwhile: the attempt is not one the saga spends."""
+    assert saga._gives_back_attempt(_drain_step("left_to_expire"))
+    assert not saga._gives_back_attempt(_drain_step("admission_deadline"))
+
+
+def test_a_transient_drain_failure_logs_its_fence_wait_and_count(caplog) -> None:
+    caplog.set_level("WARNING", logger=saga.log.name)
+    left = _drain_step("left_to_expire", fence="1a2b3c4d/5", retry_after_s=42)
+    saga._log_transient_failure("e1", left)
+    assert (
+        "erasure e1 failed at step memory.refusals (transient, will retry, attempt not "
+        "counted): FenceUnavailableError status 503 kind=left_to_expire fence=1a2b3c4d/5 "
+        "frees_in_s=42: another write" in caplog.text
+    )
+    caplog.clear()
+    saga._log_transient_failure("e1", _drain_step("admission_deadline", fence="1a2b3c4d/5"))
+    assert "(transient, will retry, attempt counted): " in caplog.text
+    assert "frees_in_s" not in caplog.text
+
+
 def test_the_settings_refuse_a_pool_one_request_fills_alone() -> None:
     floor = 2  # a search's validation holds two pooled connections at once
     StorageSettings(pg_pool_max_size=floor)
@@ -629,7 +659,7 @@ async def test_a_detached_erasure_is_recorded_and_waits_as_background_work(
     await asyncio.sleep(0.1)  # past the request's wait
     assert busy_long == ["begin"]
     if frees:
-        long.leave()
+        long.give()
     (outcome,) = await asyncio.gather(*saga._DETACHED)
     if frees:
         assert busy_long == ["begin", "run"] and long.in_use == 0
@@ -674,7 +704,7 @@ async def test_recovery_leaves_its_sagas_for_the_next_pass_while_the_long_sessio
     # One wait for the place, not one per row: the second row would find it busy too.
     assert resumed == [] and result.resumed == 0 and rows[0]["attempts"] == 2
     assert pg.pool_reading()["overloaded_total"]["long"] == 1
-    long.leave()
+    long.give()
     await recovery.run_pass()
     assert resumed == rows
 

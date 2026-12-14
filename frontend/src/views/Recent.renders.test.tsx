@@ -196,7 +196,7 @@ describe("Expire by filter on the Memories page", () => {
   });
 });
 
-// The selection bar's Expire and Delete open the review of the ticked rows.
+// The selection bar's Change, Expire and Delete open the review of the ticked rows.
 describe("The selection's review on the Memories page", () => {
   const fetchMock = vi.fn(async (_path: string) => Response.json({}));
   beforeEach(() => {
@@ -250,5 +250,28 @@ describe("The selection's review on the Memories page", () => {
     fireEvent.click(within(toolbar()).getByRole("button", { name: "Expire…" }));
     const dialog = await screen.findByRole("dialog", { name: "Expire 2 memories" }, { timeout: 5000 });
     expect(within(dialog).getByText("1 day")).toBeInTheDocument();
+  });
+
+  // Fails when a selection cannot be labelled, locked or lowered from the page, when the
+  // action shows with no row ticked or out of its place, or when a press sends a call.
+  it("Change… sits between Pin and Expire… and opens the review on Label", async () => {
+    render(<Recent />);
+    await screen.findByText("coffee_pref");
+    expect(within(toolbar()).queryByRole("button", { name: "Change…" })).toBeNull();
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select coffee_pref" }));
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select tea_pref" }));
+    const names = ["Pin", "Change…", "Expire…", "Delete…"];
+    const actions = within(toolbar())
+      .getAllByRole("button")
+      .map((b) => b.textContent)
+      .filter((name) => names.includes(name ?? ""));
+    expect(actions).toEqual(names);
+    const change = within(toolbar()).getByRole("button", { name: "Change…" });
+    expect(change).not.toHaveAttribute("aria-disabled");
+    fireEvent.click(change);
+    const dialog = await screen.findByRole("dialog", { name: "Label 2 memories" }, { timeout: 5000 });
+    expect(within(dialog).getByRole("radio", { name: "Label" })).toBeChecked();
+    expect(fetchMock.mock.calls.filter(([path]) => path.startsWith("/v1/memory.apply"))).toEqual([]);
+    expect(toolbar()).toHaveTextContent("2 selected");
   });
 });

@@ -378,7 +378,7 @@ Tombstone the turns one `loom ingest-transcript` run wrote, by its batch id.
 | --- | --- | --- |
 | `batch_id` | `str` | Echo of the input `batch_id`. |
 | `turns_removed` | `int` | Distinct turns this call tombstoned; with `dry_run`, the distinct live turns the batch still holds. |
-| `threads` | `int` | Threads this call changed: those its turns belong to, and those whose title it blanked for an earlier call that stopped; with `dry_run`, the whole batch's. |
+| `threads` | `int` | Threads this call changed: those its turns belong to, and those whose title it blanked for an earlier call that stopped; with `dry_run`, those an apply would change: the batch's, and up to 10 an earlier call emptied and left titled. |
 | `more` | `bool` | True when more of the batch remains: call again with the same input. |
 
 ## `conversation.unsave_message`

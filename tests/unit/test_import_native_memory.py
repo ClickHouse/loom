@@ -11,6 +11,7 @@ import io
 import json
 import os
 import re
+import shlex
 import shutil
 import subprocess
 import threading
@@ -25,8 +26,8 @@ from typing import Any
 
 import pytest
 
+from server.cli import _client, native_memory
 from server.cli import import_native_memory as inm
-from server.cli import native_memory
 from server.cli._apply import APPLY_HINT, dry_run_hint
 from server.cli._client import DEFAULT_BASE_URL
 from server.cli._ingest_off_record import (
@@ -37,6 +38,7 @@ from server.cli._ingest_off_record import (
 from server.cli._ingest_sessions import StatusLine
 from server.cli.client_state import offhold_path, session_record_path
 from server.core.hashing import sha256_text, sha256_value
+from tests.unit.login_session import empty_home, sign_in
 from tests.unit.transcript_source_fixtures import clean_client_env, ms, write_session_record
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -86,7 +88,8 @@ class Loom:
     -> answers before the real one), `busy` (op -> the `retry_after_s` of each 429 it
     answers first), `runs` ((namespace, session) -> run.list runs), `run_list_429`
     (run.list's 429s first), `down` (no answer), `on_run_list` (called per run.list),
-    `high` (keys whose hash memory.list withholds, as for a `high` row)."""
+    `high` (keys whose hash memory.list withholds, as for a `high` row). A version put
+    with `pinned=True` is a pinned key."""
 
     def __init__(self) -> None:
         self.heads: dict[str, list[dict[str, Any]]] = {}
@@ -220,6 +223,12 @@ class Loom:
             want not in ("", "absent") and (not present or head["content_sha256"] != want)  # type: ignore[index]
         ):
             return 409, {"code": "PRECONDITION_FAILED", "message": "if_match_sha256 differs"}
+        if present and head and head.get("pinned") and b["value"] != head["value"]:
+            # A write that does not pin never replaces a pinned key; a dry run answers so.
+            if b.get("dry_run"):
+                why = f"verdict=rejected: {key!r} is pinned; change it with memory.update."
+                return 200, {"dry_run": True, "conflict_verdict": "rejected", "next": why}
+            return 409, {"code": "PINNED_CONFLICT", "message": f"{key!r} is pinned"}
         if b.get("dry_run"):
             verdict = "update" if present else "new"
             return 200, {"dry_run": True, "conflict_verdict": verdict, **self.probe.get(key, {})}
@@ -540,6 +549,25 @@ def test_entries_past_the_run_budget_are_later_501_origin_sessions(
     assert "off the record" not in out
 
 
+def test_sessions_off_the_record_hold_back_no_later_note(
+    env: Env, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the origin sessions of notes skipped as off the record use up a run's
+    budget: those notes are never written, so every run checks the same sessions first and
+    none reaches the notes after them."""
+    for i in range(520):
+        note(env.folder, f"n{i:03}.md", f"fact {i}", origin=f"S{i:03}")
+        if i < 500:
+            env.loom.runs[(NS, f"S{i:03}")] = [
+                {"metadata": {"off_record": True, "off_record_spans": 1}}
+            ]
+    assert imp(env, "--apply") == 0
+    assert "Total: 20 new, 500 skipped (500 off the record)." in out_of(capsys)
+    assert imp(env, "--apply") == 0
+    assert "Total: 20 unchanged, 500 skipped (500 off the record)." in out_of(capsys)
+    assert sorted(env.loom.live().values()) == sorted(f"fact {i}" for i in range(500, 520))
+
+
 def test_sixty_origin_sessions_are_all_checked(
     env: Env, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -574,7 +602,7 @@ def test_status_line_on_a_terminal(env: Env, monkeypatch: pytest.MonkeyPatch, tt
     monkeypatch.setattr("sys.stdout", out)
     clock = [100.0]
     monkeypatch.setattr(inm, "StatusLine", lambda: StatusLine(err, clock=lambda: clock[0]))
-    monkeypatch.setattr(shutil, "get_terminal_size", lambda *a: os.terminal_size((200, 50)))
+    monkeypatch.setenv("COLUMNS", "200")
 
     def tick() -> None:
         clock[0] += 1.0
@@ -763,26 +791,45 @@ def test_interrupted_apply_names_its_undo(
     )
 
 
-@pytest.mark.parametrize("case", ["defaults", "named"])
+@pytest.mark.parametrize("case", ["defaults", "named", "profile"])
 def test_undo_command_names_where_the_rows_are(
     env: Env, monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
     """Fails when the printed undo, run from another shell, could resolve another agent,
-    org or server than the import wrote to."""
-    argv: tuple[str, ...] = ("--server-url", DEFAULT_BASE_URL)
+    org or server than the import wrote to, or sign there with another credential than
+    the `--profile` the import was given."""
+    argv: tuple[str, ...] = ("--server-url", DEFAULT_BASE_URL, "--token", TOKEN)
     if case == "named":
         monkeypatch.setenv("LOOM_AGENT", "my agent")
-        argv = ("--server-url", "https://loom.example.com/", "--org", "other")
-    args = _args(*argv, "--namespace", NS, "--token", TOKEN, "--client", "codex")
+        argv = ("--server-url", "https://loom.example.com/", "--org", "other", "--token", TOKEN)
+    if case == "profile":
+        argv = ("--server-url", "https://loom.example.com/", "--profile", "staging")
+    args = _args(*argv, "--namespace", NS, "--client", "codex")
     got = inm._target(args, TOKEN).undo_command("imp_0123456789abcdef")
-    where = (
-        "--server-url https://loom.example.com --org other --namespace acme --agent 'my agent'"
-        if case == "named"
-        else "--namespace acme --agent codex"
-    )
+    where = {
+        "defaults": "--server-url http://localhost:7777 --namespace acme --agent codex",
+        "named": "--server-url https://loom.example.com --org other --namespace acme "
+        "--agent 'my agent'",
+        "profile": "--server-url https://loom.example.com --profile staging --namespace acme "
+        "--agent codex",
+    }[case]
     assert got == (
         f"loom import-native-memory --client codex {where} --undo imp_0123456789abcdef --apply"
     )
+
+
+def test_the_printed_undo_names_its_server_whatever_the_shell_resolves(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the undo of an import to the default server names no server: a shell
+    that has since signed in to another one would send the undo there."""
+    home = empty_home(monkeypatch, tmp_path)
+    args = _args("--server-url", DEFAULT_BASE_URL, "--namespace", NS, "--client", "codex")
+    undo = inm._target(args, TOKEN).undo_command("imp_0123456789abcdef")
+    sign_in(home, default=("https://other.example", "T1"))
+    later = _args(*shlex.split(undo)[2:], "--token", TOKEN)
+    _client.connect(later)
+    assert later.server_url == DEFAULT_BASE_URL
 
 
 @pytest.mark.parametrize("case", ["token", "env", "project_scope", "project_named", "flag"])
@@ -943,6 +990,12 @@ def test_undo_restores_prior_version(env: Env, capsys: pytest.CaptureFixture[str
     assert imp(env, "--apply") == 0
     second = batch_of(out_of(capsys))
     head = env.loom.head(env.key("a"))
+    writes = len(env.loom.writes())
+    assert undo(second) == 0
+    assert f"  restored   {env.key('a')} (version 1)" in out_of(capsys)
+    assert env.loom.posted("memory.set")[-1]["dry_run"] is True
+    assert len(env.loom.writes()) == writes
+    assert env.loom.live() == {env.key("a"): "second"}
     assert undo(second, "--apply") == 0
     out = out_of(capsys)
     assert f"  restored   {env.key('a')} (version 1)" in out
@@ -985,6 +1038,130 @@ def test_undo_never_restores_a_redacted_version(
     assert f"  removed    {env.key('a')}\n" in out_of(capsys)
     assert all(w["value"] != "[REDACTED]" for w in env.loom.writes())
     assert env.loom.live() == {}
+
+
+@pytest.mark.parametrize("readable", [True, False])
+def test_undo_of_a_revision_whose_earlier_text_another_row_holds(
+    env: Env, capsys: pytest.CaptureFixture[str], readable: bool
+) -> None:
+    """Fails when the undo deletes a revised key, without saying so, after Loom merged the
+    restore of its earlier text into another row: a key whose earlier text only a row
+    outside the read scope holds is kept, and a deleted one names the key holding it. The
+    dry run asks Loom the same question with `dry_run`, so it lists what `--apply` does."""
+    path = note(env.folder, "a.md", "first")
+    assert imp(env, "--apply") == 0
+    out_of(capsys)
+    path.write_text("---\ntype: project\n---\nsecond\n")
+    assert imp(env, "--apply") == 0
+    batch = batch_of(out_of(capsys))
+    env.loom.put("team/first", "first", [])
+    # The server names no id or key of a merge target outside the caller's read scope.
+    named = {"memory_id": "m-first", "merged_into_key": "team/first"} if readable else {}
+    merge = {"noop": True, "conflict_verdict": "merge", "version": 0, **named}
+    env.loom.scripted[("memory.set", env.key("a"))] = [
+        (200, {**merge, "dry_run": True}),
+        (200, merge),
+    ]
+    if readable:
+        line = f"  removed    {env.key('a')} — its earlier text is held under team/first\n"
+        total = f"Undo of {batch}: 1 removed, 0 withdrawn, 0 restored, 0 kept."
+    else:
+        line = f"  kept       {env.key('a')} — its earlier text is {inm.OUT_OF_SCOPE}\n"
+        total = f"Undo of {batch}: 0 removed, 0 withdrawn, 0 restored, 1 kept."
+    for argv in ((), ("--apply",)):
+        sent = len(env.loom.requests)
+        assert undo(batch, *argv) == 0
+        out = out_of(capsys)
+        assert line in out and total in out
+        restore = env.loom.posted("memory.set")[-1]
+        assert (restore["memory_key"], restore["value"]) == (env.key("a"), "first")
+        assert restore["dry_run"] == (not argv)
+        if not argv:
+            assert [op for op, _ in env.loom.requests[sent:]] == [
+                "memory.list",
+                "memory.history",
+                "memory.set",
+            ]
+    if readable:
+        assert env.loom.live() == {"team/first": "first"}
+    else:
+        assert env.loom.posted("memory.delete_version") == []
+        assert env.loom.live() == {env.key("a"): "second", "team/first": "first"}
+
+
+@pytest.mark.parametrize(("revised", "moved"), [("a", "b"), ("b", "a")])
+def test_undo_keeps_a_revision_whose_earlier_text_the_import_also_wrote(
+    env: Env, capsys: pytest.CaptureFixture[str], revised: str, moved: str
+) -> None:
+    """Fails when the undo deletes a revised key whose earlier text the same import wrote
+    under another key: undoing that key takes the text away, so a note moved to a new file
+    while its old file got new text lost both texts. In either key order the revised key
+    keeps the import's text; the other key's undo comes first in one, and Loom then refuses
+    the earlier text it removed."""
+    old = note(env.folder, f"{revised}.md", "first")
+    assert imp(env, "--apply") == 0
+    out_of(capsys)
+    old.write_text("---\ntype: project\n---\nsecond\n")
+    note(env.folder, f"{moved}.md", "first")
+    assert imp(env, "--apply") == 0
+    batch = batch_of(out_of(capsys))
+    merge = {
+        "noop": True,
+        "conflict_verdict": "merge",
+        "version": 0,
+        "memory_id": "m-moved",
+        "merged_into_key": env.key(moved),
+    }
+    # The dry run, and an --apply that reaches the revised key while the moved one holds
+    # its earlier text, merge into that key.
+    answers = [(200, {**merge, "dry_run": True})] + ([(200, merge)] if revised < moved else [])
+    env.loom.scripted[("memory.set", env.key(revised))] = answers
+    held = f"its earlier text is what this import wrote under {env.key(moved)}"
+    total = f"Undo of {batch}: 1 removed, 0 withdrawn, 0 restored, 1 kept."
+    assert undo(batch) == 0
+    out = out_of(capsys)
+    assert f"  kept       {env.key(revised)} — {held}\n" in out
+    assert f"  removed    {env.key(moved)}\n" in out and total in out
+    assert undo(batch, "--apply") == 0
+    out = out_of(capsys)
+    refused = "its earlier text was deleted in Loom, which refuses it"
+    assert f"  kept       {env.key(revised)} — {held if revised < moved else refused}\n" in out
+    assert f"  removed    {env.key(moved)}\n" in out and total in out
+    assert [b["memory_key"] for b in env.loom.posted("memory.delete_version")] == [env.key(moved)]
+    assert env.loom.live() == {env.key(revised): "second"}
+
+
+@pytest.mark.parametrize("pinned", ["key", "peer"])
+def test_undo_keeps_a_revision_a_pin_refuses_to_restore(
+    env: Env, capsys: pytest.CaptureFixture[str], pinned: str
+) -> None:
+    """Fails when the undo dry run lists `restored` for a revised key whose restore Loom
+    refuses for a pin, which `--apply` keeps: the key pinned since the import (a pin is a
+    version with the same text and tags), or a pinned row close to its earlier text. Both
+    runs list the key `kept` with the same detail, and neither deletes it."""
+    path = note(env.folder, "a.md", "first")
+    assert imp(env, "--apply") == 0
+    out_of(capsys)
+    path.write_text("---\ntype: project\n---\nsecond\n")
+    assert imp(env, "--apply") == 0
+    batch = batch_of(out_of(capsys))
+    if pinned == "key":
+        env.loom.put(env.key("a"), "second", env.loom.head(env.key("a"))["tags"], pinned=True)
+    else:
+        why = "verdict=rejected: 'team/first' is pinned and close to this value."
+        env.loom.scripted[("memory.set", env.key("a"))] = [
+            (200, {"dry_run": True, "conflict_verdict": "rejected", "next": why}),
+            (409, {"code": "PINNED_CONFLICT", "message": "write conflicts with a pinned memory"}),
+        ]
+    line = f"  kept       {env.key('a')} — {inm.PINNED_REFUSAL}\n"
+    total = f"Undo of {batch}: 0 removed, 0 withdrawn, 0 restored, 1 kept."
+    for argv in ((), ("--apply",)):
+        assert undo(batch, *argv) == 0
+        out = out_of(capsys)
+        assert line in out and total in out
+        assert env.loom.posted("memory.set")[-1]["dry_run"] == (not argv)
+    assert env.loom.posted("memory.delete_version") == []
+    assert env.loom.live() == {env.key("a"): "second"}
 
 
 def test_undo_keeps_rows_edited_since(env: Env, capsys: pytest.CaptureFixture[str]) -> None:
@@ -1690,7 +1867,7 @@ def test_key_gone_with_its_history_is_new(env: Env, capsys: pytest.CaptureFixtur
         ("undo_unknown_batch", 3, "ERROR: no rows of import imp_0000000000000000 in acme"),
         ("undo_with_project", 2, "ERROR: --undo takes no --project or --include-* flag"),
         ("undo_bad_batch", 2, "ERROR: --undo takes a batch id like imp_0123456789abcdef"),
-        ("no_token", 2, "ERROR: --token is required"),
+        ("no_token", 2, "ERROR: not signed in; run `loom login`, or pass --token"),
         ("agent", 2, "ERROR:"),
     ],
 )

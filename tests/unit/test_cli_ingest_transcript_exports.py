@@ -15,7 +15,12 @@ from typing import Any
 import pytest
 
 from server.cli import shell
-from server.cli._transcript_exports import read_export_zip, redact_head, redact_secrets
+from server.cli._transcript_exports import (
+    read_export_zip,
+    redact_head,
+    redact_secrets,
+    sanitize_display_title,
+)
 from tests.unit.transcript_fakes import Server as _Server
 
 
@@ -586,6 +591,15 @@ def test_listing_and_dry_run_sanitize_multiline_and_control_titles(
     assert "\x1b" not in dry_lines[1]
 
 
+def test_titles_show_bidi_controls_escaped() -> None:
+    """A bidi control reorders what follows it on a terminal, so a title could read as
+    another; it is shown escaped, and right-to-left letters stay as they are."""
+    title = "notes\u202egpj.exe \u2066שלום\u2069\u200e\u200f\u061c\u202a\u202d"
+    assert sanitize_display_title(title) == (
+        r"notes\u202egpj.exe \u2066" + "שלום" + r"\u2069\u200e\u200f\u061c\u202a\u202d"
+    )
+
+
 def test_listing_an_archive_needs_no_token_or_namespace(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
@@ -602,7 +616,7 @@ def test_listing_an_archive_needs_no_token_or_namespace(
     assert len(capsys.readouterr().out.strip().splitlines()) == 2
     # Importing still asks for the token first.
     assert shell._cmd_ingest_transcript(_args(src, select="1", token=None, namespace=None)) == 2
-    assert "--token is required" in capsys.readouterr().err
+    assert "not signed in; run `loom login`, or pass --token" in capsys.readouterr().err
 
 
 def test_chatgpt_one_ms_gap_missing_timestamp_preserves_branch_order(tmp_path: Path) -> None:

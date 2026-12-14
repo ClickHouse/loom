@@ -763,9 +763,59 @@ def test_a_row_erased_since_the_preview_is_refused_as_not_found(
         "pinned": False,
         "verified": False,
         "has_files": False,
+        "confidence": None,
+        "confidence_after": None,
     }
     assert rows["kept"]["status"] == "applied"
     assert sorted(_get(writer, ns, "kept")["tags"]) == ["old", "reviewed"]
+
+
+def _stated(row: dict) -> tuple:
+    """A row's status and the two confidences; a row that lacks either key fails here."""
+    return row["status"], row["confidence"], row["confidence_after"]
+
+
+def test_a_demote_dry_run_answers_the_confidence_before_and_after_and_writes_nothing(
+    writer: httpx.Client, ns: str
+) -> None:
+    """A preview of a demotion answers each row's confidence and the one the demotion
+    leaves it, and writes nothing; the enforcing call answers the same two values for
+    the rows it writes. A row its lock refuses and a row of another action state
+    neither."""
+    keys = ["a", "b", "locked"]
+    for key in keys:
+        body = _ident(
+            ns,
+            memory_key=key,
+            value=_text(key),
+            memory_type="semantic",
+            confidence=0.8,
+            classify=False,
+        )
+        assert _post(writer, "memory.set", body).status_code == 200
+    lock = _ident(ns, memory_key="locked", mode="read_only", reason="hold")
+    assert _post(writer, "memory.lock", lock).json()["locked"] is True
+    versions = {key: _get(writer, ns, key)["version_text"] for key in keys}
+
+    demote = {"action": "demote", "reason": "aging", "demote": {"confidence_factor": 0.5}}
+    preview = _preview(writer, ns, keys, **demote)
+    rows = _by_key(preview)
+    assert _stated(rows["a"]) == _stated(rows["b"]) == ("would_apply", 0.8, 0.4)
+    assert _stated(rows["locked"]) == ("refused", None, None)
+    for key in keys:
+        head = _get(writer, ns, key)
+        assert head["version_text"] == versions[key], key
+        assert abs(head["confidence"] - 0.8) < 1e-3, key
+
+    written = _by_key(_send(writer, ns, _rows_of(preview), **demote))
+    assert sorted(written) == ["a", "b"]
+    for key in ("a", "b"):
+        assert _stated(written[key]) == ("applied", 0.8, 0.4)
+        assert abs(_get(writer, ns, key)["confidence"] - 0.4) < 1e-3, key
+
+    labelled = _preview(writer, ns, keys)
+    assert [row["memory_key"] for row in labelled["rows"]] == keys
+    assert all(_stated(row)[1:] == (None, None) for row in labelled["rows"])
 
 
 def test_six_hundred_rows_with_long_keys_are_each_read_and_answered(

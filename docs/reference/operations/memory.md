@@ -156,7 +156,7 @@ One scope grammar for every write that can touch more than one row.
 | `failed` | `int` | Rows whose write failed; each row's `detail` is the error's kind or a Loom error's code and message, never a driver's text. |
 | `truncated` | `bool` | more of the caller's rows may match than `limit` |
 | `protected` | `ApplyProtected` | How many of `rows` are pinned, verified or carry file rules. |
-| `rows` | `list[ApplyRow]` | One entry per matched row, and for `target.rows` one per row named, in the order sent: its identity, status, version and detail, and whether it is `pinned`, `verified` or carries file rules (`has_files`). |
+| `rows` | `list[ApplyRow]` | One entry per matched row, and for `target.rows` one per row named, in the order sent: its identity, status, version, detail, its marks (`pinned`, `verified`, `has_files`) and, for `demote`, `confidence` and `confidence_after`. |
 
 ## `memory.apply_everywhere`
 
@@ -264,6 +264,7 @@ Ask a question and get a grounded answer synthesized from the caller's recalled 
 | `abstain_reason` | `str` | Carries the retrieval abstain reason, or "budget_capped" when synthesis was skipped because the namespace is over its cost cap. |
 | `memory_keys` | `list[str]` | Citations: the memory_keys the answer drew on (all recalled keys in retrieval_only mode). |
 | `memory_key_versions` | `list[str]` | The version of each key of `memory_keys`, in the same order, as decimal text: the version this answer's read receipt records for the row, which can differ from the `version` its hit in `results` prints. "0" when the answer holds no row… |
+| `upstream_changed_keys` | `list[str]` | The keys of `memory_keys` whose memory rests on another that changed after it was written or last confirmed (its hit in `results` has `upstream_changed`); the synthesis read them as such. |
 | `results` | `list[_MemorySearchHit]` | The raw retrieved memories, so callers still see the sources. |
 | `cited_sessions` | `list[str]` | The sessions the cited memories were written under: the `session_id` of every hit in `results` whose key is in `memory_keys`, first-cited order, no repeats, "" skipped. |
 | `next` | `str` | Protocol nudge, set only when the call carried a run_id (see MemorySearchOutput.next). |
@@ -389,6 +390,7 @@ What points at one memory: its version chain, the digests whose lineage names it
 | `digests` | `list[_BacklinkDigest]` | Live session digests whose `derived_from` names this key, newest first. |
 | `links_in` | `list[_BacklinkEdge]` | Live operator links pointing at this key: the source key and relation. |
 | `links_out` | `list[_BacklinkEdge]` | Live operator links from this key: the target key and relation. |
+| `dependents_total` | `int` | The `depends_on` and `derived_from` links into this key, a run's reflection links aside, whose source key holds a live memory the reader can see: one per resting key and relation, however many rows that key holds. |
 | `evidence_count` | `int` | Distinct live evidence items (belief sources) that support this key. |
 | `related` | `list[_BacklinkRelated]` | Other memories sharing an entity with this key, most shared first (up to four shared entities listed per memory). |
 
@@ -1112,6 +1114,9 @@ What Loom knows about ONE file, shaped for the moment before an edit: memories w
 | `include_conflicted` | `bool` | `True` | Conflicted rows are still live facts a reader should see; duplicates, superseded and rejected rows are not. |
 | `extra_namespaces` | `list[str]` | *(computed)* | The repository's primary code namespace (its team file rules and design decisions), read beside `namespace`. |
 | `include_taken_up` | `bool` | `False` | Also read the first three memory namespaces the caller took up, beyond `namespace` and `extra_namespaces`, for rows about the file: at most two of each, after the other rows and on top of `top_k`. |
+| `include_documents` | `bool` | `False` | Also answer the document sections that cover the file (`documents`), the symbols sections describe in it (`anchored_symbols`) and, for a repository's Markdown file, its open marks (`document_marks`), in the repository the request is about… |
+| `document_token_budget` | `int` | `300` | Cap in tokens on the documents part of `rendered` (0-2,000, default 300). 0 serves no `documents` and still serves `anchored_symbols`. |
+| `session_document_tokens` | `int` | `0` | Document tokens the calling plugin has printed in this session so far (sections and edit lines). |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1125,6 +1130,17 @@ What Loom knows about ONE file, shaped for the moment before an edit: memories w
 | `stale_dropped` | `int` | Rows the read selected that the memory authority no longer serves at the revision read (rewritten, retired, deleted, redacted or expired since): dropped with no refill, so a short answer says why. 0 with ClickHouse as the only authority. |
 | `in_instruction_file_dropped` | `int` | Rows left out because an instruction file of the request's repository (the `X-Loom-Repo` header) already carries them, at their current text, in a file the request's client loads. |
 | `namespaces_skipped` | `list[str]` | The memory namespaces the caller took up that `include_taken_up` left unread: the read stops at three. |
+| `documents` | `list[HookDocumentRow]` | The covering sections the documents part of `rendered` prints (at most three), nearest first. |
+| `documents_header` | `str` | `Docs covering <path> (Loom):` when `documents` is not empty. |
+| `documents_rendered` | `str` | The documents part as it ends `rendered`, after a blank line. |
+| `documents_more` | `str` | `N more covering sections: loom_op knowledge.covering {...}`. |
+| `documents_tokens_estimate` | `int` | Size of `documents_rendered` at 4 chars per token. |
+| `document_marks` | `list[HookMarkRow]` | The open marks of the repository document read, in text order. |
+| `document_marks_header` | `str` | `Marked sections in <path> (Loom):` when `document_marks` is not empty. |
+| `document_marks_more` | `str` | `N more marked sections: loom_op knowledge.outline {...}`. |
+| `anchored_symbols` | `list[AnchoredSymbol]` | The symbols of the file that sections describe, in line order, each with the line to print before an edit of it. |
+| `anchored_more` | `AnchoredMoreOut \| None` | The edit line's call for the sections it leaves out. |
+| `repository_documents` | `RepositoryDocumentsOut \| None` | The repository's Markdown files are not documents: what the person is told once. |
 
 ## `memory.get`
 
@@ -1192,6 +1208,8 @@ WHAT: Fetch one memory by exact `memory_key`.
 | `code` | `list[CodeLink]` | The code this memory is linked to: each link's path, symbol, lines, state (`fresh`, `moved`, `changed`, `unresolved` or `missing`), the `revise` policy's suggestion, and the path and symbol it was written against when the code has since… |
 | `events` | `list[EventRef]` | The PRs, issues and branches this memory's current text names, each with its item's state and whether it makes the memory out of date now (`marks`); only items in repositories the caller may read. |
 | `instruction_refs` | `list[InstructionRef]` | The repositories whose instruction files carry this memory, or whose review declined or kept its line: each ref's repository, file, commit, state and whether it is at the memory's current version. |
+| `upstream_changes` | `list[UpstreamChange]` | The upstream rows this memory rests on (`depends_on` and `derived_from` edges) that changed after it was written or last confirmed: at most 10, newest change first, one per edge and changed row. |
+| `upstream_changes_more` | `int` | How many more changes there are than `upstream_changes` lists. |
 | `superseded_by` | `str` | For a `status='superseded'` row, the memory_id of the row that replaced it ('' otherwise) — the bundle turns it into a `supersedes` edge on the newer row. |
 | `duplicate_of` | `str` | The row this one duplicates (status='duplicate'), and the verdict the row shows on read, derived from `status` (active → clear, conflicted → conflict, duplicate, superseded). |
 | `conflict_verdict` | `str` | clear \| conflict \| duplicate \| superseded, as described above. |
@@ -1280,6 +1298,8 @@ Fetch a memory by its UUID (not memory_key).
 | `on_expire` | `str` | What the expiry sweep does when `expires_at` passes: tombstone \| demote \| anonymize; '' = tombstone. |
 | `expire_reason` | `str` | Why the expiry was set, as the writer gave it; '' when none. |
 | `instruction_refs` | `list[InstructionRef]` | The repositories whose instruction files carry this memory, or whose review declined or kept its line, as on memory.get. |
+| `upstream_changes` | `list[UpstreamChange]` | The upstream changes, as on memory.get. |
+| `upstream_changes_more` | `int` | How many more changes there are than `upstream_changes` lists. |
 
 ## `memory.health`
 
@@ -1297,7 +1317,7 @@ Knowledge-base health for (org, namespace): how much of what is stored is ever r
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
 | `silent_after_days` | `int` | `30` | A live row with no recall credit and no agent read in this many days is silent; `silent_older` also needs the row to be older than this. |
 | `top_k` | `int` | `10` | How many entries `top_recalled` lists. |
-| `events_only` | `bool` | `False` | True skips the scan of the live rows: only `staleness.event_*` and `conflicted` are filled, and every other count is 0. |
+| `events_only` | `bool` | `False` | True skips the scan of the live rows: only `staleness.event_*`, `staleness.upstream_*` and `conflicted` are filled, and every other count is 0. |
 | `correction_weeks` | `int` | `12` | How many ISO weeks, this one included, `user_corrections` reports (1-12). |
 
 | Output field | Type | Meaning |
@@ -1590,6 +1610,8 @@ Author an explicit edge between two memories (or two entities).
 | `run_id` | `str` | `'-'` | The run that asserted the edge (run.begin); joins the edge to its ledger. |
 | `weight` | `float` | `1.0` | edge strength; higher = stronger preference at graph-mode rank time |
 | `tombstone` | `bool` | `False` | rescind a prior edge (writes a tombstone row) |
+| `reaffirm` | `bool` | `False` | Write the live depends_on or derived_from edge (from_key, to_key, relation) again with every stored field and its declaring author and a new write time, which settles its note. |
+| `successor_key` | `str \| None` | `None` | With reaffirm: the key of the row that replaced the upstream, from an `upstream_changes` entry's `successor.key`. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1600,6 +1622,12 @@ Author an explicit edge between two memories (or two entities).
 | `confidence` | `float` | The relationship confidence as stored, echoed. |
 | `conflict_opened` | `bool` | relation == contradicts and both endpoints are live memories: both rows are now status='conflicted' and appear in conflicts.list. |
 | `relation_defaulted` | `bool` | The caller passed no relation; the row was stored as `related_to`. |
+| `watches_upstream` | `bool` | The edge written raises a note when the memory at to_key changes: a depends_on or derived_from edge, other than a run reflection's. |
+| `notes_settled` | `list[SettledNote]` | Each upstream change this write cleared, with every row at from_key it cleared it on; empty when nothing was flagged. |
+| `upstream_not_live` | `list[NotLive]` | Upstream keys an edge now points at that have memory history and no live row: rest on the successor_key instead, where there is one. |
+| `upstream_unknown` | `bool` | No memory has ever been written at to_key: check it for a typo. |
+| `repointed_to` | `str \| None` | The key a reaffirm with successor_key moved the edge to. |
+| `kept_old_edge` | `KeptOldEdge \| None` | A re-point kept the edge to to_key, re-affirmed; null otherwise. |
 
 ## `memory.list`
 
@@ -1729,6 +1757,10 @@ Rename `from_key` to `to_key`, leaving the old key answering.
 | `memory_type` | `str` | Dry-run preview of the destination: its type and the first 200 chars. |
 | `value_preview` | `str` | Dry run only: the first 200 chars of the destination value; "" for a high source, whose value is read by key (memory.get). |
 | `sensitivity` | `str` | Dry run only: the source's sensitivity tier ('' \| low \| medium \| high). |
+| `edges_carried` | `list[CarriedEdge]` | The `depends_on` and `derived_from` edges out of the old key, each copied to the new key with its write time and declaring author, or found there already. |
+| `edges_refreshed` | `list[CarriedEdge]` | The carried edges the new key had removed at or after their own write time: each is written one second after that removal, so it reads as a fresh re-link that settles its notes on every row at the new key. |
+| `old_edges_kept` | `bool` | True when the old key keeps the edges out of it, because other live rows remain there or the write merged into a row the store already held; false when it had none or they were removed from it with its last live row. |
+| `rows_sharing_edges` | `int` | How many other live rows at the new key, among those the caller may read, rest on the carried edges. |
 
 ## `memory.outcome`
 
@@ -2216,13 +2248,14 @@ Find memories sharing entities with the source memory.
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
 | `memory_key` | `str` | required | The source memory, looked up under the caller's full identity tuple. |
 | `top_k` | `int` | `10` | At most this many related memories (1–100), most shared entities first. |
-| `min_overlap` | `int` | `1` | Min overlapping entities to qualify. 1 = any shared entity. |
+| `min_overlap` | `int` | `1` | Min shared source entities to qualify (a cluster counts once). 1 = any shared entity. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
 | `results` | `list[_MemoryRelatedHit]` | Live memories sharing entities with the source (the source excluded), by overlap, without a match whose listed version was gone before its excerpt was read. |
 | `source_entities` | `list[str]` | The entities on the source row; empty when it is missing or has none. |
 | `reason` | `str` | Reason code when results=[] for a precondition (not an empty result set): "source_not_found" \| "source_has_no_entities". |
+| `identity` | `list[IdentityEntry] \| None` | The source entities the namespace's identity widened to more stored names, or that a person hides (they share nothing); omitted otherwise. |
 
 ## `memory.resolve_orphan_duplicates`
 
@@ -2309,7 +2342,7 @@ Semantic search over the agent's own memory.
 | `quality_filter` | `bool` | `False` | Drop stored rows that are not facts (trajectory steps, session narration, tool tips, code-location trivia, probes, one-moment status — server/memory/domain/fact_quality.py) and restatements of a higher-ranked fact from the pool before the… |
 | `reviewed_only` | `bool` | `False` | Keep only memory rows that a person other than their writer attested at their current content. |
 | `read_scope` | `Literal['namespace', 'own_user', 'own_session']` | `'namespace'` | How far this read may reach inside each namespace: "namespace" — every row the token can access (membership is the read boundary; the default). "own_user" — only rows written under `user_id`, which must be set. "own_session" — only rows… |
-| `entity_filter` | `list[str]` | *(computed)* | Up to 64 names; if non-empty, OR-match against extracted entities — rows whose `entities` array intersects this list are boosted alongside cosine matches. |
+| `entity_filter` | `list[str]` | *(computed)* | Up to 64 names; if non-empty, OR-match against extracted entities — rows whose `entities` array intersects this list, or the other names of each name's cluster in the namespace's identity (at most 256), are boosted alongside cosine matches. |
 | `category` | `str` | `''` | If set, restrict the search to memories assigned to this category (one registered in the namespace). |
 | `tags_soft` | `bool` | `False` | --- Soft metadata ranking (sharpen recall without the coverage loss of a hard filter). |
 | `tag_boost` | `float` | `0.3` | Max rank contribution from tag overlap when tags_soft (scaled by fraction of query tags present). |
@@ -2393,6 +2426,7 @@ Semantic search over the agent's own memory.
 | `abstain_reason` | `str` | Human-readable reason for `abstain`; empty when it is False. |
 | `abstain_code` | `Literal['', 'no_match', 'below_threshold', 'low_calibrated_confidence', 'entity_absent', 'page_expired']` | Bounded machine-readable companion to `abstain_reason`. |
 | `degraded` | `list[str]` | What this answer fell back on or left out (a provider, a store read or a gate), each `source: effect (kind)`, such as `rerank: input_order_kept (ReadTimeout)`; left out of the response when empty. |
+| `identity` | `list[IdentityEntry] \| None` | One entry for each `entity_filter` name that a searched namespace's identity widened to more stored names or hides, and for each entity found in the query that it hides, naming that namespace when the search read more than one; omitted… |
 | `recipe` | `str` | Named recipe applied (if any) + a terse final scoring posture. |
 | `score_explanation` | `str` | Terse scoring posture: mode, recipe, hyde, rerank and tag filter, then the retrieval plan (`mode=rrf, hyde=on; plan=...`). |
 | `retrieval_confidence` | `float` | Calibrated confidence in the hit set, 0 to 1, from top similarity, top-two margin, route agreement and result count; 0 on no hits. |
@@ -2447,7 +2481,7 @@ Same shape as memory.search; returns the vector leg's per-candidate scoring brea
 | `quality_filter` | `bool` | `False` | Drop stored rows that are not facts (trajectory steps, session narration, tool tips, code-location trivia, probes, one-moment status — server/memory/domain/fact_quality.py) and restatements of a higher-ranked fact from the pool before the… |
 | `reviewed_only` | `bool` | `False` | Keep only memory rows that a person other than their writer attested at their current content. |
 | `read_scope` | `Literal['namespace', 'own_user', 'own_session']` | `'namespace'` | How far this read may reach inside each namespace: "namespace" — every row the token can access (membership is the read boundary; the default). "own_user" — only rows written under `user_id`, which must be set. "own_session" — only rows… |
-| `entity_filter` | `list[str]` | *(computed)* | Up to 64 names; if non-empty, OR-match against extracted entities — rows whose `entities` array intersects this list are boosted alongside cosine matches. |
+| `entity_filter` | `list[str]` | *(computed)* | Up to 64 names; if non-empty, OR-match against extracted entities — rows whose `entities` array intersects this list, or the other names of each name's cluster in the namespace's identity (at most 256), are boosted alongside cosine matches. |
 | `category` | `str` | `''` | If set, restrict the search to memories assigned to this category (one registered in the namespace). |
 | `tags_soft` | `bool` | `False` | --- Soft metadata ranking (sharpen recall without the coverage loss of a hard filter). |
 | `tag_boost` | `float` | `0.3` | Max rank contribution from tag overlap when tags_soft (scaled by fraction of query tags present). |
@@ -2604,6 +2638,7 @@ Run LLM extraction on `messages` and write the extracted facts.
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
 | `messages` | `list[_Message]` | required | 400, not 100: an unattended session or a grouped batch of sessions is longer than a chat turn, and topic segmentation exists to split exactly that into topic-sized extraction calls. |
 | `extra_tags` | `list[str]` | *(computed)* | Applied to every extracted fact, merged with the LLM-extracted tags. |
+| `source_class` | `Literal['derived', 'external', 'imported'] \| None` | `None` | A downgrade every extracted fact is stored with in place of `extracted`: `imported` for a transcript an importer brought in. |
 | `session_values` | `list[str]` | *(computed)* | The text the session's own Loom tool calls carried — the values they wrote, the queries they asked, the results they got (the plugin reads them from the transcript at SessionEnd). |
 | `changed_files` | `list[_ChangedFile] \| None` | `None` | The files of the checkout that differ from their state when the session began, with the time each was last written (the plugin reads them from git at SessionEnd). |
 | `count_user_corrections` | `bool` | `False` | True records the turns where the user corrects the agent as that person's user-correction events, for a coding session's capture; default false. |
@@ -2643,7 +2678,7 @@ Run LLM extraction on `messages` and write the extracted facts.
 | `premise_facts` | `int` | The user's facts read from the assistant's premises ("since you enjoy X…"), added to the batch (at most 50 a window). |
 | `learning_candidates` | `int` | Rules the assistant stated about itself that wrote to the learnings queue: a new candidate or this session's support of one (a session restating a rule it already backs counts 0). |
 | `adopted` | `int` | Stored undecided memories this capture's user turns decided: each a new version of that memory (an adoption, memory.history shows both), not a new row. |
-| `ignored_args` | `list[str]` | Request fields the server did not apply: unknown keys, `agent_learnings=true` while the deployment setting memory_extract_agent_learnings is off, and `proposed` and `expire_offered_before` in a namespace that is not the caller's own. |
+| `ignored_args` | `list[str]` | Request fields the server did not apply: unknown keys, `agent_learnings=true` while memory_extract_agent_learnings is off or with a `source_class`, and `proposed` and `expire_offered_before` outside the caller's own namespace. |
 | `segmenter` | `str` | Which planner cut them: whole \| size. |
 | `cached_tokens_in` | `int` | Subset of tokens_in the provider served from its prompt cache (billed at a discount). |
 | `ontology_warnings` | `list[str]` | Extracted entity types / relation verbs outside the namespace's ontology (loom.namespace_ontology). |
@@ -2749,7 +2784,7 @@ Return memories about an entity (or matching a tag filter) in strict temporal or
 | `user_id` | `str` | `'-'` | The end user the row belongs to; `'-'` for none. |
 | `session_id` | `str` | `'-'` | The session or conversation the row belongs to; `'-'` for none. |
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
-| `entity` | `str` | `''` | Only memories tagged with this entity, in any spelling a stored node can have for it (`repo` for `repos`); empty = no filter. |
+| `entity` | `str` | `''` | Only memories tagged with this entity, in any spelling a stored node can have for it (`repo` for `repos`), or with another name of its cluster in the namespace's identity; empty = no filter. |
 | `tags` | `list[str]` | *(computed)* | Only memories carrying at least one of these tags; empty = no filter. |
 | `memory_key_prefix` | `str` | `''` | Only memories whose key starts with this; empty = no filter. |
 | `since` | `datetime \| None` | `None` | Inclusive lower bound on each event's time (`valid_at`, else when it was written; an undated fact that ended before it was written, its `valid_to`); `None` = unbounded. |
@@ -2761,6 +2796,7 @@ Return memories about an entity (or matching a tag filter) in strict temporal or
 | --- | --- | --- |
 | `events` | `list[_MemoryTimelineEntry]` | Matching private memories in time order, each with a content excerpt. |
 | `total_matching` | `int` | Total matches before top_k truncation, so callers can detect "there's more". |
+| `identity` | `list[IdentityEntry] \| None` | The `entity` asked, when the namespace's identity widened it to more stored names or a person hides it (then no event matches it); omitted otherwise. |
 
 ## `memory.touch`
 

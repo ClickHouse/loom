@@ -278,7 +278,13 @@ def test_an_override_caps_a_claim_only_org_on_every_process(
 
     r = client.post("/v1/admin/tenant_inflight.set", json={"org": "claimed", "per_process": 2})
     assert r.status_code == 200
-    assert r.json() == {"ok": True, "org": "claimed", "per_process": 2, "previous": None}
+    assert r.json() == {
+        "ok": True,
+        "org": "claimed",
+        "per_process": 2,
+        "previous": None,
+        "applied": 2,
+    }
     _another_process(monkeypatch)
     asyncio.run(boot.adopt_runtime_overrides())
     assert tenant_slots.inflight_cap("claimed") == 2
@@ -296,6 +302,7 @@ def test_an_override_caps_a_claim_only_org_on_every_process(
 
     r = client.post("/v1/admin/tenant_inflight.set", json={"org": "claimed", "clear": True})
     assert r.status_code == 200 and r.json()["previous"] == 2 and r.json()["per_process"] is None
+    assert r.json()["applied"] == 256  # the formula's share again
     _another_process(monkeypatch)
     asyncio.run(boot.adopt_runtime_overrides())
     assert tenant_slots.inflight_cap("claimed") == 256

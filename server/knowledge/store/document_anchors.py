@@ -315,3 +315,185 @@ async def for_documents_many(
     for r in rows:
         out[(str(r["namespace"]), str(r["source_uri"]))].append(cast(AnchorRow, r))
     return dict(out)
+
+
+# not a setting: one row per tracking section of a page of hits (40 documents x 100 sections)
+_TRACKING_MAX = 5_000
+
+
+async def tracking_of(
+    org: str,
+    code_namespaces: Sequence[str],
+    docs: Sequence[tuple[str, str]],
+    *,
+    ch: _CHClient | None = None,
+) -> dict[tuple[str, str], list[dict[str, Any]]]:
+    """(namespace, source_uri) -> one row per section of each of `docs` that holds a
+    tracking anchor in `code_namespaces`: `section_key`, `section_path`, and the
+    repositories (`repo_ids`, `code_namespaces`) of its tracking anchors. A tracking anchor
+    is live, resolved by a reader, follows code, was resolved at least once and is not
+    muted. Aggregated in ClickHouse after FINAL, so a tombstoned newest version hides its
+    older live ones; a form field's worth of documents a statement."""
+    wanted = sorted(set(docs))
+    cns = sorted(set(code_namespaces))
+    if not wanted or not cns:
+        return {}
+    filters = (
+        "org = {org:String} AND code_namespace IN {cns:Array(String)}"
+        " AND (namespace, source_uri) IN {docs:Array(Tuple(String, String))}"
+    )
+    rows = await query_all_sliced(
+        ch or _default_client(),
+        f"""
+        SELECT namespace, source_uri, section_key, any(section_path) AS section_path,
+               groupUniqArray(repo_id) AS repo_ids,
+               groupUniqArray(code_namespace) AS code_namespaces
+        FROM (
+            SELECT namespace, source_uri, section_key, section_path, code_namespace, repo_id
+            FROM {TABLE} FINAL
+            WHERE 1{keyed_by_index(TABLE, _KEY, filters)}
+              AND tombstoned_at IS NULL AND resolvable = 1 AND tracks = 1
+              AND qualified_name != '*' AND muted_at IS NULL
+        )
+        GROUP BY namespace, source_uri, section_key
+        LIMIT {{limit:UInt32}}
+        """,
+        {"org": org, "cns": cns, "docs": wanted, "limit": _TRACKING_MAX},
+        "docs",
+    )
+    out: dict[tuple[str, str], list[dict[str, Any]]] = defaultdict(list)
+    for r in rows:
+        out[(str(r["namespace"]), str(r["source_uri"]))].append(dict(r))
+    return dict(out)
+
+
+async def covering_candidates(
+    org: str,
+    cns: str,
+    *,
+    paths: Sequence[str],
+    points: Sequence[tuple[str, str]],
+    files: Sequence[str],
+    scope: Sequence[str],
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """Live, resolvable anchors of repository `cns` that cover `files`: rows on `paths`
+    (symbol and file anchors of a path lookup) or at one of `points` ((path,
+    qualified_name): symbol targets, file anchors and glob buckets), of the documents in
+    `scope`, nearest kinds first, at most `limit`. A `#regex:` bucket row is kept only
+    when its glob matches one of `files`.
+
+    Each path and each point is one range of the sort key after `(org, code_namespace)`.
+    `namespace` follows `qualified_name` in the key, so `namespace IN scope` narrows the
+    point ranges; on every range it keeps the LIMIT off rows outside `scope`. The filters
+    on columns outside the key run after FINAL, so a tombstoned newest version hides its
+    older live ones."""
+    if not scope or not (paths or points):
+        return []
+    return list(
+        await (ch or _default_client()).query_all(
+            f"""
+            SELECT namespace, source_uri, section_key, section_path, section_sha256,
+                   anchor_key, channel, kind, declared, path, qualified_name, start_line,
+                   end_line, state, glob_class, glob_rank, tracks, cited_names
+            FROM {TABLE} FINAL
+            WHERE org = {{org:String}}
+              AND code_namespace = {{cns:String}}
+              AND (path IN {{paths:Array(String)}}
+                   OR (path, qualified_name) IN {{points:Array(Tuple(String, String))}})
+              AND namespace IN {{scope:Array(String)}}
+              AND tombstoned_at IS NULL
+              AND resolvable = 1
+              AND (glob_class != 'regex'
+                   OR arrayExists(f -> match(f, glob_re2), {{files:Array(String)}}))
+            ORDER BY kind, glob_rank DESC
+            LIMIT {{limit:UInt32}}
+            """,
+            {
+                "org": org,
+                "cns": cns,
+                "paths": sorted(set(paths)),
+                "points": sorted(set(points)),
+                "scope": sorted(set(scope)),
+                "files": sorted(set(files)),
+                "limit": limit,
+            },
+        )
+    )
+
+
+async def totals(
+    org: str, namespace: str, code_namespaces: Sequence[str], *, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """The live anchors of the namespace's documents in `code_namespaces` ('' for those
+    that found no repository) by state and channel, with how many track code and how many
+    documents hold them, and one row more (`rolled` = 1) over all of them."""
+    if not code_namespaces:
+        return []
+    return await (ch or _default_client()).query_all(
+        f"""
+        SELECT toString(state) AS state, toString(channel) AS channel,
+               count() AS anchors, countIf(tracks = 1) AS tracking,
+               uniqExact(source_uri) AS documents, grouping(state, channel) AS rolled
+        FROM {TABLE} FINAL
+        WHERE org = {{org:String}} AND code_namespace IN {{cns:Array(String)}}
+          AND namespace = {{ns:String}} AND tombstoned_at IS NULL
+        GROUP BY GROUPING SETS ((state, channel), ())
+        LIMIT 64
+        """,
+        {"org": org, "ns": namespace, "cns": sorted(set(code_namespaces))},
+    )
+
+
+# The reasons a missing or unresolved row is not broken: a repository its writer cannot
+# read (a write warning says so), one not indexed yet, or no repository to resolve in
+# (a write warning says so).
+_NOT_BROKEN = ("repository_unknown", "not_indexed", "no_repository_scope")
+_BROKEN = (
+    "state IN ('missing', 'unresolved') AND reason NOT IN {not_broken:Array(String)}"
+    " AND muted_at IS NULL AND tombstoned_at IS NULL"
+)
+
+
+async def broken(
+    org: str,
+    namespace: str,
+    *,
+    code_namespaces: Sequence[str],
+    after: tuple[str, str] | None,
+    limit: int,
+    source_uri: str = "",
+    ch: _CHClient | None = None,
+) -> list[dict[str, Any]]:
+    """The live, unmuted anchors of the namespace's documents that resolve to nothing at
+    the indexed head (missing, or unresolved by a name with no definition or several, or by
+    a target several repositories hold: repo_id ''), after `after` (source_uri, anchor_key)
+    in that order, at most `limit`. Read by repository (`code_namespaces`, '' for rows that
+    found none), one key-prefix range each; with `source_uri`, the one document's rows
+    through the `source_uri` bloom index."""
+    if source_uri:
+        filters = "org = {org:String} AND namespace = {ns:String} AND source_uri = {uri:String}"
+        where = f"1{keyed_by_index(TABLE, _KEY, filters)}"
+    elif code_namespaces:
+        where = (
+            "org = {org:String} AND code_namespace IN {cns:Array(String)}"
+            " AND namespace = {ns:String}"
+        )
+    else:
+        return []
+    since = f" AND {after_key_sql(('source_uri', 'anchor_key'), ('String',) * 2)}" if after else ""
+    return await (ch or _default_client()).query_all(
+        "SELECT source_uri, anchor_key, section_key, section_path, channel, kind, declared,"
+        f" state, reason, repo_id FROM {TABLE} FINAL WHERE {where} AND {_BROKEN}"
+        f"{since} ORDER BY source_uri, anchor_key LIMIT {{limit:UInt32}}",
+        {
+            "org": org,
+            "ns": namespace,
+            "uri": source_uri,
+            "cns": sorted(set(code_namespaces)),
+            "not_broken": list(_NOT_BROKEN),
+            "limit": int(limit),
+            **after_key_params(after or ()),
+        },
+    )

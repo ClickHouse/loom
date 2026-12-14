@@ -277,9 +277,6 @@ class _PgLedger:
         assert "WHEN 'session' THEN scope_value::jsonb->>'namespace' = $2" in sql
         return [{"units": -1, "erasure_type": t, "erasure_value": v} for t, v in self.erasures]
 
-    async def fetchval(self, sql: str, *args: Any) -> None:
-        return None
-
 
 async def test_the_postgres_ledger_read_waits_for_the_session_s_own_rows_only() -> None:
     conn = _PgLedger(("session", _scope()))
@@ -472,7 +469,7 @@ async def test_failed_step_resumes(monkeypatch: pytest.MonkeyPatch) -> None:
         cfg=recovery.RecoveryConfig(),
         result=result,
     )
-    assert ran == ["raw_evidence.delete", "instance_transfers.drop"]
+    assert ran == ["raw_evidence.delete", "run_ledger.delete", "instance_transfers.drop"]
     assert result.completed == 1
 
 

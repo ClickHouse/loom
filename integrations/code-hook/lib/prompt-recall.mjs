@@ -47,7 +47,7 @@ import path from "node:path";
 
 import { redactHead } from "./loom-client.mjs";
 import { sessionRunId } from "./run-hook.mjs";
-import { gitBeside } from "./session-memory.mjs";
+import { COMMIT_ID, gitBeside } from "./session-memory.mjs";
 import { readPrivateFile, removeFile, writePrivateFile } from "./tmp-state.mjs";
 // The memory planes a prompt's recall reads.
 export const MEMORY_SECTIONS = ["memories", "decisions", "procedures"];
@@ -320,8 +320,6 @@ export function acceptedSections(res, minConfidence = 0.5) {
   return accepted;
 }
 
-const COMMIT_ID = /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/;
-
 /** The commits the pack lists (section_meta.memories.session_changes) that
  *  HEAD of the checkout at `cwd` has in its history: one `git merge-base
  *  --is-ancestor <commit> HEAD` for each distinct commit, all asked at once
@@ -332,7 +330,7 @@ export async function heldCommits(res, cwd, timeoutMs = 1000) {
   const listed = Object.values(res?.section_meta?.memories?.session_changes || {});
   const commits = [...new Set(listed.map((change) => String(change?.commit || "")))].filter((c) => COMMIT_ID.test(c));
   const answers = await Promise.all(
-    commits.map((commit) => gitBeside(["merge-base", "--is-ancestor", commit, "HEAD"], cwd, timeoutMs)),
+    commits.map((commit) => gitBeside(["merge-base", "--is-ancestor", commit, "HEAD"], cwd, { timeoutMs })),
   );
   // Exit 0 with no output: the commit is in HEAD's history.
   return new Set(commits.filter((_, i) => answers[i] === ""));
@@ -457,10 +455,13 @@ const EXPLAINED = {
   "out of date": /\(out of date:/,
   // `(contradicted by the user on <date>; confirm first)`, the same kind of label.
   contradicted: /\(contradicted by the user\b/,
+  // `(upstream changed: <key> <change> <day>)`, the same kind of label.
+  "upstream changed": /\(upstream changed:/,
 };
 // The words above whose label is looked for in the whole line, not in its brackets.
-const WHOLE_LINE_WORDS = new Set(["undecided", "said=assistant", "out of date", "contradicted"]);
-const EXPLAINED_WORDS = /\b(?:unlinked|changed_in|code_state|undecided|said=assistant|out of date|contradicted)\b/g;
+const WHOLE_LINE_WORDS = new Set(["undecided", "said=assistant", "out of date", "contradicted", "upstream changed"]);
+const EXPLAINED_WORDS =
+  /\b(?:unlinked|changed_in|code_state|undecided|said=assistant|out of date|contradicted|upstream changed)\b/g;
 // A line's labels: its brackets and, on a decision, the day and the code state
 // after them (`- [ns/key by=x] 2026-01-02 (code_state=changed rev=…)`). The
 // server escapes `=` and brackets in a key or a name, so the record's own text
@@ -574,12 +575,12 @@ function cutRecord(text, max, key) {
 }
 
 // The label the server prints before a record's text, `(undecided, said=assistant) `,
-// `(out of date: …) `, `(contradicted by the user on …) ` or where a scoped row
-// applies (`(this session only) `, `(applies to: …) `, `(branch feat/x only) `,
-// `(session ended) `): no part of the stored text. A label never holds a
-// parenthesis (`served_label.label_text`).
+// `(out of date: …) `, `(contradicted by the user on …) `, `(upstream changed: …) ` or
+// where a scoped row applies (`(this session only) `, `(applies to: …) `,
+// `(branch feat/x only) `, `(session ended) `): no part of the stored text. A label
+// never holds a parenthesis (`served_label.label_text`).
 const LABEL_LEAD =
-  /^\((?:undecided|out of date:|contradicted by|this session only|applies to|branch |session ended)[^()]*\) /;
+  /^\((?:undecided|out of date:|contradicted by|upstream changed:|this session only|applies to|branch |session ended)[^()]*\) /;
 
 /** Whether a record's line holds its stored text to the end: what follows its
  *  labels and the label that opens its text, without the key a line ends with

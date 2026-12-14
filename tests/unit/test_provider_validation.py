@@ -2,6 +2,7 @@
 
 import asyncio
 import os
+from collections.abc import Callable
 from unittest.mock import AsyncMock, Mock
 
 import httpx
@@ -9,6 +10,7 @@ import pytest
 
 from server.insights.api.models_provider_setup import ProviderSetupInput
 from server.insights.app import provider_validation as validation
+from tests.unit.test_code_embed_credentials import _gemini_bad_key, _gemini_compatible_bad_key
 
 
 def setup_input(**changes: object) -> ProviderSetupInput:
@@ -154,6 +156,7 @@ async def test_one_openai_key_validates_both_roles_without_anthropic(monkeypatch
         (404, "model_unavailable"),
         (402, "quota_or_rate_limit"),
         (429, "quota_or_rate_limit"),
+        (400, "provider_error"),
         (500, "provider_error"),
     ],
 )
@@ -169,6 +172,35 @@ async def test_provider_errors_do_not_expose_response(
     assert not result.ready
     assert result.code == code
     assert "secret-key" not in result.model_dump_json()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("provider", "refused"),
+    [("gemini", _gemini_bad_key), ("compatible", _gemini_compatible_bad_key)],
+)
+async def test_geminis_400_for_a_bad_key_is_invalid_credentials(
+    monkeypatch: pytest.MonkeyPatch,
+    provider: str,
+    refused: Callable[[], httpx.HTTPStatusError],
+) -> None:
+    monkeypatch.setattr(validation, "_probe_embedding", AsyncMock(side_effect=refused()))
+    result = await validation._check("embedding", provider, "gemini-embedding-001", "key", 768)
+    assert (result.code, result.detail) == ("invalid_credentials", "HTTP 400 (API_KEY_INVALID)")
+    assert "valid API key" not in result.model_dump_json()
+
+
+@pytest.mark.asyncio
+async def test_geminis_400_about_an_input_is_a_provider_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    request = httpx.Request("POST", "https://provider.test/v1beta/openai/embeddings")
+    body = {"error": {"code": 400, "message": "Invalid input", "status": "INVALID_ARGUMENT"}}
+    response = httpx.Response(400, request=request, json=body)
+    error = httpx.HTTPStatusError("400 Bad Request", request=request, response=response)
+    monkeypatch.setattr(validation, "_probe_embedding", AsyncMock(side_effect=error))
+    result = await validation._check("embedding", "compatible", "gemini-embedding-001", "key", 768)
+    assert (result.code, result.detail) == ("provider_error", "HTTP 400 (400)")
 
 
 @pytest.mark.asyncio

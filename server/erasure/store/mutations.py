@@ -328,9 +328,14 @@ LIGHTWEIGHT_PURGE_TABLES: frozenset[str] = frozenset(
         "loom.document_open_marks",
         "loom.document_marks",
         "loom.document_mark_events",
+        "loom.document_rules",
         "loom.memory",
         "loom.documents",
         "loom.context_blobs",
+        "loom.document_links",
+        "loom.document_link_targets",
+        # A run's live state: a person's rows sit among every other run's.
+        "loom.run_state",
     }
 )
 

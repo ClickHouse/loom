@@ -1,5 +1,5 @@
 """`frontmatter.read_frontmatter` and the shape rule it loads YAML under
-(`server.core.yaml_shape`). CH-free."""
+(`server.core.yaml_shape`), and the warning a link entry that is no scalar gets. CH-free."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ from datetime import date
 import pytest
 
 from server.core.yaml_shape import YamlLoadError, YamlShapeError, load_mapping
+from server.knowledge.app import link_targets
 from server.knowledge.domain.frontmatter import (
     NO_FRONTMATTER,
     PROPERTIES_MAX,
@@ -49,6 +50,28 @@ def test_links_are_never_properties() -> None:
     fm = read_frontmatter(_fm("replaces: doc://old.md\nsupersedes: [a, b]\nowner: ada"))
     assert fm.links == (("replaces", "doc://old.md"), ("supersedes", "a"), ("supersedes", "b"))
     assert dict(fm.properties) == {"owner": "ada"}
+
+
+def test_a_link_key_takes_a_list_or_one_comma_separated_value_and_never_a_bad_entry() -> None:
+    fm = read_frontmatter(_fm("replaces: kb/a.md, kb/b.md ,\nsupersedes: 7"))
+    assert fm.links == (("replaces", "kb/a.md"), ("replaces", "kb/b.md"), ("supersedes", "7"))
+    assert fm.bad_entries == ()
+    empty = read_frontmatter(_fm("replaces:\nsupersedes: []"))
+    assert empty.links == () and empty.bad_entries == ()
+
+
+async def test_a_link_item_that_is_no_scalar_is_an_empty_entry_that_warns_bad_syntax() -> None:
+    mixed = read_frontmatter(_fm("replaces: [{a: 1}, kb/a.md]"))
+    assert mixed.links == (("replaces", ""), ("replaces", "kb/a.md"))
+    fm = read_frontmatter(_fm("replaces:\n  - {a: 1}\nsupersedes: [[x]]"))
+    assert fm.links == (("replaces", ""), ("supersedes", ""))
+    doc = link_targets.Declared(("docs", "kb/new.md"), (), fm.links)
+    got = await link_targets.frontmatter_targets("acme", [doc], {})
+    assert got.resolved[doc.key] == []
+    assert [(w.code, w.key, w.declared, w.detail) for w in got.warnings[doc.key]] == [
+        ("bad_syntax", "replaces", "", "empty"),
+        ("bad_syntax", "supersedes", "", "empty"),
+    ]
 
 
 def test_properties_are_bounded_and_say_what_they_skipped() -> None:

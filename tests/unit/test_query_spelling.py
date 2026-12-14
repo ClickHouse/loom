@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 
+from server.core.tenant_pool import TenantPool
 from server.memory.api.models_search import MemorySearchInput
 from server.memory.app.search import query_spelling as app
 from server.memory.domain.query_spelling import apply_spellings, pick_spellings, spelling_candidates
@@ -267,8 +268,8 @@ async def test_a_busy_pool_does_not_hold_back_the_embed(monkeypatch):
     monkeypatch.setattr(settings, "ch_pool_wait_ms", 5000)
     client = _ch_client(_no_rows)
     client._ensure_state()
-    client._slots = asyncio.Semaphore(1)
-    await client._slots.acquire()  # every connection is busy
+    client._slots = TenantPool(lambda: 1)
+    assert client._slots.take()  # every connection is busy
     vec, spellings, took = await _embed_beside(monkeypatch, client)
     assert (vec, spellings) == ([1.0], None)
     assert took < settings.memory_search_spelling_lookup_timeout_s + 0.2

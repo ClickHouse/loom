@@ -1064,6 +1064,25 @@ The run erases each namespace it wrote with an `erasure.request` of its own (sco
 `--roles admin`. The preflight erases its probe namespace the same way before any paid
 call, and a token that cannot is refused with the mint command above.
 
+The shipped arms open their MCP sessions on a token of the item's own. MCP drops a
+`namespace` argument on `loom_search`, which searches the token's default namespace, so
+on the bench token it would search the empty namespace before `*`. Before an item's loops
+the run mints a writer token on the item's namespace alone with
+`/v1/me/service_accounts.create` (a lifetime of one day) and revokes it once they end.
+The plugin's hooks run on the same token, as a plugin user's hooks share their MCP
+credential: the bench token reads every item namespace the run registered, so a prompt
+with a history cue would recall other items' turns. The server makes only a memory
+namespace a token's default, so a run with a shipped arm registers its namespaces with
+kind `memory`, not `bench`, and the idle-namespace gc leaves them; the run still erases
+each one. The preflight mints a token for the probe namespace and refuses the run when
+its MCP instructions say it has no default namespace or `loom_search` over MCP does not
+search that namespace.
+
+A `memory.search` that names `as_of` or `known_as_of` is sent without the `legs` the
+harness forces on every other one: the server refuses `legs` beside a time field, and a
+read at another time ranks with its own two legs. A refusal that names a forced field
+counts against the harness in the arm's proof, not against the model.
+
 **The data.** LongMemEval-S reads `bench/datasets/longmemeval_s_cleaned.json`
 ([datasets](#third-party-datasets)). BEAM reads its chats from `<OUT>/beam-data`, so a
 resume finds them again. Pull them once, without a server and without spend:
@@ -1478,7 +1497,7 @@ skips paths with a `datasets` segment.
 | `bench/fixtures/code_intel_mined_issue_ka.jsonl`                                 | 14 rows                                                                         | `code_intel_qa.py`                                                      | The keyword-agnostic slice (`code_intel_ka_slice.py`)                                                     |
 | `bench/fixtures/code_intel_history.jsonl`                                        | 105 rows                                                                        | `code_intel_qa.py`                                                      | "What fixed issue N" questions mined from merged PRs                                                      |
 | `bench/fixtures/code_intel_oss.jsonl`                                            | 304 rows                                                                        | `code_intel_qa.py`                                                      | An MIT-licensed third-party code-search corpus at a pinned revision; model-authored gold                  |
-| `bench/fixtures/code_calibration_probes.jsonl`                                   | 20 query / positive pairs                                                       | code calibration (`server/code/app/admin.py`)                           | Over the ClickHouse repository                                                                            |
+| `bench/fixtures/code_calibration_probes.jsonl`                                   | 20 query / positive pairs                                                       | code calibration fallback (`server/code/app/admin.py`)                  | Over the ClickHouse repository                                                                            |
 | `bench/fixtures/code_plane_ablation/`                                            | 2 tasks, arm A and arm C transcripts                                            | `code_plane_ablation.py selftest`, `acceptance/plugin.py`               | Synthetic transcripts that prove the scorer                                                               |
 | `bench/acceptance/fixtures/shunt_decisions.json`                                 | 10 cases                                                                        | `acceptance/plugin.py`                                                  | Read / Grep decisions the plugin's code shunt must make                                                   |
 | `bench/code_ask_cache_threshold/pairs.json`                                      | 42 paraphrase, 43 different, 22 different-identifier pairs                      | `code_ask_cache_threshold/measure.py`                                   | Written from a live `code.ask` cache's questions ([results](./results.md#codeask-answer-cache-threshold)) |

@@ -31,6 +31,7 @@ from server.erasure.store.predicates import (
     ANSWER_NS_EQ,
     CODE_CALLER_UP_TO,
     CORRECTION_PERSON,
+    DECISION_PERSON,
     HOOK_CALLER_UP_TO,
     LABEL_ACTOR,
     MISS_ASKER,
@@ -40,6 +41,7 @@ from server.erasure.store.predicates import (
     RECEIPT_READER_UP_TO,
     REMINDER_ACCOUNTS,
     REPORT_PERSON,
+    RUN_STATE_CALLER_UP_TO,
     STEWARD_OR_ACTOR,
     UID,
     USER_CHUNKS,
@@ -333,6 +335,23 @@ _CENSUS: tuple[Substrate, ...] = (
     # them by user (no user axis), so they are namespace-only rows here.
     Substrate("loom.entity_edges", None, "entity_graph.delete", None),
     Substrate("loom.entity_triples", None, "entity_graph.delete", None),
+    # The alias map holds names taken from memory text. Namespace axis only, as the edges:
+    # a user erasure's `entity_names.prune` removes the names only the user's rows held,
+    # judged while those rows exist, and counts what it deleted again itself, since a
+    # census after the saga could no longer tell the user's names from anyone's.
+    Substrate("loom.entity_canonical_map", None, "entity_canonical_map.tombstone", None),
+    # Identity decisions: names, reasons and the principals that made and revoked them.
+    # A namespace erasure deletes them; a user's replaces the user as either principal,
+    # empties their words, and the decision stays as it is in force. The one-time pass's
+    # entries the user's names alone gave are `entity_names.prune`'s, checked by it. A
+    # decision made after the scrub is counted on any replica.
+    Substrate(
+        "loom.entity_decisions",
+        DECISION_PERSON,
+        "entity_decisions.delete",
+        "entity_decisions.scrub",
+        sequential=True,
+    ),
     # The entity boost's table, deleted by `entity_vectors.delete`.
     Substrate(
         "loom.entity_vectors",
@@ -556,6 +575,15 @@ _CENSUS: tuple[Substrate, ...] = (
     Substrate("loom.tasks", REMINDER_ACCOUNTS, "tasks.delete", "tasks.reminder_delete"),
     Substrate("loom.task_events", UID, "tasks.delete", "tasks.delete"),
     Substrate("loom.agent_runs", UID, "agent_runs.delete", "agent_runs.delete"),
+    # A run's live state: in the user scope the rows of the user's runs, by user id or by
+    # the run's person, up to the second the erasure was recorded in.
+    Substrate(
+        "loom.run_state",
+        RUN_STATE_CALLER_UP_TO,
+        "run_ledger.delete",
+        "run_ledger.delete",
+        session_step="run_ledger.delete",
+    ),
     Substrate("loom.operator_edges", None, "curation.tombstone", None),
     Substrate("loom.conflict_allowlist", None, "curation.tombstone", None),
     Substrate("loom.memory_categories", None, "curation.tombstone", None),
@@ -611,6 +639,19 @@ _CENSUS: tuple[Substrate, ...] = (
             "loom.document_mark_events",
         )
     ),
+    # The documents a page was built from: the page's edges, each naming its source's
+    # address and owner. Erasing a source scrubs it from other namespaces' edges, so a
+    # row in scope is one declared in it or one still naming a document in it.
+    *(
+        Substrate(
+            table,
+            "(user_id = {uid:String} OR target_user_id = {uid:String})",
+            "living_documents.delete",
+            "living_documents.delete",
+            ns_pred="(namespace = {ns:String} OR target_namespace = {ns:String})",
+        )
+        for table in ("loom.document_links", "loom.document_link_targets")
+    ),
     # Who uploaded each original: a user's rows go with their originals.
     Substrate("loom.blob_uploads", UID, "documents.tombstone", "documents.tombstone"),
     # Server-side ingestion: an upload names its file and its uploader; a job holds
@@ -653,7 +694,11 @@ _CENSUS: tuple[Substrate, ...] = (
 # Steps that mutate a table the census does not count, with the reason. The
 # registry test holds each saga's step list to `_CENSUS` owners ∪ these, so a
 # step cannot appear without saying whether the census sees its table.
-#   entity_canonical_map.tombstone   — alias map, no memory content.
+#   entity_names.prune               — the alias map rows and the one-time pass's
+#                                       entries of the names only the user's rows
+#                                       held: namespace-axis census tables, whose
+#                                       user rows the step counts again itself
+#                                       before the user's rows go.
 #   agent_events.scrub               — identity scrubbed, rows kept for cost;
 #                                       the user's rows of the hourly spend
 #                                       rollup deleted and counted by the step
@@ -736,7 +781,9 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # Has each worker delete the token an account row names, then deletes the confirmed
     # rows of `loom.mcp_worker_accounts`, which `pg_knowledge.delete` owns in the census.
     "worker_credentials.revoke": (),
-    "entity_canonical_map.tombstone": ("loom.entity_canonical_map",),
+    # Deletes rows of two census tables of the namespace axis (the alias map and the
+    # identity decisions) and fails while any of the rows it deleted is still stored.
+    "entity_names.prune": (),
     "agent_events.scrub": (
         "loom.agent_events",
         "loom.agent_events_private",
@@ -778,6 +825,9 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # content. Every step also purges the mirrors; this one writes them `deleted`.
     "knowledge_mirrors.forget": ("loom.knowledge_mirrors",),
     "collections.forget_owner": ("loom.collections", "loom.namespaces"),
+    # A namespace's document rules: a repository id, switches and the setters' names; no
+    # document text. Deleted with the namespace; a user erasure blanks the user's names.
+    "living_documents.delete": ("loom.document_rules",),
     # The org's other cache: its cached query vectors (never their text), deleted
     # org-wide beside the replay bodies at both scopes but not counted, since any
     # search in the org refills them between the step and the census.
@@ -1031,7 +1081,9 @@ NO_MEMORY_CONTENT: dict[str, str] = {
         "no memory content."
     ),
     "loom.namespace_types": "per-type retention/dedup configuration.",
-    "loom.namespace_visits": "last-seen per (subject, namespace) for the namespace picker.",
+    "loom.namespace_visits": (
+        "last-seen per (subject, namespace): the picker's new flag and the take-up a visit records."
+    ),
     "loom.namespace_policies": "admin-authored access policies (effect, actions, condition).",
     "loom.namespace_ontology": "admin-registered kinds/names for the ontology.",
     "loom.namespace_snapshots": (

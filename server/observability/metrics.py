@@ -73,12 +73,18 @@ _anchoring_ms: Any = None
 _anchoring_rows: Any = None
 _anchor_marks_raised: Any = None
 _anchor_marks_cleared: Any = None
+_hidden_marked: Any = None
+_hidden_reads: Any = None
+_hidden_spans_stale: Any = None
+_person_only_refusals: Any = None
+_hidden_recheck: Any = None
 _enumeration_shaped: Any = None
 _attribute_tagged: Any = None
 _graph_support_rereads: Any = None
 _policy_decisions: Any = None
 _procedure_runs: Any = None
 _procedure_evolve: Any = None
+_run_progress_parts: Any = None
 _op_cost: Any = None
 _op_tokens: Any = None
 _llm_fallback: Any = None
@@ -142,7 +148,9 @@ def init_domain_metrics(meter: Any) -> None:
         _init_search_instruments(meter)
         _init_memory_instruments(meter)
         _init_anchor_instruments(meter)
+        _init_hidden_text_instruments(meter)
         _init_procedure_instruments(meter)
+        _init_run_instruments(meter)
         _init_build_cost_instruments(meter)
         _init_cost_instruments(meter)
         _init_worker_instruments(meter)
@@ -367,6 +375,41 @@ def _init_anchor_instruments(meter: Any) -> None:
     )
 
 
+def _init_hidden_text_instruments(meter: Any) -> None:
+    """The instruments of text an original file hid, and of the acts only a person takes."""
+    global _hidden_marked, _hidden_reads, _hidden_spans_stale, _person_only_refusals
+    global _hidden_recheck
+    _hidden_marked = meter.create_counter(
+        name="loom.knowledge.hidden_passages_marked",
+        description="Hidden passages document writes stored as an ingest, a source sync or an "
+        "instance import marked them, by reason and whether default reads leave them out",
+        unit="1",
+    )
+    _hidden_reads = meter.create_counter(
+        name="loom.knowledge.hidden_reads",
+        description="Reads a person opted into hidden text with include_hidden, by op",
+        unit="1",
+    )
+    _hidden_spans_stale = meter.create_counter(
+        name="loom.knowledge.hidden_spans_stale",
+        description="Reads of a document whose stored hidden-text spans did not match its "
+        "text, served as holding none or, in the file hook, as its pointer, by op",
+        unit="1",
+    )
+    _person_only_refusals = meter.create_counter(
+        name="loom.knowledge.person_only_refusals",
+        description="Acts only a person may take refused, by act and why: agent or mcp",
+        unit="1",
+    )
+    _hidden_recheck = meter.create_counter(
+        name="loom.knowledge.hidden_recheck",
+        description="Hidden-text recheck runs of live documents, by outcome: checked, "
+        "reflagged, text_changed, conflict, failed, cancelled, retried (the job runs again) "
+        "or published (the row landed and a later step failed)",
+        unit="1",
+    )
+
+
 def _init_procedure_instruments(meter: Any) -> None:
     """The procedure plane instruments."""
     global _procedure_runs, _procedure_evolve
@@ -382,6 +425,18 @@ def _init_procedure_instruments(meter: Any) -> None:
     _procedure_evolve = meter.create_counter(
         name="loom.procedure.evolve",
         description="procedure.evolve calls by result (changed/stable/template)",
+        unit="1",
+    )
+
+
+def _init_run_instruments(meter: Any) -> None:
+    """The run coordination instruments."""
+    global _run_progress_parts
+    # The parts of each run.progress call (its live state), by whether they were applied:
+    # a rising share not applied means clients report on runs that are closed or not theirs.
+    _run_progress_parts = meter.create_counter(
+        name="loom.run.progress.parts",
+        description="Parts of run.progress calls, by part and whether they were applied",
         unit="1",
     )
 
@@ -1092,6 +1147,51 @@ def record_anchor_marks(raised: int, *, cleared: Mapping[str, int]) -> None:
         pass
 
 
+def record_hidden_marked(reasons: Mapping[tuple[str, bool], int]) -> None:
+    """Count the hidden passages one write stored as its caller marked them, by (reason,
+    excluded)."""
+    if _hidden_marked is None:
+        return
+    try:
+        for (reason, excluded), n in reasons.items():
+            attrs = {"reason": str(reason)[:32], "excluded": "true" if excluded else "false"}
+            _hidden_marked.add(n, attributes=attrs)
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def record_hidden_read(*, op: str, stale: bool) -> None:
+    """One read of hidden text: a person's opted-in read, or (`stale`) a document whose
+    stored spans did not verify."""
+    instrument = _hidden_spans_stale if stale else _hidden_reads
+    if instrument is None:
+        return
+    try:
+        instrument.add(1, attributes={"op": str(op)[:40]})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def record_person_only_refusal(*, act: str, why: str) -> None:
+    """One person-only act refused (`why`: agent, or mcp for a call not over HTTP)."""
+    if _person_only_refusals is None:
+        return
+    try:
+        _person_only_refusals.add(1, attributes={"act": str(act)[:24], "why": str(why)[:8]})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+def record_hidden_recheck(*, outcome: str) -> None:
+    """One hidden-text recheck run ended with `outcome`."""
+    if _hidden_recheck is None:
+        return
+    try:
+        _hidden_recheck.add(1, attributes={"outcome": str(outcome)[:16]})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
 @public_only
 def record_attribute_tagged(*, attribute: str) -> None:
     """Count one attribute:<class> label written."""
@@ -1178,6 +1278,19 @@ def record_procedure_run(*, ok: bool) -> None:
         return
     try:
         _procedure_runs.add(1, attributes={"outcome": "ok" if ok else "fail"})
+    except Exception:  # noqa: BLE001 — telemetry must never fail the caller
+        pass
+
+
+@public_only
+def record_run_progress(*, part: str, accepted: bool) -> None:
+    """Count one part of a run.progress call (`state`) by whether it was applied."""
+    if _run_progress_parts is None:
+        return
+    try:
+        _run_progress_parts.add(
+            1, attributes={"part": part, "accepted": "true" if accepted else "false"}
+        )
     except Exception:  # noqa: BLE001 — telemetry must never fail the caller
         pass
 
@@ -1323,14 +1436,21 @@ def _init_org_delete_instruments(meter: Any) -> None:
 
 
 _org_sso_orgs: Any = None
+_org_issuer_orgs: Any = None
 
 
 def _init_org_identity_instruments(meter: Any) -> None:
-    global _org_sso_orgs
+    global _org_sso_orgs, _org_issuer_orgs
     _org_sso_orgs = meter.create_gauge(
         name="loom.org_identity.sso_orgs",
         description="Orgs with an enabled sign-in connection in this process's org identity "
         "index, at its last read",
+        unit="1",
+    )
+    _org_issuer_orgs = meter.create_gauge(
+        name="loom.org_identity.issuer_orgs",
+        description="Orgs with an enabled end-user token issuer of their own in this "
+        "process's org identity index, at its last read",
         unit="1",
     )
 
@@ -1338,6 +1458,11 @@ def _init_org_identity_instruments(meter: Any) -> None:
 def record_org_sso_orgs(count: int) -> None:
     if _org_sso_orgs is not None:
         _org_sso_orgs.set(int(count))
+
+
+def record_org_issuer_orgs(count: int) -> None:
+    if _org_issuer_orgs is not None:
+        _org_issuer_orgs.set(int(count))
 
 
 def record_org_usage_recount_drift(unit: str, heads: int) -> None:

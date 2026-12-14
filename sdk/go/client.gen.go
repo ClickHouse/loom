@@ -38,8 +38,23 @@ type AnalysisColumn = wire.AnalysisColumn
 // AnchorOut is a model used by Loom operations.
 type AnchorOut = wire.AnchorOut
 
+// AnchorStateCount is a model used by Loom operations.
+type AnchorStateCount = wire.AnchorStateCount
+
+// AnchorTotals is a model used by Loom operations.
+type AnchorTotals = wire.AnchorTotals
+
 // AnchorWarningOut is a model used by Loom operations.
 type AnchorWarningOut = wire.AnchorWarningOut
+
+// AnchoredMoreOut is a model used by Loom operations.
+type AnchoredMoreOut = wire.AnchoredMoreOut
+
+// AnchoredSection is a model used by Loom operations.
+type AnchoredSection = wire.AnchoredSection
+
+// AnchoredSymbol is a model used by Loom operations.
+type AnchoredSymbol = wire.AnchoredSymbol
 
 // AppendBatchEntry is a model used by Loom operations.
 type AppendBatchEntry = wire.AppendBatchEntry
@@ -94,6 +109,9 @@ type AuditListOutput = wire.AuditListOutput
 
 // AuditListRow is a model used by Loom operations.
 type AuditListRow = wire.AuditListRow
+
+// AutomaticOut is a model used by Loom operations.
+type AutomaticOut = wire.AutomaticOut
 
 // BacklinkDigest is a model used by Loom operations.
 type BacklinkDigest = wire.BacklinkDigest
@@ -197,6 +215,9 @@ type CalibrationGetInput = wire.CalibrationGetInput
 // CalibrationGetOutput is the response from calibration.get.
 type CalibrationGetOutput = wire.CalibrationGetOutput
 
+// CarriedEdge is a model used by Loom operations.
+type CarriedEdge = wire.CarriedEdge
+
 // CatalogColumn is a model used by Loom operations.
 type CatalogColumn = wire.CatalogColumn
 
@@ -214,6 +235,12 @@ type ChainNodeRow = wire.ChainNodeRow
 
 // ChangedFile is a model used by Loom operations.
 type ChangedFile = wire.ChangedFile
+
+// CheckStateOut is a model used by Loom operations.
+type CheckStateOut = wire.CheckStateOut
+
+// CheckoutLinesOut is a model used by Loom operations.
+type CheckoutLinesOut = wire.CheckoutLinesOut
 
 // ChecksHeld is a model used by Loom operations.
 type ChecksHeld = wire.ChecksHeld
@@ -247,6 +274,9 @@ type CitedChunk = wire.CitedChunk
 
 // CitedDocument is a model used by Loom operations.
 type CitedDocument = wire.CitedDocument
+
+// CloseOut is a model used by Loom operations.
+type CloseOut = wire.CloseOut
 
 // CodeAgentSessionsInput is the request to code.agent_sessions.
 type CodeAgentSessionsInput = wire.CodeAgentSessionsInput
@@ -542,6 +572,12 @@ type CodeReindexInput = wire.CodeReindexInput
 // CodeReindexOutput is the response from code.reindex.
 type CodeReindexOutput = wire.CodeReindexOutput
 
+// CodeRenamePlanInput is the request to code.rename_plan.
+type CodeRenamePlanInput = wire.CodeRenamePlanInput
+
+// CodeRenamePlanOutput is the response from code.rename_plan.
+type CodeRenamePlanOutput = wire.CodeRenamePlanOutput
+
 // CodeRepoAddBranchInput is the request to code.repo.add_branch.
 type CodeRepoAddBranchInput = wire.CodeRepoAddBranchInput
 
@@ -748,6 +784,15 @@ type CollectionMoveOutput = wire.CollectionMoveOutput
 
 // CompareBlock is a model used by Loom operations.
 type CompareBlock = wire.CompareBlock
+
+// ConfirmIn is a model used by Loom operations.
+type ConfirmIn = wire.ConfirmIn
+
+// ConfirmResultOut is a model used by Loom operations.
+type ConfirmResultOut = wire.ConfirmResultOut
+
+// ConfirmShares is a model used by Loom operations.
+type ConfirmShares = wire.ConfirmShares
 
 // ConflictBacklog is a model used by Loom operations.
 type ConflictBacklog = wire.ConflictBacklog
@@ -1094,6 +1139,12 @@ type CountChild = wire.CountChild
 // Coverage is a model used by Loom operations.
 type Coverage = wire.Coverage
 
+// CoveringAnchor is a model used by Loom operations.
+type CoveringAnchor = wire.CoveringAnchor
+
+// CoveringRow is a model used by Loom operations.
+type CoveringRow = wire.CoveringRow
+
 // CrossRepoBlock is a model used by Loom operations.
 type CrossRepoBlock = wire.CrossRepoBlock
 
@@ -1268,6 +1319,15 @@ type DefinitionException = wire.DefinitionException
 // DemonstrationRow is a model used by Loom operations.
 type DemonstrationRow = wire.DemonstrationRow
 
+// DerivedFromIn is a model used by Loom operations.
+type DerivedFromIn = wire.DerivedFromIn
+
+// DerivedFromOut is a model used by Loom operations.
+type DerivedFromOut = wire.DerivedFromOut
+
+// DerivedIntoOut is a model used by Loom operations.
+type DerivedIntoOut = wire.DerivedIntoOut
+
 // DiagramNode is a model used by Loom operations.
 type DiagramNode = wire.DiagramNode
 
@@ -1300,6 +1360,9 @@ type DocumentPassage = wire.DocumentPassage
 
 // DocumentRevision is a model used by Loom operations.
 type DocumentRevision = wire.DocumentRevision
+
+// DocumentRulesOut is a model used by Loom operations.
+type DocumentRulesOut = wire.DocumentRulesOut
 
 // DocumentTotals is a model used by Loom operations.
 type DocumentTotals = wire.DocumentTotals
@@ -1397,6 +1460,9 @@ type ExtractionQueueRow = wire.ExtractionQueueRow
 // ExtractionTotals is a model used by Loom operations.
 type ExtractionTotals = wire.ExtractionTotals
 
+// ExtractorRoute is a model used by Loom operations.
+type ExtractorRoute = wire.ExtractorRoute
+
 // FactRow is a model used by Loom operations.
 type FactRow = wire.FactRow
 
@@ -1432,6 +1498,9 @@ type FactsTraverseOutput = wire.FactsTraverseOutput
 
 // FindingEvidence is a model used by Loom operations.
 type FindingEvidence = wire.FindingEvidence
+
+// FindingSection is a model used by Loom operations.
+type FindingSection = wire.FindingSection
 
 // Gap is a model used by Loom operations.
 type Gap = wire.Gap
@@ -1540,6 +1609,27 @@ type HelpSearchInput = wire.HelpSearchInput
 
 // HelpSearchOutput is the response from help.search.
 type HelpSearchOutput = wire.HelpSearchOutput
+
+// HiddenPassageOut is a model used by Loom operations.
+type HiddenPassageOut = wire.HiddenPassageOut
+
+// HiddenReasonCount is a model used by Loom operations.
+type HiddenReasonCount = wire.HiddenReasonCount
+
+// HiddenTextTotals is a model used by Loom operations.
+type HiddenTextTotals = wire.HiddenTextTotals
+
+// HookDocumentRow is a model used by Loom operations.
+type HookDocumentRow = wire.HookDocumentRow
+
+// HookMarkRow is a model used by Loom operations.
+type HookMarkRow = wire.HookMarkRow
+
+// IdentityDecisionRef is a model used by Loom operations.
+type IdentityDecisionRef = wire.IdentityDecisionRef
+
+// IdentityEntry is a model used by Loom operations.
+type IdentityEntry = wire.IdentityEntry
 
 // InboxCount is a model used by Loom operations.
 type InboxCount = wire.InboxCount
@@ -1718,6 +1808,15 @@ type InventorySection = wire.InventorySection
 // InviteEntry is a model used by Loom operations.
 type InviteEntry = wire.InviteEntry
 
+// KeepCall is a model used by Loom operations.
+type KeepCall = wire.KeepCall
+
+// KeepCallArguments is a model used by Loom operations.
+type KeepCallArguments = wire.KeepCallArguments
+
+// KeptOldEdge is a model used by Loom operations.
+type KeptOldEdge = wire.KeptOldEdge
+
 // KindCoverage is a model used by Loom operations.
 type KindCoverage = wire.KindCoverage
 
@@ -1801,6 +1900,12 @@ type KnowledgeCorrectionsOpenInput = wire.KnowledgeCorrectionsOpenInput
 
 // KnowledgeCorrectionsOpenOutput is the response from knowledge.corrections.open.
 type KnowledgeCorrectionsOpenOutput = wire.KnowledgeCorrectionsOpenOutput
+
+// KnowledgeCoveringInput is the request to knowledge.covering.
+type KnowledgeCoveringInput = wire.KnowledgeCoveringInput
+
+// KnowledgeCoveringOutput is the response from knowledge.covering.
+type KnowledgeCoveringOutput = wire.KnowledgeCoveringOutput
 
 // KnowledgeDatasetApproveInput is the request to knowledge.dataset_approve.
 type KnowledgeDatasetApproveInput = wire.KnowledgeDatasetApproveInput
@@ -2405,6 +2510,9 @@ type LineageCandidate = wire.LineageCandidate
 // LineageSupporter is a model used by Loom operations.
 type LineageSupporter = wire.LineageSupporter
 
+// LinkWarningOut is a model used by Loom operations.
+type LinkWarningOut = wire.LinkWarningOut
+
 // LiveSearchHit is a model used by Loom operations.
 type LiveSearchHit = wire.LiveSearchHit
 
@@ -2420,8 +2528,20 @@ type LiveSourceRef = wire.LiveSourceRef
 // LostName is a model used by Loom operations.
 type LostName = wire.LostName
 
+// LowPrecision is a model used by Loom operations.
+type LowPrecision = wire.LowPrecision
+
 // MCPUse is a model used by Loom operations.
 type MCPUse = wire.MCPUse
+
+// MarkOut is a model used by Loom operations.
+type MarkOut = wire.MarkOut
+
+// MarkRef is a model used by Loom operations.
+type MarkRef = wire.MarkRef
+
+// MarkTrendDay is a model used by Loom operations.
+type MarkTrendDay = wire.MarkTrendDay
 
 // MemoryAgentsListInput is the request to memory.agents_list.
 type MemoryAgentsListInput = wire.MemoryAgentsListInput
@@ -3374,6 +3494,9 @@ type NamespaceWorklistInput = wire.NamespaceWorklistInput
 // NamespaceWorklistOutput is the response from namespace.worklist.
 type NamespaceWorklistOutput = wire.NamespaceWorklistOutput
 
+// NotLive is a model used by Loom operations.
+type NotLive = wire.NotLive
+
 // ObserveCrystallizeInput is the request to observe.crystallize.
 type ObserveCrystallizeInput = wire.ObserveCrystallizeInput
 
@@ -3469,6 +3592,30 @@ type OrgGetOutput = wire.OrgGetOutput
 
 // OrgHTTPResponse is a model used by Loom operations.
 type OrgHTTPResponse = wire.OrgHTTPResponse
+
+// OrgIssuer is a model used by Loom operations.
+type OrgIssuer = wire.OrgIssuer
+
+// OrgIssuersDeleteInput is the request to org.issuers.delete.
+type OrgIssuersDeleteInput = wire.OrgIssuersDeleteInput
+
+// OrgIssuersDeleteOutput is the response from org.issuers.delete.
+type OrgIssuersDeleteOutput = wire.OrgIssuersDeleteOutput
+
+// OrgIssuersGetInput is the request to org.issuers.get.
+type OrgIssuersGetInput = wire.OrgIssuersGetInput
+
+// OrgIssuersGetOutput is the response from org.issuers.get.
+type OrgIssuersGetOutput = wire.OrgIssuersGetOutput
+
+// OrgIssuersOutput is a model used by Loom operations.
+type OrgIssuersOutput = wire.OrgIssuersOutput
+
+// OrgIssuersSetInput is the request to org.issuers.set.
+type OrgIssuersSetInput = wire.OrgIssuersSetInput
+
+// OrgIssuersSetOutput is the response from org.issuers.set.
+type OrgIssuersSetOutput = wire.OrgIssuersSetOutput
 
 // OrgListInput is the request to org.list.
 type OrgListInput = wire.OrgListInput
@@ -3566,11 +3713,17 @@ type OwnerRowsRow = wire.OwnerRowsRow
 // OwnerUsageRow is a model used by Loom operations.
 type OwnerUsageRow = wire.OwnerUsageRow
 
+// PartOut is a model used by Loom operations.
+type PartOut = wire.PartOut
+
 // PathEdge is a model used by Loom operations.
 type PathEdge = wire.PathEdge
 
 // PendingForMeEntry is a model used by Loom operations.
 type PendingForMeEntry = wire.PendingForMeEntry
+
+// PlaceOut is a model used by Loom operations.
+type PlaceOut = wire.PlaceOut
 
 // PolicyCheckInput is the request to policy.check.
 type PolicyCheckInput = wire.PolicyCheckInput
@@ -3616,6 +3769,9 @@ type PostingsState = wire.PostingsState
 
 // Precision is a model used by Loom operations.
 type Precision = wire.Precision
+
+// PrecisionBucket is a model used by Loom operations.
+type PrecisionBucket = wire.PrecisionBucket
 
 // Principal is a model used by Loom operations.
 type Principal = wire.Principal
@@ -3875,14 +4031,47 @@ type RelatedEntity = wire.RelatedEntity
 // RelatedGrepEvidence is a model used by Loom operations.
 type RelatedGrepEvidence = wire.RelatedGrepEvidence
 
+// RenameCandidate is a model used by Loom operations.
+type RenameCandidate = wire.RenameCandidate
+
+// RenameFile is a model used by Loom operations.
+type RenameFile = wire.RenameFile
+
+// RenameTarget is a model used by Loom operations.
+type RenameTarget = wire.RenameTarget
+
+// RenameUnresolved is a model used by Loom operations.
+type RenameUnresolved = wire.RenameUnresolved
+
+// ReplacedByOut is a model used by Loom operations.
+type ReplacedByOut = wire.ReplacedByOut
+
 // ReplacedMemory is a model used by Loom operations.
 type ReplacedMemory = wire.ReplacedMemory
+
+// ReplacesOut is a model used by Loom operations.
+type ReplacesOut = wire.ReplacesOut
+
+// RepoAnchorTotals is a model used by Loom operations.
+type RepoAnchorTotals = wire.RepoAnchorTotals
 
 // RepoGroup is a model used by Loom operations.
 type RepoGroup = wire.RepoGroup
 
+// RepoPrecision is a model used by Loom operations.
+type RepoPrecision = wire.RepoPrecision
+
 // ReportCoverage is a model used by Loom operations.
 type ReportCoverage = wire.ReportCoverage
+
+// RepositoryDocumentsOut is a model used by Loom operations.
+type RepositoryDocumentsOut = wire.RepositoryDocumentsOut
+
+// Requirement is a model used by Loom operations.
+type Requirement = wire.Requirement
+
+// RequirementView is a model used by Loom operations.
+type RequirementView = wire.RequirementView
 
 // ResourceIdentity is a model used by Loom operations.
 type ResourceIdentity = wire.ResourceIdentity
@@ -3953,6 +4142,12 @@ type RunListInput = wire.RunListInput
 // RunListOutput is the response from run.list.
 type RunListOutput = wire.RunListOutput
 
+// RunProgressInput is the request to run.progress.
+type RunProgressInput = wire.RunProgressInput
+
+// RunProgressOutput is the response from run.progress.
+type RunProgressOutput = wire.RunProgressOutput
+
 // RunReflection is a model used by Loom operations.
 type RunReflection = wire.RunReflection
 
@@ -4006,6 +4201,12 @@ type RunRevisionRunsRevision = wire.RunRevisionRunsRevision
 
 // RunRow is a model used by Loom operations.
 type RunRow = wire.RunRow
+
+// RunStateView is a model used by Loom operations.
+type RunStateView = wire.RunStateView
+
+// RunSummary is a model used by Loom operations.
+type RunSummary = wire.RunSummary
 
 // SQLAccessGrant is a model used by Loom operations.
 type SQLAccessGrant = wire.SQLAccessGrant
@@ -4100,6 +4301,9 @@ type SearchTraceLogOutput = wire.SearchTraceLogOutput
 // SearchTraceLogRow is a model used by Loom operations.
 type SearchTraceLogRow = wire.SearchTraceLogRow
 
+// SeenSource is a model used by Loom operations.
+type SeenSource = wire.SeenSource
+
 // ServedTo is a model used by Loom operations.
 type ServedTo = wire.ServedTo
 
@@ -4138,6 +4342,12 @@ type SessionRow = wire.SessionRow
 
 // SessionTurn is a model used by Loom operations.
 type SessionTurn = wire.SessionTurn
+
+// SettledNote is a model used by Loom operations.
+type SettledNote = wire.SettledNote
+
+// SettledRow is a model used by Loom operations.
+type SettledRow = wire.SettledRow
 
 // SkillBinding is a model used by Loom operations.
 type SkillBinding = wire.SkillBinding
@@ -4309,6 +4519,9 @@ type StoredFindingCode = wire.StoredFindingCode
 
 // StoredFindingDay is a model used by Loom operations.
 type StoredFindingDay = wire.StoredFindingDay
+
+// SuccessorRef is a model used by Loom operations.
+type SuccessorRef = wire.SuccessorRef
 
 // SuiteCase is a model used by Loom operations.
 type SuiteCase = wire.SuiteCase
@@ -4487,6 +4700,9 @@ type TaxonomyCommunity = wire.TaxonomyCommunity
 // TaxonomyEntry is a model used by Loom operations.
 type TaxonomyEntry = wire.TaxonomyEntry
 
+// TextOwner is a model used by Loom operations.
+type TextOwner = wire.TextOwner
+
 // TimelineStep is a model used by Loom operations.
 type TimelineStep = wire.TimelineStep
 
@@ -4657,6 +4873,12 @@ type UIVitalsInput = wire.UIVitalsInput
 
 // UIVitalsOutput is the response from ui.vitals.
 type UIVitalsOutput = wire.UIVitalsOutput
+
+// UpstreamChange is a model used by Loom operations.
+type UpstreamChange = wire.UpstreamChange
+
+// UpstreamFlag is a model used by Loom operations.
+type UpstreamFlag = wire.UpstreamFlag
 
 // UsageRung is a model used by Loom operations.
 type UsageRung = wire.UsageRung
@@ -5875,6 +6097,23 @@ func (s CodeService) Reindex(ctx context.Context, gitHead string, opts ...Option
 		in.Org = Ptr(s.client.identity.Org)
 	}
 	return callOperation[CodeReindexOutput](s.client, ctx, "code.reindex", in)
+}
+
+// RenamePlan calls code.rename_plan.
+// Use WithInput to supply additional request fields.
+func (s CodeService) RenamePlan(ctx context.Context, newName string, opts ...Option[CodeRenamePlanInput]) (*CodeRenamePlanOutput, error) {
+	in := applyOptions(opts)
+	in.NewName = newName
+	if in.Agent == nil && s.client.identity.Agent != "" {
+		in.Agent = Ptr(s.client.identity.Agent)
+	}
+	if in.Namespace == nil && s.client.identity.Namespace != "" {
+		in.Namespace = Ptr(s.client.identity.Namespace)
+	}
+	if in.Org == nil && s.client.identity.Org != "" {
+		in.Org = Ptr(s.client.identity.Org)
+	}
+	return callOperation[CodeRenamePlanOutput](s.client, ctx, "code.rename_plan", in)
 }
 
 // RepoAdd calls code.repo.add.
@@ -7474,6 +7713,20 @@ func (s KnowledgeService) CorrectionsOpen(ctx context.Context, in KnowledgeCorre
 	return callOperation[KnowledgeCorrectionsOpenOutput](s.client, ctx, "knowledge.corrections.open", in)
 }
 
+// Covering calls knowledge.covering.
+// Use WithInput to supply additional request fields.
+func (s KnowledgeService) Covering(ctx context.Context, repo string, opts ...Option[KnowledgeCoveringInput]) (*KnowledgeCoveringOutput, error) {
+	in := applyOptions(opts)
+	in.Repo = repo
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[KnowledgeCoveringOutput](s.client, ctx, "knowledge.covering", in)
+}
+
 // DatasetApprove calls knowledge.dataset_approve.
 func (s KnowledgeService) DatasetApprove(ctx context.Context, in KnowledgeDatasetApproveInput) (*KnowledgeDatasetApproveOutput, error) {
 	if in.Namespace == "" {
@@ -7606,7 +7859,10 @@ func (s KnowledgeService) Grep(ctx context.Context, pattern string, opts ...Opti
 }
 
 // Ingest calls knowledge.ingest.
-func (s KnowledgeService) Ingest(ctx context.Context, in KnowledgeIngestInput) (*KnowledgeIngestOutput, error) {
+// Use WithInput to supply additional request fields.
+func (s KnowledgeService) Ingest(ctx context.Context, sourceURI string, opts ...Option[KnowledgeIngestInput]) (*KnowledgeIngestOutput, error) {
+	in := applyOptions(opts)
+	in.SourceURI = sourceURI
 	if in.Agent == nil && s.client.identity.Agent != "" {
 		in.Agent = Ptr(s.client.identity.Agent)
 	}
@@ -10436,6 +10692,38 @@ func (s OrgService) Get(ctx context.Context, name string, opts ...Option[OrgGetI
 	return callOperation[OrgGetOutput](s.client, ctx, "org.get", in)
 }
 
+// IssuersDelete calls org.issuers.delete.
+// Use WithInput to supply additional request fields.
+func (s OrgService) IssuersDelete(ctx context.Context, issuer string, opts ...Option[OrgIssuersDeleteInput]) (*OrgIssuersDeleteOutput, error) {
+	in := applyOptions(opts)
+	in.Issuer = issuer
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[OrgIssuersDeleteOutput](s.client, ctx, "org.issuers.delete", in)
+}
+
+// IssuersGet calls org.issuers.get.
+// Use WithInput to supply additional request fields.
+func (s OrgService) IssuersGet(ctx context.Context, opts ...Option[OrgIssuersGetInput]) (*OrgIssuersGetOutput, error) {
+	in := applyOptions(opts)
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[OrgIssuersGetOutput](s.client, ctx, "org.issuers.get", in)
+}
+
+// IssuersSet calls org.issuers.set.
+// Use WithInput to supply additional request fields.
+func (s OrgService) IssuersSet(ctx context.Context, issuer string, opts ...Option[OrgIssuersSetInput]) (*OrgIssuersSetOutput, error) {
+	in := applyOptions(opts)
+	in.Issuer = issuer
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[OrgIssuersSetOutput](s.client, ctx, "org.issuers.set", in)
+}
+
 // List calls org.list.
 // Use WithInput to supply additional request fields.
 func (s OrgService) List(ctx context.Context, opts ...Option[OrgListInput]) (*OrgListOutput, error) {
@@ -10923,6 +11211,20 @@ func (s RunService) List(ctx context.Context, opts ...Option[RunListInput]) (*Ru
 		in.Org = s.client.identity.Org
 	}
 	return callOperation[RunListOutput](s.client, ctx, "run.list", in)
+}
+
+// Progress calls run.progress.
+// Use WithInput to supply additional request fields.
+func (s RunService) Progress(ctx context.Context, runID string, opts ...Option[RunProgressInput]) (*RunProgressOutput, error) {
+	in := applyOptions(opts)
+	in.RunID = runID
+	if in.Namespace == "" {
+		in.Namespace = s.client.identity.Namespace
+	}
+	if in.Org == "" {
+		in.Org = s.client.identity.Org
+	}
+	return callOperation[RunProgressOutput](s.client, ctx, "run.progress", in)
 }
 
 // Reliance calls run.reliance.
@@ -11978,6 +12280,7 @@ var operationPolicies = map[string]operationPolicy{
 	"code.recent_commits":                    {idempotent: true, readOnly: true},
 	"code.refresh":                           {idempotent: false, readOnly: false},
 	"code.reindex":                           {idempotent: false, readOnly: false},
+	"code.rename_plan":                       {idempotent: true, readOnly: true},
 	"code.repo.add":                          {idempotent: false, readOnly: false},
 	"code.repo.add_branch":                   {idempotent: false, readOnly: false},
 	"code.repo.remote_branches":              {idempotent: true, readOnly: true},
@@ -12098,6 +12401,7 @@ var operationPolicies = map[string]operationPolicy{
 	"knowledge.corrections.get":              {idempotent: true, readOnly: false},
 	"knowledge.corrections.list":             {idempotent: true, readOnly: false},
 	"knowledge.corrections.open":             {idempotent: true, readOnly: false},
+	"knowledge.covering":                     {idempotent: true, readOnly: true},
 	"knowledge.dataset_approve":              {idempotent: false, readOnly: false},
 	"knowledge.dataset_get":                  {idempotent: true, readOnly: true},
 	"knowledge.dedup_list":                   {idempotent: true, readOnly: false},
@@ -12321,6 +12625,9 @@ var operationPolicies = map[string]operationPolicy{
 	"org.create":                             {idempotent: true, readOnly: false},
 	"org.delete":                             {idempotent: true, readOnly: false},
 	"org.get":                                {idempotent: true, readOnly: false},
+	"org.issuers.delete":                     {idempotent: true, readOnly: false},
+	"org.issuers.get":                        {idempotent: true, readOnly: false},
+	"org.issuers.set":                        {idempotent: true, readOnly: false},
 	"org.list":                               {idempotent: true, readOnly: false},
 	"org.model_calls":                        {idempotent: true, readOnly: false},
 	"org.retention":                          {idempotent: true, readOnly: false},
@@ -12358,6 +12665,7 @@ var operationPolicies = map[string]operationPolicy{
 	"run.get":                                {idempotent: true, readOnly: true},
 	"run.grade":                              {idempotent: true, readOnly: false},
 	"run.list":                               {idempotent: true, readOnly: true},
+	"run.progress":                           {idempotent: true, readOnly: false},
 	"run.reliance":                           {idempotent: true, readOnly: true},
 	"run.retract_credit":                     {idempotent: true, readOnly: false},
 	"run.revision_runs":                      {idempotent: true, readOnly: true},
@@ -12429,6 +12737,49 @@ var operationPolicies = map[string]operationPolicy{
 	"working_memory.render":                  {idempotent: true, readOnly: true},
 	"working_memory.replace":                 {idempotent: true, readOnly: false},
 	"working_memory.set":                     {idempotent: true, readOnly: false},
+}
+
+// Session-content operations: the client refuses to send one on its own once the
+// session protection store reads anything but clean.
+var sessionContentOperations = map[string]bool{
+	"code.diagram":              true,
+	"code.edit_context":         true,
+	"code.enclosing":            true,
+	"code.hook_events":          true,
+	"code.impact":               true,
+	"code.outcome":              true,
+	"code.outline":              true,
+	"code.read":                 true,
+	"code.rename_plan":          true,
+	"code.search":               true,
+	"code.symbol":               true,
+	"code.test_gate":            true,
+	"context.pack":              true,
+	"conversation.append":       true,
+	"conversation.create":       true,
+	"conversation.import":       true,
+	"conversation.save_message": true,
+	"conversation.update":       true,
+	"cost.record_turns":         true,
+	"knowledge.search":          true,
+	"memory.append_batch":       true,
+	"memory.bulk_set":           true,
+	"memory.for_file":           true,
+	"memory.instructions_plan":  true,
+	"memory.search":             true,
+	"memory.set":                true,
+	"memory.set_from_messages":  true,
+	"namespace.validate":        true,
+	"observe.crystallize":       true,
+	"observe.record":            true,
+	"run.begin":                 true,
+	"run.complete":              true,
+	"run.progress":              true,
+	"session.brief_save":        true,
+	"tracker.duplicate_check":   true,
+	"ui.vitals":                 true,
+	"working_memory.append":     true,
+	"working_memory.set":        true,
 }
 
 // Operations whose answer carries the coverage block: the request fields that ask

@@ -78,7 +78,7 @@ def _fresh_worker_state(monkeypatch):
     # The `acted` derivation reads its own two statements
     # ahead of the fold's batches; the fold tests script the fold's answers
     # only, so it is stubbed here and exercised in test_usage_fold_acted.py.
-    async def _no_acted(ch, result):
+    async def _no_acted(ch, result, **_kw):
         return None
 
     monkeypatch.setattr(usage_fold, "acted_pass", _no_acted)
@@ -948,7 +948,7 @@ async def test_a_budget_break_inside_the_lag_saves_the_watermark(
     monkeypatch.setattr(settings, "usage_fold_behind_interval_seconds", 7)
     if acted_fails:
 
-        async def _acted_fails(ch, result):
+        async def _acted_fails(ch, result, **_kw):
             raise RuntimeError("Code: 210. Connection refused")
 
         monkeypatch.setattr(usage_fold, "acted_pass", _acted_fails)

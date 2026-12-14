@@ -219,6 +219,26 @@ last changed; each part is left out when the document has none, and the structur
 the agent to cite the link when a hit has one and its `source_uri` otherwise, and it is part of the answer, so it
 reaches every toolset and schema profile.
 
+A hit on a section whose code changed ends its line with its `stale_note`, before the use hint, and ranks below the
+next fresh hits ([living documents](./living-documents.md#what-a-search-hit-says)):
+
+```text
+  - [docs/billing.md] Billing To bill a card, call it with the amount in cents. (code_state=changed) (the code this section describes changed: `src.billing::charge` (body), anchored at 3f2a47067122, changed in 08764caab60c; check the code before relying on it; fix it with knowledge.upsert)
+```
+
+A hit on a page built from other documents whose source changed ends its line with the same `stale_note`, naming the
+source as you may know of it, and carries the changed sources in `derived_from_changes`
+([built from](./living-documents.md#built-from)).
+
+A hit on a document another live document replaces carries that document in `replaced_by`, as you may know of it,
+ranks below the next fresh hits, and its `stale_note` starts with the replaced line, `(replaced by [docs/billing.md]
+Billing: read that one instead)` ([replaces and renames](./living-documents.md#replaces-and-renames)).
+
+The section then says once what its hits' code states compare (`code_note`): the repository as indexed, not your
+checkout, left out when the memory section said it already; and, when a repository document's section is marked, that
+a mark your branch already fixes clears at the merge. The knowledge section's structured result carries `code_note`,
+and keeps the first two `stale_anchors` of a hit with the count of the others in `stale_anchors_more`.
+
 Past-session turns print under the header `context.pack` uses, which says the turns are quotes, not current facts, and
 names the `conversation.get` call that reads around one. Each turn is one line, and the section ends with the
 `conversation.search` call that reads more:
@@ -323,8 +343,9 @@ curl -s -X POST "$LOOM_BASE_URL/v1/search.query" \
 | An exact string or a regex in documents       | `knowledge.grep`, line by line ([grepping lines](./knowledge.md#grepping-lines)) |
 | The all-plane search from HTTP or an SDK      | `search.query`                                                                   |
 
-`memory.search` and `knowledge.search` are hidden from MCP: neither listed nor callable through `loom_op`. Call them
-over HTTP or the SDKs. MCP serves `search.query` only as `loom_search`. `conversation.search` is not listed, and an agent
+`memory.search` is hidden from MCP: neither listed nor callable through `loom_op`. Call it
+over HTTP or the SDKs. `knowledge.search` is on no curated listing, and an agent calls it through `loom_op`.
+MCP serves `search.query` only as `loom_search`. `conversation.search` is not listed, and an agent
 calls it through `loom_op` to search past sessions by words, phrase or time window. An exact string or a regex in
 documents, line by line, is `knowledge.grep`, which an agent also calls through `loom_op`.
 

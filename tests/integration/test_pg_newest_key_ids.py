@@ -1,11 +1,11 @@
 """The row a usage credit or a served row lands on, read from the Postgres authority's
 heads (`pg_memory.newest_live_ids`): the newest live head of each asked pair inside the
 reader's scope. A namespace-wide pick reads one entry of `memory_current_newest_live` per
-pair, never a scan of the namespace or of a key's copies."""
+pair, never a scan of the namespace or of a key's copies; without that index it reads the
+key's copies through `memory_current_by_key`."""
 
 from __future__ import annotations
 
-import json
 import uuid
 from collections.abc import AsyncIterator
 from typing import Any
@@ -15,7 +15,8 @@ import pytest
 from server.core import pg
 from server.identity.domain.read_scope import WHOLE_NAMESPACE, ReadFilters
 from server.memory.store import pg_memory
-from tests.integration._pg_database import own_database
+from tests.integration._pg_database import own_connection
+from tests.integration._pg_plans import Statement, plan_nodes, record_statements
 
 pytestmark = pytest.mark.asyncio
 
@@ -25,17 +26,9 @@ OWN_SESSION = ReadFilters(scope="own_session", user_id="u1", session_id="s4")
 
 @pytest.fixture
 async def conn(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
-    import asyncpg
-
-    async with own_database() as dsn:
-        c = await asyncpg.connect(dsn)
-        try:
-            await pg.init_connection(c)
-            await c.execute("CREATE TEMP SEQUENCE seqs")  # the commit order `_head` stamps
-            monkeypatch.setattr(pg, "fetch", c.fetch)
-            yield c
-        finally:
-            await c.close()
+    async with own_connection() as c:
+        monkeypatch.setattr(pg, "fetch", c.fetch)
+        yield c
 
 
 async def _head(
@@ -62,6 +55,10 @@ async def _head(
     return str(memory_id)
 
 
+def ids(rows: list[dict[str, Any]]) -> dict[tuple[str, str], str]:
+    return {(r["namespace"], r["memory_key"]): r["memory_id"] for r in rows}
+
+
 async def test_the_newest_live_head_of_each_pair_inside_the_scope(conn: Any) -> None:
     # the newer head commits first, so seq alone would pick the older one
     newest = await _head(conn, "n", ("a", "u2", "s2"), "k", "2026-01-01T11:00:00")
@@ -80,11 +77,11 @@ async def test_the_newest_live_head_of_each_pair_inside_the_scope(conn: Any) -> 
     expired = await _head(
         conn, "n", ("a", "u2", "s6"), "e", "2026-01-01T10:00:00", expires_at="2026-01-01T11:00:00"
     )
-
-    def ids(rows: list[dict[str, Any]]) -> dict[tuple[str, str], str]:
-        return {(r["namespace"], r["memory_key"]): r["memory_id"] for r in rows}
-
-    pairs = [("n", "k"), ("m", "j"), ("n", "t"), ("n", "e")]
+    # a key with only a deleted copy has no row to land on
+    await _head(
+        conn, "n", ("a", "u1", "s1"), "d", "2026-01-01T10:00:00", tombstoned_at="2026-01-01"
+    )
+    pairs = [("n", "k"), ("m", "j"), ("n", "t"), ("n", "e"), ("n", "d")]
     assert ids(await pg_memory.newest_live_ids("o", pairs, scope=WHOLE_NAMESPACE)) == {
         ("n", "k"): newest,
         ("m", "j"): other,
@@ -102,29 +99,21 @@ async def test_the_newest_live_head_of_each_pair_inside_the_scope(conn: Any) -> 
 
 
 async def _scans(
-    conn: Any, sql: str, plan: str, arg_types: str, arg_sql: str
+    conn: Any,
+    statement: Statement,
+    plan: str,
+    index: str = "memory_current_newest_live",
 ) -> list[dict[str, Any]]:
-    """The plan nodes that read `memory_current` when `sql`, prepared with `arg_types`, runs on
-    the SQL literals `arg_sql` under `plan`, checked to be index scans of
-    `memory_current_newest_live`."""
-    await conn.execute(f"SET plan_cache_mode = {plan}")
-    await conn.execute(f"PREPARE q({arg_types}) AS {sql}")
-    (plan_json,) = await conn.fetchval(f"EXPLAIN (ANALYZE, FORMAT JSON) EXECUTE q({arg_sql})")
-    # a generic plan keeps the parameters; a custom one has the values folded in
-    assert ("$1" in json.dumps(plan_json)) == (plan == "force_generic_plan")
-    nodes = []
-    stack = [plan_json["Plan"]]
-    while stack:
-        node = stack.pop()
-        nodes.append(node)
-        stack.extend(node.get("Plans", []))
+    """The plan nodes that read `memory_current` when a sent `statement` runs again under
+    `plan`, checked to be index scans of `index`."""
+    nodes = await plan_nodes(conn, statement, plan)
     scans = [n for n in nodes if n.get("Relation Name") == "memory_current"]
     assert scans and not [n for n in scans if n["Node Type"] == "Seq Scan"], scans
-    assert {n["Index Name"] for n in nodes if "Index Name" in n} == {"memory_current_newest_live"}
+    assert {n["Index Name"] for n in nodes if "Index Name" in n} == {index}
     return scans
 
 
-async def _ten_copies_of_each_key(conn: Any, monkeypatch: pytest.MonkeyPatch) -> list[str]:
+async def _ten_copies_of_each_key(conn: Any, monkeypatch: pytest.MonkeyPatch) -> list[Statement]:
     """A namespace of 20,000 heads, ten live copies of each key, one session each, the newer
     copy committed later; the statements the picks then send."""
     await conn.execute(
@@ -135,15 +124,7 @@ async def _ten_copies_of_each_key(conn: Any, monkeypatch: pytest.MonkeyPatch) ->
         "FROM generate_series(1, 20000) AS i"
     )
     await conn.execute("ANALYZE loom.memory_current")
-    sent: list[str] = []
-    fetch = conn.fetch
-
-    async def _record(sql: str, *args: Any) -> list[Any]:
-        sent.append(sql)
-        return await fetch(sql, *args)
-
-    monkeypatch.setattr(pg, "fetch", _record)
-    return sent
+    return record_statements(conn, monkeypatch)
 
 
 @pytest.mark.parametrize("plan", ["force_custom_plan", "force_generic_plan"])
@@ -155,10 +136,8 @@ async def test_each_pair_reads_one_entry_of_the_live_index(
     sent = await _ten_copies_of_each_key(conn, monkeypatch)
     rows = await pg_memory.newest_live_ids("o", [("n", "k1"), ("n", "k2")], scope=WHOLE_NAMESPACE)
     assert {r["memory_key"] for r in rows} == {"k1", "k2"}
-    (sql,) = sent
-    scans = await _scans(
-        conn, sql, plan, "text, text[], text[]", "'o', ARRAY['n', 'n'], ARRAY['k1', 'k2']"
-    )
+    (statement,) = sent
+    scans = await _scans(conn, statement, plan)
     # one of the ten copies of each asked key
     assert sum(n["Actual Rows"] * n["Actual Loops"] for n in scans) == 2
 
@@ -173,14 +152,30 @@ async def test_a_scoped_pick_passes_newer_copies_on_the_index_alone(
     oldest = ReadFilters(scope="own_session", user_id="u1", session_id="s1")
     rows = await pg_memory.newest_live_ids("o", [("n", "k1")], scope=oldest)
     assert [r["memory_key"] for r in rows] == ["k1"]
-    (sql,) = sent
-    scans = await _scans(
-        conn,
-        sql,
-        plan,
-        "text, text[], text[], text, text",
-        "'o', ARRAY['n'], ARRAY['k1'], 'u1', 's1'",
-    )
+    (statement,) = sent
+    scans = await _scans(conn, statement, plan)
     assert sum(n["Actual Rows"] * n["Actual Loops"] for n in scans) == 1
     # the user and session are checked on the index: no head is read and then dropped
     assert not [n for n in scans if n.get("Rows Removed by Filter")], scans
+
+
+@pytest.mark.parametrize("plan", ["force_custom_plan", "force_generic_plan"])
+async def test_without_the_live_index_the_pick_reads_each_copy_through_the_key_index(
+    conn: Any, plan: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Dropping memory_current_newest_live re-plans the pick onto memory_current_by_key, which
+    reads every copy of each asked key and lands on the same heads."""
+    sent = await _ten_copies_of_each_key(conn, monkeypatch)
+    pairs = [("n", "k1"), ("n", "k2")]
+    picked = ids(await pg_memory.newest_live_ids("o", pairs, scope=WHOLE_NAMESPACE))
+    assert len(picked) == 2
+    tx = conn.transaction()
+    await tx.start()
+    try:
+        await conn.execute("DROP INDEX loom.memory_current_newest_live")
+        assert ids(await pg_memory.newest_live_ids("o", pairs, scope=WHOLE_NAMESPACE)) == picked
+        scans = await _scans(conn, sent[0], plan, index="memory_current_by_key")
+    finally:
+        await tx.rollback()
+    # the ten copies of each asked key
+    assert sum(n["Actual Rows"] * n["Actual Loops"] for n in scans) == 20

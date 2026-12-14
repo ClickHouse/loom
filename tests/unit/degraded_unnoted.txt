@@ -131,10 +131,8 @@ server/core/vectors/index/build.py::run_once::1                                 
 server/core/vectors/index/state.py::_state::1                                          write  # the index state a write reads: unreadable means no index row is written; the chunk write answers whole
 server/core/vectors/index/state.py::verified_states::1                                 noted_by_caller  # the state a search reads before it trusts an index: unreadable means the scan answers in full, and `vector_index_read.record` names the namespace `unverified`
 server/knowledge/app/anchor_lag.py::refresh::1                                         telemetry  # the anchor lag gauges and the health problem keep their last reading until the next refresh
-server/knowledge/app/anchor_pass.py::follow_all.one::1                                 logged_only_nonanswer  # the anchor worker's pass: the repository's failure is recorded in its pass detail and retried next pass
 server/knowledge/app/anchor_pass.py::follow_all.one::timeout::1                        logged_only_nonanswer  # the anchor worker's pass budget: the repository resumes from its cursors next pass
 server/knowledge/app/anchor_reconcile.py::_wave::gather::1                             logged_only_nonanswer  # the reconcile pass: a document whose plan failed is recorded and left for the next cycle
-server/knowledge/app/anchor_reconcile.py::reconcile::1                                 logged_only_nonanswer  # the reconcile pass: one org's failure is recorded and the org resumes from its cursor next pass
 server/knowledge/app/bm25.py::postings_namespaces::1                                   full_answer_fallback  # the chunk counts of a namespace's postings; the lexical leg ranks the namespace from its text
 server/knowledge/app/chunk_writes.py::reset_after_erasure::1                           write  # the index reset or partition drop after an erased write; the write's own answer stands and the erasure step resets too
 server/knowledge/app/connected_accounts.py::_revoke::timeout::1                        write  # the provider revoke after local inactivation; the disconnect is already durable
@@ -144,13 +142,19 @@ server/knowledge/app/connected_restore.py::offline_refusal::1                   
 server/knowledge/app/conversations.py::_embed_turn::1                                  write  # conversation.append: the turn is stored; its embedding row records the failure
 server/knowledge/app/corrections_apply.py::_resolve::1                                 write  # the resolve of a report after its fix is published; the answer's own line for the report says resolve_failed
 server/knowledge/app/datasets.py::_forget_quietly::1                                   write  # a snapshot the approval no longer serves; an erasure deletes it
+server/knowledge/app/document_effects.py::_mark_dependants::1                          write  # other pages' source marks after a stored write: the write stands and the links leg marks them
 server/knowledge/app/document_effects.py::_wave::1                                     write  # a published write's anchoring: the write stands, the failure is counted deferred and the next parse repairs it
+server/knowledge/app/document_effects.py::_with_sources::1                             write  # naming a stored write's sources: its marks name them source:unavailable and the write stands
 server/knowledge/app/document_effects.py::guarded::1                                   write  # a move's or restore's carried code state: the write stands, the failure is counted deferred and its effects anchor afresh
+server/knowledge/app/extractors.py::capabilities_refresh_loop::1                       logged_only_nonanswer  # the hidden-text snapshot's refresh loop: a failed refresh is logged, and health and ops.capabilities keep the last snapshot
+server/knowledge/app/extractors.py::refresh_hidden_text_routes.read::timeout::1        answer  # a service not read in time is kept with hidden_text None, the value ops.capabilities answers for a route whose capabilities were not read
 server/knowledge/app/gaps.py::_insert::1                                               telemetry  # the background gap-miss insert; the search answered before it ran
 server/knowledge/app/gaps.py::erasure_since::1                                         fail_closed  # an unread ledger counts as an erasure: the draft, source change or miss is refused
 server/knowledge/app/gaps.py::record_miss::1                                           telemetry  # a knowledge-gap miss is telemetry; the search answer is whole
+server/knowledge/app/ingest_run.py::_run_recheck::1                                    logged_only_nonanswer  # the ingest worker's hidden-text recheck run: the job ends in a state and loom.knowledge.hidden_recheck counts the outcome
 server/knowledge/app/ingest_run.py::run::1                                             logged_only_nonanswer  # the ingest worker's job run; the job ends failed with code internal
 server/knowledge/app/lexical_leg.py::_add::1                                           telemetry  # a counter of the ranked lexical leg; the page is whole
+server/knowledge/app/link_pass.py::verify_links::1                                     logged_only_nonanswer  # the anchor worker's links leg: the failure is recorded in the pass and the leg resumes from its cursor
 server/knowledge/app/mcp_worker_authorize.py::_drop_row.drop::1                        write  # removing the row of a link nothing activated; a row left is removed by the worker_account_link_sweep pass
 server/knowledge/app/mcp_worker_authorize.py::_revoke_row.revoke::1                    write  # revoking Loom's row in a failed finish's cleanup; the worker is asked either way and the finish's own error answers
 server/knowledge/app/mcp_worker_authorize.py::finish::1                                fail_closed  # a refusing worker or a store that cannot be read links no account: `unavailable`, as a refused standing answers
@@ -194,6 +198,7 @@ server/knowledge/app/source_sync.py::_extract_source::2                         
 server/knowledge/app/source_sync.py::_fetch_and_write::1                               logged_only_nonanswer  # the sync worker's file fetch; the file waits for a later pass
 server/knowledge/app/source_sync.py::_fetch_and_write::2                               logged_only_nonanswer  # the sync worker's file write; the file waits for a later pass
 server/knowledge/app/source_sync.py::_read_held::1                                     logged_only_nonanswer  # the sync turn's read of the suites for its held files; a failed read releases none
+server/knowledge/app/source_sync.py::_retag::1                                         logged_only_nonanswer  # the sync worker's retag of a source's documents; recorded as unfinished, retried next turn
 server/knowledge/app/source_sync.py::_retire_removed_sources::1                        logged_only_nonanswer  # the sync worker's retirement of removed sources; counted in the pass
 server/knowledge/app/source_sync.py::_sync_turn::1                                     logged_only_nonanswer  # the sync worker's turn; recorded as the source's failed turn
 server/knowledge/app/source_sync.py::_sync_turn::2                                     logged_only_nonanswer  # the sync worker's pass; one source's failure is counted in the pass
@@ -333,9 +338,10 @@ server/memory/app/curator_questions.py::_mirrored::1                            
 server/memory/app/curator_questions.py::_reports::1                                    logged_only_nonanswer  # the curator pass's question walk: a report read that fails gives no report question, the pass keeps its gap questions and notes a failed leg
 server/memory/app/curator_questions.py::eligibility::1                                 fail_closed            # the curator pass's question walk: a rule that cannot be read is not met, and the pass row's code for the question says so
 server/memory/app/curator_requests.py::_unmet::1                                       fail_closed            # the refusal's wording: a mode that cannot be read refuses with the gate, as an unmet one does
+server/memory/app/decision.py::_link_causes::1                                         write  # a caused or influenced edge of decision.record: the record stands and edges_written counts the edges written
+server/memory/app/decision.py::_link_depends_on::1                                     noted_by_caller  # returns each failed key with its error: handle_decision_record raises DependsOnNotLinkedError naming them in depends_on_failed
 server/memory/app/decision.py::_write_decision::1                                      write
 server/memory/app/decision.py::handle_decision_outcome::1                              write
-server/memory/app/decision.py::handle_decision_record::1                               write
 server/memory/app/decision_extract.py::_call::timeout::1                               logged_only_nonanswer  # the extract run (CLI, source sync): a lost window is a dropped line in its report
 server/memory/app/decision_extract.py::_may::1                                         logged_only_nonanswer
 server/memory/app/decision_extract.py::_readable_names::1                              logged_only_nonanswer
@@ -382,10 +388,10 @@ server/memory/app/finding_counts.py::_bounded::1                                
 server/memory/app/fix_records.py::activity_of::1                                       write
 server/memory/app/graph_settle.py::_settle::1                                          write
 server/memory/app/graph_settle.py::hold_again::1                                       write
-server/memory/app/graph_write_marks.py::_begin_in::1                                   write
 server/memory/app/graph_write_marks.py::_end::1                                        write
 server/memory/app/graph_write_marks.py::_record_write::1                               write
 server/memory/app/graph_write_marks.py::flush_now::1                                   write
+server/memory/app/graph_write_marks.py::track._begin::1                                write
 server/memory/app/handlers.py::_restore_newer_chunks::1                                write
 server/memory/app/handlers.py::_restore_newer_chunks::2                                write
 server/memory/app/handlers.py::_restore_newer_chunks::3                                write
@@ -398,6 +404,7 @@ server/memory/app/handlers.py::handle_memory_touch::1                           
 server/memory/app/high_fence.py::_settled_fence::1                                     write
 server/memory/app/high_fence.py::fence_committed::1                                    write
 server/memory/app/high_fence.py::recheck_live_vectors::1                               write
+server/memory/app/identity.py::_in_window::1                                           full_answer_fallback  # an unread identity key reads the decisions with sequential consistency, as inside the window
 server/memory/app/inline_records.py::_write_inline_record_projection::1                write
 server/memory/app/inspect.py::_record_exposure::1                                      telemetry
 server/memory/app/intent_marks.py::flush::1                                            write
@@ -413,7 +420,7 @@ server/memory/app/ops.py::_open_conflict_for_edge::1                            
 server/memory/app/ops.py::_open_conflict_for_edge::2                                   write
 server/memory/app/ops.py::_page_vectors::timeout::1                                    deadline  # the write deadline's handoff: handle_memory_reindex ends its page at the last row decided
 server/memory/app/ops.py::_page_vectors.vectors::1                                     noted_by_caller  # returns None for a refused text: handle_memory_reindex counts it in left_out
-server/memory/app/ops.py::handle_memory_link::1                                        write
+server/memory/app/ops.py::edge_author::1                                               write  # the author column of an edge row being written: a caller with no auth context writes it empty
 server/memory/app/ops.py::handle_memory_outcome::1                                     write
 server/memory/app/ops.py::handle_memory_outcome::2                                     write
 server/memory/app/ops.py::handle_memory_outcome_run::1                                 write

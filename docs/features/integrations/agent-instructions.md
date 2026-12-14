@@ -1,4 +1,13 @@
-# Agent instructions
+---
+title: Add ClickHouse Loom to AGENTS.md and CLAUDE.md
+description: Paste this block into AGENTS.md or CLAUDE.md so a coding agent uses ClickHouse Loom for memory linked to code, the code index, documents, decisions and run history.
+seo:
+  title: Add ClickHouse Loom to AGENTS.md and CLAUDE.md
+---
+
+# Add ClickHouse Loom to AGENTS.md and CLAUDE.md
+
+Paste the block below into `AGENTS.md` or `CLAUDE.md`. It tells a coding agent when to use ClickHouse Loom for memory linked to code, the code index, documents, decisions and run history.
 
 A short block in an agent's instruction file tells it when to load Loom's context, save
 a fact and use the code index instead of grepping or reading files. This page gives that
@@ -220,7 +229,8 @@ A client that reads the source already gets no copy, and the run says why:
   `@AGENTS.md` at the start of a line or after a space, outside code, as Claude Code and
   Gemini CLI read one; the path is the whole word, so `@AGENTS.md.` is no import. Neither
   counts inside the file's own copy: a source that names itself keeps its copy;
-- a `GEMINI.md` where `.gemini/settings.json` lists the source in `context.fileName`;
+- a `GEMINI.md` where `.gemini/settings.json` lists the source in `context.fileName`, by
+  its path from the repository root, such as `docs/AGENTS.md`;
 - a `CLAUDE.md` where Claude Code reads `AGENTS.md` itself. A repository whose only
   instruction file Claude Code reads is `AGENTS.md` gets no `CLAUDE.md` copy: Claude Code
   would read the copy in place of `AGENTS.md`, without Loom's setup block.
@@ -258,7 +268,10 @@ reports that file with the same line. The lint also reports a generated block in
 instruction file, such as a page under `.claude/rules/`, as an orphan to delete, which
 `--check` does not look for. A copy's references are its source's, so a run that lints the
 source reports a stale one once, there; a run that does not, such as one whose source is a
-page outside `--glob`, reports it on each copy.
+page outside `--glob` or a file over `code_ingest_max_file_bytes`, reports it on each copy.
+A source over that cap is not read: the lint lists it as not linted even when it is none
+of the run's files, and a configured copy of it has no drift other than markers that do
+not form one whole block.
 
 The copy keeps relative links as written, and a link resolves from the copy's folder: a
 link in `.github/copilot-instructions.md` resolves from `.github/`.

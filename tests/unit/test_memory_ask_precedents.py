@@ -345,6 +345,29 @@ async def test_flag_off_and_per_request_false_are_strict_noops(
 
 
 @pytest.mark.asyncio
+async def test_a_window_row_whose_upstream_changed_is_named_and_keeps_no_precedent(
+    prec_env,
+) -> None:
+    """A row a memory it rests on changed under (`upstream_changed`) is marked in the
+    synthesis window and named in `upstream_changed_keys`. The answer written over it
+    neither reuses the precedent the same window stored before the change, nor is stored:
+    settling the note changes no row of the window."""
+    first = await _ask()
+    assert first.upstream_changed_keys == [] and len(prec_env.inserts) == 1
+    prec_env.hits[0].upstream_changed = True
+    out = await _ask()
+    assert out.source == "synthesized" and len(prec_env.llm.calls) == 2
+    assert len(prec_env.inserts) == 1
+    assert out.upstream_changed_keys == ["m1"]
+    window = prec_env.llm.calls[-1][1]
+    line = next(ln for ln in window.splitlines() if "[m1]" in ln)
+    assert "rests on a memory that changed after this one was written" in line
+    assert "rests on a memory that changed" not in next(
+        ln for ln in window.splitlines() if "[m2]" in ln
+    )
+
+
+@pytest.mark.asyncio
 async def test_an_answer_a_fallback_served_is_no_precedent(
     prec_env, monkeypatch: pytest.MonkeyPatch
 ) -> None:

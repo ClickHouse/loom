@@ -263,16 +263,17 @@ id across revisions, so its totals cover every version.
 
 `evidence_count`, `recall_count` and `last_recalled_at` on a `loom.memory` row are the
 counts of its write: the defaults, what a revision carried, or what a bulk import seeded.
-Every read of them (`memory.get` under the ClickHouse authority, `memory.list`,
-`memory.stack`, `memory.search`'s evidence count, snapshots and instance exports, the
-retention census) takes each as the greater of the row's and its totals': evidence is 1
-for the first write plus each evidence event, recall the recall credits, and the last
-recall the later time (`server/core/usage_counters.py`). Nothing rewrites the row for them.
-Under the Postgres authority, `memory.get` and `memory.bulk_get` serve the counter row the
-usage fold last wrote, up to one fold pass behind the totals; a row a replica showed later
-than the fold's visibility lag is raised by the daily `usage_reconcile` walk. With
-`LOOM_USAGE_FOLD_ENABLED` off both stop and the rows stay at the last fold
-([usage counters](../../architecture/storage-authority.md#usage-counters)).
+Every read of them (`memory.get` and `memory.list` by score under the ClickHouse authority,
+the newest-first `memory.list`, `memory.stack`, `memory.search`'s evidence count, snapshots
+and instance exports, the retention census) takes each as the greater of the row's and its
+totals': evidence is 1 for the first write plus each evidence event, recall the recall
+credits, and the last recall the later time (`server/core/usage_counters.py`). Nothing
+rewrites the row for them. Under the Postgres authority, `memory.get`, `memory.bulk_get` and
+`memory.list` by score serve the counter row the usage fold last wrote, up to one fold pass
+behind the totals; a row a replica showed later than the fold's visibility lag is raised by
+the daily `usage_reconcile` walk. With `LOOM_USAGE_FOLD_ENABLED` off both stop and the rows
+stay at the last fold ([usage
+counters](../../architecture/storage-authority.md#usage-counters)).
 
 The `usage_fold` worker (every 300 s, `LOOM_USAGE_FOLD_ENABLED`, on) folds the totals onto
 `loom.memory_reinforcement.reinforcement_count` and `last_reinforced_at`, which the search
@@ -299,6 +300,14 @@ activity the later of the last recall, the newest credit that still counts, and 
 memory's own last write. A retracted evidence label lowers the evidence count a read
 serves back towards the row's own, as it lowers the search boost. See
 [taking back a run's credit](../runs.md#taking-back-a-runs-credit).
+
+The fold also records `acted` events, which no ranking reads: a key a run was shown and then
+rewrote, tombstoned, superseded or named as a duplicate's canonical. Each pass looks up each
+org's keys once, and a failed lookup once more after the others, within a quarter of the
+pass's time budget (`LOOM_MEMORY_USAGE_FOLD_PASS_TIME_BUDGET_S`). An org whose lookup failed
+twice or was not reached in time is left uncredited and marks the pass partial; the other
+orgs are credited. The next pass re-reads only the last two minutes of writes, so it credits
+that org's writes inside that window and the older ones are lost.
 
 `recall_count` counts **recall credits** only: a `memory.search` from a reader that closes
 the loop (`server/memory/app/recall_credit.py`). How often agents were shown a memory is

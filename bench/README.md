@@ -358,6 +358,16 @@ Access patterns where vector-only memory falls down.
   running Loom, what each parse does for `knowledge.search` citations and decision
   extraction (`python -m bench.docparse --help`).
 
+## Living documents
+
+- **`living_docs/`** — the release replay of living documents: a 90-day history replay of
+  three or more repositories through the real ingest and anchor worker
+  (`living_docs_replay.py`), the labelled sample and the decision it makes
+  (`living_docs_label.py`), stale sections in the top 3 knowledge hits
+  (`living_docs_search_replay.py`), hidden-text false positives on a public corpus
+  (`living_docs_hidden.py`) and the ledger metrics (`living_docs_joins.py`)
+  (`make bench-living-docs`, [living_docs/README.md](living_docs/README.md)).
+
 ## Tracker
 
 - **`tracker_similar_bench.py`** — `tracker.similar` per leg, paired per query.
@@ -424,6 +434,17 @@ Latency, throughput and storage at scale.
   providers; `load`, `run` and `slow-send` refuse a ClickHouse holding memory of an org
   the harness does not write to
   ([results](../docs/benchmarks/results.md#namespace-write-contention)).
+- **`fence_admission.py`** — refusal fence admission under concurrent extractions: one or
+  more servers whose fake model sleeps a set time per completion and writes one fact per
+  transcript sentence, closed-loop writers of `memory.set_from_messages` in 8 namespaces of
+  one org, a forget every 2 s, one user erasure at 120 s and deferred captures. Probes time
+  each admission (wait, kind, last busy fence, restarts) and the model completions; the
+  report gives completions per extraction, the model-bound rate, throughput and 503s
+  outside the erasure window, the admission waits cross-checked from `system.query_log`,
+  forget and drain waits against their bounds, refusals on deletion stripes by scope, and
+  whether every refusal left its log line. Free: `serve` refuses an LLM provider or
+  embedder other than the fake ones and running background workers, and `run` refuses a
+  ClickHouse holding memory of an org that does not start with `fa`.
 - **`scale_load.py`** — memory at scale: loads synthetic memories straight into
   ClickHouse (`loom.memory`, `loom.memory_versions`, `loom.memory_embeddings`) and
   copies them into the Postgres authority's heads and revisions, in one namespace or

@@ -101,12 +101,12 @@ started with `background.detached_task` belongs to no request and carries none.
 Cross-table writes are not transactional. The fact and its vector land together; derived
 data catches up:
 
-| Derived data                              | Catches up                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| BM25 statistics                           | Refreshable views every minute; search reads a live tail, so ranking stays exact (`LOOM_MEMORY_SEARCH_BM25_LIVE_TAIL`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| Usage counters, reinforcement             | One `usage_fold` pass (every 300 s).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| Entity-graph projection                   | Shortly after the response. A `facts.traverse` of the same namespace that starts after the response waits for it (at most 3 s) on every process of the deployment: each projection in flight is recorded in `loom.graph_projections` (Keeper keys where the server has a Keeper), and under the Postgres authority in `loom.graph_inflight` beside it, and its end records the namespace's graph write before clearing it, each store on its own clock. A process that dies mid-projection leaves its record for at most 15 s: each process waits it out once (3 s), and until the record goes stale, walks of that namespace there are read fresh, never served from or kept in the memo. Past 32 projections of one namespace at once, the extra ones are not waited on through the KeeperMap; each counts as a graph write before its `memory.set` answers and again at its end. |
-| Single-valued relation after a retirement | Shortly after the response. A delete or a rejection ends none of the row's facts; a task of the process that wrote the row to ClickHouse then states again the newest value a live row still holds for each single-valued relation the row links. A write that makes a row `high` through `memory.set`, `memory.update`, `memory.bulk_set` or the sensitivity sweep ends the facts no other live row holds and keeps one value current itself. The task has no record. A process that dies between the tombstone and the task leaves the relation empty: no read serves the retired value, and none serves the older one, until the next write that touches the relation (a retirement of a row that links a value of it, a revision that drops a value of it, or a new value).                                                                                                     |
+| Derived data                              | Catches up                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| BM25 statistics                           | Refreshable views every minute; search reads a live tail, so ranking stays exact (`LOOM_MEMORY_SEARCH_BM25_LIVE_TAIL`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| Usage counters, reinforcement             | One `usage_fold` pass (every 300 s).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| Entity-graph projection                   | Shortly after the response. A `facts.traverse` of the same namespace that starts after the response waits for it (at most 3 s) on every process of the deployment: each projection in flight is recorded in `loom.graph_projections` (Keeper keys where the server has a Keeper), or under the Postgres authority in `loom.graph_inflight` instead, and its end records the namespace's graph write before clearing it, on that store's clock. A process that dies mid-projection leaves its record for at most 15 s: each process waits it out once (3 s), and until the record goes stale, walks of that namespace there are read fresh, never served from or kept in the memo. Past 32 projections of one namespace at once in the KeeperMap, the extra ones are not waited on; each counts as a graph write before its `memory.set` answers and again at its end. |
+| Single-valued relation after a retirement | Shortly after the response. A delete or a rejection ends none of the row's facts; a task of the process that wrote the row to ClickHouse then states again the newest value a live row still holds for each single-valued relation the row links. A write that makes a row `high` through `memory.set`, `memory.update`, `memory.bulk_set` or the sensitivity sweep ends the facts no other live row holds and keeps one value current itself. The task has no record. A process that dies between the tombstone and the task leaves the relation empty: no read serves the retired value, and none serves the older one, until the next write that touches the relation (a retirement of a row that links a value of it, a revision that drops a value of it, or a new value).                                                                                       |
 
 A graph read serves a fact only while a live row links it at the value the row holds
 now ([what a graph read serves](../features/entity-graph.md#what-a-graph-read-serves)),
@@ -332,10 +332,10 @@ replicas; past one ClickHouse service and one worker supervisor its next step is
 to the Postgres authority, which lands with `loom authority migrate --apply`, not available
 in this build ([authority migration](authority-migration.md#status)). Under the Postgres
 authority with a router, a deployment also grows by cells: each cell is a whole deployment
-with its own Postgres and ClickHouse, and a later cell places its own configured, JIT and
-end-user orgs ([cells](cells.md#a-later-cells-attach)). Created orgs go to the open cell
-with the most room among the first cell and the later cells that, like it, sign in with
-passwords, and stay on the first cell when it signs in through an IdP
+with its own Postgres and ClickHouse, and a later cell places its own configured and JIT
+orgs ([cells](cells.md#a-later-cells-attach)). Created orgs go to the open cell with the
+most room among the first cell and the later cells that, like it, sign in with passwords,
+and stay on the first cell when it signs in through an IdP
 ([where new orgs go](cells.md#where-new-orgs-go)).
 
 ### Web tier
@@ -451,6 +451,7 @@ target org, whether or not the op names a namespace. With auth off there is no s
 | `insights.query`            | `insights.query`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                   | 20       | 3          |
 | `assistant.ask`             | `assistant.ask` and the assistant's chat route                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                     | 10       | 1          |
 | `skill.delete`              | `skill.delete`: each one queues a rewrite of the skills table                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      | 10       | 1 / 60     |
+| `run.progress`              | `run.progress`: a client's reports of its run's live state                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         | 100      | 50         |
 | `default`                   | Everything else                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                    | 50       | 10         |
 
 These are the namespace-tier defaults (`DEFAULT_LIMITS`, `op_class_for`):
@@ -579,8 +580,9 @@ raise it with `retry_after`. Health checks take nothing.
   outweigh the wire for small values (over 100x for a list of empty items), so before
   parsing the transport tops the reservation up to 3x the wire plus 320 bytes per JSON
   value, counted from the body's `,`, `[`, `{` and `:` bytes. Both constants are measured
-  by `tests/unit/test_admission.py`. A body whose reservation exceeds the whole pool gets
-  413 `PAYLOAD_TOO_LARGE`: at the defaults, a body with more than about 600,000 values.
+  by `tests/unit/test_admission.py`. A body whose reservation exceeds the pool less its
+  [tenant reserve](#tenant-reserve) gets 413 `PAYLOAD_TOO_LARGE`: at the defaults, a body
+  with more than about 600,000 values.
   The op transports, the assistant route, OAuth client registration and SCIM reserve it;
   the admin routes' small bodies, which FastAPI parses itself, count their wire bytes only.
 - **Uploads have their own byte pool**, so concurrent uploads can refuse only other uploads.
@@ -601,7 +603,8 @@ raise it with `retry_after`. Health checks take nothing.
   and 5x 64 MiB, take half of the 1 GiB the image sizes each web process by, so a stock
   image does not warn. The pools bound request bodies, not what a handler builds from them.
 - **Telemetry.** `loom.admission.in_use` (by pool) and `loom.admission.refused_total` (by
-  reason: the pool, or `too_large` for a 413).
+  reason: the pool, `tenant_reserve` when the pool had room and its [tenant
+  reserve](#tenant-reserve) refused the org, or `too_large` for a 413).
 
 ### Tenant slots
 
@@ -632,11 +635,63 @@ cannot take a process's pools. A call over its org's share gets 429 `RATE_LIMITE
   deployment-wide count would put a store round trip before every op.
 - **One org's own request cap** (`/v1/admin/tenant_inflight.set`, a `tenant.inflight` row
   in `loom.runtime_overrides`) replaces its request share on every process, on every
-  deployment shape; its held share stays the formula's
+  deployment shape, held to the request pool less its [tenant reserve](#tenant-reserve);
+  its held share stays the formula's
   ([cell administration](../operations/cell-administration.md#set-one-orgs-request-cap)).
 - At one replica the shares are 256, 64 and 32 per org at 1, 4 and 8 web workers. On a
   single process four orgs at their held share fill the 1024 held slots; past that a
   long-poll waits as a request and a stream gets 429 `SERVER_BUSY`.
+
+### Tenant reserve
+
+Shares and caps bound each org, but orgs within their shares can still fill a process's
+pools together, and every pool hands a freed unit to whoever asks first. With
+`LOOM_TENANT_POOL_RESERVE` above 0 (0 by default; a quarter in the [cell
+values](../operations/clickhouse-cloud.md#a-multi-org-deployment)) every per-process pool
+keeps that share of itself for orgs that hold little of it (`server/core/tenant_pool.py`):
+
+| Pool                        | Size S                                                            | Reserve R   |
+| --------------------------- | ----------------------------------------------------------------- | ----------- |
+| Requests                    | `LOOM_MAX_IN_FLIGHT_REQUESTS`                                     | S x reserve |
+| Held calls                  | `LOOM_MAX_IN_FLIGHT_HELD`                                         | S x reserve |
+| Body bytes                  | `LOOM_MAX_IN_FLIGHT_BODY_BYTES`                                   | S x reserve |
+| Uploads                     | `LOOM_MAX_IN_FLIGHT_UPLOADS`                                      | S x reserve |
+| ClickHouse slots            | `LOOM_CH_POOL_MAXSIZE`, and half of it for a `bulk_share()` block | S x reserve |
+| Postgres pooled connections | `LOOM_PG_POOL_MAX_SIZE` + 2                                       | the 2 added |
+
+A unit counts against the org of the request that takes it: for the process pools the
+verified token's org, else the org of its tenant slot; for ClickHouse and Postgres the org
+of its tenant slot, and `-` outside a request.
+
+- **The rule.** Any org takes units while the pool, with them, holds at most S - R. Past
+  that only an org holding at most f = R / 8 units (rounded up, at least 2 for Postgres
+  connections, which one request holds two of) with them may. Orgs holding more than f units
+  therefore hold at most S - R together, and an org holding nothing is refused only when
+  about 8 other light orgs fill the reserve, however many heavy orgs there are. A pool that
+  refuses (the admission pools) answers as it always does, 429 `SERVER_BUSY`, counted as
+  `tenant_reserve` when the pool had room; a pool that waits (ClickHouse, Postgres) hands a
+  freed unit to the waiting org that holds the fewest, the oldest waiter among equals, and
+  answers 503 `OVERLOADED` past its wait.
+- **Before the org is known.** A request takes its slot on arrival, and `POST /mcp` reads
+  its body, before a token is verified: those units count in the pool's total alone, and the
+  request claims them for its org once the token is verified or its tenant slot is held,
+  which the rule may refuse with 429 `SERVER_BUSY`. `POST /v1/{op}` and the assistant route
+  claim at the token, before the body is read. A `POST /mcp` batch's body counts as its
+  first entry's org's, and each entry's slot as its own org's.
+- **One body takes no reserve.** A body that needs more than S - R bytes gets 413 with
+  `limit_bytes` S - R, 144 MiB at a quarter.
+- **An org's own request cap** is held to S - R of the request pool, 384 of 512 at a
+  quarter, so no override lets one org into the reserve.
+- **Postgres adds, ClickHouse carves.** Carving 2 of a small Postgres pool would refuse a
+  lone org's bursts, so a web process opens up to 2 more connections, which the chart's
+  [connection budget](../operations/postgres.md#connection-budget) counts. Adding to the
+  ClickHouse pool would let every process send more statements to the shared service, so
+  its reserve comes out of the pool: an org alone runs up to 48 of the default 64 at once.
+- **Upload bytes keep no reserve.** One full-size upload's peak is the whole pool, so the
+  first upload past it is refused whatever its org holds.
+- **Where it is kept.** Only a process that serves requests keeps the reserve; the workers
+  child and a command run no request. At 0 every pool admits as before, room only and first
+  come first served, and nothing in the reserve sends a statement or waits on a store.
 
 ### Batch sizes and queues
 
@@ -663,8 +718,9 @@ Details are in [ClickHouse](clickhouse.md#vector-storage).
 ### Search cost per tenant
 
 With no vector index a search costs the size of the namespaces it reads, so one org can take
-the vector scans every other org waits on. Three bounds keep that cost per tenant
-(`server/core/tenant_slots.py`, `server/memory/app/scan_ceiling.py`):
+the vector scans every other org waits on. These bounds keep that cost per tenant
+(`server/core/tenant_slots.py`, `server/core/scan_slots.py`,
+`server/memory/app/scan_ceiling.py`):
 
 - **Vector-scan slots.** An org starts no new request scanning memory vectors while
   `LOOM_MEMORY_SEARCH_ORG_VECTOR_SLOTS` of its requests scan, across the deployment (default
@@ -682,7 +738,57 @@ the vector scans every other org waits on. Three bounds keep that cost per tenan
   from the deployment's bound memory namespace takes the asking org's slot, not the bound
   org's, so other orgs' asks do not fill its share; it holds that slot for the whole search,
   its query embed included. How a request's scans share the slot is in
-  `server/core/tenant_slots.py`.
+  `server/core/tenant_slots.py`. That is the ClickHouse authority's bound; under the
+  Postgres authority the next one replaces it.
+- **Scan slots across the cell** (Postgres authority, `server/core/scan_slots.py`). A
+  per-process share is one slot at a cell's process count, and a search runs many
+  statements, several at once, so the share bounds neither how many of an org's statements
+  run nor how many threads they take. Instead the cell counts each org's slots in the
+  UNLOGGED Postgres table `loom.org_scan_slots`: the org's own rows,
+  `LOOM_MEMORY_SEARCH_ORG_VECTOR_SLOTS` of them, and under org `''` the cell's pool of
+  `LOOM_MEMORY_SEARCH_CELL_POOL_SLOTS` (default 0), which an org claims only once its own
+  are all held. Every ClickHouse read of a memory search (`memory.search`, `memory.ask`, an
+  assistant's tool call), a `knowledge.search`, a conversation search, a `loom_search`, a
+  `memory.stack`'s procedure match and knowledge layer, and a `context.pack`'s search
+  sections (memories, procedures, knowledge, conversations) counts, its side legs', nested
+  passes' and spawned tasks' included. A `loom_search`, a `memory.stack` and a
+  `context.pack` each count on one claim, a pack's stack on the pack's; a `code.ask`
+  enrichment counts on the asking org, and a search a worker runs outside a request counts
+  too. A request keeps one claim, which its first statement sends and its concurrent
+  statements await; once its last statement ends the claim lingers
+  `LOOM_MEMORY_SEARCH_SLOT_LINGER_MS` (25), so a statement that starts within it sends no
+  claim, and then the release is sent. A model or embed call longer than the linger holds no
+  slot. The claim is one statement, `FOR UPDATE SKIP LOCKED` on the org's lowest free row,
+  else, once all the org's rows exist, the pool's, so no org within its own slots is refused
+  because others hold the pool and the pool holds only orgs past their own. A claim that
+  finds no row adds the org's rows and the pool's and claims again, also when a concurrent
+  claim added them first, so a new org, a raised `LOOM_MEMORY_SEARCH_ORG_VECTOR_SLOTS` and a
+  table a crash or failover emptied get the org's own rows before the pool. Where no row is
+  free a request's first claim answers 429 `RATE_LIMITED`; a later claim, and any claim of a
+  request admitted earlier (an assistant answer) or of a worker's search, waits behind one
+  poller a process and org, 20 ms doubling to 500 ms, for up to a statement's bound, then
+  answers 429. A poller stops once no statement of its request waits for it. A hold runs
+  40 s from before the claim or renewal that confirmed it was sent, a statement that starts
+  more than 10 s into it first renews it by token, and each statement's `max_execution_time`
+  ends a second before the hold does, so no statement outlives its slot even when its
+  process dies; a renewal that finds the row taken ends the hold, and a lost release frees
+  the row when the hold runs out. Each counted statement is sent read-only, so ClickHouse
+  stops one its search cuts (at a deadline, or when the client goes) rather than run it past
+  the slot it gave back. Each statement first takes one of
+  `LOOM_MEMORY_SEARCH_SLOT_STATEMENTS` permits of its request (0 = no limit), before its
+  ClickHouse pool slot, and runs on at most `max_threads` =
+  `LOOM_MEMORY_SEARCH_SCAN_MAX_THREADS` (0 = unpinned), so one org runs at most (own slots +
+  pool) × permits × threads threads, whatever its namespaces' sizes. Each counted
+  statement's `log_comment` ends with `scan_slot` (`scan_slots.MARK`), the whole comment
+  under private work, so `system.query_log` and `system.processes` tell it from the
+  request's other statements, and `scripts/gates/scan_slots_check.py` judges a cell
+  [under load](../operations/cell-administration.md#check-a-cells-scan-slots-under-load)
+  against the bound. A claim Postgres does not answer fails the request with 503
+  `POSTGRES_UNAVAILABLE`. A process exports the pool rows it holds
+  (`loom.search.pool_slots_held`), and
+  [`LoomSearchScanPoolHeld`](../operations/alerts.md#loomsearchscanpoolheld) fires while 80%
+  of the pool stays held; the cell's figures are in [cell
+  administration](../operations/cell-administration.md#size-a-cells-search-scan-slots).
 - **Scope-size flag.** Past `LOOM_NAMESPACE_SCAN_CEILING_ROWS` vector rows in one namespace
   (default 1,000,000, the first ceiling the [scale
   measurements](../benchmarks/results.md#memory-at-scale) extrapolate for one read scope,

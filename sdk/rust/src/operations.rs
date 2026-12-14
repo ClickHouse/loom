@@ -5688,6 +5688,60 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::OrgSsoDeleteOutput>, crate::CallFailure> {
         self.call("org.sso.delete", &request, options).await
     }
+    /// Call `org.issuers.set`.
+    pub async fn org_issuers_set(
+        &self,
+        request: crate::OrgIssuersSetInput,
+    ) -> Result<crate::OrgIssuersOutput, crate::Error> {
+        self.org_issuers_set_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `org.issuers.set` with per-request options and metadata.
+    pub async fn org_issuers_set_with_options(
+        &self,
+        request: crate::OrgIssuersSetInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::OrgIssuersOutput>, crate::CallFailure> {
+        self.call("org.issuers.set", &request, options).await
+    }
+    /// Call `org.issuers.get`.
+    pub async fn org_issuers_get(
+        &self,
+        request: crate::OrgIssuersGetInput,
+    ) -> Result<crate::OrgIssuersOutput, crate::Error> {
+        self.org_issuers_get_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `org.issuers.get` with per-request options and metadata.
+    pub async fn org_issuers_get_with_options(
+        &self,
+        request: crate::OrgIssuersGetInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::OrgIssuersOutput>, crate::CallFailure> {
+        self.call("org.issuers.get", &request, options).await
+    }
+    /// Call `org.issuers.delete`.
+    pub async fn org_issuers_delete(
+        &self,
+        request: crate::OrgIssuersDeleteInput,
+    ) -> Result<crate::OrgIssuersDeleteOutput, crate::Error> {
+        self.org_issuers_delete_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `org.issuers.delete` with per-request options and metadata.
+    pub async fn org_issuers_delete_with_options(
+        &self,
+        request: crate::OrgIssuersDeleteInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::OrgIssuersDeleteOutput>, crate::CallFailure> {
+        self.call("org.issuers.delete", &request, options).await
+    }
     /// Call `facts.list`.
     pub async fn facts_list(
         &self,
@@ -6354,6 +6408,24 @@ impl crate::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::RunCompleteOutput>, crate::CallFailure> {
         self.call("run.complete", &request, options).await
+    }
+    /// Call `run.progress`.
+    pub async fn run_progress(
+        &self,
+        request: crate::RunProgressInput,
+    ) -> Result<crate::RunProgressOutput, crate::Error> {
+        self.run_progress_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `run.progress` with per-request options and metadata.
+    pub async fn run_progress_with_options(
+        &self,
+        request: crate::RunProgressInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::RunProgressOutput>, crate::CallFailure> {
+        self.call("run.progress", &request, options).await
     }
     /// Call `run.get`.
     pub async fn run_get(
@@ -7652,6 +7724,24 @@ impl crate::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::CodeSessionTimelineOutput>, crate::CallFailure> {
         self.call("code.session_timeline", &request, options).await
+    }
+    /// Call `code.rename_plan`.
+    pub async fn code_rename_plan(
+        &self,
+        request: crate::CodeRenamePlanInput,
+    ) -> Result<crate::CodeRenamePlanOutput, crate::Error> {
+        self.code_rename_plan_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `code.rename_plan` with per-request options and metadata.
+    pub async fn code_rename_plan_with_options(
+        &self,
+        request: crate::CodeRenamePlanInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::CodeRenamePlanOutput>, crate::CallFailure> {
+        self.call("code.rename_plan", &request, options).await
     }
     /// Call `policy.set`.
     pub async fn policy_set(
@@ -9014,6 +9104,24 @@ impl crate::Client {
         options: crate::CallOptions,
     ) -> Result<crate::CallResult<crate::KnowledgeGrepOutput>, crate::CallFailure> {
         self.call("knowledge.grep", &request, options).await
+    }
+    /// Call `knowledge.covering`.
+    pub async fn knowledge_covering(
+        &self,
+        request: crate::KnowledgeCoveringInput,
+    ) -> Result<crate::KnowledgeCoveringOutput, crate::Error> {
+        self.knowledge_covering_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.covering` with per-request options and metadata.
+    pub async fn knowledge_covering_with_options(
+        &self,
+        request: crate::KnowledgeCoveringInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeCoveringOutput>, crate::CallFailure> {
+        self.call("knowledge.covering", &request, options).await
     }
     /// Call `memory.user_corrections.list`.
     pub async fn memory_user_corrections_list(

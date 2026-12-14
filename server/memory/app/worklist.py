@@ -22,16 +22,17 @@ A call holds one ClickHouse statement at a time, whatever kinds the table has: a
 calls as the pool has slots run at once with none waiting for a slot, and a kind added
 to the table takes none from the calls beside it.
 
-A lister's read runs once at a time for one kind, namespace, limit and read scope, and
-for whether the call reads sequentially (`_shared`): the calls that ask for it while it
-runs share the read after it, whoever makes them (`ANY_CALLER`), so forty of them at
-once cost two reads of each kind and not forty. A note the read made (`degradations`)
+A lister's read runs once at a time for one kind, namespace, limit, upstream key and read
+scope, and for whether the call reads sequentially (`_shared`): the calls that ask for it
+while it runs share the read after it, whoever makes them (`ANY_CALLER`), so forty of them
+at once cost two reads of each kind and not forty. A note the read made (`degradations`)
 is listed in each call it answers. Nothing is kept once they are answered.
 """
 
 from __future__ import annotations
 
 import asyncio
+import functools
 import logging
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
@@ -44,11 +45,12 @@ from server.core.naming import SENTINEL
 from server.identity.app.request_scope import request_scope
 from server.identity.app.skill_worklist import waiting_drafts
 from server.identity.domain.read_scope import ReadFilters
-from server.knowledge.app.worklist import corrections_waiting, open_reports
+from server.knowledge.app.worklist import corrections_waiting, open_reports, stale_sections
 from server.memory.api.models_stewardship import StewardshipItem
 from server.memory.app import definition_disputes, stewardship
 from server.memory.app.curator_citing import stale_citing
 from server.memory.app.provenance import acting_actor
+from server.memory.app.upstream_worklist import UpstreamRead, list_upstream_changed
 from server.memory.app.user_corrections_worklist import contradicted_by_users
 from server.memory.domain.definition_disputes import BOTH_STAND
 from server.memory.domain.definitions import CURATOR_DRAFT_KIND
@@ -57,6 +59,8 @@ from server.memory.domain.worklist import (
     EVIDENCE_CHANGED,
     KINDS,
     RUNS_EXAMINED,
+    STALE_SECTION,
+    UPSTREAM_CHANGED,
     Caller,
     Counted,
     Entry,
@@ -238,11 +242,14 @@ LISTERS: dict[str, Lister] = {
     "review": _reviews,
     "skill_draft": waiting_drafts,
     "user_contradicted": contradicted_by_users,
+    STALE_SECTION: stale_sections,
+    UPSTREAM_CHANGED: list_upstream_changed,
 }
 
 # The kinds whose lister answers every caller of a namespace the same: one read of such
 # a kind answers the calls of them all. The read of a kind not named here is shared by
-# the calls of one caller only, so a lister that reads its caller is left out.
+# the calls of one caller only, so a lister that reads its caller is left out:
+# `UPSTREAM_CHANGED` counts on each entry the rows the caller did not write.
 ANY_CALLER: frozenset[str] = frozenset(
     {
         CURATOR_DRAFT_KIND,
@@ -251,6 +258,7 @@ ANY_CALLER: frozenset[str] = frozenset(
         "review",
         "skill_draft",
         "user_contradicted",
+        STALE_SECTION,
     }
 )
 
@@ -363,9 +371,9 @@ async def _with_runs(
 
 # What one read of a lister answers for: the kind, the arguments the lister's answer
 # depends on (the caller, with the request's principal, only for a kind outside
-# `ANY_CALLER`), the request's read scope and whether the request reads sequentially.
-# Two calls with the same key are answered the same.
-_ReadKey = tuple[str, str, str, int, tuple[Caller, str] | None, ReadFilters, bool]
+# `ANY_CALLER`, and the upstream key), the request's read scope and whether the request
+# reads sequentially. Two calls with the same key are answered the same.
+_ReadKey = tuple[str, str, str, int, tuple[Caller, str] | None, str | None, ReadFilters, bool]
 # What one read answers the calls that share it: the lister's answer and the notes the
 # read made.
 _Noted = tuple[_Read, list[degradations.Entry]]
@@ -424,20 +432,31 @@ def _turn_ended(key: _ReadKey, ended: asyncio.Task[_Noted]) -> None:
         ended.exception()  # read here: every call may have left before it failed
 
 
-async def _noted(kind: str, org: str, namespace: str, limit: int, caller: Caller) -> _Noted:
+async def _noted(lister: Lister, org: str, namespace: str, limit: int, caller: Caller) -> _Noted:
     """A lister's answer with the notes its read made. The read runs under the request
     of one of the calls it answers, so the notes are kept out of that request's list:
     each call lists them when it takes the answer. A read that fails keeps none."""
     with degradations.scoped() as notes:
-        return await LISTERS[kind](org, namespace, limit, caller), notes
+        return await lister(org, namespace, limit, caller), notes
 
 
 async def _entries(
-    kind: Kind, org: str, namespace: str, limit: int, caller: Caller
+    kind: Kind,
+    org: str,
+    namespace: str,
+    limit: int,
+    caller: Caller,
+    upstream_key: str | None = None,
 ) -> _Read | NotListed:
     """One lister's answer with its read's notes listed in this call, or the kind as
-    unavailable when its read fails."""
+    unavailable when its read fails. `upstream_key` narrows the `UPSTREAM_CHANGED` kind
+    to the rows resting on that key."""
     try:
+        lister: Lister = (
+            LISTERS[kind.kind]
+            if upstream_key is None
+            else functools.partial(list_upstream_changed, upstream_key=upstream_key)
+        )
         key = (
             kind.kind,
             org,
@@ -446,12 +465,13 @@ async def _entries(
             # A lister that reads its caller may read the request's principal: one
             # subject is two principals under a person's token and an agent's.
             None if kind.kind in ANY_CALLER else (caller, acting_actor()),
+            upstream_key,
             request_scope(),
             # Under the Postgres authority a call the barrier sends to sequential reads
             # shares no read with a call that reads plain.
             sequential_reads_active(),
         )
-        answer, notes = await _shared(key, lambda: _noted(kind.kind, org, namespace, limit, caller))
+        answer, notes = await _shared(key, lambda: _noted(lister, org, namespace, limit, caller))
         degradations.restore(notes)
         return answer
     except Exception as e:  # noqa: BLE001 — one kind's read must not hide the others
@@ -467,10 +487,12 @@ async def waiting(
     *,
     caller: Caller,
     kinds: list[str] | None,
+    upstream_key: str | None = None,
 ) -> Waiting:
     """Each kind the caller may list with its whole count, and at most `limit` rows or
     entries of each kind `kinds` names (every kind when it is None), in kind order. The
-    window is `window_days` UTC days, today included."""
+    window is `window_days` UTC days, today included. `upstream_key` lists only the
+    `UPSTREAM_CHANGED` entries resting on that key."""
     # The served rows' `day` is the UTC date the server wrote; the cutoff is bound in it
     # too, whatever the ClickHouse server's own zone.
     since = naive_utc_now().date() - timedelta(days=window_days)
@@ -496,7 +518,14 @@ async def waiting(
     totals, items, served_total = await _rows(org, namespace, since, limit, scope, rows, evidence)
     runs_evidence, items = await _with_runs(org, namespace, since, items)
     for k in listers:
-        read[k.kind] = await _entries(k, org, namespace, limit if k.kind in named else 0, caller)
+        read[k.kind] = await _entries(
+            k,
+            org,
+            namespace,
+            limit if k.kind in named else 0,
+            caller,
+            upstream_key if k.kind == UPSTREAM_CHANGED else None,
+        )
     counted: list[Counted] = []
     entries: list[Entry] = []
     not_listed: list[NotListed] = []
@@ -511,7 +540,8 @@ async def waiting(
         elif k.row:
             counted.append(Counted(k, totals.get(k.kind, 0), cut and k is citing))
         elif answer is not None:
-            counted.append(Counted(k, answer[0], answer[1]))
+            groups = answer.groups if isinstance(answer, UpstreamRead) else None
+            counted.append(Counted(k, answer[0], answer[1], groups))
             entries.extend(answer[2])
             if isinstance(answer, _Reviews):
                 stewards = answer.stewards
@@ -537,12 +567,18 @@ async def waiting(
             key=lambda item: order[item.kind],
         ),
         # A lister's answer is shared by the calls it answers: an entry is copied, never
-        # written to. A report names a memory by its key alone, under no agent.
+        # written to. A report names a memory by its key alone, under no agent; an entry
+        # that names its row's whole identity names a user's or a session's row.
         entries=[
             replace(
                 e,
                 **steward_fields(
-                    stewards, e.target_kind, e.target_key, e.agent, any_agent=e.kind == "report"
+                    stewards,
+                    e.target_kind,
+                    e.target_key,
+                    e.agent,
+                    shared=e.user_id in (None, SENTINEL) and e.session_id in (None, SENTINEL),
+                    any_agent=e.kind == "report",
                 ),
             )
             for e in entries

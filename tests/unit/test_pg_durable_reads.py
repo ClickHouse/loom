@@ -78,6 +78,8 @@ _CALLERS = {
     "server/knowledge/app/ingest_run.py": "a job is projected from a durable read or its own "
     "save; a run's read under its token decides a save, which commits",
     "server/knowledge/app/grep.py": "filters what a knowledge.grep page serves; sends nothing",
+    "server/knowledge/app/covering.py": "drops documents deleted at the head from what a "
+    "knowledge.covering page serves; sends nothing",
     "server/knowledge/app/inspect.py": "a report to the caller; sends nothing",
     "server/knowledge/app/restore_reconcile.py": "the reconcile's heads, held sources and "
     "lost dataset sources decide holds and print commands; a held head reaches ClickHouse "
@@ -120,6 +122,11 @@ _CALLERS = {
     "server/memory/app/restore_reconcile.py": "the reconcile's heads decide holds, its "
     "redactions run through a commit; a held revision reaches ClickHouse through a claim",
     "server/memory/app/restore.py": "the outcome of the caller's own commit",
+    "server/memory/app/retrieval/chunks.py": "drops the chunks of a parent a search would "
+    "not serve, and dates the rest; sends nothing",
+    "server/memory/app/retrieval/pool.py": "the values a search matches its set chunks "
+    "against; sends nothing",
+    "server/memory/app/search/payload.py": "a search's usage rows to the caller; sends nothing",
     "server/memory/app/search/pg_validation.py": "filters what a search serves; sends nothing",
     "server/memory/app/sensitivity_sweep.py": "closes facts only of a version ClickHouse holds",
     "server/memory/app/served_duplicates.py": "hides the duplicates a search pooled; sends nothing",
@@ -128,6 +135,8 @@ _CALLERS = {
     "which only asks the caller to retry; sends nothing",
     "server/memory/app/update.py": "a write's guard; the write commits",
     "server/memory/app/write.py": "a write's guard; the write commits",
+    "server/memory/store/conflicts.py": "reads durably whether a writer still holds the "
+    "texts an allowed pair records before `conflicts.resolve` writes the pair again",
     "server/memory/store/dedup.py": "the canonicals, successors and ids a read names; sends "
     "nothing but `memory.dedup_collapse`'s restamp of a duplicate's mirror to the status "
     "`loom.memory` already holds",
@@ -156,6 +165,8 @@ _CALLERS = {
     "server/memory/store/sweeps.py": "withholds the orphan scan's stub from a key whose "
     "search document a delivery owes; a revision a failover loses is queued by a later "
     "pass; sends nothing",
+    "server/memory/store/upstream_reads.py": "the heads tell a history that trails them "
+    "from a caught-up one for the upstream notes a read serves; sends nothing",
     "server/memory/store/usage.py": "names the row a usage event or served row lands on "
     "(an id, never content); the id may name a first version a failover loses, or a row "
     "whose newest revision a failover loses",
@@ -254,13 +265,15 @@ def test_the_heads_a_clickhouse_write_checks_are_read_durably(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """Which rows are still 'high' decides a links delete, a head's sensitivity the
-    tombstones over copied vectors."""
+    tombstones over copied vectors, and which writer still holds an allowed pair's texts
+    the hashes the pair is written with."""
     log: list[str] = []
     _fake_transaction(monkeypatch, log)
     mid = "00000000-0000-0000-0000-000000000001"
     asyncio.run(pg_memory.high_entities_by_ids("o", "n", [mid]))
     asyncio.run(pg_memory.head_sensitivities([("o", "n", "a", "u", "s", "k")]))
-    assert log == ["begin", "read", "message", "commit"] * 2
+    asyncio.run(pg_memory.pair_still_held("o", "n", "a", "1" * 64, "b", "2" * 64))
+    assert log == ["begin", "read", "message", "commit"] * 3
 
 
 def _claim(version: int, sha: str = "a") -> pg_memory.Claimed:
@@ -430,28 +443,25 @@ def test_the_pending_heads_of_a_decision_are_the_authoritys(
     sent: list[tuple[str, tuple[Any, ...]]] = []
 
     def head(memory_id: str, key: str, user: str) -> dict[str, Any]:
-        return {
-            "row": {
-                "memory_id": memory_id,
-                "org": "o",
-                "namespace": "n",
-                "agent": "a",
-                "user_id": user,
-                "session_id": "-",
-                "memory_key": key,
-                "memory_type": "semantic",
-                "value": "the text",
-                "status": "proposed",
-                "version": 3,
-                "confidence": 0.5,
-                "pinned": 0,
-                "created_at": "2026-01-01T00:00:00",
-                "content_sha256": "ab" * 32,
-            },
-            "folded_evidence": None,
-            "folded_recall": None,
-            "folded_recalled_at": None,
+        row = {
+            "memory_id": memory_id,
+            "org": "o",
+            "namespace": "n",
+            "agent": "a",
+            "user_id": user,
+            "session_id": "-",
+            "memory_key": key,
+            "memory_type": "semantic",
+            "value": "the text",
+            "status": "proposed",
+            "version": 3,
+            "confidence": 0.5,
+            "pinned": 0,
+            "created_at": "2026-01-01T00:00:00",
+            "content_sha256": "ab" * 32,
         }
+        counters = {"folded_evidence": None, "folded_recall": None, "folded_recalled_at": None}
+        return {**row, "row": row, **counters}  # the typed columns beside the stored row
 
     async def fetch(sql: str, *args: Any) -> list[dict[str, Any]]:
         sent.append((sql, args))

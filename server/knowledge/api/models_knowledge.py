@@ -23,7 +23,23 @@ from pydantic import (
 
 from server.core.naming import NAMESPACE_MAX_LEN
 from server.core.past_time import Coverage
-from server.knowledge.api.models_anchors import AnchorOut, AnchorWarningOut
+from server.knowledge.api.models_anchors import (
+    AnchorOut,
+    AnchorWarningOut,
+    AutomaticOut,
+    CheckStateOut,
+    ClientChannelIn,
+    ConfirmIn,
+    ConfirmResultOut,
+    DerivedFromIn,
+    DerivedFromOut,
+    LinkWarningOut,
+    MarkOut,
+    MarkRef,
+    PartOut,
+    ReplacedByOut,
+    ReplacesOut,
+)
 from server.knowledge.api.models_live_search import KnowledgeLiveResults, LiveSourceRef
 from server.knowledge.api.models_query import (
     MAX_DATASETS,
@@ -33,6 +49,7 @@ from server.knowledge.api.models_query import (
 from server.knowledge.domain.anchor_grammar import ScopeVia
 from server.knowledge.domain.answer_plan import CALCULATION_SOURCE
 from server.knowledge.domain.datasets import DatasetType
+from server.knowledge.domain.document_links import DERIVED_FROM_MAX, REPLACES_MAX
 from server.knowledge.domain.documents import MAX_SEARCH_TOP_K
 from server.knowledge.domain.frontmatter import (
     PROPERTY_FILTERS_MAX,
@@ -40,12 +57,14 @@ from server.knowledge.domain.frontmatter import (
     PROPERTY_VALUE_CHARS_MAX,
 )
 from server.knowledge.domain.source_fields import MAX_DATE_CHARS, MAX_LINK_CHARS
+from server.knowledge.domain.text_owner import TextOwner
 from server.knowledge.domain.write_outcome import (
     REVISION_MAX,
     BulkOutcome,
     DocumentCurrent,
     Outcome,
 )
+from server.memory.api.models_crud import CodeLink
 from server.memory.domain.rerank_names import RerankName
 from server.memory.domain.use_guidance import UseGuidance
 from server.operations.base import MCP_HIDDEN
@@ -61,6 +80,14 @@ from server.operations.read_projection import ProjectedRow
 NamedNamespaces = Annotated[
     list[Annotated[str, Field(min_length=1, max_length=256)]], Field(max_length=100)
 ]
+
+# The worst state of the code a knowledge section describes, as a hit or a cited chunk
+# serves it: the memory hit's names, '' for a section that tracks no code.
+SectionCodeState = Literal["", "fresh", "moved", "changed", "unresolved", "missing", "unknown"]
+
+
+# One `replaces` entry: a document's address as written.
+ReplacesEntry = Annotated[str, Field(min_length=1, max_length=2048)]
 
 
 class KnowledgeAddInput(BaseModel):
@@ -112,6 +139,19 @@ class KnowledgeAddInput(BaseModel):
     # numbered: write it once without the field, which numbers it. None (the default)
     # writes over whatever is live.
     expected_revision: int | None = Field(default=None, ge=0, le=REVISION_MAX)
+    # Built from: up to 50 source documents and the revision of each this text was made
+    # from; the page is marked when one changes or is deleted. Sending it replaces the
+    # stored list and stores the text as `derived` ([] as the writer's class); omitting it
+    # keeps the list. Sent with the text and class the document already holds, nothing is
+    # stored (`unchanged`) and the list still applies: naming a source's live revision
+    # clears its mark (a rebuild). Without expected_revision, a rebuild whose document
+    # another write changed in the meantime answers 409; send it again.
+    derived_from: list[DerivedFromIn] | None = Field(default=None, max_length=DERIVED_FROM_MAX)
+    # Documents this one replaces (supersession, renames): up to 10 addresses in this
+    # namespace, or knowledge:<namespace>/<source_uri> in another you can write. Their open
+    # marks close and readers see this document as their replacement. Sending it replaces
+    # the list the field declared; omitting it keeps it.
+    replaces: list[ReplacesEntry] | None = Field(default=None, max_length=REPLACES_MAX)
 
 
 # ---- Safe concurrent writes (FR-25..FR-28) ----
@@ -119,27 +159,37 @@ class KnowledgeAddInput(BaseModel):
 
 class _DocumentWriteAnswer(BaseModel):
     # What the call did: `published` (a new revision is live), `unchanged` (the live
-    # document already held what was sent; nothing was stored), `conflict` (the live
-    # revision is not `expected_revision`; nothing was stored, see `current`), `deleted`,
-    # or `updated` (the title, description or tags changed, or `reindex` rewrote it).
-    # Null from a server that does not report it, as `revision` and `written` are.
+    # document already held what was sent; nothing was stored), `conflict` (the document
+    # changed since the read the call names, such as its `expected_revision`; nothing was
+    # stored, see `current`), `deleted`, or `updated` (knowledge.update_metadata stored a
+    # change). Null from a server that does not report it, as `revision` and `written`
+    # are.
     outcome: Outcome | None = None
     # The live revision after the call; 0 when no document is live.
     revision: int | None = None
     # True when the call stored something (outcome `published`, `deleted` or `updated`),
     # as skill.save's.
     written: bool | None = None
-    # True when the live revision was not `expected_revision`: nothing was stored and
-    # `current` names the live revision, as skill.save's.
+    # True when the outcome is `conflict`: nothing was stored and `current` names the live
+    # revision, as skill.save's.
     conflict: bool = False
     # With `conflict`: the live revision, its content hash, who wrote it and when; null
     # otherwise.
     current: DocumentCurrent | None = None
+    # The stale marks this call settled: each section's mark and the anchors it closed (a
+    # text change, a removed section or anchor, a delete). Empty when the call stored
+    # nothing; without its anchoring's when that was deferred.
+    marks_cleared: list[MarkRef] = Field(default_factory=list)
+    # The document's marks still open after the call, with their open anchors, as the
+    # call last read them; empty when it read none, as when it stored nothing or its
+    # anchoring was deferred.
+    marks_open: list[MarkRef] = Field(default_factory=list)
 
 
 class _TextWriteAnswer(_DocumentWriteAnswer):
-    # One sentence for the agent when the call stored nothing because of a conflict: why,
-    # and what to do; '' otherwise.
+    # One sentence for the agent: when the call stored nothing because of a conflict, why
+    # and what to do; when it stored the text with anchors it could not track, how many
+    # and the first; '' otherwise.
     note: str = ""
 
 
@@ -162,6 +212,9 @@ class KnowledgeAddOutput(_TextWriteAnswer):
     # Frontmatter values not served as properties, each `key: why`; the document is
     # stored either way.
     properties_skipped: list[str] = Field(default_factory=list)
+    # Frontmatter `replaces` or `supersedes` entries stored but not linked; the document
+    # is stored either way.
+    link_warnings: list[LinkWarningOut] = Field(default_factory=list)
 
 
 class KnowledgeUpsertInput(KnowledgeAddInput):
@@ -197,6 +250,9 @@ class KnowledgeUpsertOutput(_TextWriteAnswer):
     # Frontmatter values not served as properties, each `key: why`; the document is
     # stored either way.
     properties_skipped: list[str] = Field(default_factory=list)
+    # Frontmatter `replaces` or `supersedes` entries stored but not linked; the document
+    # is stored either way.
+    link_warnings: list[LinkWarningOut] = Field(default_factory=list)
 
 
 class _SyncedFrom(BaseModel):
@@ -314,6 +370,32 @@ class _SearchHit(BaseModel):
     # most and who uploaded it (no one for an MCP worker copy). None for every other
     # chunk.
     synced_from: _SyncedFrom | None = None
+    # The worst state of the code the hit's section describes: fresh, moved, changed,
+    # unresolved, missing, or unknown when Loom could not check its repository or read
+    # its marks; '' when the section tracks no code. Same names and meaning as on memory
+    # hits.
+    code_state: SectionCodeState = ""
+    # The commit that put `code_state` at changed, unresolved or missing, and the commit
+    # its worst anchor was anchored at; '' otherwise and for a caller who cannot read the
+    # repository.
+    code_changed_since: str = ""
+    code_rev: str = ""
+    # The section's anchors whose code is now at another path or name, as on memory hits.
+    code_moved: list[CodeLink] = Field(default_factory=list)
+    # Every anchor of the section that left fresh: state, channel, change kind, commits,
+    # new place.
+    stale_anchors: list[PartOut] = Field(default_factory=list)
+    # The documents this page was built from that changed since (revised, deleted, no
+    # longer available, or back to the text used), as you may know of them.
+    derived_from_changes: list[DerivedFromOut] = Field(default_factory=list)
+    # The live document that replaces this one, as you may know of it; read that one
+    # instead. Null when none does.
+    replaced_by: ReplacedByOut | None = None
+    # Where the document's text is changed.
+    text_owner: TextOwner | None = None
+    # What changed, where to fix the text and what to check, for this hit; '' when
+    # nothing does.
+    stale_note: str = ""
     # With `known_as_of`: the stamp of the ingestion that wrote this chunk.
     doc_version: int | None = None
     # With `known_as_of`: that stamp as a time.
@@ -326,6 +408,10 @@ class _SearchHit(BaseModel):
     # With `known_as_of`: true when a restore recorded without the delete's time followed
     # the time asked, so the document may have been deleted then.
     restored_since: bool | None = None
+    # Hidden text
+    # Why the original hid this text: hidden_slide or hidden_sheet on any hit; a detected
+    # reason only with include_hidden. '' for none.
+    hidden: str = ""
     # The chunk's context (title, description, breadcrumb), shown to a reranker; not served.
     _context: str = PrivateAttr(default="")
     # A mirrored chunk's stored document, `(mirror, source_uri)`; not served.
@@ -338,6 +424,10 @@ class _SearchHit(BaseModel):
     # Whether the source of a worker's copy is syncing (`source_freshness`); '' for a
     # hit that is no such copy. Not served: the hit's `use_guidance` carries it.
     _source_state: str = PrivateAttr(default="")
+    # The section key ('' the document level) of the open mark that ranks the hit lower
+    # (`hit_marks.apply`); None when none does. Not served: a surface that serves the hit
+    # as text leads it with `stale_note`, and the ledger names the section.
+    _lowered_by: str | None = PrivateAttr(default=None)
 
 
 class KnowledgeSearchInput(BaseModel):
@@ -455,6 +545,11 @@ class KnowledgeSearchInput(BaseModel):
             "each. Empty runs no live search."
         ),
     )
+    # Hidden text
+    # Also return text the original file hid (white text, hidden runs, invisible PDF
+    # text), each hit saying why. A person's token over HTTP only; refused to agents and
+    # over MCP.
+    include_hidden: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
 
     @field_validator("live_sources")
     @classmethod
@@ -498,7 +593,8 @@ class VectorIndexSkip(BaseModel):
     # `page_size` (the request asks for too many rows),
     # `requested` (`brute_force`), `unverified` (nothing vouched for the index in the
     # last ten minutes) or `failed` (a read of the index failed, timed out or came back
-    # short).
+    # short). A search with `include_hidden` reads hidden chunks, which no index holds:
+    # `filtered`.
     reason: str
 
 
@@ -532,9 +628,10 @@ class KnowledgeSearchOutput(BaseModel):
     # (its chunks' text) or both, when the search read namespaces in both states; empty
     # when no lexical leg ranked (`semantic` mode, `order: "recent"`).
     lexical_methods: list[str] = Field(default_factory=list)
-    # The legs (`lexical`) whose chunks of one score at the end of the page outnumbered
-    # the rows the ranking read, so the vector read's short list chose which of them the
-    # page holds; empty when there is none.
+    # The legs (`lexical`, `keys`) whose chunks of one score at the end of the page
+    # outnumbered the rows the ranking read, so the vector read's short list chose which
+    # of them the page holds; empty when there is none. The exact-key leg scores a chunk
+    # by how many of the query's keys it holds.
     tie_shortlisted_legs: list[str] = Field(default_factory=list)
     # With `order: "recent"`: the `cursor` that reads the next page, or null when no
     # document follows this page. A page can hold fewer than `top_k` hits and still
@@ -547,6 +644,9 @@ class KnowledgeSearchOutput(BaseModel):
     # What an answer for a past record time covers and what it may leave out; only on an
     # answer to a request that sent `known_as_of`.
     coverage: Coverage | None = None
+    # What the served hits' code states compare and, when a repository document's section
+    # is marked, that a branch fix clears at the merge; '' when no hit names code.
+    code_note: str = ""
 
     @model_serializer(mode="wrap")
     def _drop_absent_live(self, handler: SerializerFunctionWrapHandler) -> dict[str, Any]:
@@ -577,6 +677,10 @@ class _KnowledgeBulkEntry(BaseModel):
     # As `knowledge.add`'s, for this entry: a mismatch answers `conflict` in its
     # `outcomes` entry, and the other entries are written.
     expected_revision: int | None = Field(default=None, ge=0, le=REVISION_MAX)
+    # As `knowledge.add`'s, for this entry.
+    derived_from: list[DerivedFromIn] | None = Field(default=None, max_length=DERIVED_FROM_MAX)
+    # As `knowledge.add`'s, for this entry.
+    replaces: list[ReplacesEntry] | None = Field(default=None, max_length=REPLACES_MAX)
 
 
 class KnowledgeBulkAddInput(BaseModel):
@@ -619,7 +723,7 @@ class _KnowledgeBulkEntryResult(BaseModel):
 
 class _KnowledgeEntryRefusal(BaseModel):
     # The error code the entry would have answered alone: `CHECKS_REQUIRED` for a text a
-    # required regression suite holds.
+    # required regression suite holds, `LOCKED` for new text on a repository's document.
     code: str
     # That error's `reason`; '' when it has none.
     reason: str = ""
@@ -645,6 +749,11 @@ class _KnowledgeBulkEntryOutcome(BaseModel):
     # Frontmatter values of the written entry not served as properties, each `key: why`;
     # the entry is stored either way.
     properties_skipped: list[str] = Field(default_factory=list)
+    # As knowledge.add's: the entry's frontmatter replaces stored but not linked.
+    link_warnings: list[LinkWarningOut] = Field(default_factory=list)
+    # As knowledge.add's: the marks this entry's write settled, and those still open.
+    marks_cleared: list[MarkRef] = Field(default_factory=list)
+    marks_open: list[MarkRef] = Field(default_factory=list)
 
 
 class DocumentChecksHeld(BaseModel):
@@ -683,6 +792,12 @@ class KnowledgeBulkAddOutput(BaseModel):
     # One per entry, in input order: what was done with it. Null from a server that does
     # not report it.
     outcomes: list[_KnowledgeBulkEntryOutcome] | None = None
+    # The documents the `derived_from` lists of the entries written or rebuilt name. Null
+    # from a server that does not read `derived_from`.
+    sources_linked: int | None = None
+    # The documents the `replaces` lists of the entries written or rebuilt name. Null from
+    # a server that does not read `replaces`.
+    replaces_linked: int | None = None
     # Embedding model that produced the chunk vectors.
     embedding_model: str
     # Dimension of the chunk vectors.
@@ -726,6 +841,28 @@ class KnowledgeGetInput(BaseModel):
     # document's: never write a range back as the whole text. Not with `known_as_of` or
     # `revision` (PAST_TIME_UNSUPPORTED). None reads the whole text.
     lines: LineRange | None = None
+    # Hidden text
+    # Also return the passages the original hid, each listed in hidden_passages. A
+    # person's token over HTTP only; refused to agents and over MCP.
+    include_hidden: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
+
+
+class HiddenPassageOut(BaseModel):
+    """A passage of the returned text that the original file hid."""
+
+    # The passage's hash.
+    passage_sha256: str
+    # Why the original hid it: `low_contrast`, `vanish`, `hidden_slide`, ...
+    reason: str
+    # What a read prints beside it: "[hidden in the original: white text]".
+    label: str
+    # Where a person finds it in the original: "paragraph 12", "page 3".
+    place: str
+    # Its offsets in `content`, in characters, end exclusive.
+    start: int
+    end: int
+    # True when default reads leave it out (a hidden slide or sheet is served, labelled).
+    excluded: bool
 
 
 class DocumentPassage(BaseModel):
@@ -741,6 +878,10 @@ class DocumentPassage(BaseModel):
     doc_version: int
     # The document revision it was written as; 0 when the chunk records none.
     revision: int = 0
+    # Hidden text
+    # Why the original hid the passage's text (`hidden_slide`, `hidden_sheet`; any reason
+    # with include_hidden); '' for none.
+    hidden: str = ""
 
 
 class KnowledgeOutlineInput(BaseModel):
@@ -762,6 +903,11 @@ class KnowledgeOutlineInput(BaseModel):
     section_path: list[str] = Field(default_factory=list)
     # When True, `section_content` also includes the section's subsections.
     include_children: bool = True
+    # Hidden text
+    # Also outline and return the chunks whose text the original hid, each led by its
+    # label in `section_content`. A person's token over HTTP only; refused to agents and
+    # over MCP.
+    include_hidden: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
 
 
 class _OutlineEntry(BaseModel):
@@ -780,6 +926,9 @@ class _OutlineEntry(BaseModel):
     section_sha256: str = ""
     # The anchors this section declares.
     anchors: list[AnchorOut] = Field(default_factory=list)
+    # The section's open stale mark (its code changed since the text was written); null
+    # when none is open.
+    mark: MarkOut | None = None
 
 
 class KnowledgeOutlineOutput(BaseModel):
@@ -803,17 +952,26 @@ class KnowledgeOutlineOutput(BaseModel):
     # The anchors of the whole document, of its preamble and of sections no entry of
     # `sections` lists, each naming its `section`.
     document_anchors: list[AnchorOut] = Field(default_factory=list)
+    # The open marks of the whole document, of its preamble and of sections no entry of
+    # `sections` lists, each naming its `section`.
+    document_marks: list[MarkOut] = Field(default_factory=list)
     # What is wrong with the anchors the document's last write declared.
     anchor_warnings: list[AnchorWarningOut] = Field(default_factory=list)
-    # Where the repository scope comes from: the namespace's repository (`trunk`), a
-    # `repo:` tag (`tag`), the `loom-repo:` frontmatter (`frontmatter`) or none (`none`);
-    # `default` (a namespace's default repository) is reserved, not served yet.
+    # Where the document's repository scope comes from: its namespace's repository
+    # (`trunk`), a `repo:` tag (`tag`), its `loom-repo:` frontmatter (`frontmatter`), its
+    # namespace's default repository (`default`), or none (`none`).
     scope_via: ScopeVia = "none"
     # The names of the scope's repositories the caller reads.
     repositories: list[str] = Field(default_factory=list)
     # True when the anchors were recorded from the document's current text; False while
     # its parse is behind, or for a document read from a source.
     anchors_current: bool = False
+    # Whether the names the document writes as code become anchors and what turned them
+    # off, for a caller who reads every repository of its scope; None otherwise.
+    automatic: AutomaticOut | None = None
+    # Hidden text
+    # Chunks whose text the original hid, left out of the outline and `section_content`.
+    hidden_omitted: int = 0
 
 
 class KnowledgeSynthesizeInput(BaseModel):
@@ -845,6 +1003,10 @@ class KnowledgeSynthesizeInput(BaseModel):
     # Cap on map calls; a corpus needing more is answered from the first
     # `max_windows` windows and `truncated` is set.
     max_windows: int = Field(default=64, ge=1, le=512)
+    # Hidden text
+    # Also read the chunks whose text the original hid, each led by its label. A person's
+    # token over HTTP only; refused to agents and over MCP.
+    include_hidden: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
 
     @model_validator(mode="after")
     def _documents_and_datasets_hold(self) -> KnowledgeSynthesizeInput:
@@ -875,6 +1037,9 @@ class _CitedChunk(BaseModel):
     # (`line_start`, `line_end`, a key path, ...; None for text a caller extracted).
     revision: int = 0
     locator: dict[str, Any] | None = None
+    # The worst state of the code the chunk's section describes, as on knowledge hits; ''
+    # when the section tracks no code.
+    code_state: SectionCodeState = ""
 
 
 class KnowledgeSynthesizeOutput(BaseModel):
@@ -913,6 +1078,9 @@ class KnowledgeSynthesizeOutput(BaseModel):
     calculations: list[SynthesizeCalculation] = Field(default_factory=list)
     # LLM that wrote the notes and the answer; empty when it abstained before any call.
     model: str = ""
+    # Hidden text
+    # Chunks of the named documents whose text the original hid, not read.
+    hidden_omitted: int = 0
 
 
 class KnowledgeGetOutput(BaseModel):
@@ -926,8 +1094,9 @@ class KnowledgeGetOutput(BaseModel):
                 data.pop(name, None)
         return data
 
-    # False when no document matched; every other field except `source_uri` is then None
-    # (and, on a read with `known_as_of` or `revision`, `history_coverage`).
+    # False when no document matched; every other field except `source_uri` and
+    # `replaced_by` is then None (and, on a read with `known_as_of` or `revision`,
+    # `history_coverage`).
     found: bool
     # The document's identifier (the input `source_uri` when not found).
     source_uri: str
@@ -973,6 +1142,27 @@ class KnowledgeGetOutput(BaseModel):
     # keys of 64 characters, values of up to 256. None for a copy of a source and on an
     # `identified` answer, which returns no text.
     properties: dict[str, str] | None = None
+    # Where the document's text is changed. Null, as `write_note` and `stale_sections`
+    # are, when not found and on a read with `known_as_of` or `revision`: the three
+    # describe the document now.
+    text_owner: TextOwner | None = None
+    # One line on how to change this document: the revision to send as
+    # expected_revision, or where its text is owned.
+    write_note: str | None = None
+    # Every open mark of the document, the document level first, then by section order:
+    # empty when it has none, null when its marks could not be read (`degraded` names
+    # `marks_unread`).
+    stale_sections: list[MarkOut] | None = None
+    # The documents this one was built from, each with its state now, as you may know of
+    # them; [] when it names none, null when they were not read (as stale_sections).
+    derived_from: list[DerivedFromOut] | None = None
+    # The live document that replaces this one, as you may know of it; also on
+    # `found: false` for a deleted address a live document replaces (a rename). Null
+    # when none does.
+    replaced_by: ReplacedByOut | None = None
+    # The documents this one replaces, each with who declared it and whether it is still
+    # live, as you may know of them; [] when it replaces none, null when not read.
+    replaces: list[ReplacesOut] | None = None
     # With `known_as_of` or `revision`: `exact` when the answer is the document's current
     # row, unchanged since the time asked; `identified` when it is an earlier ingestion's
     # passages, with today's title, description, tags and metadata; else ''.
@@ -998,6 +1188,18 @@ class KnowledgeGetOutput(BaseModel):
     # With `known_as_of` or `revision`: what the answer covers and what it may leave
     # out. The extraction's report is `coverage`.
     history_coverage: Coverage | None = None
+    # Hidden text
+    # Hidden passages left out of `content` (or of `passages`); a whole-text write built
+    # on this read drops them.
+    hidden_omitted: int = 0
+    # The sentence saying so; '' when nothing was left out.
+    hidden_note: str = ""
+    # The passages present in `content` that the original hid (hidden slides and sheets,
+    # and every one with include_hidden), offsets into `content`.
+    hidden_passages: list[HiddenPassageOut] = Field(default_factory=list)
+    # The ranges of the stored text the read left out, for the marks' heading lines; not
+    # served.
+    _hidden_cuts: tuple[tuple[int, int], ...] = PrivateAttr(default=())
 
 
 class KnowledgeListInput(BaseModel):
@@ -1028,7 +1230,8 @@ class KnowledgeListInput(BaseModel):
     # Directory scope: documents whose source_uri starts
     # with one of these prefixes; empty = no prefix filter.
     uri_prefix: list[str] = Field(default_factory=list, max_length=8)
-    # Also list soft-deleted and superseded documents (their `superseded` is True).
+    # Also list soft-deleted and superseded documents (their `superseded` is True). A
+    # replaced document is live and listed whatever this says; see `exclude_replaced`.
     include_superseded: bool = False
     # Only documents whose frontmatter property equals the value exactly, for every pair
     # (up to 4); reads no document text. Empty (the default) filters nothing. Does not
@@ -1037,29 +1240,56 @@ class KnowledgeListInput(BaseModel):
         Annotated[str, Field(min_length=1, max_length=PROPERTY_KEY_CHARS_MAX)],
         Annotated[str, Field(min_length=1, max_length=PROPERTY_VALUE_CHARS_MAX)],
     ] = Field(default_factory=dict, max_length=PROPERTY_FILTERS_MAX)
+    # Leave out the documents a live document replaces (they are live and listed
+    # otherwise, only demoted in search); `include_superseded` is the other way round: it
+    # brings back deleted documents.
+    exclude_replaced: bool = False
     # Newest first by write time (`ingested`, the default) or by the date `since` compares
-    # (`recent`), so an import written in one hour lists by its sources' dates.
-    order: Literal["ingested", "recent"] = "ingested"
+    # (`recent`), so an import written in one hour lists by its sources' dates. With
+    # `stale`, `stale_since` lists the oldest open mark first, and documents whose marks
+    # are all moved code (or body changes a repository labels) after the others.
+    order: Literal["ingested", "recent", "stale_since"] = "ingested"
     # At most this many rows per page (1-500), with `delimiter` rows and prefixes together;
     # `next_cursor` fetches the next page.
     limit: int = Field(default=50, ge=1, le=500)
-    # The `next_cursor` of the page before, sent with the same `order`, namespaces and,
-    # with `delimiter`, `uri_prefix`; one made under the other order, or one of a list by
-    # time sent with `delimiter`, is refused (CURSOR_ORDER_CHANGED).
+    # The `next_cursor` of the page before, sent with the same `order`, namespaces (or
+    # `repo`) and, with `delimiter`, `uri_prefix`; one made under another order, or one of
+    # a list by time sent with `delimiter`, is refused (CURSOR_ORDER_CHANGED).
     cursor: str | None = None
     # "/" lists one folder: the documents directly under `uri_prefix` (one prefix; none
     # lists the top) and, in `prefixes`, each next path segment with its document count,
-    # in path order and cursor pages. Combines with the tag, date, namespace and
-    # include_superseded filters, not with `order` or `property_equals`
+    # in path order and cursor pages. Combines with the tag, date, namespace,
+    # include_superseded and exclude_replaced filters, not with `order` or `property_equals`
     # (filter_combination).
     delimiter: Literal["/"] | None = None
     # The output fields the caller reads (a whitelist
     # resolved against the row model, as memory.list's is); unset,
     # every field. `namespace` and `source_uri` always ride, and so do the
     # `source_link`, `source_modified_at`, `anchor_warnings` and `properties` a document
-    # has. The Library page names the eleven fields its rows render and drops the 24 kB of
-    # content_preview.
+    # has and its living-document fields (`text_owner`, `marks`, `tracks_code_in`,
+    # `steward`, `responsible`) unless null or an empty list. The Library page names the
+    # eleven fields its rows render and drops the 24 kB of content_preview.
     fields: list[str] | None = None
+
+    # Living documents
+
+    # Only documents with an open mark: a section whose described code changed, moved or
+    # went, or a source it was built from changed. Default off.
+    stale: bool = False
+    # With `stale`: the stale sections of this repository (its id, owner/name or a code
+    # namespace), in its trunk code namespace and every namespace you can read, in place of
+    # `namespace` and `namespaces`; an unknown repository lists nothing. '' for no
+    # repository filter.
+    repo: str = Field(default="", max_length=256)
+    # Only documents you are responsible for, as stewardship.list's `mine` means it.
+    # Default off.
+    mine: bool = False
+    # Only documents holding text their original hid (white text, hidden runs, invisible PDF
+    # text): the Library's Holds hidden text. Not with `delimiter`. Default off.
+    holds_hidden_text: bool = False
+    # Only DOCX, HTML and PDF documents whose latest extraction did not check for hidden
+    # text (loom docs recheck-hidden reads it). Not with `delimiter`. Default off.
+    hidden_not_checked: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
 
 
 class _KnowledgeListEntry(ProjectedRow):
@@ -1095,6 +1325,34 @@ class _KnowledgeListEntry(ProjectedRow):
     # None.
     properties: dict[str, str] | None = None
 
+    # Living documents
+
+    # Where the document's text is changed.
+    text_owner: TextOwner | None = None
+    # The document's open marks, the document level first, then by section order.
+    marks: list[MarkOut] = Field(default_factory=list)
+    # The repositories (ids) whose code the document's sections track.
+    tracks_code_in: list[str] = Field(default_factory=list)
+    # With `stale` or `mine`: the document's steward and the account that should act, as
+    # stewardship.list names them, '' for nobody; null on another list, and on a stale
+    # list when its namespace's items could not be read (`stewards_unread` in the
+    # degradation notes).
+    steward: str | None = None
+    responsible: str | None = None
+    # Hidden text
+    # Whether the latest extraction checked the text for passages the original hid; null
+    # for text no extraction checks (written to Loom, mirrored Markdown).
+    hidden_checked: bool | None = None
+    # The text holds a passage the original hid (a detected reason).
+    holds_hidden_text: bool = False
+    # A hidden passage arrived since a person last chose which ones agents read.
+    hidden_new_since_review: bool = False
+    # The person who last chose which hidden passages agents read; '' for nobody.
+    hidden_reviewed_by: str = ""
+    # The live document that replaces this one, as you may know of it; null when none
+    # does.
+    replaced_by: ReplacedByOut | None = None
+
 
 class DirectoryPrefix(BaseModel):
     """One next path segment of a folder listing."""
@@ -1109,15 +1367,28 @@ class DirectoryPrefix(BaseModel):
 
 
 class KnowledgeListOutput(BaseModel):
-    # Documents, newest first by the request's `order`: by `ingested_at`, or with
-    # `order: "recent"` by the date `since` compares. With `delimiter`: the documents
-    # directly under `uri_prefix`, in path order (namespace, then address).
+    # Documents in the request's `order`: newest first by `ingested_at`, or with
+    # `order: "recent"` by the date `since` compares; with `order: "stale_since"`, the
+    # oldest open mark first, and documents whose marks all sort last after the others.
+    # With `delimiter`: the documents directly under `uri_prefix`, in path order
+    # (namespace, then address).
     rows: list[_KnowledgeListEntry]
     # With `delimiter`: each next path segment under `uri_prefix`, in path order; empty
     # otherwise.
     prefixes: list[DirectoryPrefix] = Field(default_factory=list)
-    # Pass as `cursor` for the next page; None when this is the last page.
+    # Pass as `cursor` for the next page; None when this is the last page. A
+    # `stale_since` page can hold fewer rows than `limit` while a cursor follows: a
+    # marked document with no live row is left out.
     next_cursor: str | None = None
+
+    # Living documents
+
+    # The check state of each repository the rows' marks and anchors name and, with
+    # `stale`, of each one the namespaces' documents describe that you can read, or of
+    # `repo`: answered with no rows too, so an empty list never reads as nothing stale.
+    checked: list[CheckStateOut] = Field(default_factory=list)
+    # With `mine`, when nothing listed is yours to act on: why; '' otherwise.
+    mine_note: str = ""
 
 
 class KnowledgeDeleteInput(BaseModel):
@@ -1228,10 +1499,12 @@ class KnowledgeRestoreOutput(BaseModel):
 
 
 class KnowledgeUpdateMetadataInput(BaseModel):
-    """Edit doc-level metadata (title, description, tags). Leaves chunk
-    embeddings and stored context alone unless reindex=True. To change content, use
-    knowledge.upsert; to rename the URI, delete + re-add — source_uri is
-    the stable identifier the agent cites and isn't editable.
+    """Edit doc-level metadata (title, description, tags, automatic anchors, content checks,
+    the documents it replaces), or confirm that a stale section still holds after its code
+    changed (`confirm`). Leaves chunk embeddings and stored context alone unless
+    reindex=True. To change content, use knowledge.upsert; to rename the URI, write the
+    document at the new address with `replaces` naming the old one, then delete the old
+    one: source_uri is the stable identifier the agent cites and isn't editable.
     """
 
     org: str
@@ -1245,6 +1518,16 @@ class KnowledgeUpdateMetadataInput(BaseModel):
     description: str | None = None
     # New tag list, replacing the old one; None leaves it unchanged, `[]` clears it.
     tags: list[str] | None = None
+    # Whether names this document writes as code become anchors where its repository and
+    # namespace allow them; false turns them off for this document until set true again,
+    # through every later write and sync. None leaves it unchanged.
+    auto_anchors: bool | None = None
+    # Set the documents this one replaces without changing its text (the forms and limit
+    # of knowledge.upsert's `replaces`); None leaves them unchanged.
+    replaces: list[ReplacesEntry] | None = Field(default=None, max_length=REPLACES_MAX)
+    # False keeps this document out of the content checks (near-duplicate sections, size
+    # budgets) across writes, mirror passes and syncs; true puts it back; None leaves it.
+    check: bool | None = None
     # When True, rewrite every chunk with the new title + description in its
     # context (re-embedded, re-scored by the lexical leg), routed through the upsert
     # flow for identical supersession semantics (same content, fresh chunks). It runs
@@ -1257,10 +1540,32 @@ class KnowledgeUpdateMetadataInput(BaseModel):
     # not number it). None (the default) edits whatever is live.
     expected_revision: int | None = Field(default=None, ge=0, le=REVISION_MAX)
 
+    # --- living documents: confirm ---
+
+    # Close the stale mark of each listed section after you read its change; each entry
+    # names the commit you read. All or nothing: when the code changed again since one
+    # entry's commit, nothing of the call is written.
+    confirm: list[ConfirmIn] | None = Field(default=None, max_length=50)
+    # Why the sections still hold; required from an agent when `confirm` is sent.
+    note: str = Field(default="", max_length=500)
+    # The client the person confirms through; over MCP the channel recorded is `mcp`.
+    client_channel: ClientChannelIn = Field(default="http", json_schema_extra=MCP_HIDDEN)
+
+    # --- hidden text ---
+
+    # Hidden passages every reader is served, still labelled: passage hashes from
+    # knowledge.get include_hidden's hidden_passages, or "all_current" for every passage
+    # the document holds now; [] serves none again. A person only, never over MCP. None
+    # leaves it.
+    hidden_visible: list[str] | Literal["all_current"] | None = Field(
+        default=None, json_schema_extra=MCP_HIDDEN
+    )
+
 
 class KnowledgeUpdateMetadataOutput(_DocumentWriteAnswer):
-    # True when the title, description or tags changed; a reindex's rewrite shows in
-    # chunks_reindexed.
+    # True when the title, description, tags, automatic-anchor switch, content-check
+    # switch, the documents it replaces or the hidden passages served changed; a reindex's
+    # rewrite shows in chunks_reindexed.
     updated: bool
     # Echo the post-update state so the client doesn't need to refetch.
     title: str = ""
@@ -1268,8 +1573,24 @@ class KnowledgeUpdateMetadataOutput(_DocumentWriteAnswer):
     description: str = ""
     # The document's tags after the call.
     tags: list[str] = Field(default_factory=list)
+    # The document's automatic-anchor switch after the call.
+    auto_anchors: bool = True
+    # The document's content-check switch after the call: false keeps it out of the
+    # content checks.
+    check: bool = True
     # Count of chunks re-embedded when reindex=True; 0 otherwise.
     chunks_reindexed: int = 0
+    # One result per `confirm` entry, in the order sent. A confirm that closes a mark
+    # answers `updated` and lists it in `marks_cleared`; when an entry's section's code
+    # changed again since its commit, the outcome is `conflict` and nothing of the call
+    # is stored. A confirm reads the open marks too, so a call whose anchoring did not
+    # run lists in `marks_open` the marks as the confirm left them.
+    confirm_results: list[ConfirmResultOut] = Field(default_factory=list)
+    # On a confirm conflict: which section changed again and what to read before
+    # confirming it; '' otherwise.
+    note: str = ""
+    # The hidden passages served after the call, when it set `hidden_visible`; else null.
+    hidden_visible: list[str] | None = None
 
 
 class KnowledgeBulkDeleteInput(BaseModel):
@@ -1407,8 +1728,9 @@ class KnowledgeIngestInput(BaseModel):
 
     org: str
     namespace: str
-    # The `upload_id` POST /v1/knowledge.upload returned for the file.
-    upload_id: str
+    # The `upload_id` POST /v1/knowledge.upload returned for the file; '' with
+    # `recheck_hidden`.
+    upload_id: str = ""
     # The document's stable identifier in the namespace; a later ingest of the same
     # source_uri publishes its next revision.
     source_uri: str
@@ -1440,6 +1762,10 @@ class KnowledgeIngestInput(BaseModel):
     session_id: str = Field(default="", max_length=256)
     # `derived`, `external` or `imported` when the content is not the writer's own.
     source_class: str | None = None
+    # Re-extract this live document from its stored original to check it for hidden text, in
+    # place of an upload: nothing is published when the extracted text differs from the live
+    # revision (the job fails `text_changed`). Writer role; for loom docs recheck-hidden.
+    recheck_hidden: bool = Field(default=False, json_schema_extra=MCP_HIDDEN)
 
 
 class KnowledgeIngestOutput(BaseModel):

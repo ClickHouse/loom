@@ -280,7 +280,7 @@ async def _exact(input: KnowledgeGetInput, head: DocumentRow, asked: _Asked) -> 
         input.namespace, input.source_uri, revision=head.revision, doc_version=head.version
     )
     found = _Found(level="exact", reason=None, todays=list(_TODAYS_EXACT))
-    return _get_output(head, input.source_uri).model_copy(
+    return _get_output(head, input.source_uri, include_hidden=input.include_hidden).model_copy(
         update={
             "as_recorded": "exact",
             "doc_version": head.version,
@@ -294,6 +294,7 @@ async def _exact(input: KnowledgeGetInput, head: DocumentRow, asked: _Asked) -> 
 
 
 async def _get_at(input: KnowledgeGetInput, asked: _Asked) -> KnowledgeGetOutput:
+    # served: hidden_text.served
     org, ns, uri = input.org, input.namespace, input.source_uri
     # A withheld copy is not read: it answers as an address that holds nothing.
     head = (
@@ -323,6 +324,7 @@ async def _get_at(input: KnowledgeGetInput, asked: _Asked) -> KnowledgeGetOutput
 
 
 async def _get_revision(input: KnowledgeGetInput, revision: int) -> KnowledgeGetOutput:
+    # served: hidden_text.served
     org, ns, uri = input.org, input.namespace, input.source_uri
     head = (
         None  # a withheld copy, as in `_get_at`
@@ -374,8 +376,14 @@ async def _identified(
                 section_path=list(meta.section_path),
                 doc_version=int(r["doc_version"]),
                 revision=meta.revision,
+                hidden=str(r["hidden_reason"] or ""),
             )
         )
+    # Passages the original hid are left out unless a person asked for them, and counted.
+    shown = [
+        p for p, r in zip(passages, rows, strict=True) if input.include_hidden or not r["hidden"]
+    ]
+    omitted = len(passages) - len(shown)
     newest = max(passages, key=lambda p: p.doc_version)
     retired = (await store.retirements(org, ns, [uri], [newest.doc_version])).get(
         (uri, newest.doc_version)
@@ -407,7 +415,8 @@ async def _identified(
         doc_id=head.doc_id,
         revision=newest.revision,
         as_recorded="identified",
-        passages=passages,
+        passages=shown,
+        hidden_omitted=omitted,
         doc_version=newest.doc_version,
         recorded_at=bound_time(newest.doc_version),
         since=since,
@@ -448,6 +457,7 @@ async def passages_as_served(
 
     Under the Postgres authority the read starts once ClickHouse holds what the
     namespace committed, or answers 503 PROJECTION_BEHIND."""
+    # served: hidden_text.served
     uris = await copy_freshness.served(org, namespace, list(named))
     passages = [(uri, v, idx) for uri in uris for v, idx in named[uri] if idx >= 0]
     wholes = [(uri, v) for uri in uris for v, idx in named[uri] if idx < 0]
@@ -595,6 +605,7 @@ def _query_at(
         tokens=words if input.search_mode != "semantic" else [],
         keys=query_keys(input.query) if input.search_mode == "hybrid" else [],
         record_ns=asked.k,
+        include_hidden=input.include_hidden,
     )
 
 
@@ -603,7 +614,8 @@ async def _ranked_at(input: KnowledgeSearchInput, query: search.HybridSearchQuer
     from server.knowledge.app.search_legs import collect
 
     legs = await collect(query, input.search_mode, lexical_weight=input.lexical_weight)
-    return legs.ranked()
+    hits, _ = await legs.read(await legs.ranked())
+    return hits
 
 
 async def _left_out(

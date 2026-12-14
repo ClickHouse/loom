@@ -37,7 +37,7 @@ from server.knowledge.api.models_citations import (
     KnowledgeCitationsCheckOutput,
 )
 from server.knowledge.api.models_query import MAX_LIST_BYTES, sent_bytes
-from server.knowledge.app import copy_freshness
+from server.knowledge.app import copy_freshness, hidden_reads
 from server.knowledge.app.document_reads import document_heads
 from server.knowledge.domain import citation_pointer
 from server.knowledge.domain.citations import (
@@ -304,7 +304,10 @@ async def _compared(
     """One text read per namespace, under the consistency of the identifier read, then
     the verdicts on the row that carried the text. A write since the identifier read can
     have replaced a document with a larger one, so both text budgets are held again on
-    the bytes that were read."""
+    the bytes that were read. Quotes are compared with, and passages cut from, the text
+    without the passages the original hid (`hidden_text.served`): a quote inside one is
+    not found."""
+    # served: hidden_text.served
     left = MAX_TEXT_BYTES
     for ns, documents in chosen.items():
         # Asked again: a source may pass the bound between the two reads.
@@ -325,8 +328,14 @@ async def _compared(
                 left -= size
                 # One document at a time, off the loop: the compared form and a search
                 # of a marked text hold the interpreter.
+                text = hidden_reads.served(
+                    row.content,
+                    row.hidden_json,
+                    row.hidden_visible,
+                    op="knowledge.citations.check",
+                ).text
                 compared = await asyncio.to_thread(
-                    _verdicts, document.citing, row.content, row.revision, passages
+                    _verdicts, document.citing, text, row.revision, passages
                 )
                 for answer in compared.values():
                     if answer.verdict == "found":

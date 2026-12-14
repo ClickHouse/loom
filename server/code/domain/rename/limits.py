@@ -8,7 +8,9 @@ MAX_EDIT_FILES = 200  # not a setting: past it, capped; a partial rename does no
 MAX_EDITS = 2_000  # not a setting: past it, capped; a partial rename does not compile
 MAX_GREP_PATHS = 2_000  # not a setting: the mirror grep's path cap; past it, candidates_capped
 MAX_CANDIDATE_FILES = 600  # not a setting: past it, candidates_capped; 600 fill the parse window
-MAX_READ_BYTES = 32 * 2**20  # not a setting: blob bytes one build reads; past it, bytes_capped
+# Code candidates past it are bytes_capped; text and notebooks past what they leave are unread.
+MAX_READ_BYTES = 32 * 2**20  # not a setting: blob bytes one build reads, its manifests aside
+MAX_MANIFEST_BYTES = 4 * 2**20  # not a setting: manifest bytes one build reads for import roots
 MAX_UNRESOLVED = 200  # not a setting: page 1 lists all unresolved sites; past it, unresolved_capped
 MAX_MENTIONS = 200  # not a setting: mentions a plan keeps; mentions_count holds the rest
 MAX_MENTION_FILES = 200  # not a setting: past it, mentions_capped; mentions never block a plan
@@ -17,8 +19,13 @@ MAX_EDGE_ROWS = 20_000  # not a setting: edge rows one build reads; at it, edges
 MAX_RECEIVER_ROOTS = 64  # not a setting: each adds a scan per file; past it, receivers are unknown
 MAX_FAMILY = 200  # not a setting: bounds the inherits-edge read of each hierarchy level
 FAMILY_DEPTH = 3  # inherits edges followed from the owner
-MAX_FOLLOW = 50  # not a setting: each is one more read and parse; past it, unbound_import
-MODULE_ROUNDS = 4  # rounds of the module-set fixpoint
+# Files one plan reads beyond its candidates: those its module sets import through, and a
+# member target's subclass files, read for their bases. Past it, an import through one is
+# unbound_import and a subclass's bases are unknown.
+MAX_FOLLOW = 50  # not a setting: each is one more blob read and parse of one build
+# Rounds of reading the files module sets follow and planning again, each a blob read and
+# an include-edge read in the build deadline; module_set's own loop runs to its fixpoint.
+MODULE_ROUNDS = 4
 MAX_CANDIDATES = 20  # not a setting: bounds one ambiguous reply; a caller picks one symbol_id
 MAX_CONFLICTS = 20  # not a setting: one conflict refuses the plan; more only lengthen the reply
 PAGE_TOKENS = 8_000  # diff tokens one page carries

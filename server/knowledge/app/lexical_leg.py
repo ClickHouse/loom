@@ -18,14 +18,24 @@ Two statements rank, and a namespace takes one of them (`bm25.postings_namespace
   (`store.lexical.ranked`).
 
 Both score a chunk by the same expression over the same counts and length, so a request
-that reads namespaces of both kinds merges the two pages in the leg's order."""
+that reads namespaces of both kinds merges the two pages in the leg's order.
+
+A fused search (`q.rows_after_fusion`) takes the leg's order and no row: the hits are
+keys and scores, and the only vectors read are those of hits that share a score, whose
+distances order them. The rows of the hits the fused page keeps are read afterwards
+(`read`).
+
+The exact-key leg takes the same three steps over its own statements (`keys_page`): it
+ranks by how many of the query's keys a chunk holds, and its page is cut by the same
+rule."""
 
 from __future__ import annotations
 
 import asyncio
 import contextvars
 import dataclasses
-from collections.abc import Awaitable, Callable, Iterator
+from collections import Counter
+from collections.abc import Awaitable, Callable, Iterator, Sequence
 from contextlib import contextmanager
 from dataclasses import dataclass, field
 from typing import Any
@@ -50,6 +60,14 @@ _FIELDS = (
     source_candidates.HIT_FIELDS + ", cosineDistance(embedding, {q:Array(Float32)}) AS distance"
 )
 
+# What the exact-key leg's row read returns: the query's keys the chunk holds too.
+_KEY_FIELDS = f"{_FIELDS}, {lexical.KEYS_MATCHED} AS matched"
+
+# What the read of a tie group's distances returns beside the keys: no text.
+_DISTANCE = "cosineDistance(embedding, {q:Array(Float32)}) AS distance"
+# The distance of a hit ranked without its row, until a tie or the page needs the exact one.
+_UNREAD_DISTANCE = float("inf")
+
 # A ranked chunk of the postings: its version id and its position in the version.
 _Id = tuple[int, int]
 
@@ -61,7 +79,7 @@ class LexicalPage:
     # the compact-code read's short list: exact when the group fits in it.
     shortlisted: bool = False
     # What ranked the page's namespaces: `postings`, `text` or both, in that order; none
-    # when no ranking statement ran.
+    # when no ranking statement ran. `keys` for the exact-key leg's page.
     methods: tuple[str, ...] = ()
 
 
@@ -72,13 +90,18 @@ class Report:
     that fetches a deeper page serves that page alone."""
 
     pages: dict[tuple[str, ...], LexicalPage] = field(default_factory=dict)
+    # The pages the exact-key legs returned, kept the same way.
+    key_pages: dict[tuple[str, ...], LexicalPage] = field(default_factory=dict)
 
     def lexical_methods(self) -> list[str]:
         return sorted({method for page in self.pages.values() for method in page.methods})
 
     def tie_shortlisted_legs(self) -> list[str]:
         """The legs whose tie group at the page's cut was ordered through the short list."""
-        return ["lexical"] if any(page.shortlisted for page in self.pages.values()) else []
+        legs = {"lexical": self.pages, "keys": self.key_pages}
+        return [
+            leg for leg, pages in legs.items() if any(page.shortlisted for page in pages.values())
+        ]
 
 
 _report: contextvars.ContextVar[Report | None] = contextvars.ContextVar(
@@ -124,7 +147,11 @@ async def rank(q: search.HybridSearchQuery, *, ch: search._CHClient | None = Non
     their text; with both kinds, each gives its page and the two merge in the leg's
     order. A search at a past record time ranks from text alone: the postings name the
     versions retired now. The page says what ranked it (`methods`) and, inside
-    `reporting()`, is recorded for the answer."""
+    `reporting()`, is recorded for the answer.
+
+    With `q.rows_after_fusion` the page is in the same order and no row is read: each
+    hit is its key and score (`ChunkHit.unread`), and a hit that shares its score with
+    another carries the exact distance that orders the two (`_tie_ordered`)."""
     if not q.tokens or not q.idfs or len(q.idfs) != len(q.tokens) or q.avgdl <= 0:
         return LexicalPage([])
     scored = [
@@ -148,15 +175,23 @@ async def rank(q: search.HybridSearchQuery, *, ch: search._CHClient | None = Non
     _count_ranked("postings", len(from_postings))
     _count_ranked("text", len(from_text))
     if not from_postings:
-        page = await _text_page(q, ch)
+        parts = [await _text_page(q, ch)]
     elif not from_text:
-        page = await _postings_page(q, ch)
+        parts = [await _postings_page(q, ch)]
     else:
-        parts = await asyncio.gather(
-            _postings_page(dataclasses.replace(q, namespaces=from_postings), ch),
-            _text_page(dataclasses.replace(q, namespaces=from_text), ch),
+        parts = list(
+            await asyncio.gather(
+                _postings_page(dataclasses.replace(q, namespaces=from_postings), ch),
+                _text_page(dataclasses.replace(q, namespaces=from_text), ch),
+            )
         )
-        hits = sorted([hit for part in parts for hit in part.hits], key=_order)[: q.top_k]
+    if len(parts) == 1 and not q.rows_after_fusion:
+        (page,) = parts
+    else:
+        hits = [hit for part in parts for hit in part.hits]
+        if q.rows_after_fusion:
+            hits = await _tie_ordered(q, ch, hits)
+        hits = sorted(hits, key=_order)[: q.top_k]
         page = LexicalPage(
             hits,
             shortlisted=any(_group_served(part, hits) for part in parts),
@@ -175,8 +210,121 @@ def _group_served(part: LexicalPage, served: list[search.ChunkHit]) -> bool:
     if not part.shortlisted or not part.hits:
         return False
     tied = part.hits[-1].lexical_score
-    group = {id(hit) for hit in part.hits if hit.lexical_score == tied}
-    return any(id(hit) in group for hit in served)
+    group = {search.key_of(hit) for hit in part.hits if hit.lexical_score == tied}
+    return any(search.key_of(hit) in group for hit in served)
+
+
+async def _tie_ordered(
+    q: search.HybridSearchQuery, ch: search._CHClient, hits: list[search.ChunkHit]
+) -> list[search.ChunkHit]:
+    """`hits` ranked without rows, each one that shares its score with another carrying
+    its exact distance, which orders the two: one read of the distances alone, at the
+    keys of those hits that have none yet. A hit of such a group whose row the scope no
+    longer holds is left out. A hit whose score no other has is ordered by the score
+    and reads nothing, and so does one the group statement gave its distance (`_page`)."""
+    shared = Counter(hit.lexical_score for hit in hits)
+    tied = {
+        search.key_of(hit)
+        for hit in hits
+        if shared[hit.lexical_score] > 1 and hit.distance == _UNREAD_DISTANCE
+    }
+    if not tied:
+        return hits
+    near = await distances(q, [hit for hit in hits if search.key_of(hit) in tied], ch=ch)
+    ordered = []
+    for hit in hits:
+        if (key := search.key_of(hit)) not in tied:
+            ordered.append(hit)
+        elif (distance := near.get(key)) is not None:
+            ordered.append(dataclasses.replace(hit, distance=distance))
+    return ordered
+
+
+async def distances(
+    q: search.HybridSearchQuery,
+    hits: Sequence[search.ChunkHit],
+    *,
+    ch: search._CHClient | None = None,
+) -> dict[source_candidates.VersionKey, float]:
+    """The exact distance of each of `hits` whose row the request's scope holds
+    (`search._where`), read at the hits' keys: the vector is read and no text."""
+    ch = ch or _default_client()
+    where, common = await search._where(q, ch)
+    rows = await _rows(ch, [search.key_of(hit) for hit in hits], where, common, _DISTANCE)
+    return {key: float(row["distance"]) for key, row in rows.items()}
+
+
+async def read(
+    q: search.HybridSearchQuery,
+    hits: Sequence[search.ChunkHit],
+    *,
+    ch: search._CHClient | None = None,
+) -> dict[source_candidates.VersionKey, search.ChunkHit]:
+    """Each of `hits`, ranked without its row, as the hit its row makes: the hit columns
+    and the exact distance at its key under the request's scope (`search._where`), with
+    the scores the hit has. A hit whose row the scope does not hold (a chunk retired
+    since the ranking) has no entry, and no other version stands in. A hit that a tie
+    gave its distance keeps it: its vector is not read a second time. The rows of the
+    hits without a distance and the text of the others are two statements, sent at once."""
+    ch = ch or _default_client()
+    where, common = await search._where(q, ch)
+    near = {search.key_of(hit): hit.distance for hit in hits if hit.distance != _UNREAD_DISTANCE}
+    lacking = [key for hit in hits if (key := search.key_of(hit)) not in near]
+    rows, text = await asyncio.gather(
+        _rows(ch, lacking, where, common),
+        _rows(ch, list(near), where, common, source_candidates.HIT_FIELDS),
+    )
+    rows |= {key: {**row, "distance": near[key]} for key, row in text.items()}
+    return {
+        key: dataclasses.replace(_hit(key, rows[key], hit.lexical_score), score=hit.score)
+        for hit in hits
+        if (key := search.key_of(hit)) in rows
+    }
+
+
+async def keys_page(
+    q: search.HybridSearchQuery, *, ch: search._CHClient | None = None
+) -> LexicalPage:
+    """The exact-key leg's page: the `q.top_k` best chunks by `(keys matched DESC,
+    distance ASC, key)` among those whose `keys` hold one of `q.keys`. One ranking
+    statement, which reads no vector and no text (`lexical.keys_ranked`), and one row
+    read when the cut splits no tie group; a group that runs past the ranked rows adds
+    one statement that orders it by distance (`lexical.keys_tie_group`). Every hit
+    carries its row, its exact distance and the query's keys it holds. Inside
+    `reporting()` the page is recorded for the answer."""
+    ch = ch or _default_client()
+    where, common = await search._where(q, ch)
+    named = {**common, "query_keys": list(q.keys)}
+    top_k = int(q.top_k)
+    window = _PAGES_RANKED * top_k
+    ranking = await lexical.keys_ranked(ch, where, named, window=window)
+    plan = ranked_page.plan([int(r["matched_n"]) for r in ranking], top_k=top_k, window=window)
+    _count_keys(plan.resolution)
+
+    async def group() -> list[dict[str, Any]]:
+        return await lexical.keys_tie_group(
+            ch, where, named, matched_n=plan.bits, places=plan.places, page_rows=top_k
+        )
+
+    page = await _page(
+        ch,
+        plan,
+        method="keys",
+        head=[_key(r) for r in ranking[: plan.head]],
+        tied=[_key(r) for r in ranking[plan.start : plan.end]],
+        scores={_key(r): float(r["matched_n"]) for r in ranking},
+        group_score=float(plan.bits),
+        group=group,
+        rows={},
+        scope=(where, named),
+        unread=False,
+        fields=_KEY_FIELDS,
+        hit=_key_hit,
+    )
+    report = _report.get()
+    if report is not None:
+        report.key_pages[tuple(q.namespaces)] = page
+    return page
 
 
 async def _text_page(q: search.HybridSearchQuery, ch: search._CHClient) -> LexicalPage:
@@ -189,6 +337,7 @@ async def _text_page(q: search.HybridSearchQuery, ch: search._CHClient) -> Lexic
     the best of its scores, and the row read returns one row of it. The group
     statement returns rows, so a key repeated among a group's nearest rows fills its
     places once and the page is shorter by the repeats."""
+    # served: hidden_text.served
     where, common = await search._where(q, ch)
     scored = {
         **common,
@@ -204,6 +353,7 @@ async def _text_page(q: search.HybridSearchQuery, ch: search._CHClient) -> Lexic
     _count(plan.resolution)
 
     async def group() -> list[dict[str, Any]]:
+        # served: hidden_text.served
         return await lexical.tie_group(ch, where, scored, bits=plan.bits, places=plan.places)
 
     return await _page(
@@ -219,6 +369,7 @@ async def _text_page(q: search.HybridSearchQuery, ch: search._CHClient) -> Lexic
         group=group,
         rows={},
         scope=(where, common),
+        unread=q.rows_after_fusion,
     )
 
 
@@ -257,6 +408,7 @@ class _Postings:
             tokens=len(self.q.tokens),
             window=self.window,
             shared_only=self.q.shared_only,
+            include_hidden=self.q.include_hidden,
             key_set=self.where if self.narrowed else (),
             after=self.after,
         )
@@ -274,7 +426,9 @@ class _Postings:
         found = await chunk_terms.keys(self.ch, self.q.org, self.q.namespaces, ids)
         # An id with no chunk row is asked once.
         self.keys |= dict.fromkeys(ids, ("", "", 0, 0)) | found
-        self.rows |= await _rows(self.ch, list(found.values()), self.where, self.common)
+        # A fused search asks which keys the scope holds: no text and no vector of them.
+        fields = "" if self.q.rows_after_fusion else _FIELDS
+        self.rows |= await _rows(self.ch, list(found.values()), self.where, self.common, fields)
 
     def live(self, ranked: dict[str, Any]) -> bool:
         """Whether the request's scope holds the row of a ranked id that was read."""
@@ -289,9 +443,9 @@ def _id(ranked: dict[str, Any]) -> _Id:
 
 
 async def _narrowed(q: search.HybridSearchQuery, ch: search._CHClient) -> bool:
-    """Whether the request's WHERE over loom.chunks holds a term beside its scope's and
-    `shared_only`'s, which the postings carry: a filter of the request, whichever
-    `search._filters` renders, or the copies of a source that are withheld."""
+    """Whether the request's WHERE over loom.chunks holds a term beside its scope's,
+    `shared_only`'s and `hidden = 0`, which the postings carry: a filter of the request,
+    whichever `search._filters` renders, or the copies of a source that are withheld."""
     filters, _ = search._filters(dataclasses.replace(q, shared_only=False))
     if filters:
         return True
@@ -334,6 +488,7 @@ async def _postings_page(q: search.HybridSearchQuery, ch: search._CHClient) -> L
             bits=plan.bits,
             places=plan.places,
             shared_only=q.shared_only,
+            include_hidden=q.include_hidden,
         )
 
     ranked = await reads.next()
@@ -378,6 +533,7 @@ async def _postings_page(q: search.HybridSearchQuery, ch: search._CHClient) -> L
         group=tie_group,
         rows=reads.rows,
         scope=(where, common),
+        unread=q.rows_after_fusion,
     )
 
 
@@ -393,24 +549,52 @@ async def _page(
     group: Callable[[], Awaitable[list[dict[str, Any]]]],
     rows: dict[source_candidates.VersionKey, dict[str, Any]],
     scope: tuple[list[str], dict[str, Any]],
+    unread: bool,
+    fields: str = _FIELDS,
+    hit: Callable[[source_candidates.VersionKey, dict[str, Any], float], search.ChunkHit]
+    | None = None,
 ) -> LexicalPage:
     """The hits of a page `method` ranked: the keys of `head`, and the tie group's places
     filled from `tied` (the group's ranked keys) by exact distance, or from the rows
     the `group` statement returns when the group ran past the ranked keys. `rows` are
-    the rows already read; the others are read at their keys under `scope`."""
+    the rows already read; the others are read at their keys under `scope`, each with
+    `fields`, and `hit` makes a row the leg's hit (the lexical leg's unless named). The
+    page is in the order `(score DESC, distance ASC, key)`, by the scores of `scores`.
+
+    `unread` reads none: the hits are the keys of `head` and of the whole tie group with
+    their scores, and the caller, which reads the distances of the hits that share a
+    score, cuts the page (`rank`). A key the `group` statement returned at the group's
+    score carries the distance that statement computed."""
+    near: dict[source_candidates.VersionKey, float] = {}
     if plan.resolution == "shortlist":
-        tied = [_key(r) for r in await group()]
+        nearest = await group()
+        tied = [_key(r) for r in nearest]
         scores = dict.fromkeys(tied, group_score) | scores
+        # Nearest first: a key repeated among the rows keeps its nearest row's distance.
+        near = {
+            key: float(r["distance"])
+            for r in reversed(nearest)
+            if scores[key := _key(r)] == group_score
+        }
+    if unread:
+        return LexicalPage(
+            [
+                _unread_hit(key, scores[key], near.get(key, _UNREAD_DISTANCE))
+                for key in dict.fromkeys([*head, *tied])
+            ],
+            shortlisted=plan.resolution == "shortlist",
+            methods=(method,),
+        )
     wanted = [key for key in dict.fromkeys([*head, *tied]) if key not in rows]
-    rows = rows | await _rows(ch, wanted, *scope)
+    rows = rows | await _rows(ch, wanted, *scope, fields)
     if plan.resolution == "rows":
         # The whole group was read: its nearest rows fill its places.
         distances = [(float(rows[key]["distance"]), key) for key in tied if key in rows]
         tied = ranked_page.nearest(distances, plan.places)
-    hits = [
-        _hit(key, rows[key], scores[key]) for key in dict.fromkeys([*head, *tied]) if key in rows
-    ]
-    hits.sort(key=_order)
+    kept = [key for key in dict.fromkeys([*head, *tied]) if key in rows]
+    kept.sort(key=lambda key: (-scores[key], float(rows[key]["distance"]), key))
+    make = hit or _hit
+    hits = [make(key, rows[key], scores[key]) for key in kept]
     return LexicalPage(hits, shortlisted=plan.resolution == "shortlist", methods=(method,))
 
 
@@ -419,16 +603,38 @@ async def _rows(
     keys: list[source_candidates.VersionKey],
     where: list[str],
     common: dict[str, Any],
+    fields: str = _FIELDS,
 ) -> dict[source_candidates.VersionKey, dict[str, Any]]:
-    """The hit columns and the exact distance of each of `keys` the leg's scope still
-    holds, 64 keys a statement."""
-    params = {name: value for name, value in common.items() if name != "top_k"}
+    """`fields` of each of `keys` the leg's scope still holds, 64 keys a statement: the
+    hit columns and the exact distance unless the caller names others. The query's
+    vector is sent only with a read that names it."""
+    unnamed = ("top_k",) if "{q:" in fields else ("top_k", "q")
+    params = {name: value for name, value in common.items() if name not in unnamed}
     rows: dict[source_candidates.VersionKey, dict[str, Any]] = {}
     for at in range(0, len(keys), 64):
         batch = keys[at : at + 64]
-        for row in await source_candidates.chunks_at(batch, _FIELDS, where, params, ch=ch):
+        for row in await source_candidates.chunks_at(batch, fields, where, params, ch=ch):
             rows.setdefault(_key(row), row)
     return rows
+
+
+def _unread_hit(
+    key: source_candidates.VersionKey, score: float, distance: float
+) -> search.ChunkHit:
+    """A ranked key as a hit without its row, at `distance`: `_UNREAD_DISTANCE` when no
+    statement has computed it."""
+    return search.ChunkHit(
+        namespace=key[0],
+        source_uri=key[1],
+        chunk_idx=key[2],
+        doc_version=key[3],
+        content="",
+        tags=[],
+        distance=distance,
+        lexical_score=score,
+        score=score,
+        unread=True,
+    )
 
 
 def _hit(key: source_candidates.VersionKey, row: dict[str, Any], score: float) -> search.ChunkHit:
@@ -441,7 +647,7 @@ def _hit(key: source_candidates.VersionKey, row: dict[str, Any], score: float) -
         context=row["context"],
         tags=list(row["tags"] or []),
         distance=float(row["distance"]),
-        **search._structure(row.get("chunk_metadata")),
+        **search._structure(row),
         lexical_score=score,
         ingested_at=row.get("ingested_at"),
         score=score,
@@ -449,9 +655,22 @@ def _hit(key: source_candidates.VersionKey, row: dict[str, Any], score: float) -
     )
 
 
+def _key_hit(
+    key: source_candidates.VersionKey, row: dict[str, Any], matched_n: float
+) -> search.ChunkHit:
+    """A hit of the exact-key leg: the vector leg's hit of the row, scored by its
+    distance, with the query's keys the chunk holds."""
+    return dataclasses.replace(
+        search.vector_hit(row, float(row["distance"])),
+        keys_matched=tuple(str(k) for k in row.get("matched") or []),
+    )
+
+
 _COUNTERS: dict[str, Any] = {}
 _DESCRIPTIONS = {
     "lexical_tie_group": "Ranked lexical pages of knowledge.search, by how the tie "
+    "group at the page's cut was ordered (none|rows|shortlist)",
+    "keys_tie_group": "Ranked exact-key pages of knowledge.search, by how the tie "
     "group at the page's cut was ordered (none|rows|shortlist)",
     "lexical_rank": "Namespaces the lexical leg of knowledge.search ranked, by what "
     "ranked them (postings|text)",
@@ -478,6 +697,12 @@ def _count(resolution: ranked_page.Resolution) -> None:
     """One `loom.knowledge.lexical_tie_group` count for a ranked page, by how the tie
     group at its cut was ordered."""
     _add("lexical_tie_group", 1, {"resolution": resolution})
+
+
+def _count_keys(resolution: ranked_page.Resolution) -> None:
+    """One `loom.knowledge.keys_tie_group` count for a ranked exact-key page, by how
+    the tie group at its cut was ordered."""
+    _add("keys_tie_group", 1, {"resolution": resolution})
 
 
 def _count_ranked(method: str, namespaces: int) -> None:

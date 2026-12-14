@@ -90,7 +90,9 @@ def _pg_tables() -> dict[str, list[str]]:
     out: dict[str, list[str]] = {}
     for f in sorted(PG_MIGRATIONS_DIR.glob("*.sql")):
         for name, body in re.findall(
-            r"CREATE TABLE IF NOT EXISTS (loom\.\w+) \((.*?)\n\)[^;\n]*;", f.read_text(), re.S
+            r"CREATE (?:UNLOGGED )?TABLE IF NOT EXISTS (loom\.\w+) \((.*?)\n\)[^;\n]*;",
+            f.read_text(),
+            re.S,
         ):
             key = re.search(r"PRIMARY KEY \(([^)]*)\)", body)
             inline = re.findall(r"^\s*(\w+) [^,\n]*PRIMARY KEY", body, re.M)

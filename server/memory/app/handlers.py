@@ -51,6 +51,7 @@ from server.memory.api.models_crud import (
     MemoryUnpinOutput,
 )
 from server.memory.api.models_instructions import InstructionRef
+from server.memory.api.models_upstream import UpstreamChange
 from server.memory.app import graph_write_marks, past_time, pg_admission, webhooks
 from server.memory.app.extract.line_isolation import in_line_rows
 from server.memory.app.get_output import (
@@ -62,6 +63,7 @@ from server.memory.app.get_output import (
     verdict_from_status,
 )
 from server.memory.app.provenance import writer_actor
+from server.memory.app.upstream import upstream_changes
 from server.memory.app.write import handle_memory_set
 from server.memory.domain import fact_scope
 from server.memory.domain import lock as _lock
@@ -698,6 +700,7 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
     wants_code = not input.fields or "code" in input.fields
     wants_events = not input.fields or "events" in input.fields
     wants_refs = not input.fields or "instruction_refs" in input.fields
+    wants_upstream = not input.fields or "upstream_changes" in input.fields
     head = head_of(row)
 
     async def code() -> list[CodeLink]:
@@ -713,8 +716,17 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
             input.org, row.namespace, str(row.memory_id), sha, op="memory.get"
         )
 
-    successors, links, served_events, refs = await asyncio.gather(
-        shown_successors(input.org, input.namespace, [row]), code(), events(), instruction_refs()
+    async def upstream() -> tuple[list[UpstreamChange], int]:
+        if not wants_upstream:
+            return [], 0
+        return await upstream_changes(input.org, row, scope=request_scope(), op="memory.get")
+
+    successors, links, served_events, refs, (changed, more) = await asyncio.gather(
+        shown_successors(input.org, input.namespace, [row]),
+        code(),
+        events(),
+        instruction_refs(),
+        upstream(),
     )
     return row_output(
         row,
@@ -730,6 +742,8 @@ async def _handle_memory_get(input: MemoryGetInput) -> MemoryGetOutput:
         conflict_verdict=verdict_from_status(row.status, duplicate_of),
         recall_by_agent=recall_by_agent,
         instruction_refs=refs,
+        upstream_changes=changed,
+        upstream_changes_more=more,
         **served,
     )
 
@@ -895,8 +909,9 @@ async def handle_memory_delete_version(
     input: MemoryDeleteVersionInput,
 ) -> MemoryDeleteVersionOutput:
     """Tombstone one version of a key under this exact identity, or nothing when the row
-    under it has moved on. Conditional writes of the key wait for the key lock. A plain
-    write takes none: one that committed after the version check is put back above the
+    under it has moved on. Conditional writes of the key wait for the key lock (under
+    Postgres, those of this process; the commit's head recheck orders another replica's). A
+    plain write takes none: one that committed after the version check is put back above the
     tombstone here, and one still in flight lands above it: on ClickHouse it lifts itself
     (`write_fence`); under Postgres a tombstone it did not read refuses its commit and it
     starts over above it (`pg_memory.write_recheck`), and the check reads the key's history
@@ -1454,8 +1469,10 @@ async def _write_tombstone_row(
     trace: str = "",
     refuse_value: bool = False,
     exact: bool = False,
+    moved_to: str = "",
 ) -> None:
-    """The loom.memory tombstone of `existing` at `version`, `trace` as its source_trace."""
+    """The loom.memory tombstone of `existing` at `version`, `trace` as its source_trace;
+    `moved_to` names the row memory.move wrote in its place (`duplicate_of`)."""
     import server.memory.store as memory_repo
     from server.observability.otel import traced
 
@@ -1469,6 +1486,7 @@ async def _write_tombstone_row(
         tombstoned_at=now,
         source_trace=trace,
         expires_at=None,
+        **({"duplicate_of": moved_to} if moved_to else {}),
     )
     with traced("ch.insert.memory.tombstone", table="loom.memory"):
         # Over the head it read: a lock taken since is never dropped by the tombstone.
@@ -2006,7 +2024,17 @@ async def handle_memory_get_by_id(input: MemoryGetByIdInput) -> MemoryGetByIdOut
         )
     from server.memory.app.instructions import instruction_refs_of
 
-    refs = await instruction_refs_of(
-        input.org, row.namespace, str(row.memory_id), sha, op="memory.get_by_id"
+    refs, (changed, more) = await asyncio.gather(
+        instruction_refs_of(
+            input.org, row.namespace, str(row.memory_id), sha, op="memory.get_by_id"
+        ),
+        upstream_changes(input.org, row, scope=request_scope(), op="memory.get_by_id"),
     )
-    return _by_id_output(row, sha=sha, omit_value=omit_value, instruction_refs=refs)
+    return _by_id_output(
+        row,
+        sha=sha,
+        omit_value=omit_value,
+        instruction_refs=refs,
+        upstream_changes=changed,
+        upstream_changes_more=more,
+    )

@@ -506,7 +506,14 @@ async def test_inspect_one_document_lists_a_deleted_one(control_plane_url: str) 
     assert [r["revision"] for r in doc["revisions"]] == [1]
     assert doc["revisions"][0]["retired_at"] is not None
     assert "documents: not read for one document" in report["skipped"]
-    assert report["documents"]["live"] is None and report["findings"] == []
+    assert report["documents"]["live"] is None
+    # The document check alone runs over one document; a deleted one has nothing in it.
+    assert [(f["code"], f["count"]) for f in report["findings"]] == [
+        ("anchor_broken", 0),
+        ("anchor_invalid", 0),
+        ("document_link_broken", 0),
+        ("derived_from_gone", 0),
+    ]
     live = await s.space.call("knowledge.inspect", source_uri=s.a)
     assert live["listed"][0]["deleted_at"] is None
     assert (await s.space.call("knowledge.inspect", source_uri="doc://story/none"))["listed"] == []

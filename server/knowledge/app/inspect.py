@@ -7,10 +7,13 @@ Every number comes from what is stored: the document rows (one per document, its
 current version, with the coverage its extraction reported), the live chunks and the
 retired ingestions, the postings' chunk rows and the state rows the postings worker and
 a reset write, the knowledge.ingest job rows, the decision rows whose citation names a
-document section, and namespace.audit's findings on memory rows shaped like documents,
-called in process and cited by code and count. Nothing parses a document, nothing calls
-an extractor, and nothing is written but what `knowledge.get`'s read repairs under the
-Postgres authority (below).
+document section, namespace.audit's findings on memory rows shaped like documents,
+called in process and cited by code and count, the anchors and open marks of living
+documents (`inspect_living`), and the document check's findings on anchors, links,
+built-from sources, near-duplicate sections and size budgets, each naming its documents
+and sections (`document_checks`; `finding` pages one of them). Nothing parses a
+document, nothing calls an extractor, and nothing is written but what `knowledge.get`'s
+read repairs under the Postgres authority (below).
 
 Documents are the namespace's under any read scope, as every `knowledge.*` read serves
 them, and so are the job rows, which knowledge.ingest_status serves to any of the
@@ -33,22 +36,26 @@ does). Either makes `listed_complete` false. The job rows can trail Postgres's j
 
 from __future__ import annotations
 
+import asyncio
 import logging
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Collection
 from contextlib import nullcontext
+from datetime import date, datetime
 from typing import Any, cast
 
 from server.core import pg
 from server.core.datetimes import as_aware_utc, naive_utc_now, to_naive_utc_second
 from server.core.diagnostics import private_work
-from server.core.errors import BACKEND_NOT_NOW
+from server.core.errors import BACKEND_NOT_NOW, ValidationError
 from server.core.past_time import bound_time
 from server.embedding import get_embedder
 from server.identity.api.models_namespace_catalog import NamespaceAuditInput
 from server.identity.app.namespace_audit import handle_namespace_audit
 from server.identity.app.report_rules import RuleContract, RuleLog
 from server.identity.app.request_scope import request_scope
+from server.knowledge.api.models_anchors import DerivedFromOut
 from server.knowledge.api.models_inspect import (
+    AnchorTotals,
     ChunkModelCount,
     ChunkTotals,
     DecisionStage,
@@ -62,6 +69,8 @@ from server.knowledge.api.models_inspect import (
     ExtractionCoverage,
     ExtractionTotals,
     FailureClass,
+    HiddenReasonCount,
+    HiddenTextTotals,
     IngestFinding,
     IngestionTotals,
     IngestJob,
@@ -70,23 +79,33 @@ from server.knowledge.api.models_inspect import (
     KnowledgeInspectOutput,
     MemoryFindingRef,
     PostingsState,
+    RepoAnchorTotals,
+    RepoPrecision,
     SourceJobs,
 )
 from server.knowledge.app import (
     copy_freshness,
+    document_checks,
+    extractors,
     ingest_jobs,
+    inspect_living,
+    links_read,
+    marks_read,
     source_access,
     source_publication,
     source_titles,
 )
+from server.knowledge.app.document_rules import text_owner_of
 from server.knowledge.app.ingest_run import JOB_LEASE_S
+from server.knowledge.domain import check_rules, hidden_text, mark_notes
 from server.knowledge.domain import chunk_terms as terms
+from server.knowledge.domain.check_rules import Key
 from server.knowledge.domain.ingest_states import OPEN_STATES
 from server.knowledge.store import chunk_terms as chunk_terms_store
+from server.knowledge.store import document_parses, pg_documents
 from server.knowledge.store import documents as documents_repo
 from server.knowledge.store import inspect as store
 from server.knowledge.store import past_time as past_store
-from server.knowledge.store import pg_documents
 from server.memory.app.query import document_decision_tally
 from server.memory.app.search import pg_validation
 from server.observability import degradations
@@ -258,12 +277,15 @@ _TEXT_RANKING_DETAIL = {
 }
 _TEXT_RANKING_REMEDY = (
     "Wait for the worker that fills the postings: it writes the ones that are missing and "
-    "checks the namespace, and this report's postings section says how far it is. The "
-    "status command lists the state of every namespace of the org. If a namespace's "
-    "postings stay incomplete or short of its chunks across checks, the reset command "
-    "has the worker delete them and write them again; it touches no chunk, and searches "
-    "of the namespace rank from chunk text until the worker has refilled it."
+    "checks the namespace, and this report's postings section says how far it is. If "
+    "the namespace's postings stay incomplete or short of its chunks across checks, ask "
+    "the deployment's operator for a postings reset. The reset is the operator's step "
+    "and no operation requests one: the status command and the reset command run on the "
+    "server host. A reset has the worker delete the namespace's postings and write them "
+    "again; it touches no chunk, and searches of the namespace rank from chunk text "
+    "until the worker has refilled it."
 )
+# The two commands are the operator's, and the remedy says so.
 _TEXT_RANKING_REFS = [
     "knowledge.search",
     "postings.state",
@@ -573,6 +595,11 @@ class _Inspect:
         self.documents_whole = True
         self.pg_not_answered = ""
         self._withheld: copy_freshness.Withheld | None = None
+        # repository id -> its flag precision, once the document check judged it
+        self.precision: dict[str, RepoPrecision] = {}
+        # the namespaces holding or seeing marks of each repository: the flag precision
+        # and the repository totals both read them
+        self.mark_namespaces = marks_read.MarkNamespaces(inp.org, op=SOURCE_OP)
 
     async def withheld(self) -> copy_freshness.Withheld:
         """The namespace's sources past the withhold bound, read once for the inspection."""
@@ -860,6 +887,56 @@ class _Inspect:
             uncertainty=contract.uncertainty,
         )
 
+    async def document_checks(
+        self,
+        *,
+        codes: Collection[str] = check_rules.CODES,
+        after: Key | None = None,
+        full: bool = False,
+    ) -> list[DocumentFinding]:
+        """The document check's findings on `codes`, over the namespace or the one document
+        `source_uri` names, the places of a single code resumed after `after`; `full` (the
+        report of one finding) widens the near-duplicate rule's bound. A failed read skips
+        every code."""
+        i = self.inp
+        result = await self.guarded(
+            "document_checks",
+            lambda: document_checks.run_checks(
+                i.org,
+                i.namespace,
+                codes=codes,
+                sample_limit=i.sample_limit,
+                hides=self.hides,
+                mark_namespaces=self.mark_namespaces,
+                source_uri=i.source_uri,
+                after=after,
+                budgets=check_rules.Budgets(i.document_budget_bytes, i.section_budget_bytes),
+                full=full,
+            ),
+            None,
+        )
+        if result is None:
+            for code in codes:
+                self.rules.skip(code, "the document check read failed")
+            return []
+        for code in result.rules_run:
+            self.rules.ran(code)
+        for code, reason in result.rules_skipped.items():
+            self.rules.skip(code, reason)
+        for code, reason in result.inapplicable.items():
+            self.rules.not_applicable(code, reason)
+        self.skipped.extend(result.skipped)
+        self.precision = result.precision
+        return result.findings
+
+    def copies(self, codes: Collection[str]) -> list[DocumentFinding]:
+        """Skip the document check of a namespace whose documents are copies served per
+        reader: its stored rows say nothing a reader may be told."""
+        for code in codes:
+            self.rules.skip(code, _COPIES)
+        self.skipped.append(f"document_checks: {_COPIES}")
+        return []
+
     async def ingestions(self) -> tuple[IngestionTotals, list[IngestFinding]]:
         i = self.inp
         out = IngestionTotals(
@@ -941,6 +1018,38 @@ class _Inspect:
         uris = [(u, "") for u in await self.named([str(u) for u in health["incomplete_uris"]])]
         return out, self._finding(code, out.incomplete, out.documents, uris)
 
+    async def hidden_text(self) -> HiddenTextTotals:
+        """The namespace's hidden-text totals: a failed read leaves its counts null and
+        names it in `skipped`; samples name only the documents the reader may see."""
+        i = self.inp
+        out = HiddenTextTotals(extractors_without=list(extractors.hidden_text_missing() or ()))
+        health = await self.guarded(
+            "hidden_text", lambda: store.hidden_text_health(i.org, i.namespace), None
+        )
+        if health is not None:
+            out.checkable, out.holding = int(health["checkable"]), int(health["holding"])
+            out.not_checked = int(health["not_checked"])
+            out.not_checked_no_original = int(health["not_checked_no_original"])
+            out.new_since_review = int(health["new_since_review"])
+            n = i.sample_limit
+            out.not_checked_listed = (await self.named(list(health["not_checked_uris"])))[:n]
+            out.no_original_listed = (await self.named(list(health["no_original_uris"])))[:n]
+        none: list[dict[str, Any]] = []
+        reasons = await self.guarded(
+            "hidden_text.by_reason", lambda: store.hidden_text_by_reason(i.org, i.namespace), none
+        )
+        out.by_reason = [
+            HiddenReasonCount(
+                reason=str(r["reason"]),
+                label=hidden_text.label(str(r["reason"])),
+                excluded=str(r["reason"]) not in hidden_text.LABELLED_ONLY,
+                documents=int(r["documents"]),
+                samples=(await self.named([str(u) for u in r["samples"]]))[: i.sample_limit],
+            )
+            for r in reasons
+        ]
+        return out
+
     async def listed(self, model: str) -> list[InspectDocument]:
         i = self.inp
         if not i.sample_limit:
@@ -1002,8 +1111,50 @@ class _Inspect:
             if chunks is not None:
                 doc.chunks = _document_chunks(c)
             out.append(doc)
-        await self.revisions(out)
+        await asyncio.gather(self.revisions(out), self.links(out))
         return out
+
+    async def living(
+        self, listed: list[InspectDocument], today: date
+    ) -> tuple[AnchorTotals, list[RepoAnchorTotals]]:
+        """The namespace's anchors and open marks, the repositories its documents describe
+        that the caller reads, and the listed documents' anchors and marks, read
+        concurrently. The repositories the namespace's records are scoped to are read once
+        for the first two, so a failed read lands in each one's `skipped`."""
+        i = self.inp
+        scope = asyncio.create_task(document_parses.repos_of_namespaces(i.org, [i.namespace]))
+
+        async def anchors() -> AnchorTotals:
+            return await inspect_living.anchor_totals(i.org, i.namespace, await scope)
+
+        async def repositories() -> list[RepoAnchorTotals]:
+            return await inspect_living.repositories(
+                i.org, await scope, today, self.mark_namespaces
+            )
+
+        try:
+            totals, repos, _ = await asyncio.gather(
+                self.guarded("anchors", anchors, AnchorTotals()),
+                self.guarded("repositories", repositories, list[RepoAnchorTotals]()),
+                self.document_living(listed),
+            )
+        finally:
+            scope.cancel()  # a no-op once read; else no read outlives the report
+        return totals, repos
+
+    async def document_living(self, listed: list[InspectDocument]) -> None:
+        """Set the listed documents' anchors and marks; a failed read leaves them null.
+        Filters `listed` through the cached withhold bound before the read, as every
+        reader of the document store does (`one` and `listed` already left those copies
+        out)."""
+        i = self.inp
+        shown = set(await self.named([d.source_uri for d in listed]))
+        docs = [d for d in listed if d.source_uri in shown]
+        await self.guarded(
+            "listed.anchors_and_marks",
+            lambda: inspect_living.document_living(i.org, i.namespace, docs),
+            None,
+        )
 
     async def revisions(self, listed: list[InspectDocument]) -> None:
         """Set each listed document's `revisions`: its ingestions, newest first, at most
@@ -1043,9 +1194,31 @@ class _Inspect:
                 f"revisions: cut at {past_store.REVISIONS_LISTED} for {cut} documents"
             )
 
+    async def links(self, listed: list[InspectDocument]) -> None:
+        """Set each listed document's `derived_from`, as `knowledge.get` serves it, and
+        `derived_into`; a failed read leaves them null."""
+        i = self.inp
+        keys = [(i.namespace, d.source_uri) for d in listed]
+
+        async def read() -> tuple[
+            dict[links_read.Key, list[DerivedFromOut]], dict[links_read.Key, links_read.Into]
+        ]:
+            return await asyncio.gather(
+                links_read.derived_from(i.org, keys), links_read.derived_into(i.org, keys)
+            )
+
+        found = await self.guarded("links", read, None)
+        if found is None:
+            return
+        sources, into = found
+        for doc, key in zip(listed, keys, strict=True):
+            doc.derived_from = sources[key]
+            doc.derived_into, doc.derived_into_more = into[key]
+
     async def one(self) -> list[InspectDocument]:
-        """The one document the request names, live or deleted, with its revisions;
-        none for a withheld copy, which is not read."""
+        """The one document the request names, live or deleted, with its revisions, its
+        mark history and its anchors and marks; none for a withheld copy, which is not
+        read."""
         i = self.inp
         if await self.hides(i.source_uri):
             return []
@@ -1067,13 +1240,41 @@ class _Inspect:
             extraction=_extraction(r),
             deleted_at=None if r["superseded_at"] is None else as_aware_utc(r["superseded_at"]),
         )
-        await self.revisions([doc])
+        await asyncio.gather(
+            self.revisions([doc]),
+            self.guarded("stale_history", lambda: self.history(doc), None),
+            self.document_living([doc]),
+            self.links([doc]),
+        )
         return [doc]
+
+    async def history(self, doc: InspectDocument) -> None:
+        """Set `doc`'s `stale_history`: every episode of its marks, open and closed, newest
+        first, at most `HISTORY_MAX`, as the caller may read them."""
+        # not served: the row's owner alone
+        i = self.inp
+        key = (i.namespace, i.source_uri)
+        page = await marks_read.marks_for(
+            i.org, [key], tracking=False, history=True, replaced_by=True
+        )
+        served = marks_read.served(page)[key]
+        row = None
+        if any(m.closed is None for m in served.marks):
+            # only an open episode's note names where its text is fixed
+            row = await documents_repo.get_one(
+                i.org, i.namespace, i.source_uri, include_superseded=True
+            )
+        owner = text_owner_of(row, uri=i.source_uri)
+        outs = marks_read.mark_outs(served, owner=owner, mode=mark_notes.write_mode(owner))
+        outs.sort(key=lambda m: (m.since, m.mark_id), reverse=True)
+        doc.stale_history = outs[: marks_read.HISTORY_MAX]
+        doc.stale_history_more = len(outs) > marks_read.HISTORY_MAX
 
     async def served(self, rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """Under Postgres, the listed ClickHouse rows `knowledge.get` still serves at the
         version read, live: a document rewritten or deleted since in the authority is not
         listed, and `skipped` counts it. A failed read lists ClickHouse's rows as read."""
+        # not served: which listed rows their heads serve; the listing shows no text
         if not pg.enabled() or self.pg_not_answered:
             # Down already: said once, not asked again.
             return rows
@@ -1215,29 +1416,71 @@ _NAMESPACE_SECTIONS = (
     "findings",
     "ingestions",
     "extraction",
+    "hidden_text",
     "ingest_findings",
     "memory_findings",
+    "anchors",
+    "repositories",
 )
+
+
+_COPIES = "the namespace's documents are copies served per reader"
 
 
 async def _document_inspect(input: KnowledgeInspectInput) -> KnowledgeInspectOutput:
     """The report of the one document `source_uri` names: `listed` holds it alone, with
-    its revisions, and every other section is left unread and named in `skipped`. A
-    mirrored copy is not read."""
+    its revisions, `findings` the document check's over it, and every other section is
+    left unread and named in `skipped` (`findings` for the chunk checks). A mirrored copy
+    is not read."""
     run = _Inspect(input)
     computed_at = naive_utc_now()
     await run.unpublished()
     listed = await run.one()
+    findings = await run.document_checks()
     for name in _NAMESPACE_SECTIONS:
         run.skipped.append(f"{name}: not read for one document")
+    return _unread_report(run, computed_at, listed=listed, findings=findings)
+
+
+async def _finding_inspect(
+    input: KnowledgeInspectInput, after: Key | None
+) -> KnowledgeInspectOutput:
+    """The report of the one document-check code `finding` names, over the namespace or
+    the one document `source_uri` names, its places resumed after `after`; every other
+    section is left unread and named in `skipped`. A namespace of copies served per reader
+    is not checked, as in its full report."""
+    run = _Inspect(input)
+    computed_at = naive_utc_now()
+    await run.unpublished()
+    plan = None if input.source_uri else await source_access.prepare(input.org, [input.namespace])
+    if plan is not None and plan.marked:
+        findings = run.copies([input.finding])
+    else:
+        findings = await run.document_checks(codes=[input.finding], after=after, full=True)
+    for name in ("listed", *_NAMESPACE_SECTIONS):
+        if name != "findings":  # it holds the one finding
+            run.skipped.append(f"{name}: not read for one finding")
+    return _unread_report(run, computed_at, listed=[], findings=findings)
+
+
+def _unread_report(
+    run: _Inspect,
+    computed_at: datetime,
+    *,
+    listed: list[InspectDocument],
+    findings: list[DocumentFinding],
+) -> KnowledgeInspectOutput:
+    """A report that reads none of the namespace's sections."""
+    i = run.inp
     return KnowledgeInspectOutput(
-        org=input.org,
-        namespace=input.namespace,
+        org=i.org,
+        namespace=i.namespace,
         computed_at=computed_at,
         documents=DocumentTotals(),
         chunks=ChunkTotals(),
         decisions=DecisionTotals(definition=DECISIONS_DEFINITION, refs=_DECISIONS_REFS),
         listed=listed,
+        findings=findings,
         ingestions=IngestionTotals(worker_enabled=settings.knowledge_ingest_enabled),
         extraction=ExtractionTotals(),
         coverage=run.rules.coverage,
@@ -1245,12 +1488,41 @@ async def _document_inspect(input: KnowledgeInspectInput) -> KnowledgeInspectOut
     )
 
 
+def _check_combination(input: KnowledgeInspectInput) -> Key | None:
+    """The key `sample_cursor` resumes `finding`'s places after; a 422 for a `finding` or
+    `sample_cursor` the document check cannot answer."""
+    if input.sample_cursor is not None and not input.finding:
+        raise ValidationError(
+            "sample_cursor pages one finding: name it in finding",
+            reason="field_combination",
+            fields=["sample_cursor", "finding"],
+        )
+    if input.finding and input.finding not in check_rules.CODES:
+        raise ValidationError(
+            f"finding pages one document-check code: one of {', '.join(check_rules.CODES)}",
+            reason="unknown_finding",
+            codes=list(check_rules.CODES),
+        )
+    if input.sample_cursor is None:
+        return None
+    try:
+        return document_checks.after_key(input.finding, input.sample_cursor)
+    except check_rules.CursorError:
+        raise ValidationError(
+            "sample_cursor is not one this finding answered; start again without it",
+            reason="bad_cursor",
+        ) from None
+
+
 async def handle_knowledge_inspect(input: KnowledgeInspectInput) -> KnowledgeInspectOutput:
+    after = _check_combination(input)
+    if input.finding:
+        return await _finding_inspect(input, after)
     if input.source_uri:
         return await _document_inspect(input)
     plan = await source_access.prepare(input.org, [input.namespace])
     with private_work() if plan.marked else nullcontext():
-        output = await _ordinary_inspect(input)
+        output = await _ordinary_inspect(input, checks=not plan.marked)
         if not plan.marked:
             return output
         titles = (
@@ -1289,7 +1561,9 @@ async def handle_knowledge_inspect(input: KnowledgeInspectInput) -> KnowledgeIns
         return output
 
 
-async def _ordinary_inspect(input: KnowledgeInspectInput) -> KnowledgeInspectOutput:
+async def _ordinary_inspect(
+    input: KnowledgeInspectInput, *, checks: bool
+) -> KnowledgeInspectOutput:
     run = _Inspect(input)
     computed_at = naive_utc_now()
     model = await run.guarded("embedder", _embedder_model, "")
@@ -1308,11 +1582,13 @@ async def _ordinary_inspect(input: KnowledgeInspectInput) -> KnowledgeInspectOut
         for code in (*_CHECKS, TEXT_RANKING):
             run.rules.skip(code, "the embedder could not be built")
         run.skipped.append("postings: not read without the server's embedding model")
+    findings += await run.document_checks() if checks else run.copies(check_rules.CODES)
     await run.unprojected_jobs()
     ingestions, ingest_findings = await run.ingestions()
     extraction, incomplete = await run.extraction()
     if incomplete is not None:
         ingest_findings.append(incomplete)
+    hidden = await run.hidden_text()
     listed = await run.listed(model)
     # The decision rows and the audit's findings are memory rows: under Postgres they are
     # read once ClickHouse holds what the namespace committed, in one wait the audit
@@ -1326,6 +1602,9 @@ async def _ordinary_inspect(input: KnowledgeInspectInput) -> KnowledgeInspectOut
     async with published:
         decisions = await run.decisions(listed)
         memory_findings = await run.memory_findings()
+    anchors, repositories = await run.living(listed, computed_at.date())
+    for t in repositories:
+        t.precision = run.precision.get(t.repo)
     return KnowledgeInspectOutput(
         org=input.org,
         namespace=input.namespace,
@@ -1342,8 +1621,11 @@ async def _ordinary_inspect(input: KnowledgeInspectInput) -> KnowledgeInspectOut
         ingestions=ingestions,
         extraction=extraction,
         ingest_findings=ingest_findings,
+        hidden_text=hidden,
         coverage=run.rules.coverage,
         memory_findings=memory_findings,
+        anchors=anchors,
+        repositories=repositories,
         skipped=run.skipped,
     )
 

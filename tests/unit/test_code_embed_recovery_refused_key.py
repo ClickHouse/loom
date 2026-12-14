@@ -14,22 +14,23 @@ import pytest
 from server.code.workers import embed_recovery as w
 from server.llm import customer
 from server.settings import settings
-from tests.unit.test_code_embed_credentials import _status
+from tests.unit.test_code_embed_credentials import _gemini_compatible_bad_key, _status
 from tests.unit.test_code_embed_recovery_reuse import _Repo
 
 
 class _RefusesOrg:
-    """Embeds every org's texts but `refused`'s, whose calls get `code`."""
+    """Embeds every org's texts but `refused`'s, whose calls get `answer`: a status, or
+    the error itself."""
 
-    def __init__(self, refused: str, code: int) -> None:
-        self.refused, self.code = refused, code
+    def __init__(self, refused: str, answer: int | Exception) -> None:
+        self.refused, self.answer = refused, answer
         self.calls: dict[str, int] = {}
 
     async def embed_many(self, texts: list[str]) -> list[list[float]]:
         org = customer.current()
         self.calls[org] = self.calls.get(org, 0) + 1
         if org == self.refused:
-            raise _status(self.code)
+            raise self.answer if isinstance(self.answer, Exception) else _status(self.answer)
         return [[0.5, 0.5] for _ in texts]
 
 
@@ -67,10 +68,14 @@ def test_a_refused_org_keeps_its_stubs_and_the_others_embed(monkeypatch) -> None
     assert result.credentials_refused == 4 and result.failed == 0 and result.poisoned == 0
 
 
-def test_the_refusal_names_no_key_text() -> None:
+@pytest.mark.parametrize(
+    ("answer", "label"),
+    [(401, "HTTP 401 invalid_api_key"), (_gemini_compatible_bad_key(), "HTTP 400 API_KEY_INVALID")],
+)
+def test_the_refusal_names_no_key_text(answer: int | Exception, label: str) -> None:
     with pytest.raises(w.CredentialsRefused) as got:
-        asyncio.run(w._vectors_for(_RefusesOrg("", 401), ["def f(): pass"]))
-    assert str(got.value) == "HTTP 401 invalid_api_key"
+        asyncio.run(w._vectors_for(_RefusesOrg("", answer), ["def f(): pass"]))
+    assert str(got.value) == label
 
 
 def test_another_provider_error_is_still_each_texts_failure() -> None:
