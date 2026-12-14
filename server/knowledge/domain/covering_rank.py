@@ -26,7 +26,7 @@ SYMBOL_DEFINITIONS_MAX = 50  # not a setting: a bare name defined everywhere
 # so SYMBOL_DEFINITIONS_MAX definitions usually survive
 DEFINITIONS_READ_MAX = 4 * SYMBOL_DEFINITIONS_MAX
 COVERING_TAKE_UP_MAX = 500  # not a setting: the IN set of one read
-_ENCLOSING_MAX = 4
+_ENCLOSING_MAX = 4  # not a setting: the enclosing names tried for one qualified name
 _SEPARATOR = re.compile(r"\.|::")
 
 

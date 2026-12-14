@@ -49,7 +49,7 @@ _LEFT_TO_EXPIRE = (
 
 # A deletion's take ends its own wait (`leases.take_ordered`), naming the fence it waited
 # for; this much later, a timeout ends only a lease statement that hangs past the wait.
-_ORDERED_BACKSTOP_S = 5.0
+_ORDERED_BACKSTOP_S = 5.0  # not a setting: only a hung lease statement reaches it
 
 
 def fence_id(name: str) -> str:
