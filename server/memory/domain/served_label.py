@@ -264,16 +264,19 @@ def served_json(stored: str, serve: Callable[[str], str]) -> str:
 def legend(labels: Iterable[str], *, writer_shown: bool = False) -> str:
     """One line explaining the labels in `labels` (the printed ones), or "". Parts are
     joined with "; " in `LEGEND_PARTS` order. When a labelled line names its writer
-    (`writer_shown`), a part adds its writer clause: the said part says whose session
-    saved a line, and the out-of-date part, on a server with sign-in, that a line with
-    `by=` is a teammate's."""
+    (`writer_shown`), the first part that carries a writer clause adds it, once per line:
+    the said part says whose session saved a line, and the out-of-date or upstream part,
+    on a server with sign-in, that a line with `by=` is a teammate's."""
     shown = [x for x in labels if x]
     signed_in = settings.auth_actually_required()
-    parts = [
-        p.sentence + (p.writer_clause if writer_shown and (signed_in or not p.sign_in_only) else "")
-        for p in LEGEND_PARTS
-        if any(p.marker in x for x in shown)
-    ]
+    parts: list[str] = []
+    said: set[str] = set()
+    for p in LEGEND_PARTS:
+        if not any(p.marker in x for x in shown):
+            continue
+        clause = p.writer_clause if writer_shown and (signed_in or not p.sign_in_only) else ""
+        parts.append(p.sentence + ("" if clause in said else clause))
+        said.add(clause)
     return f"{'; '.join(parts)}." if parts else ""
 
 

@@ -8,9 +8,9 @@ are one keyed range read, and the same tuple is the keyset cursor. The
 
 The table is partitioned by the month of `created_at`, and `FINAL` merges one
 partition's rows only: an edge written again in a later month keeps a row in each.
-The watched-edge reads (`counted_edges`, `edges_into`) therefore read the tombstones
-too and keep each edge's newest row, so a re-link or a tombstone in another month
-reads as the last write.
+The watched-edge read (`counted_edges`) therefore reads the tombstones too and keeps
+each edge's newest row, so a re-link or a tombstone in another month reads as the
+last write.
 """
 
 from __future__ import annotations
@@ -55,26 +55,26 @@ async def list_live(
     )
 
 
-# The watched edges of a key list: a primary-key range per `from_key`, or the `to_key`
-# bloom index. Under FINAL a tombstone and a re-link in one second read as the last
-# insert; `argMax` would skip a NULL `tombstoned_at`.
+# The watched edges out of a key list, a primary-key range per `from_key`. Under FINAL a
+# tombstone and a re-link in one second read as the last insert; `argMax` would skip a
+# NULL `tombstoned_at`.
 _WATCHED_EDGES_SQL = """
         SELECT from_key, to_key, relation, created_at, author, run_id, tombstoned_at
         FROM loom.operator_edges FINAL
-        WHERE org = {{org:String}} AND namespace = {{ns:String}}
-          AND {side} IN {{keys:Array(String)}}
-          AND relation IN {{watched:Array(String)}}
+        WHERE org = {org:String} AND namespace = {ns:String}
+          AND from_key IN {keys:Array(String)}
+          AND relation IN {watched:Array(String)}
         """
 
 
-def _newest_edges(rows: Sequence[dict[str, Any]], include_tombstoned: bool) -> list[Edge]:
-    """Each edge's newest row as an `Edge`, the tombstoned ones only when asked for."""
+def _newest_live_edges(rows: Sequence[dict[str, Any]]) -> list[Edge]:
+    """Each edge's newest row as an `Edge`, unless that row is a tombstone."""
     newest: dict[tuple[str, str, str], dict[str, Any]] = {}
     for r in rows:
         key = (str(r["from_key"]), str(r["to_key"]), str(r["relation"]))
         if key not in newest or r["created_at"] >= newest[key]["created_at"]:
             newest[key] = r
-    edges = [
+    return [
         Edge(
             from_key=key[0],
             to_key=key[1],
@@ -82,50 +82,24 @@ def _newest_edges(rows: Sequence[dict[str, Any]], include_tombstoned: bool) -> l
             written_at=as_aware_utc(r["created_at"]),
             author=str(r["author"] or ""),
             run_id=str(r["run_id"] or "-"),
-            tombstoned=r["tombstoned_at"] is not None,
         )
         for key, r in newest.items()
+        if r["tombstoned_at"] is None
     ]
-    return [e for e in edges if include_tombstoned or not e.tombstoned]
-
-
-async def _watched_edges(
-    side: str,
-    org: str,
-    namespace: str,
-    keys: Sequence[str],
-    include_tombstoned: bool,
-    ch: _CHClient | None,
-) -> list[Edge]:
-    if not keys:
-        return []
-    params = {"org": org, "ns": namespace, "keys": sorted(set(keys)), "watched": sorted(WATCHED)}
-    rows = await query_all_sliced(
-        ch or _default_client(), _WATCHED_EDGES_SQL.format(side=side), params, "keys"
-    )
-    return _newest_edges(rows, include_tombstoned)
 
 
 async def counted_edges(
-    org: str,
-    namespace: str,
-    from_keys: Sequence[str],
-    *,
-    include_tombstoned: bool = False,
-    ch: _CHClient | None = None,
+    org: str, namespace: str, from_keys: Sequence[str], *, ch: _CHClient | None = None
 ) -> list[Edge]:
-    """The `depends_on` and `derived_from` edges out of `from_keys`, each as its newest
+    """The live `depends_on` and `derived_from` edges out of `from_keys`, each as its newest
     row; a run reflection's included (`upstream.counted` tells it apart)."""
-    return await _watched_edges("from_key", org, namespace, from_keys, include_tombstoned, ch)
-
-
-async def edges_into(
-    org: str,
-    namespace: str,
-    to_keys: Sequence[str],
-    *,
-    include_tombstoned: bool = False,
-    ch: _CHClient | None = None,
-) -> list[Edge]:
-    """The `depends_on` and `derived_from` edges into `to_keys`, each as its newest row."""
-    return await _watched_edges("to_key", org, namespace, to_keys, include_tombstoned, ch)
+    if not from_keys:
+        return []
+    params = {
+        "org": org,
+        "ns": namespace,
+        "keys": sorted(set(from_keys)),
+        "watched": sorted(WATCHED),
+    }
+    rows = await query_all_sliced(ch or _default_client(), _WATCHED_EDGES_SQL, params, "keys")
+    return _newest_live_edges(rows)

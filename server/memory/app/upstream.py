@@ -30,8 +30,6 @@ from server.core.datetimes import as_aware_utc
 from server.identity.app.request_scope import request_scope
 from server.identity.domain.read_scope import ReadFilters, row_in_read_scope
 from server.memory.api.models_upstream import (
-    KeepCall,
-    KeepCallArguments,
     Relation,
     SuccessorRef,
     UpstreamChange,
@@ -51,7 +49,6 @@ from server.memory.domain.upstream import (
     content_run,
     counted,
     event_times,
-    keep_calls,
     lineage,
     reference_time,
 )
@@ -420,18 +417,13 @@ def _with_successors(
     return replace(note, changes=tuple(filled(c) for c in note.changes))
 
 
-def change_entries(ref: RowRef, notes: RowNotes) -> tuple[list[UpstreamChange], int]:
+def change_entries(notes: RowNotes) -> tuple[list[UpstreamChange], int]:
     """A row's changes as `memory.get` lists them: newest first, at most `GET_CHANGES`, and
     how many more there are."""
     flat = sorted(
         ((n, c) for n in notes.notes for c in n.changes),
         key=lambda nc: nc[1].changed_at,
         reverse=True,
-    )
-    calls = keep_calls(
-        ref.namespace,
-        ref.memory_key,
-        [(c, c.successor.memory_key if c.successor else None) for _, c in flat],
     )
     entries = [
         UpstreamChange(
@@ -459,21 +451,10 @@ def change_entries(ref: RowRef, notes: RowNotes) -> tuple[list[UpstreamChange], 
             version_then_by=(c.then.actor or None) if c.then else None,
             version_now=str(c.row.version),
             also_settles_other_writers=notes.others.get((c.edge.to_key, c.edge.relation), 0),
-            keep_call=KeepCall(
-                arguments=KeepCallArguments(
-                    namespace=call.namespace,
-                    from_key=call.from_key,
-                    to_key=call.to_key,
-                    relation=cast(Relation, call.relation),
-                    successor_key=call.successor_key,
-                )
-            )
-            if call
-            else None,
         )
-        for (n, c), call in zip(flat, calls, strict=True)
+        for n, c in flat[:GET_CHANGES]
     ]
-    return entries[:GET_CHANGES], max(0, len(entries) - GET_CHANGES)
+    return entries, max(0, len(flat) - GET_CHANGES)
 
 
 def upstream_flag(notes: RowNotes) -> UpstreamFlag | None:
@@ -499,7 +480,7 @@ async def upstream_changes(
     ref = RowRef(row.namespace, row.agent, row.user_id, row.session_id, row.memory_key)
     found = await notes_for_rows(org, [ref], scope=scope, with_others=True, op=op)
     notes = found.get(ref)
-    return change_entries(ref, notes) if notes else ([], 0)
+    return change_entries(notes) if notes else ([], 0)
 
 
 async def row_flags(

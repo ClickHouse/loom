@@ -372,8 +372,8 @@ async def _past_time_search(ch: RecordingCH, scope: Any, record_ns: int, *, narr
 
 
 async def _upstream_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """The statements of upstream notes: the watched edges out of and into keys, and the
-    versions of keys without their text."""
+    """The statements of upstream notes: the watched edges out of keys, and the versions of
+    keys without their text."""
     from server.identity.domain.read_scope import ReadFilters
     from server.memory.store import operator_edges, upstream_reads
 
@@ -383,7 +383,6 @@ async def _upstream_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
         else WHOLE_NAMESPACE
     )
     await operator_edges.counted_edges(ORG, NS, ["k1", "k2"], ch=ch)
-    await operator_edges.edges_into(ORG, NS, ["k1"], include_tombstoned=True, ch=ch)
     await upstream_reads.ladder_versions(ORG, NS, ["k1", "k2"], scope=scope, ch=ch)
 
 

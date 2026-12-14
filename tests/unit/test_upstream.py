@@ -6,8 +6,6 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-import pytest
-
 from server.memory.domain.decision_schema import SCHEMA_NAME
 from server.memory.domain.expire_reasons import ANONYMIZED_SHA
 from server.memory.domain.upstream import (
@@ -18,7 +16,6 @@ from server.memory.domain.upstream import (
     content_run,
     counted,
     event_times,
-    keep_calls,
     lineage,
     reference_time,
     version_ref,
@@ -256,37 +253,3 @@ def test_a_moved_row_carries_its_source_history() -> None:
     assert kinds(changes(EDGE, at(0), alone, SameClaims(), NOW)) == [("revised", at(30))]
     carried = {"up": lineage([moved], by_key), "other": [other]}
     assert changes(EDGE, at(0), carried, SameClaims(), NOW) == []
-
-
-# --- keep calls -------------------------------------------------------------------------
-
-
-def test_keep_calls_follow_each_successor_once() -> None:
-    def change(to_key: str) -> Any:
-        found = changes(
-            Edge("d", to_key, "depends_on", T0), at(0), rows(v(-10), v(5, "h2")), SameClaims(), NOW
-        )
-        assert found
-        return found[0]
-
-    a, b = change("u1"), change("u1")
-    calls = keep_calls("ns", "d", [(a, None), (b, None), (a, "u2"), (a, "u1")])
-    assert [(c.to_key, c.successor_key) if c else None for c in calls] == [
-        ("u1", None),
-        None,
-        ("u1", "u2"),
-        None,
-    ]
-
-
-@pytest.mark.parametrize("relation", ["depends_on", "derived_from"])
-def test_keep_call_is_a_loom_op_call(relation: str) -> None:
-    from server.memory.api.models_upstream import KeepCall, KeepCallArguments
-    from server.transport.mcp_op import _OP_KEYS
-
-    call = KeepCall(
-        arguments=KeepCallArguments(namespace="ns", from_key="d", to_key="u", relation=relation)
-    ).model_dump()
-    assert set(call) == _OP_KEYS
-    assert call["op"] == "memory.link"
-    assert call["arguments"]["reaffirm"] is True

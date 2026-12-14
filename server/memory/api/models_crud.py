@@ -270,8 +270,7 @@ class MemoryGetOutput(ProjectedRow, PastTimeItem):
     instruction_refs: list[InstructionRef] = Field(default_factory=list)
     # The upstream rows this memory rests on (`depends_on` and `derived_from` edges) that
     # changed after it was written or last confirmed: at most 10, newest change first,
-    # one per edge and changed row, each with its ready keep (`keep_call`). Left out when
-    # none changed.
+    # one per edge and changed row. Left out when none changed.
     upstream_changes: list[UpstreamChange] = Field(default_factory=list)
     # How many more changes there are than `upstream_changes` lists.
     upstream_changes_more: int = 0
@@ -1296,6 +1295,7 @@ class MemoryGetByIdOutput(PastTimeItem):
     instruction_refs: list[InstructionRef] = Field(default_factory=list)
     # The upstream changes, as on memory.get. Left out when none changed.
     upstream_changes: list[UpstreamChange] = Field(default_factory=list)
+    # How many more changes there are than `upstream_changes` lists.
     upstream_changes_more: int = 0
 
 

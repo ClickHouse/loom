@@ -5505,62 +5505,6 @@ pub struct SuccessorRef {
     pub session_id: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub enum KeepCallOp {
-    #[serde(rename = "memory.link")]
-    MemoryLink,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub enum KeepCallArgumentsRelation {
-    #[serde(rename = "depends_on")]
-    DependsOn,
-    #[serde(rename = "derived_from")]
-    DerivedFrom,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub struct KeepCallArgumentsReaffirm;
-impl Serialize for KeepCallArgumentsReaffirm {
-    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
-        let value: Value = serde_json::from_str("true").expect("schema constant");
-        value.serialize(serializer)
-    }
-}
-impl<'de> Deserialize<'de> for KeepCallArgumentsReaffirm {
-    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        let value = Value::deserialize(deserializer)?;
-        let expected: Value = serde_json::from_str("true").expect("schema constant");
-        if value != expected {
-            return Err(serde::de::Error::custom("unexpected constant"));
-        }
-        Ok(Self)
-    }
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub struct KeepCallArguments {
-    pub namespace: String,
-    pub from_key: String,
-    pub to_key: String,
-    pub relation: KeepCallArgumentsRelation,
-    #[serde(default = "default_keep_call_arguments_reaffirm")]
-    pub reaffirm: KeepCallArgumentsReaffirm,
-    #[serde(default = "default_keep_call_arguments_successor_key")]
-    pub successor_key: Option<String>,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[non_exhaustive]
-pub struct KeepCall {
-    #[serde(default = "default_keep_call_op")]
-    pub op: KeepCallOp,
-    pub arguments: KeepCallArguments,
-}
-
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct UpstreamChange {
@@ -5587,8 +5531,6 @@ pub struct UpstreamChange {
     pub version_now: Option<String>,
     #[serde(default = "default_upstream_change_also_settles_other_writers")]
     pub also_settles_other_writers: Integer,
-    #[serde(default = "default_upstream_change_keep_call")]
-    pub keep_call: Option<KeepCall>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -87186,18 +87128,6 @@ fn default_upstream_change_version_now() -> Option<String> {
 }
 fn default_upstream_change_also_settles_other_writers() -> Integer {
     serde_json::from_str("0").expect("schema default")
-}
-fn default_keep_call_op() -> KeepCallOp {
-    serde_json::from_str("\"memory.link\"").expect("schema default")
-}
-fn default_keep_call_arguments_reaffirm() -> KeepCallArgumentsReaffirm {
-    serde_json::from_str("true").expect("schema default")
-}
-fn default_keep_call_arguments_successor_key() -> Option<String> {
-    serde_json::from_str("null").expect("schema default")
-}
-fn default_upstream_change_keep_call() -> Option<KeepCall> {
-    serde_json::from_str("null").expect("schema default")
 }
 fn default_recall_by_agent_last_at() -> Option<String> {
     serde_json::from_str("null").expect("schema default")

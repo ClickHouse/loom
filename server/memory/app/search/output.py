@@ -409,13 +409,14 @@ async def _select_served_hits(
     ctx.stale_dropped += stale_recent + stale_anchor
     final_hits = _apply_min_body_chars(anchored, input)
     # After the verdict, which read relevance, and the tiers and body floor, which cut
-    # rows: a memory whose code or upstream changed is served lower, never left out. A
-    # pass another search merges leaves the notes and the move, marks and all, to that
-    # search, whatever it reads the query as. Under chronological intent the search does
-    # not move such a row: it spends the mark, so no merge moves it either (rows merged in
-    # from another search are its own to move).
+    # rows: a memory whose code or upstream changed is served lower, never left out. Every
+    # pass reads its rows' upstream notes, which their guidance below reads, and marks
+    # them as it marks a row whose code changed. A pass another search merges leaves the
+    # move, marks and all, to that search, whatever it reads the query as. Under
+    # chronological intent the search does not move such a row: it spends the mark, so no
+    # merge moves it either (rows merged in from another search are its own to move).
+    await flag_upstream(input, final_hits, move=True)
     if not getattr(input, "_merged_into_parent", False):
-        await flag_upstream(input, final_hits, move=True)
         if ctx.chronological_intent:
             code_change.spend_marks(final_hits)
         else:

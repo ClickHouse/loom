@@ -1,8 +1,9 @@
 """Upstream notes against a live ClickHouse: a memory that rests on another through a
-`depends_on` or `derived_from` edge is named as changed by memory.get, search, the
-loom_search text, context.pack, memory.stack and memory.for_file once the memory it rests
-on is revised, superseded, deleted or expired after it was written, and only then; writing
-the edge again (its keep call, through loom_op) settles it.
+`depends_on` or `derived_from` edge is named as changed by memory.get, memory.get_by_id,
+search and its reader block, the loom_search text and its repository decisions,
+context.pack's memories and decisions, memory.stack and memory.for_file once the memory
+it rests on is revised, superseded, deleted or expired after it was written, and only
+then; writing the edge again settles it.
 
 Handlers run in-process; skips without LOOM_CH_HOST (house rule).
 """
@@ -93,10 +94,8 @@ async def test_a_revised_assumption_is_named_and_a_relink_settles_it(ns: str) ->
         "revised",
     )
     assert change["version_then"] != change["version_now"]
-    assert change["keep_call"]["op"] == "memory.link"
-    assert change["keep_call"]["arguments"]["namespace"] == ns
     assert "degraded" not in got or not got["degraded"]
-    # the keep call written again (its reaffirm is the next release's) settles the note
+    # the edge written again settles the note
     await _link(ns, DECISION, ASSUMPTION)
     assert "upstream_changes" not in await _get(ns)
 
@@ -152,7 +151,6 @@ async def test_a_superseded_and_a_deleted_upstream(ns: str) -> None:
     (change,) = (await _get(ns))["upstream_changes"]
     assert change["change"] == "superseded"
     assert change["successor"]["key"] == "assumption/pg-advisory-locks"
-    assert change["keep_call"]["arguments"]["successor_key"] == "assumption/pg-advisory-locks"
 
     # a second decision, resting on the successor, sees it deleted
     other = "decisions/advisory"
@@ -186,11 +184,13 @@ async def test_one_hop_only(ns: str) -> None:
 async def _surfaces(namespace: str, key: str) -> dict[str, bool]:
     """Whether each read that serves `key` says a memory it rests on changed."""
     from server.memory.api.models_context import ContextPackInput
+    from server.memory.api.models_crud import MemoryGetByIdInput
     from server.memory.api.models_for_file import MemoryForFileInput
     from server.memory.api.models_lifecycle import MemoryStackInput
     from server.memory.api.models_search import MemorySearchInput
     from server.memory.app.context_pack import handle_context_pack
     from server.memory.app.for_file import handle_memory_for_file
+    from server.memory.app.handlers import handle_memory_get_by_id
     from server.memory.app.search.handler import handle_memory_search
     from server.memory.app.stack import handle_memory_stack
     from server.transport.mcp_tools import _memory_section_lines
@@ -201,7 +201,7 @@ async def _surfaces(namespace: str, key: str) -> dict[str, bool]:
         return next((ln for ln in text.splitlines() if key in ln), "")
 
     found = await handle_memory_search(
-        MemorySearchInput(org=ORG, namespace=namespace, agent="*", query=QUERY)
+        MemorySearchInput(org=ORG, namespace=namespace, agent="*", query=QUERY, render="reader")
     )
     hit = next(h for h in found.results if h.memory_key == key)
     payload = found.model_dump(mode="json")
@@ -214,10 +214,15 @@ async def _surfaces(namespace: str, key: str) -> dict[str, bool]:
     hook = await handle_memory_for_file(MemoryForFileInput(org=ORG, namespace=namespace, path=FILE))
     (row,) = [h for h in hook.hits if h.memory_key == key]
     guided = [g for g in task.use_guidance if g.citation.endswith(f"/{key}")]
+    by_id = await handle_memory_get_by_id(
+        MemoryGetByIdInput(org=ORG, memory_id=(await _get(namespace, key))["memory_id"])
+    )
     return {
+        "get_by_id": [c.key for c in by_id.upstream_changes] == [ASSUMPTION],
         "search": bool(hit.upstream_changed)
         and hit.use_guidance is not None
         and "upstream_recheck_needed" in hit.use_guidance.reasons,
+        "reader_block": label in line_of(found.reader_block),
         "loom_search": label in line_of(search_text),
         "pack_query": label in line_of(task.sections.get("memories", "")),
         "pack_structured": any(g.upstream_changed for g in guided),
@@ -267,37 +272,43 @@ async def test_search_moves_a_flagged_hit_down(ns: str) -> None:
     assert not any(h.upstream_changed for h in past.results)
 
 
-async def test_the_keep_call_settles_through_loom_op_in_each_namespace(
-    ns: str, control_plane_url: str, mint_test_token: Any
-) -> None:
-    """Two namespaces each hold the pair; each note's keep call names its own namespace,
-    and sent as it is through loom_op it settles that namespace's note only."""
-    import httpx
+async def test_a_decision_from_the_repository_and_in_the_packs_decisions(ns: str) -> None:
+    """A decision resting on a memory that changed is named so where loom_search merges
+    the code scope's repository decisions into its memory section (the decision pass's
+    own notes, moved by the merge) and in context.pack's decisions section."""
+    from server.memory.api.models_context import ContextPackInput
+    from server.memory.api.models_search import MemorySearchInput
+    from server.memory.app.context_pack import handle_context_pack
+    from server.memory.app.loom_search.repo_decisions import memory_with_repo_decisions
+    from server.transport.mcp_tools import _memory_section_lines
 
-    other = f"{ns}-b"
-    for namespace in (ns, other):
-        await _rested(namespace)
-    for namespace in (ns, other):
-        await _set(namespace, ASSUMPTION, "Billing moved to Postgres advisory locks.")
-    calls = {
-        namespace: (await _get(namespace))["upstream_changes"][0]["keep_call"]
-        for namespace in (ns, other)
-    }
-    assert calls[ns]["arguments"]["namespace"] == ns
-    assert calls[other]["arguments"]["namespace"] == other
-    token = mint_test_token(org=ORG, namespaces=[ns, other])
-    headers = {"Authorization": f"Bearer {token}", "Accept": "application/json"}
-    call = {
-        "jsonrpc": "2.0",
-        "id": 1,
-        "method": "tools/call",
-        "params": {"name": "loom_op", "arguments": calls[ns]},
-    }
-    async with httpx.AsyncClient(base_url=control_plane_url, timeout=30) as http:
-        answer = (await http.post("/mcp", json=call, headers=headers)).json()
-    assert "error" not in answer and not answer["result"].get("isError"), answer
-    assert "upstream_changes" not in await _get(ns)
-    assert (await _get(other))["upstream_changes"]
+    repo = f"{ns}-repo"
+    await _set(repo, ASSUMPTION, "Billing uses Postgres row locks for ledger writes.")
+    await _set(repo, DECISION, "Ledger writers take a row lock first.", memory_type="decision")
+    await _link(repo, DECISION, ASSUMPTION)
+    for i in range(4):
+        await _set(ns, f"notes/ledger-{i}", f"Ledger note {i}: writers row lock balance update.")
+    await asyncio.sleep(1.1)
+    await _set(repo, ASSUMPTION, "Billing moved to Postgres advisory locks for ledger writes.")
+    label = f"(upstream changed: {ASSUMPTION} "
+
+    found = await memory_with_repo_decisions(
+        MemorySearchInput(org=ORG, namespace=ns, agent="*", query=QUERY), repo_namespace=repo
+    )
+    hit = next(h for h in found.results if h.memory_key == DECISION)
+    assert hit.upstream_changed and hit.upstream_change is not None
+    assert hit.use_guidance is not None
+    assert "upstream_recheck_needed" in hit.use_guidance.reasons
+    assert "upstream_changed_places" in hit.score_components
+    payload = found.model_dump(mode="json")
+    text = "\n".join(_memory_section_lines(payload, payload["results"], 5, namespace=ns))
+    assert label in next(ln for ln in text.splitlines() if DECISION in ln)
+
+    pack = await handle_context_pack(
+        ContextPackInput(org=ORG, namespace=repo, agent=AGENT, mode="task", query=QUERY)
+    )
+    decisions = pack.sections.get("decisions", "")
+    assert label in next(ln for ln in decisions.splitlines() if DECISION in ln), decisions
 
 
 @pytest.mark.parametrize("lagging", [ASSUMPTION, DECISION])

@@ -262,23 +262,23 @@ def _placed(hit: Any) -> bool:
 
 # The marks a search sets on a hit to move it down, each with the score component that
 # records the places it moved: its code changed, or a memory it rests on changed.
-_MOVE_MARKS: Final = (
+_RANK_DOWN_MARKS: Final = (
     ("_code_ranked_down", "code_changed_places"),
     ("_upstream_ranked_down", "upstream_changed_places"),
 )
 
 
-def _move_terms(hit: Any) -> list[str]:
-    return [term for mark, term in _MOVE_MARKS if getattr(hit, mark, False)]
+def _rank_down_terms(hit: Any) -> list[str]:
+    return [term for mark, term in _RANK_DOWN_MARKS if getattr(hit, mark, False)]
 
 
 def spend_marks(hits: list[Any]) -> list[Any]:
     """The hits marked to move down (`_code_ranked_down`, `_upstream_ranked_down`), their
     marks cleared: no later merge moves them, and no later reorder lifts them
     (`_code_settled`, read by `holds_place`)."""
-    marked = [h for h in hits if _move_terms(h)]
+    marked = [h for h in hits if _rank_down_terms(h)]
     for hit in marked:
-        for mark, _ in _MOVE_MARKS:
+        for mark, _ in _RANK_DOWN_MARKS:
             setattr(hit, mark, False)
         hit._code_settled = True
     return marked
@@ -288,7 +288,7 @@ def moved_for_stale_code(hit: Any) -> bool:
     """A row a search moved for stale code or a changed upstream (`rank_down`), one
     recorded at 0 places included: no current row for a later move to pass, nor one a
     later step may lift."""
-    return any(term in hit.score_components for _, term in _MOVE_MARKS)
+    return any(term in hit.score_components for _, term in _RANK_DOWN_MARKS)
 
 
 def _below_the_floor(hit: Any) -> bool:
@@ -320,7 +320,7 @@ def rank_down(hits: list[Any], places: int, *, rescore: bool = True) -> list[Any
     marks, count the rows it moved below (negative, as a reranker's `rerank_delta`; 0 for
     one with nothing below it to pass, which a later step still must not lift). The marks
     are spent, so a search that merges more rows in moves only those."""
-    terms = {id(h): _move_terms(h) for h in hits}
+    terms = {id(h): _rank_down_terms(h) for h in hits}
     marked = spend_marks(hits)
     moving = {id(h) for h in marked if not _placed(h)} if places > 0 else set()
     out = list(hits)

@@ -1207,7 +1207,7 @@ WHAT: Fetch one memory by exact `memory_key`.
 | `code` | `list[CodeLink]` | The code this memory is linked to: each link's path, symbol, lines, state (`fresh`, `moved`, `changed`, `unresolved` or `missing`), the `revise` policy's suggestion, and the path and symbol it was written against when the code has since… |
 | `events` | `list[EventRef]` | The PRs, issues and branches this memory's current text names, each with its item's state and whether it makes the memory out of date now (`marks`); only items in repositories the caller may read. |
 | `instruction_refs` | `list[InstructionRef]` | The repositories whose instruction files carry this memory, or whose review declined or kept its line: each ref's repository, file, commit, state and whether it is at the memory's current version. |
-| `upstream_changes` | `list[UpstreamChange]` | The upstream rows this memory rests on (`depends_on` and `derived_from` edges) that changed after it was written or last confirmed: at most 10, newest change first, one per edge and changed row, each with its ready keep (`keep_call`). |
+| `upstream_changes` | `list[UpstreamChange]` | The upstream rows this memory rests on (`depends_on` and `derived_from` edges) that changed after it was written or last confirmed: at most 10, newest change first, one per edge and changed row. |
 | `upstream_changes_more` | `int` | How many more changes there are than `upstream_changes` lists. |
 | `superseded_by` | `str` | For a `status='superseded'` row, the memory_id of the row that replaced it ('' otherwise) — the bundle turns it into a `supersedes` edge on the newer row. |
 | `duplicate_of` | `str` | The row this one duplicates (status='duplicate'), and the verdict the row shows on read, derived from `status` (active → clear, conflicted → conflict, duplicate, superseded). |
@@ -1298,7 +1298,7 @@ Fetch a memory by its UUID (not memory_key).
 | `expire_reason` | `str` | Why the expiry was set, as the writer gave it; '' when none. |
 | `instruction_refs` | `list[InstructionRef]` | The repositories whose instruction files carry this memory, or whose review declined or kept its line, as on memory.get. |
 | `upstream_changes` | `list[UpstreamChange]` | The upstream changes, as on memory.get. |
-| `upstream_changes_more` | `int` |  |
+| `upstream_changes_more` | `int` | How many more changes there are than `upstream_changes` lists. |
 
 ## `memory.health`
 

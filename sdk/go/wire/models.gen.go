@@ -7203,22 +7203,6 @@ type InviteEntry struct {
 	Stopped   *bool  `json:"stopped,omitempty"`
 }
 
-// KeepCall is a model used by Loom operations.
-type KeepCall struct {
-	Op        *string           `json:"op,omitempty"`
-	Arguments KeepCallArguments `json:"arguments"`
-}
-
-// KeepCallArguments is a model used by Loom operations.
-type KeepCallArguments struct {
-	Namespace    string           `json:"namespace"`
-	FromKey      string           `json:"from_key"`
-	ToKey        string           `json:"to_key"`
-	Relation     string           `json:"relation"`
-	Reaffirm     *bool            `json:"reaffirm,omitempty"`
-	SuccessorKey Optional[string] `json:"successor_key,omitempty"`
-}
-
 // KindCoverage is a model used by Loom operations.
 type KindCoverage struct {
 	Kind         string           `json:"kind"`
@@ -19092,7 +19076,6 @@ type UpstreamChange struct {
 	VersionThenBy           Optional[string]       `json:"version_then_by,omitempty"`
 	VersionNow              Optional[string]       `json:"version_now,omitempty"`
 	AlsoSettlesOtherWriters *int64                 `json:"also_settles_other_writers,omitempty"`
-	KeepCall                Optional[KeepCall]     `json:"keep_call,omitempty"`
 }
 
 // UpstreamFlag is a model used by Loom operations.

@@ -22,31 +22,6 @@ class SuccessorRef(BaseModel):
     session_id: str
 
 
-class KeepCallArguments(BaseModel):
-    """The `memory.link` arguments that re-affirm one edge."""
-
-    # The dependent row's namespace: sent as it is, so the call settles the edge where the
-    # row lives, whatever namespace the connection defaults to.
-    namespace: str
-    # The dependent row's key.
-    from_key: str
-    # The upstream key, whole even where a printed label cut it.
-    to_key: str
-    relation: Relation
-    reaffirm: Literal[True] = True
-    # The key of the row that replaced the upstream, when that is another key: the call
-    # then moves the edge there; null otherwise.
-    successor_key: str | None = None
-
-
-class KeepCall(BaseModel):
-    """A ready call in `loom_op`'s own shape: send `op` and `arguments` unchanged to keep
-    the row as it is and watch the upstream again."""
-
-    op: Literal["memory.link"] = "memory.link"
-    arguments: KeepCallArguments
-
-
 class UpstreamChange(BaseModel):
     """One changed upstream row on one edge of the row a read served."""
 
@@ -76,10 +51,9 @@ class UpstreamChange(BaseModel):
     # The upstream row's current version.
     version_now: str | None = None
     # Other live rows at the served row's key, in the caller's read scope, written by
-    # someone else, with an open note on the same edge: a keep settles theirs too.
+    # someone else, with an open note on the same edge: writing the edge again settles
+    # theirs too.
     also_settles_other_writers: int = 0
-    # The ready keep for this entry; null where an earlier entry carries the same call.
-    keep_call: KeepCall | None = None
 
 
 class UpstreamFlag(BaseModel):

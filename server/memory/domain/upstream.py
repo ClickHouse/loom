@@ -142,18 +142,6 @@ class Note:
     changes: tuple[Change, ...]
 
 
-@dataclass(frozen=True, slots=True)
-class KeepArgs:
-    """The `memory.link` arguments that re-affirm one edge, and re-point it to the key that
-    replaced its upstream (`successor_key`)."""
-
-    namespace: str
-    from_key: str
-    to_key: str
-    relation: str
-    successor_key: str | None = None
-
-
 def watches_upstream(relation: str, from_key: str, run_id: str) -> bool:
     """An edge of `relation` from `from_key`, written under `run_id`, raises notes: a
     watched relation, and not the reflection `run.complete` writes for its run."""
@@ -408,16 +396,18 @@ def _departure(
     """How a row live at `t` and gone now left: the last span (a state from its event time,
     or from `t` for the first, to the next state's) whose state was live at its start
     ended in a lapse (`expired`), else in the next state (`superseded` or `retired`)."""
-    first = next((i for i, v in enumerate(states) if v is then), 0)
+    first = next(i for i, v in enumerate(states) if v is then)
     spans = [
         (v, max(v.at, t), states[i + 1].at if i + 1 < len(states) else now)
         for i, v in enumerate(states[first:], start=first)
     ]
-    last = max((i for i, (v, start, _) in enumerate(spans) if alive(v, start)), default=0)
+    # `then`'s span is live at its start, and the last span is not live at `now`: a last
+    # live span that is the last span ends in a lapse.
+    last = max(i for i, (v, start, _) in enumerate(spans) if alive(v, start))
     v, start, end = spans[last]
     lapse = min((e for e in _ends(v) if start < e <= end), default=None)
-    if lapse is not None or last + 1 >= len(spans):
-        return Change(edge, states[-1], "expired", lapse or end, None, then)
+    if lapse is not None:
+        return Change(edge, states[-1], "expired", lapse, None, then)
     leave = spans[last + 1][0]
     return Change(
         edge,
@@ -428,21 +418,3 @@ def _departure(
         then,
         successor_id=leave.superseded_by or leave.duplicate_of,
     )
-
-
-def keep_calls(
-    namespace: str, from_key: str, entries: Sequence[tuple[Change, str | None]]
-) -> list[KeepArgs | None]:
-    """The ready keep of each entry (a change, newest first, with the key of its live
-    successor or None), aligned with `entries`: re-affirm the edge, re-pointed to the
-    successor's key when that is another key. An entry whose call an earlier entry already
-    carries gets None, so sending every call follows every successor once."""
-    seen: set[tuple[str, str, str | None]] = set()
-    out: list[KeepArgs | None] = []
-    for change, successor_key in entries:
-        edge = change.edge
-        key = successor_key if successor_key and successor_key != edge.to_key else None
-        call = (edge.to_key, edge.relation, key)
-        out.append(None if call in seen else KeepArgs(namespace, from_key, *call))
-        seen.add(call)
-    return out

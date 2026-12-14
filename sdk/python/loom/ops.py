@@ -20339,7 +20339,6 @@ class UpstreamChange(TypedDict, total=False):
     version_then_by: NotRequired[Optional[str]]
     version_now: NotRequired[Optional[str]]
     also_settles_other_writers: NotRequired[int]
-    keep_call: NotRequired[Optional["KeepCall"]]
 
 
 class SuccessorRef(TypedDict, total=False):
@@ -20350,24 +20349,6 @@ class SuccessorRef(TypedDict, total=False):
     agent: Required[str]
     user_id: Required[str]
     session_id: Required[str]
-
-
-class KeepCall(TypedDict, total=False):
-    "A ready call in `loom_op`'s own shape: send `op` and `arguments` unchanged to keep"
-
-    op: NotRequired[Literal["memory.link"]]
-    arguments: Required["KeepCallArguments"]
-
-
-class KeepCallArguments(TypedDict, total=False):
-    "The `memory.link` arguments that re-affirm one edge."
-
-    namespace: Required[str]
-    from_key: Required[str]
-    to_key: Required[str]
-    relation: Required[Literal["depends_on", "derived_from"]]
-    reaffirm: NotRequired[Literal[True]]
-    successor_key: NotRequired[Optional[str]]
 
 
 class RecallByAgent(TypedDict, total=False):

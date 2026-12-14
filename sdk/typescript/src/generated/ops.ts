@@ -9599,7 +9599,6 @@ export interface UpstreamChange {
   version_then_by?: string | null;
   version_now?: string | null;
   also_settles_other_writers?: number;
-  keep_call?: KeepCall | null;
 }
 
 export interface SuccessorRef {
@@ -9608,20 +9607,6 @@ export interface SuccessorRef {
   agent: string;
   user_id: string;
   session_id: string;
-}
-
-export interface KeepCall {
-  op?: "memory.link";
-  arguments: KeepCallArguments;
-}
-
-export interface KeepCallArguments {
-  namespace: string;
-  from_key: string;
-  to_key: string;
-  relation: "depends_on" | "derived_from";
-  reaffirm?: true;
-  successor_key?: string | null;
 }
 
 export interface RecallByAgent {

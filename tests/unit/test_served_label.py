@@ -316,3 +316,8 @@ def test_upstream_label(monkeypatch: pytest.MonkeyPatch) -> None:
         f"{served_label.UPSTREAM_PART}{served_label.OTHERS_CLAUSE}."
     )
     assert served_label.legend([OUT_OF_DATE, label]).endswith(f"; {served_label.UPSTREAM_PART}.")
+    # an out-of-date line and an upstream line in one section: the teammate clause once
+    assert served_label.legend([OUT_OF_DATE, label], writer_shown=True) == (
+        f"{served_label.OUT_OF_DATE_PART}{served_label.OTHERS_CLAUSE}; "
+        f"{served_label.UPSTREAM_PART}."
+    )

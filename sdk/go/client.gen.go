@@ -1766,12 +1766,6 @@ type InventorySection = wire.InventorySection
 // InviteEntry is a model used by Loom operations.
 type InviteEntry = wire.InviteEntry
 
-// KeepCall is a model used by Loom operations.
-type KeepCall = wire.KeepCall
-
-// KeepCallArguments is a model used by Loom operations.
-type KeepCallArguments = wire.KeepCallArguments
-
 // KindCoverage is a model used by Loom operations.
 type KindCoverage = wire.KindCoverage
 
