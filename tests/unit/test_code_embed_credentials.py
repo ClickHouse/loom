@@ -77,6 +77,14 @@ def test_geminis_400_for_a_bad_key_is_a_refused_key_and_another_400_is_not() -> 
         "400", request=request, response=httpx.Response(400, request=request, json=argument)
     )
     assert refused_credentials(invalid_input) == ""  # an argument the key did not cause
+    # the native API's word for an expired key, should the compatible endpoint pass it on
+    expired = {
+        "error": {**argument["error"], "message": "API key expired. Please renew the API key."}
+    }
+    renew = httpx.HTTPStatusError(
+        "400", request=request, response=httpx.Response(400, request=request, json=expired)
+    )
+    assert refused_credentials(renew) == "HTTP 400 API_KEY_INVALID"
 
 
 class _Refusing:
