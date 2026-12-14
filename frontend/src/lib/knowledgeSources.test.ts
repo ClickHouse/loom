@@ -2,7 +2,9 @@ import { describe, expect, it } from "vitest";
 import {
   absentHeldLine,
   absentHeldSourcesWords,
+  acceptAbsentDescription,
   acceptAbsentOnly,
+  acceptAbsentTitle,
   accessRuleWords,
   CAPABILITY_ROWS,
   capabilityWord,
@@ -237,25 +239,25 @@ describe("syncBadge", () => {
     const capped = sync({ status: "ok", unconverted: 3, unconverted_reasons: { over_cap: 2, over_budget: 1 } });
     expect(notImported(capped, 2000)).toEqual([
       "2 documents not imported: the source is at its limit of 2000.",
-      "1 document not imported: the embedding budget is spent, so the model gateway refused it.",
+      "1 document not imported: the model gateway refused its embedding call for this namespace.",
     ]);
     expect(syncBadge(capped, "worker", 2000)).toEqual({
       text: "Synced with a note",
       tone: "warn",
-      tip: "2 documents not imported: the source is at its limit of 2000. 1 document not imported: the embedding budget is spent, so the model gateway refused it.",
+      tip: "2 documents not imported: the source is at its limit of 2000. 1 document not imported: the model gateway refused its embedding call for this namespace.",
     });
     expect(notImported(sync({ status: "ok", unconverted_reasons: { too_large: 4 } }), 2000)).toEqual([]);
   });
 
-  // Fails when the line blames the namespace's document budget for a refusal of the model
-  // gateway, or counts one document in the plural.
+  // Fails when the line names a budget as the cause of a refusal of the model gateway,
+  // which also refuses an identity it does not allow, or counts one document in the plural.
   it("documents the model gateway refused are counted in the singular and the plural", () => {
     const refused = (over_budget: number) => notImported(sync({ status: "ok", unconverted_reasons: { over_budget } }));
     expect(refused(1)).toEqual([
-      "1 document not imported: the embedding budget is spent, so the model gateway refused it.",
+      "1 document not imported: the model gateway refused its embedding call for this namespace.",
     ]);
     expect(refused(7)).toEqual([
-      "7 documents not imported: the embedding budget is spent, so the model gateway refused them.",
+      "7 documents not imported: the model gateway refused their embedding call for this namespace.",
     ]);
   });
 
@@ -416,6 +418,21 @@ describe("a held retirement", () => {
     expect(absentHeldSourcesWords([settled, older, registration, shared])).toBe("");
     expect(absentHeldSourcesWords([assigned, settled, registration, shared])).toBe("1 holds a retirement");
     expect(absentHeldSourcesWords([assigned, older, assigned])).toBe("2 hold a retirement");
+  });
+
+  // Fails when the confirm counts one document in the plural, or reads "of its 0 documents"
+  // for a server that sent no size.
+  it("the dialog counts one document, and names the held alone without copies", () => {
+    const does =
+      "Accepting requests a full sync that retires every copy the source no longer lists. Retired copies leave search. If the source lists a document again, a later sync imports it again.";
+    expect(acceptAbsentTitle(HELD)).toBe("Accept the loss of 12 documents?");
+    expect(acceptAbsentTitle({ absent_held: 1 })).toBe("Accept the loss of 1 document?");
+    expect(acceptAbsentDescription("notes", { absent_held: 12 })).toBe(
+      `The last full listing of notes no longer names 12 documents. ${does}`,
+    );
+    expect(acceptAbsentDescription("notes", { absent_held: 1, copies: 0 })).toBe(
+      `The last full listing of notes no longer names 1 document. ${does}`,
+    );
   });
 });
 

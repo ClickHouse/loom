@@ -706,7 +706,7 @@ export function notImported(sync: KnowledgeSourceSync, maxDocuments = 0): string
   if (overCap) lines.push(`${docs(overCap)}: the source is at its limit${maxDocuments ? ` of ${maxDocuments}` : ""}.`);
   if (overBudget)
     lines.push(
-      `${docs(overBudget)}: the embedding budget is spent, so the model gateway refused ${overBudget === 1 ? "it" : "them"}.`,
+      `${docs(overBudget)}: the model gateway refused ${overBudget === 1 ? "its" : "their"} embedding call for this namespace.`,
     );
   return lines;
 }
