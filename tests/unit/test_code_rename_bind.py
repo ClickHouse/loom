@@ -81,7 +81,7 @@ def _run(
     assert found is not None
     resolve = resolver(ix.includes, ix.roots, ix.indexed, facts)
     decls = found.owner_decls if owner else found.decls
-    modules = module_set(owner or head.name, decls, facts, resolve)
+    modules = module_set(owner or head.name, decls, facts, resolve, indexed=ix.indexed)
     sites = bind(found, ix, facts, facts.keys(), states or {}, modules, resolve, "Bar")
     return _labels(sites), found
 
@@ -96,7 +96,9 @@ def _bind(
     found = place(ix, facts)
     assert found is not None
     resolve = resolver(ix.includes, ix.roots, ix.indexed, facts)
-    modules = module_set(ix.target[0].name, found.decls, facts, resolve, followed)
+    modules = module_set(
+        ix.target[0].name, found.decls, facts, resolve, followed, indexed=ix.indexed
+    )
     keys = facts.keys() if candidates is None else candidates
     return bind(found, ix, facts, keys, {}, modules, resolve, "Bar")
 
@@ -859,7 +861,8 @@ def test_an_import_through_a_file_still_to_follow_is_left_to_check() -> None:
     resolve = resolver(ix.includes, ix.roots, ix.indexed, facts)
     found = place(ix, facts)
     assert found is not None
-    assert module_set("Foo", found.decls, facts, resolve).follow == (("pkg/__init__.py", ()),)
+    got = module_set("Foo", found.decls, facts, resolve, indexed=ix.indexed)
+    assert got.follow == (("pkg/__init__.py", ()),)
     assert _labels(_bind(ix, facts)) == {
         ("pkg/models.py", 1): "edit",
         ("app/use.py", 1): "unbound_import",
@@ -1464,7 +1467,8 @@ def _foreign(
         for s in facts[owner.path].scopes
         if (s.kind, s.owner) == ("class", owner.name)
     }
-    return foreign_bases(ix, facts, resolve, module_set(owner.name, decls, facts, resolve))
+    modules = module_set(owner.name, decls, facts, resolve, indexed=ix.indexed)
+    return foreign_bases(ix, facts, resolve, modules)
 
 
 def test_the_bases_of_a_subclass_the_facts_do_not_read_may_be_any_class() -> None:
@@ -2172,24 +2176,26 @@ SHAPE = Scope(1, "class", 0, 0, 0, 1, "Shape", -1, "", False, False, (), False)
 AREA = Def("src.m::Shape::area", "area", "property", "src/m.ts", 2, 2, ("t",))
 
 
+@pytest.mark.parametrize("role", ["key", "shorthand"])
 @pytest.mark.parametrize(
-    ("kind", "expected"),
-    [("interface", {2: "edit", 3: "structural_member"}), ("class", {2: "edit"})],
+    ("kind", "cause"), [("interface", "structural_member"), ("class", "dynamic_dispatch")]
 )
-def test_an_object_key_may_implement_an_interfaces_member(
-    kind: str, expected: dict[int, str]
+def test_an_object_literals_property_of_the_members_name_is_the_agents(
+    role: str, kind: str, cause: str
 ) -> None:
+    """`{ area: 1 }` and `{ area }` may be a Shape: an interface's or a type's member it
+    implements structurally, or a class's, read through a value of a type no fact reads."""
     decl = replace(_OCC, line=2, name="area", scope=1)
-    key = replace(_OCC, line=3, name="area", role="key", var=-1)
+    prop = replace(_OCC, line=3, name="area", role=role, var=-1)
     owner = Def("src.m::Shape", "Shape", kind, "src/m.ts", 1, 3, ("s",))
     labels = _js(
-        [decl, key],
+        [decl, prop],
         target=AREA,
         family=Family(owner, (), (), (), (), (), True),
         scopes=(_SCOPE, SHAPE),
         variables=(replace(_VAR, name="area", scope=1, kinds=("member",)),),
     )
-    assert labels == expected
+    assert labels == {2: "edit", 3: cause}
 
 
 def test_this_reaches_the_method_through_arrow_functions_only() -> None:

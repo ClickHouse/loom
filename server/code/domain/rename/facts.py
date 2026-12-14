@@ -32,14 +32,16 @@ VarKind = Literal[
 ]  # fmt: skip
 Role = Literal[
     "decl", "ref", "type_ref", "member", "import_spec", "export_spec", "reexport_spec",
-    "key", "shorthand", "kwarg", "string_exact", "string_dotted", "string_annotation",
-    "type_name", "string", "comment", "jsx_text", "all_entry", "fixture_mark", "commonjs",
-    "label", "text",
+    "key", "shorthand", "pattern", "kwarg", "string_exact", "string_dotted",
+    "string_annotation", "type_name", "string", "comment", "jsx_text", "all_entry",
+    "fixture_mark", "commonjs", "label", "text",
 ]  # fmt: skip
 Status = Literal["ok", "parse_failed", "not_utf8", "too_large"]
 
-# Roles that read a name and so resolve to a variable.
-RESOLVED = frozenset({"ref", "type_ref", "shorthand", "export_spec"})
+# Roles that read or write a name and so resolve to a variable. `shorthand` is `{ Foo }`
+# in an object literal; `pattern` is one in an assignment's pattern, which reads the
+# member Foo of the value and writes the variable Foo.
+RESOLVED = frozenset({"ref", "type_ref", "shorthand", "pattern", "export_spec"})
 # Roles whose `Occ.spec` the language's `import_spec` gives.
 SPEC_ROLES = frozenset({"import_spec", "reexport_spec", "export_spec", "key"})
 # Per namespace a read is in (`Language.space`), the namespaces of the bindings it finds:

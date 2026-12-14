@@ -33,6 +33,7 @@ from server.code.domain.rename.facts import (
     RESOLVED,
     ROOT_FREE,
     ROOT_UNREAD,
+    SCRIPT_GRAMMARS,
     Bindings,
     FileFacts,
     Occ,
@@ -136,6 +137,13 @@ _TEXT_ROLES = _MENTION_ROLES | {
     "fixture_mark",
 }
 _SUPER_ARGS = re.compile(r"super\(\s*(\w+)\s*,\s*(\w+)\s*\)")  # super(C, self)
+# Tokens that key a property by the variable's name (`{ Foo }`): an edit keeps the key.
+_KEYED = frozenset({"shorthand", "pattern"})
+# TypeScript and JavaScript tokens that name a property, which only a proven receiver
+# ties to a member target (`_proven_other`).
+_PROPERTY_ROLES = frozenset({"key", "shorthand", "pattern", "commonjs"})
+# The site of a TypeScript or JavaScript occurrence `_proven_other` leaves unproven.
+_UNPROVEN: dict[TargetScope, str] = {"module": "unbound_import", "member": "dynamic_dispatch"}
 _TARGET_SCOPE: dict[str, TargetScope] = {"module": "module", "class": "member", "object": "member"}
 _LINE = attrgetter("line")
 
@@ -694,10 +702,36 @@ def _verdict(f: _File, i: int, o: Occ, answers: Iterable[Occ]) -> Verdict:
 
 def _classified(f: _File, i: int, o: Occ) -> Verdict:
     """`o` by its classifier, a declaration token of the target as an edit; an edit only
-    through `certain`."""
+    through `certain`, keeping the key a shorthand gives a property (`{ Foo: Bar }`). In
+    a TypeScript or JavaScript file, no use of a module or member target only with proof
+    (`_proven_other`)."""
     p = f.plan
     got = (EDIT, p.new) if i in f.decls else _CLASSIFIERS[p.place.scope](f, i, o)
-    return (certain(f, i, o) or got) if got[0] == EDIT else got
+    if got[0] == EDIT:
+        return certain(f, i, o) or ((EDIT, f"{o.name}: {p.new}") if o.role in _KEYED else got)
+    scope = p.place.scope
+    if got == _OTHER and scope in _UNPROVEN and f.ff.grammar in SCRIPT_GRAMMARS:
+        return got if _proven_other(f, o) else (SITE, _UNPROVEN[scope])
+    return got
+
+
+def _proven_other(f: _File, o: Occ) -> bool:
+    """Whether an occurrence in a TypeScript or JavaScript file, which its classifier
+    found is no use of the target, is proven so: scope resolution binds it to another
+    declaration, or the value it reads a member of is proven no module of the set and
+    no object of the family. For a member target, the member classifier answers so only
+    for a proven receiver; a module target's member read needs a receiver whose root is
+    bound, which the classifier found is no module of the set, or `this` in a method,
+    its class's object. The module set proves an import and a re-export, and a label
+    names a statement. A key names a property, which no module target is. For a member
+    target, a key, a shorthand or a CommonJS export names a property of a value whose
+    type no fact reads; an assignment pattern's shorthand reads one for any target."""
+    member = f.plan.place.scope == "member"
+    if o.role == "member":
+        return member or o.receiver_var >= 0 or method_of(f.ff, o) is not None
+    if o.role == "pattern" or (member and o.role in _PROPERTY_ROLES):
+        return False
+    return o.var >= 0 or o.role in ("import_spec", "reexport_spec", "label", "key")
 
 
 # ---------------------------------------------------------------------------- the gate
@@ -964,10 +998,7 @@ def _bound(f: _File, i: int, o: Occ) -> Verdict:
     if o.var < 0:
         return (EDIT, p.new) if star_binds(f.ff) else _OTHER
     v = f.ff.variables[o.var]
-    if _requests(f, v):
-        return _fixture_request(f, v)
-    got = _read(f, v)
-    return (EDIT, f"{o.name}: {p.new}") if got[0] == EDIT and o.role == "shorthand" else got
+    return _fixture_request(f, v) if _requests(f, v) else _read(f, v)
 
 
 def _read(f: _File, v: Variable) -> Verdict:
@@ -1390,6 +1421,8 @@ def _alone(ff: FileFacts, o: Occ) -> bool:
 
 
 def _structural(f: _File, i: int, o: Occ) -> Verdict:
+    """A property an object literal names, by a key or a shorthand: a member of an
+    interface or a type the object may be (`structural_member`)."""
     owner = f.plan.ix.family.owner.kind if f.plan.ix.family is not None else ""
     return (SITE, "structural_member") if owner in ("interface", "type") else _OTHER
 
@@ -1406,7 +1439,7 @@ def _member_dotted(f: _File, i: int, o: Occ) -> Verdict:
 
 _MEMBER_ROLES: dict[str, Callable[[_File, int, Occ], Verdict]] = {
     "member": _member_access,
-    "key": _structural,
+    **dict.fromkeys(("key", "shorthand"), _structural),
     "kwarg": _keyword,
     "type_name": _type_name,
     "string_exact": _lookup(_ATTR_LOOKUPS | ATTRIBUTE_LISTS),

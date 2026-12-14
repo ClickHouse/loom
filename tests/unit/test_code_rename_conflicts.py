@@ -48,7 +48,7 @@ def _conflicts(
     assert found is not None
     resolve = resolver(ix.includes, ix.roots, ix.indexed, facts)
     decls = found.owner_decls if owner else found.decls
-    modules = module_set(owner or target.name, decls, facts, resolve)
+    modules = module_set(owner or target.name, decls, facts, resolve, indexed=ix.indexed)
     sites = bind(found, ix, facts, facts.keys(), {}, modules, resolve, new)
     return shadowing(sites, facts, ix, found, new, modules, resolve)
 

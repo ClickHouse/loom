@@ -869,7 +869,14 @@ async def _module_set(
     ix = b.index()
     resolve = resolver(ix.includes, ix.roots, ix.indexed, b.facts)
     found = await parse_pool.run(
-        module_set, name, decls, b.facts, resolve, followed=frozenset(followed), barrels=barrels
+        module_set,
+        name,
+        decls,
+        b.facts,
+        resolve,
+        followed=frozenset(followed),
+        indexed=ix.indexed,
+        barrels=barrels,
     )
     return found, resolve
 

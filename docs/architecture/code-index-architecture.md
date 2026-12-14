@@ -1221,7 +1221,17 @@ nothing but its cache rows; the agent applies the diff.
   (`"@env": ["src/environments/environment.ts"]`), so while the file has one, its
   non-relative imports that name no include are unresolved, not a package's.
   `export *` and named re-exports join their files to the module set, and `export *`
-  binds no local name in its own file. A namespace
+  binds no local name in its own file. An explicit export beats `export *`, so a barrel
+  that exports another binding under the name (`export { Foo } from` a module outside
+  the set, `export { X as Foo }`, `export * as Foo`) stays out, and reads through it are
+  unresolved. A JavaScript file and the declaration file beside it (`x.js` and
+  `x.d.ts`, `x.mjs` and `x.d.mts`) are twins: one without a declaration of the target
+  is lost, and so is a declaration file whose JavaScript twin is lost, since its
+  importers run that file. In these files an occurrence is no use of the target only
+  when scope resolution binds it to another declaration or its receiver is proven to be
+  something else (a bound variable, or `this` in a method); a free name, a member read
+  through a global, an object literal's property of a member's name or an assignment
+  pattern's `{ Foo }` is a site. A namespace
   import (`import * as m`) is the one binding whose members (`m.Foo`,
   `const { Foo } = m`) the plan renames; a member read through another import of a
   repository module, or past a namespace import's own member (`m.ns.Foo`), may be an

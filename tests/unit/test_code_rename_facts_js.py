@@ -9,7 +9,7 @@ from collections.abc import Mapping
 import pytest
 
 from server.code.domain.declaration import grammar_for, parser_for
-from server.code.domain.rename.bind import bind, place
+from server.code.domain.rename.bind import Sites, bind, place
 from server.code.domain.rename.facts import ROOT_FREE, FileFacts, file_facts, method_of
 from server.code.domain.rename.index_facts import Def, Family, IndexFacts
 from server.code.domain.rename.modules import module_set, resolver
@@ -103,7 +103,7 @@ def _occs(source: str, name: str = "Foo", path: str = "src/m.ts") -> list[tuple[
         (
             "const { Foo, a: { b: Foo2 }, c: Foo3 = Foo } = obj;\nlet [x, ...Foo4] = y;\n"
             "({ Foo } = obj);\n",
-            [(1, "member", "module:"), (1, "ref", "module:"), (3, "shorthand", "module:")],
+            [(1, "member", "module:"), (1, "ref", "module:"), (3, "pattern", "module:")],
         ),
     ],
 )
@@ -295,7 +295,7 @@ def test_a_declarations_pattern_reads_the_members_of_the_value_it_destructures()
         (1, "Bar", "member", "m"),
         (2, "Foo", "member", ""),  # a member of `m.a`
         (3, "Foo", "member", ""),
-        (4, "Foo", "shorthand", ""),
+        (4, "Foo", "pattern", ""),  # writes the variable Foo
     ]
 
 
@@ -328,14 +328,14 @@ def test_a_file_writes_the_specifier_of_every_import_whatever_it_imports() -> No
 # ---------------------------------------------------------------------------- Pass B
 
 
-def _plan(
+def _sites(
     files: Mapping[str, str],
     target: Def,
     new: str = "Bar",
     includes: Mapping[str, frozenset[str]] | None = None,
-) -> dict[tuple[str, int], str]:
-    """(path, line) -> each site's label ('edit', a cause, 'mention') of renaming `target`,
-    with the include edges the ingest resolved (`includes`)."""
+) -> Sites:
+    """The sites of renaming `target`, with the include edges the ingest resolved
+    (`includes`)."""
     facts = {path: _facts(text, target.name, new, path=path) for path, text in files.items()}
     ix = IndexFacts(
         (target,), (target,), (), {}, includes or {}, {}, frozenset(files), frozenset(), None, ()
@@ -343,8 +343,18 @@ def _plan(
     found = place(ix, facts)
     assert found is not None
     resolve = resolver(ix.includes, ix.roots, ix.indexed, facts)
-    modules = module_set(target.name, found.decls, facts, resolve)
-    sites = bind(found, ix, facts, facts.keys(), {}, modules, resolve, new)
+    modules = module_set(target.name, found.decls, facts, resolve, indexed=ix.indexed)
+    return bind(found, ix, facts, facts.keys(), {}, modules, resolve, new)
+
+
+def _plan(
+    files: Mapping[str, str],
+    target: Def,
+    new: str = "Bar",
+    includes: Mapping[str, frozenset[str]] | None = None,
+) -> dict[tuple[str, int], str]:
+    """(path, line) -> each site's label ('edit', a cause, 'mention') of `_sites`."""
+    sites = _sites(files, target, new, includes)
     out = {(p, e[0]): "edit" for p, edits in sites.edits.items() for e in edits}
     out |= {(u.path, u.line): u.cause for u in sites.unresolved}
     out |= {k: "mention" for k in sites.mentions}
@@ -425,6 +435,56 @@ def test_a_module_read_through_a_pattern_or_another_modules_export() -> None:
     }
 
 
+def test_a_barrel_with_its_own_export_of_the_name_hands_out_no_target() -> None:
+    """`export { Foo } from "./c"` beats the barrel's `export * from "./models"`: an
+    import through the barrel reads c's Foo, before the rename and after it."""
+    files = {
+        "src/models.ts": "export class Foo {}\n",
+        "src/c.ts": "export class Foo {}\n",
+        "src/index.ts": 'export * from "./models";\nexport { Foo } from "./c";\n',
+        "src/use.ts": 'import { Foo } from "./index";\nnew Foo();\n',
+    }
+    assert _plan(files, FOO) == {
+        ("src/models.ts", 1): "edit",
+        ("src/use.ts", 1): "unbound_import",
+        ("src/use.ts", 2): "unbound_import",
+    }
+
+
+def test_a_module_read_no_fact_proves_another_bindings_is_the_agents() -> None:
+    """`({ Foo } = m)` reads `m.Foo` and writes the variable Foo; `window.Foo` reads a
+    global, which a free `Foo` may be too: none is proven another binding.
+    `o.Foo` through a variable, and `this.Foo` in a method, read no module."""
+    files = {
+        "src/models.ts": "export class Foo {}\n",
+        "src/use.ts": (
+            'import * as m from "./models";\nlet Foo;\n({ Foo } = m);\nFoo;\nwindow.Foo;\n'
+            "const o = { a: 1 };\no.Foo;\nclass C {\n  run() { return this.Foo; }\n}\n"
+        ),
+        "src/global.ts": "new Foo();\n",
+    }
+    assert _plan(files, FOO) == {
+        ("src/models.ts", 1): "edit",
+        ("src/use.ts", 3): "unbound_import",
+        ("src/use.ts", 5): "unbound_import",
+        ("src/global.ts", 1): "unbound_import",
+    }
+
+
+def test_a_shorthand_edit_keeps_its_key() -> None:
+    """`{ foo }` names the property `foo` too, whatever the target's scope."""
+    foo = Def("src.m::outer::foo", "foo", "function", "src/m.ts", 2, 2, ("n",))
+    files = {
+        "src/m.ts": (
+            "export function outer() {\n  function foo() {}\n  let o = { foo };\n"
+            "  ({ foo } = o);\n}\n"
+        )
+    }
+    assert _sites(files, foo, "bar").edits == {
+        "src/m.ts": [(2, 11, 14, "bar"), (3, 12, 15, "foo: bar"), (4, 5, 8, "foo: bar")]
+    }
+
+
 def test_a_type_beside_a_value_of_the_name_is_the_agents() -> None:
     files = {"src/models.ts": "export class Foo {}\nexport interface Foo { x: number }\n"}
     assert set(_plan(files, FOO).values()) == {"rebound_name"}
@@ -484,7 +544,34 @@ def _plan_member(files: Mapping[str, str], target: Def, owner: Def) -> dict[tupl
     found = place(ix, facts)
     assert found is not None and found.scope == "member"
     resolve = resolver(ix.includes, ix.roots, ix.indexed, facts)
-    modules = module_set(owner.name, found.owner_decls, facts, resolve)
+    modules = module_set(owner.name, found.owner_decls, facts, resolve, indexed=ix.indexed)
     sites = bind(found, ix, facts, facts.keys(), {}, modules, resolve, "store")
     out = {(p, e[0]): "edit" for p, edits in sites.edits.items() for e in edits}
     return out | {(u.path, u.line): u.cause for u in sites.unresolved}
+
+
+@pytest.mark.parametrize(
+    ("kind", "body", "value", "cause"),
+    [
+        ("interface", "save(): void;", "make()", "structural_member"),
+        ("class", "save() {}", "new Foo()", "dynamic_dispatch"),
+    ],
+)
+def test_a_member_named_by_an_object_literal_or_an_assignment_pattern_is_the_agents(
+    kind: str, body: str, value: str, cause: str
+) -> None:
+    """`{ save }` may be an object of the owner's type, which no fact reads, as
+    `{ save: save }` may; `({ save } = f)` reads `f.save` through a receiver the plan
+    does not type there."""
+    save = Def("src.models::Foo::save", "save", "function", "src/models.ts", 2, 2, ("s",))
+    owner = Def("src.models::Foo", "Foo", kind, "src/models.ts", 1, 3, ("o",))
+    source = (
+        f"export {kind} Foo {{\n  {body}\n}}\n"
+        "function make(): Foo {\n  const save = () => {};\n  return { save };\n}\n"
+        f"const f = {value};\nlet save;\n({{ save }} = f);\n"
+    )
+    assert _plan_member({"src/models.ts": source}, save, owner) == {
+        ("src/models.ts", 2): "edit",
+        ("src/models.ts", 6): cause,
+        ("src/models.ts", 10): "dynamic_dispatch",
+    }

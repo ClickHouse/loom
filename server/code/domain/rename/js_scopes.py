@@ -622,10 +622,10 @@ def _property_role(parent: Any, node: Any) -> tuple[Role, VarKind | None]:
 def _shorthand_pattern_role(node: Any) -> tuple[Role, VarKind | None]:
     """`{ Foo }` in a pattern binds Foo and reads the member Foo of the value it
     destructures: a declaration's binds a variable, as a `member` its key names; an
-    assignment's writes the variable it reads (`shorthand`)."""
+    assignment's writes the variable its name finds (`pattern`)."""
     found = _declared(node)
     if found is None or found[1] is None:
-        return "shorthand", None
+        return "pattern", None
     return ("commonjs" if found[0] == "commonjs" else "member"), found[1]
 
 

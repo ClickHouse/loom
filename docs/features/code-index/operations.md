@@ -1000,7 +1000,10 @@ changed locally, not yet read by the index at `as_of`, not parsed cleanly or in 
 outside the index, not UTF-8 or too large. A file with one such site keeps none of its
 edits, and its other sites are listed as `file_not_edited`: a partly renamed file neither
 parses nor resolves. A component file (`.vue`, `.svelte`, `.astro`, `.mdx`) that names
-the definition is listed as an unresolved site and never edited.
+the definition is listed as an unresolved site and never edited. In TypeScript and
+JavaScript, a name the plan cannot prove is another binding is a site too: a free name, a
+member read through a value whose type it does not read, a property an object literal
+names after a member, or `{ name }` in an assignment's pattern.
 
 Pages hold whole files. Pass `next_offset` as `offset` for the next page; every page
 applies alone, and `plan_id` is the same on each page of one plan. Apply the whole plan

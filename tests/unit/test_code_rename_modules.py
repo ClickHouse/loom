@@ -133,8 +133,9 @@ def _set(
         if v.scope == 0 and v.name == name
         for i in v.decls
     }
-    resolve = resolver(includes, {}, _live(facts, includes), facts)
-    return module_set(name, decls, facts, resolve, followed, barrels=barrels)
+    live = _live(facts, includes)
+    resolve = resolver(includes, {}, live, facts)
+    return module_set(name, decls, facts, resolve, followed, indexed=live, barrels=barrels)
 
 
 def _var(facts: dict[str, FileFacts], path: str, line: int) -> tuple[str, int]:
@@ -220,7 +221,8 @@ def test_a_definition_file_that_may_bind_the_name_again_is_lost(models: str) -> 
     facts = _facts(files, "Foo")
     # the class statement alone declares the target
     decls = {("pkg/models.py", next(i for i, o in enumerate(facts["pkg/models.py"].occs)))}
-    got = module_set("Foo", decls, facts, resolver(includes, {}, _live(facts, includes), facts))
+    live = _live(facts, includes)
+    got = module_set("Foo", decls, facts, resolver(includes, {}, live, facts), indexed=live)
     # and so is the importer, which re-exports what it reads, and the stub twin, which
     # declares nothing of its own
     assert not got.paths and not got.defs
@@ -645,3 +647,63 @@ def test_a_namespace_import_is_the_only_typescript_module_receiver() -> None:
     got = _set("Foo", {"src/models.ts"}, facts, {})
     # nothing to follow or doubt: `m` is the module, `d` its default export
     assert not got.unbound_sites and got.follow == ()
+
+
+@pytest.mark.parametrize(
+    "export",
+    [
+        'export { Foo } from "./c";\n',
+        'import { X } from "./c";\nexport { X as Foo };\n',
+        'export * as Foo from "./c";\n',
+    ],
+)
+def test_a_barrel_with_its_own_export_of_the_name_stays_out_of_the_set(export: str) -> None:
+    """An explicit export beats `export *`, so a barrel that exports another binding
+    under the name exports no target, and an import through it is the agent's."""
+    files = {
+        **TS_MODELS,
+        "src/c.ts": "export class Foo {}\n",
+        "src/index.ts": f'export * from "./models";\n{export}',
+        "src/use.ts": 'import { Foo } from "./index";\n',
+    }
+    facts = _facts(files, "Foo")
+    got = _set("Foo", {"src/models.ts"}, facts, {})
+    assert got.paths == {"src/models.ts"} and got.star_paths == {"src/index.ts"}
+    assert not got.import_vars and got.unbound_vars == {_var(facts, "src/use.ts", 1)}
+
+
+@pytest.mark.parametrize(
+    ("defined", "files", "traced"),
+    [
+        # a declaration file types the JavaScript file beside it: one without the
+        # target's declaration tokens is lost, whichever declares it
+        ({"src/models.js"}, {"src/models.js", "src/models.d.ts"}, {"src/models.js"}),
+        ({"src/models.mjs"}, {"src/models.mjs", "src/models.d.mts"}, {"src/models.mjs"}),
+        # ... and a declaration file's importers run its JavaScript twin
+        ({"src/models.d.ts"}, {"src/models.js", "src/models.d.ts"}, set()),
+        ({"src/models.d.ts"}, {"src/models.d.ts"}, {"src/models.d.ts"}),
+        (
+            {"src/models.js", "src/models.d.ts"},
+            {"src/models.js", "src/models.d.ts"},
+            {"src/models.js", "src/models.d.ts"},
+        ),
+    ],
+)
+def test_a_javascript_file_and_its_declaration_file_are_twins(
+    defined: set[str], files: set[str], traced: set[str]
+) -> None:
+    """An import resolves to the declaration file before the JavaScript file, and is
+    the agent's when the set loses the one it names."""
+    sources = {
+        **{p: "export declare class Foo {}\n" for p in files if ".d." in p},
+        **{p: "export class Foo {}\n" for p in files if ".d." not in p},
+        "src/use.ts": 'import { Foo } from "./models";\n',
+    }
+    facts = _facts(sources, "Foo")
+    got = _set("Foo", defined, facts, {"src/use.ts": frozenset(files)})
+    assert got.defs == traced and files - traced <= got.lost
+    use = {_var(facts, "src/use.ts", 1)}
+    named = next(p for p in sorted(files) if p.endswith((".d.ts", ".mjs")))
+    assert (got.import_vars, got.unbound_vars) == (
+        (use, set()) if named in traced else (set(), use)
+    )
