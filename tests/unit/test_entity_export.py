@@ -179,6 +179,27 @@ def test_a_cluster_is_one_node_with_its_aliases_and_a_hidden_name_none() -> None
     assert [d["decision_id"] for d in doc["loom:decisions"]] == ["hide-todo"]
 
 
+def test_graphml_writes_a_name_as_stored_in_its_aliases_and_its_decisions() -> None:
+    # Fails when one of the two JSON lists escapes a name the other writes as it is.
+    graph = clustered(
+        EntityGraph(
+            org="o",
+            namespace="n",
+            co_edges=[
+                CoEdge(a="zoë", b="grace", co_occur=1),
+                CoEdge(a="tâche", b="grace", co_occur=1),
+            ],
+        ),
+        namespace_identity({"zoë": "zoé"}, hidden=["tâche"]),
+    )
+    ns = "{http://graphml.graphdrawing.org/xmlns}"
+    root = ET.fromstring(to_graphml(graph).split("?>", 1)[1])
+    decided = root.find(f"{ns}graph/{ns}data").text
+    assert '"entity": "tâche"' in decided
+    [aliases] = [d.text for d in root.iter(f"{ns}data") if d.get("key") == "d_aliases"]
+    assert aliases == '["zoë"]'
+
+
 async def test_the_export_reads_the_namespace_identity_unless_asked_for_stored_names(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

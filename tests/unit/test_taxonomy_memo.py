@@ -210,17 +210,17 @@ async def test_a_client_without_a_version_is_never_remembered(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     class _NoVersion:
-        reads = 0
+        scans = 0
 
         async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list:
-            self.reads += 1
+            self.scans += "SELECT 'tag' AS kind" in sql
             return []
 
     ch = _NoVersion()
     monkeypatch.setattr(ns_handlers, "get_client", lambda: ch)
     await _taxonomy()
     await _taxonomy()
-    assert ch.reads >= 2 and len(ns_handlers._taxonomy_cache) == 0
+    assert ch.scans == 2 and len(ns_handlers._taxonomy_cache) == 0
 
 
 async def test_a_cluster_is_one_entry_and_a_hidden_name_none(

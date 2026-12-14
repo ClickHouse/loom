@@ -74,6 +74,9 @@ SLICE_FRESH_S: Final = 0.100
 SLICE_DECIDE_S: Final = 0.150
 # not a setting: the stored names an identity entry lists
 MEMBERS_USED: Final = 10
+# not a setting: how many names an aggregate ranks per entry it answers, so the members of
+# its clusters ranked below the answer still add to them (`per_cluster`)
+RANKED_PER_LISTED: Final = 3
 
 
 def _scaled(slice_s: float) -> float:
@@ -509,8 +512,8 @@ def per_cluster(
 ) -> list[tuple[str, int]]:
     """`counted` (a stored name and its count) summed per cluster under the cluster's
     display name, hidden names left out: the `limit` largest, then by name. A member
-    `counted` does not hold adds nothing, so an aggregate ranks three times the names it
-    answers before it sums them."""
+    `counted` does not hold adds nothing, so an aggregate ranks `RANKED_PER_LISTED` times
+    the names it answers before it sums them."""
     totals: dict[str, int] = {}
     for name, n in counted:
         if not identity.hidden(name):
@@ -742,11 +745,11 @@ async def namespace_mapping(org: str, namespace: str, *, ch: Any = None) -> Enti
                 *(n for d in fetched for n in d.names()),
             }
         )
+        # One part after the other: a namespace with many joins has more parts than the
+        # process's pool has statements.
         degree: dict[str, int] = {}
-        for found in await asyncio.gather(
-            *(store.degree(ch, org=org, namespace=namespace, names=part) for part in chunks(names))
-        ):
-            degree.update(found)
+        for part in chunks(names):
+            degree.update(await store.degree(ch, org=org, namespace=namespace, names=part))
     facts = Facts(forward=joins, decisions=decisions(fetched), degree=degree)
     # Tens of thousands of names in the largest namespace: the algebra runs off the loop.
     by_name = await asyncio.to_thread(clusters, facts, names)

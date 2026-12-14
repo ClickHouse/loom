@@ -8,14 +8,15 @@ further down once.
 
 A cluster of names the namespace's identity reads as one entity is listed once, under
 its display name with its names' degrees summed, and a hidden name not at all: the read
-lists three times the entities asked for, resolves them (`identity.resolve_stored`) and
-keeps the strongest clusters (`identity.per_cluster`)."""
+lists `identity.RANKED_PER_LISTED` times the entities asked for, resolves them
+(`identity.resolve_stored`) and keeps the strongest clusters (`identity.per_cluster`)."""
 
 from __future__ import annotations
 
 from collections.abc import Callable
 from typing import Any
 
+from server.core.ch_params import chunks
 from server.memory.app import graph_support, identity
 from server.memory.store import graph_reads
 from server.memory.store.fact_relations import SCAN
@@ -28,25 +29,28 @@ async def _named(ch: Any, op: str, org: str, namespace: str, entities: list[str]
     strongest pairs are tested first. Every pair is then tested of the entities that
     read could not decide, and of no other: a row of the first read is the answer for
     its entity unless it is `short`. That second read is counted
-    (`loom.memory.graph.support_rereads`)."""
+    (`loom.memory.graph.support_rereads`).
+
+    Each read binds its entities in parts that fit one form field (`ch_params.chunks`),
+    one statement after the other: the statement answers each entity on its own, so the
+    parts together answer as one statement would."""
     if not entities:
         return set()
     windowed, whole = graph_reads.named_statements()
-    params = {
-        "org": org,
-        "ns": namespace,
-        "frontier": entities,
-        "visited": [],
-        "top_k_per_hop": 1,
-        "min_co": 1,
-    }
-    rows = await ch.query_all(windowed, params=params)
+    params = {"org": org, "ns": namespace, "visited": [], "top_k_per_hop": 1, "min_co": 1}
+
+    async def read(sql: str, frontier: list[str]) -> list[dict[str, Any]]:
+        rows: list[dict[str, Any]] = []
+        for part in chunks(frontier):
+            rows += await ch.query_all(sql, params={**params, "frontier": part})
+        return rows
+
+    rows = await read(windowed, entities)
     short = sorted({str(r["src"]) for r in rows if r.get("short")})
     named = {str(r["src"]) for r in rows if not r.get("short")}
     if short:
         metrics.record_graph_support_reread(op=op)
-        again = await ch.query_all(whole, params={**params, "frontier": short})
-        named |= {str(r["src"]) for r in again}
+        named |= {str(r["src"]) for r in await read(whole, short)}
     return named
 
 
@@ -114,7 +118,7 @@ async def top_entities(
         op=op,
         org=org,
         namespace=namespace,
-        limit=limit * 3,
+        limit=limit * identity.RANKED_PER_LISTED,
         spare=2,
         keep=keep,
     )
@@ -126,6 +130,11 @@ async def hubs(ch: Any, *, org: str, namespace: str, limit: int) -> list[dict[st
     `memory.outline`."""
     op = "memory.outline"
     rows = await _listed(
-        ch, graph_reads.HUBS_SQL, op=op, org=org, namespace=namespace, limit=limit * 3
+        ch,
+        graph_reads.HUBS_SQL,
+        op=op,
+        org=org,
+        namespace=namespace,
+        limit=limit * identity.RANKED_PER_LISTED,
     )
     return await _clustered(ch, rows, op=op, org=org, namespace=namespace, limit=limit)

@@ -261,6 +261,44 @@ async def test_a_tested_namespace_with_no_pair_loses_the_pass_before_it(monkeypa
     assert res.namespaces == 1 and [table for table, _ in ch.inserted] == [ec.TABLE]
 
 
+@pytest.mark.asyncio
+async def test_a_read_left_with_no_pair_between_two_clusters_loses_the_pass_before_it(
+    monkeypatch,
+) -> None:
+    # Fails when the pass keeps the communities of a pass made before a name was hidden
+    # or two names were joined, which still list the hidden name or the two names apart;
+    # when it removes the pass of a namespace whose read was cut at the strongest pairs;
+    # or when it sends a delete to a namespace that holds no row.
+    async def applies(_org: str, _namespace: str) -> bool:
+        return True
+
+    async def mapping(*_a: Any, **_k: Any) -> Any:
+        return namespace_identity({"ada lovelace": "ada"}, hidden=["todo"])
+
+    monkeypatch.setattr(ec.graph_support, "applies", applies)
+    monkeypatch.setattr(ec.identity, "namespace_mapping", mapping)
+    hidden = [{"entity_a": "ada", "entity_b": "todo", "w": 3, "candidates": 1}]
+    ch = _PassCH(
+        ["cut", "fresh", "hidden", "joined"],
+        {
+            "cut": [
+                {"entity_a": "todo", "entity_b": f"e{i}", "w": 1, "candidates": 6} for i in range(6)
+            ],
+            "fresh": hidden,
+            "hidden": hidden,
+            "joined": [{"entity_a": "ada", "entity_b": "ada lovelace", "w": 2, "candidates": 1}],
+        },
+        held={"cut", "hidden", "joined"},
+    )
+    res = await run_entity_communities(
+        EntityCommunitiesConfig(max_edges_per_namespace=5, walked_days=0), ch=ch
+    )
+    assert res.retired == ["o/hidden", "o/joined"] and res.failed == []
+    assert res.truncated == {"o/cut": True}
+    assert [params["ns"] for _sql, params in ch.executed] == ["hidden", "joined"]
+    assert ch.inserted == []
+
+
 class _FailingCH(_StubCH):
     """Raises on one namespace's edge read or on its write."""
 

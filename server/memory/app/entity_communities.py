@@ -9,7 +9,8 @@ namespace's identity, under its display name, and a name a person hides is in no
 community (`clustered_edges`). Readers use the latest
 pass per namespace. Once the relink pass has gone past a namespace, a pass
 whose read held every pair of the namespace and found none a live row names
-removes the namespace's rows.
+removes the namespace's rows. So does a pass whose read held every pair and found
+none between two clusters.
 
 Why label propagation and not Girvan–Newman or Leiden: Girvan–Newman is
 O(m²·n) and only works on toy graphs; Leiden needs a native dependency for one algorithm. Weighted
@@ -324,6 +325,21 @@ async def _remove_unnamed(
     log.info("entity_communities: %s names no pair; its passes removed", key)
 
 
+async def _remove_unclustered(
+    ch: _CHClient, org: str, ns: str, result: EntityCommunitiesResult
+) -> None:
+    """Remove the earlier passes of a namespace whose read held every pair and left none
+    between two clusters: each pair names a hidden name or lies inside one cluster. Those
+    passes predate the decision or the join that did that, and would still list the
+    hidden name or the cluster's names apart."""
+    if not await has_pass(ch, org, ns):
+        return
+    key = f"{org}/{ns}"
+    await retire_passes(ch, org, ns)
+    result.retired.append(key)
+    log.info("entity_communities: %s names no pair between two clusters; its passes removed", key)
+
+
 def clustered_edges(
     entities: identity.EntityIdentity, raw: list[dict[str, Any]]
 ) -> list[tuple[str, str, float]]:
@@ -501,6 +517,8 @@ async def _compute_namespace(
             # A pass with no row cannot replace the one before it.
             if not raw:
                 await _remove_unnamed(ch, org, ns, cfg, result)
+            elif not edges and key not in result.truncated:
+                await _remove_unclustered(ch, org, ns, result)
             return
         await ch.insert(TABLE, rows, settings={"async_insert": 0, "wait_for_async_insert": 1})
     # PassStopped and a cancel are BaseExceptions: they still end the pass.

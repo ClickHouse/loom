@@ -332,13 +332,14 @@ The `entity_communities` worker, `loom entity-export` and `memory.consolidate` r
 every join of the alias map and every decision in force, the decisions read with sequential consistency in the
 read-your-writes window after a decision. The communities pass reads each pair between the display names of its two
 ends: a pair inside one cluster is no pair, a pair that names a hidden name is left out, and the weights of the pairs
-between two clusters add up. When every pair it read names a hidden name, it writes nothing and the namespace keeps
-the communities of its last pass. `memory.consolidate` reads two rows as sharing an entity when they name one cluster
-under two names, and a hidden name as shared by no row; when the identity cannot be read, it compares the names as
-written and lists `identity_unavailable` in `degraded`. The export writes one node per cluster, under its display
-name, with its other names (GraphML `aliases`, a JSON list; JSON-LD `owl:sameAs`) and the decisions in force (GraphML
-`decisions` on the graph; JSON-LD `loom:decisions`). It leaves hidden names and the pairs inside a cluster out, and
-keeps each triple with its ends named by their clusters. `--no-identity` exports the names as stored.
+between two clusters add up. When its read held every pair of the namespace and none is left between two clusters (each
+names a hidden name or lies inside one cluster), it removes the namespace's communities, as it does when no live row
+names a pair; a read cut at its bound keeps the last pass. `memory.consolidate` reads two rows as sharing an entity when
+they name one cluster under two names, and a hidden name as shared by no row; when the identity cannot be read, it
+compares the names as written and lists `identity_unavailable` in `degraded`. The export writes one node per cluster,
+under its display name, with its other names (GraphML `aliases`, a JSON list; JSON-LD `owl:sameAs`) and the decisions in
+force (GraphML `decisions` on the graph; JSON-LD `loom:decisions`). It leaves hidden names and the pairs inside a
+cluster out, and keeps each triple with its ends named by their clusters. `--no-identity` exports the names as stored.
 
 `namespace.taxonomy` keeps its answer in each process and publishes it for the others, under the namespace's newest
 memory, map and decision versions: a write, a join, a decision or a revoke makes the next call compute it again. The

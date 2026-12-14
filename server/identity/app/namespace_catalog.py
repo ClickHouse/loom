@@ -136,9 +136,9 @@ async def _publish_taxonomy(
 
 
 async def _scans(ch: Any, input: NamespaceTaxonomyInput) -> list[dict[str, Any]]:
-    """The four scans in one round trip: the top tags, three times the top entities asked
-    for (`identity.per_cluster` sums them per cluster), the memory types and the total,
-    each row with a `kind` column."""
+    """The four scans in one round trip: the top tags, `identity.RANKED_PER_LISTED` times
+    the top entities asked for (`identity.per_cluster` sums them per cluster), the memory
+    types and the total, each row with a `kind` column."""
     from server.memory.domain.entity_sentinels import SENTINEL_ENTITIES
 
     sql = """
@@ -189,7 +189,7 @@ async def _scans(ch: Any, input: NamespaceTaxonomyInput) -> list[dict[str, Any]]
             "org": input.org,
             "ns": input.namespace,
             "ntag": int(input.top_n_tags),
-            "nent": 3 * int(input.top_n_entities),
+            "nent": identity.RANKED_PER_LISTED * int(input.top_n_entities),
             "sent": sorted(SENTINEL_ENTITIES),
         },
     )

@@ -219,7 +219,8 @@ def to_graphml(graph: EntityGraph) -> str:
         )
     g = ET.SubElement(root, "graph", {"id": f"{graph.namespace}", "edgedefault": "directed"})
     if graph.decisions:
-        _data(g, "d_decisions", json.dumps([_decision(d) for d in graph.decisions]))
+        decided = [_decision(d) for d in graph.decisions]
+        _data(g, "d_decisions", json.dumps(decided, ensure_ascii=False))
     ids = {name: f"n{i}" for i, name in enumerate(graph.nodes())}
     for name, nid in ids.items():
         node = ET.SubElement(g, "node", {"id": nid})

@@ -38,6 +38,7 @@ from server.memory.store import (
     MemoryRow,
     pg_memory,
 )
+from server.observability import degradations
 from tests.unit.ch_fake import namespace_identity
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 from tests.unit.memory_store import heads_from
@@ -245,6 +246,38 @@ def test_rows_naming_one_entity_under_two_names_share_it_and_a_hidden_name_none(
     hidden = [{**r, "entities": ["todo"]} for r in (a, b)]
     assert len(consolidate._cluster_rows(hidden, 0.85)) == 1
     assert len(consolidate._cluster_rows(hidden, 0.85, names)) == 2
+
+
+@pytest.mark.asyncio
+async def test_the_handler_reads_entity_overlap_through_the_namespace_identity(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Two rows below the similarity that merges on its own, naming `bowie` and `david
+    bowie`, are one cluster when the namespace's identity joins the two names. When that
+    read fails they stay apart, compared as written, and `identity_unavailable` is noted.
+    Fails when the handler stops reading the identity or stops noting its fallback."""
+    rows = [
+        _cand("a", _NAME_ID, age_days=2, emb=[1.0, 0.0, 0.0, 0.0], entities=["bowie"]),
+        _cand("b", _FOOD_ID, age_days=1, emb=[0.88, 0.475, 0.0, 0.0], entities=["david bowie"]),
+    ]
+
+    async def joined(org: str, namespace: str, *, ch: Any = None) -> Any:
+        assert (org, namespace) == ("o", "n")
+        return namespace_identity({"bowie": "david bowie"})
+
+    async def down(org: str, namespace: str, *, ch: Any = None) -> Any:
+        raise RuntimeError("down")
+
+    _wire(monkeypatch, _CH(rows), _LLM("Sorry, I cannot merge these."))
+    monkeypatch.setattr(consolidate.identity, "namespace_mapping", joined)
+    degradations.begin()
+    assert (await handle_memory_consolidate(_input(similarity_threshold=0.85))).clusters_found == 1
+    assert degradations.current() == []
+
+    monkeypatch.setattr(consolidate.identity, "namespace_mapping", down)
+    out = await handle_memory_consolidate(_input(similarity_threshold=0.85))
+    assert out.clusters_found == 0
+    assert degradations.current() == ["memory.consolidate: identity_unavailable (RuntimeError)"]
 
 
 def _existing(mid: str, key: str) -> MemoryRow:
