@@ -31,6 +31,7 @@ RecheckState = Literal["due", "not_due", "not_set"]
 MIGRATION = 224
 
 # The longest cadence a writer may set: ten years.
+# not a setting: the ops' input schemas, which clients read, carry it as the maximum
 MAX_RECHECK_SECONDS = 10 * 365 * 86_400
 # What a text line of a due row says beside its key.
 RECHECK_NOTE = " (recheck due)"
