@@ -718,6 +718,58 @@ async def test_the_stacks_searches_count_on_the_packs_claim(
     assert table.sent == ["claim", "release"]
 
 
+async def test_a_memory_stacks_two_searches_share_one_claim(
+    table: _Table, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.memory.api.models_lifecycle import MemoryStackInput
+    from server.memory.app import stack, stack_knowledge
+    from server.memory.app.search import handler
+
+    table.seed("acme", 2, 0)
+    table.hold("acme", 0)  # one row left for the stack
+    client, driver = _client()
+    # Each statement waits until both run at once: a layer refused for a claim of its own
+    # would leave the other waiting.
+    driver.gate, driver.want = driver.reached, 2
+    seen: dict[str, Any] = {}
+
+    async def _profile(*_args: Any) -> None:
+        seen["profile"] = scan_slots.current_account()
+
+    async def _no_rows(*_args: Any) -> str:
+        return ""
+
+    def _stack_search(name: str) -> Callable[..., Awaitable[Any]]:
+        async def _search(*_args: Any) -> Any:
+            seen[name] = scan_slots.current_account()
+            await client.query_all(f"SELECT '{name}'")
+            raise LookupError  # the stack leaves the layer out and serves the rest
+
+        return _search
+
+    monkeypatch.setattr(stack, "_stack_profile", _profile)
+    monkeypatch.setattr(stack, "_stack_pinned", _no_rows)
+    monkeypatch.setattr(stack, "_stack_recent", _no_rows)
+    monkeypatch.setattr(handler, "_memory_search", _stack_search("procedure match"))
+    monkeypatch.setattr(stack_knowledge, "collect", _stack_search("knowledge"))
+    with tenant_slots.hold("acme"):
+        async with asyncio.timeout(10):
+            await stack.handle_memory_stack(
+                MemoryStackInput(
+                    org="acme", namespace="ns", agent="a", include_knowledge=True, seed_query="why"
+                )
+            )
+    account = seen["procedure match"]
+    assert account is not None and account.org == "acme"
+    # The procedure match and the knowledge layer count on one claim; the profile, pinned
+    # and recent reads on none.
+    assert seen == {"profile": None, "procedure match": account, "knowledge": account}
+    assert [s.get("readonly") for s in driver.settings] == [2, 2]
+    await asyncio.sleep(0.06)
+    await _released()
+    assert table.sent == ["claim", "release"]
+
+
 async def test_a_memory_stack_on_a_full_org_drops_its_knowledge_and_serves_the_rest(
     table: _Table, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -752,7 +804,8 @@ async def test_a_memory_stack_on_a_full_org_drops_its_knowledge_and_serves_the_r
                 org="acme", namespace="ns", agent="a", include_knowledge=True, seed_query="why"
             )
         )
-    # The knowledge layer's own claim finds no slot and is refused; the rest is served.
+    # The stack's claim finds no slot and is refused: the knowledge layer is dropped and
+    # the rest is served.
     assert seen["knowledge"] is not None and seen["knowledge"].org == "acme"
     assert table.sent == ["claim", "seed", "claim"]
     assert driver.settings == []

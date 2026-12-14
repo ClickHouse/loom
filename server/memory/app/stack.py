@@ -404,12 +404,9 @@ async def _stack_knowledge(
     from server.memory.app import stack_knowledge
 
     try:
-        # A search: under the Postgres authority its reads count on the org's scan slots,
-        # in a pack on the pack's claim.
-        with scan_slots.counting(input.org):
-            return await stack_knowledge.collect(
-                input.org, input.namespace, input.agent, seed, int(input.knowledge_top_k), plan
-            )
+        return await stack_knowledge.collect(
+            input.org, input.namespace, input.agent, seed, int(input.knowledge_top_k), plan
+        )
     except Exception as e:  # noqa: BLE001 — a failed knowledge section must not fail the stack
         degradations.partial("memory.stack", "knowledge_dropped", e)
         log.warning("memory.stack: knowledge fan-out failed (non-fatal): %s", e)
@@ -525,10 +522,13 @@ async def run_checked_stack(input: MemoryStackInput, plan: ReadPlan) -> CheckedS
             most_recent_excerpt = await _stack_recent(ch, input, fill)
             seed = (input.seed_query or "").strip() or most_recent_excerpt
             # The procedures fill the stack and the knowledge is rendered after them; the
-            # two read nothing of each other, so they are collected together.
-            _, knowledge = await asyncio.gather(
-                _stack_procedures(input, fill), _stack_knowledge(input, seed, plan)
-            )
+            # two read nothing of each other, so they are collected together. Both search:
+            # under the Postgres authority their reads share one claim on the org's scan
+            # slots, in a pack the pack's.
+            with scan_slots.counting(input.org):
+                _, knowledge = await asyncio.gather(
+                    _stack_procedures(input, fill), _stack_knowledge(input, seed, plan)
+                )
         # held as it stands, with its groups and `unkeepable` mark
         return CheckedStack(fill, knowledge, plan.marked, degradations.hold(noted))
 
