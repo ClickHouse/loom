@@ -23,9 +23,9 @@ cannot be undone.
 A build refuses to boot, and a CLI command that connects to the stores for the org it
 writes refuses to run, on a ClickHouse record of an authority other than the configured
 one. On a `migrating` record, every refusal says to finish with `--apply` or undo with
-`--abort`. Otherwise a boot configured for the Postgres authority, with
-`LOOM_BOOT_MIGRATE` on, names this command on a `clickhouse` record, and every other
-mismatch says to set `LOOM_STORAGE_AUTHORITY` to match.
+`--abort`. Every other mismatch says to set `LOOM_STORAGE_AUTHORITY` to match, and a
+process configured for the Postgres authority also names this command on a `clickhouse`
+record.
 
 ## Command
 
