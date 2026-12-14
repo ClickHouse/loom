@@ -5508,10 +5508,11 @@ full stop covers it.
 
 282. **Token subjects and role maps that N refuses** (no migration): N answers 401
      `AUTH_INVALID` to a token whose `sub` is empty or blank or starts or ends with
-     whitespace, and to one whose `ns_roles` is neither left out nor null and is not an
-     object with at least one entry; N-1 admits both. No path of Loom mints such a
-     token, so no gate holds the rollout. The refusal holds once no N-1 replica serves,
-     and a rollback lifts it.
+     whitespace, and to one whose `ns_roles` is present, is not null and holds no entry
+     (an empty object, or an empty, zero or false value of another type); N-1 admits
+     both. No product path mints such a token unless an operator types such a subject,
+     which `loom mint-token --subject` signs as typed on N-1, so no gate holds the
+     rollout. The refusal holds once no N-1 replica serves, and a rollback lifts it.
 
 ## What checks them
 
