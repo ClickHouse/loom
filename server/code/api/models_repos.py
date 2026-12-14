@@ -517,6 +517,8 @@ class CodeRepoRemoveAllInput(BaseModel):
     alone."""
 
     org: str
+    # Any branch of the repository: the ADMIN check runs on it first, and when it is listed
+    # it is retired last, so a retry still has its anchor.
     namespace: str
     # Must equal the repository (`owner/name`), or the call is refused with CONFIRM_REQUIRED.
     confirm: str = ""

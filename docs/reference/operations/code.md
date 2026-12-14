@@ -1584,7 +1584,7 @@ Retire the listed `namespaces`, branches of one repository, in one call.
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
 | `org` | `str` | required | The tenant (first element of the identity tuple). |
-| `namespace` | `str` | required | The namespace the op reads or writes. |
+| `namespace` | `str` | required | Any branch of the repository: the ADMIN check runs on it first, and when it is listed it is retired last, so a retry still has its anchor. |
 | `confirm` | `str` | `''` | Must equal the repository (`owner/name`), or the call is refused with CONFIRM_REQUIRED. |
 | `namespaces` | `list[str]` | required | The branch indexes to retire, as the confirmation named them; nothing else is retired. |
 

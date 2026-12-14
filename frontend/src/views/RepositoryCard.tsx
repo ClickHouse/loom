@@ -54,7 +54,6 @@ import {
   leavable,
   maintainsOutOfScope,
   OUT_OF_SCOPE_MAINTAINER,
-  pageCanRetire,
   primaryAction,
   RECORD_NOUN,
   retireAllTargets,
@@ -467,7 +466,7 @@ function branchMenu(b: CodeRepoSummary, actions: CodeActions, busy: boolean, del
   if (reindex && st === "member" && b.my_role === "admin")
     items.push({ label: "Re-index after a commit…", icon: "history", onSelect: () => reindex(b) });
   const remove = actions.onRemove;
-  if (remove && b.my_role === "admin" && pageCanRetire(b, actions.retiresConfigured !== false))
+  if (remove && b.my_role === "admin" && actions.retiresConfigured !== false)
     items.push({ label: "Remove branch", icon: "trash", danger: true, onSelect: () => remove(b) });
   return items.map((item) => ({ ...item, disabled: busy }));
 }

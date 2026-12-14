@@ -196,10 +196,11 @@ Rules:
   namespace, the retirement ends there; an entry retired under another name stays
   skipped until it leaves the configuration.
 - With self-service off no registry is read: `code.repo.remove` refuses an operator
-  entry with `REPO_FROM_CONFIG`, and an entry retired earlier is listed and indexed
-  again. Remove a retired entry from the configuration before switching self-service
-  off. `code.repos` answers `self_service: false`, and the dashboard then offers no
-  retirement of an operator entry: **Retire…** says the deployment's configuration
+  entry with `REPO_FROM_CONFIG`, and an entry retired earlier is listed again but
+  neither indexed nor readable, since its retirement removed its directory row. Remove a
+  retired entry from the configuration before switching self-service off. `code.repos`
+  answers `self_service: false`, and the dashboard then offers no retirement of an
+  operator entry: **Retire…** says the deployment's configuration
   manages it.
 - `LOOM_CODE_SELF_SERVICE_ENABLED=false` removes the feature (`SELF_SERVICE_OFF`).
 - `LOOM_CODE_SELF_SERVICE_PLATFORM_ADMIN_ONLY=true` leaves `code.repo.remote_branches`,

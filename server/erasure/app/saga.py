@@ -357,11 +357,11 @@ async def run_erasure_detached(input: ErasureRequestInput) -> str:
     an operator waiting on a mutation. That caller has already retired the
     repository, so the registration waits for Postgres as background work does,
     up to the statement timeout, and only then answers 503 OVERLOADED. A saga
-    that finds no long session free within that
-    wait leaves its recorded row to erasure_recovery, which resumes it once the row is
-    stale. Nor is the registration refused past the call's write deadline
-    (`write_deadline`): a retry would find no repository to purge. The saga is held to
-    it (`run_saga`)."""
+    that finds no long session free within that wait leaves its recorded row to
+    erasure_recovery, which resumes it once the row is stale. Nor is the
+    registration refused past the call's write deadline (`write_deadline`): a
+    retry would find no repository to purge. The saga is held to it
+    (`run_saga`)."""
     with pg.background_waits(), write_deadline.lifted():
         input, row, erasure_id, now = await begin_erasure(input)
 

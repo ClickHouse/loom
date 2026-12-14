@@ -647,7 +647,6 @@ async def handle_code_repo_remove_all(input: CodeRepoRemoveAllInput) -> CodeRepo
     from server.code.app.index import retire
     from server.code.domain.index.repos import repo_for_namespace, repo_members
     from server.core.ch import get_client
-    from server.operations.base import Role
 
     _require_same_org(input.org)
     await reg.refresh_db_repos(force=True)
@@ -795,18 +794,19 @@ async def _deactivate_branch(cfg: Any, *, requester: str) -> tuple[bool, list[st
     ch = get_client()
     # set_access's account claim: it cannot write the row back to life; busy refuses.
     async with sources_lease(org, namespace), account_change(org, namespace):
-        # First, so a failed clear stops the removal while it can be retried.
-        await _empty_tracker_links(org, namespace, detail="repository removed")
-        # Sources before the registry row, so a failure in between leaves the repository
-        # registered to retry.
-        sources_off = await deactivate_namespace_sources(org, namespace)
         # Past the registry row a retry finds no repository to purge, so the namespace
-        # delete and the purge's registration after it start with a minute in hand.
+        # delete and the purge's registration after it start with about a minute in hand.
+        # Checked before the first write, so a refused branch keeps its links and sources.
         left = write_deadline.left_s()
         if left is not None and left <= write_deadline.HANDOFF_BEFORE_DEADLINE_S:
             raise RequestDeadlineError(
                 "too close to the request's write deadline to retire the repository; retry it"
             )
+        # First, so a failed clear stops the removal while it can be retried.
+        await _empty_tracker_links(org, namespace, detail="repository removed")
+        # Sources before the registry row, so a failure in between leaves the repository
+        # registered to retry.
+        sources_off = await deactivate_namespace_sources(org, namespace)
         if cfg.source == "registry":
             registry_off = await retire.deactivate_registry_row(ch, org, namespace)
         else:

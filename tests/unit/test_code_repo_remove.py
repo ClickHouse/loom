@@ -230,19 +230,21 @@ async def test_a_removal_near_its_write_deadline_answers_504_before_the_registry
 ) -> None:
     """Past the registry row a retry finds no repository to purge, so a call with a minute
     or less left before its write deadline is refused while the repository is still there,
-    and its retry removes it."""
+    with its tracker links and sources, and its retry removes it."""
     from server.core import write_deadline
     from server.core.errors import RequestDeadlineError
     from tests.unit.clock_fake import ManualClock
 
     clock = ManualClock(t=1000.0)
     monkeypatch.setattr(write_deadline, "time", SimpleNamespace(monotonic=clock.monotonic))
+    sources_off = _spy_sources(monkeypatch)
     remove = CodeRepoRemoveInput(org=ORG, namespace="code-widgets", confirm="code-widgets")
     write_deadline.start()
     clock.advance(write_deadline.DEADLINE_S - write_deadline.HANDOFF_BEFORE_DEADLINE_S)
     with pytest.raises(RequestDeadlineError, match="too close to the request's write deadline"):
         await admin.handle_code_repo_remove(remove)
     assert plane.registry_active and plane.sagas == [] and plane.inserted == []
+    assert sources_off == [] and _links_emptied(plane) == []
     write_deadline.clear()
     write_deadline.start()  # the retry's own
     out = await admin.handle_code_repo_remove(remove)
@@ -857,14 +859,18 @@ async def test_remove_all_retires_every_branch_however_it_was_added(widgets) -> 
 
 @pytest.mark.asyncio
 async def test_remove_all_near_its_write_deadline_retires_no_branch(widgets, monkeypatch) -> None:
-    """Each branch is checked before its registry row, as `code.repo.remove` is: with a
-    minute or less to the write deadline every branch stays listed, to retry, and nothing
-    is erased."""
+    """Each branch is checked before its first write, as `code.repo.remove` is: with a
+    minute or less to the write deadline every branch stays listed with its tracker links
+    and sources, to retry, and nothing is erased."""
     from server.core import write_deadline
+    from server.tracker.app import binding
     from tests.unit.clock_fake import ManualClock
 
     clock = ManualClock(t=1000.0)
     monkeypatch.setattr(write_deadline, "time", SimpleNamespace(monotonic=clock.monotonic))
+    sources_off = _spy_sources(monkeypatch)
+    for ns in WIDGETS:
+        widgets.stored[(ORG, ns, binding.OVERRIDE_KEY)] = "tracker-widgets"
     write_deadline.start()
     clock.advance(write_deadline.DEADLINE_S - write_deadline.HANDOFF_BEFORE_DEADLINE_S)
     try:
@@ -874,6 +880,30 @@ async def test_remove_all_near_its_write_deadline_retires_no_branch(widgets, mon
     assert out.removed == [] and widgets.sagas == []
     assert {(r.code, r.retired) for r in out.refused} == {("REQUEST_DEADLINE", False)}
     assert sorted(r.namespace for r in out.refused) == sorted(WIDGETS)
+    assert sources_off == [] and _links_emptied(widgets) == []
+
+
+def _spy_sources(monkeypatch) -> list[str]:
+    """The namespaces whose sources a removal retired."""
+    from server.knowledge.app import sources
+
+    seen: list[str] = []
+    real = sources.deactivate_namespace_sources
+
+    async def _sources(org: str, namespace: str, *a: Any, **k: Any) -> Any:
+        seen.append(namespace)
+        return await real(org, namespace, *a, **k)
+
+    monkeypatch.setattr(sources, "deactivate_namespace_sources", _sources)
+    return seen
+
+
+def _links_emptied(plane) -> list[tuple[str, ...]]:
+    """The tracker link rows a removal emptied."""
+    from server.tracker.app import binding
+
+    keys = (binding.OVERRIDE_KEY, binding.BRANCH_OF_KEY)
+    return [r for r in plane.states if r[2] in keys and r[3] == ""]
 
 
 @pytest.mark.asyncio

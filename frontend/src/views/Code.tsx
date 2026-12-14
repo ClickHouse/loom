@@ -126,7 +126,6 @@ import {
   buildCards,
   CONFIGURED_NOTE,
   leavable,
-  pageCanRetire,
   retireAllMessage,
   retireAllSummary,
   retireAllTargets,
@@ -3399,10 +3398,10 @@ export function AccessTab({
   // The branches a "Retire every branch" retires: this one and the others the caller
   // maintains, each one the page can retire.
   const retirable = siblings.filter(
-    (b) => (b.namespace === id.namespace || b.my_role === "admin") && pageCanRetire(b, selfService),
+    (b) => selfService && (b.namespace === id.namespace || b.my_role === "admin"),
   );
   // A configured index where the page manages no repository is the deployment's alone.
-  const retiresThis = !!repoRow && pageCanRetire(repoRow, selfService);
+  const retiresThis = !!repoRow && selfService;
   // A restricted repository's gate refuses a maintainer's token that does not name it, or
   // whose claim is below admin, and an admin claim with no direct grant (`restrictedMisses`).
   const repoName = repoRow ? `${repoRow.repo} @ ${repoRow.branch}` : id.namespace;

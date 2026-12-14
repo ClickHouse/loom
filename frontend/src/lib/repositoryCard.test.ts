@@ -7,7 +7,6 @@ import {
   buildRecordFacet,
   leavable,
   maintainsOutOfScope,
-  pageCanRetire,
   primaryAction,
   retireAllMessage,
   retireAllSummary,
@@ -430,15 +429,12 @@ describe("retireAllMessage and retireAllSummary", () => {
     expect(retireAllTargets([b("code-w", "acme/w", "writer")])).toEqual([]);
   });
 
-  it("leaves out a configured branch where the page manages no repository", () => {
+  it("retires nothing where the page manages no repository", () => {
     const branches = [
       { namespace: "code-w", repo: "acme/w", my_role: "admin", source: "config" },
-      { namespace: "code-w-1-2", repo: "acme/w", my_role: "admin", source: "registry" },
+      { namespace: "code-w-1-2", repo: "acme/w", my_role: "admin", source: "config" },
     ];
-    expect(retireAllTargets(branches, false).map((r) => r.namespace)).toEqual(["code-w-1-2"]);
+    expect(retireAllTargets(branches, false)).toEqual([]);
     expect(retireAllTargets(branches).map((r) => r.namespace)).toEqual(["code-w", "code-w-1-2"]);
-    expect(pageCanRetire({ source: "config" }, false)).toBe(false);
-    expect(pageCanRetire({ source: "registry" }, false)).toBe(true);
-    expect(pageCanRetire({ source: "config" }, true)).toBe(true);
   });
 });

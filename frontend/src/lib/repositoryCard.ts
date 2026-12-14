@@ -401,13 +401,6 @@ export function retireAllMessage(repo: string, branches: readonly RetiredBranch[
     : base;
 }
 
-/** Whether the page can retire `b`: a branch added from the page always, a configured one
- *  only where the page manages repositories (`code.repos`' `self_service`); with that off
- *  the server refuses it (REPO_FROM_CONFIG). */
-export function pageCanRetire(b: { source?: string }, selfService: boolean): boolean {
-  return selfService || b.source === "registry";
-}
-
 /** The branches **Remove repository…** retires: those the caller administers and the page
  *  can retire, under the name the first of them is written with, which is the call's
  *  anchor. The server matches the repository's name exactly; a card groups names
@@ -416,7 +409,9 @@ export function retireAllTargets<T extends { repo: string; my_role?: string; sou
   branches: readonly T[],
   selfService = true,
 ): T[] {
-  const mine = branches.filter((b) => b.my_role === "admin" && pageCanRetire(b, selfService));
+  // With `self_service` off `code.repos` lists only configured branches, which the server
+  // refuses to retire (REPO_FROM_CONFIG).
+  const mine = selfService ? branches.filter((b) => b.my_role === "admin") : [];
   const anchor = mine[0];
   return anchor ? mine.filter((b) => b.repo === anchor.repo) : [];
 }
