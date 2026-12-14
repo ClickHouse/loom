@@ -2004,8 +2004,8 @@ The Review queue's tabs, in tab-bar order:
   finds one waiting for review.
 - **Auto-resolved**: memories Loom retired on its own, each with an Undo. The tab shows
   when the page's check finds a retirement from the last 30 days or, with a notice
-  saying why, when the caller's role, once the dashboard has asked for it, is not known
-  to reach viewer.
+  saying why, when the caller's role, once the dashboard's read of it has answered or
+  failed, is not known to reach viewer.
 - **Exceptions**: the pairs of memories, and of definitions, that an admin allowed to
   coexist, each with whether it applies only to the text it was allowed for or to any
   text. The tab shows when the page's check finds an exception.
@@ -2022,7 +2022,7 @@ The Review queue's tabs, in tab-bar order:
   period it applies to and the reason given, which a writer declares in a dialog, and
   **Scope not valid** on a definition whose stored scope the read does not accept.
   `/admin/review_queue?tab=definitions&term=<name>` filters the names whose definitions
-  differ to that name, with **Clear the name filter** above the list. For an admin,
+  differ to that name, with **Clear the name filter** above that list. For an admin,
   **Allow both** on a name whose two definitions disagree records with a reason that
   both apply; this holds until either is edited, after which the name reads **Changed
   since it was allowed**. An admin also sees the shared definitions: whether each is
@@ -2057,14 +2057,16 @@ The Review queue's tabs, in tab-bar order:
 - **Curator**: what the namespace needs from a person.
 - **Corrections**: the recorded investigations of doubtful shared knowledge.
 
-The Learnings, Auto-resolved and Exceptions checks read only what the caller may read;
-for a token narrowed to one user or session, the Auto-resolved check sees only its rows
-among the namespace's 50 newest retirement records. They run each time the page loads a
-namespace (Auto-resolved reuses an answer under 25 seconds old), and the Exceptions
-check runs again after an allow decision (**Allow both**, or **Both still hold** on a
-restatement); the tabs are not tracked live, so a tab whose last item goes stays until
-the next check. The later paragraphs of this section describe the Skills, Reports,
-Corrections, Proposals, Learnings and Curator tabs.
+The Learnings, Auto-resolved and Exceptions checks read only what the caller may read.
+For a token pinned to one user (`read_user_id`), the Auto-resolved check sees only that
+user's retirements among the namespace's 50 newest retirement records, so an older one
+leaves the tab hidden; a token narrowed to one session, or to its own user without a
+pin, is refused the check, which hides the tab. The three checks run each time the page
+loads a namespace (Auto-resolved reuses an answer under 25 seconds old), and the
+Exceptions check runs again after an allow decision (**Allow both**, or **Both still
+hold** on a restatement); the tabs are not tracked live, so a tab whose last item goes
+stays until the next check. The later paragraphs of this section describe the Skills,
+Reports, Corrections, Proposals, Learnings and Curator tabs.
 
 The rail lists **Review queue** in Context, after Memories, on a namespace that holds
 memories, for every role: a viewer reads conflicts and proposals there, a writer records
