@@ -110,6 +110,10 @@ class _Table:
     drops: list[tuple[str, str, str, int]] = field(default_factory=list)
     allowed: dict[str, tuple[str, str]] = field(default_factory=dict)
     policy: str = "auto_reinforce"
+    # The conflict threshold of each type, and the max distance beside it.
+    floors: dict[str, tuple[float, float]] = field(
+        default_factory=lambda: {"semantic": (0.8, 0.2), "preference": (0.95, 0.05)}
+    )
     events: list[str] = field(default_factory=list)
 
     def change(self, mid: str, **update: Any) -> None:
@@ -157,17 +161,20 @@ def table(monkeypatch: pytest.MonkeyPatch) -> _Table:
         t.reads.append("namespace")
         return {"default_conflict_policy": t.policy}
 
-    async def floor(*_: Any, **__: Any) -> tuple[float, float]:
+    async def floor(_org: str, _ns: str, memory_type: str, **__: Any) -> tuple[float, float]:
         t.reads.append("floor")
-        return 0.8, 0.2
+        return t.floors[memory_type]
 
     async def peer_rows(**kw: Any) -> list[dict[str, Any]]:
         t.events.append("peers>")
         t.peer_reads.append(kw)
         await asyncio.sleep(0)
         t.events.append("peers<")
-        # As the peer statements answer: rows of the write's scope key only.
-        return fact_scope.peers_for([dict(p) for p in t.peers], kw["write_scope"])
+        # As the peer statements answer: rows of the type asked and the write's scope key.
+        typed = [
+            dict(p) for p in t.peers if t.rows[p["memory_id"]].memory_type == kw["memory_type"]
+        ]
+        return fact_scope.peers_for(typed, kw["write_scope"])
 
     async def allowlisted(*_: Any, **__: Any) -> dict[str, tuple[str, str]]:
         t.reads.append("allowlist")
@@ -205,7 +212,7 @@ def _probe(table: _Table, cfg: WriteConfig = FULL, **over: Any) -> restates.Rest
         "namespace": "ops",
         "successor_id": S,
         "successor_key": s.memory_key,
-        "memory_type": "semantic",
+        "retired_type": "semantic",
         "new_value": s.value_text,
         "successor_sha": s.content_sha256,
         "retired_sha": "sha-old",
@@ -670,6 +677,24 @@ async def test_a_restater_in_another_scope_is_not_flagged(
     assert bool(table.audit) is flagged and bool(table.written) is flagged
 
 
+async def test_a_retyped_key_probes_the_rows_of_the_type_it_had(table: _Table) -> None:
+    """memory.set may change a live key's type. The rows that restate the replaced value
+    are of the type it had, so the probe reads that type's rows at that type's threshold,
+    not the new type's rows at the threshold the write was judged by."""
+    table.change(S, memory_type="preference")
+    table.peers = [_peer(table.rows[R], dist=0.1)]  # within semantic's 0.8, not preference's
+    successor = memory_repo.build_memory_version_row(table.rows[S])
+    write_cfg = replace(FULL, threshold=0.95, memory_type="preference")
+    old = _row(S, "staging_deploy_day", OLD)
+    probe = restates.revision_probe(old, successor, VECTOR, op="memory.set", cfg=write_cfg)
+    assert probe is not None
+    assert await _flag(probe) == [R]
+    assert (table.rows[R].status, table.rows[R].conflict_with) == ("conflicted", [S])
+    (read,) = table.peer_reads
+    assert read["memory_type"] == "semantic" and read["max_distance"] == pytest.approx(0.2)
+    assert table.reads == ["floor"]  # the write's config holds preference's threshold
+
+
 async def test_nothing_flagged_writes_no_audit_row(table: _Table) -> None:
     table.peers = [_peer(table.rows[R], dist=0.3)]  # below the threshold
     assert await _flag(_probe(table)) == []
@@ -836,6 +861,23 @@ async def test_flag_bulk_probes_revised_rows_only(table: _Table, probes: _Probes
     assert verdict_peers == {X}
     assert embedder.requests == []  # the replaced text rode the batch's request
     assert "restates" in work["stage_ms"]
+
+
+async def test_a_batch_that_retypes_a_key_probes_the_rows_of_the_type_it_had(
+    table: _Table,
+) -> None:
+    """As for memory.set: a batch's revision that changes its key's type reads the rows of
+    the type the replaced value had, at the floor the batch read for that type."""
+    table.change(S, memory_type="preference")
+    table.peers = [_peer(table.rows[R], dist=0.1)]
+    state = _bulk_state(table, (S, OLD))
+    key = table.rows[S].memory_key
+    retired = state.existing_rows[key].model_copy(update={"memory_type": "semantic"})
+    state.existing_rows[key] = retired
+    assert (await _flag_bulk(state))[0] == 1
+    assert (table.rows[R].status, table.rows[R].conflict_with) == ("conflicted", [S])
+    assert [read["memory_type"] for read in table.peer_reads] == ["semantic"]
+    assert "floor" not in table.reads  # semantic's floor is one the batch read
 
 
 async def test_flag_bulk_probes_rows_the_batch_retires_by_key(

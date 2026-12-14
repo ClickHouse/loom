@@ -416,9 +416,12 @@ reads the successor's head and the replaced text's peers together
 (`memory_repo.heads_by_ids`, `conflicts.peer_rows` in the writer's scope), and keeps the
 decided, unpinned rows of other keys at the conflict threshold that the write's own
 verdict did not flag, that do not restate the new value, and whose pair is not allowed
-against the new text (`candidates`, `conflicts.without_exempt`). The policy, threshold
-and allowlist are the ones the write was judged by (`WriteConfig`); the probe reads only
-a field the write did not. Under `append_only` it reads nothing.
+against the new text (`candidates`, `conflicts.without_exempt`). The peers are of the
+replaced value's type (`RestateProbe.retired_type`), which is not the new value's when
+`memory.set` or `memory.bulk_set` changes the key's type, and are kept at that type's
+threshold. The policy, allowlist and threshold are the ones the write was judged by
+(`WriteConfig`), the threshold only when it is of that type; the probe reads the rest.
+Under `append_only` it reads nothing.
 
 **Mark.** `conflicts.mark_restaters` writes each kept row through
 `write_versions_by_ids`, judged, with the successor's content hash as a guard: the row

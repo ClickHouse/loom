@@ -4,10 +4,10 @@ that never stated it untouched.
 
 O states the deploy day; R restates O under another key; U is unrelated. R was flagged
 against O when it was written and an allow settled the pair. O is then replaced by S,
-which R does not restate: R is flagged `conflicted` against the row that replaced O, after
-the replacement answers, the revised row is written by nobody but its writer, U is never
-read as a restater, and a resolve of R decides R alone. Under the Postgres authority, a
-restater an erasure removed there is never flagged.
+which R does not restate, of O's type or of another: R is flagged `conflicted` against
+the row that replaced O, after the replacement answers, the revised row is written by
+nobody but its writer, U is never read as a restater, and a resolve of R decides R alone.
+Under the Postgres authority, a restater an erasure removed there is never flagged.
 """
 
 from __future__ import annotations
@@ -141,8 +141,10 @@ async def _replace(agent: Any, path: str, o_id: str) -> str:
     if path == "update_by_id":
         assert (await agent.memory.update_by_id(o_id, S_VALUE))["updated"] is True
         return o_id
-    if path == "set":
-        return str((await agent.memory.set(O_KEY, S_VALUE, **SEMANTIC))["memory_id"])
+    if path in ("set", "set_retyped"):
+        # A retype leaves R, of O's type, the restater to flag.
+        typed = {"memory_type": "preference"} if path == "set_retyped" else SEMANTIC
+        return str((await agent.memory.set(O_KEY, S_VALUE, **typed))["memory_id"])
     session = "s2" if path == "bulk_set_other_session" else None
     out = await agent.memory.bulk_set(
         [{"memory_key": O_KEY, "value": S_VALUE, **SEMANTIC}], session_id=session
@@ -168,7 +170,9 @@ async def _settled_restater(agent: Any, ns: str, *, session: str | None) -> tupl
     return o_id, r_id, u_id
 
 
-@pytest.mark.parametrize("path", ["update_by_id", "set", "bulk_set", "bulk_set_other_session"])
+@pytest.mark.parametrize(
+    "path", ["update_by_id", "set", "set_retyped", "bulk_set", "bulk_set_other_session"]
+)
 async def test_a_replaced_value_flags_its_restater_and_not_an_unrelated_row(
     control_plane_url: str, mint_test_token: Any, path: str
 ) -> None:

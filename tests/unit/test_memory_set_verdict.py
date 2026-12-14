@@ -602,11 +602,12 @@ async def test_a_new_key_dry_run_or_proposal_embeds_no_replaced_value(
 
 
 @pytest.mark.asyncio
-async def test_a_retyped_set_probes_the_new_type(monkeypatch) -> None:
+async def test_a_retyped_set_probes_the_type_it_replaced(monkeypatch) -> None:
+    """The rows that restate the replaced value are of the type that value had."""
     _, probes = _revise(monkeypatch)
     await write_mod.handle_memory_set(_input(memory_type="preference"))
     (probe,) = probes
-    assert probe.memory_type == "preference"
+    assert probe.retired_type == "semantic"
 
 
 @pytest.mark.asyncio

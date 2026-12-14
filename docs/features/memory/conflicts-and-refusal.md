@@ -167,11 +167,13 @@ A write that replaces a live value also judges the value it replaced. Another me
 that states the old value in other words is out of date once the value changes, and
 nothing about the new value is close to it. So the replaced text is embedded in the
 write's own embed request, and after the write its vector is compared, as a new write's
-is, with the live (active or conflicted) rows of other keys of the same type in the
-writer's scope, at the conflict threshold, policy and allowlist the write was judged by.
-Each row at or above the threshold that does not restate the new value is flagged
-`conflicted` against the row that holds the new value: its `conflict_with` names that
-row, its version goes up, and nothing else of it changes.
+is, with the live (active or conflicted) rows of other keys of the replaced value's type
+in the writer's scope, at that type's conflict threshold and the policy and allowlist the
+write was judged by. When the write changes the key's type, these are rows of the type
+the key had: the rows that state the old value are of that type. Each row at or above
+the threshold that does not restate the new value is flagged `conflicted` against the
+row that holds the new value: its `conflict_with` names that row, its version goes up,
+and nothing else of it changes.
 
 The flag is one-sided. The row that replaced the value is not written and names none of
 the rows flagged against it, so deciding a flagged row decides that row alone
@@ -205,13 +207,13 @@ identity and content hash, never by value.
 With the [conflict resolver](#the-conflict-resolver) on, the resolver reads a
 restatement whose value it has not judged yet and judges it against the row that
 replaced the value whatever their cosine, as it does any flagged peer it may read (not a
-pinned row, nor one of another user or, for the anonymous user `-`, of another agent):
-an update it is sure of can retire the restatement, and a compatible pair clears the
-flag. Once the row that replaced the value is retired or deleted, that read releases the
-flag instead. A restatement it judged before waits for a person, as does one whose
-replacing row it may not read: from the side of the row that replaced the value, the
-pair is judged only at `LOOM_MEMORY_CONFLICT_RESOLVER_MIN_SIMILARITY` or more, which a
-restatement of the old value and the new value seldom are.
+pinned row, nor one of another type, of another user or, for the anonymous user `-`, of
+another agent): an update it is sure of can retire the restatement, and a compatible
+pair clears the flag. Once the row that replaced the value is retired or deleted, that
+read releases the flag instead. A restatement it judged before waits for a person, as
+does one whose replacing row it may not read: from the side of the row that replaced the
+value, the pair is judged only at `LOOM_MEMORY_CONFLICT_RESOLVER_MIN_SIMILARITY` or
+more, which a restatement of the old value and the new value seldom are.
 
 ## Resolving conflicts
 
