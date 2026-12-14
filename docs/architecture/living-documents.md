@@ -919,23 +919,23 @@ document, grouped under `FINAL`, its oldest alarm (or opening), whether every op
 sorts last, and a keyset of `(sorts_last, since, namespace, source_uri)` in `HAVING`. The
 page's rows are then read at their addresses (`documents.list_rows_at`), and a marked
 document with no live row is dropped, so a page can hold fewer rows than `limit` while a
-cursor follows it. The tag, date, `property_equals` and withhold filters reach that
-statement as a term over the two key columns (`documents.documents_term`), built only
-when one is set, from the clauses the list by time uses, so each keeps the same documents
-in either order. A list's cursor is bound to the org, its order and its namespaces
-(`encode_bound_cursor`), and a `repo` list's to the repository alone: its namespaces
-are derived and gated again on every page, so one that gains its first open mark in the
-repository or loses its last between two pages leaves the keyset valid. A stale or
-`mine` list never reads the mirrored leg: it pages a namespace's own documents by their
-open marks or stewardship items, and a source's copy carries its marks where it is read
-(hits, `knowledge.get`, `knowledge.outline`, a plain list's row), keyed by the address it
-is stored at (`list_living.stored_at` on a list row). `mine` keeps the documents whose
-stewardship item the caller is responsible for, by the derivation `stewardship.list`
-uses, and fails the list when a namespace's items cannot be derived, never serving a cut
-list as whole. A stale list derives the same items after its rows are read, for the
-namespaces on the page alone, to fill `steward` and `responsible`, which degrade
-(`stewards_unread`) when a namespace's items cannot be derived or it holds more than one
-read derives.
+cursor follows it. The tag, date, `property_equals`, `exclude_replaced` and withhold
+filters reach that statement as a term over the two key columns
+(`documents.documents_term`), built only when one is set, from the clauses the list by
+time uses, so each keeps the same documents in either order. A list's cursor is bound to
+the org, its order and its namespaces (`encode_bound_cursor`), and a `repo` list's to the
+repository alone: its namespaces are derived and gated again on every page, so one that
+gains its first open mark in the repository or loses its last between two pages leaves
+the keyset valid. A stale or `mine` list never reads the mirrored leg: it pages a
+namespace's own documents by their open marks or stewardship items, and a source's copy
+carries its marks where it is read (hits, `knowledge.get`, `knowledge.outline`, a plain
+list's row), keyed by the address it is stored at (`list_living.stored_at` on a list
+row). `mine` keeps the documents whose stewardship item the caller is responsible for, by
+the derivation `stewardship.list` uses, and fails the list when a namespace's items
+cannot be derived, never serving a cut list as whole. A stale list derives the same items
+after its rows are read, for the namespaces on the page alone, to fill `steward` and
+`responsible`, which degrade (`stewards_unread`) when a namespace's items cannot be
+derived or it holds more than one read derives.
 
 **`repo`.** `code_readers.readable_repo` resolves it, and an unknown repository and one
 the caller cannot read are both `None`: the list reads nothing and answers one check
@@ -1676,6 +1676,76 @@ owner never serves again. The scrubbed pages become reconcile focus items, so th
 leg marks them `gone`. The links cursor is reset when it names an erased document, and
 the tombstone purge pages both tables.
 
+## Replaces
+
+A `replaces` link is an edge of kind `replaces` in the same tables, from the replacing
+document to the replaced one. Feature: [replaces and renames](../features/living-documents.md#replaces-and-renames).
+
+**Declaring.** A link has two declarers: a write's `replaces` field, and the frontmatter
+keys `replaces` and `supersedes` (`frontmatter.link_entries`), recorded on each edge as
+`declared_by`. `document_links.parse_address` reads an entry: a `source_uri` in the
+declaring namespace, `knowledge:<namespace>/<source_uri>`, or, for a repository's own
+document, a path relative to it or to the repository's root that never leaves the
+repository. `link_targets.resolve` checks the field before anything is embedded: WRITER
+on the target's namespace (implied in the declaring one; an unverified answer is a 503),
+checked on its own even where a source of the same write names the address, and a target
+that is live, already named by a live replaces edge of the declaring document (a link
+outlives its target's delete: only the replacer ends it), or deleted in the declaring
+namespace and held by no one user (a rename that deleted first), never a withheld copy.
+Any other entry is refused with one 422, `replaces_unknown`, whose text is the same for
+every cause. The frontmatter half
+runs at every parse, inside `link_effects.plan_links` (`link_targets.frontmatter_targets`),
+and never refuses: an entry not linked is a `link_warning`, stored on the parse record and
+answered by the write. A write whose record stays current writes it again when its
+warnings changed (`RevisionPlan.kept`): the writer's grants decide them. The grant on
+another namespace is checked only inside a request (`invocation.call_transport()`): a
+sync's or a worker's parse keeps a stored edge to it, else warns `unverified`, so a parse
+with no caller never gains a writer's reach.
+
+**Planning.** `document_links.plan_replaces` takes the stored edges, the field (None keeps
+the edges it declared) and the frontmatter (None, a failed parse, keeps its edges): the
+union by address, the field winning a tie of `declared_by`. A dropped edge is ended and a
+changed declarer writes a new version. A delete ends every replaces edge the document
+declares (`end_all`). A write whose text is unchanged, and `knowledge.update_metadata`
+with `replaces`, still apply the field.
+
+**Effects.** Each new edge adds a `CloseReplaced` effect on its target: `write_effects`
+closes every open mark of the target, code and source, `replaced`, with the edge's id in
+`replaced_edge`, in the name of the replacer's writer, in the claim waves of the source
+effects. While a live edge names a document no mark opens on it: `anchoring` plans none
+(`MarkPlanInput.replaced`), its own write records its sources but raises no source part
+(`link_effects.plan_links`, which reads S2 only when a part would be raised), the follow
+leg writes no raise (`anchor_subject.write_edits`) and a source observation skips it.
+The links leg ends an edge whose declaring document is no longer live or whose target is
+gone (`EndReplaces`), and closes the marks a crash left open on a target.
+
+**Upgrade.** `PARSE_VERSION` is 5. The reconcile leg re-parses the documents parsed
+before, and its `plan_links` call with frontmatter-only items creates their frontmatter
+edges; field edges exist only from writes. An older build keeps no frontmatter edge in
+step with its text, so a parse over a record of an older version reads the document's
+edges even when neither text names a link (`LinkItem.older_record`), and ends an edge
+whose key that build's edit dropped.
+
+**Reads.** `links_read.page_links(..., replaced_by=True)` reads, beside a page's own
+edges, the live replaces edges naming its documents (S2), only for the marks reads that
+serve a replacer (`marks_for(replaced_by=True)`: a get, a search page, a mark's history),
+and `links_read.serve` picks each document's replacer: of the live ones
+(`page_documents`), one the reader reads first, then the newest edge version. One the
+reader cannot read is served as `readable: false` alone. A hit with a replacer ranks
+below its peers as a demoting mark does, its note leads with the replaced line
+(`mark_notes.replaced_line`) and its guidance gives the reason `document_replaced` with
+`next_step: "recheck_source"`. `knowledge.get` answers `replaced_by`, also on
+`found: false`, and `replaces`; a list row answers `replaced_by`
+(`links_read.replacers`), and a list whose links read fails serves its rows without it
+and notes `links_unread`. A mark's history (`knowledge.inspect`) names the document whose
+link made each `replaced` close (`CloseOut.replaced_by`): with `include_ended`,
+`page_links` also reads the ended replaces edges naming the document, and `serve` maps
+each edge id to its declaring document as the reader may know of it. `exclude_replaced`
+adds S5 (`document_links.replaced_targets_sql`: a `NOT IN` over the reverse table's range
+of the listed namespaces, decided on `document_links FINAL`, binding its own org and
+namespaces) to the list and folder statements and to a stale list's document term; a
+mirrored copy is never a target, so the mirror leg is unchanged.
+
 ## Invariants
 
 - The engine imports only the code plane and `server.core`; the memory plane imports the
@@ -1815,6 +1885,10 @@ the tombstone purge pages both tables.
   `source_changes`, `write_effects`; `server/knowledge/app/link_pass.py`: `verify_links`,
   `observe_documents`; `server/knowledge/app/links_read.py`: `serve`, `derived_into`;
   `server/knowledge/app/link_confirm.py`: `confirm_sources`.
+- `server/knowledge/domain/document_links.py`: `plan_replaces`, `parse_address`, `end_all`;
+  `server/knowledge/app/link_targets.py`: `frontmatter_targets`;
+  `server/knowledge/app/links_read.py`: `replacers`; `server/knowledge/store/document_links.py`:
+  `replaced`, `replaced_targets_sql`.
 
 ## Related
 

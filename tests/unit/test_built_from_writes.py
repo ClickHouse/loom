@@ -25,7 +25,7 @@ from server.knowledge.app import document_effects, link_targets, source_claims
 from server.knowledge.app import writes as kh
 from server.knowledge.app.anchoring import AnchorOutcome
 from server.knowledge.app.document_effects import WriteContext
-from server.knowledge.app.link_targets import LinkPlan, ResolvedSource
+from server.knowledge.app.link_targets import LinkEntry, LinkPlan, ResolvedSource
 from server.knowledge.domain.document_links import TargetHead, target_key
 from server.knowledge.store.pg_documents import HeadMoved
 from tests.unit.test_knowledge_write_overtaken import _Writes
@@ -56,11 +56,15 @@ class _World(_Writes):
         super().__init__(monkeypatch)
         self.effects: list[WriteContext] = []
 
-        async def resolve(org: str, ns: str, uri: str, *, derived_from: Any) -> LinkPlan | None:
+        async def resolve(
+            org: str, ns: str, uri: str, *, derived_from: Any, **_: Any
+        ) -> LinkPlan | None:
             return _plan(derived_from)
 
-        async def resolve_many(org: str, ns: str, entries: Any) -> list[LinkPlan | None]:
-            return [_plan(sent) for _, sent in entries]
+        async def resolve_many(
+            org: str, ns: str, entries: Sequence[LinkEntry]
+        ) -> list[LinkPlan | None]:
+            return [_plan(e.derived_from) for e in entries]
 
         async def effects(ctxs: Sequence[WriteContext]) -> list[AnchorOutcome]:
             self.effects += ctxs

@@ -6,7 +6,8 @@ A defect these fail on: a note that names a source its reader cannot read; a pag
 several changed sources that names none or all, or says "built from" twice; a check
 that is not the note's last words; a deleted source worded as revised; a source back to
 its text read as an alarm, or one its reader cannot read named as back; a source back to
-its text worded as code (an empty name), or the others back dropped."""
+its text worded as code (an empty name), or the others back dropped; a replacer its
+reader cannot read named; a frontmatter entry not linked with no reason."""
 
 from __future__ import annotations
 
@@ -14,6 +15,7 @@ from dataclasses import replace
 from typing import Any
 
 from server.knowledge.domain import mark_notes
+from server.knowledge.domain.document_links import UNVERIFIED, LinkWarning
 from server.knowledge.domain.mark_notes import ServedPart, ServedSource
 from server.knowledge.domain.text_owner import LOOM_OWNER
 from tests.unit._served_marks import mark, part
@@ -177,3 +179,34 @@ def test_the_synthesis_line_names_the_first_changed_source() -> None:
         "[Loom: this page may be stale: built from kb/b.md, which was deleted: check it "
         "before relying on this page]"
     )
+
+
+def test_a_replaced_hit_leads_with_its_replacer_as_its_reader_may_know_it() -> None:
+    mode = mark_notes.write_mode(LOOM_OWNER)
+    shown = mark_notes.ServedReplacer(True, "team", "kb/new.md", "team/kb/new.md", "New")
+    note = mark_notes.hit_note(
+        (), (), owner=LOOM_OWNER, mode=mode, draft_clears=False, replaced_by=shown
+    )
+    assert note == " (replaced by [team/kb/new.md] New: read that one instead)"
+    hidden = mark_notes.ServedReplacer(False)
+    assert mark_notes.replaced_line(hidden) == "replaced by a document you cannot read"
+    untitled = mark_notes.ServedReplacer(True, PAGE_NS, "kb/new.md", "kb/new.md", "")
+    assert mark_notes.replaced_line(untitled) == "replaced by [kb/new.md]: read that one instead"
+
+
+def test_each_link_warning_says_why_its_entry_is_not_linked() -> None:
+    texts = [
+        mark_notes.link_warning_text(LinkWarning("replaces_unknown", "replaces", "kb/x.md")),
+        mark_notes.link_warning_text(
+            LinkWarning("replaces_unknown", "supersedes", "knowledge:t/x.md", UNVERIFIED)
+        ),
+        mark_notes.link_warning_text(LinkWarning("bad_syntax", "replaces", "../../x", "leaves")),
+        mark_notes.link_warning_text(LinkWarning("limit_exceeded", "replaces", "", "12")),
+    ]
+    assert texts == [
+        "Stored; replaces: kb/x.md is not linked: it names no document you can write.",
+        "Stored; supersedes: knowledge:t/x.md is not linked yet: the next save by a person or "
+        "an agent links it.",
+        "Stored; replaces: ../../x is not a document address (leaves).",
+        "Stored; only the first 10 replaces and supersedes entries are linked.",
+    ]

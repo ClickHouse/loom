@@ -5,15 +5,19 @@ columns the rule reads and no value: the identities holding each key from
 `loom.memory_versions`' `by_key` projection, then their versions by full sort-key prefix,
 as `past_time.ladder` does. The value of a version is read only where two hashes differ
 (`past_time.version_rows`). Under the Postgres authority `pg_head_versions` reads the
-heads the history must hold for the read to be caught up.
+heads the history must hold for the read to be caught up. The worklist narrows the
+upstream keys it evaluates to those whose rows changed after the first edge into them
+(`changed_upstreams`).
 """
 
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
+from datetime import datetime
 from typing import Any
 
 from server.core import pg
+from server.core.ch_params import chunks_multi, rendered_width
 from server.core.datetimes import as_aware_utc
 from server.core.repo_base import _CHClient, _default_client, query_all_sliced
 from server.identity.domain.read_scope import ReadFilters, scope_and
@@ -26,9 +30,19 @@ from server.memory.store.rows import version_time
 
 _SCOPE = "/*scope*/"
 
+# The identities that hold each of `keys`, from the `by_key` projection: what both reads
+# below take their versions by.
+_HOLDERS = """(agent, user_id, session_id, memory_key) IN (
+              SELECT agent, user_id, session_id, memory_key
+              FROM loom.memory_versions
+              WHERE org = {org:String} AND namespace = {ns:String}
+                AND memory_key IN {keys:Array(String)}/*scope*/
+          )/*scope*/"""
+
 # `past_time._LADDER_SQL` with the columns the rule reads. The move marker is cut out of
 # the trace here, so no trace leaves the server; a `memory.amend` correction is flagged.
-_LADDER_VERSIONS_SQL = """
+_LADDER_VERSIONS_SQL = (
+    """
         SELECT agent, user_id, session_id, memory_key, toString(memory_id) AS memory_id,
                version, toString(status) AS status,
                toStringCutToZero(content_sha256) AS sha256, actor, memory_type,
@@ -42,15 +56,13 @@ _LADDER_VERSIONS_SQL = """
                   '') AS moved
         FROM loom.memory_versions FINAL
         PREWHERE org = {org:String} AND namespace = {ns:String}
-          AND (agent, user_id, session_id, memory_key) IN (
-              SELECT agent, user_id, session_id, memory_key
-              FROM loom.memory_versions
-              WHERE org = {org:String} AND namespace = {ns:String}
-                AND memory_key IN {keys:Array(String)}/*scope*/
-          )/*scope*/
+          AND """
+    + _HOLDERS
+    + """
         ORDER BY memory_key, version DESC
         LIMIT {per:UInt32} BY agent, user_id, session_id, memory_key
         """
+)
 
 
 def _version(r: dict[str, Any]) -> Version:
@@ -136,3 +148,82 @@ async def pg_head_versions(
         )
         for r in rows
     }
+
+
+# The keys whose rows changed state (hash, status, deleted, or when the row stops being
+# served) after the key's `since`, or whose expiry or stated end passed since then; each
+# with its newest such time, newest first. A version whose state equals the one before it
+# (a touch, a tag edit, a verification) changes no claim, so it neither lists a key nor
+# moves it up. A new expiry or stated end is a new state: a row re-set after its expiry
+# passed is served again under the same id and hash. A tuple holding a NULL compares as
+# NULL, so the two times are read as 0 when unset. `{keys}` and `{sinces}` are parallel
+# arrays.
+_CHANGED_SQL = (
+    """
+        SELECT memory_key, max(ev) AS newest
+        FROM (
+            SELECT memory_key, ev, since, expires_at, valid_to, on_expire,
+                   state, lagInFrame(state) OVER w AS before, row_number() OVER w AS n
+            FROM (
+                SELECT memory_key, memory_id, version, expires_at, valid_to, on_expire,
+                       transform(memory_key, {keys:Array(String)}, {sinces:Array(DateTime)},
+                                 toDateTime(0)) AS since,
+                       greatest(fromUnixTimestamp64Nano(toInt64(version)),
+                                ifNull(invalid_at, toDateTime(0)),
+                                ifNull(tombstoned_at, toDateTime(0)),
+                                ifNull(redacted_at, toDateTime(0))) AS ev,
+                       tuple(toStringCutToZero(content_sha256), toString(status),
+                             isNull(tombstoned_at), ifNull(expires_at, toDateTime(0)),
+                             ifNull(valid_to, toDateTime(0)), on_expire) AS state
+                FROM loom.memory_versions FINAL
+                PREWHERE org = {org:String} AND namespace = {ns:String}
+                  AND """
+    + _HOLDERS
+    + """
+                ORDER BY memory_key, version DESC
+                LIMIT {per:UInt32} BY agent, user_id, session_id, memory_key
+            )
+            WINDOW w AS (PARTITION BY memory_key, memory_id ORDER BY version
+                         ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)
+        )
+        WHERE (ev > since AND (n = 1 OR state != before))
+           OR (on_expire != 'demote' AND expires_at > since AND expires_at <= now())
+           OR (valid_to > since AND valid_to <= now())
+        GROUP BY memory_key
+        ORDER BY newest DESC, memory_key
+        LIMIT {limit:UInt32}
+        """
+)
+
+
+async def changed_upstreams(
+    org: str,
+    namespace: str,
+    since: Mapping[str, datetime],
+    *,
+    scope: ReadFilters,
+    limit: int,
+    ch: _CHClient | None = None,
+) -> list[tuple[str, datetime]]:
+    """The keys of `since` whose rows inside `scope` changed state after the key's time,
+    or whose expiry or stated end passed since then, each with its newest such time:
+    newest first, then by key, at most `limit`. Every key whose claim can differ from
+    its claim at that time is listed, unless `limit` cuts it."""
+    pairs = sorted(since.items())
+    if not pairs:
+        return []
+    params: dict[str, Any] = {
+        "org": org,
+        "ns": namespace,
+        "per": LADDER_VERSIONS + 1,
+        "limit": int(limit),
+    }
+    sql = _CHANGED_SQL.replace(_SCOPE, scope_and(scope, params))
+    found: list[tuple[str, datetime]] = []
+    for part in chunks_multi(pairs, widths=lambda p: (rendered_width(p[0]), rendered_width(p[1]))):
+        rows = await (ch or _default_client()).query_all(
+            sql, params | {"keys": [k for k, _ in part], "sinces": [t for _, t in part]}
+        )
+        found += [(str(r["memory_key"]), as_aware_utc(r["newest"])) for r in rows]
+    found.sort(key=lambda kt: (-kt[1].timestamp(), kt[0]))
+    return found[:limit]

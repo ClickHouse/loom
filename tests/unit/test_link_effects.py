@@ -6,14 +6,19 @@ reconcile.
 A defect these fail on: a write without `derived_from` that reads the links tables; a
 rebuild that leaves its part open or answers no cleared mark; two effects on one page
 written as two versions (the second loses the first); an effect on a page that is not
-live; more than the inline limit written in the route; an effect on a page the route
-holds taken again (ClaimNested), also across its effect waves; a wave that inserts a
-table twice or outside its claims; a moved page whose edges keep the old identity, are
-read from a replica behind, or sit beside the edges its new address held; a new document
-over a deleted page that takes the page's edges; a new revision whose pages are not
-observed (a reindex over a title edit); a part named by an address its reader cannot
-read, or a failed naming read that fails a stored write; a link plan that reads the open
-marks its wave read."""
+live, or that a live document replaces; more than the inline limit written in the route;
+an effect on a page the route holds taken again (ClaimNested), also across its effect
+waves; a wave that inserts a table twice or outside its claims; a moved page whose edges
+keep the old identity, are read from a replica behind, or sit beside the edges its new
+address held; a new document over a deleted page that takes the page's edges; a new
+revision whose pages are not observed (a reindex over a title edit); a part named by an
+address its reader cannot read, or a failed naming read that fails a stored write; a link
+plan that reads the open marks its wave read; a new replaces link that leaves a mark of
+its target open, or closes one without naming the link; a deleted document whose replaces
+links stay live; a frontmatter link an older build's edit dropped that no later write
+ends; a bulk write that claims again a replaced document it holds (in the replacer's wave
+or an earlier one), or leaves its marks open; a write of a document a live document
+replaces (a restore, an older source revision) that opens a source mark on it."""
 
 from __future__ import annotations
 
@@ -29,6 +34,7 @@ from server.core.ch import sequential_reads_active
 from server.knowledge.api.models_anchors import MarkRef
 from server.knowledge.app import (
     anchor_reconcile,
+    anchoring,
     document_effects,
     link_effects,
     link_targets,
@@ -47,6 +53,7 @@ from server.knowledge.domain.marks import Mark
 from server.knowledge.domain.sections import DOCUMENT_KEY
 from server.knowledge.store import document_anchors, document_links, document_marks, document_parses
 from server.knowledge.store.document_links import LinkRow
+from server.knowledge.store.document_marks import DocIdentity, DocRow, OpenMarkRow, open_row
 from server.knowledge.store.documents import DocumentRow
 from tests.unit.source_claims_fake import FakeLeases
 
@@ -131,14 +138,19 @@ class _Store:
             ]
 
         async def naming(org: str, targets: Any, *, kind: str, limit: int, **_: Any) -> Any:
-            self.reads.append("naming")
+            self.reads.append(f"naming {kind}")
             wanted = set(targets)
-            live = [e for e in self.edges if e["tombstoned_at"] is None]
+            live = [e for e in self.edges if e["tombstoned_at"] is None and e["kind"] == kind]
             return [e for e in live if (e["target_namespace"], e["target_uri"]) in wanted][:limit]
 
         async def open_of_documents(org: str, docs: Any) -> dict[Any, list[Mark]]:
             self.reads.append("marks")
             return {d: self.marks[d] for d in docs if d in self.marks}
+
+        async def open_rows_of_documents(org: str, docs: Any) -> list[OpenMarkRow]:
+            self.reads.append("marks")
+            whose = DocRow(ORG, DocIdentity("-", "ada", "-"), "human:ada", {}, 1)
+            return [open_row(m, whose) for d in docs for m in self.marks.get(d, [])]
 
         async def records(org: str, ns: str, uris: Any, **_: Any) -> dict[str, Any]:
             return {}  # no parse record: each document's plan reads what it needs
@@ -182,6 +194,7 @@ class _Store:
         monkeypatch.setattr(document_links, "of_documents", of_documents)
         monkeypatch.setattr(document_links, "naming", naming)
         monkeypatch.setattr(document_marks, "open_of_documents", open_of_documents)
+        monkeypatch.setattr(document_marks, "open_rows_of_documents", open_rows_of_documents)
         monkeypatch.setattr(document_marks, "open_key_versions", open_key_versions)
         monkeypatch.setattr(document_parses, "records", records)
         monkeypatch.setattr(link_targets, "document_heads", document_heads)
@@ -239,7 +252,7 @@ def _source(uri: str, revision: int, head: TargetHead, index: int = 0) -> Resolv
     return ResolvedSource(index, NS, uri, rules.target_key(ORG, NS, uri), revision, head)
 
 
-def _source_mark(*edges: LinkRow, now: int = 4) -> Mark:
+def _source_mark(*edges: LinkRow, now: int = 4, page: tuple[str, str] = PAGE) -> Mark:
     changes = []
     for e in edges:
         o = rules.observe(document_links.facts(e), TargetHead(now, f"h{now}", "-", False))
@@ -248,8 +261,8 @@ def _source_mark(*edges: LinkRow, now: int = 4) -> Mark:
     out = marks.raise_parts(
         None,
         changes,
-        namespace=NS,
-        source_uri=PAGE[1],
+        namespace=page[0],
+        source_uri=page[1],
         cause="source",
         section_key=DOCUMENT_KEY,
         section_path=(),
@@ -288,6 +301,7 @@ async def test_a_rebuild_at_the_live_revision_closes_its_part_and_answers_it_cle
     outcome = wave.outcomes[PAGE]
     assert outcome.changed and [r.mark_id for r in outcome.marks_cleared] == ["m1"]
     assert outcome.marks_open == []
+    assert store.reads == ["edges"]  # no part raised: whether it is replaced is unread
 
 
 @pytest.mark.asyncio
@@ -394,6 +408,19 @@ async def test_an_observation_of_a_page_that_is_not_live_is_skipped(
     effects = {PAGE: [ObserveEdges(frozenset({"e1"}), {"e1": TargetHead(4, "h4", "-", False)})]}
     result = await link_effects.write_effects(ORG, effects, actor=marks.WORKER_ACTOR)
     assert waves.plans[0].links == [] and result.written == 0
+
+
+@pytest.mark.asyncio
+async def test_an_observation_of_a_page_a_live_document_replaces_is_skipped(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store.edges = [_edge("e1", A), _replaces_edge("r1", (NS, "kb/new.md"), PAGE)]
+    waves = _Waves()
+    waves.install(monkeypatch)
+    effects = {PAGE: [ObserveEdges(frozenset({"e1"}), {"e1": TargetHead(4, "h4", "-", False)})]}
+    result = await link_effects.write_effects(ORG, effects, actor=marks.WORKER_ACTOR)
+    assert waves.plans[0].links == [] and waves.plans[0].marks.transitions == []
+    assert result.written == 0
 
 
 @pytest.mark.asyncio
@@ -577,7 +604,7 @@ async def test_effects_insert_once_per_table_per_wave(store: _Store) -> None:
     store.edges = [_edge(f"e{i}", A, page) for i, page in enumerate(pages)]
     effects = await link_effects.source_changes(ORG, [_revised()])
     result = await link_effects.write_effects(ORG, effects, actor=marks.WORKER_ACTOR)
-    assert store.reads.count("naming") == 1
+    assert store.reads.count("naming derived_from") == 1
     (take,) = store.leases.taken()
     assert take == sorted(_claim(p) for p in pages[:100])
     (wave,) = store.waves()
@@ -743,7 +770,6 @@ async def test_a_text_write_without_derived_from_answers_the_open_source_mark(
     """A page built from sources holds its source mark without any anchor: a write of new
     text that sends no derived_from (a quick write, which plans no links) lists the mark
     open with its part named by the source, and changes neither the mark nor the edge."""
-    from server.knowledge.app import anchoring
     from server.knowledge.app.document_rules import NamespaceAnchorRules
 
     async def rules(org: str, ns: str) -> NamespaceAnchorRules:
@@ -771,3 +797,242 @@ async def test_a_text_write_without_derived_from_answers_the_open_source_mark(
     ]
     assert store.source_parts(PAGE) == [("e1", "revised")]
     assert {i.table for i in store.inserts} == {"loom.document_parses"}
+
+
+OLD = (NS, "kb/old.md")
+
+
+def _replaces_edge(edge_id: str, declaring: tuple[str, str], target: tuple[str, str]) -> LinkRow:
+    return document_links.link_row(
+        org=ORG,
+        namespace=declaring[0],
+        source_uri=declaring[1],
+        kind="replaces",
+        edge_id=edge_id,
+        declared_by="frontmatter",
+        target_namespace=target[0],
+        target_uri=target[1],
+        target_key=rules.target_key(ORG, *target),
+        target_user_id="-",
+    )
+
+
+def _code_mark(doc: tuple[str, str] = OLD) -> Mark:
+    change = marks.PartChange(
+        key="a1",
+        kind="symbol",
+        channel="declared",
+        declared="billing.charge",
+        state="changed",
+        change_kind="body",
+        commit="c2",
+        author="bob",
+        place=None,
+        was=None,
+        repo_id="r1",
+        code_namespace="code-billing",
+    )
+    out = marks.raise_parts(
+        None,
+        [change],
+        namespace=doc[0],
+        source_uri=doc[1],
+        cause="code",
+        section_key="s1",
+        section_path=("Billing",),
+        section_sha256="x",
+        at=AT,
+        mark_id="m2",
+    )
+    assert out is not None
+    return out
+
+
+def _replaced(uri: str = OLD[1]) -> link_targets.ResolvedTarget:
+    head = TargetHead(2, "h2", "-", False)
+    return link_targets.ResolvedTarget(0, NS, uri, rules.target_key(ORG, NS, uri), head, uri)
+
+
+@pytest.mark.asyncio
+async def test_a_new_replaces_link_closes_every_open_mark_of_its_target_naming_the_edge(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    edge = _edge("e1", A, OLD)
+    store.edges = [edge]
+    store.marks[OLD] = [_source_mark(edge, page=OLD), _code_mark()]
+    wave = LinkWave(ORG, AT)
+    await link_effects.plan_links(wave, [_item(LinkPlan(None, (_replaced(),)))], store.marks)
+    (row,) = wave.to_plan().links
+    assert (row["kind"], row["declared_by"], row["target_uri"]) == ("replaces", "field", OLD[1])
+    ((effect,),) = wave.effects.values()
+    assert isinstance(effect, link_effects.CloseReplaced) and effect.edge_id == row["edge_id"]
+    store.edges.append(row)  # the wave's insert
+    waves = _Waves()
+    waves.install(monkeypatch)
+    result = await link_effects.write_effects(ORG, wave.effects, actor="human:ada")
+    (plan,) = waves.plans
+    closed = {t.after.cause: t.after for t in plan.marks.transitions}
+    assert sorted(closed) == ["code", "source"]
+    for m in closed.values():
+        assert m.closed_at is not None and m.closed_by == "human:ada"
+        assert {(p["how"], p["replaced_edge"]) for p in m.parts} == {("replaced", row["edge_id"])}
+    assert result.closed == 2
+
+
+@pytest.mark.asyncio
+async def test_a_replaced_document_whose_link_ended_keeps_its_marks(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store.marks[OLD] = [_code_mark()]
+    close = marks.Close(
+        how="replaced", by="human:ada", by_kind="person", channel="cli", at=AT, replaced_edge="r9"
+    )
+    waves = _Waves()
+    waves.install(monkeypatch)
+    effects = {OLD: [link_effects.CloseReplaced("r9", close)]}
+    result = await link_effects.write_effects(ORG, effects, actor="human:ada")
+    assert waves.plans[0].marks.transitions == [] and result.closed == 0
+
+
+NEW = (NS, "kb/new.md")
+
+
+@pytest.mark.asyncio
+async def test_a_replaced_document_restored_records_its_changed_source_and_opens_no_mark(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A rename's old address restored while the new address replaces it: the source that
+    changed meanwhile is recorded revised, and no source mark opens."""
+    store.edges = [_edge("e1", A), _replaces_edge("r1", NEW, PAGE)]
+
+    async def heads(org: str, addresses: Any) -> dict[tuple[str, str], TargetHead]:
+        return {(NS, A): TargetHead(4, "h4", "-", False)}
+
+    monkeypatch.setattr(link_targets, "heads", heads)
+    restored = replace(_item(None, prior=_doc(superseded_at=AT)), inert_edges="revive")
+    wave = LinkWave(ORG, AT)
+    await link_effects.plan_links(wave, [restored], store.marks)
+    plan = wave.to_plan()
+    assert [(r["edge_id"], r["state"], r["target_revision_now"]) for r in plan.links] == [
+        ("e1", "revised", 4)
+    ]
+    assert plan.marks.transitions == [] and wave.outcomes[PAGE].marks_open == []
+
+
+@pytest.mark.asyncio
+async def test_an_older_revision_on_a_replaced_page_links_with_no_part(store: _Store) -> None:
+    store.edges = [_replaces_edge("r1", NEW, PAGE)]
+    head = TargetHead(4, "h4", "-", False)
+    wave = LinkWave(ORG, AT)
+    await link_effects.plan_links(wave, [_item(LinkPlan((_source(A, 3, head),)))], store.marks)
+    plan = wave.to_plan()
+    (row,) = plan.links
+    assert (row["state"], row["target_revision"], row["target_revision_now"]) == ("revised", 3, 4)
+    assert plan.marks.transitions == [] and wave.outcomes[PAGE].marks_open == []
+    assert store.reads == ["edges", "naming replaces"]
+
+
+@pytest.mark.asyncio
+async def test_a_deleted_document_ends_its_replaces_links(store: _Store) -> None:
+    store.edges = [_replaces_edge("r1", PAGE, OLD)]
+    wave = LinkWave(ORG, AT)
+    gone = LinkItem(key=PAGE, prior=_doc(), row=None, links=None, actor="human:ada", channel="cli")
+    await link_effects.plan_links(wave, [gone], store.marks)
+    (row,) = wave.to_plan().links
+    assert row["edge_id"] == "r1" and row["tombstoned_at"] is not None
+    assert PAGE not in wave.outcomes and not wave.effects
+
+
+@pytest.mark.asyncio
+async def test_a_write_over_an_older_builds_record_ends_the_frontmatter_link_its_text_dropped(
+    store: _Store,
+) -> None:
+    """An older build's edit dropped the `replaces` key and recorded no link: the next
+    write's parse names none either, so only the older record says to read the edges."""
+    store.edges = [_replaces_edge("r1", PAGE, OLD)]
+    dropped = replace(_item(None), fm_links=(), previous_fm_links=())
+    wave = LinkWave(ORG, AT)
+    await link_effects.plan_links(wave, [dropped], store.marks)
+    assert store.reads == [] and wave.to_plan().links == []
+    await link_effects.plan_links(wave, [replace(dropped, older_record=True)], store.marks)
+    (row,) = wave.to_plan().links
+    assert row["edge_id"] == "r1" and row["tombstoned_at"] is not None
+
+
+class _BulkRoute:
+    """A bulk route's effects under its own hold of every entry: anchoring plans nothing,
+    each write wave's edges land in the store, and the effect waves' plans are kept."""
+
+    def __init__(self, store: _Store, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.claims = FakeLeases.install(monkeypatch, heads=False)
+        self.waves: list[WavePlan] = []  # the route's write waves
+        self.effects: list[WavePlan] = []  # the effect waves
+
+        async def plan_revision(row: DocumentRow, **_: Any) -> RevisionPlan:
+            return RevisionPlan(NS, row.source_uri, anchors=[], parse=None, outcome=AnchorOutcome())
+
+        async def write_plans(plans: Any, *, links: WavePlan) -> None:
+            self.waves.append(links)
+            store.edges += links.links
+
+        async def write_wave(plan: WavePlan) -> None:
+            self.effects.append(plan)
+
+        monkeypatch.setattr(anchoring, "plan_revision", plan_revision)
+        monkeypatch.setattr(anchoring, "write_plans", write_plans)
+        monkeypatch.setattr(mark_writes, "write_wave", write_wave)
+
+    async def write(self, ctxs: list[WriteContext]) -> None:
+        keys = [(c.namespace, c.source_uri) for c in ctxs]
+        async with source_claims.claim_keys(ORG, keys) as held:
+            assert held
+            await document_effects.after_publish_many(ctxs)
+
+    def closed(self) -> dict[tuple[str, str], set[tuple[str, str]]]:
+        """Each document an effect wave closed a mark of, with its parts' (how, edge)."""
+        return {
+            (t.after.namespace, t.after.source_uri): {
+                (p["how"], p["replaced_edge"]) for p in t.after.parts
+            }
+            for plan in self.effects
+            for t in plan.marks.transitions
+            if t.after.closed_at is not None
+        }
+
+
+def _written(uri: str, links: LinkPlan | None = None) -> WriteContext:
+    return WriteContext(
+        ORG, NS, uri, "knowledge.bulk_add", "human:ada", None, _doc(uri), None, links
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # the route's effects run
+async def test_a_bulk_wave_holding_a_replacer_and_the_document_it_replaces_closes_its_marks(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store.marks[OLD] = [_code_mark()]
+    route = _BulkRoute(store, monkeypatch)
+    await route.write([_written(OLD[1]), _written(PAGE[1], LinkPlan(None, (_replaced(),)))])
+    ((edge,),) = [w.links for w in route.waves]
+    assert len(route.claims.takes) == 1  # the route's own: the held document is not taken
+    assert route.closed() == {OLD: {("replaced", edge["edge_id"])}}
+
+
+@pytest.mark.asyncio
+@pytest.mark.document_anchors  # the route's effects run
+async def test_a_bulk_of_150_closes_the_marks_of_a_document_its_second_wave_replaces(
+    store: _Store, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    uris = [f"kb/e{i:03}.md" for i in range(150)]
+    replaced = (NS, uris[10])
+    store.marks[replaced] = [_code_mark(replaced)]
+    route = _BulkRoute(store, monkeypatch)
+    ctxs = [_written(u) for u in uris]
+    ctxs[130] = _written(uris[130], LinkPlan(None, (_replaced(uris[10]),)))
+    await route.write(ctxs)
+    first, second = route.waves
+    (edge,) = second.links
+    assert first.links == [] and edge["source_uri"] == uris[130]
+    assert len(route.claims.takes) == 1
+    assert route.closed() == {replaced: {("replaced", edge["edge_id"])}}

@@ -7202,10 +7202,11 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     "knowledge.source.add": {"repo": ""},
     "knowledge.source.update": {"repo": ""},
-    "knowledge.add": {"derived_from": "", "expected_revision": "outcome"},
+    "knowledge.add": {"derived_from": "", "expected_revision": "outcome", "replaces": ""},
     "knowledge.bulk_add": {
         "entries[].derived_from": "sources_linked",
         "entries[].expected_revision": "outcomes",
+        "entries[].replaces": "replaces_linked",
     },
     "knowledge.delete": {"expected_revision": "outcome"},
     "knowledge.get": {"include_hidden": "", "lines": ""},
@@ -7213,6 +7214,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "knowledge.inspect": {"finding": "", "sample_cursor": ""},
     "knowledge.list": {
         "delimiter": "",
+        "exclude_replaced": "",
         "hidden_not_checked": "",
         "holds_hidden_text": "",
         "mine": "",
@@ -7229,11 +7231,13 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "confirm": "confirm_results",
         "expected_revision": "outcome",
         "hidden_visible": "hidden_visible",
+        "replaces": "",
     },
-    "knowledge.upsert": {"derived_from": "", "expected_revision": "outcome"},
+    "knowledge.upsert": {"derived_from": "", "expected_revision": "outcome", "replaces": ""},
     "memory.for_file": {"include_documents": ""},
     "memory.link": {"reaffirm": "", "successor_key": ""},
     "memory.set_from_messages": {"source_class": ""},
+    "namespace.worklist": {"upstream_key": ""},
 }
 
 
@@ -8139,6 +8143,7 @@ class UseGuidance(TypedDict, total=False):
                 "freshness_unknown",
                 "dispute_unknown",
                 "stage_undecided",
+                "document_replaced",
             ]
         ]
     ]
@@ -14502,6 +14507,7 @@ class KnowledgeAddInput(TypedDict, total=False):
     source_class: NotRequired[Optional[str]]
     expected_revision: NotRequired[Optional[int]]
     derived_from: NotRequired[Optional[list["DerivedFromIn"]]]
+    replaces: NotRequired[Optional[list[str]]]
 
 
 class DerivedFromIn(TypedDict, total=False):
@@ -14531,6 +14537,7 @@ class KnowledgeAddBody(TypedDict, total=False):
     source_class: NotRequired[Optional[str]]
     expected_revision: NotRequired[Optional[int]]
     derived_from: NotRequired[Optional[list["DerivedFromIn"]]]
+    replaces: NotRequired[Optional[list[str]]]
 
 
 class KnowledgeAddOutput(TypedDict, total=False):
@@ -14552,6 +14559,7 @@ class KnowledgeAddOutput(TypedDict, total=False):
     source_uri: NotRequired[str]
     anchor_warnings: NotRequired[list["AnchorWarningOut"]]
     properties_skipped: NotRequired[list[str]]
+    link_warnings: NotRequired[list["LinkWarningOut"]]
 
 
 class DocumentCurrent(TypedDict, total=False):
@@ -14590,6 +14598,16 @@ class AnchorWarningOut(TypedDict, total=False):
     text: NotRequired[str]
 
 
+class LinkWarningOut(TypedDict, total=False):
+    "A frontmatter `replaces` or `supersedes` entry that was stored but not linked."
+
+    code: Required[Literal["replaces_unknown", "bad_syntax", "limit_exceeded"]]
+    key: Required[Literal["replaces", "supersedes"]]
+    declared: Required[str]
+    detail: NotRequired[str]
+    message: Required[str]
+
+
 class KnowledgeBulkAddInput(TypedDict, total=False):
     "Batched ingestion: many documents in one CH round-trip."
 
@@ -14613,6 +14631,7 @@ class KnowledgeBulkEntry(TypedDict, total=False):
     source_modified_at: NotRequired[Optional[str]]
     expected_revision: NotRequired[Optional[int]]
     derived_from: NotRequired[Optional[list["DerivedFromIn"]]]
+    replaces: NotRequired[Optional[list[str]]]
 
 
 class KnowledgeBulkAddBody(TypedDict, total=False):
@@ -14633,6 +14652,7 @@ class KnowledgeBulkAddOutput(TypedDict, total=False):
     skipped_checks_required: NotRequired[list["DocumentChecksHeld"]]
     outcomes: NotRequired[Optional[list["KnowledgeBulkEntryOutcome"]]]
     sources_linked: NotRequired[Optional[int]]
+    replaces_linked: NotRequired[Optional[int]]
     embedding_model: Required[str]
     embedding_dim: Required[int]
 
@@ -14666,6 +14686,7 @@ class KnowledgeBulkEntryOutcome(TypedDict, total=False):
     refused: NotRequired[Optional["KnowledgeEntryRefusal"]]
     anchor_warnings: NotRequired[list["AnchorWarningOut"]]
     properties_skipped: NotRequired[list[str]]
+    link_warnings: NotRequired[list["LinkWarningOut"]]
     marks_cleared: NotRequired[list["MarkRef"]]
     marks_open: NotRequired[list["MarkRef"]]
 
@@ -15376,6 +15397,16 @@ class CloseOut(TypedDict, total=False):
     revision: NotRequired[int]
     commit: NotRequired[str]
     commit_author: NotRequired[str]
+    replaced_by: NotRequired[Optional["ReplacedByOut"]]
+
+
+class ReplacedByOut(TypedDict, total=False):
+    "The document that replaces this one, as you may know of it."
+
+    readable: Required[bool]
+    namespace: NotRequired[str]
+    source_uri: NotRequired[str]
+    title: NotRequired[str]
 
 
 class DerivedFromOut(TypedDict, total=False):
@@ -15740,6 +15771,8 @@ class KnowledgeGetOutput(TypedDict, total=False):
     write_note: NotRequired[Optional[str]]
     stale_sections: NotRequired[Optional[list["MarkOut"]]]
     derived_from: NotRequired[Optional[list["DerivedFromOut"]]]
+    replaced_by: NotRequired[Optional["ReplacedByOut"]]
+    replaces: NotRequired[Optional[list["ReplacesOut"]]]
     as_recorded: NotRequired[Literal["", "exact", "identified"]]
     passages: NotRequired[Optional[list["DocumentPassage"]]]
     doc_version: NotRequired[Optional[int]]
@@ -15751,6 +15784,17 @@ class KnowledgeGetOutput(TypedDict, total=False):
     hidden_omitted: NotRequired[int]
     hidden_note: NotRequired[str]
     hidden_passages: NotRequired[list["HiddenPassageOut"]]
+
+
+class ReplacesOut(TypedDict, total=False):
+    "One document this one replaces, as you may know of it."
+
+    readable: Required[bool]
+    declared_by: Required[Literal["field", "frontmatter"]]
+    namespace: NotRequired[str]
+    source_uri: NotRequired[str]
+    title: NotRequired[str]
+    live: NotRequired[bool]
 
 
 class DocumentPassage(TypedDict, total=False):
@@ -16428,6 +16472,7 @@ class KnowledgeListInput(TypedDict, total=False):
     uri_prefix: NotRequired[list[str]]
     include_superseded: NotRequired[bool]
     property_equals: NotRequired[dict[str, str]]
+    exclude_replaced: NotRequired[bool]
     order: NotRequired[Literal["ingested", "recent", "stale_since"]]
     limit: NotRequired[int]
     cursor: NotRequired[Optional[str]]
@@ -16454,6 +16499,7 @@ class KnowledgeListBody(TypedDict, total=False):
     uri_prefix: NotRequired[list[str]]
     include_superseded: NotRequired[bool]
     property_equals: NotRequired[dict[str, str]]
+    exclude_replaced: NotRequired[bool]
     order: NotRequired[Literal["ingested", "recent", "stale_since"]]
     limit: NotRequired[int]
     cursor: NotRequired[Optional[str]]
@@ -16501,6 +16547,7 @@ class KnowledgeListEntry(TypedDict, total=False):
     holds_hidden_text: NotRequired[bool]
     hidden_new_since_review: NotRequired[bool]
     hidden_reviewed_by: NotRequired[str]
+    replaced_by: NotRequired[Optional["ReplacedByOut"]]
 
 
 class DirectoryPrefix(TypedDict, total=False):
@@ -17497,6 +17544,7 @@ class SearchHit(TypedDict, total=False):
     code_moved: NotRequired[list["CodeLink"]]
     stale_anchors: NotRequired[list["PartOut"]]
     derived_from_changes: NotRequired[list["DerivedFromOut"]]
+    replaced_by: NotRequired[Optional["ReplacedByOut"]]
     text_owner: NotRequired[Optional["TextOwner"]]
     stale_note: NotRequired[str]
     doc_version: NotRequired[Optional[int]]
@@ -19163,7 +19211,7 @@ class SynthesizeCalculation(TypedDict, total=False):
 
 
 class KnowledgeUpdateMetadataInput(TypedDict, total=False):
-    "Edit doc-level metadata (title, description, tags, automatic anchors), or confirm"
+    "Edit doc-level metadata (title, description, tags, automatic anchors, the documents"
 
     org: Required[str]
     namespace: Required[str]
@@ -19172,6 +19220,7 @@ class KnowledgeUpdateMetadataInput(TypedDict, total=False):
     description: NotRequired[Optional[str]]
     tags: NotRequired[Optional[list[str]]]
     auto_anchors: NotRequired[Optional[bool]]
+    replaces: NotRequired[Optional[list[str]]]
     reindex: NotRequired[bool]
     expected_revision: NotRequired[Optional[int]]
     confirm: NotRequired[Optional[list["ConfirmIn"]]]
@@ -19199,7 +19248,7 @@ class SeenSource(TypedDict, total=False):
 
 
 class KnowledgeUpdateMetadataBody(TypedDict, total=False):
-    "Edit doc-level metadata (title, description, tags, automatic anchors), or confirm"
+    "Edit doc-level metadata (title, description, tags, automatic anchors, the documents"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -19208,6 +19257,7 @@ class KnowledgeUpdateMetadataBody(TypedDict, total=False):
     description: NotRequired[Optional[str]]
     tags: NotRequired[Optional[list[str]]]
     auto_anchors: NotRequired[Optional[bool]]
+    replaces: NotRequired[Optional[list[str]]]
     reindex: NotRequired[bool]
     expected_revision: NotRequired[Optional[int]]
     confirm: NotRequired[Optional[list["ConfirmIn"]]]
@@ -19271,6 +19321,7 @@ class KnowledgeUpsertInput(TypedDict, total=False):
     source_class: NotRequired[Optional[str]]
     expected_revision: NotRequired[Optional[int]]
     derived_from: NotRequired[Optional[list["DerivedFromIn"]]]
+    replaces: NotRequired[Optional[list[str]]]
 
 
 class KnowledgeUpsertBody(TypedDict, total=False):
@@ -19294,6 +19345,7 @@ class KnowledgeUpsertBody(TypedDict, total=False):
     source_class: NotRequired[Optional[str]]
     expected_revision: NotRequired[Optional[int]]
     derived_from: NotRequired[Optional[list["DerivedFromIn"]]]
+    replaces: NotRequired[Optional[list[str]]]
 
 
 class KnowledgeUpsertOutput(TypedDict, total=False):
@@ -19318,6 +19370,7 @@ class KnowledgeUpsertOutput(TypedDict, total=False):
     source_uri: NotRequired[str]
     anchor_warnings: NotRequired[list["AnchorWarningOut"]]
     properties_skipped: NotRequired[list[str]]
+    link_warnings: NotRequired[list["LinkWarningOut"]]
 
 
 class KnowledgeVectorSearchSetInput(TypedDict, total=False):
@@ -20334,6 +20387,7 @@ class MemoryBacklinksOutput(TypedDict, total=False):
     digests: NotRequired[list["BacklinkDigest"]]
     links_in: NotRequired[list["BacklinkEdge"]]
     links_out: NotRequired[list["BacklinkEdge"]]
+    dependents_total: NotRequired[int]
     evidence_count: NotRequired[int]
     related: NotRequired[list["BacklinkRelated"]]
 
@@ -22185,6 +22239,9 @@ class MemoryHealthStaleness(TypedDict, total=False):
     event_flagged_lower_bound: NotRequired[bool]
     event_flagged_rows: NotRequired[list["EventStaleSample"]]
     event_coverage: NotRequired[list["EventCoverage"]]
+    upstream_flagged: NotRequired[Optional[int]]
+    upstream_flagged_lower_bound: NotRequired[bool]
+    upstream_edges: NotRequired[Optional[bool]]
 
 
 class EventStaleSample(TypedDict, total=False):
@@ -26954,6 +27011,7 @@ class NamespaceWorklistInput(TypedDict, total=False):
     window_days: NotRequired[int]
     limit: NotRequired[int]
     kinds: NotRequired[Optional[list[str]]]
+    upstream_key: NotRequired[Optional[str]]
 
 
 class NamespaceWorklistBody(TypedDict, total=False):
@@ -26964,6 +27022,7 @@ class NamespaceWorklistBody(TypedDict, total=False):
     window_days: NotRequired[int]
     limit: NotRequired[int]
     kinds: NotRequired[Optional[list[str]]]
+    upstream_key: NotRequired[Optional[str]]
 
 
 class NamespaceWorklistOutput(TypedDict, total=False):
@@ -26994,6 +27053,7 @@ class WorklistKind(TypedDict, total=False):
     settle_role: Required[str]
     listing_role: NotRequired[str]
     capped: NotRequired[bool]
+    groups_total: NotRequired[Optional[int]]
 
 
 class WorklistItem(TypedDict, total=False):
@@ -27042,6 +27102,11 @@ class WorklistEntry(TypedDict, total=False):
     steward: NotRequired[Optional[str]]
     responsible: NotRequired[Optional[str]]
     steward_problem: NotRequired[Optional[str]]
+    user_id: NotRequired[Optional[str]]
+    session_id: NotRequired[Optional[str]]
+    upstream: NotRequired[Optional["UpstreamChange"]]
+    upstream_changed_rows: NotRequired[Optional[int]]
+    upstream_dependents_flagged: NotRequired[Optional[int]]
 
 
 class WorklistNotListed(TypedDict, total=False):

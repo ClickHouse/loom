@@ -231,20 +231,33 @@ def _no_page_documents(request: pytest.FixtureRequest) -> Iterator[None]:
 @pytest.fixture(autouse=True)
 def _no_upstream_edges(request: pytest.FixtureRequest) -> Iterator[None]:
     """A read that serves memory rows reads the watched edges out of their keys for
-    upstream notes (`server.memory.app.upstream`). The unit fakes hold no edges, so the
-    read finds none unless a test is marked `upstream_edges` and answers it. No
-    `monkeypatch`, as above."""
+    upstream notes (`server.memory.app.upstream`), and the worklist, `memory.health` and
+    `memory.backlinks` read the namespace's or a key's (`upstream_worklist`). The unit
+    fakes hold no edges, so each read finds none unless a test is marked `upstream_edges`
+    and answers it. No `monkeypatch`, as above."""
     from server.memory.store import operator_edges
 
-    before = operator_edges.counted_edges
+    names = ("counted_edges", "edges_into", "counted_edge_window", "window_end", "any_counted_edge")
+    before = {name: getattr(operator_edges, name) for name in names}
     if not request.node.get_closest_marker("upstream_edges"):
 
         async def _none(*_args: Any, **_kwargs: Any) -> list[Any]:
             return []
 
+        async def _no_window(*_args: Any, **_kwargs: Any) -> None:
+            return None
+
+        async def _no_edge(*_args: Any, **_kwargs: Any) -> bool:
+            return False
+
         operator_edges.counted_edges = _none  # type: ignore[assignment]
+        operator_edges.edges_into = _none  # type: ignore[assignment]
+        operator_edges.counted_edge_window = _none  # type: ignore[assignment]
+        operator_edges.window_end = _no_window  # type: ignore[assignment]
+        operator_edges.any_counted_edge = _no_edge  # type: ignore[assignment]
     yield
-    operator_edges.counted_edges = before
+    for name, read in before.items():
+        setattr(operator_edges, name, read)
 
 
 class RequestMarkers:
@@ -1034,12 +1047,19 @@ def _no_document_anchors(request: pytest.FixtureRequest) -> Iterator[None]:
     (`document_effects.after_publish_many`; a move and a restore first carry them,
     `anchoring.carry_code_state`, `anchoring.revive`), and `knowledge.outline` and
     `knowledge.list` read them back (`anchor_views.read`, the outline's marks,
-    `document_parses.page_parses`). Unit fakes of the document store hold none of them, so
-    writes record nothing and reads find none unless a test is marked `document_anchors`."""
+    `document_parses.page_parses`), and a list row or a get of a deleted address its
+    replacer (`links_read.replacers`). Unit fakes of the document store hold none of them,
+    so writes record nothing and reads find none unless a test is marked `document_anchors`."""
     if request.node.get_closest_marker("document_anchors"):
         yield
         return
-    from server.knowledge.app import anchor_views, anchoring, document_effects, document_reads
+    from server.knowledge.app import (
+        anchor_views,
+        anchoring,
+        document_effects,
+        document_reads,
+        links_read,
+    )
     from server.knowledge.app.anchoring import AnchorOutcome
     from server.knowledge.store import document_parses
 
@@ -1058,6 +1078,9 @@ def _no_document_anchors(request: pytest.FixtureRequest) -> Iterator[None]:
     async def _unmarked(*_a: object, **_k: object) -> list[object]:
         return []
 
+    async def _unreplaced(*_a: object, **_k: object) -> dict[tuple[str, str], object]:
+        return {}
+
     original = (
         document_effects.after_publish_many,
         anchor_views.read,
@@ -1065,6 +1088,7 @@ def _no_document_anchors(request: pytest.FixtureRequest) -> Iterator[None]:
         document_parses.page_parses,
         anchoring.carry_code_state,
         anchoring.revive,
+        links_read.replacers,
     )
     document_effects.after_publish_many = _recorded  # type: ignore[assignment]
     anchor_views.read = _none  # type: ignore[assignment]
@@ -1072,6 +1096,7 @@ def _no_document_anchors(request: pytest.FixtureRequest) -> Iterator[None]:
     document_parses.page_parses = _no_parses  # type: ignore[assignment]
     anchoring.carry_code_state = _carried  # type: ignore[assignment]
     anchoring.revive = _carried  # type: ignore[assignment]
+    links_read.replacers = _unreplaced  # type: ignore[assignment]
     yield
     (
         document_effects.after_publish_many,
@@ -1080,6 +1105,7 @@ def _no_document_anchors(request: pytest.FixtureRequest) -> Iterator[None]:
         document_parses.page_parses,
         anchoring.carry_code_state,
         anchoring.revive,
+        links_read.replacers,
     ) = original  # type: ignore[assignment]
 
 
