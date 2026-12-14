@@ -793,14 +793,43 @@ async def test_a_later_sweep_reads_the_key_links_seen_since_and_a_page_its_own_h
 ) -> None:
     # Fails when a sweep after the first reads every key link of a namespace again, or
     # when a page reads its heads under FINAL by an id or a key name alone: FINAL then
-    # merges the namespace's heads, once a page.
+    # merges the namespace's heads, once a page. Each leg finds a candidate, so the
+    # page also runs the write path's judgement of it, which reads heads too.
     from server.memory.app import graph_relink
     from server.memory.store import graph_relink as store
     from tests.unit.ch_fake import RecordingCH
 
-    retired = {"agent": "bot", "user_id": "u1", "session_id": "s1", "memory_key": "k1"}
-    ch = RecordingCH(strict=False).on(
-        "status = 'superseded'", lambda sql, params: [] if "FINAL" in sql else [retired]
+    head = {"agent": "bot", "user_id": "u1", "session_id": "s1", "memory_key": "k1"}
+    found = {**head, "size": 1, "id": ROW_ID, "sha": SHA}
+    triple = dict(zip(("subject", "relation", "object"), JAZZ, strict=True))
+    pair = {"entity_a": "jazz", "entity_b": "user"}
+    winner = "0b5e7c1d-2f3a-4b6c-8d9e-0a1b2c3d4e5f"
+    ch = (
+        RecordingCH(strict=False)
+        .on(
+            "status = 'superseded'",
+            lambda sql, params: (
+                [{"id": ROW_ID, "superseded_by": winner}] if "FINAL" in sql else [head]
+            ),
+        )
+        # A page of key links, then a page of rows, of each kind, and the facts a row links.
+        .on(
+            "max((subject, relation, object, memory_key))",
+            lambda sql, params: [{**found, **triple, "last": (*JAZZ, "k1")}],
+        )
+        .on(
+            "max((entity_a, entity_b, memory_key))",
+            lambda sql, params: [{**found, **pair, "last": ("jazz", "user", "k1")}],
+        )
+        .on(
+            "FROM loom.entity_triple_rows AS l",
+            lambda sql, params: [{**found, **triple, "last": ROW_ID}],
+        )
+        .on(
+            "FROM loom.entity_edge_rows AS l",
+            lambda sql, params: [{**found, **pair, "last": ROW_ID}],
+        )
+        .on("SELECT DISTINCT subject, relation, object", lambda sql, params: [triple])
     )
     cursor = Cursor(1, "acme", "team", since=since)
 
@@ -808,21 +837,23 @@ async def test_a_later_sweep_reads_the_key_links_seen_since_and_a_page_its_own_h
 
     assert progress.finished
     keys = [
-        *ch.statements("FROM loom.entity_triple_memories"),
-        *ch.statements("FROM loom.entity_edge_memories"),
+        *ch.statements("max((subject, relation, object, memory_key))"),
+        *ch.statements("max((entity_a, entity_b, memory_key))"),
     ]
     assert len(keys) == 2
     for read in keys:
         assert ("seen_at >= {since:DateTime}" in read.sql) == bool(since)
         assert read.params.get("since") == cursor.written_since()
-    # What a page with candidates reads of their rows.
+    # The judgement of the candidates: the key links of their triples and pairs, the
+    # links of the facts their rows carry, and the rows along their retirements.
+    for judged in ("live AS (", "held_by_key AS (", "FROM links AS l", "AS holds_facts"):
+        assert ch.statements(judged), judged
+    # What a page whose pair a row holds reads of the rest of that row's pairs.
     await store.unlinked_of_rows(ch, store.PAIRS, org="acme", namespace="team", rows=[ROW_ID])
-    await store.values_of(ch, org="acme", namespace="team", rows=[ROW_ID])
     finals = [(s.sql, m.end()) for s in ch.statements() for m in _FINAL_READ.finditer(s.sql)]
-    # The heads of both key legs, of the carried and declared legs, of the retired
-    # rows, and of the candidates' rows.
-    assert len(finals) == 7
-    assert all(_BY_SORT_KEY.match(sql, end) for sql, end in finals)
+    assert all(_BY_SORT_KEY.match(sql, end) for sql, end in finals), [
+        sql[end : end + 120] for sql, end in finals if not _BY_SORT_KEY.match(sql, end)
+    ]
 
 
 async def test_a_suspended_org_holds_no_other_orgs_window_back_and_is_read_whole_once_back(

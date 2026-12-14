@@ -1,7 +1,7 @@
 """Statement fragments and the read-your-writes switch shared by the reads
 and writes of the package: the served-value expression, the full-row projection
-over loom.memory FINAL, the sequential-consistency suffix, and the identity-key
-tuple type.
+over loom.memory FINAL, the read of heads by sort key, the sequential-consistency
+suffix, and the identity-key tuple type.
 """
 
 from __future__ import annotations
@@ -138,6 +138,29 @@ _MEMORY_FINAL_PROJECTION = f"""
             lock_mode, lock_reason, lock_until, locked_by, locked_at,
             on_expire, expire_reason, capture_origin, capture_sha256
         FROM loom.memory FINAL"""
+
+
+# `loom.memory`'s sort key after (org, namespace).
+ROW_KEY = "agent, user_id, session_id, memory_key"
+
+
+def heads_sql(columns: str, found: str, kept: str) -> str:
+    """A read of `columns` of heads in two steps. The first reads, without FINAL, the
+    sort keys of the stored versions that match `found`. The second reads the heads of
+    those keys under FINAL, which merges only their granules, and keeps those that
+    match `kept` (every one when it is empty). Read by an id or a key name alone, FINAL
+    merges every head of the namespace. A key's head can carry another id than an
+    older version of that key, so a condition on ids in `found` is repeated in
+    `kept`. One on the sort key is not: every key the second step reads passed it."""
+    where = f"\n            WHERE {kept}" if kept else ""
+    return f"""
+            SELECT {columns}
+            FROM loom.memory FINAL
+            PREWHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND ({ROW_KEY}) IN (
+                  SELECT {ROW_KEY} FROM loom.memory
+                  WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                    AND {found}){where}"""
 
 
 def attested_sql(alias: str = "") -> str:

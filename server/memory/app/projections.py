@@ -43,6 +43,7 @@ from server.memory.domain.past_time import start_before_end
 from server.memory.domain.temporal_sql import EDGE_HOLDER_SQL, GRAPH_HOLDER_SQL
 from server.memory.domain.triples_follow_rows import SortKey
 from server.memory.store import entity_type_rows
+from server.memory.store.sql import heads_sql
 
 log = logging.getLogger(__name__)
 
@@ -1148,20 +1149,20 @@ EDGE_ROW_LINKS_MIGRATION = "069_entity_edge_rows.sql"
 # to edges, or since by a build that links only keys (the key link is no older than the
 # value, and no row of the key links the pair). Such a row's text is not read: it
 # keeps the edge, as its key link did.
-def held_pairs_ctes(pairs: str = "{pairs:Array(Tuple(String, String))}") -> str:
+def held_pairs_ctes(pairs: str = "{pairs:Array(Tuple(String, String))}", rows: str = "") -> str:
     """The CTEs whose `held` lists the pairs of `pairs` (the SQL of the pairs asked
-    about: a parameter, or a subquery) that a live row still names."""
+    about: a parameter, or a subquery) that a live row still names. `rows`, the SQL of
+    the rows a relink page asks about, reads the rows with no edge link of their own
+    among those alone, and every head in two steps by sort key (`heads_sql`). A write
+    names no rows and reads each head in one."""
+    high, unlinked, holding = _held_pairs_heads(rows)
     return f"""
     rowed AS (
         SELECT memory_id, content_sha256, entity_a, entity_b FROM loom.entity_edge_rows
         WHERE org = {{org:String}} AND namespace = {{ns:String}}
           AND (entity_a, entity_b) IN {pairs}
           -- The values a drop is about to delete hold nothing, while their row is 'high'.
-          AND (memory_id, content_sha256) NOT IN (
-              SELECT memory_id, content_sha256 FROM loom.memory FINAL
-              WHERE org = {{org:String}} AND namespace = {{ns:String}}
-                AND (memory_id, content_sha256) IN {{skip_versions:Array(Tuple(UUID, String))}}
-                AND sensitivity = 'high')
+          AND (memory_id, content_sha256) NOT IN ({high})
     ),
     keyed AS (
         SELECT memory_key, entity_a, entity_b, max(seen_at) AS seen_at
@@ -1175,15 +1176,7 @@ def held_pairs_ctes(pairs: str = "{pairs:Array(Tuple(String, String))}") -> str:
         WHERE org = {{org:String}} AND namespace = {{ns:String}}
           AND memory_key IN (SELECT memory_key FROM keyed)
     ),
-    unlinked AS (
-        SELECT memory_id, memory_key, content_sha256 FROM loom.memory FINAL
-        WHERE org = {{org:String}} AND namespace = {{ns:String}}
-          AND memory_key IN (SELECT memory_key FROM keyed)
-          AND {GRAPH_HOLDER_SQL}
-          AND (memory_id, content_sha256) NOT IN (
-              SELECT memory_id, content_sha256 FROM loom.entity_edge_rows
-              WHERE org = {{org:String}} AND namespace = {{ns:String}}
-                AND memory_id IN (SELECT memory_id FROM keyed_rows))
+    unlinked AS ({unlinked}
     ),
     -- When each value was first written: a pin, a lock or an Undo writes it again. A
     -- value older than the mirror has no version there, and joins as 0.
@@ -1217,11 +1210,7 @@ def held_pairs_ctes(pairs: str = "{pairs:Array(Tuple(String, String))}") -> str:
     ),
     held AS (
         SELECT entity_a, entity_b FROM rowed
-        WHERE (memory_id, content_sha256) IN (
-            SELECT memory_id, content_sha256 FROM loom.memory FINAL
-            WHERE org = {{org:String}} AND namespace = {{ns:String}}
-              AND memory_id IN (SELECT memory_id FROM rowed)
-              AND {EDGE_HOLDER_SQL})
+        WHERE (memory_id, content_sha256) IN ({holding})
           -- The values whose links to the pairs asked about a drop is deleting hold none
           -- of them. Their links stay in `linked`, so no other row of their key holds a
           -- pair by its key link.
@@ -1232,18 +1221,64 @@ def held_pairs_ctes(pairs: str = "{pairs:Array(Tuple(String, String))}") -> str:
     )"""
 
 
+def _held_pairs_heads(rows: str) -> tuple[str, str, str]:
+    """The reads of heads `held_pairs_ctes` makes: of the values a drop skips, those of
+    a 'high' row; the live rows of the keys asked about with no edge link of their own,
+    among `rows` when it is set; and of the rows linked to the pairs, those that hold
+    their edges."""
+    skipped = "(memory_id, content_sha256) IN {skip_versions:Array(Tuple(UUID, String))}"
+    keyed = "memory_key IN (SELECT memory_key FROM keyed)"
+    linked = "memory_id IN (SELECT memory_id FROM rowed)"
+    no_link = """(memory_id, content_sha256) NOT IN (
+              SELECT memory_id, content_sha256 FROM loom.entity_edge_rows
+              WHERE org = {org:String} AND namespace = {ns:String}
+                AND memory_id IN (SELECT memory_id FROM keyed_rows))"""
+    if rows:
+        asked = f"memory_id IN {rows}"
+        return (
+            heads_sql("memory_id, content_sha256", skipped, f"{skipped} AND sensitivity = 'high'"),
+            heads_sql(
+                "memory_id, memory_key, content_sha256",
+                f"{keyed} AND {asked}",
+                f"{asked} AND {GRAPH_HOLDER_SQL} AND {no_link}",
+            ),
+            heads_sql("memory_id, content_sha256", linked, f"{linked} AND {EDGE_HOLDER_SQL}"),
+        )
+    return (
+        f"""
+              SELECT memory_id, content_sha256 FROM loom.memory FINAL
+              WHERE org = {{org:String}} AND namespace = {{ns:String}}
+                AND {skipped}
+                AND sensitivity = 'high'""",
+        f"""
+        SELECT memory_id, memory_key, content_sha256 FROM loom.memory FINAL
+        WHERE org = {{org:String}} AND namespace = {{ns:String}}
+          AND {keyed}
+          AND {GRAPH_HOLDER_SQL}
+          AND {no_link}""",
+        f"""
+            SELECT memory_id, content_sha256 FROM loom.memory FINAL
+            WHERE org = {{org:String}} AND namespace = {{ns:String}}
+              AND {linked}
+              AND {EDGE_HOLDER_SQL}""",
+    )
+
+
 _HELD_PAIRS_CTES = held_pairs_ctes()
+# The relink pass's form, for the rows of one page.
+_PAGE_HELD_PAIRS_CTES = held_pairs_ctes(rows="{rows:Array(UUID)}")
 
 
 async def pairs_held_by_key(
     ch: Any, *, org: str, namespace: str, pairs: list[tuple[str, str]], rows: list[str]
 ) -> set[tuple[str, str, str]]:
     """Of `pairs`, those a row of `rows` (ids) holds now by its key's link alone, having
-    no edge link of its own (`held_by_key`): (memory_id, entity_a, entity_b)."""
+    no edge link of its own (`held_by_key`): (memory_id, entity_a, entity_b). The relink
+    pass's read: the heads of those rows alone, in two steps by sort key."""
     found = await query_all_sliced(
         ch,
         f"""
-        WITH {_HELD_PAIRS_CTES}
+        WITH {_PAGE_HELD_PAIRS_CTES}
         SELECT DISTINCT toString(memory_id) AS id, entity_a, entity_b
         FROM held_by_key
         WHERE memory_id IN {{rows:Array(UUID)}}

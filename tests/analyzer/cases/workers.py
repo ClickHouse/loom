@@ -468,11 +468,13 @@ async def _graph_relink(ch: RecordingCH, c: dict[str, Any]) -> None:
     a key link, every key link and those seen since a time), the rest of what a page's
     rows lack, the rows linking a fact at another value (every row, and those written
     since a time), the rows retired behind another and their heads, the links and
-    values of a page's rows, and the write path's judgement of the pairs a row holds by
-    its key's link."""
+    values of a page's rows, and the write path's judgement of a page's rows as the
+    relink reads it, with heads in two steps: the triples and pairs a row holds by its
+    key's link, the links of what a row carries, and the rows along a retirement."""
+    import types
     from datetime import datetime
 
-    from server.memory.app import projections
+    from server.memory.app import graph_holders, projections, triple_follow
     from server.memory.store import graph_relink as store
 
     scope = {"org": ORG, "namespace": NS}
@@ -501,6 +503,12 @@ async def _graph_relink(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.triple_links_of(ch, **scope, rows=[row])
     await store.values_of(ch, **scope, rows=[row])
     await projections.pairs_held_by_key(ch, **scope, pairs=[("alice", "bob")], rows=[row])
+    triple = [("alice", "know", "bob")]
+    await graph_holders.unlinked_holders(ORG, NS, triple, ch=ch, rows=[row])
+    await graph_holders.live_holders(ORG, NS, triple, ch=ch, rows=[row], two_step=True)
+    await triple_follow._rows_along_chains(
+        types.SimpleNamespace(**scope), [row], ch=ch, two_step=True
+    )
 
 
 async def _vector_retirement(ch: RecordingCH, c: dict[str, Any]) -> None:
