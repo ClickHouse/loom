@@ -1,18 +1,19 @@
-import { act, cleanup, render, screen, waitFor, within } from "../../test/rtl";
+import { act, cleanup, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ApiError } from "../../api";
-import { getSuiteAt, readSuiteResults, type SuiteCaseResult, type SuiteResults } from "../../api/suiteResults";
-import type { SuiteDetail } from "../../api/suites";
-import { resetNamespaceRoleCache } from "../../lib/namespaceRole";
-import { useStore } from "../../lib/state";
-import { axeViolations } from "../../test/axe";
-import { ProposalChecks } from "./ProposalChecks";
+import { ApiError } from "../api";
+import { getSuiteAt, readSuiteResults, type SuiteCaseResult, type SuiteResults } from "../api/suiteResults";
+import type { SuiteDetail } from "../api/suites";
+import { resetNamespaceRoleCache } from "../lib/namespaceRole";
+import { useStore } from "../lib/state";
+import { axeViolations } from "../test/axe";
+import { HeldSuiteCases, ProposalChecks } from "./SuiteChecksPanel";
 
-// The Suite checks panel of a proposal's review: what it draws for each state of the
-// results, in which order it lists the cases, and when it draws nothing.
+// The Suite checks panel: what a proposal's review draws for each state of the results, in
+// which order it lists the cases and when it draws nothing, and what it draws under the
+// notice of a hold.
 
-vi.mock("../../api/suiteResults", () => ({ readSuiteResults: vi.fn(), getSuiteAt: vi.fn() }));
+vi.mock("../api/suiteResults", () => ({ readSuiteResults: vi.fn(), getSuiteAt: vi.fn() }));
 
 const SCOPE = { org: "acme", namespace: "team" };
 const KEY = "billing/refund-window";
@@ -128,6 +129,13 @@ function rowOf(panel: HTMLElement, id: string): HTMLElement {
 
 /** A row's cells after its case, without the header the Table repeats in each for phones. */
 const cellsOf = (row: HTMLElement) => [...row.querySelectorAll("td")].slice(1).map((td) => td.lastChild?.textContent);
+
+/** The config pairs the panel prints, in the order it prints them. */
+const pairsOf = (panel: HTMLElement) =>
+  [...panel.querySelectorAll("dl > div")].map((pair) => [
+    pair.querySelector("dt")?.textContent,
+    pair.querySelector("dd")?.textContent,
+  ]);
 
 /** The badge that draws `text`, by the state Click UI's class names it with. */
 function badgeState(panel: HTMLElement, text: string): string {
@@ -251,7 +259,10 @@ describe("ProposalChecks", () => {
       "Unchangeddoes not tell the two apart",
     ]);
     expect(within(panel).getByText("2 earlier result sets, 1 failed")).toBeInTheDocument();
-    expect(within(panel).getByText("model-a")).toBeInTheDocument();
+    expect(pairsOf(panel)).toEqual([
+      ["Model", "model-a"],
+      ["Grader", "rubric"],
+    ]);
 
     // The case text is one read, of the revision the results answer for.
     expect(getSuiteAt).toHaveBeenCalledTimes(1);
@@ -377,7 +388,48 @@ describe("ProposalChecks", () => {
   it("reads the results of the key and the hash it was handed", async () => {
     show(NOT_COVERED);
     await waitFor(() => expect(readSuiteResults).toHaveBeenCalledTimes(1));
-    expect(vi.mocked(readSuiteResults).mock.calls[0].slice(0, 3)).toEqual([SCOPE, KEY, HASH]);
+    expect(vi.mocked(readSuiteResults).mock.calls[0].slice(0, 3)).toEqual([SCOPE, { memoryKey: KEY }, HASH]);
+  });
+
+  // Fails if the line prints the model alone, orders the pairs as the runner sent them, or
+  // words a key the runner chose as though this build knew it.
+  it("prints every pair of the config, the model first, known keys in words and the others in mono", async () => {
+    show(
+      results({
+        state: "satisfied",
+        cases: [result("refund-window", "pass", "pass", "same")],
+        config: {
+          trials: "3 of 3",
+          zeta: "z",
+          model: "model-a",
+          candidate_read: "search",
+          grader: "rubric",
+          alpha: "a",
+        },
+      }),
+    );
+    const panel = await covered();
+    expect(pairsOf(panel)).toEqual([
+      ["Model", "model-a"],
+      ["Grader", "rubric"],
+      ["Trials", "3 of 3"],
+      ["Candidate read", "search"],
+      ["alpha", "a"],
+      ["zeta", "z"],
+    ]);
+    const terms = [...panel.querySelectorAll("dt")];
+    expect(terms.map((dt) => dt.className.includes("font-mono"))).toEqual([false, false, false, false, true, true]);
+    for (const dd of panel.querySelectorAll("dd")) expect(dd.className).toContain("font-mono");
+    expect(within(panel).queryByText(/\bwith\b/)).toBeNull();
+    expect(await axeViolations(panel)).toEqual([]);
+  });
+
+  // Fails if a set recorded with no config draws an empty list.
+  it("a set with an empty config prints no pair", async () => {
+    show(results({ state: "satisfied", cases: [result("refund-window", "pass", "pass", "same")], config: {} }));
+    const panel = await covered();
+    expect(within(panel).getByRole("table", { name: "Case results" })).toBeInTheDocument();
+    expect(panel.querySelector("dl")).toBeNull();
   });
 
   // Fails if a long result set draws every row at once, or Show more drops the order.
@@ -415,5 +467,115 @@ describe("ProposalChecks", () => {
     expect(await axeViolations(panel)).toEqual([]);
     // The headline is in a live region, so it is announced when the read answers.
     expect(within(panel).getByText("1 failed").closest("[role='status']")).not.toBeNull();
+  });
+});
+
+describe("HeldSuiteCases", () => {
+  const DOC = "docs/policies/refunds.md";
+  const CASES = [
+    result("old-refund-window", "pass", "pass", "same", "must_not_state"),
+    result("refund-window", "pass", "fail", "regressed"),
+  ];
+
+  /** Renders the cases of a held document over `answer`, or over the failure the read ends in. */
+  function hold(
+    answer: SuiteResults | Error,
+    target: { memoryKey: string } | { sourceUri: string } = { sourceUri: DOC },
+  ) {
+    if (answer instanceof Error) vi.mocked(readSuiteResults).mockRejectedValue(answer);
+    else vi.mocked(readSuiteResults).mockResolvedValue(answer);
+    const refocus = vi.fn();
+    const view = render(
+      <HeldSuiteCases scope={SCOPE} target={target} contentSha256={HASH} id="held-cases" refocus={refocus} />,
+    );
+    return { ...view, refocus };
+  }
+
+  // Fails if a document's results are asked for under a key, or the cases of a hold are
+  // drawn without the table a review draws.
+  it("reads a document's results by its address and draws its cases", async () => {
+    const { container } = hold(results({ state: "failed", cases: CASES }));
+    const table = await screen.findByRole("table", { name: "Case results" });
+    expect(vi.mocked(readSuiteResults).mock.calls.map((call) => call.slice(0, 3))).toEqual([
+      [SCOPE, { sourceUri: DOC }, HASH],
+    ]);
+    const panel = container.querySelector("#held-cases") as HTMLElement;
+    expect(panel).toContainElement(table);
+    expect(badgeState(panel, "1 failed")).toBe("danger");
+    expect(within(panel).getByText("1 failed").closest("[role='status']")).not.toBeNull();
+    expect(panel).toHaveTextContent("Suite finance, revision 5");
+    expect(pairsOf(panel)).toEqual([
+      ["Model", "model-a"],
+      ["Grader", "rubric"],
+    ]);
+    // The button that opened the cases names them: the panel has no heading of its own.
+    expect(screen.queryByRole("heading")).toBeNull();
+    expect(within(panel).getByText(PASS_SAYS)).toBeInTheDocument();
+    expect(await axeViolations(container)).toEqual([]);
+  });
+
+  // Fails if a hash with no result set reads as the review's line, which tells the reader
+  // who records results and not that this hash has none, or reads case text for it.
+  it("says that no results are recorded for the hash", async () => {
+    const { container } = hold(results());
+    expect(await screen.findByText("No results are recorded for this hash yet.")).toBeInTheDocument();
+    const panel = container.querySelector("#held-cases") as HTMLElement;
+    expect(badgeState(panel, "No results yet")).toBe("warning");
+    expect(within(panel).queryByText("A runner records results.")).toBeNull();
+    expect(within(panel).queryByRole("link")).toBeNull();
+    expect(within(panel).queryByRole("table")).toBeNull();
+    expect(within(panel).getByText("This suite holds no “Should decline” case.")).toBeInTheDocument();
+    expect(within(panel).getByText(PASS_SAYS)).toBeInTheDocument();
+    expect(getSuiteAt).not.toHaveBeenCalled();
+  });
+
+  // Fails if a failed read draws a result, offers no second read, or leaves the focus on a
+  // button that Retry removed.
+  it("a failed read says so, and Retry reads again", async () => {
+    const { refocus } = hold(new ApiError({ status: 500, message: "boom" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(/^The results could not be read\. /);
+    expect(screen.queryByRole("table")).toBeNull();
+    vi.mocked(readSuiteResults).mockResolvedValue(results({ state: "failed", cases: CASES }));
+    await userEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+    expect(refocus).toHaveBeenCalledTimes(1);
+    expect(await screen.findByRole("table", { name: "Case results" })).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(readSuiteResults).toHaveBeenCalledTimes(2);
+  });
+
+  // Fails if results show without the text of their cases as though it were read.
+  it("a failed read of the case text says so", async () => {
+    vi.mocked(getSuiteAt).mockRejectedValue(new ApiError({ status: 500, message: "boom" }));
+    hold(results({ state: "failed", cases: CASES }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(/^The results could not be read\. /);
+    expect(screen.queryByRole("table")).toBeNull();
+  });
+
+  // Fails if a server a release behind, which does not serve the read, shows nothing where
+  // the person asked for the cases, or shows its refusal as an error of this server.
+  it("a server without the read says it is a release behind", async () => {
+    hold(new ApiError({ status: 404, code: "NOT_FOUND", message: "no such operation" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent(
+      /^This server is a release behind and cannot show the cases yet\. Try again after the upgrade\.Retry$/,
+    );
+    expect(alert).not.toHaveTextContent("could not be read");
+  });
+
+  // Fails if a document outside every suite is called a key, or either reads as checked.
+  it("says when no suite covers the document, and the key", async () => {
+    const { unmount } = hold(NOT_COVERED);
+    const said = await screen.findByText("No regression suite covers this document.");
+    expect(said.closest("[role='status']")).not.toBeNull();
+    expect(screen.queryByRole("link")).toBeNull();
+    expect(screen.queryByRole("button")).toBeNull();
+    expect(getSuiteAt).not.toHaveBeenCalled();
+    unmount();
+
+    hold(NOT_COVERED, { memoryKey: KEY });
+    expect(await screen.findByText("No regression suite covers this key.")).toBeInTheDocument();
+    expect(vi.mocked(readSuiteResults).mock.calls.at(-1)?.slice(0, 3)).toEqual([SCOPE, { memoryKey: KEY }, HASH]);
+    expect(screen.queryByRole("link")).toBeNull();
   });
 });

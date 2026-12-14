@@ -809,9 +809,10 @@ export function MemoryInspector({
       }
     : null;
   const applyEverywhereReason = why("memory.apply_everywhere");
-  // Who a suite's hold tells to record results and offers the suite's page: an administrator
-  // of the memory's namespace, when the pages show that namespace.
-  const suiteAdmin = !elsewhere && why("knowledge.suites.get") === null;
+  // Whether the reader administers the memory's namespace: a suite's hold then tells them
+  // to record results, and offers the suite's page and the held text's cases when the
+  // pages show that namespace, which the notice decides.
+  const suiteAdmin = why("knowledge.suites.get") === null;
   // A steward answers for a memory the namespace shares, never one user's or session's row
   // and never a sensitive one: the server would answer those as not found or refuse them.
   const stewardReason = ![detail?.user_id, detail?.session_id].every((v) => !v || v === "-")
@@ -1772,7 +1773,7 @@ export function MemoryInspector({
                         autoFocus
                         {...fieldError("memory-value-error", draftRefused && NOT_JSON)}
                       />
-                      {editHold && <SuiteHoldNotice hold={editHold} admin={suiteAdmin} retry="save" />}
+                      {editHold && <SuiteHoldNotice hold={editHold} scope={identity} admin={suiteAdmin} retry="save" />}
                       {upstreamNow.length > 0 && (
                         <div className="space-y-1">
                           <p className="m-0 text-xs text-text-muted [overflow-wrap:anywhere]">
@@ -1869,7 +1870,7 @@ export function MemoryInspector({
                         {resting && <dd className="col-start-2 text-xs text-text-muted">{restoreAdds(resting.n)}</dd>}
                         {restoreHold && (
                           <dd className="col-span-2">
-                            <SuiteHoldNotice hold={restoreHold} admin={suiteAdmin} retry="restore" />
+                            <SuiteHoldNotice hold={restoreHold} scope={identity} admin={suiteAdmin} retry="restore" />
                           </dd>
                         )}
                       </>
