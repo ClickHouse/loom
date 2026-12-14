@@ -103,7 +103,7 @@ def _text(body: dict[str, Any], key: str, limit: int) -> str | None:
 class OrgRoutes:
     def __init__(self, router: Router, placement_refusal: Callable[[directory.Cell], str]) -> None:
         self._router = router
-        self._placement_refusal = placement_refusal
+        self.placement_refusal = placement_refusal
 
     async def call(
         self, request: Request, work: Callable[[str, str], Awaitable[Any]]
@@ -126,14 +126,14 @@ class OrgRoutes:
             return _refused(503, e.reason, code="BACKEND_UNAVAILABLE")
         return JSONResponse(result)
 
-    async def _body(self, request: Request) -> dict[str, Any] | None:
+    async def body(self, request: Request) -> dict[str, Any] | None:
         from server.router.app import json_body
 
         body = await json_body(request)
         return body if isinstance(body, dict) else None
 
     async def create(self, request: Request) -> JSONResponse:
-        body = await self._body(request)
+        body = await self.body(request)
         allowed = _CREATE_KEYS | _CLAIM_KEYS | {_ANY_CELL}
         if body is None or not _CREATE_KEYS <= set(body) <= allowed:
             return _refused(400, "a create names name, display_name, origin and actor")
@@ -168,7 +168,7 @@ class OrgRoutes:
                 display_name=shown,
                 origin=origin,
                 actor=actor,
-                refusal=self._placement_refusal,
+                refusal=self.placement_refusal,
                 nonce=nonce,
                 claim=claim,
                 any_cell=any_cell,
@@ -177,7 +177,7 @@ class OrgRoutes:
         return await self.call(request, work)
 
     async def update(self, request: Request) -> JSONResponse:
-        body = await self._body(request)
+        body = await self.body(request)
         keys = {"name", "version", "actor"}
         extra = {
             "display_name",
@@ -231,7 +231,7 @@ class OrgRoutes:
         return await self.call(request, work)
 
     async def claimed(self, request: Request) -> JSONResponse:
-        body = await self._body(request)
+        body = await self.body(request)
         if body is None or set(body) != {"org", "owner_claim_version", "owner_claim_sha256"}:
             return _refused(
                 400, "a claimed post names org, owner_claim_version, owner_claim_sha256"
@@ -249,7 +249,7 @@ class OrgRoutes:
         return await self.call(request, work)
 
     async def delete(self, request: Request) -> JSONResponse:
-        body = await self._body(request)
+        body = await self.body(request)
         keys = {"name", "actor", "grace_s", "immediate", "reason"}
         if body is None or set(body) != keys:
             return _refused(400, f"a delete names {', '.join(sorted(keys))}")
@@ -278,7 +278,7 @@ class OrgRoutes:
         return await self.call(request, work)
 
     async def deleted(self, request: Request) -> JSONResponse:
-        body = await self._body(request)
+        body = await self.body(request)
         name = cell_state.named_org(body.get("org")) if body and set(body) == {"org"} else None
         if name is None:
             return _refused(400, "a deleted post names its org")
@@ -332,7 +332,7 @@ class OrgRoutes:
         return await self.call(request, orgs.backfill)
 
     async def reconciled(self, request: Request) -> JSONResponse:
-        body = await self._body(request)
+        body = await self.body(request)
         generation = body.get("generation") if body else None
         if not isinstance(generation, str):
             return _refused(400, "a reconciled post names its generation")
@@ -343,7 +343,7 @@ class OrgRoutes:
         return await self.call(request, work)
 
     async def carry(self, request: Request) -> JSONResponse:
-        row = _carried(await self._body(request))
+        row = _carried(await self.body(request))
         if row is None:
             return _refused(400, "a carry posts org, version and the row's carried fields")
         org = row.pop("org")

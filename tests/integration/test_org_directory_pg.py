@@ -1043,10 +1043,10 @@ async def test_jit_walks_past_a_name_holding_a_live_postgres_admin_row(
 ) -> None:
     from server.auth import jit
 
-    async def _no_account(org: str, namespace: str) -> None:
+    async def no_account(org: str, namespace: str) -> None:
         return None  # the registry, in ClickHouse, holds no account under any name
 
-    monkeypatch.setattr(jit, "registry_row", _no_account)
+    monkeypatch.setattr(jit, "registry_row", no_account)
     base = jit.account_name("ann@x.com")
     await pg.execute("INSERT INTO loom.tenancy (org) VALUES ('acme') ON CONFLICT DO NOTHING")
     await org_admins.grant("acme", base)

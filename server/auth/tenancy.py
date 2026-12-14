@@ -565,6 +565,11 @@ def _client(
     )
 
 
+class IdentityIndexOff(BackendUnavailableError):
+    """The router keeps no email-to-org index: it holds no lookup key
+    (LOOM_ROUTER_IDENTITY_LOOKUP_KEYS)."""
+
+
 def _raise_router_refusal(
     org: str, status: int, answer: dict[str, Any], retry_after: str | None
 ) -> None:
@@ -572,7 +577,8 @@ def _raise_router_refusal(
     its code: a new org past the length limit or outside the name rule, a name the org
     directory holds or retired, an org.delete of an org not suspended or in its grace, a
     full cell, a stale version, an org the directory has no row or placement for, a spent
-    owner claim, and a cell still reading its feed (retried after its Retry-After)."""
+    owner claim, a cell still reading its feed (retried after its Retry-After), and a router
+    that keeps no email-to-org index."""
     code, reason = answer.get("code"), str(answer.get("error", ""))
     if status == 400 and code in ("ORG_TOO_LONG", "VALIDATION_FAILED"):
         raise ValidationError(reason)
@@ -594,6 +600,8 @@ def _raise_router_refusal(
         raise DirectoryReconcilingError(reason, retry_after_s=_retry_after(retry_after))
     if (status, code) in ((404, "ORG_NOT_FOUND"), (409, "ORG_NOT_PLACED")):
         raise NotFoundError(reason)
+    if status == 503 and code == "IDENTITY_INDEX_OFF":
+        raise IdentityIndexOff(reason, operation="placement")
 
 
 def _retry_after(value: str | None) -> int:

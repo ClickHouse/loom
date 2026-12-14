@@ -8,7 +8,7 @@ import asyncio
 import contextlib
 import json
 import math
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Iterator
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -379,11 +379,115 @@ async def test_a_reconcile_pass_stops_at_its_budget_and_skips_a_lone_failure(
     assert json.loads(ctx.cursor) == {"after": ""} and ctx.skip_partial_retry
 
 
-def test_a_register_posts_the_email_of_the_account_it_puts_back() -> None:
-    from server.identity.app.namespace import _activated_email
+async def test_a_router_with_no_lookup_key_leaves_a_reconcile_nothing_to_do(
+    cell_orgs: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.identity.app import identity_reindex
 
-    gone = {"active": 0, "contact_email": "a@x.com"}
-    assert _activated_email(gone, {"active": True}) == "a@x.com"
-    assert _activated_email(gone, {"active": False}) == ""
-    assert _activated_email({**gone, "active": 1}, {"active": True}) == ""
-    assert _activated_email(None, {"active": True}) == ""
+    warned = AsyncMock()
+    monkeypatch.setattr(identity_index_reconcile.log, "warning", warned)
+    off = tenancy.IdentityIndexOff("the router holds no identity lookup key")
+    monkeypatch.setattr(identity_reindex, "reconcile_org", AsyncMock(side_effect=off))
+    ctx, counts = await _round(json.dumps({"after": "b"}))
+    assert counts == (0, 0) and ctx.count == 0 and not ctx.behind
+    assert ctx.cursor == "" and not warned.called  # quiet, and the next pass a day on
+
+
+def test_the_router_answers_a_missing_lookup_key_with_its_code(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.router import directory, identity, orgs
+
+    monkeypatch.setattr(settings, "router_identity_lookup_keys", "")
+    monkeypatch.setattr(directory, "session", AssertionError)  # refused before any read
+    with pytest.raises(orgs.OrgRefused) as refused:
+        asyncio.run(identity.reconcile_begin("eu-2", "presented", "acme"))
+    assert (refused.value.status, refused.value.code) == (503, "IDENTITY_INDEX_OFF")
+    answer = {"error": refused.value.reason, "code": refused.value.code}
+    with pytest.raises(tenancy.IdentityIndexOff):
+        tenancy._raise_router_refusal("acme", 503, answer, None)
+
+
+@pytest.fixture
+def register(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]]:
+    """`namespace.register` over a stored account of bob@acme.com, admin bob, in a cell
+    with a router: its index calls and its insert, in order, in `events`."""
+    from server.auth import authz
+    from server.auth.context import set_current_auth
+    from server.auth.jwt import AuthInfo
+    from server.identity.app import namespace
+    from server.operations.base import Role
+
+    events: list[str] = []
+    stored = {"active": 1, "contact_email": "bob@acme.com", "password_hash": ""}
+    stored |= {"owner_email": "bob", "kind": "user", "conversation_logging_enabled": False}
+
+    class Client:
+        async def query_one(self, sql: str, params: Any = None) -> dict[str, Any]:
+            return stored
+
+        async def query_all(self, sql: str, params: Any = None) -> list[Any]:
+            return []
+
+        async def insert(self, table: str, rows: list[Any], settings: Any = None) -> None:
+            events.append(f"insert {table}")
+
+    @contextlib.asynccontextmanager
+    async def bounded() -> AsyncIterator[None]:
+        events.append("bound")
+        yield
+        events.append("unbound")
+
+    async def added(email: str, org: str, **_: Any) -> None:
+        events.append(f"added {email}")
+
+    async def gone(email: str, org: str) -> None:
+        events.append(f"gone {email}")
+
+    monkeypatch.setattr(namespace, "get_client", Client)
+    monkeypatch.setattr(namespace, "resolve_subject", lambda: "bob")
+    monkeypatch.setattr(authz, "grant_role_for", AsyncMock(return_value=Role.ADMIN))
+    monkeypatch.setattr(identity_index, "bounded", bounded)
+    monkeypatch.setattr(identity_index, "account_added", added)
+    monkeypatch.setattr(identity_index, "account_gone", gone)
+    auth = AuthInfo(
+        subject="bob",
+        org="acme",
+        namespaces=("bob",),
+        roles=(Role.ADMIN,),
+        is_service_account=False,
+    )
+    set_current_auth(auth)
+    yield {"events": events, "stored": stored}
+    set_current_auth(None)
+
+
+async def _register(active: bool) -> None:
+    from server.identity.api.models import NamespaceRegisterInput
+    from server.identity.app import namespace
+
+    inp = NamespaceRegisterInput(org="acme", namespace="bob", owner_email="bob", active=active)
+    await namespace.handle_namespace_register(inp)
+
+
+async def test_a_register_that_reactivates_an_account_posts_its_row_before_the_write(
+    register: dict[str, Any],
+) -> None:
+    register["stored"]["active"] = 0
+    await _register(active=True)
+    rows = [e for e in register["events"] if not e.startswith("insert loom.namespace_")]
+    assert rows[:4] == ["bound", "added bob@acme.com", "insert loom.namespaces", "unbound"]
+    assert not any(e.startswith("gone") for e in register["events"])
+
+
+async def test_a_register_that_deactivates_an_account_removes_its_row_after_the_write(
+    register: dict[str, Any],
+) -> None:
+    await _register(active=False)
+    rows = [e for e in register["events"] if not e.startswith("insert loom.namespace_")]
+    assert rows[:2] == ["insert loom.namespaces", "gone bob@acme.com"]
+    assert "bound" not in rows and not any(e.startswith("added") for e in rows)
+    register["events"].clear()
+    register["stored"]["active"] = 0
+    await _register(active=False)  # already inactive: no flip, no call
+    assert not any(e.startswith(("added", "gone")) for e in register["events"])

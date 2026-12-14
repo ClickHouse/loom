@@ -437,20 +437,63 @@ def test_a_device_sign_in_for_an_org_of_another_cell_is_denied_with_its_address(
     denied.assert_awaited_once_with("ABCDEFGH")
 
 
-@pytest.mark.usefixtures("personal")
-def test_a_later_cells_own_host_signs_in_within_its_orgs_without_the_index(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+@pytest.fixture
+def later_cell(personal: dict[str, Any], monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """`personal` on cell eu-2, whose own host a device or a client is sent to: the router
+    answers its lookup with its own orgs' rows alone, and it makes no personal org."""
     monkeypatch.setattr(settings, "cell", "eu-2")
-    monkeypatch.setattr(cell, "is_first", lambda: False)  # the router answers it no lookup
-    monkeypatch.setattr(identity_index, "lookup", AsyncMock(side_effect=AssertionError))
+    monkeypatch.setattr(cell, "is_first", lambda: False)
+    monkeypatch.setattr(identity_index, "personal_org", AsyncMock(side_effect=AssertionError))
+    return personal
+
+
+def _later(org: str, **kw: Any) -> dict[str, Any]:
+    return _row(org, cell="eu-2", host="eu-2.example.test", **kw)
+
+
+def _device_sign_in(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """A device sign-in's callback on this cell's host, its code found."""
+    monkeypatch.setattr(device, "signed_in", AsyncMock(return_value=oauth.html_page("ok", "")))
+    pending = {"kind": "device", "user_code": "ABCDEFGH"}
+    return _run(
+        platform_signin.route_platform_sign_in("addr", pending, "bob@acme.com", {}, "upstream")
+    )
+
+
+def test_a_later_cell_signs_a_new_person_in_to_the_org_made_for_them(
+    later_cell: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(settings, "org_host_suffix", "")  # orgs sign in on their cell's host
+    later_cell["rows"] = [_later("u-abcdefghijkl", role="owner")]
+    asked = _signs_in_as(monkeypatch, "u-abcdefghijkl")
+    r = _shared_sign_in(_client(OWN))
+    assert r.status_code == 302 and "#token=" in r.headers["location"]
+    assert _device_sign_in(monkeypatch).status_code == 200
+    # JIT makes the owner's account in that org, as the shared host's page promised.
+    assert [p["org"] for p in asked] == ["u-abcdefghijkl", "u-abcdefghijkl"]
+
+
+def test_a_later_cell_offers_its_own_orgs_and_no_new_one(
+    later_cell: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    later_cell["rows"] = [_later("u-abcdefghijkl", role="owner"), _later("acme")]
+    page = _device_sign_in(monkeypatch)
+    assert page.status_code == 200
+    text = page.body.decode()
+    assert "U-Abcdefghijkl" in text and "Acme" in text and "A new org" not in text
+    later_cell["rows"] = [_later("acme", role="invited", verified=False)]
+    text = _device_sign_in(monkeypatch).body.decode()
+    assert "Acme (invitation)" in text and "A new org" not in text
+
+
+def test_with_no_row_a_later_cell_signs_in_within_its_orgs_and_makes_none(
+    later_cell: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
     asked = _signs_in_as(monkeypatch, "acme")
     r = _shared_sign_in(_client(OWN))
     assert r.status_code == 302 and "#token=" in r.headers["location"]
     assert asked[0].get("org") is None  # the cell's own orgs, as under `fixed`
-    assert not platform_signin.routes({"kind": "device", "user_code": "ABCDEFGH"})
-    monkeypatch.setattr(cell, "is_first", lambda: True)
-    assert platform_signin.routes({"kind": "device", "user_code": "ABCDEFGH"})
+    assert later_cell["made"] == []
 
 
 def test_under_fixed_an_org_hosts_sign_in_reads_its_org_alone() -> None:

@@ -544,9 +544,10 @@ with accounts in several orgs signs in to the one it names, and nothing is place
   the person an org of their own. The chooser's list stays on the server under a ticket; the
   browser holds only its binding (path `/oauth/choose`, `SameSite=Strict`). A device or a
   client's sign-in is bound to the shared host's issuer, so one for an org of another cell
-  answers a page naming that org's address, and the client is refused. Only the first cell
-  reads the index: a sign-in that names no org on a later cell's own host resolves the
-  accounts of that cell's orgs, as under `fixed`, and makes no account.
+  answers a page naming that org's address, and the client is refused. A later cell's own
+  host, where that page sends it, routes the same way among its own orgs, the only rows the
+  router answers it, but makes no org: with no row there it resolves the accounts of that
+  cell's orgs, as under `fixed`.
 - **Admission.** A member or invited row only routes. The org host makes an account only
   for the owner of a personal org that holds no account yet (the router's `check`), who
   also becomes its admin, or for an email a live grant of the org is stored under, in any
@@ -579,9 +580,11 @@ with accounts in several orgs signs in to the one it names, and nothing is place
   limit, and delete the rows the pass did not see, within a grace of ten times the
   post-to-write bound, so a write in flight is never lowered or deleted. The worker goes
   round the cell's orgs once a day: a pass stops at its budget and the next goes on from the
-  org it reached; an org that fails waits for the next round. To rotate the key, add one,
-  run the reindex on every cell, check with `loom router identity check-key <id>` that no
-  row is left under the old key, then remove it from the setting.
+  org it reached; an org that fails waits for the next round. A router with no lookup key
+  keeps no index: its identity routes answer 503 `IDENTITY_INDEX_OFF`, and the worker's pass
+  ends with nothing to do. To rotate the key, add one, run the reindex on every cell, check
+  with `loom router identity check-key <id>` that no row is left under the old key, then
+  remove it from the setting.
 
 ## SCIM and sign-in across cells
 

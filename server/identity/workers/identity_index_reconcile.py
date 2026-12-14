@@ -7,7 +7,9 @@ A pass stops at its budget and leaves the org it reached as its cursor; the next
 orgs than one pass reaches still reconciles each of them every round. Each org's pass is
 idempotent, so two overlapping passes write nothing wrong. An org whose pass fails is
 skipped until the next round and the others go on; several failing in a row (the router or
-a store is down) end the pass, which is retried sooner from the first of them."""
+a store is down) end the pass, which is retried sooner from the first of them. A router that
+keeps no index (no lookup key, as under `fixed` before `personal` is set up) leaves nothing
+to do: the pass ends quietly and the next comes a day on."""
 
 from __future__ import annotations
 
@@ -75,6 +77,8 @@ async def _round(refused: list[str], until: float) -> tuple[int, int]:
             if org_registry.takes_work(org, refused):
                 try:
                     await identity_reindex.reconcile_org(org, client)
+                except tenancy.IdentityIndexOff:
+                    return done, failed  # no lookup key on the router: nothing to reconcile
                 except Exception as e:  # noqa: BLE001 — one org's failure stops no other
                     failed += 1
                     in_a_row += 1

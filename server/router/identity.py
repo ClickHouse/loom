@@ -10,10 +10,10 @@ removes it from the setting.
 
 The cells write rows only for the orgs placed on them: `add` raises a row's role and
 verified flag and never lowers them, but with a reconcile pass's `t0` writes them as sent
-to a row last seen before it; `remove` deletes. The first cell reads them (`lookup`) and
-creates personal orgs (`orgs.create_personal`); an org's own cell asks `check` whether an
-email is the owner of a personal org. The reconcile begins with `t0` and finishes by
-deleting what its pass did not see.
+to a row last seen before it; `remove` deletes. The first cell reads them all (`lookup`)
+and creates personal orgs (`orgs.create_personal`); a later cell reads those of its own
+orgs; an org's own cell asks `check` whether an email is the owner of a personal org. The
+reconcile begins with `t0` and finishes by deleting what its pass did not see.
 """
 
 from __future__ import annotations
@@ -21,6 +21,7 @@ from __future__ import annotations
 import hashlib
 import hmac
 import json
+from collections.abc import Callable
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -35,16 +36,14 @@ ADD_MAX = 500  # not a setting: rows one add writes, a reconcile page
 EMAIL_MAX_BYTES = 320  # not a setting: the longest address SMTP carries
 # How far before a reconcile pass's start its `t0` lies: ten times the bound an account
 # writer runs its add and its write within (`self_signup.CLAIM_TTL_S`), so a write that
-# lands after the pass read its page keeps the row its add made. A correctness margin, not a
-# capacity.
-RECONCILE_GRACE_S = 600
+# lands after the pass read its page keeps the row its add made.
+RECONCILE_GRACE_S = 600  # not a setting: a correctness margin, not a capacity
 # How long the owner row of a personal org that never got an account outlives the org's
 # creation: its owner's first sign-in finishes within minutes, or comes back later. Past
 # it, or once a newer lookup key is set, the reconcile deletes the row, which no cell can
 # post again (no account names the email); the org stays, empty, and the person's next
-# sign-in makes a new one. Not a setting: it bounds how long the router keeps the hash of
-# an email no account holds.
-UNCLAIMED_OWNER_S = 7 * 86400
+# sign-in makes a new one.
+UNCLAIMED_OWNER_S = 7 * 86400  # not a setting: how long the router keeps an unheld email
 
 # ROLES as a SQL array, in which array_position ranks a role.
 _ROLE_ARRAY = "ARRAY['invited', 'member', 'owner']"
@@ -73,12 +72,14 @@ def keyring() -> dict[int, bytes]:
 
 
 def _keys() -> list[tuple[int, bytes]]:
-    """Every key, newest first; 503 when none is set."""
+    """Every key, newest first. With none set the router keeps no index: 503
+    `IDENTITY_INDEX_OFF`, which a cell's reconcile takes as nothing to do."""
     keys = sorted(keyring().items(), reverse=True)
     if not keys:
         raise orgs.OrgRefused(
             "the router holds no identity lookup key (LOOM_ROUTER_IDENTITY_LOOKUP_KEYS)",
             status=503,
+            code="IDENTITY_INDEX_OFF",
         )
     return keys
 
@@ -113,13 +114,14 @@ async def _refuse_unplaced(conn: Any, cell_name: str, wanted: set[str], *, lock:
 
 
 async def lookup(cell_name: str, presented: str, email: str) -> list[dict[str, Any]]:
-    """The active orgs `email` reaches, for the first cell: at most LOOKUP_MAX, verified
-    rows first, then by role, owner and member before invited. Each answers its display
-    name, its highest role, whether any row is verified, its cell and the cell's host, and
-    whether its name is legacy (it has no org host)."""
+    """The active orgs `email` reaches: every cell's for the first cell, the shared host,
+    and only its own for a later cell, which holds their accounts and grants already. At
+    most LOOKUP_MAX, verified rows first, then by role, owner and member before invited.
+    Each answers its display name, its highest role, whether any row is verified, its cell
+    and the cell's host, and whether its name is legacy (it has no org host)."""
     keys = _all(email)
     async with directory.session() as conn:
-        await orgs.calling_cell(conn, cell_name, presented, first=True)
+        caller = await orgs.calling_cell(conn, cell_name, presented)
         rows = await conn.fetch(
             "SELECT i.org, d.display_name, d.legacy_name, p.cell, c.host, "
             f"max(array_position({_ROLE_ARRAY}, i.role)) AS rank, bool_or(i.verified) AS verified "
@@ -128,10 +130,12 @@ async def lookup(cell_name: str, presented: str, email: str) -> list[dict[str, A
             "JOIN loom_router.placements p ON p.org = i.org "
             "JOIN loom_router.cells c ON c.cell = p.cell "
             "WHERE i.email_key = ANY($1::bytea[]) AND d.state = 'active' "
+            "AND ($3::text IS NULL OR p.cell = $3) "
             "GROUP BY i.org, d.display_name, d.legacy_name, p.cell, c.host "
             "ORDER BY verified DESC, rank DESC, i.org LIMIT $2",
             keys,
             LOOKUP_MAX,
+            None if caller["is_first"] else cell_name,
         )
     return [
         {
@@ -222,23 +226,25 @@ async def check(cell_name: str, presented: str, email: str, org: str) -> str | N
     return "owner" if owner else None
 
 
-async def personal_org(cell_name: str, presented: str, email: str) -> dict[str, Any]:
+async def personal_org(
+    cell_name: str, presented: str, email: str, refusal: Callable[[directory.Cell], str]
+) -> dict[str, Any]:
     """`email`'s personal org, made on first ask (`orgs.create_personal`), on a cell that
-    may place new orgs (`app.placement_refusal`)."""
-    from server.router.app import placement_refusal
-
+    `refusal` lets place new orgs."""
     keys = email_keys(email)
     return await orgs.create_personal(
         cell_name,
         presented,
         keys=[digest for _, digest in keys],
         write_key=keys[0],
-        refusal=placement_refusal,
+        refusal=refusal,
     )
 
 
 async def reconcile_begin(cell_name: str, presented: str, org: str) -> datetime:
-    """A reconcile pass's `t0` for `org`: the directory's now, less RECONCILE_GRACE_S."""
+    """A reconcile pass's `t0` for `org`: the directory's now, less RECONCILE_GRACE_S.
+    Refused first when the router keeps no index, before the pass reads any account."""
+    _keys()
     async with directory.session() as conn:
         await orgs.calling_cell(conn, cell_name, presented)
         await _refuse_unplaced(conn, cell_name, {org}, lock=False)

@@ -1,8 +1,10 @@
 """The email-to-org index's routes (`server/router/identity.py`), each a POST of a JSON
 body for the named cell's own credential, so no email is ever in a URL:
 
-- `.../identity/lookup` {email} and `.../identity/personal_org` {email}: the first cell's
-  shared-host sign-in reads the orgs an email reaches and makes its personal org;
+- `.../identity/lookup` {email}: a cell's platform sign-in reads the orgs an email
+  reaches, a later cell only its own;
+- `.../identity/personal_org` {email}: the first cell's shared-host sign-in makes the
+  email's personal org;
 - `.../identity/add` {rows: [{email, org, role, verified}], t0?}, `.../identity/remove`
   {email, org} and `.../identity/check` {email, org}: an org's own cell writes its rows and
   asks whether an email owns a personal org;
@@ -10,9 +12,9 @@ body for the named cell's own credential, so no email is ever in a URL:
   keep_owner}: a cell's reconcile pass over one of its orgs.
 
 Each is under `/cells/v1/cells/<cell>`. A router of an earlier build answers them 404 with
-no code, which the cell answers as for an unreachable router. `PATHS` maps each path to the
-check of its body, which answers the work to run for the calling cell (`OrgRoutes.call`) or
-why the body is refused.
+no code, which the cell answers as for an unreachable router. Each path's check of its body
+(`PATHS`, and `IdentityRoutes` for `personal_org`) answers the work to run for the calling
+cell (`OrgRoutes.call`) or why the body is refused.
 """
 
 from __future__ import annotations
@@ -73,17 +75,6 @@ def _lookup(body: dict[str, Any]) -> Work | str:
 
     async def work(cell: str, presented: str) -> Any:
         return {"orgs": await identity.lookup(cell, presented, email)}
-
-    return work
-
-
-def _personal_org(body: dict[str, Any]) -> Work | str:
-    email = _email(body.get("email")) if set(body) == {"email"} else None
-    if email is None:
-        return "a personal org's create posts an email"
-
-    async def work(cell: str, presented: str) -> Any:
-        return await identity.personal_org(cell, presented, email)
 
     return work
 
@@ -155,9 +146,9 @@ def _reconcile_finish(body: dict[str, Any]) -> Work | str:
     return work
 
 
+# Every path but `personal_org`, whose check `IdentityRoutes` holds: it places an org.
 PATHS: dict[str, Callable[[dict[str, Any]], Work | str]] = {
     "lookup": _lookup,
-    "personal_org": _personal_org,
     "add": _add,
     "remove": _remove,
     "check": _check,
@@ -176,15 +167,26 @@ class IdentityRoutes:
 
     def __init__(self, org_routes: OrgRoutes) -> None:
         self._org_routes = org_routes
+        self._paths = {**PATHS, "personal_org": self._personal_org}
+
+    def _personal_org(self, body: dict[str, Any]) -> Work | str:
+        """A personal org is placed as the org routes place any new org."""
+        email = _email(body.get("email")) if set(body) == {"email"} else None
+        if email is None:
+            return "a personal org's create posts an email"
+        refusal = self._org_routes.placement_refusal
+
+        async def work(cell: str, presented: str) -> Any:
+            return await identity.personal_org(cell, presented, email, refusal)
+
+        return work
 
     async def route(self, request: Request) -> JSONResponse:
-        from server.router.app import json_body
-
-        check = PATHS.get(request.path_params["path"])
+        check = self._paths.get(request.path_params["path"])
         if check is None:
             return _refused(404, "the router answers no such path")
-        body = await json_body(request)
-        if not isinstance(body, dict):
+        body = await self._org_routes.body(request)
+        if body is None:
             return _refused(400, "an identity call posts a JSON object")
         work = check(body)
         if isinstance(work, str):

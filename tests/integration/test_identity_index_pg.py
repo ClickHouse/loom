@@ -1,9 +1,9 @@
 """The router's email-to-org index against real Postgres (server/router/identity.py,
 router migration 010): rows keyed by an HMAC of the email, written only by the org's own
-cell, raised and never lowered but by a reconcile pass, read by the first cell; personal
-orgs made once per email under the email lock; the org's deleted post and the reconcile
-deleting rows; and a key rotation leaving no row under the old key. Needs
-LOOM_ROUTER_PG_DSN."""
+cell, raised and never lowered but by a reconcile pass, read whole by the first cell and by
+a later cell for its own orgs; personal orgs made once per email under the email lock; the
+org's deleted post and the reconcile deleting rows; and a key rotation leaving no row under
+the old key. Needs LOOM_ROUTER_PG_DSN."""
 
 from __future__ import annotations
 
@@ -136,7 +136,7 @@ async def test_a_cell_writes_rows_only_for_its_own_orgs(router_db: Any) -> None:
     assert await _rows(router_db) == []
 
 
-async def test_only_the_first_cell_looks_up_and_it_sees_active_orgs_best_first(
+async def test_the_first_cell_looks_up_every_active_org_best_first(
     router_db: Any,
 ) -> None:
     for name in ("acme", "beta", "gamma", "delta"):
@@ -158,7 +158,7 @@ async def test_only_the_first_cell_looks_up_and_it_sees_active_orgs_best_first(
     assert found[0]["display_name"] == "Delta" and found[0]["host"] == f"{FIRST}.example.test"
     assert await identity.lookup(FIRST, _presented(FIRST), "ann@acme.com") == []
     with pytest.raises(orgs.OrgRefused):
-        await identity.lookup(LATER, _presented(LATER), "bob@acme.com")
+        await identity.lookup(LATER, _presented(FIRST), "bob@acme.com")
     # A suspended org is not listed.
     row = await router_db.fetchrow(
         "SELECT version FROM loom_router.org_directory WHERE org = 'delta'"
@@ -175,9 +175,25 @@ async def test_only_the_first_cell_looks_up_and_it_sees_active_orgs_best_first(
     assert "delta" not in {r["org"] for r in listed}
 
 
+async def test_a_later_cell_looks_up_only_its_own_orgs(router_db: Any) -> None:
+    await _org("acme")
+    placed = await _org("beta", any_cell=True)  # the later cell holds fewer orgs
+    assert placed["cell"] == LATER
+    await identity.add(FIRST, _presented(FIRST), [_entry("bob@acme.com", "acme")])
+    await identity.add(LATER, _presented(LATER), [_entry("bob@acme.com", "beta", "owner")])
+    everywhere = await identity.lookup(FIRST, _presented(FIRST), "bob@acme.com")
+    assert {(r["org"], r["cell"]) for r in everywhere} == {("acme", FIRST), ("beta", LATER)}
+    own = await identity.lookup(LATER, _presented(LATER), "bob@acme.com")
+    assert [(r["org"], r["role"], r["host"]) for r in own] == [
+        ("beta", "owner", f"{LATER}.example.test")
+    ]
+
+
 async def test_a_personal_org_is_made_once_per_email(router_db: Any) -> None:
     async def ask() -> dict[str, Any]:
-        return await identity.personal_org(FIRST, _presented(FIRST), "Bob@Acme.com")
+        return await identity.personal_org(
+            FIRST, _presented(FIRST), "Bob@Acme.com", placement_refusal
+        )
 
     made = await asyncio.gather(*(ask() for _ in range(4)))
     assert len({m["org"] for m in made}) == 1
@@ -245,7 +261,7 @@ async def test_a_reconcile_keeps_a_row_a_live_add_wrote_within_the_grace(router_
 async def test_a_reconcile_keeps_a_personal_orgs_owner_until_its_first_account(
     router_db: Any,
 ) -> None:
-    made = await identity.personal_org(FIRST, _presented(FIRST), "bob@acme.com")
+    made = await identity.personal_org(FIRST, _presented(FIRST), "bob@acme.com", placement_refusal)
     org, p = made["org"], _presented(made["cell"])
     await router_db.execute(
         "UPDATE loom_router.identity_orgs SET seen_at = now() - interval '1 hour'"
@@ -259,7 +275,7 @@ async def test_a_reconcile_keeps_a_personal_orgs_owner_until_its_first_account(
 async def test_a_reconcile_deletes_an_owner_row_no_account_ever_claimed(
     router_db: Any, monkeypatch: pytest.MonkeyPatch, why: str
 ) -> None:
-    made = await identity.personal_org(FIRST, _presented(FIRST), "bob@acme.com")
+    made = await identity.personal_org(FIRST, _presented(FIRST), "bob@acme.com", placement_refusal)
     org, p = made["org"], _presented(made["cell"])
     await router_db.execute(
         "UPDATE loom_router.identity_orgs SET seen_at = now() - interval '1 hour'"
