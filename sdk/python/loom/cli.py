@@ -1,6 +1,7 @@
 """`loom login | logout | whoami | call | token | connect | pointers | curator | skill |
 copy-rule | proposals | history | corrections | reports | worklist | memory | namespace |
-instructions | repo-group | docs | agent-use | suites | definitions | learnings | tasks`:
+instructions | repo-group | docs | agent-use | suites | definitions | learnings |
+stewardship | tasks`:
 use the dashboard's API from a terminal or an agent's shell. `python -m loom …` runs it
 with only the SDK installed; the server's `loom` command hands these commands to it.
 
@@ -102,6 +103,12 @@ two texts read, that two definitions both apply or that they disagree, and
 draft, and `loom learnings accept`, `reject` and `rewrite` decide a pending one, a draft
 by that hash (`loom learnings --help`).
 
+`loom stewardship list` prints who answers for a namespace's shared memories and
+documents, `loom stewardship show` prints one item with its reviews and the content
+under review, `loom stewardship assign` names a steward and a review interval, and
+`loom stewardship review` records a review by the hash of the content read
+(`loom stewardship --help`).
+
 `loom tasks list` prints the tasks of an inbox or the ones you posted, `loom tasks show`
 prints one, a weekly reminder with its counts as lines, `loom tasks accept`, `complete`,
 `dismiss` and `reassign` move one, and `loom tasks inboxes` lists a namespace's inboxes
@@ -177,6 +184,7 @@ from loom import (
     cli_repo_groups,
     cli_reports,
     cli_skill,
+    cli_stewardship,
     cli_suites,
     cli_tasks,
     cli_worklist,
@@ -226,6 +234,7 @@ FAMILIES: tuple[tuple[str, _Family], ...] = (
     ("suites", cli_suites),
     ("definitions", cli_definitions),
     ("learnings", cli_learnings),
+    ("stewardship", cli_stewardship),
     ("tasks", cli_tasks),
 )
 

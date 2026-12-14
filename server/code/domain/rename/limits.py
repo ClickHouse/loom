@@ -18,7 +18,9 @@ MAX_RECEIVER_ROOTS = 64  # not a setting: each adds a scan per file; past it, re
 MAX_FAMILY = 200  # not a setting: bounds the inherits-edge read of each hierarchy level
 FAMILY_DEPTH = 3  # inherits edges followed from the owner
 MAX_FOLLOW = 50  # not a setting: each is one more read and parse; past it, unbound_import
-MODULE_ROUNDS = 4  # rounds of the module-set fixpoint
+# Rounds of reading the files module sets follow and planning again, each a blob read and
+# an include-edge read in the build deadline; module_set's own loop runs to its fixpoint.
+MODULE_ROUNDS = 4
 MAX_CANDIDATES = 20  # not a setting: bounds one ambiguous reply; a caller picks one symbol_id
 MAX_CONFLICTS = 20  # not a setting: one conflict refuses the plan; more only lengthen the reply
 PAGE_TOKENS = 8_000  # diff tokens one page carries
