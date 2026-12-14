@@ -11,6 +11,7 @@ import json
 import os
 import urllib.error
 import urllib.request
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -46,8 +47,10 @@ class _Server:
 
 @pytest.fixture(autouse=True)
 def _no_real_home(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
-    """No test reads this machine's sessions, plugin records or Loom config."""
+    """No test reads this machine's sessions, plugin records or Loom config. A session
+    file a test writes changed a moment ago: none is left out as still being written."""
     clean_client_env(monkeypatch, tmp_path)
+    monkeypatch.setattr(_ingest_sessions, "STILL_WRITTEN_FOR", timedelta(0))
 
 
 def _args(src: Path, **kw: Any) -> argparse.Namespace:

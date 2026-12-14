@@ -10,6 +10,7 @@ import hashlib
 import io
 import itertools
 import json
+import os
 import re
 import sys
 import time
@@ -22,7 +23,7 @@ from typing import Any
 
 import pytest
 
-from server.cli import _client, _ingest_http, shell
+from server.cli import _client, _ingest_http, _ingest_sessions, shell
 from server.cli._apply import APPLY_HINT
 from server.cli._ingest_http import ledger_mark, ledger_reader
 from server.cli._ingest_off_record import (
@@ -73,6 +74,9 @@ UNDO = "imp_0123456789abcdef"
 
 @pytest.fixture
 def home(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Path:
+    # A session file a test writes changed a moment ago: none is left out as still being
+    # written unless a test says so.
+    monkeypatch.setattr(_ingest_sessions, "STILL_WRITTEN_FOR", timedelta(0))
     return clean_client_env(monkeypatch, tmp_path)
 
 
@@ -104,6 +108,12 @@ def _run(*argv: str) -> int:
 
 def _out(capsys: pytest.CaptureFixture[str]) -> list[str]:
     return capsys.readouterr().out.splitlines()
+
+
+def _summary(out: list[str]) -> str:
+    """A dry run's `would import` line."""
+    [line] = [x for x in out if x.startswith("would import ")]
+    return line
 
 
 def _imported(srv: Server) -> list[tuple[str, str]]:
@@ -238,6 +248,8 @@ def test_dry_run_lists_sessions_per_project_with_size_date_and_target(
         f"  claude-code  c1  {c1_day}  2 turns  {format_bytes(c1.stat().st_size)}",
         "would import 3 session(s) (6 turns; 0 kept off the record; 0 skipped; 0 past "
         "retention) into n",
+        "would queue 0 extraction call(s) for 0 session(s) (memory.set_from_messages, which "
+        "calls the server's model); gemini sessions import their turns only",
     ]
 
 
@@ -702,7 +714,7 @@ def test_off_span_turns_are_skipped_and_counted(
     out = _out(capsys)
     [line] = [x for x in out if x.startswith("  claude-code  s1  ")]
     assert "  4 turns  " in line and line.endswith("  (2 kept off the record)")
-    assert out[-1].startswith("would import 1 session(s) (4 turns; 2 kept off the record;")
+    assert _summary(out).startswith("would import 1 session(s) (4 turns; 2 kept off the record;")
     assert _run("--discover", *APPLY) == 0
     assert _imported(srv) == [*FOUR[:2], ("user", "back"), ("assistant", "welcome")]
     assert "[1/1] claude-code s1: 4 new, 0 already stored, 0 skipped, 2 kept off the record" in (
@@ -807,7 +819,7 @@ def _assert_skipped_whole(
     out = _out(capsys)
     [line] = [x for x in out if x.startswith(f"  claude-code  {sid}  ")]
     assert line.endswith(f"  (skipped: {reason})")
-    assert "; 1 skipped;" in out[-1]
+    assert "; 1 skipped;" in _summary(out)
     assert _run("--discover", *APPLY) == 0
     progress = capsys.readouterr().out
     assert re.search(rf"^\[\d/2\] claude-code {sid}: skipped: {re.escape(reason)}$", progress, re.M)
@@ -1076,7 +1088,7 @@ def test_dry_run_without_token_checks_local_records_only(
     assert _run("--discover", "--namespace", "n") == 0
     out = _out(capsys)
     assert out[0] == "target: namespace n: who reads n is not checked without a token"
-    assert out[-1] == (
+    assert _summary(out) == (
         "would import 1 session(s) (2 turns; 2 kept off the record; 0 skipped; 0 past "
         "retention) into n; run ledger not checked without a token"
     )
@@ -1094,13 +1106,309 @@ def test_agent_lists_sessions_but_cannot_import_them(
     assert _run("--discover", "--namespace", "n") == 0
     listed = capsys.readouterr()
     assert listed.err == ""
-    assert listed.out.splitlines()[-1] == (
+    assert _summary(listed.out.splitlines()) == (
         "would import 1 session(s) (2 turns; 0 kept off the record; 0 skipped; 0 past "
         "retention) into n; run ledger not checked without a token"
     )
     assert _run("--discover", "--namespace", "n", "--apply") == 2
     refused = capsys.readouterr()
     assert refused.out == "" and refused.err.startswith("ERROR: agent mode (LOOM_CLIENT_ID")
+
+
+# ---- extraction ------------------------------------------------------------------------
+
+
+def _said(n: int, start: int = 0) -> list[tuple[str, str]]:
+    """`n` turns from turn `start`, a user's and an assistant's in turn, each worth
+    extracting."""
+    return [
+        ("user" if i % 2 == 0 else "assistant", f"turn {i}: the cache key hashes org and namespace")
+        for i in range(start, start + n)
+    ]
+
+
+def _queued(srv: Server) -> list[dict[str, Any]]:
+    return srv.posted("memory.set_from_messages")
+
+
+def _ids(messages: list[dict[str, Any]]) -> list[str]:
+    return [m["msg_id"] for m in messages]
+
+
+def _sequence(srv: Server) -> list[str]:
+    """The writes in the order sent: `queue` for an extraction call, else the turn's id."""
+    ops = ("conversation.import", "memory.set_from_messages")
+    return [str(b.get("msg_id") or "queue") for op, b in srv.requests if op in ops]
+
+
+def test_a_long_session_is_extracted_in_windows_queued_before_their_turns(
+    home: Path, srv: Server, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a session longer than one window goes in one call or loses turns, when
+    a window's turns are written before its extraction is queued (a run stopped between
+    the two would never extract them), or when a body is not the plugins' capture: the
+    turns' msg ids, the turns before it as context, the person's review switch, the
+    client's and the batch's tags, and the imported class."""
+    monkeypatch.setenv("LOOM_CAPTURE_REVIEW", "on")
+    write_claude_session(home, "s1", _said(450))
+    assert _run("--discover", *APPLY) == 0
+    out = _out(capsys)
+    line = "[1/1] claude-code s1: 450 new, 0 already stored, 0 skipped, 3 queued for extraction"
+    assert line in out
+    assert (
+        "queued 3 extraction call(s): the server extracts memories from them in the background"
+        in out
+    )
+    imported = [b["msg_id"] for b in srv.posted("conversation.import")]
+    batch = srv.posted("conversation.import")[0]["metadata"]["import_batch"]
+    bodies = _queued(srv)
+    assert [len(b["messages"]) for b in bodies] == [200, 200, 50]
+    assert _sequence(srv) == [x for b in bodies for x in ("queue", *_ids(b["messages"]))]
+    assert [i for b in bodies for i in _ids(b["messages"])] == imported
+    assert "last_messages" not in bodies[0]
+    assert _ids(bodies[1]["last_messages"]) == imported[180:200]
+    for b in bodies:
+        assert (b["session_id"], b["agent"], b["source_class"]) == ("s1", "ingest-cli", "imported")
+        assert b["defer"] is True and b["proposed"] is True
+        assert b["extra_tags"] == ["source:claude-code", f"import-batch:{batch}"]
+        assert b["observation_date"] == b["messages"][-1]["timestamp"][:10]
+
+
+def test_windows_stay_within_the_ops_limits(home: Path, srv: Server) -> None:
+    """Fails when a window holds more text than the plugins send in one call (each turn
+    cut to 6,000 characters, 120,000 in all), or when memory.set_from_messages' own
+    model refuses a body."""
+    from server.cli._ingest_extract import MAX_MESSAGE_CHARS, MAX_TOTAL_CHARS
+    from server.memory.api.models_bulk import MemorySetFromMessagesInput
+
+    long = [(role, f"{text} " + "detail " * 1500) for role, text in _said(50)]
+    write_codex_session(home, "x1", long)
+    assert _run("--discover", *APPLY) == 0
+    bodies = _queued(srv)
+    assert [len(b["messages"]) for b in bodies] == [20, 20, 10]
+    for b in bodies:
+        assert all(len(m["content"]) <= MAX_MESSAGE_CHARS for m in b["messages"])
+        assert sum(len(m["content"]) for m in b["messages"]) <= MAX_TOTAL_CHARS
+        assert b["messages"][0]["content"].endswith("\n…[truncated]")
+        MemorySetFromMessagesInput.model_validate(b)
+
+
+def test_windows_are_sized_on_the_redacted_text(home: Path, srv: Server) -> None:
+    """Fails when a window is cut by the size of text the import never sends: 25 turns
+    each holding a private key of 5,000 characters fit one window once redacted."""
+    # Split so the repository's secret scan does not read it as a key.
+    key = "-----BEGIN " + "PRIVATE KEY-----\n" + "A" * 5000 + "\n-----END " + "PRIVATE KEY-----"
+    write_claude_session(home, "s1", [(r, f"{t} {key}") for r, t in _said(25)])
+    assert _run("--discover", *APPLY) == 0
+    [body] = _queued(srv)
+    assert len(body["messages"]) == 25
+    assert all("AAAA" not in m["content"] for m in body["messages"])
+
+
+def test_a_rerun_extracts_only_the_turns_the_session_gained(
+    home: Path, srv: Server, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a rerun queues turns the thread already holds, or misses those the
+    session gained since: the import reads every turn the thread holds, page by page."""
+    monkeypatch.setattr(_ingest_http, "_THREAD_PAGE", 3)
+    write_claude_session(home, "s1", _said(10))
+    assert _run("--discover", *APPLY) == 0
+    first = _ids(_queued(srv)[0]["messages"])
+    assert _run("--discover", *APPLY) == 0
+    assert len(_queued(srv)) == 1  # the same session again queues nothing
+    write_claude_session(home, "s1", _said(14))
+    capsys.readouterr()
+    assert _run("--discover", *LISTED) == 0
+    assert "would queue 1 extraction call(s) for 1 session(s)" in "\n".join(_out(capsys))
+    assert _run("--discover", *APPLY) == 0
+    assert (
+        "[1/1] claude-code s1: 4 new, 10 already stored, 0 skipped, 1 queued for extraction"
+        in _out(capsys)
+    )
+    gained = _queued(srv)[1]
+    assert len(gained["messages"]) == 4
+    assert _ids(gained["last_messages"]) == first
+
+
+def test_a_rerun_after_a_failed_queue_queues_the_window_again(
+    home: Path, srv: Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a window whose extraction could not be queued has its turns written
+    anyway: the rerun would find them stored and never extract them."""
+    write_claude_session(home, "s1", _said(4))
+    write_codex_session(home, "x1", _said(4))
+    srv.queue_failures = 1
+    assert _run("--discover", "--client", "claude-code", *APPLY) == 6
+    assert "ERROR: queueing extraction of s1 failed: HTTP 503" in capsys.readouterr().err
+    assert srv.posted("conversation.import") == []
+    assert _run("--discover", *APPLY) == 0
+    assert sorted(b["session_id"] for b in _queued(srv)) == ["s1", "s1", "x1"]
+    assert len(srv.rows) == 8
+
+
+def test_turns_past_retention_are_not_extracted(home: Path, srv: Server) -> None:
+    """Fails when the import extracts turns the namespace's retention keeps it from
+    writing: a session past it, and the turns of a session older than it."""
+    srv.retention_days = srv.effective = 30
+    now = datetime.now(UTC)
+    write_claude_session(home, "old", _said(4), start=now - timedelta(days=40))
+    spans = _said(4) + _said(4, start=4)
+    path = write_claude_session(home, "spans", spans, start=now - timedelta(days=31))
+    records = [json.loads(x) for x in path.read_text().splitlines()]
+    for i, r in enumerate(records[4:]):
+        r["timestamp"] = (now - timedelta(hours=1, seconds=-i)).isoformat()
+    path.write_text("".join(json.dumps(r) + "\n" for r in records))
+    assert _run("--discover", *APPLY) == 0
+    [body] = _queued(srv)
+    assert body["session_id"] == "spans"
+    assert [m["content"] for m in body["messages"]] == [t for _, t in _said(4, start=4)]
+
+
+def test_extraction_off_on_the_server_imports_the_turns_and_says_so(
+    home: Path, srv: Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    srv.extraction_on = False
+    write_claude_session(home, "s1", _said(450))
+    write_codex_session(home, "x1", _said(4))
+    assert _run("--discover", *APPLY) == 0
+    out = _out(capsys)
+    assert out.count(_ingest_sessions.EXTRACTION_OFF) == 1
+    assert "LOOM_MEMORY_EXTRACT_DECLARED_SOURCE_CLASS" in _ingest_sessions.EXTRACTION_OFF
+    assert len(_queued(srv)) == 1  # the first call only
+    assert len(srv.rows) == 454
+
+
+def test_a_server_without_the_field_gets_no_extraction(
+    home: Path, srv: Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the import sends `source_class` to a server that does not take it:
+    the memories would be stored `extracted`."""
+    srv.takes_source_class = False
+    write_claude_session(home, "s1", _said(4))
+    assert _run("--discover", *APPLY) == 0
+    assert _ingest_sessions.EXTRACTION_UNSUPPORTED in _out(capsys)
+    assert _queued(srv) == [] and len(srv.rows) == 4
+
+
+def test_no_extract_imports_the_turns_only(
+    home: Path, srv: Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_claude_session(home, "s1", _said(4))
+    assert _run("--discover", "--no-extract", *LISTED) == 0
+    assert "would queue no extraction (--no-extract)" in _out(capsys)
+    assert _run("--discover", "--no-extract", *APPLY) == 0
+    assert _queued(srv) == [] and len(srv.rows) == 4
+    assert _run("--undo", UNDO, "--no-extract", *LISTED) == 2
+
+
+def test_only_the_clients_the_server_reads_as_coding_captures_are_extracted(
+    home: Path, srv: Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the import queues a capture the server does not read as a coding
+    session's (a `source:` tag outside `memory_stage.CODING_SOURCES`): its rules, and
+    LOOM_MEMORY_EXTRACT_SESSION_CAPTURES=false, would not apply to it."""
+    write_gemini_json(home / ".gemini", "app", "g1", gemini_messages(_said(4)))
+    write_cursor_state_db(vscode_user(home, "Cursor"), [cursor_composer("cu1", _said(4))])
+    assert _run("--discover", *LISTED) == 0
+    assert (
+        "would queue 1 extraction call(s) for 1 session(s) (memory.set_from_messages, which "
+        "calls the server's model); gemini sessions import their turns only"
+    ) in _out(capsys)
+    assert _run("--discover", *APPLY) == 0
+    assert [b["extra_tags"][0] for b in _queued(srv)] == ["source:cursor"]
+
+
+def test_the_dry_run_states_the_extraction_count(
+    home: Path, srv: Server, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    write_claude_session(home, "s1", _said(450))
+    write_codex_session(home, "x1", _said(1))  # too little to extract
+    assert _run("--discover", *LISTED) == 0
+    out = _out(capsys)
+    assert out[-1] == (
+        "would queue 3 extraction call(s) for 1 session(s) (memory.set_from_messages, which "
+        "calls the server's model)"
+    )
+    monkeypatch.setattr(urllib.request, "urlopen", _no_network)
+    assert _run("--discover", "--namespace", "n") == 0
+    assert _out(capsys)[-1].endswith(
+        "; turns already stored not checked without a token and --namespace"
+    )
+
+
+# ---- sessions a plugin captured, the agent, and sessions still being written ------------
+
+
+@pytest.mark.parametrize("client_id", ["claude-code", "codex"])
+def test_a_session_the_plugin_captured_is_skipped(
+    home: Path, srv: Server, capsys: pytest.CaptureFixture[str], client_id: str
+) -> None:
+    """Fails when the import writes a session the coding-agent plugin recorded in the
+    target a second time, under its own agent, and extracts it again."""
+    WRITERS[client_id](home, _said(4), datetime.now(UTC) - timedelta(days=1))
+    srv.rows[("s1", "p1")] = {"agent": client_id, "msg_id": "p1"}
+    srv.rows[("s1", "p2")] = {"agent": client_id, "msg_id": "p2"}
+    reason = "skipped: already recorded in n by another agent, such as the coding-agent plugin"
+    assert _run("--discover", *LISTED) == 0
+    [line] = [x for x in _out(capsys) if x.startswith(f"  {client_id}  s1  ")]
+    assert line.endswith(f"({reason})")
+    assert _run("--discover", *APPLY) == 0
+    assert f"[1/1] {client_id} s1: {reason}" in _out(capsys)
+    assert srv.posted("conversation.import") == [] and _queued(srv) == []
+
+
+def test_a_session_imported_before_is_not_taken_for_a_capture(
+    home: Path, srv: Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    write_claude_session(home, "s1", _said(4))
+    assert _run("--discover", *APPLY) == 0
+    write_claude_session(home, "s1", _said(6))
+    assert _run("--discover", *APPLY) == 0
+    line = "[1/1] claude-code s1: 2 new, 4 already stored, 0 skipped, 1 queued for extraction"
+    assert line in _out(capsys)
+
+
+@pytest.mark.parametrize("agent", ["*", "-"])
+def test_a_wildcard_agent_is_refused(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], agent: str
+) -> None:
+    """Fails when the import writes as '*' or '-', which read every agent's turns: it
+    could not tell its own turns from the plugin's."""
+    monkeypatch.setattr(urllib.request, "urlopen", _no_network)
+    write_claude_session(home, "s1", _said(4))
+    assert _run("--discover", "--agent", agent, *APPLY) == 2
+    assert capsys.readouterr().err.strip() == (
+        "ERROR: --agent names the one agent the import writes as, not '*' or '-'"
+    )
+
+
+def test_a_session_still_being_written_is_left_out(
+    home: Path, srv: Server, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when the import takes a session its tool may still be writing (the answer
+    would be stored cut short): a session file changed in the last five minutes, or a
+    session of a SQLite store whose last turn is that recent. A store changes with
+    every session its tool writes, so its file's time leaves no session out."""
+    monkeypatch.setattr(_ingest_sessions, "STILL_WRITTEN_FOR", timedelta(minutes=5))
+    now = datetime.now(UTC)
+    old = (now - timedelta(days=1)).timestamp()
+    write_claude_session(home, "live", _said(4), start=now - timedelta(days=1))
+    done = write_claude_session(home, "done", _said(4), start=now - timedelta(days=1))
+    os.utime(done, (old, old))
+    write_opencode_db(
+        home / ".local" / "share" / "opencode" / "opencode.db",
+        v2=[
+            oc_session("o-live", _said(4), start=now - timedelta(seconds=30)),
+            oc_session("o-done", _said(4), start=now - timedelta(hours=2)),
+        ],
+    )
+    assert _run("--discover", "--newest", "1", *APPLY) == 0
+    out = _out(capsys)
+    assert (
+        "left out 2 session(s) still being written (changed in the last 5 minutes): "
+        "opencode o-live, claude-code live"
+    ) in out
+    assert {b["thread_id"] for b in srv.posted("conversation.import")} == {"o-done"}
 
 
 # ---- the status line ----------------------------------------------------------------------
@@ -1173,7 +1481,7 @@ def test_no_status_line_without_a_terminal(
     _, plain_out, plain_err = _status_run(monkeypatch, home, tty=False)
     assert "\r" not in plain_err and plain_err == ""
     assert plain_out == tty_out
-    assert plain_out.splitlines()[-1].startswith("would import 3 session(s)")
+    assert _summary(plain_out.splitlines()).startswith("would import 3 session(s)")
 
 
 # ---- undo -------------------------------------------------------------------------------

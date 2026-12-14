@@ -24012,6 +24012,7 @@
         "discover",
         "project",
         "client",
+        "no_extract",
         "undo",
         "newest",
         "retention_days",
@@ -24223,6 +24224,21 @@
        "type": null,
        "required": false,
        "help": "Only sessions of this client (repeatable): claude-code, codex, gemini, opencode, vscode, copilot-cli, cursor.",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--no-extract"
+       ],
+       "dest": "no_extract",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "Import the sessions' turns without queueing memory extraction (default: the turns of Claude Code, Codex and Cursor sessions an import writes are extracted, in the windows the coding-agent plugins send).",
        "metavar": null
       },
       {

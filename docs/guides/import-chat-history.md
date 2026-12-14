@@ -2,7 +2,9 @@
 
 `loom ingest-transcript` copies an account export, a transcript file, or the sessions
 coding tools keep on this machine onto the conversation plane, one thread per
-conversation, so a later search can read those turns.
+conversation, so a later search can read those turns. A session import also has the
+server extract memories from Claude Code, Codex and Cursor sessions, as the coding-agent
+plugins do for a session they capture.
 
 An export or a session stays on disk until you import it. The import writes nothing
 while the namespace has conversation logging off. Turn logging on first, import, then
@@ -107,6 +109,7 @@ off-the-record marks: run ledgers of local and coding (where the coding-agent pl
   gemini  0c5e3f2a-9d41-4b7e-a2f6-1d8b7c3e5a90  2026-11-30  6 turns  9.1 KiB
   claude-code  5d1c2b8e-3a6f-4e21-9b0d-7f4c8a2e6d13  2026-11-28  14 turns  48.2 KiB  (2 kept off the record)
 would import 2 session(s) (20 turns; 2 kept off the record; 0 skipped; 0 past retention) into local
+would queue 1 extraction call(s) for 1 session(s) (memory.set_from_messages, which calls the server's model); gemini sessions import their turns only
 dry run: nothing was written; re-run with --apply to write
 ```
 
@@ -121,8 +124,9 @@ $ loom ingest-transcript --namespace local --apply
 ...
 importing 2 session(s) into local (0 past retention)
 [1/2] gemini 0c5e3f2a-9d41-4b7e-a2f6-1d8b7c3e5a90: 6 new, 0 already stored, 0 skipped
-[2/2] claude-code 5d1c2b8e-3a6f-4e21-9b0d-7f4c8a2e6d13: 14 new, 0 already stored, 0 skipped, 2 kept off the record
+[2/2] claude-code 5d1c2b8e-3a6f-4e21-9b0d-7f4c8a2e6d13: 14 new, 0 already stored, 0 skipped, 2 kept off the record, 1 queued for extraction
 ✓ imported 2 session(s) (20 new turns) into local
+queued 1 extraction call(s): the server extracts memories from them in the background
 undo: loom ingest-transcript --undo imp_3c0d9a71e25b4f86 --namespace local
 ```
 
@@ -133,11 +137,40 @@ new. While a scan or the off-the-record check runs longer than two seconds, a te
 shows one status line on standard error, cleared before any other line; a pipe or a file
 gets none.
 
-A session the Claude Code or Codex plugin already captured lands in its thread twice: the
-plugin's turns under the plugin's agent, the import's under `ingest-cli`. A Cursor
-conversation's thread is its composer or agent id, so one the
+A Claude Code or Codex session that the plugin already recorded in the target namespace
+is skipped whole, with `skipped: already recorded in <namespace> by another agent, such
+as the coding-agent plugin` on its line: its thread there holds more turns from other
+agents than from the import's own `--agent`. A Cursor conversation's thread is its
+composer or agent id, so one the
 [Cursor hook](../features/integrations/cursor.md#transcript-capture) captured into
 `cursor-<id>` is imported as a second thread.
+
+`--agent` names the one agent the import writes as; `*` and `-` are refused.
+
+A session whose last turn is less than five minutes old, or whose file changed in the
+last five minutes when the file holds that session alone, is taken for one its tool is
+still writing: it is left out and named on a `left out N session(s) still being written`
+line. Run the import again once the session is closed.
+
+### Memories from the imported sessions
+
+For each Claude Code, Codex or Cursor session, `--apply` queues a
+`memory.set_from_messages` call per window of turns, as the plugins do: up to 200 turns
+and 120,000 characters a window, each message cut to 6,000 characters, with up to 20
+earlier turns of the session as context. A window shorter than two turns, without a user
+turn, or under 40 bytes of text is not sent. The other clients' sessions import their
+turns only. The server extracts in the background, and every memory it stores carries
+`source_class` `imported` and the tags `source:<client>` and `import-batch:<batch id>`.
+With capture review on (`LOOM_CAPTURE_REVIEW`, or `capture_review` in
+`~/.loom/config.json`), the memories wait for your review as a plugin's do. The dry run
+says how many calls `--apply` would queue: each one calls the server's model.
+
+The server must have
+[`LOOM_MEMORY_EXTRACT_DECLARED_SOURCE_CLASS`](../reference/configuration.md#extraction)
+on. While it is off, or when the server is a build that does not take a declared class,
+the import says so and writes the turns without extraction. A later run does not extract
+turns it finds stored, so turn the setting on before the import. A rerun extracts only the
+turns the session gained since. `--no-extract` imports the turns only.
 
 ### Undo an import
 
@@ -152,6 +185,11 @@ $ loom ingest-transcript --undo imp_3c0d9a71e25b4f86 --namespace local --apply
 removed 20 turns…
 ✓ removed 20 turns of batch imp_3c0d9a71e25b4f86 from local
 ```
+
+It removes turns, not the memories extracted from them. Those carry the batch's tag and
+the session's id: `memory.list` with `session_id` `*` and `tags` `import-batch:<batch id>`
+lists them, and `memory.delete` removes one. A later import of the same session stores none of the removed turns but
+queues their extraction again; run it with `--no-extract`.
 
 It removes only turns you wrote and nobody saved. A session left with no turn loses
 its title too, and the titler can title it again once new turns of it are imported. One
@@ -203,7 +241,7 @@ Code or Codex session, imported as a session import imports it: with the times t
 recorded, and without the turns kept off the record. `--file` writes without `--apply`;
 `--dry-run` counts turns and names the thread. Without `--thread-id` the thread id is
 `ingest-` plus the first 16 hex characters of a hash of the resolved file path, so moving
-the file starts a new thread.
+the file starts a new thread. A file import does not queue extraction.
 
 ```console
 $ loom ingest-transcript --file notes.md --namespace local --dry-run
@@ -287,10 +325,11 @@ Ranking and the excerpt length are in
   `sessions/`; import one with `--file`.
 - **cursor-agent records no time per message.** Its turns start at the time the chat was
   created, one millisecond apart, in their order.
-- **Only VS Code chat and opencode leave out an answer still being written.** Every other
-  client's answers are imported as stored: an answer the tool is still writing when the
-  import runs is stored cut short, and a later run does not replace it. Let the answer
-  finish first, or delete the thread and import it again.
+- **A session changed in the last five minutes is left out.** VS Code chat and opencode
+  also leave out an answer still being written. A session whose tool keeps writing past
+  that time without a new turn, such as a long tool call, can still be stored cut short,
+  and a later run does not replace a stored turn. Let the answer finish first, or delete
+  the thread and import it again.
 - **A Cursor conversation's size is its record's.** A listing shows the size of its
   `composerData` row, not of its messages. A scan reads no message except the first one of
   a conversation the composer headers place in no folder, to find its project.
@@ -300,8 +339,9 @@ Ranking and the excerpt length are in
 - **The plugin's namespace is resolved in this shell.** The import reads `LOOM_NAMESPACE`,
   `~/.loom/config.json` and its own token, as the plugin does. A session the plugin
   recorded under another namespace is checked against its local span record only.
-- **Imported turns are transcripts, not facts.** A fact extracted from them is a
-  separate write. See [extraction](../features/memory/extraction.md).
+- **Extraction runs on the server's model** for every window `--apply` queues. A turn
+  older than the namespace's conversation retention is neither stored nor sent for
+  extraction. See [extraction](../features/memory/extraction.md).
 
 ## Related
 

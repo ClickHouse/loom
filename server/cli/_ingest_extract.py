@@ -1,0 +1,132 @@
+"""The memory extraction a session import queues: the turns of a session its thread does
+not hold yet, cut into windows the size the coding-agent plugins send, and the
+`memory.set_from_messages` body of each, as `sessionMemoryBody` in the plugins'
+lib/session-memory.mjs builds one. No I/O."""
+
+from __future__ import annotations
+
+import re
+from collections.abc import Collection, Sequence
+from dataclasses import dataclass
+from datetime import datetime
+from typing import Any, Final
+
+from server.cli._transcript_exports import ExportTurn
+from server.memory.domain.memory_stage import is_coding_capture
+
+# not a setting: the plugins' window: MAX_TURNS turns, each cut to MAX_MESSAGE_CHARS, and
+# MAX_TOTAL_CHARS in all
+MAX_TURNS: Final = 200
+MAX_MESSAGE_CHARS: Final = 6000
+MAX_TOTAL_CHARS: Final = 120_000
+# not a setting: the turns before a window that ride as `last_messages`, as the plugins send
+MAX_CONTEXT_TURNS: Final = 20
+# not a setting: a window the plugins do not send: fewer turns, or less user and assistant
+# text in UTF-8 bytes
+MIN_TURNS: Final = 2
+MIN_TEXT_BYTES: Final = 40
+_CUT_MARK: Final = "\n…[truncated]"
+_IMAGE_LINE: Final = re.compile(r"^\[image: .*\]$")
+
+
+def extracts(client_id: str) -> bool:
+    """Whether a session of `client_id` is extracted: only when the server reads its
+    `source:<client>` tag as a coding session's capture, as it reads the plugins', so
+    the coding-session rules and LOOM_MEMORY_EXTRACT_SESSION_CAPTURES apply to it."""
+    return is_coding_capture([f"source:{client_id}"])
+
+
+def clip(text: str) -> str:
+    """The plugins' `clip`: at most MAX_MESSAGE_CHARS characters, a cut text marked."""
+    if len(text) <= MAX_MESSAGE_CHARS:
+        return text
+    return text[: MAX_MESSAGE_CHARS - 14].rstrip() + _CUT_MARK
+
+
+def _text_bytes(content: str) -> int:
+    """UTF-8 bytes of a turn's text, its image placeholder lines left out."""
+    lines = [line for line in content.split("\n") if not _IMAGE_LINE.match(line)]
+    return len("\n".join(lines).encode("utf-8"))
+
+
+def sent(turns: Sequence[ExportTurn]) -> bool:
+    """Whether the plugins send a window of `turns`: MIN_TURNS turns or more, a user
+    turn among them, and MIN_TEXT_BYTES of user and assistant text."""
+    said = [t for t in turns if t.role in ("user", "assistant")]
+    return (
+        len(turns) >= MIN_TURNS
+        and any(t.role == "user" for t in turns)
+        and sum(_text_bytes(t.content) for t in said) >= MIN_TEXT_BYTES
+    )
+
+
+@dataclass(frozen=True)
+class Window:
+    """One extraction call: its turns, and where the first and the last of them are in
+    the session's turns."""
+
+    turns: list[ExportTurn]
+    first: int
+    last: int
+
+
+def windows(
+    turns: Sequence[ExportTurn], stored: Collection[str], cutoff: datetime | None
+) -> list[Window]:
+    """The extraction calls an import of `turns` makes: the turns it writes (their msg id
+    not `stored` in the thread, and no older than the namespace's retention `cutoff`,
+    which the server refuses), cut in order into windows of at most MAX_TURNS turns and
+    MAX_TOTAL_CHARS characters of the text sent, each window the plugins would not send
+    left out. The turns are redacted already, so the sizes are those of the text sent."""
+    groups: list[list[tuple[int, ExportTurn]]] = []
+    chars = 0
+    for i, t in enumerate(turns):
+        if t.msg_id in stored or (cutoff is not None and t.ts is not None and t.ts < cutoff):
+            continue
+        size = len(clip(t.content))
+        if groups and len(groups[-1]) < MAX_TURNS and chars + size <= MAX_TOTAL_CHARS:
+            groups[-1].append((i, t))
+            chars += size
+        else:
+            groups.append([(i, t)])
+            chars = size
+    cut = [Window([t for _, t in g], g[0][0], g[-1][0]) for g in groups]
+    return [w for w in cut if sent(w.turns)]
+
+
+def _message(t: ExportTurn) -> dict[str, str]:
+    m = {"role": t.role, "content": clip(t.content), "msg_id": t.msg_id}
+    if t.ts is not None:
+        m["timestamp"] = t.ts.isoformat()
+    return m
+
+
+def window_body(
+    identity: dict[str, str],
+    *,
+    session_id: str,
+    turns: Sequence[ExportTurn],
+    window: Window,
+    tags: Sequence[str],
+    proposed: bool,
+) -> dict[str, Any]:
+    """The `memory.set_from_messages` body of `window` of a session's `turns`: queued
+    (`defer`), its facts declared `imported`, the turns before it riding as
+    `last_messages`, dated by its last turn, and held for review when `proposed` (the
+    person's capture review switch, as the plugins send it)."""
+    before = turns[max(0, window.first - MAX_CONTEXT_TURNS) : window.first]
+    last = window.turns[-1].ts
+    body: dict[str, Any] = {
+        **identity,
+        "session_id": session_id,
+        "messages": [_message(t) for t in window.turns],
+        "extra_tags": list(tags),
+        "observation_date": last.date().isoformat() if last is not None else "",
+        "source_class": "imported",
+        "defer": True,
+    }
+    if before:
+        body["last_messages"] = [_message(t) for t in before]
+    if proposed:
+        body["proposed"] = True
+    return body

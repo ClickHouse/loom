@@ -1,6 +1,7 @@
 """A fake Loom server for `loom ingest-transcript` tests, answering through a patched
 `urllib.request.urlopen`: capabilities, namespace.get, grants.list, run.list, the import
-and append ops with the server's dedup, and conversation.undo_import's scripted answers."""
+and append ops with the server's dedup, the thread reads, the extraction queue, and
+conversation.undo_import's scripted answers."""
 
 from __future__ import annotations
 
@@ -43,7 +44,11 @@ class Server:
     real answer), `run_list_refused` (namespaces answering 403), `ignored_args`,
     `deleted` (msg ids answered deleted), `not_indexed` (role -> the `not_indexed` a
     stored turn of that role answers, new or duplicate), `conflict` (answer 409),
-    `undo_answers` (scripted `(status, headers, body)`)."""
+    `undo_answers` (scripted `(status, headers, body)`), `extraction_on` (false answers
+    memory.set_from_messages' 422 for a declared class), `takes_source_class` (false: an
+    older server, which lists no such field and ignores it), `queue_failures` (that many
+    extraction calls answer 503). `rows` holds the stored turns by (thread, msg id), each
+    with its agent; conversation.get and conversation.list read them."""
 
     def __init__(
         self,
@@ -82,6 +87,9 @@ class Server:
         self.not_indexed: dict[str, str] = {}
         self.conflict = False
         self.undo_answers: list[tuple[int, dict[str, str], dict[str, Any]]] = []
+        self.extraction_on = True
+        self.takes_source_class = True
+        self.queue_failures = 0
         self.rows: dict[tuple[str, str], dict[str, Any]] = {}
         self.calls: list[dict[str, Any]] = []
         self.requests: list[tuple[str, dict[str, Any]]] = []
@@ -103,7 +111,11 @@ class Server:
 
     def _ops_capabilities(self, url: str, body: dict[str, Any]) -> Resp:
         names = list(self.ops) + (["conversation.import"] if self.advertise_import_op else [])
-        return Resp({"ops": [{"name": n} for n in names]})
+        extract = ["messages", *(["source_class"] if self.takes_source_class else [])]
+        ops = [{"name": n} for n in names]
+        return Resp(
+            {"ops": [*ops, {"name": "memory.set_from_messages", "request_fields": extract}]}
+        )
 
     def _namespace_get(self, url: str, body: dict[str, Any]) -> Resp:
         if self.fail_policy:
@@ -165,6 +177,41 @@ class Server:
             return Resp({**answer, "reason": "duplicate"})
         self.rows[key] = body
         return Resp({**answer, "reason": ""})
+
+    def _thread(self, body: dict[str, Any]) -> list[dict[str, Any]]:
+        agent = body["agent"]
+        return [
+            {"msg_id": mid, "agent": row["agent"]}
+            for (tid, mid), row in self.rows.items()
+            if tid == body["thread_id"] and agent in ("*", "-", row["agent"])
+        ]
+
+    def _page(self, rows: list[dict[str, Any]], start: int, limit: int) -> dict[str, Any]:
+        end = start + limit
+        return {"rows": rows[start:end], "next_cursor": str(end) if end < len(rows) else None}
+
+    def _conversation_get(self, url: str, body: dict[str, Any]) -> Resp:
+        rows = self._thread(body)
+        answer: dict[str, Any] = {"found": bool(rows), "msg_count": len(rows)}
+        if body.get("include_messages"):
+            page = self._page(rows, 0, body["limit"])
+            answer |= {"messages": page["rows"], "next_cursor": page["next_cursor"]}
+        return Resp(answer)
+
+    def _conversation_list(self, url: str, body: dict[str, Any]) -> Resp:
+        return Resp(self._page(self._thread(body), int(body["cursor"]), body["limit"]))
+
+    def _memory_set_from_messages(self, url: str, body: dict[str, Any]) -> Resp:
+        if self.queue_failures:
+            self.queue_failures -= 1
+            raise http_error(url, 503)
+        if not self.extraction_on and self.takes_source_class and "source_class" in body:
+            detail = {"code": "VALIDATION_FAILED", "reason": "declared_source_class_off"}
+            raise urllib.error.HTTPError(
+                url, 422, "Unprocessable", {}, io.BytesIO(json.dumps({"detail": detail}).encode())
+            )  # type: ignore[arg-type]
+        ignored = [] if self.takes_source_class else ["source_class"]
+        return Resp({"deferred": True, "queue_id": "q", "ignored_args": ignored})
 
     def _conversation_undo_import(self, url: str, body: dict[str, Any]) -> Resp:
         status, headers, answer = self.undo_answers.pop(0)
