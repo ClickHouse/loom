@@ -202,10 +202,10 @@ def test_a_declared_class_is_refused_while_off_and_once_on_stored_without_remove
 ) -> None:
     """While memory_extract_declared_source_class is off, a request that declares
     `source_class` is refused; once it is on, its facts are stored with the class, it
-    extracts no turn removed from its thread, and it is refused once the namespace
-    stops recording. One test turns the setting off and on: it is deployment-wide, and
-    two tests changing it on parallel workers (`make test-integration-lite` runs
-    `-n auto`) would each read the other's value."""
+    extracts no turn removed from its thread, and one that declares `imported` is
+    refused once the namespace stops recording. One test turns the setting off and on:
+    it is deployment-wide, and two tests changing it on parallel workers
+    (`make test-integration-lite` runs `-n auto`) would each read the other's value."""
     me = minted_identity(mint_test_token, f"sfm-class-{uuid.uuid4().hex[:6]}")
     removed = _removed_turns_thread(control_plane_url, mint_test_token, me)
     _declared_class(control_plane_url, False)
@@ -423,8 +423,8 @@ def _forget_retires_only_its_own_sessions_row(url: str, me: dict) -> None:
 
 
 def _refused_once_recording_is_off(url: str, mint_test_token, me: dict) -> None:
-    """Once the namespace stops recording conversations, a request that declares a class
-    is refused with 422 and `detail.reason` `logging_disabled`, which `loom
+    """Once the namespace stops recording conversations, a request that declares
+    `imported` is refused with 422 and `detail.reason` `logging_disabled`, which `loom
     ingest-transcript` reads to stop before it writes the window's turns."""
     admin = mint_test_token(org=me["org"], roles=["admin"], subject="test-suite-admin")
     off = _post(

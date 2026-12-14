@@ -1830,7 +1830,8 @@ def test_a_namespace_that_stops_recording_mid_run_has_no_window_queued_or_writte
     assert out[-1] == "stopped after 0 turn(s)"
     assert out[-2].startswith("Record conversations is off for n, so nothing is stored.")
     assert not any(line.startswith("queued ") for line in out)
-    assert len(_queued(srv)) == 1 and srv.posted("conversation.import") == []
+    assert len(_queued(srv)) == 1  # posted once, and refused
+    assert srv.posted("conversation.import") == []
 
     srv.logging_on = True
     assert _run("--discover", *EXTRACT) == 0

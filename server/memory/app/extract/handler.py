@@ -624,8 +624,9 @@ async def handle_memory_set_from_messages(
         if not await namespace_recording_enabled(input.org, input.namespace):
             raise ValidationError(
                 "source_class imported is refused while the namespace does not record "
-                "conversations, since the imported turns would be refused too; a namespace "
-                "admin turns recording on with conversation.set_logging",
+                "conversations, since the imported turns would be refused too; "
+                "conversation.set_logging turns recording on (a namespace admin, or a writer "
+                "in their own namespace)",
                 field="source_class",
                 reason="logging_disabled",
             )
