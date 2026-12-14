@@ -25,8 +25,8 @@ whose revision was not recorded: neither has a version, so neither can be compar
 
 `elsewhere` counts the runs with no row in the namespaces read, and `ambiguous` the runs
 that rows of two or more of them hold: neither takes a grade. `--run-namespace NS` names
-a namespace that holds such rows and may be repeated (`@me` is your personal collection).
-You must be able to read each one, else the server refuses the call.
+a namespace that holds such rows and may be repeated (`@me` is the end user's personal
+collection). You must be able to read each one, else the server refuses the call.
 
 With `--report`, `reported` marks the revision the report names and `resolved here` the
 revision that resolved it. A version no listed revision holds, or two hold, marks none:
@@ -59,7 +59,6 @@ server refused the call. Exit 2 for a usage error, before any request.
 from __future__ import annotations
 
 import argparse
-import asyncio
 import json
 import re
 import shlex
@@ -67,10 +66,11 @@ import sys
 from collections.abc import Mapping, Sequence
 from typing import Any
 
-from loom.cli_curator import _line, _session, _session_options
+from loom.cli_curator import _count, _line, _session_options
 from loom.cli_fields import FieldError, with_flags
 from loom.cli_output import notes
 from loom.cli_reports import _given, _scope
+from loom.cli_runs import _call
 
 REVISIONS_OP = "run.revision_runs"
 COMPARE_OP = "run.compare_revisions"
@@ -100,7 +100,8 @@ def _item_options(p: argparse.ArgumentParser) -> None:
         dest="run_namespaces",
         action="append",
         metavar="NS",
-        help="also read run rows in this namespace; repeatable, @me is your personal collection",
+        help="also read run rows in this namespace; repeatable, "
+        "@me is the end user's personal collection",
     )
     p.add_argument("--json", action="store_true", help="print the operation's answer")
     _session_options(p)
@@ -146,11 +147,6 @@ def add_parsers(actions: Any) -> None:
     _item_options(compare)
     # The task set is typed as tokens of the op: `task_set.model=m-large`.
     compare.set_defaults(tokens_op=COMPARE_OP)
-
-
-def _count(value: object) -> int:
-    """A count of the answer; 0 for one the answer lacks."""
-    return value if isinstance(value, int) else 0
 
 
 def _grade_cells(grades: object) -> list[str]:
@@ -287,19 +283,6 @@ def render_comparison(answer: Mapping[str, Any]) -> list[str]:
         held = "  ".join(f"{name}: {_values(side, field)}" for name, side in sides.items())
         lines.append(_line(f"differs in {field}  {held}"))
     return [*lines, _line(answer.get("statement") or ""), _line(answer.get("note") or "")]
-
-
-def _call(
-    args: argparse.Namespace, base_url: str | None, op: str, body: Mapping[str, Any]
-) -> dict[str, Any]:
-    """The answer of one call of `op` with the stored session."""
-
-    async def go() -> dict[str, Any]:
-        async with _session(args, base_url) as agent:
-            answer: dict[str, Any] = await agent.call(op, body)
-            return answer
-
-    return asyncio.run(go())
 
 
 def _print(

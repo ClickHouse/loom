@@ -57,9 +57,10 @@ async def _exact(store: Store, place: Place, facts: dict[str, Any]) -> World:
     listed = await store.ok("memory.list", **scope, known_as_of=facts["closed"])
     # What the run could have seen at its close: the old text, and the key it never read.
     assert {e["memory_key"]: e["value"] for e in listed["entries"]} == {READ: OLD, UNREAD: OTHER}
-    for key, runs in ((READ, {facts["run_id"], facts["later_run_id"]}), (UNREAD, set())):
+    both = sorted([facts["run_id"], facts["later_run_id"]])
+    for key, runs in ((READ, both), (UNREAD, [])):
         served = await store.ok("run.list", namespace=place.namespace, served_key=key)
-        assert {r["run_id"] for r in served["runs"]} == runs, (key, served)
+        assert sorted(r["run_id"] for r in served["runs"]) == runs, (key, served)
     when = ["--known-as-of", facts["closed"].isoformat(), "--user-id", place.user_id]
     printed = await store.cli("list", *when, namespace=place.namespace)
     assert {e["memory_key"] for e in printed["entries"]} == {READ, UNREAD}, printed

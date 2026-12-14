@@ -158,8 +158,8 @@ and prints no text. `--key` keeps the items with that key and may be repeated.
 `--served-key KEY` lists the runs that were served one item instead, with `run.list`: a
 memory key, or with `--kind` a document's source URI or a skill's name.
 `--also-namespace NS` also lists what the run was served from another namespace you can
-read, and may be repeated (`@me` is your personal collection): an item another namespace
-holds is marked `in NS` after its state. It goes with RUN_ID alone, not with
+read, and may be repeated (`@me` is the end user's personal collection): an item another
+namespace holds is marked `in NS` after its state. It goes with RUN_ID alone, not with
 `--request-id`, `--served-key` or `--content`, and the command exits 1 when the server
 did not read the namespaces.
 
@@ -493,7 +493,7 @@ def _add_run(actions: Any) -> None:
         default=[],
         metavar="NS",
         help="also list what the run was served from this namespace; repeatable, "
-        "@me is your personal collection",
+        "@me is the end user's personal collection",
     )
     run.add_argument(
         "--served-key", metavar="KEY", help="list the runs that were served this item instead"
