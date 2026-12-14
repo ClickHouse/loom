@@ -18,8 +18,11 @@ const ACCESS_RULE = {
   limits: ["groups_not_expanded", "link_shares_not_read"],
 };
 
-/** Signs the page in as an ordinary writer of the Research collection. */
-async function installWriter(page: Page) {
+const ADMIN_SUBJECT = "admin@example.com";
+
+/** Signs the page in as a member of the Research collection: an ordinary writer of it, or
+ *  an administrator. */
+async function installMember(page: Page, role: "writer" | "admin" = "writer") {
   await installApi(page, {
     viewer: true,
     savedNamespace: "bench",
@@ -27,7 +30,7 @@ async function installWriter(page: Page) {
     mine: [
       {
         namespace: "bench",
-        role: "writer",
+        role,
         status: "active",
         visibility: "private",
         kind: "memory",
@@ -36,19 +39,17 @@ async function installWriter(page: Page) {
         is_new: false,
       },
     ],
-    collections: [
-      { namespace: DESTINATION, parent: "", title: "Research", personal: false, role: "writer", description: "" },
-    ],
+    collections: [{ namespace: DESTINATION, parent: "", title: "Research", personal: false, role, description: "" }],
     knowledgeSources: [],
   });
   await page.route("**/v1/whoami", (route) =>
     route.fulfill({
       json: {
         authenticated: true,
-        subject: SUBJECT,
+        subject: role === "admin" ? ADMIN_SUBJECT : SUBJECT,
         org: "dev",
         namespaces: ["bench", DESTINATION],
-        roles: ["WRITER"],
+        roles: [role.toUpperCase()],
         is_service_account: false,
       },
     }),
@@ -58,7 +59,7 @@ async function installWriter(page: Page) {
 // These fixtures exercise browser wiring and ordinary-user permissions. They do not
 // qualify provider consent, ingestion, extraction or provider-permission mirroring.
 async function installConnectedSource(page: Page) {
-  await installWriter(page);
+  await installMember(page);
   const state = {
     connected: true,
     added: false,
@@ -176,7 +177,7 @@ function sourceRow(complete: boolean) {
  *  longer named 12 of its 40 copies: the retirement is held. The list answers it, and each
  *  sync request's body is kept. */
 async function installHeldSource(page: Page) {
-  await installWriter(page);
+  await installMember(page);
   const state = { syncBodies: [] as Record<string, unknown>[] };
   await page.route("**/v1/knowledge.source.*", (route) => {
     const path = new URL(route.request().url()).pathname;
@@ -225,7 +226,6 @@ function heldSourceRow() {
   };
 }
 
-const ADMIN_SUBJECT = "admin@example.com";
 const DECK_URIS = ["https://docs.example.com/d/roadmap", "https://docs.example.com/d/pricing"];
 const HANDBOOK_PREFIX = "source-doc:11111111-2222-4333-8444-000000000005:";
 const ONLY_ITS_MANAGER =
@@ -236,39 +236,7 @@ const ONLY_ITS_MANAGER =
  *  `handbook`, which another subject assigned to a worker subject. The list and each
  *  source's details are answered, and each exclusion request's body is kept. */
 async function installExcludingSources(page: Page) {
-  await installApi(page, {
-    viewer: true,
-    savedNamespace: "bench",
-    claims: ["bench", DESTINATION],
-    mine: [
-      {
-        namespace: "bench",
-        role: "admin",
-        status: "active",
-        visibility: "private",
-        kind: "memory",
-        description: "",
-        joined_at: "2026-01-01T00:00:00Z",
-        is_new: false,
-      },
-    ],
-    collections: [
-      { namespace: DESTINATION, parent: "", title: "Research", personal: false, role: "admin", description: "" },
-    ],
-    knowledgeSources: [],
-  });
-  await page.route("**/v1/whoami", (route) =>
-    route.fulfill({
-      json: {
-        authenticated: true,
-        subject: ADMIN_SUBJECT,
-        org: "dev",
-        namespaces: ["bench", DESTINATION],
-        roles: ["ADMIN"],
-        is_service_account: false,
-      },
-    }),
-  );
+  await installMember(page, "admin");
   const state = { excludeBodies: [] as Record<string, unknown>[] };
   const sync = {
     requested_at: "",
@@ -352,6 +320,84 @@ async function installExcludingSources(page: Page) {
   return state;
 }
 
+const DIGEST = "ab".repeat(32);
+const SOURCE_ID = "0b9d7c1e-5a55-4a0e-9a53-6f0f4d1f3c11";
+
+/** Signs the page in as an administrator of the Research collection, which holds no source
+ *  until one is assigned to a worker subject: the list then answers it. The administrator
+ *  has no connected account. The bodies of the assignment's review and save are kept. */
+async function installAssigning(page: Page) {
+  await installMember(page, "admin");
+  const state = { previews: [] as Record<string, unknown>[], assigns: [] as Record<string, unknown>[] };
+  await page.route("**/v1/connection.list", (route) =>
+    route.fulfill({
+      json: {
+        connections: ["gdrive", "notion", "linear"].map((kind) => ({
+          kind,
+          connected: false,
+          connect_available: true,
+          account_email: null,
+          scopes: [],
+          connect_url: `/settings/connected-accounts?kind=${kind}`,
+        })),
+      },
+    }),
+  );
+  await page.route("**/v1/knowledge.source.*", (route) => {
+    const path = new URL(route.request().url()).pathname;
+    const raw: unknown = route.request().postDataJSON();
+    if (!isRecord(raw)) throw new Error("Expected a source request body");
+    if (path.endsWith(".list")) {
+      return route.fulfill({
+        json: { sources: state.assigns.length ? [assignedSourceRow()] : [], enabled: true, accepts_sources: true },
+      });
+    }
+    if (path.endsWith(".worker_assign_preview")) {
+      state.previews.push(raw);
+      return route.fulfill({
+        json: {
+          name: "notes",
+          source_id: SOURCE_ID,
+          created: true,
+          changed: true,
+          access_rule: { reader_policy: "collection_wide", reason: "", stores_copy: true, later_matches: true },
+          stores_copy: true,
+          includes_later_matches: true,
+          item_count: 1,
+        },
+      });
+    }
+    if (path.endsWith(".worker_assign")) {
+      state.assigns.push(raw);
+      return route.fulfill({ json: { name: "notes", source_id: SOURCE_ID, created: true, changed: true } });
+    }
+    return route.fulfill({ status: 400, json: { detail: "Unexpected source operation in this flow." } });
+  });
+  return state;
+}
+
+/** The source the administrator assigned, as the list answers it before its first turn. */
+function assignedSourceRow() {
+  return {
+    ...heldSourceRow(),
+    name: "notes",
+    created_by: ADMIN_SUBJECT,
+    managed_by: ADMIN_SUBJECT,
+    sync: {
+      requested_at: "",
+      last_synced_at: "",
+      status: "",
+      documents_seen: 0,
+      changed: 0,
+      removed: 0,
+      unconverted: 0,
+      unconverted_reasons: {},
+      skipped: 0,
+      error: "",
+    },
+  };
+}
+
 /** Tabs until `target` holds the focus: the keyboard's way to a control. */
 async function tabTo(page: Page, target: Locator) {
   for (let presses = 0; presses < 40; presses++) {
@@ -359,6 +405,14 @@ async function tabTo(page: Page, target: Locator) {
     await page.keyboard.press("Tab");
   }
   await expect(target).toBeFocused();
+}
+
+/** Presses an arrow key in a radio group and holds it until `radio` is checked: the group
+ *  checks the radio it moves the focus to only while the key is down. */
+async function arrowTo(page: Page, key: string, radio: Locator) {
+  await page.keyboard.down(key);
+  await expect(radio).toBeChecked();
+  await page.keyboard.up(key);
 }
 
 /** A section of a dialog, by its heading. */
@@ -708,6 +762,100 @@ for (const width of [1400, 375]) {
       await expect(search).toBeFocused();
       await expect(search).toHaveValue("tag:source:handbook");
       expect(state.excludeBodies).toEqual([]);
+    });
+
+    test("an administrator assigns a source to a worker subject by keyboard", async ({ page }) => {
+      const state = await installAssigning(page);
+      await page.goto(`/library?collection=${DESTINATION}`);
+      const sources = page.getByRole("button", { name: "Sources", exact: true });
+      await sources.focus();
+      await page.keyboard.press("Enter");
+      await expect(page.getByRole("heading", { name: "Sources", exact: true })).toBeFocused();
+      const opener = page.getByRole("button", { name: "Add a source", exact: true });
+      await opener.focus();
+      await page.keyboard.press("Enter");
+      const dialog = page.getByRole("dialog", { name: "Add a document source", exact: true });
+      await expect(dialog.getByLabel(/^Name /)).toBeFocused();
+      await page.keyboard.type("notes");
+
+      // The Account group by Tab, its third choice by the arrow keys: the form changes
+      // under the radio, which keeps the focus.
+      await tabTo(page, dialog.getByRole("radio", { name: "My connected account", exact: true }));
+      await arrowTo(page, "ArrowDown", dialog.getByRole("radio", { name: "Shared credential", exact: true }));
+      const choice = dialog.getByRole("radio", { name: "A worker subject's connection", exact: true });
+      await arrowTo(page, "ArrowDown", choice);
+      const field = (label: string) => dialog.getByLabel(label, { exact: true });
+      await expect(field("Worker subject")).toBeVisible();
+      await expect(choice).toBeFocused();
+      await expect(dialog.getByRole("radiogroup", { name: "Kind" })).toHaveCount(0);
+      await expect(dialog.getByRole("button", { name: "Check", exact: true })).toHaveCount(0);
+      await expect(dialog.getByRole("button", { name: "Add source", exact: true })).toHaveCount(0);
+      const review = dialog.getByRole("button", { name: "Review", exact: true });
+      const save = dialog.getByRole("button", { name: "Save", exact: true });
+      await expect(review).toBeDisabled();
+      await checkLayout(page, dialog, width);
+
+      const typed: [string, string][] = [
+        ["Worker subject", "sa:docs-sync"],
+        ["Reader", "wiki"],
+        ["Connection reference", "conn-7"],
+        ["Generation", "3"],
+        ["Profile digest", DIGEST],
+      ];
+      for (const [label, value] of typed) {
+        await tabTo(page, field(label));
+        await page.keyboard.type(value);
+      }
+      await tabTo(page, dialog.getByRole("radio", { name: "Documents named one by one", exact: true }));
+      await arrowTo(
+        page,
+        "ArrowDown",
+        dialog.getByRole("radio", { name: "One container, listed on every pass", exact: true }),
+      );
+      await tabTo(page, field("Items"));
+      await page.keyboard.type("space-1");
+      const since = dialog.getByRole("checkbox", { name: "Changed since", exact: true });
+      await tabTo(page, since);
+      await page.keyboard.press("Space");
+      await expect(since).toBeChecked();
+
+      await tabTo(page, review);
+      await page.keyboard.press("Enter");
+      const panel = dialog.getByRole("status").filter({ hasText: "1 container named." });
+      await expect(panel).toContainText("Destination: Research");
+      await expect(panel).toContainText("Of the people who can see Research:");
+      await expect(panel).toContainText(
+        "Everyone who can see this collection can read the copies. The provider's permissions are not checked.",
+      );
+      await expect(panel).toContainText("Loom stores a copy of each document.");
+      await expect(panel).toContainText("Documents that appear in the container later are imported too.");
+      await checkLayout(page, dialog, width);
+      expect(state.previews).toHaveLength(1);
+      expect(state.previews[0]).toMatchObject({
+        org: "dev",
+        namespace: DESTINATION,
+        name: "notes",
+        worker_subject: "sa:docs-sync",
+        reader: "wiki",
+        ref: "conn-7",
+        generation: 3,
+        profile_digest: DIGEST,
+        selection: "listed",
+        changed_since: true,
+        items: [{ id: "space-1" }],
+        max_documents: 2000,
+        paused: false,
+      });
+      expect(state.assigns).toEqual([]);
+
+      await tabTo(page, save);
+      await page.keyboard.press("Enter");
+      await expect(dialog).toHaveCount(0);
+      expect(state.assigns).toEqual(state.previews);
+      // The list is read again, and the new row's name takes the focus.
+      const rows = page.getByRole("list", { name: "Document sources" });
+      await expect(rows.getByRole("button", { name: "notes", exact: true })).toBeFocused();
+      await expect(rows).toContainText("sa:docs-sync");
     });
   });
 }

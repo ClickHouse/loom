@@ -1635,6 +1635,7 @@ jobs:
           tests/integration/test_memory_valid_at.py
           tests/integration/test_memory_verify.py
           tests/integration/test_consolidation_run_ids.py
+          tests/integration/test_run_summary.py
           tests/integration/test_memory_id_liveness.py
           tests/integration/test_bulk_conflicts.py
           tests/integration/test_blacklist.py

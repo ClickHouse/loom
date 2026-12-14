@@ -11283,6 +11283,21 @@ fn run_get() {
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "run.get:over_budget"
     );
+    assert_eq!(
+        encoded["summary"],
+        serde_json::from_str::<serde_json::Value>("null").unwrap(),
+        "run.get:summary"
+    );
+    assert_eq!(
+        encoded["requirements"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "run.get:requirements"
+    );
+    assert_eq!(
+        encoded["decisions"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "run.get:decisions"
+    );
 }
 #[test]
 fn run_reliance() {
