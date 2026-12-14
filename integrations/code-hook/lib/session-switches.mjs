@@ -438,9 +438,7 @@ export function keptTurns(turns, view) {
 
 /** The text a prompt's switch is read from: a string, or the text blocks
  *  (`text`, Codex `input_text`) of its content, each trimmed and joined by
- *  newlines, without the context blocks a client writes around a prompt.
- *  Neither a pasted image nor an IDE's open-file block before
- *  `loom: off-record` hides the switch. */
+ *  newlines, without the context blocks a client writes around a prompt. */
 export function promptText(content) {
   let text = "";
   if (typeof content === "string") text = content;

@@ -122,8 +122,7 @@ function windowSince(transcript, sessionId, from, view) {
   if (readsAsTranscript(objs)) {
     return {
       turns: transcriptTurns(keptObjs(objs, view)),
-      // The prompts a switch line is looked for in: the person's rows, read
-      // from their text blocks as `keptObjs` reads them.
+      // The person's prompts a switch line is looked for in, read as `keptObjs` reads them.
       all: personTurns(objs),
       next: fresh[fresh.length - 1].end,
       session: () => {

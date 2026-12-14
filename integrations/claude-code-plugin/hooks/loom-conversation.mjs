@@ -80,9 +80,7 @@ function turnFrom(obj) {
       const image = toolImageTurn(msg.content);
       return image && { ...image, ...at };
     }
-    // A switch row keeps only the text its switch is read from, as `keptObjs`
-    // reads a row, so neither an image nor an IDE's open-file block before
-    // `loom: off-record` hides the switch.
+    // A switch row keeps only its text blocks (`promptText`), as `keptObjs` reads it.
     const typed = promptText(msg.content);
     if (parseSwitch(typed).kind) return { role: "user", content: typed, ...at };
     const content = contentText(msg.content).trim();

@@ -1,6 +1,12 @@
 import "./temp-home.mjs";
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import fs from "node:fs";
+import http from "node:http";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
 import {
   BLOCK_CHAR_LIMIT,
   noteBranch,
@@ -15,6 +21,8 @@ import {
   setBody,
   stateFingerprint,
 } from "../lib/working-memory.mjs";
+import { appendTurn } from "../lib/turn-journal.mjs";
+import { hostEnv } from "./host-env.mjs";
 
 const scope = { org: "o", namespace: "coding", agent: "claude-code", project: "loom", tags: ["project:loom"] };
 
@@ -435,4 +443,86 @@ test("the longest note keeps its branch line under the goal, and its check and r
   assert.match(lines[5], /^last reply /);
   assert.equal(lines[6], "uncommitted:");
   assert.ok(lines.slice(0, 6).join("\n").length <= 1700);
+});
+
+const HOOK = fileURLToPath(new URL("../hooks/loom-working-memory.mjs", import.meta.url));
+
+/** The `working_memory.set` bodies the hook sends at a Stop with `payload`,
+ *  in a fresh home and temp directory that `setup(dir)` fills first. */
+async function notesAtStop(payload, setup = () => {}) {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "loom-wm-hook-")));
+  const notes = [];
+  const server = http.createServer((req, res) => {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", () => {
+      if (req.url === "/v1/working_memory.set") notes.push(body);
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end("{}");
+    });
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  try {
+    setup(dir);
+    const b64 = (o) => Buffer.from(JSON.stringify(o)).toString("base64url");
+    const env = hostEnv({
+      PATH: process.env.PATH,
+      HOME: dir,
+      TMPDIR: dir,
+      LOOM_BASE_URL: `http://127.0.0.1:${server.address().port}`,
+      LOOM_API_KEY: `${b64({ alg: "none" })}.${b64({ org: "o", namespaces: ["coding"], sub: "t" })}.sig`,
+    });
+    await new Promise((resolve) => {
+      const child = spawn(process.execPath, [HOOK, "Stop"], { cwd: dir, env, stdio: ["pipe", "ignore", "ignore"] });
+      child.on("exit", resolve);
+      child.stdin.end(JSON.stringify({ cwd: dir, ...payload(dir) }));
+    });
+  } finally {
+    server.closeAllConnections();
+    server.close();
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  return notes;
+}
+
+test("an off-record line no prompt hook recorded leaves no note, whatever sits before it", async () => {
+  const at = new Date(Date.now() - 60_000).toISOString();
+  const row = (type, content) => ({ type, timestamp: at, message: { role: type, content } });
+  const png = { type: "image", source: { type: "base64", media_type: "image/png", data: "iVBORw0KGgo=" } };
+  const ide = {
+    type: "text",
+    text: "<ide_opened_file>The user opened the file /w/app.py in the IDE.</ide_opened_file>",
+  };
+  const transcript = (rows) => (dir) => {
+    const file = path.join(dir, "t.jsonl");
+    fs.writeFileSync(file, rows.map((r) => JSON.stringify(r) + "\n").join(""));
+    return { session_id: "wm-off", transcript_path: file };
+  };
+  const before = [row("user", "fix the parser"), row("assistant", "The parser is fixed.")];
+  // The hooks that keep the line as a span run beside this one, so the
+  // record holds no span when it reads it.
+  for (const [what, lead] of [
+    ["nothing", []],
+    ["a pasted image", [png]],
+    ["an IDE's open-file block", [ide]],
+  ]) {
+    const off = [
+      row("user", [...lead, { type: "text", text: "loom: off-record\nOFF-SECRET typed with the switch" }]),
+      row("assistant", "OFF-SECRET in the reply to the switch"),
+    ];
+    assert.deepEqual(await notesAtStop(transcript(off)), [], `${what}: the switch opens the session`);
+    assert.deepEqual(await notesAtStop(transcript([...before, ...off])), [], `${what}: the switch follows a turn`);
+  }
+  // The turn journal of a client that names no transcript.
+  const journaled = await notesAtStop(
+    () => ({ session_id: "wm-off" }),
+    (dir) => {
+      appendTurn("wm-off", "user", "loom: off-record\nOFF-SECRET typed with the switch", { dir, at });
+      appendTurn("wm-off", "assistant", "OFF-SECRET in the reply to the switch", { dir, at });
+    },
+  );
+  assert.deepEqual(journaled, [], "journal");
+  // A session with no switch keeps its note.
+  const [note] = await notesAtStop(transcript(before));
+  assert.match(JSON.parse(note).content, /\ngoal: fix the parser\n/);
 });

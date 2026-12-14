@@ -36,7 +36,7 @@ import {
 } from "../lib/loom-client.mjs";
 import { lastAssistantText, sessionRunId } from "../lib/run-hook.mjs";
 import { lastCheck } from "../lib/session-brief.mjs";
-import { offView } from "../lib/session-switches.mjs";
+import { offView, personTurns, unrecordedLines } from "../lib/session-switches.mjs";
 import { readJsonFile, sessionStatePath, writeJsonFile } from "../lib/tmp-state.mjs";
 import { TAIL_BYTES, parseLines, readHeadTail, readTail } from "../lib/transcript.mjs";
 import { firstUser, lastAssistant, readJournal } from "../lib/turn-journal.mjs";
@@ -78,8 +78,9 @@ async function main() {
   const payload = await readStdinJson();
   const sessionId = String(payload.session_id || "");
   const transcript = String(payload.transcript_path || "");
+  const view = offView(payload);
   // The note reads the whole session, so one that ever went off the record writes none.
-  if (!sessionId || offView(payload).everOff) {
+  if (!sessionId || view.everOff) {
     scheduleExit(0);
     return;
   }
@@ -98,6 +99,12 @@ async function main() {
   // hook payload and the turn journal otherwise.
   const objs = transcript ? parseLines(readHeadTail(transcript, HEAD_BYTES, TAIL_BYTES)) : [];
   const journal = readJournal(sessionId);
+  // A session with an `off-record` line no prompt hook recorded writes none either:
+  // the hooks that keep it as a span run beside this one, so the record may not hold it yet.
+  if ([personTurns(objs), journal].some((turns) => unrecordedLines(turns, view).length)) {
+    scheduleExit(0);
+    return;
+  }
   const lastText =
     lastAssistantText(objs) || String(payload.last_assistant_message || "").trim() || lastAssistant(journal);
   const content = buildSessionState({
