@@ -10,7 +10,7 @@ const HERE = "/admin/review_queue?namespace=team&tab=reports";
 
 beforeEach(() => {
   window.history.replaceState(null, "", HERE);
-  // The page shows `team`, on a view neither link opens: a click that sets no view fails.
+  // The page shows `team`, on a view neither link opens: an in-place click that sets no view fails.
   useStore.setState({
     identity: { org: "acme", namespace: "team", agent: "loom-ui" },
     deniedNamespace: null,
