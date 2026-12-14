@@ -255,8 +255,7 @@ async def _provision_jit(
         admission = "member"
     if not admission:
         log.info("oidc jit: nothing admits a new account of %r in %s", ident, org)
-        if not await identity_index.keeps_personal_owner(ident, org):
-            await identity_index.removed(ident, org)
+        await identity_index.removed(ident, org)
         return None
     found, name = await free_name(org, ident, base)
     if found is Name.THEIRS:
@@ -306,11 +305,9 @@ async def _provision_jit(
 
 async def _admission(org: str, ident: str) -> str:
     """What lets `ident` have a new account in `org` under `personal`: `owner` (it owns the
-    org, a personal org that holds no account yet, and the account is that org's admin),
-    `member` (it owns the org and the org already holds an account, so the new account is
-    not granted admin again), `grant` (a live grant of the org is stored under it, in any
-    case, as aliases match) or '' (nothing). A member or an invited row of the router's
-    index alone never admits: the cell's own rows decide."""
+    org, a personal org that holds no account yet), `grant` (a live grant of the org is
+    stored under it, in any case, as aliases match) or '' (nothing). A member or an invited
+    row of the router's index alone never admits: the cell's own rows decide."""
     from server.auth import identity_index
     from server.core.ch import own_write_reads
     from server.core.grant_sql import LIVE_GRANT
@@ -324,7 +321,6 @@ async def _admission(org: str, ident: str) -> str:
             )
             if held is None:
                 return "owner"
-            return "member"
         granted = await get_client().query_one(
             "SELECT 1 AS x FROM loom.namespace_grants FINAL WHERE org = {org:String} "
             f"AND lower(subject) = {{ident:String}} AND {LIVE_GRANT} LIMIT 1",

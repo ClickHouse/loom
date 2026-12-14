@@ -506,9 +506,10 @@ host alone, and the org host's cookies are host-only, so:
 1. The org host's start (`/oauth/sso`, the device page, `/oauth/authorize`, an owner
    claim's redeem) seals the sign-in's kind and data, a random binder and an expiry in a
    host-only cookie of its own (`loom_handoff_*`, path `/oauth/handoff`, `PENDING_TTL`),
-   and answers 303 to the cell host's `/oauth/platform?org=<org>&s=<one-time setup>`.
-   The platform URL names that setup token. The setup record, stored once, holds the
-   binder's hash. A second request of that URL starts nothing.
+   and answers 303 to the cell host's `/oauth/platform?org=<org>&b=<hash of the binder>`.
+   That 303 and the cell host's redirect to the provider send
+   `Referrer-Policy: no-referrer`, so no Referer passes the hash on. The start writes
+   nothing on the server.
 2. The cell host, for an org whose host it serves, runs the provider's round trip as any
    sign-in, asking with `prompt=none` first and once more without it when the provider
    needs the person. Its callback resolves no account: it saves what the provider vouched
@@ -551,20 +552,21 @@ with accounts in several orgs signs in to the one it names, and nothing is place
   router answers it, but makes no org: with no row there it resolves the accounts of that
   cell's orgs, as under `fixed`.
 - **Admission.** A member or invited row only routes. The org host makes an account only
-  for the owner of a personal org (the router's `check`) — the first account there is
-  also that org's admin; a later one, once the org already holds an account, is a member
-  — or for an email a live grant of the org is stored under, in any case, as an invitation
-  under the OIDC provider is. A sign-in nothing admits removes its row, so a stale row
-  misroutes once. An owner row is not removed: it is the route back to that org. An org's
-  own sign-in connection still provisions anyone it admits, with no index admission.
+  for the owner of a personal org that holds no account yet (the router's `check`), who
+  also becomes its admin, or for an email a live grant of the org is stored under, in any
+  case, as an invitation under the OIDC provider is. A sign-in nothing admits removes its
+  row, so a stale row misroutes once. An org's own sign-in connection provisions anyone it
+  admits, with no index admission.
 - **Personal orgs.** One router transaction, under a lock of the email's key taken before
   the name and placement locks, answers the email's personal org or makes one: a name of
   `u-` and 12 random base32 characters, display name `Personal`, origin `jit`, placed where
-  new orgs go ([Where new orgs go](#where-new-orgs-go)), with the email's verified owner row.
-  No chosen name takes the `u-` prefix. Making one passes the per-address sign-up limit;
-  `loom.signin.jit_orgs_created` counts them and `LoomJitOrgFlood` alerts on a flood. Until
-  the new org's cell holds it, its host's `/oauth/sso` answers 503 with `Retry-After: 2` and
-  reloads itself.
+  new orgs go ([Where new orgs go](#where-new-orgs-go)), with the email's verified owner
+  row. No chosen name takes the `u-` prefix. Making one passes the per-address sign-up
+  limit; `loom.signin.jit_orgs_created` counts them and `LoomJitOrgFlood` alerts on a flood.
+  Until the new org's cell holds it, its host's `/oauth/sso` answers 503 with
+  `Retry-After: 2` and reloads itself. A cell host's `/oauth/sso?org=` reloads at most 15
+  times, then answers 404: its registry holds only its own orgs, so another cell's org or a
+  typo would reload forever.
 - **Writes and removal.** Each writer of an account's contact email, active flag or link
   posts its row (account creation, a link, a relink, an unlink, a claim release, a namespace
   delete, a register or restore that reactivates or deactivates an account), and a grant

@@ -150,40 +150,46 @@ async def test_an_account_gone_keeps_the_row_another_account_still_names(
     assert router == [("remove", {"email": "a@x.com", "org": "acme"})]
 
 
-@pytest.mark.usefixtures("router")
-async def test_an_account_gone_keeps_a_personal_orgs_owner_row(
+async def test_an_account_gone_removes_a_personal_orgs_owner_row(
     monkeypatch: pytest.MonkeyPatch, router: list[tuple[str, dict[str, Any]]]
 ) -> None:
+    """A released or deleted owner's row goes like any other: the next holder of the
+    address is not admitted to the org that still holds the owner's data."""
     monkeypatch.setattr(settings, "oidc_jit_org_mode", "personal")
     monkeypatch.setattr(identity_index, "named", AsyncMock(return_value=False))
     monkeypatch.setattr(identity_index, "owner_admitted", AsyncMock(return_value=True))
     await identity_index.account_gone("a@x.com", "u-abcdefghijkl")
     await shielded.drain()
-    assert router == []
-    monkeypatch.setattr(
-        identity_index, "owner_admitted", AsyncMock(side_effect=BackendUnavailableError("away"))
-    )
-    await identity_index.account_gone("a@x.com", "u-abcdefghijkl")
-    await shielded.drain()
-    assert router == []  # an unanswered check does not drop the row
+    assert router == [("remove", {"email": "a@x.com", "org": "u-abcdefghijkl"})]
 
 
-async def test_a_linked_password_account_is_a_verified_index_row(
-    monkeypatch: pytest.MonkeyPatch,
+async def test_a_reactivated_account_posts_a_member_row_verified_when_linked(
+    monkeypatch: pytest.MonkeyPatch, router: list[tuple[str, dict[str, Any]]]
 ) -> None:
     from server.auth import sso_links
 
     monkeypatch.setattr(sso_links, "linked", AsyncMock(return_value=[("acme", "bob")]))
-    linked = {
-        "org": "acme",
-        "namespace": "bob",
-        "contact_email": "Bob@x.com",
-        "password_hash": "hash",
-    }
-    assert await identity_index.email_is_verified(linked) is True
-    monkeypatch.setattr(sso_links, "linked", AsyncMock(return_value=[]))
-    assert await identity_index.email_is_verified(linked) is False
-    assert await identity_index.email_is_verified({**linked, "password_hash": ""}) is True
+    row = {"namespace": "bob", "contact_email": "Bob@x.com", "password_hash": "hash"}
+    await identity_index.account_reactivated(row, "acme")
+    monkeypatch.setattr(sso_links, "linked", AsyncMock(return_value=[("acme", "other")]))
+    await identity_index.account_reactivated(row, "acme")
+    monkeypatch.setattr(sso_links, "linked", AsyncMock(side_effect=AssertionError))
+    await identity_index.account_reactivated({**row, "password_hash": ""}, "acme")
+    await identity_index.account_reactivated({**row, "contact_email": ""}, "acme")
+    await shielded.drain()
+    assert [rows["rows"][0]["verified"] for _, rows in router] == [True, False, True]
+
+
+async def test_a_reactivation_off_a_cell_reads_and_posts_nothing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from server.auth import sso_links
+
+    monkeypatch.setattr(settings, "cell", "")
+    monkeypatch.setattr(sso_links, "linked", AsyncMock(side_effect=AssertionError))
+    monkeypatch.setattr(tenancy, "ask_router", AsyncMock(side_effect=AssertionError))
+    row = {"namespace": "bob", "contact_email": "bob@x.com", "password_hash": "hash"}
+    await identity_index.account_reactivated(row, "acme")
 
 
 async def test_an_unlink_lowers_the_row_while_an_account_names_the_email(
@@ -284,13 +290,15 @@ async def test_a_personal_orgs_owner_gets_its_first_account_and_admin_row(
     assert personal_jit["resolved_in"] == "u-abcdefghijkl"
 
 
-async def test_a_returning_owner_gets_a_member_account_and_keeps_its_row(
+async def test_an_owner_row_admits_nobody_into_an_org_that_holds_an_account(
     monkeypatch: pytest.MonkeyPatch, personal_jit: dict[str, Any]
 ) -> None:
+    """A stale owner row (its remove failed) never makes a later holder of the address an
+    account beside the accounts the org already holds; the refusal removes it."""
     _admits(monkeypatch, owner=True, held=True, granted=False)
-    assert await jit.jit_provision_for_email("bob@acme.com", platform_org="u-abcdefghijkl")
-    assert personal_jit["account"]["index_role"] == "member"
-    assert personal_jit["granted"] == [] and personal_jit["removed"] == []
+    assert await jit.jit_provision_for_email("bob@acme.com", platform_org="u-abcdefghijkl") is None
+    assert personal_jit["account"] == {} and personal_jit["granted"] == []
+    assert personal_jit["removed"] == [("bob@acme.com", "u-abcdefghijkl")]
 
 
 async def test_an_org_connection_provisions_under_personal_without_index_admission(
@@ -505,6 +513,7 @@ def register(monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]]:
     monkeypatch.setattr(namespace, "get_client", Client)
     monkeypatch.setattr(namespace, "resolve_subject", lambda: "bob")
     monkeypatch.setattr(authz, "grant_role_for", AsyncMock(return_value=Role.ADMIN))
+    monkeypatch.setattr(identity_index, "on", lambda: True)
     monkeypatch.setattr(identity_index, "bounded", bounded)
     monkeypatch.setattr(identity_index, "account_added", added)
     monkeypatch.setattr(identity_index, "account_gone", gone)

@@ -198,19 +198,6 @@ async def _restore_payload(
     return rows, erased
 
 
-async def _index_reactivated(row: dict[str, Any], org: str) -> None:
-    """The router's email-to-org row for an account a restore turns back on.
-
-    A password account linked to the deployment IdP stays verified, so shared-host
-    routing still offers the org. The index is off in a deployment that does not
-    route by email, and then this posts nothing.
-    """
-    verified = await identity_index.email_is_verified(row) if identity_index.on() else False
-    await identity_index.account_added(
-        str(row.get("contact_email") or ""), org, role="member", verified=verified
-    )
-
-
 async def handle_namespace_restore(
     input: NamespaceRestoreInput,
 ) -> NamespaceRestoreOutput:
@@ -295,7 +282,7 @@ async def handle_namespace_restore(
         if target_existing is not None and not bool(target_existing.get("active", False)):
             # A reactivated account's row of the router's email-to-org index, before it.
             async with identity_index.bounded():
-                await _index_reactivated(target_existing, input.org)
+                await identity_index.account_reactivated(target_existing, input.org)
                 with identity_write(input.org):
                     await ch.insert(
                         "loom.namespaces", [{**target_existing, "active": True, "updated_at": now}]

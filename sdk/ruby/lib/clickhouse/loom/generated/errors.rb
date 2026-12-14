@@ -510,6 +510,11 @@ module ClickHouse
       CODE = "IDENTITY_INCOMPLETE"
     end
 
+    # `IDENTITY_INDEX_OFF`: Server code
+    class IdentityIndexOff < Error
+      CODE = "IDENTITY_INDEX_OFF"
+    end
+
     # `INDEXED_ELSEWHERE`: Server code
     class IndexedElsewhere < Error
       CODE = "INDEXED_ELSEWHERE"
@@ -1338,6 +1343,7 @@ module ClickHouse
       "IDEMPOTENT_IN_PROGRESS" => IdempotentInProgress,
       "IDEMPOTENT_TAKEN_OVER" => IdempotentTakenOver,
       "IDENTITY_INCOMPLETE" => IdentityIncomplete,
+      "IDENTITY_INDEX_OFF" => IdentityIndexOff,
       "INDEXED_ELSEWHERE" => IndexedElsewhere,
       "INTEGRATION_NOT_CONFIGURED" => IntegrationNotConfigured,
       "INTERNAL_ERROR" => InternalError,
