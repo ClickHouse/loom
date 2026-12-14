@@ -45,7 +45,7 @@ class _StubRepo:
     async def set_state(self, *_: Any, **__: Any) -> None:
         return None
 
-    async def set_states(self, *_: Any, **__: Any) -> None:
+    async def set_repair_done(self, *_: Any, **__: Any) -> None:
         return None
 
     def file_rows(self) -> list[dict[str, Any]]:

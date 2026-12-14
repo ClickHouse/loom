@@ -8,7 +8,6 @@ from __future__ import annotations
 from typing import Any
 
 from server.code.domain.index.state import (
-    REPAIR_DONE_PREFIX,
     SCIP_STALE_PREFIX,
     IndexState,
     StateEntry,
@@ -156,10 +155,9 @@ class CodeRepoBase:
             FROM loom.code_index_state FINAL
             WHERE org = {org:String} AND namespace = {ns:String}
               AND NOT startsWith(state_key, {stale:String})
-              AND NOT startsWith(state_key, {done:String})
             ORDER BY state_key
             """,
-            {"org": org, "ns": ns, "stale": SCIP_STALE_PREFIX, "done": REPAIR_DONE_PREFIX},
+            {"org": org, "ns": ns, "stale": SCIP_STALE_PREFIX},
         )
         return {
             str(r["state_key"]): StateEntry(
@@ -182,14 +180,9 @@ class CodeRepoBase:
             FROM loom.code_index_state FINAL
             WHERE (org, namespace) IN {pairs:Array(Tuple(String, String))}
               AND NOT startsWith(state_key, {stale:String})
-              AND NOT startsWith(state_key, {done:String})
             ORDER BY org, namespace, state_key
             """,
-            {
-                "pairs": [(str(o), str(n)) for o, n in pairs],
-                "stale": SCIP_STALE_PREFIX,
-                "done": REPAIR_DONE_PREFIX,
-            },
+            {"pairs": [(str(o), str(n)) for o, n in pairs], "stale": SCIP_STALE_PREFIX},
         )
         out: dict[tuple[str, str], IndexState] = {(str(o), str(n)): {} for o, n in pairs}
         for r in rows:

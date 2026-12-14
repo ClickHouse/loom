@@ -117,7 +117,7 @@ EXEMPT: dict[str, str] = {
             "code_commit_cache code_context_packs code_contract_facets code_coverage_files "
             "code_coverage_watches code_doc_stats code_edges code_files code_gh_items "
             "code_index_state code_pr_history "
-            "code_pr_reviews code_review_briefs code_scip_batches code_scip_parts "
+            "code_pr_reviews code_repair_done code_review_briefs code_scip_batches code_scip_parts "
             "code_search_memo code_symbol_ids code_symbol_names code_symbol_stats "
             "code_symbols code_term_df code_term_freq code_test_facets code_test_map "
             "code_unit_risk code_unit_signal"

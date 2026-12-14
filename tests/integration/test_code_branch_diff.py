@@ -1069,7 +1069,7 @@ async def _repair_world(tmp_path: Path, monkeypatch: Any, name: str) -> tuple[An
 async def _repair(monkeypatch: Any, how: str, repo: Any, ns: str, head: str) -> None:
     """A repair of `ns` at `head` finishing, as the writers record it: the reconcile pass
     (its `reconcile` row, after its heal, backfill and tombstones), or a heal or a
-    `--paths-file` repair (its `repair_done:<path>` rows, after the rows it wrote, no file failed)."""
+    `--paths-file` repair (its per-path repair rows, after the rows it wrote, no file failed)."""
     from server.code.app.index import ingest_pass
     from server.code.app.index.pass_budget import CodeIngestResult
     from server.code.app.index.reconcile import record_name_table
@@ -1232,7 +1232,7 @@ async def test_a_heal_that_aborts_after_its_first_tombstone_does_not_settle_it(
 ) -> None:
     """An aborted heal records `name_table` (its cached names are invalid), which is not a
     finished repair: the tombstone it wrote before it stopped stays counted and the pair
-    stays unstable. A heal that then completes records `repair_done:<path>` rows, which settle."""
+    stays unstable. A heal that then completes records per-path repair rows, which settle."""
     from server.code.app.branch_diff import _chunk_model, handle_code_branch_diff
 
     repo, ns, head, ask = await _repair_world(tmp_path, monkeypatch, f"abort-{how}")
@@ -1246,11 +1246,11 @@ async def test_a_heal_that_aborts_after_its_first_tombstone_does_not_settle_it(
         assert healed.errors == 1
     state = await repo.all_state(ORG, main)
     assert state["name_table"]["value"] == head
-    assert not await repo.state_with_prefix(ORG, main, "repair_done:")
+    assert not await repo.repair_done_paths(ORG, main)
     assert await repo.rows_after_head(ORG, main, head, "", model)
     assert not (await handle_code_branch_diff(ask)).heads_stable
     await _heal_at(monkeypatch, repo, main, head, paths, abort_after_tombstone="none")
-    assert set((await repo.state_with_prefix(ORG, main, "repair_done:")).values()) == {head}
+    assert {h for h, _v in (await repo.repair_done_paths(ORG, main)).values()} == {head}
     assert not await repo.rows_after_head(ORG, main, head, "", model)
     assert (await handle_code_branch_diff(ask)).heads_stable
 
@@ -1281,7 +1281,7 @@ async def test_a_repair_of_another_path_does_not_settle_a_tombstone(
     ch_client, tmp_path, monkeypatch
 ) -> None:
     """A heal retires a symbol of `src/old.py` and fails; a later heal of only `src/lib.py`
-    at the same head finishes and records `repair_done:<path>` rows. They name `src/lib.py`:
+    at the same head finishes and records per-path repair rows. They name `src/lib.py`:
     the tombstone of `src/old.py` stays counted and the pair unstable until a repair that
     names `src/old.py` finishes after it. The path the first record names stays settled."""
     from server.code.app.branch_diff import _chunk_model, handle_code_branch_diff
@@ -1293,7 +1293,7 @@ async def test_a_repair_of_another_path_does_not_settle_a_tombstone(
     )
     assert healed.errors == 1
     await _heal_at(monkeypatch, repo, main, head, ["src/lib.py"], abort_after_tombstone="none")
-    assert set((await repo.state_with_prefix(ORG, main, "repair_done:")).values()) == {head}
+    assert {h for h, _v in (await repo.repair_done_paths(ORG, main)).values()} == {head}
     assert await repo.rows_after_head(ORG, main, head, "", model)
     assert not (await handle_code_branch_diff(ask)).heads_stable
     await _heal_at(monkeypatch, repo, main, head, ["src/old.py"], abort_after_tombstone="none")
@@ -1304,7 +1304,7 @@ async def test_a_repair_of_another_path_does_not_settle_a_tombstone(
 async def test_a_later_repair_keeps_the_paths_an_earlier_one_named(
     ch_client, tmp_path, monkeypatch
 ) -> None:
-    """Each path has its own `repair_done:<path>` row, so every repair at the head stays: a repair of `src/lib.py` after
+    """Each path has its own per-path repair row, so every repair at the head stays: a repair of `src/lib.py` after
     one of `src/old.py` leaves `src/old.py`'s tombstone settled, and a tombstone written
     on `src/lib.py` after its repair is not settled by a later repair of `src/old.py`."""
     from server.code.app.branch_diff import _chunk_model
@@ -1317,8 +1317,8 @@ async def test_a_later_repair_keeps_the_paths_an_earlier_one_named(
     assert not await repo.rows_after_head(ORG, main, head, "", model)
     await _heal_at(monkeypatch, repo, main, head, ["src/lib.py"], abort_after_tombstone="none")
     assert not await repo.rows_after_head(ORG, main, head, "", model)
-    rows = await repo.state_with_prefix(ORG, main, "repair_done:")
-    assert set(rows) == {"repair_done:src/old.py", "repair_done:src/lib.py"}
+    rows = await repo.repair_done_paths(ORG, main)
+    assert set(rows) == {"src/old.py", "src/lib.py"}
     await tombstone_file(
         repo, ORG, main, path="src/lib.py", embedding_model=get_embedder().model_name
     )
@@ -1533,3 +1533,27 @@ async def test_each_tombstone_reads_the_evidence_of_its_own_path_among_many(
     assert await repo.rows_after_head(ORG, main, head, "gen/", model)
     await record_repair_done(repo, ORG, main, head, paths[119:])
     assert not await repo.rows_after_head(ORG, main, head, "gen/", model)
+
+
+async def test_an_older_builds_status_read_lists_no_per_path_repair_row(
+    ch_client, tmp_path, monkeypatch
+) -> None:
+    """A repair of 501 paths must add nothing to what build N-1 reads for `code.index_status`.
+    Its `all_state` skips only the compiler tier's stale marks, so the per-path evidence is
+    not kept in `code_index_state`: this statement is N-1's, and it reads the same rows
+    after the repair as before it."""
+    from server.code.app.index.reconcile import record_repair_done
+
+    repo, ns, head, _ask = await _repair_world(tmp_path, monkeypatch, "n1-status")
+    main = ns["main"]
+    previous_build_reads = (
+        "SELECT state_key FROM loom.code_index_state FINAL"
+        " WHERE org = {org:String} AND namespace = {ns:String}"
+        " AND NOT startsWith(state_key, {stale:String}) ORDER BY state_key"
+    )
+    params = {"org": ORG, "ns": main, "stale": "scip_stale:"}
+    before = await repo._ch.query_all(previous_build_reads, params)
+    paths = [f"gen/{i:04d}.py" for i in range(501)]
+    await record_repair_done(repo, ORG, main, head, paths)
+    assert await repo._ch.query_all(previous_build_reads, params) == before
+    assert set(await repo.repair_done_paths(ORG, main)) == set(paths)

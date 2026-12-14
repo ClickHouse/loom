@@ -832,6 +832,7 @@ after one on N. Other processes keep the rows they read for up to
 | `code_search_trace`, `code_search_outcome`, `code_search_memo` | MT with 180-day TTL; RMT with 60-minute TTL                                                   | Per-query traces and outcomes; a short-lived memo of served `code.search` responses.                  |
 | `code_hook_events`                                             | RMT with 180-day TTL                                                                          | One row per local read or search a code hook checked ([agent-use telemetry](agent-use-telemetry.md)). |
 | `code_commit_cache`                                            | RMT(`created_at`), `(org, namespace, key)`, by day, 7-day TTL                                 | Payloads one indexed commit fixes ([per-commit caches](#per-commit-caches)).                          |
+| `code_repair_done`                                             | RMT(`version`), `(org, namespace, path)`                                                      | The head each path's finished repair reached; `code.branch.diff` settles tombstones by it.            |
 
 Every column is in the generated [schema reference](../reference/schema.md). A trace or
 outcome row records who made the call: its session, client and principal

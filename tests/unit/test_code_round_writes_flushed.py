@@ -47,7 +47,7 @@ class _Repo:
     async def set_state(self, *a: Any, **k: Any) -> None:
         return None
 
-    async def set_states(self, *a: Any, **k: Any) -> None:
+    async def set_repair_done(self, *a: Any, **k: Any) -> None:
         return None
 
 

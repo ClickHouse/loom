@@ -27,14 +27,6 @@ IndexState = dict[str, StateEntry]
 STAGE_KEY = "bootstrap_stage"
 # The state row a repair writes after it rewrites the name table at a fixed commit.
 NAME_TABLE_KEY = "name_table"
-# The state rows a repair writes only when it ran to its end with no failed file, one per
-# path it reached: `repair_done:<path>`, its value the commit it repaired. Its version is
-# the clock the repair finished at, the stamp `rows_after_head` compares a tombstone's own
-# version with. A path has its own row, so no repair evicts another's evidence and a
-# repair of any size records every path. An aborted repair still records `NAME_TABLE_KEY`
-# (the state generation moves with the rows it wrote) but never these.
-# `repair_done_paths` reads them by key; the whole-namespace reads leave them out.
-REPAIR_DONE_PREFIX = "repair_done:"
 # A file whose compiler-tier document the tier's last delta for it skipped (it failed
 # to parse or convert) keeps the rows of an earlier state: `scip_stale:<tier>:<path>`
 # holds that delta's commit, under the tier that applied it whatever the path's suffix,

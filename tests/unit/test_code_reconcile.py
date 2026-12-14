@@ -21,6 +21,7 @@ class _Repo:
         self.rows = rows
         self.state: dict[str, dict[str, Any]] = {}
         self.calls: list[str] = []
+        self.repair_done: dict[str, str] = {}
 
     async def file_identities(self, org, ns):
         return [(p, c, "") for p, c in self.rows]
@@ -33,9 +34,8 @@ class _Repo:
 
     rewrite_state = set_state
 
-    async def set_states(self, org, ns, values):
-        for key, value in values.items():
-            await self.set_state(org, ns, key, value)
+    async def set_repair_done(self, org, ns, head, paths):
+        self.repair_done.update(dict.fromkeys(paths, head))
 
     async def live_symbols_for_paths(self, org, ns, paths, tier):
         return {p: [] for p in paths}
@@ -321,11 +321,8 @@ def test_a_cli_heal_moves_the_state_generation(monkeypatch: pytest.MonkeyPatch) 
     assert asyncio.run(repo.state_generation("o", "n")) > before
     # The dependents step's own rows (its queue) are its tests' to pin.
     writes = [k for k in repo.writes if not k.startswith("dependents_")]
-    assert writes == ["name_table", "repair_done:src/a.cpp", "repair_done:src/b.cpp"], (
-        "no watermark moves: a repair proves nothing else"
-    )
-    assert repo.state["repair_done:src/a.cpp"]["value"] == HEAD
-    assert repo.state["repair_done:src/b.cpp"]["value"] == HEAD
+    assert writes == ["name_table"], "no watermark moves: a repair proves nothing else"
+    assert repo.repair_done == {"src/a.cpp": HEAD, "src/b.cpp": HEAD}
     row = repo.state["name_table"]
     detail = json.loads(row["detail"])
     assert row["value"] == HEAD and (detail["by"], detail["files"]) == ("heal", 2)
@@ -1432,7 +1429,7 @@ async def test_a_full_cache_checks_scope_only_for_the_evicted_entry(monkeypatch)
 
 
 def test_a_heal_names_the_paths_it_reached_in_its_finished_repair() -> None:
-    """The finished repair has a `repair_done:<path>` row for each path the heal reached;
+    """The finished repair has a repair row for each path the heal reached;
     a heal the budget stopped names only the rounds it ran."""
     import time
 
@@ -1459,5 +1456,4 @@ def test_a_heal_names_the_paths_it_reached_in_its_finished_repair() -> None:
         )
     )
     assert res.partial and res.attempted == 1
-    named = {k: v["value"] for k, v in repo.state.items() if k.startswith("repair_done:")}
-    assert named == {"repair_done:src/a.cpp": HEAD}
+    assert repo.repair_done == {"src/a.cpp": HEAD}

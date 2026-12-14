@@ -35,10 +35,7 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
 from server.code.domain.extract.extractor_stamp import STAGES
-from server.code.domain.index.state import (
-    NAME_TABLE_KEY,
-    REPAIR_DONE_PREFIX,
-)
+from server.code.domain.index.state import NAME_TABLE_KEY
 from server.core.background import gather_or_cancel
 from server.core.errors import caller_text
 from server.llm import customer
@@ -551,13 +548,13 @@ async def record_name_table(
 
 async def record_repair_done(repo: Any, org: str, ns: str, head: str, paths: list[str]) -> None:
     """Record that a repair of `paths` at `head` ran to its end with no failed file: one
-    `repair_done:<path>` row per path, its value `head`, written after the repair's rows and
-    its `name_table` row. `rows_after_head` reads them to settle the tombstones a repair
+    `loom.code_repair_done` row per path, its `head` the commit, written after the repair's
+    rows and its `name_table` row. `rows_after_head` reads them to settle the tombstones a repair
     wrote, each by its own path's row, so no repair's size or order loses another's
     evidence. A path an earlier repair named has its row replaced at a newer version."""
     if not paths:
         return
-    await repo.set_states(org, ns, {f"{REPAIR_DONE_PREFIX}{p}": head for p in sorted(set(paths))})
+    await repo.set_repair_done(org, ns, head, paths)
 
 
 async def _record_heal(repo: Any, cfg: Any, head: str, out: HealResult, *, raising: bool) -> None:

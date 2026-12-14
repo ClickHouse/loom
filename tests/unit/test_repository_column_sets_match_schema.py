@@ -132,6 +132,12 @@ CASES: list[tuple[str, str, str, frozenset[str]]] = [
         "loom.code_commit_cache",
         frozenset({"created_at"}),
     ),
+    (
+        "server.code.store.index.files",
+        "REPAIR_DONE_COLUMNS",
+        "loom.code_repair_done",
+        frozenset(),
+    ),
     # `version` is stamped by the DDL (now64 nanoseconds), never by a writer.
     (
         "server.identity.store.policy",

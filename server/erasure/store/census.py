@@ -753,6 +753,7 @@ CODE_INDEX_STEP_ONLY_TABLES: tuple[str, ...] = (
     "loom.code_index_state",
     "loom.code_pr_history",
     "loom.code_pr_reviews",
+    "loom.code_repair_done",
     "loom.code_review_briefs",
     "loom.code_scip_batches",
     "loom.code_scip_parts",

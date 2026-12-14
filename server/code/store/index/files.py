@@ -7,10 +7,15 @@ from __future__ import annotations
 
 from typing import Any
 
-from server.code.domain.index.state import REPAIR_DONE_PREFIX
 from server.code.domain.index.test_gate import TEST_PATH_PATTERN
 from server.code.store.index.base import CodeRepoBase
 from server.code.store.index.sql import _batched, _gather_batched, _hex
+from server.core import ch_params
+from server.core.ch import own_write_reads
+
+REPAIR_DONE_TABLE = "loom.code_repair_done"
+# Every column a writer sends.
+REPAIR_DONE_COLUMNS: tuple[str, ...] = ("org", "namespace", "path", "head", "version")
 
 # not a setting: the prefixes one glob_hits statement reads; its text grows with each
 GLOB_PREFIXES_MAX = 32
@@ -457,6 +462,43 @@ class FilesMixin(CodeRepoBase):
                 out[str(r["path"])] = (_hex(r.get("blob_sha")), _hex(r.get("content_hash")))
         return out
 
+    async def set_repair_done(self, org: str, ns: str, head: str, paths: list[str]) -> None:
+        """One `loom.code_repair_done` row per path, `head` the commit the repair finished at,
+        at a version past each path's newest row, on ClickHouse's clock, one read and one insert
+        for each group of paths one bound parameter carries (`chunks`)."""
+        for group in ch_params.chunks(sorted(set(paths))):
+            with own_write_reads():  # the newest row may have landed a moment ago elsewhere
+                row = await self._ch.query_one(
+                    """
+                    SELECT greatest(toUInt64(toUnixTimestamp64Nano(now64(9))), max(version) + 1)
+                        AS v
+                    FROM loom.code_repair_done
+                    WHERE org = {org:String} AND namespace = {ns:String}
+                      AND path IN {paths:Array(String)}
+                    """,
+                    {"org": org, "ns": ns, "paths": group},
+                )
+            assert row is not None  # an aggregate with no GROUP BY answers one row
+            version = int(row["v"])
+            await self._ch.insert(
+                REPAIR_DONE_TABLE,
+                [
+                    dict(zip(REPAIR_DONE_COLUMNS, (org, ns, p, head, version), strict=True))
+                    for p in group
+                ],
+            )
+
+    async def repair_done_paths(self, org: str, ns: str) -> dict[str, tuple[str, int]]:
+        """path -> (head, version) of every repair row of the namespace."""
+        rows = await self._ch.query_all(
+            """
+            SELECT path, head, version FROM loom.code_repair_done FINAL
+            WHERE org = {org:String} AND namespace = {ns:String}
+            """,
+            {"org": org, "ns": ns},
+        )
+        return {str(r["path"]): (_hex(r["head"]), int(r["version"])) for r in rows}
+
     async def rows_after_head(
         self, org: str, ns: str, head: str, prefix: str, embedding_model: str
     ) -> bool:
@@ -469,7 +511,7 @@ class FilesMixin(CodeRepoBase):
         retires, which can be `head`, so every tombstone after the head counts, until a
         repair at that head records that it finished after it, for its path. A heal or a
         `--paths-file` repair that ran to its end with no failed file writes one
-        `repair_done:<path>` row per path it reached, with the head as its value (the
+        `loom.code_repair_done` row per path it reached, with the head as its `head` (the
         `name_table` row an aborted repair also writes is not read): a tombstone is settled
         when its own path has such a row for the head, written after the tombstone, so a
         repair of `src/b.py` leaves a tombstone of `src/a.py` counted and a repair of any
@@ -498,6 +540,8 @@ class FilesMixin(CodeRepoBase):
         and the newest settling reconcile's, then one count over the three tables, each
         joining the per-path repair rows read under `prefix` once on the row's path, so the
         work grows with the rows and the evidence together and not with their product.
+        The repair rows are a table of their own, which a build before this one never reads,
+        so none of them shows in its `code.index_status`.
         `code_files` and
         `code_chunks` are ranges of their keys. `code_symbols` is ordered (org, namespace,
         tier, qualified_name, symbol_id), so the prefix does not narrow it: the count scans
@@ -536,12 +580,11 @@ class FilesMixin(CodeRepoBase):
         row = await self._ch.query_one(
             f"""
             WITH done AS (
-              SELECT substring(state_key, length({{done_prefix:String}}) + 1) AS p,
-                     version AS s
-              FROM loom.code_index_state FINAL
+              SELECT path AS p, version AS s
+              FROM loom.code_repair_done FINAL
               WHERE org = {{org:String}} AND namespace = {{ns:String}}
-                AND startsWith(state_key, {{done_scope:String}})
-                AND state_value = {{head:String}})
+                AND startsWith(path, {{prefix:String}})
+                AND head = {{head:String}})
             SELECT
               (SELECT count() FROM loom.code_files AS t {join}
                WHERE t.org = {{org:String}} AND t.namespace = {{ns:String}}
@@ -566,8 +609,6 @@ class FilesMixin(CodeRepoBase):
                 "head": head,
                 "v": int((marks or {}).get("v") or 0),
                 "r": int((marks or {}).get("r") or 0),
-                "done_prefix": REPAIR_DONE_PREFIX,
-                "done_scope": REPAIR_DONE_PREFIX + prefix,
             },
         )
         return bool(row and int(row["n"] or 0))

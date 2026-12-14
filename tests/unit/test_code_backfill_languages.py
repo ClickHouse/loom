@@ -150,9 +150,8 @@ def test_the_run_is_a_repair_with_the_edge_pass_over_its_files(
     assert _backfill(languages=("csharp",)) == 0
     assert plan["batches"] == ["src/Billing/Invoice.cs"]  # one batch of both files
     assert edge_passes == [["src/Billing/Invoice.cs", "src/Billing/Tax.CS"]]
-    # the watermark, the cursor and the owed edge pass are untouched, nothing is retired;
-    # the only rows written are the run's `repair_done:<path>` rows
-    assert set(store.state) <= {f"repair_done:{p}" for p in edge_passes[0]} and retired == []
+    # the watermark, the cursor and the owed edge pass are untouched, nothing is retired
+    assert store.state == {} and retired == []
     assert "repair complete at" in capsys.readouterr().out
 
 
@@ -162,4 +161,4 @@ def test_the_edge_pass_of_the_run_can_be_declined(
     store, plan, edge_passes, _retired = _languages_run(monkeypatch, tmp_path)
     assert _backfill(languages=("kotlin",), no_edges_second_pass=True) == 0
     assert plan["batches"] == ["app/build.gradle.kts"] and edge_passes == []
-    assert set(store.state) <= {"repair_done:app/build.gradle.kts", "repair_done:app/Main.kt"}
+    assert store.state == {}
