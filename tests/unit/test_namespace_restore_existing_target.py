@@ -712,11 +712,12 @@ async def test_a_restore_refusal_carries_the_hash_of_a_high_row(wire, monkeypatc
 
 
 def _rollout_restore(
-    wire: Any, monkeypatch: pytest.MonkeyPatch, *, existing: bool
+    wire: Any, monkeypatch: pytest.MonkeyPatch, *, existing: bool, redacted: bool
 ) -> tuple[_CH, NamespaceRestoreInput, list[int], list[dict[str, Any]]]:
     """An administrator's Postgres restore, one memory per batch, of an untimed memory and
-    then one with a recheck time, while a live process runs a build below the recheck
-    migration. Returns the client, the input, the batches committed and the audit rows."""
+    then one with a recheck time (`redacted`: a redacted one), while a live process runs
+    a build below the recheck migration. Returns the client, the input, the batches
+    committed and the audit rows."""
     from server.core import instances, pg
     from server.identity.api.models import _SnapshotMemoryRow
     from server.memory.app import suite_holds
@@ -784,6 +785,7 @@ def _rollout_restore(
             value=json.dumps("checked weekly"),
             recheck_at=datetime(2030, 1, 1),
             recheck_after_seconds=7 * 86_400,
+            redacted_at=datetime(2026, 1, 1) if redacted else None,
         ),
     ]
     inp = _restore_input()
@@ -793,15 +795,18 @@ def _rollout_restore(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("existing", [True, False], ids=["soft-deleted", "fresh"])
+@pytest.mark.parametrize("redacted", [False, True], ids=["timed", "redacted-timed"])
 async def test_a_restore_the_recheck_rollout_refuses_leaves_the_target_as_it_was(
-    wire, monkeypatch, existing: bool
+    wire, monkeypatch, existing: bool, redacted: bool
 ) -> None:
     """Fails when a Postgres restore that the recheck rollout refuses with a 503 first
     creates or reactivates its target, writes the caller's admin grant, commits a batch
     of the payload or records itself as done: the same snapshot restores whole later."""
     from server.core.errors import OverloadedError
 
-    ch, inp, committed, audited = _rollout_restore(wire, monkeypatch, existing=existing)
+    ch, inp, committed, audited = _rollout_restore(
+        wire, monkeypatch, existing=existing, redacted=redacted
+    )
 
     with pytest.raises(OverloadedError) as refused:
         await namespace_snapshot.handle_namespace_restore(inp)

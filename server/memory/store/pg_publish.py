@@ -113,10 +113,10 @@ _recheck_kept_everywhere = False
 
 
 def _holds_recheck_time(row: Mapping[str, Any], *, carried: bool) -> bool:
-    """Whether a row holds a recheck time and content an older build would keep serving: a
-    delete and a redaction never wait. A redaction of a row this deployment wrote holds
-    no time while an older build serves, since its writes waited; a `carried` row (a
-    restore's or an import's) may, and its head would keep it, so it waits."""
+    """Whether a row holds a recheck time an older build would drop or fail to publish. A
+    delete never waits, and nor does a redaction this deployment writes, since on a
+    rollout its heads hold no time. A `carried` redacted row (a restore's or an
+    import's) may hold one, so it waits."""
     timed = row.get("recheck_at") is not None or bool(row.get("recheck_after_seconds"))
     removed = row.get("tombstoned_at") is not None or (
         row.get("redacted_at") is not None and not carried
