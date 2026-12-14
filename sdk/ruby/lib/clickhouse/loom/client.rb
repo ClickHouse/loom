@@ -279,7 +279,7 @@ module ClickHouse
           state[:sent] += 1
           response = attempt(op, spec, body, headers, policy, state)
           next if response.nil?
-          # Here and not in the attempt's rescue: no error is current while the store runs.
+          # Here and not in the attempt's rescue: the error rescued there is not current while the store runs.
           refuse_answer if response.equal?(UNCHECKED)
 
           # Before the answer is decoded, kept as a refusal or put in an error.
@@ -322,8 +322,8 @@ module ClickHouse
         rescue StandardError
           nil
         end
-        # After the rescue: no error is current while the store runs, and a mark the store
-        # did not confirm is not tried twice.
+        # After the rescue: the error rescued there is not current while the store runs, and
+        # a mark the store did not confirm is not tried twice.
         refuse_answer if marked.nil?
         @protection.mark! if marked
       end
