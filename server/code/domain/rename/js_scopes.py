@@ -361,9 +361,10 @@ def scope_info(node: Any, source: bytes) -> ScopeInfo:
     if t in _OBJECTS:
         return ScopeInfo("object", owner=_object_name(node))
     if t in _NAMESPACES:
+        # `namespace A.B {}` is owned by its dotted name, as the index names its members
         name = node.child_by_field_name("name")
-        owner = name if name is not None and name.type == "identifier" else None
-        return ScopeInfo("block", owner=owner, dynamic=_augments(node))
+        named = name is not None and name.type in ("identifier", "nested_identifier")
+        return ScopeInfo("block", owner=name if named else None, dynamic=_augments(node))
     assert kind is not None
     return ScopeInfo(kind, dynamic=_augments(node))
 

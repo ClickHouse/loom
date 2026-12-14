@@ -636,7 +636,8 @@ def test_an_enum_body_read_of_a_member_of_the_enum_is_the_agents() -> None:
     assert _plan(files, nested, "Grant") == {("src/a.ts", 2): "edit", ("src/a.ts", 3): "edit"}
 
 
-def test_a_namespace_body_read_of_a_name_another_body_binds_is_the_agents() -> None:
+@pytest.mark.parametrize("ns", ["N", "A.B"])
+def test_a_namespace_body_read_of_a_name_another_body_binds_is_the_agents(ns: str) -> None:
     """TypeScript merges the bodies of `namespace N`, so `Foo` in the second reads the
     first's `N.Foo`, not the import its own scopes resolve it to: that read is
     `rebound_name`, and its file keeps none of its edits."""
@@ -644,8 +645,8 @@ def test_a_namespace_body_read_of_a_name_another_body_binds_is_the_agents() -> N
     files = {
         "src/models.ts": "export function Foo() {}\n",
         "src/use.ts": (
-            'import { Foo } from "./models";\nnamespace N { export const Foo = 1; }\n'
-            "namespace N { export const handlers = [Foo]; }\nFoo();\n"
+            f'import {{ Foo }} from "./models";\nnamespace {ns} {{ export const Foo = 1; }}\n'
+            f"namespace {ns} {{ export const handlers = [Foo]; }}\nFoo();\n"
         ),
     }
     assert _plan(files, foo) == {
@@ -654,6 +655,20 @@ def test_a_namespace_body_read_of_a_name_another_body_binds_is_the_agents() -> N
         ("src/use.ts", 3): "rebound_name",
         ("src/use.ts", 4): "file_not_edited",
     }
+
+
+def test_a_namespace_member_of_the_name_declares_no_module_target() -> None:
+    """A namespace's member, under a plain or a dotted name, is read through the
+    namespace: it is another binding than a module-scope definition of its name."""
+    files = {
+        "src/models.ts": (
+            "export function Foo() {}\nnamespace A.B { export function Foo() {} }\n"
+            "namespace N { export function Foo() {} }\n"
+        )
+    }
+    foo = Def("src.models::Foo", "Foo", "function", "src/models.ts", 1, 1, ("f",))
+    assert _plan(files, foo) == {("src/models.ts", 1): "edit"}
+    assert _occs("namespace A.B { export function Foo() {} }\n")[0][2] == "block:A.B"
 
 
 def test_a_definition_its_module_does_not_export_is_renamed_in_its_file_alone() -> None:
