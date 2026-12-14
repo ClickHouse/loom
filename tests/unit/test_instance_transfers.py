@@ -63,6 +63,7 @@ from server.identity.store import instance_transfers as store
 from server.observability.event_args import bounded_error
 from server.operations.base import Role
 from server.settings import settings
+from tests.unit.ch_fake import RecordingCH
 from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 from tests.unit.principals import acting_as, principal
 
@@ -1981,14 +1982,17 @@ async def test_a_clickhouse_only_deployment_sends_transfers_no_postgres_statemen
 async def test_a_clickhouse_only_boot_carries_no_transfer_and_sends_no_statement(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The ledger stays the transfers' store: the boot neither reads it nor opens Postgres."""
+    """The ledger stays the transfers' store: the boot sends ClickHouse nothing, through the
+    client it was given or the default one, and opens no Postgres session."""
     from server.core import pg
     from server.identity.app import transfers_boot
 
     def refused(*_: Any, **__: Any) -> Any:
-        raise AssertionError("a ClickHouse-only boot carried transfers")
+        raise AssertionError("a ClickHouse-only boot sent a Postgres statement")
 
-    monkeypatch.setattr(pg, "migration_session", refused)
-    monkeypatch.setattr(store, "page", refused)
+    for name in ("migration_session", "fetch", "fetchrow", "fetchval", "execute", "transaction"):
+        monkeypatch.setattr(pg, name, refused)
+    ch = RecordingCH().install(monkeypatch)
     assert not pg.enabled()
-    assert await transfers_boot.carry_at_boot() == 0
+    assert await transfers_boot.carry_at_boot(ch) == 0
+    assert ch.calls == []

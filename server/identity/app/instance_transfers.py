@@ -2,9 +2,8 @@
 `instance_transfers` worker runs (`server.cli.instance_jobs`), and move a stored bundle's
 parts in and out. Only a token that wields `platform_admin` reaches them, with auth on: a
 bundle holds whole orgs. Under the Postgres authority a transfer is a job
-(`server.identity.store.pg_transfers`), and the ledger is read only by the boot that
-carries into jobs what a ClickHouse-only build left there
-(`server.identity.app.transfers_boot`)."""
+(`server.identity.store.pg_transfers`) and no handler reads the ledger: the boot carries
+into jobs what a ClickHouse-only build left there (`server.identity.app.transfers_boot`)."""
 
 from __future__ import annotations
 

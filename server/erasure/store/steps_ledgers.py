@@ -242,12 +242,14 @@ async def drop_instance_transfers(
     the statements name the transfers read here as parameters (a mutation with a subquery
     is refused on a replicated table), so a transfer named after the read keeps its org
     row and fails the census. Every read is sequential: the rows were written on any
-    replica. Under the Postgres authority, where a transfer is a job and the ledger is not
-    read, the job is cancelled first, its token raised so its run writes nothing more, and
-    the step waits out that run's lease before it deletes the parts, then deletes the job
-    in place of the ledger's rows. Returns the org rows deleted."""
+    replica. Under the Postgres authority, where a transfer is a job, the job is cancelled
+    first, its token raised so its run writes nothing more, and the step waits out that
+    run's lease before it deletes the parts, then deletes the job in place of the ledger's
+    rows; it refuses while the ledger still holds one of the transfers, which only a boot
+    carries into a job. Returns the org rows deleted."""
     del scope  # a bundle is dropped whole
     ch = ch or _default_client()
+    is_pg = pg.enabled()
     total = 0
     with sequential_reads():
         found = await ch.query_all(
@@ -255,10 +257,11 @@ async def drop_instance_transfers(
             params={"org": org},
         )
         for ids in chunks(sorted(str(r["transfer_id"]) for r in found)):
-            params = {"ids": ids, "deleted": DELETED_VERSION}
+            params = {"ids": ids}
             named = "transfer_id IN {ids:Array(String)}"
-            job_ids = [UUID(t) for t in ids] if pg.enabled() else []
-            if job_ids:
+            job_ids = [UUID(t) for t in ids] if is_pg else []
+            if is_pg:
+                await _require_carried(ids, ch)
                 await pg.wait_out(
                     await jobs.fence_ids(transfer_jobs.ORG, transfer_jobs.KIND, job_ids)
                 )
@@ -271,10 +274,10 @@ async def drop_instance_transfers(
                 final=False,
                 ch=ch,
             )
-            if job_ids:
+            if is_pg:
                 await jobs.delete_ids(transfer_jobs.ORG, transfer_jobs.KIND, job_ids)
             else:
-                await _end_ledger_transfers(params, ch)
+                await _end_ledger_transfers(ids, ch)
             total += await delete_scoped(
                 "loom.instance_transfer_orgs",
                 org=org,
@@ -285,9 +288,27 @@ async def drop_instance_transfers(
     return total
 
 
-async def _end_ledger_transfers(params: dict[str, Any], ch: _CHClient) -> None:
-    """Leave each transfer of `params["ids"]` deleted in the ledger, at the version no later
-    write replaces, with no map, result, error or older version."""
+async def _require_carried(ids: list[str], ch: _CHClient) -> None:
+    """Refuse while the ledger holds one of the transfers `ids`. Under the Postgres
+    authority only a boot carries a ledger transfer into a job, and an erasure run before
+    it (a CLI command in the upgrade's stop) finds no job to delete: the boot would carry
+    the transfer's map and result into a job no org row finds."""
+    left = await ch.query_one(
+        "SELECT count(DISTINCT id) AS n FROM loom.instance_transfers "
+        "WHERE id IN {ids:Array(String)}",
+        params={"ids": ids},
+    )
+    if left and left["n"]:
+        raise BackendUnavailableError(
+            f"{left['n']} instance transfers are in the ledger until a server boots and "
+            "carries them into jobs; retry erasure after that"
+        )
+
+
+async def _end_ledger_transfers(ids: list[str], ch: _CHClient) -> None:
+    """Leave each transfer of `ids` deleted in the ledger, at the version no later write
+    replaces, with no map, result, error or older version."""
+    params = {"ids": ids, "deleted": DELETED_VERSION}
     await ch.execute(
         "INSERT INTO loom.instance_transfers SELECT * REPLACE ("
         "{deleted:UInt64} AS version, 'deleted' AS status, '' AS map_yaml, "

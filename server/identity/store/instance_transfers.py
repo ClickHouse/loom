@@ -2,8 +2,8 @@
 one row per transfer version read with FINAL; the bytes of a stored bundle,
 `loom.instance_transfer_parts`; and `loom.instance_transfer_orgs`, the orgs each
 transfer's bundle, map or plan names, which an erasure of an org reads to drop it. Under
-the Postgres authority a transfer is a job (`pg_transfers`) and only a boot reads the
-ledger, to carry what a ClickHouse-only build left there (`page`, `drop_transfers`)."""
+the Postgres authority a transfer is a job (`pg_transfers`), and a boot carries into jobs
+what a ClickHouse-only build left in the ledger (`page`, `drop_transfers`)."""
 
 from __future__ import annotations
 

@@ -94,10 +94,10 @@ _CARRY = """
 INSERT INTO loom.jobs (org, id, kind, state, lease_until, payload, last_error, created_at,
     updated_at, finished_at)
 SELECT $1, t.id, $2, t.state, t.due, t.payload::jsonb, t.error, t.created_at, t.updated_at,
-    CASE WHEN t.state IN ('done', 'failed', 'cancelled') THEN t.updated_at END
+    t.finished_at
 FROM unnest($3::uuid[], $4::text[], $5::timestamptz[], $6::text[], $7::text[],
-    $8::timestamptz[], $9::timestamptz[])
-    AS t(id, state, due, payload, error, created_at, updated_at)
+    $8::timestamptz[], $9::timestamptz[], $10::timestamptz[])
+    AS t(id, state, due, payload, error, created_at, updated_at, finished_at)
 ON CONFLICT (org, id) DO NOTHING
 RETURNING id
 """
@@ -107,11 +107,15 @@ class TransferRunning(Exception):
     """A run holds the transfer under a lease that has not passed."""
 
 
+def _utc(value: datetime) -> datetime:
+    return to_naive_utc(value).replace(tzinfo=UTC)
+
+
 def _storable(value: Any) -> Any:
     """`value` as a payload holds it: a time as UTC ISO text, and text with `?` for a NUL
     or what UTF-8 cannot encode, which jsonb refuses."""
     if isinstance(value, datetime):
-        return to_naive_utc(value).replace(tzinfo=UTC).isoformat()
+        return _utc(value).isoformat()
     if isinstance(value, str):
         return value.replace("\x00", "?")
     if isinstance(value, list):
@@ -156,10 +160,6 @@ async def add(row: Mapping[str, Any], *, delay_s: float = 0) -> dict[str, Any]:
     return _row(job_id, held)
 
 
-def _utc(value: datetime) -> datetime:
-    return to_naive_utc(value).replace(tzinfo=UTC)
-
-
 def _due(row: Mapping[str, Any]) -> datetime:
     """When a carried transfer's job falls due: an open one in the order it was queued, a
     receiving upload once it took no part for `UPLOAD_IDLE`; a finished one's lease ended
@@ -179,19 +179,26 @@ async def lock_carry(conn: Any) -> None:
 
 async def carry(conn: Any, rows: Sequence[Mapping[str, Any]]) -> int:
     """A job of each ledger transfer in `rows` (its latest version) under its id, unless a
-    job of that id exists; how many were inserted."""
+    job of that id exists; how many were inserted. A finished one ended when its row was
+    last written."""
     held = [payload(r) for r in rows]
+    states = [_CARRIED_STATES[r["status"]] for r in rows]
+    finished = [
+        _utc(r["updated_at"]) if state in jobs.FINISHED else None
+        for r, state in zip(rows, states, strict=True)
+    ]
     inserted = await conn.fetch(
         _CARRY,
         ORG,
         KIND,
         [UUID(r["id"]) for r in rows],
-        [_CARRIED_STATES[r["status"]] for r in rows],
+        states,
         [_due(r) for r in rows],
         [json.dumps(h) for h in held],
         [h["error"] for h in held],
         [_utc(r["created_at"]) for r in rows],
         [_utc(r["updated_at"]) for r in rows],
+        finished,
     )
     return len(inserted)
 

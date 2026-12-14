@@ -291,7 +291,7 @@ async def test_a_boot_under_the_postgres_authority_carries_the_ledger_into_jobs(
     ids = [first["id"], receiving["id"]]
     left = {t: await store.get(t) for t in ids}
     # The whole ledger is carried, rows other tests left included.
-    assert await transfers_boot.carry_at_boot() >= 2
+    assert await transfers_boot.carry_at_boot(ch) >= 2
     assert await _versions(ch, ids) == {}
     for t, row in left.items():
         assert row is not None

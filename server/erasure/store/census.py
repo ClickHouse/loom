@@ -906,7 +906,8 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # org, left `deleted` with no map, plan or result: found through the counted rows that
     # name its orgs, before those are deleted. Under the Postgres authority, where every
     # transfer is a job, the step deletes the jobs (`pg:loom.jobs`, kind
-    # `instance_transfer`) in place of ledger rows.
+    # `instance_transfer`) in place of ledger rows, and refuses while the ledger holds one
+    # of the transfers, which no boot has carried into a job yet.
     "instance_transfers.drop": ("loom.instance_transfer_parts", "loom.instance_transfers"),
     # The state of a namespace's document vector index and of its postings: names, a
     # method or state word, counters, version ids and a cursor that is a copy of a

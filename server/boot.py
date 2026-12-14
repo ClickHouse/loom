@@ -438,7 +438,7 @@ async def carry_clickhouse_only_rows(ch: Any) -> None:
     from server.knowledge.app import suites_boot
 
     await suites_boot.copy_at_boot(ch)
-    await transfers_boot.carry_at_boot()
+    await transfers_boot.carry_at_boot(ch)
 
 
 async def open_storage_authority() -> None:

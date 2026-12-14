@@ -380,9 +380,10 @@ them:
   through the index, cancels it (`fence_ids`), waits out its run's lease, deletes the parts
   and then the job (`delete_ids`). A job is kept 30 days past its `expires_at`
   (`sweep_expired`), as the ledger's TTL keeps a row, a day less than the index row that
-  finds it. Nothing reads or writes the ledger but the boot: before a process serves, it
-  carries each transfer a ClickHouse-only build left there into a job of its id, then
-  deletes the transfer's ledger rows (`server/identity/app/transfers_boot.py`).
+  finds it. Nothing writes the ledger but the boot: before a process serves, it carries
+  each transfer a ClickHouse-only build left there into a job of its id, then deletes the
+  transfer's ledger rows (`server/identity/app/transfers_boot.py`). An erasure run before
+  that boot refuses while the ledger holds a transfer it drops.
 
 `memory_code_link_queue` is not merged: in Postgres mode the journal already orders
 every write, so from wave 2 the code-link worker reads `memory_revisions` from its
