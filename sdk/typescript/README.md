@@ -1,6 +1,6 @@
 # @clickhouse/loom — TypeScript SDK
 
-Typed client for [ClickHouse Loom](https://loom.clickhouse.com/docs/), memory for coding agents, linked to your code. The server is self-hosted and stores shared long-term memory, documents and a code index. Every wire operation the server declares is a typed method here; the types are generated from the server's operation registry, so what the deployment serves is what the SDK types.
+Typed client for [ClickHouse Loom](https://loom.clickhouse.com/docs/), memory for coding agents, linked to your code. The server is self-hosted and stores shared memory, a code index, document search, decision records, and run history. Every wire operation the server declares is a typed method here; the types are generated from the server's operation registry, so what the deployment serves is what the SDK types.
 
 ```bash
 npm install @clickhouse/loom

@@ -4,13 +4,25 @@ import { ButtonGroup } from "@clickhouse/click-ui/ButtonGroup";
 import { Link } from "@clickhouse/click-ui/Link";
 import { Table } from "@clickhouse/click-ui/Table";
 import { listCorrections, type CorrectionAsk, type CorrectionRow } from "../../api/corrections";
+import { REPORT_ID_MAX } from "../../api/reports";
 import { NameBadge } from "../../components/AgentBadge";
 import { TableSkeleton } from "../../components/Skeleton";
 import { BusyButton } from "../../components/ui/BusyButton";
+import { Chip } from "../../components/ui/Chip";
 import { ListState } from "../../components/ui/ListState";
 import { ListTime } from "../../components/ui/ListTime";
 import { ListToolbar } from "../../components/ui/ListToolbar";
-import { INTERRUPTED, planWords, resultWords, stateWords, usd } from "../../lib/corrections";
+import {
+  CLOSED,
+  CORRECTIONS_ABSENT,
+  INTERRUPTED,
+  planWords,
+  REMOVE_REPORT_FILTER,
+  reportChip,
+  resultWords,
+  stateWords,
+  usd,
+} from "../../lib/corrections";
 import { errorLine } from "../../lib/errorWords";
 import { useAbortableEffect, useMounted } from "../../lib/hooks";
 import { isOpAbsent } from "../../lib/opAbsent";
@@ -19,7 +31,8 @@ import { setViewParam, urlParam, useIdentity, useStore } from "../../lib/state";
 import { useLastPageFocus } from "../../lib/useLastPageFocus";
 import { useOpReason } from "../../lib/useOpReason";
 import { useRowNav } from "../../lib/useRowNav";
-import { CORRECTIONS_ABSENT, CorrectionDetail } from "./CorrectionDetail";
+import { useUrlParam } from "../../lib/useUrlParam";
+import { CorrectionDetail } from "./CorrectionDetail";
 
 /** The rows of one read. */
 const PAGE = 50;
@@ -34,18 +47,21 @@ const HEADERS = [
   { label: "Cost" },
 ];
 
-/** The two questions a person has, beside the whole list: what waits for a decision, and
- *  what stopped. Each is the filter the server takes for it. */
-type Filter = "all" | "awaiting" | "interrupted";
+/** The three questions a person has, beside the whole list: what waits for a decision, what
+ *  stopped, and what is no longer open. Each is the filter the server takes for it. */
+type Filter = "all" | "awaiting" | "interrupted" | "closed";
 const FILTERS: { value: Filter; label: string }[] = [
   { value: "all", label: "All" },
   { value: "awaiting", label: "Awaiting review" },
   { value: "interrupted", label: INTERRUPTED },
+  { value: "closed", label: CLOSED },
 ];
 const ASK: Record<Filter, CorrectionAsk> = {
   all: {},
   awaiting: { plan_states: ["awaiting_review", "partly_applied"] },
   interrupted: { states: ["open"], interrupted: true },
+  // Every correction that is no longer open, whatever became of its plan.
+  closed: { states: ["closed", "cancelled"] },
 };
 
 const NONE = <span className="text-text-muted">—</span>;
@@ -59,7 +75,9 @@ const NONE = <span className="text-text-muted">—</span>;
  * It reads when the tab opens, for a role that reaches the list, when the filter changes,
  * on Retry and after a cancel, and a page at a time past the first. A later page that
  * fails keeps the rows on hand. The open correction is the address's (`correction`), so a
- * link, a reload and Back reopen it.
+ * link, a reload and Back reopen it. The address also carries the report whose corrections
+ * are listed (`for_report`), which an opened report links to: the server filters by it,
+ * under every preset and on every page.
  */
 export function CorrectionsPanel() {
   const identity = useIdentity();
@@ -67,6 +85,11 @@ export function CorrectionsPanel() {
   const reason = useOpReason("knowledge.corrections.list", identity.namespace);
   const [filter, setFilter] = useState<Filter>("all");
   const [opened, setOpened] = useState(() => urlParam("correction"));
+  // Cut at the op's bound: an address made up by hand names a report that matches nothing,
+  // and is not refused.
+  const forReport = (useUrlParam("for_report") ?? "").trim().slice(0, REPORT_ID_MAX);
+  // Bumped when the panel moves the address without a navigation: it is drawn again from it.
+  const [, setMoves] = useState(0);
   const [rows, setRows] = useState<CorrectionRow[] | null>(null);
   const [cursor, setCursor] = useState("");
   const [error, setError] = useState<unknown>(null);
@@ -89,6 +112,7 @@ export function CorrectionsPanel() {
     fallback: () => null,
   });
   const scope = { org: identity.org, namespace: identity.namespace };
+  const ask: CorrectionAsk = forReport ? { ...ASK[filter], report_id: forReport } : ASK[filter];
 
   // A link, Back and Forward change the address without remounting the panel.
   useEffect(() => {
@@ -107,7 +131,7 @@ export function CorrectionsPanel() {
       setError(null);
       setMoreError(null);
       if (reason) return;
-      listCorrections(scope, { ask: ASK[filter], limit: PAGE, signal })
+      listCorrections(scope, { ask, limit: PAGE, signal })
         .then((page) => {
           if (!live()) return;
           setRows(page.items ?? []);
@@ -115,7 +139,7 @@ export function CorrectionsPanel() {
         })
         .catch((e: unknown) => live() && setError(e));
     },
-    [identity.org, identity.namespace, filter, reload, reason],
+    [identity.org, identity.namespace, filter, forReport, reload, reason],
   );
 
   // The list is back in place of a correction: the focus goes to that correction's row,
@@ -135,7 +159,7 @@ export function CorrectionsPanel() {
     setLoadingMore(true);
     setMoreError(null);
     try {
-      const page = await listCorrections(scope, { ask: ASK[filter], limit: PAGE, cursor });
+      const page = await listCorrections(scope, { ask, limit: PAGE, cursor });
       if (!mounted.current || read !== reads.current) return;
       setRows((held) => [...(held ?? []), ...(page.items ?? [])]);
       setCursor(page.next_cursor ?? "");
@@ -168,6 +192,11 @@ export function CorrectionsPanel() {
       />
     );
 
+  const dropReport = () => {
+    setViewParam("for_report", null);
+    setMoves((n) => n + 1);
+  };
+
   return (
     <div className="space-y-3">
       <ListToolbar label="Correction filters" search={false}>
@@ -177,6 +206,19 @@ export function CorrectionsPanel() {
           selected={filter}
           onClick={(value) => setFilter(FILTERS.find((f) => f.value === value)?.value ?? "all")}
         />
+        {forReport && (
+          <span className="flex max-w-80 shrink-0">
+            <Chip
+              label={reportChip(forReport)}
+              onRemove={() => {
+                dropReport();
+                // The button pressed leaves with its chip.
+                focusViewHeading();
+              }}
+              removeLabel={REMOVE_REPORT_FILTER}
+            />
+          </span>
+        )}
       </ListToolbar>
       {error ? (
         isOpAbsent(error) ? (
@@ -186,7 +228,7 @@ export function CorrectionsPanel() {
         )
       ) : rows === null ? (
         <TableSkeleton label="Loading corrections" />
-      ) : rows.length === 0 && filter === "all" ? (
+      ) : rows.length === 0 && filter === "all" && !forReport ? (
         <ListState
           kind="empty"
           icon="pencil"
@@ -194,7 +236,14 @@ export function CorrectionsPanel() {
           description="A host opens a correction when it investigates doubtful shared knowledge, and records each stage of its work on it."
         />
       ) : rows.length === 0 ? (
-        <ListState kind="filtered" things="corrections" onClear={() => setFilter("all")} />
+        <ListState
+          kind="filtered"
+          things="corrections"
+          onClear={() => {
+            setFilter("all");
+            dropReport();
+          }}
+        />
       ) : (
         <>
           <div ref={nav}>

@@ -15955,6 +15955,19 @@ type RepositoryDocumentsOut struct {
 	AgentNote string `json:"agent_note"`
 }
 
+// Requirement is a model used by Loom operations.
+type Requirement struct {
+	ID   string  `json:"id"`
+	Text *string `json:"text,omitempty"`
+}
+
+// RequirementView is a model used by Loom operations.
+type RequirementView struct {
+	ID      string  `json:"id"`
+	Text    *string `json:"text,omitempty"`
+	Covered *bool   `json:"covered,omitempty"`
+}
+
 // ResourceIdentity is a model used by Loom operations.
 type ResourceIdentity struct {
 	Type string `json:"type"`
@@ -15979,6 +15992,7 @@ type RunBeginInput struct {
 	Metadata        *map[string]json.RawMessage `json:"metadata,omitempty"`
 	BudgetUsd       *float64                    `json:"budget_usd,omitempty"`
 	BudgetSeconds   *int64                      `json:"budget_seconds,omitempty"`
+	Requirements    *[]Requirement              `json:"requirements,omitempty"`
 }
 
 // RunBeginOutput is the response from run.begin.
@@ -16133,6 +16147,7 @@ type RunCompleteInput struct {
 	Metadata          *map[string]json.RawMessage `json:"metadata,omitempty"`
 	Reflection        Optional[RunReflection]     `json:"reflection,omitempty"`
 	Retain            *string                     `json:"retain,omitempty"`
+	Summary           Optional[RunSummary]        `json:"summary,omitempty"`
 }
 
 // RunCompleteOutput is the response from run.complete.
@@ -16168,21 +16183,24 @@ type RunGetInput struct {
 
 // RunGetOutput is the response from run.get.
 type RunGetOutput struct {
-	IgnoredArgs     *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean      *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored        *bool              `json:"mirrored,omitempty"`
-	Degraded        *[]string          `json:"degraded,omitempty"`
-	Found           bool               `json:"found"`
-	Run             Optional[RunRow]   `json:"run,omitempty"`
-	Recalled        *int64             `json:"recalled,omitempty"`
-	RecalledKeys    *[]string          `json:"recalled_keys,omitempty"`
-	MemoriesWritten *[]string          `json:"memories_written,omitempty"`
-	Observations    *int64             `json:"observations,omitempty"`
-	Turns           *int64             `json:"turns,omitempty"`
-	UnpricedTurns   *int64             `json:"unpriced_turns,omitempty"`
-	CostUsd         *float64           `json:"cost_usd,omitempty"`
-	ElapsedSeconds  *int64             `json:"elapsed_seconds,omitempty"`
-	OverBudget      *[]string          `json:"over_budget,omitempty"`
+	IgnoredArgs     *[]string            `json:"ignored_args,omitempty"`
+	DidYouMean      *map[string]string   `json:"did_you_mean,omitempty"`
+	Mirrored        *bool                `json:"mirrored,omitempty"`
+	Degraded        *[]string            `json:"degraded,omitempty"`
+	Found           bool                 `json:"found"`
+	Run             Optional[RunRow]     `json:"run,omitempty"`
+	Recalled        *int64               `json:"recalled,omitempty"`
+	RecalledKeys    *[]string            `json:"recalled_keys,omitempty"`
+	MemoriesWritten *[]string            `json:"memories_written,omitempty"`
+	Observations    *int64               `json:"observations,omitempty"`
+	Turns           *int64               `json:"turns,omitempty"`
+	UnpricedTurns   *int64               `json:"unpriced_turns,omitempty"`
+	CostUsd         *float64             `json:"cost_usd,omitempty"`
+	ElapsedSeconds  *int64               `json:"elapsed_seconds,omitempty"`
+	OverBudget      *[]string            `json:"over_budget,omitempty"`
+	Summary         Optional[RunSummary] `json:"summary,omitempty"`
+	Requirements    *[]RequirementView   `json:"requirements,omitempty"`
+	Decisions       *[]DecisionRow       `json:"decisions,omitempty"`
 }
 
 // RunGradeInput is the request to run.grade.
@@ -16486,6 +16504,12 @@ type RunRow struct {
 	Metadata        *map[string]json.RawMessage `json:"metadata,omitempty"`
 	BudgetUsd       *float64                    `json:"budget_usd,omitempty"`
 	BudgetSeconds   *int64                      `json:"budget_seconds,omitempty"`
+}
+
+// RunSummary is a model used by Loom operations.
+type RunSummary struct {
+	Done    *string   `json:"done,omitempty"`
+	Dropped *[]string `json:"dropped,omitempty"`
 }
 
 // SQLAccessGrant is a model used by Loom operations.

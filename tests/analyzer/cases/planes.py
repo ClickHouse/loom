@@ -1530,6 +1530,18 @@ async def _session_runs(ch: RecordingCH, c: dict[str, Any]) -> None:
     await runs.request_rows(ch, ORG, [NS], 1_700_000_000, 5)
 
 
+async def _run_story_reads(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """The run reads no handler drive here reaches: a run's row with its version (the
+    summary fill of a session brief), the heads of several runs in one read, and the keys
+    of the decisions each of several runs recorded."""
+    from server.memory.store import records
+    from server.tasks.store import runs
+
+    await runs.fetch_run(ch, ORG, NS, "r1", versioned=True)
+    await runs.run_heads(ch, ORG, [(NS, "r1"), ("team", "r2")])
+    await records.decision_keys_for_runs(ORG, NS, ["r1", "r2"], per_run=50, ch=ch)
+
+
 async def _runs_without_passes(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads that leave a curator pass's row out and that no other drive reaches:
     run.list's ungraded page and its count (a filled input takes the first value of
@@ -2765,6 +2777,7 @@ def cases() -> list[Case]:
         )
     )
     out.append(Case("session_runs.ledger", "server.tasks.store.runs", _session_runs, {}))
+    out.append(Case("runs.story_reads", "server.tasks.store.runs", _run_story_reads, {}))
     out.append(
         Case(
             "user_corrections.reads",

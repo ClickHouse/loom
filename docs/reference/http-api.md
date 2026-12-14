@@ -151,7 +151,7 @@ the same routes), and the curated `agent.deployment` methods over them.
 | `POST /v1/admin/tenant_inflight.set` | `platform_admin` | Set or clear an org's own in-flight request cap on every server process. |
 | `POST /v1/admin/tenant_quota.set` | `platform_admin` | Set or clear an org's own limit on what it holds (docs/architecture/org-quotas.md). |
 | `POST /v1/admin/token.mint` | `org_admin` | Mint a Loom JWT. |
-| `GET /v1/admin/workers.status` | `platform_admin` | Snapshot of each background worker's config + most recent run summary. |
+| `GET /v1/admin/workers.status` | `platform_admin` | Each background worker's configuration, state and most recent pass. |
 <!-- prettier-ignore-end -->
 <!-- END GENERATED: admin_routes -->
 

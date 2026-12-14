@@ -53,9 +53,14 @@ For a specific client or framework, [find your integration](features/integration
 
 ## Use cases
 
-See how Loom supports [shared agent memory](use-cases/agent-memory.md),
-[document search with citations](use-cases/document-search.md), and
-[code intelligence](use-cases/code-intelligence.md). Browse the
+See how ClickHouse Loom supports [shared agent memory](use-cases/agent-memory.md),
+[detecting stale memories after code changes](use-cases/memory-linked-to-code.md),
+[internal docs search linked to code](use-cases/document-search.md),
+[a code index](use-cases/code-intelligence.md),
+[recording engineering decisions](use-cases/decisions.md),
+[agent session and run history linked to pull requests](use-cases/runs-and-pr-history.md),
+[team namespaces](use-cases/team-namespaces.md), and
+[a local memory server with no Docker](use-cases/loom-lite.md). Browse the
 [use-case library](use-cases/index.md) or [casos de uso en español](https://loom.clickhouse.com/docs/es/use-cases).
 
 <div class="docs-fragment-anchors" aria-hidden="true">

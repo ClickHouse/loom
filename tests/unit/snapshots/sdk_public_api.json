@@ -4245,7 +4245,8 @@
           "role",
           "metadata",
           "budget_usd",
-          "budget_seconds"
+          "budget_seconds",
+          "requirements"
         ],
         "compare_revisions": [
           "key",
@@ -4271,7 +4272,8 @@
           "metadata",
           "reflection",
           "retain",
-          "used_versions"
+          "used_versions",
+          "summary"
         ],
         "get": [
           "run_id"

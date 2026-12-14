@@ -1,5 +1,6 @@
 // The words for a correction's state, result and plan state: the Review queue's
-// Corrections tab and the worklist card say the same thing in the same words.
+// Corrections tab, the worklist card and the opened report say the same thing in the same
+// words.
 import type { CorrectionRow } from "../api/corrections";
 import { fmtInt } from "./format";
 
@@ -20,6 +21,35 @@ const PLAN: Record<string, string> = {
 
 /** An open correction with no write for longer than its idle limit. */
 export const INTERRUPTED = "Interrupted";
+
+/** What the list, an open correction and a report's section say on a server that does not
+ *  serve corrections. */
+export const CORRECTIONS_ABSENT = "Corrections are not available on this deployment yet.";
+
+/** The preset of the corrections that are no longer open. */
+export const CLOSED = "Closed";
+/** The chip of the report the list is filtered to: the head of its id. */
+export const reportChip = (reportId: string) => `Report ${reportId.slice(0, 12)}`;
+export const REMOVE_REPORT_FILTER = "Remove the report filter";
+
+// The rows of an opened correction's facts.
+export const REASON = "Reason";
+export const CANCELLED_BY = "Cancelled by";
+export const RUN = "Run";
+
+/** What an accept published, for an item that names more than a content hash: a definition
+ *  the shared layer now serves, or the procedure revision that serves the graph. Null for
+ *  an item that names neither. */
+export function publishedWords(outcome: {
+  promoted?: boolean;
+  revision?: number;
+  under_test?: boolean;
+}): string | null {
+  if (outcome.promoted) return "Published and promoted to every reader";
+  const revision = outcome.revision ?? 0;
+  if (revision <= 0) return null;
+  return outcome.under_test ? `Published as revision ${revision}, under test` : `Published as revision ${revision}`;
+}
 
 /** A code in words; one this build does not know, as the server sent it. */
 export const worded = (words: Record<string, string>, code: string) =>
