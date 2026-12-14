@@ -512,7 +512,7 @@
     "integrations/cursor/cursor-session-hook.sh": "5f8cf2787f839b5ebc245cbbfffd63a51dd6d5971d0ae36b8ae9692ae93c6ce0",
     "integrations/generic/ingest.sh": "23b2410ce557114d83598ebd603431bd387f6af0ee9f1a7f4decb347d89b3e12",
     "sdk/python/loom/integrations/agno.py": "74aa83737e754b5fa65cbd568bb4d18abbf401aa21f56ababaa20b1f099fc4cc",
-    "sdk/python/loom/integrations/claude_memory.py": "6dafd27baebdafb6d084ae5b1f8b6a9651ffa5c08623c71a650e7e1b89e7442b",
+    "sdk/python/loom/integrations/claude_memory.py": "034a068ab5d044478b0497678883d657f9563feb1a8d0a8c42ef7b3ae564aa43",
     "sdk/python/loom/integrations/google_adk.py": "176d6f1fa9469f7d4318d42df42a18b4422533aac94447a6246d23dde4e6cf96",
     "sdk/python/loom/integrations/haystack.py": "8ab24c9dfb4220b35c8194605a77368a9b7b8a29d27a0b6b30569668947a31e0",
     "sdk/python/loom/integrations/langgraph.py": "5d68e6ab1645d868477a13b14aa6d734c72f72057464cac9a21aa707add17e7b",
