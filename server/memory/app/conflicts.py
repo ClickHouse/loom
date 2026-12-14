@@ -1371,10 +1371,13 @@ def trim_peers(
 
 def could_be_peer(row: Mapping[str, Any], user_id: str, write_scope: tuple[str, ...]) -> bool:
     """Whether a committed row is a peer `peer_rows` would return for this writer, its
-    type, key and distance aside: live, active or conflicted, of the write's scope key
-    (a row whose tags were not read may be one), and inside the writer's scope or
-    pinned."""
-    if row.get("tombstoned_at") is not None:
+    type, key and distance aside: live, with a search document (`peer_rows` reads
+    memory_embeddings, which a 'high' or redacted row is not in), active or conflicted,
+    of the write's scope key (a row whose tags were not read may be one), and inside the
+    writer's scope or pinned."""
+    from server.memory.store import pg_memory
+
+    if row.get("tombstoned_at") is not None or not pg_memory.embedded(row):
         return False
     if str(row.get("status") or "active") not in ("active", "conflicted"):
         return False

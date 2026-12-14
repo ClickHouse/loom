@@ -8792,9 +8792,9 @@ def _gap_publication(
     vector: Callable[[], list[float]],
 ) -> list[object]:
     """Fakes for an absorb over `gap`: the `unpublished` seqs owe search until the help
-    pass numbered `lands_on_help` (None: never) publishes the ones it is asked for (all
-    when it names none), and ClickHouse holds `vector()` for each key measured. Returns
-    the seqs each help pass was asked for."""
+    pass numbered `lands_on_help` (None: never) publishes the ones it is asked for, and
+    ClickHouse holds `vector()` for each key measured. Returns the seqs each help pass
+    was asked for."""
     from server.memory.app import pg_delivery
     from server.memory.store import embeddings
 
@@ -8809,7 +8809,7 @@ def _gap_publication(
     async def _deliver(org: str, ns: str, seqs: Any = None) -> int:
         helped.append(seqs)
         if len(helped) == lands_on_help:
-            unpublished.difference_update(set(unpublished) if seqs is None else seqs)
+            unpublished.difference_update(seqs)
         return 0
 
     async def _vectors(org: str, ns: str, idents: Any, *, model: str) -> dict[Any, Any]:
@@ -8899,8 +8899,8 @@ async def test_an_absorb_waits_for_every_gap_revision_of_a_key_it_measures(
     key's vector in ClickHouse is the one of the revision it copies. With both in the
     gap, the absorb waits for the earlier one too before it measures the key, so the
     key joins on the vector of the value it holds, not on the one before the gap."""
-    revised = _gap_peer("near", version=2, seq=11)  # a new value, still owed to search
-    unpinned = _gap_peer("near", version=3, memory_id=revised["memory_id"], seq=12)
+    revised = _gap_peer("near", version=2, pinned=1, seq=11)  # a new value, owed to search
+    unpinned = _gap_peer("near", version=3, memory_id=revised["memory_id"], pinned=0, seq=12)
     unpublished = {11}
     before_gap, revised_vector = [0.0, 1.0], [1.0, 0.0]
     helped = _gap_publication(
@@ -8917,6 +8917,37 @@ async def test_an_absorb_waits_for_every_gap_revision_of_a_key_it_measures(
     assert [r["memory_key"] for r in peers] == ["near"]
     assert peers[0]["dist"] == pytest.approx(0.0)
     assert helped == [[11, 12]]
+
+
+@pytest.mark.parametrize(
+    "hidden", [{"sensitivity": "high"}, {"redacted_at": "2026-01-02 03:04:05"}]
+)
+async def test_a_gap_revision_with_no_search_document_is_never_a_peer(
+    monkeypatch: pytest.MonkeyPatch, hidden: dict[str, object]
+) -> None:
+    """A gap revision that relabels its key 'high' or redacts it has no search document,
+    so a fresh check never reads it as a peer: the gap checks clear it inside the
+    transaction, and an absorb neither measures it on the key's vector from before the
+    gap, still in ClickHouse until its retirement is published, nor adds its value to
+    the peers."""
+    near = _gap_peer("near", version=2, seq=12, **hidden)
+    _gap_publication(monkeypatch, [near], set(), lands_on_help=None, vector=lambda: [1.0, 0.0])
+
+    set_check = pg_admission.set_gap_check(
+        memory_type="semantic",
+        memory_key="mine",
+        embedding=[1.0, 0.0],
+        reach=0.3,
+        peer_ids=set(),
+        user_id="-",
+        write_scope=EVERYWHERE_KEY,
+    )
+    entry = pg_admission.BatchEntry("semantic", "mine", [1.0, 0.0], 0.3, EVERYWHERE_KEY)
+    assert set_check([near])
+    assert pg_admission.batch_gap_check([entry], peer_ids=set(), user_id="-")([near])
+    out = await _absorb_gap(time.monotonic() + 2)
+    assert out is not None
+    assert out[1] == []
 
 
 async def test_a_set_commit_hands_its_admission_deadline_to_the_absorb(
