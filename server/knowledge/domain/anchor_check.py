@@ -24,6 +24,7 @@ from server.knowledge.domain.marks import iso, parsed_at
 log = logging.getLogger(__name__)
 
 CURSOR_NS = "code_doc_anchors"  # the state namespace of the anchor worker's cursors
+LINKS_CURSOR = "links"  # the state key of the links leg's cursor, every org's
 CHECKED_MARK = "doc_anchors_checked"  # the state key of the commit a trunk's anchors are checked at
 PASS_KEY = "doc_anchors_pass"  # the state key of a trunk's last pass: value outcome, detail JSON
 # how long the documents clause may hold the gate before it is forced

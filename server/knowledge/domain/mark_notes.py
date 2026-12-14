@@ -143,7 +143,41 @@ TEMPLATES: dict[str, str] = {
     "synth_stale": "[Loom: this section may be stale: {what_changed}, {c}]",
     # the commit is printed only to a caller who reads the mark's repositories
     "synth_stale_unread": "[Loom: this section may be stale: {what_changed}]",
+    "synth_stale_source": "[Loom: this page may be stale: {what_changed}]",
     "cannot_check.code": "Only someone who can read {repos} can check this; ask a steward who can",
+    "cannot_check.source": (
+        "Only someone who can read this page's sources can check this; ask a steward who can"
+    ),
+    # What a page built from other documents is told of a source that changed
+    # (`source_clause`); `display` is the source's address, with its namespace when it is
+    # not the page's, and `more` counts the note's other parts.
+    "source.revised": (
+        "built from {display}, now revision {now}, was {used}[; +{more} more]: check it "
+        "before relying on this page"
+    ),
+    "source.deleted": (
+        "built from {display}, which was deleted[; +{more} more]: check it before relying "
+        "on this page"
+    ),
+    "source.gone": (
+        "a document it was built from is no longer available[; +{more} more]: check before "
+        "relying on this page"
+    ),
+    "source.revised_unread": (
+        "a source you cannot read changed since this page was built[; +{more} more]"
+    ),
+    "source.deleted_unread": "a source you cannot read is no longer available[; +{more} more]",
+    # Several changed: how many, the first in its `source.first.*` words, then the check.
+    "source.several": (
+        "built from {total} documents, {n} changed since: {first}[; +{more} more]; check "
+        "them before relying on this page"
+    ),
+    "source.first.revised": "{display} is now revision {now}, was {used}",
+    "source.first.deleted": "{display} was deleted",
+    "source.first.gone": "one is no longer available",
+    "source.first.revised_unread": "one you cannot read changed",
+    "source.first.deleted_unread": "one you cannot read is no longer available",
+    "source.returned": "{display} is back to the text this page was built from[; +{n} more]",
     # A repository's check state (`check_line`) and its reason (`reason_words`).
     "check.checked": "Loom has checked {repo} up to {c}",
     "check.checked_unread": "Loom has checked {repo}",
@@ -377,6 +411,12 @@ REFUSALS: dict[str, str] = {
         'confirm[{index}]: no single section of {uri} is addressed as "{section}"; use the '
         'heading path joined with " > ".'
     ),
+    # A confirm entry that names more than one of seen_commit, seen_source and mark_id
+    # (422): one form would be applied and the other dropped.
+    "confirm_forms_combined": (
+        "confirm[{index}]: send one of seen_commit, seen_source and mark_id; confirm each "
+        "in an entry of its own."
+    ),
     # A confirm entry without a 7-40 hex `seen_commit` (422).
     "confirm_seen_commit_required": (
         "confirm[{index}]: send seen_commit, the commit you read the change at."
@@ -395,6 +435,30 @@ REFUSALS: dict[str, str] = {
     "download_hidden": (
         "This original holds text hidden from agents; read it with knowledge.get, which "
         "leaves the hidden passages out."
+    ),
+    # A `derived_from` entry naming a source that is missing, unreadable, at a revision
+    # above its live one, the page itself or named twice (422); `{field}` is the entry's
+    # field path. One text for every case.
+    "derived_from_unknown": (
+        "Not written: {field} names no document you can read at that revision."
+    ),
+    # A built-from confirm whose `seen_source` is not the source's live revision (or its
+    # last one, deleted); nothing of the call was written.
+    "confirm_source_moved_on": (
+        "Not confirmed: {uri} is now at revision {revision}. Read that revision first."
+    ),
+    "confirm_source_deleted": (
+        "Not confirmed: {uri} was deleted at revision {revision}; send that revision with "
+        "deleted: true."
+    ),
+    # A built-from confirm entry with a section (422).
+    "confirm_source_section": (
+        'confirm[{index}]: a page\'s built-from mark is document level: send section "".'
+    ),
+    # A `mark_id` confirm of a mark whose open parts still name sources (422).
+    "confirm_mark_names_sources": (
+        "confirm[{index}]: this mark still names sources you can read: confirm each with "
+        "seen_source."
     ),
 }
 
@@ -505,6 +569,21 @@ class ServedClose:
 
 
 @dataclass(frozen=True)
+class ServedSource:
+    """A source a page was built from, as one reader may know of it: unreadable leaves out
+    its namespace, address, title and revisions."""
+
+    readable: bool
+    state: str  # live | revised | deleted | gone | returned
+    namespace: str
+    source_uri: str
+    display: str  # the address, with its namespace when not the page's
+    title: str
+    revision: int
+    revision_now: int
+
+
+@dataclass(frozen=True)
 class ServedPart:
     key: str
     kind: str
@@ -527,6 +606,7 @@ class ServedPart:
     opened_at: datetime
     returned_at: datetime | None
     closed: ServedClose | None
+    source: ServedSource | None = None  # a built-from part's source
 
 
 @dataclass(frozen=True)
@@ -559,6 +639,7 @@ class ServedMark:
     body_label: bool
     # how a closed episode closed; None while open
     closed: ServedClose | None = None
+    sources_total: int = 0  # a built-from mark: the page's live sources
 
     @property
     def open_parts(self) -> list[ServedPart]:
@@ -767,34 +848,82 @@ def _moved_link(p: ServedPart) -> dict[str, Any]:
 
 
 _RANK = code_change.STATE_RANK
+# a built-from mark's lead source: deleted, then revised, then one no longer available
+_SOURCE_LEAD = {"deleted": 0, "revised": 1, "gone": 2}
+
+
+def _source_form(p: ServedPart) -> tuple[str, dict[str, Any]]:
+    """How one changed source of a page is worded, as its reader may know of it: the
+    template's last key segment and its fields."""
+    src = p.source
+    if p.state == "gone" or src is None:
+        return "gone", {}
+    state = "deleted" if p.state == "deleted" else "revised"
+    if not src.readable:
+        return f"{state}_unread", {}
+    return state, {"display": src.display, "now": src.revision_now, "used": src.revision}
+
+
+def source_clause(p: ServedPart, *, more: int = 0) -> str:
+    """What one changed source of a page says; `more` other parts count as `+N more`
+    before its closing check."""
+    form, fields = _source_form(p)
+    return _fill(f"source.{form}", more=more, **fields)
+
+
+def _source_group(src: Sequence[tuple[ServedPart, ServedMark]], later: int) -> str:
+    """The note of a page's changed sources: the one, or how many of how many and the
+    first; `later` parts of later groups count as `+N more`."""
+    if len(src) == 1:
+        return source_clause(src[0][0], more=later)
+    form, fields = _source_form(src[0][0])
+    first = TEMPLATES[f"source.first.{form}"].format(**fields)
+    total = max(src[0][1].sources_total, len(src))
+    return _fill("source.several", total=total, n=len(src), first=first, more=later)
+
+
+def _sources_back(back: Sequence[tuple[ServedPart, ServedMark]]) -> str:
+    """The note of sources back to the text the page was built from: the first its reader
+    can read, the others as `+N more`; '' when they can read none."""
+    shown = [p.source for p, _ in back if p.source is not None and p.source.readable]
+    return _fill("source.returned", display=shown[0].display, n=len(back) - 1) if shown else ""
+
+
+def _source_order(x: tuple[ServedPart, ServedMark]) -> tuple[int, str]:
+    src = x[0].source
+    return (_SOURCE_LEAD[x[0].state], src.display if src else "")
 
 
 def _lead(parts: Sequence[tuple[ServedPart, ServedMark]], fix: str) -> str:
-    """The first non-empty group, in the order code changes, moves, returns; the parts
-    past its first NAMED and every later group's count as `+N more`. A returned part
-    is no alarm: alone it says the code is back."""
+    """The first non-empty group, in the order code changes, changed sources, moves, code
+    returns, source returns; the parts past its first NAMED and every later group's count
+    as `+N more`. A returned part is no alarm: alone it says the code or the source is
+    back."""
     code = sorted(
         (x for x in parts if x[0].state in ("changed", "unresolved", "missing")),
         key=lambda x: -_RANK[x[0].state],
     )
+    src = sorted((x for x in parts if x[0].state in _SOURCE_LEAD), key=_source_order)
     moved = [x for x in parts if x[0].state == "moved" and x[0].place and x[0].was]
-    back = [x for x in parts if x[0].state == "returned"]
-    groups = [g for g in (code, moved, back) if g]
+    returned = [x for x in parts if x[0].state == "returned"]
+    back = [x for x in returned if x[1].cause != "source"]
+    src_back = [x for x in returned if x[1].cause == "source"]
+    groups = [g for g in (code, src, moved, back, src_back) if g]
     if not groups:
         return ""
     lead, later = groups[0], sum(len(g) for g in groups[1:])
     n = max(len(lead) - NAMED, 0) + later
     if lead is code:
         return _code_group(code, n, fix)
+    if lead is src:
+        return _source_group(src, later)
     if lead is moved:
         note = code_change.moved_note([_moved_link(p) for p, _ in moved[:NAMED]])
         return TEMPLATES["hit.moved"].format(moved_note=note + (f"; +{n} more" if n else ""))
-    return _fill(
-        "hit.returned",
-        a1=_anchor(back[0][0]),
-        a2=_anchor(back[1][0]) if len(back) > 1 else "",
-        n=n,
-    )
+    if lead is back:
+        a2 = _anchor(back[1][0]) if len(back) > 1 else ""
+        return _fill("hit.returned", a1=_anchor(back[0][0]), a2=a2, n=n)
+    return _sources_back(src_back)
 
 
 def reason_words(state: str, reason: str) -> str:
@@ -828,6 +957,7 @@ def _clauses(
     if any(not m.change_readable for m in code):
         out.append(TEMPLATES["hit.unreadable"])
     parts = [(p, m) for m in code if m.change_readable for p in m.open_parts]
+    parts += [(p, m) for m in marks if m.cause == "source" for p in m.open_parts]
     lead = _lead(parts, fix_clause(owner, mode, draft_clears=draft_clears))
     if lead:
         out.append(f" ({lead})")
@@ -894,6 +1024,8 @@ def cannot_check_note(mark: ServedMark) -> str:
     as the caller may see it; '' when the caller reads it all."""
     if mark.change_readable:
         return ""
+    if mark.cause == "source":
+        return TEMPLATES["cannot_check.source"]
     unread = {p.repo_id for p in mark.parts if not p.change_readable}
     labels = [
         label for rid, label in zip(mark.repo_ids, mark.repo_labels, strict=True) if rid in unread
@@ -911,7 +1043,14 @@ _FIRST_CLAUSE = {
 def synth_stale_line(mark: ServedMark) -> str:
     """The line a synthesis window carries before a section with a demoting mark: the
     first clause of its note (its worst open code part's, as `_lead` orders them) and the
-    commit that marked it."""
+    commit that marked it; for a page built from other documents, its first changed
+    source."""
+    if mark.cause == "source":
+        changed = sorted(
+            ((p, mark) for p in mark.open_parts if p.state in _SOURCE_LEAD), key=_source_order
+        )
+        what = source_clause(changed[0][0]) if changed else _fill("source.gone", more=0)
+        return TEMPLATES["synth_stale_source"].format(what_changed=what)
     first = max(
         (p for p in mark.open_parts if p.state in _FIRST_CLAUSE),
         key=lambda p: _RANK[p.state],

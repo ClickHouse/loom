@@ -26195,6 +26195,7 @@
         "discover",
         "project",
         "client",
+        "extract",
         "undo",
         "newest",
         "retention_days",
@@ -26406,6 +26407,21 @@
        "type": null,
        "required": false,
        "help": "Only sessions of this client (repeatable): claude-code, codex, gemini, opencode, vscode, copilot-cli, cursor.",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--extract"
+       ],
+       "dest": "extract",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "Also have the server extract memories, stored as imported, from the turns of the Claude Code, Codex and Cursor sessions the import writes, in the windows the coding-agent plugins send; needs a server with LOOM_MEMORY_EXTRACT_DECLARED_SOURCE_CLASS on. A later run does not extract turns it finds stored.",
        "metavar": null
       },
       {

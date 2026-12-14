@@ -2856,13 +2856,17 @@ async def chunk_heads(
     else:
         live = _live_sql(include_tombstoned=False, include_expired=True)
     rows = await pg.fetch(
-        "SELECT h.namespace, h.agent, h.user_id, h.memory_key, "
-        f"{fields_sql('c', ('value',))} AS content, {key_sql('c')} AS content_key, "
-        "c.row->>'memory_type' AS memory_type "
+        "SELECT h.namespace, h.agent, h.user_id, h.memory_key, head.content, "
+        "head.content_key, head.memory_type "
         "FROM unnest($2::text[], $3::text[], $4::text[], $5::text[]) "
         "AS h(namespace, agent, user_id, memory_key) "
-        "JOIN loom.memory_current c ON c.org = $1 AND c.namespace = h.namespace "
-        "AND c.memory_key = h.memory_key AND c.agent = h.agent AND c.user_id = h.user_id" + live,
+        # Each writer's heads by index: a plain join may hash every head of the org.
+        # OFFSET 0 keeps the planner from turning the probe back into that join.
+        f"CROSS JOIN LATERAL (SELECT {fields_sql('c', ('value',))} AS content, "
+        f"{key_sql('c')} AS content_key, c.row->>'memory_type' AS memory_type "
+        "FROM loom.memory_current c WHERE c.org = $1 AND c.namespace = h.namespace "
+        "AND c.memory_key = h.memory_key AND c.agent = h.agent AND c.user_id = h.user_id"
+        f"{live} OFFSET 0) head",
         org,
         *[[i[k] for i in ids] for k in range(4)],
     )
@@ -2894,19 +2898,23 @@ async def live_versions(
         "h.version, h.content_sha256 FROM unnest($2::text[], $3::text[], $4::text[], "
         "$5::text[], $6::text[], $7::text[], $8::bigint[], $9::text[]) AS h(namespace, agent, "
         "user_id, session_id, memory_key, memory_type, version, content_sha256) "
-        "JOIN loom.memory_current c ON c.org = $1 AND c.namespace = h.namespace "
+        # One index probe a document for its head (the six columns are the primary key): a
+        # plain join may hash every head of the org, and LIMIT 1 keeps the planner from
+        # turning the probe back into that join.
+        "CROSS JOIN LATERAL (SELECT 1 FROM loom.memory_current c "
+        "WHERE c.org = $1 AND c.namespace = h.namespace "
         "AND c.agent = h.agent AND c.user_id = h.user_id AND c.session_id = h.session_id "
         "AND c.memory_key = h.memory_key"
         f"{_live_sql(include_tombstoned=False, include_expired=False)}{_SERVABLE} "
         "AND (h.memory_type = '' OR c.row->>'memory_type' = h.memory_type) "
         "AND (h.content_sha256 = '' OR c.content_sha256 = h.content_sha256) "
-        "WHERE c.content_sha256 = (SELECT r.content_sha256 "
+        "AND c.content_sha256 = (SELECT r.content_sha256 "
         "  FROM loom.memory_revisions r WHERE r.org = c.org AND r.memory_id = c.memory_id "
         "  AND r.namespace = c.namespace AND r.user_id = c.user_id "
         # The id may sit under another key too (a namespace restored into itself).
         f"  AND {_meta('agent', 'r')} = c.agent AND {_meta('session_id', 'r')} = c.session_id "
         f"  AND {_meta('memory_key', 'r')} = c.memory_key "
-        "  AND r.version <= h.version ORDER BY r.version DESC LIMIT 1)",
+        "  AND r.version <= h.version ORDER BY r.version DESC LIMIT 1) LIMIT 1) head",
         org,
         *[[i[k] for i in ids] for k in range(6)],
         [int(i[6]) for i in ids],

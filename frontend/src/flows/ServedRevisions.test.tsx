@@ -974,7 +974,7 @@ describe("ServedRevisions comparison", () => {
     const row = within(suites).getAllByRole("row")[1];
     expect(within(row).getByRole("link", { name: "finance" })).toHaveAttribute(
       "href",
-      "/admin/suites?namespace=team&suite=finance",
+      "/admin/suites?namespace=team&suite=finance&revision=2",
     );
     expect(
       within(row)

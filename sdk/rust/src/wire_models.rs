@@ -3669,6 +3669,36 @@ pub struct KnowledgeAddOutput {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct DerivedFromIn {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub namespace: Option<Option<String>>,
+    pub source_uri: String,
+    pub revision: Integer,
+}
+impl DerivedFromIn {
+    pub fn new(source_uri: impl Into<String>, revision: impl Into<Integer>) -> Self {
+        Self {
+            namespace: None,
+            source_uri: source_uri.into(),
+            revision: revision.into(),
+        }
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(Some(namespace.into()));
+        self
+    }
+    pub fn namespace_null(mut self) -> Self {
+        self.namespace = Some(None);
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct KnowledgeAddInput {
     #[serde(
         default,
@@ -3762,6 +3792,12 @@ pub struct KnowledgeAddInput {
         deserialize_with = "present_nullable"
     )]
     pub expected_revision: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub derived_from: Option<Option<Vec<DerivedFromIn>>>,
 }
 impl KnowledgeAddInput {
     pub fn new(source_uri: impl Into<String>, content: impl Into<String>) -> Self {
@@ -3783,6 +3819,7 @@ impl KnowledgeAddInput {
             session_id: None,
             source_class: None,
             expected_revision: None,
+            derived_from: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -3863,6 +3900,14 @@ impl KnowledgeAddInput {
     }
     pub fn expected_revision_null(mut self) -> Self {
         self.expected_revision = Some(None);
+        self
+    }
+    pub fn derived_from(mut self, derived_from: Vec<DerivedFromIn>) -> Self {
+        self.derived_from = Some(Some(derived_from));
+        self
+    }
+    pub fn derived_from_null(mut self) -> Self {
+        self.derived_from = Some(None);
         self
     }
     pub async fn send(
@@ -4092,6 +4137,38 @@ pub struct CloseOut {
     pub commit_author: String,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum DerivedFromOutState {
+    #[serde(rename = "live")]
+    Live,
+    #[serde(rename = "revised")]
+    Revised,
+    #[serde(rename = "deleted")]
+    Deleted,
+    #[serde(rename = "gone")]
+    Gone,
+    #[serde(rename = "returned")]
+    Returned,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DerivedFromOut {
+    pub readable: bool,
+    pub state: DerivedFromOutState,
+    #[serde(default = "default_derived_from_out_namespace")]
+    pub namespace: String,
+    #[serde(default = "default_derived_from_out_source_uri")]
+    pub source_uri: String,
+    #[serde(default = "default_derived_from_out_title")]
+    pub title: String,
+    #[serde(default = "default_derived_from_out_revision")]
+    pub revision: Integer,
+    #[serde(default = "default_derived_from_out_revision_now")]
+    pub revision_now: Integer,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct PartOut {
@@ -4127,6 +4204,8 @@ pub struct PartOut {
     pub returned_at: Option<String>,
     #[serde(default = "default_part_out_closed")]
     pub closed: Option<CloseOut>,
+    #[serde(default = "default_part_out_source")]
+    pub source: Option<DerivedFromOut>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -4440,6 +4519,8 @@ pub struct KnowledgeGetOutput {
     pub write_note: Option<String>,
     #[serde(default = "default_knowledge_get_output_stale_sections")]
     pub stale_sections: Option<Vec<MarkOut>>,
+    #[serde(default = "default_knowledge_get_output_derived_from")]
+    pub derived_from: Option<Vec<DerivedFromOut>>,
     #[serde(default = "default_knowledge_get_output_as_recorded")]
     pub as_recorded: KnowledgeGetOutputAsRecorded,
     #[serde(default = "default_knowledge_get_output_passages")]
@@ -4737,6 +4818,8 @@ pub struct KnowledgeSearchHit {
     pub code_moved: Vec<CodeLink>,
     #[serde(default = "default_knowledge_search_hit_stale_anchors")]
     pub stale_anchors: Vec<PartOut>,
+    #[serde(default = "default_knowledge_search_hit_derived_from_changes")]
+    pub derived_from_changes: Vec<DerivedFromOut>,
     #[serde(default = "default_knowledge_search_hit_text_owner")]
     pub text_owner: Option<TextOwner>,
     #[serde(default = "default_knowledge_search_hit_stale_note")]
@@ -31214,6 +31297,8 @@ pub struct KnowledgeBulkAddOutput {
     pub skipped_checks_required: Vec<DocumentChecksHeld>,
     #[serde(default = "default_knowledge_bulk_add_output_outcomes")]
     pub outcomes: Option<Vec<KnowledgeBulkEntryOutcome>>,
+    #[serde(default = "default_knowledge_bulk_add_output_sources_linked")]
+    pub sources_linked: Option<Integer>,
     pub embedding_model: String,
     pub embedding_dim: Integer,
 }
@@ -31265,6 +31350,12 @@ pub struct KnowledgeBulkEntry {
         deserialize_with = "present_nullable"
     )]
     pub expected_revision: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub derived_from: Option<Option<Vec<DerivedFromIn>>>,
 }
 impl KnowledgeBulkEntry {
     pub fn new(content: impl Into<String>, source_uri: impl Into<String>) -> Self {
@@ -31278,6 +31369,7 @@ impl KnowledgeBulkEntry {
             source_link: None,
             source_modified_at: None,
             expected_revision: None,
+            derived_from: None,
         }
     }
     pub fn title(mut self, title: impl Into<String>) -> Self {
@@ -31318,6 +31410,14 @@ impl KnowledgeBulkEntry {
     }
     pub fn expected_revision_null(mut self) -> Self {
         self.expected_revision = Some(None);
+        self
+    }
+    pub fn derived_from(mut self, derived_from: Vec<DerivedFromIn>) -> Self {
+        self.derived_from = Some(Some(derived_from));
+        self
+    }
+    pub fn derived_from_null(mut self) -> Self {
+        self.derived_from = Some(None);
         self
     }
 }
@@ -34757,6 +34857,27 @@ pub struct DocumentRevision {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub enum DerivedIntoOutState {
+    #[serde(rename = "live")]
+    Live,
+    #[serde(rename = "revised")]
+    Revised,
+    #[serde(rename = "deleted")]
+    Deleted,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct DerivedIntoOut {
+    pub namespace: String,
+    pub source_uri: String,
+    pub title: String,
+    pub revision: Integer,
+    pub state: DerivedIntoOutState,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub enum AnchorOutChannel {
     #[serde(rename = "frontmatter")]
     Frontmatter,
@@ -34870,6 +34991,12 @@ pub struct InspectDocument {
     pub stale_history: Option<Vec<MarkOut>>,
     #[serde(default = "default_inspect_document_stale_history_more")]
     pub stale_history_more: bool,
+    #[serde(default = "default_inspect_document_derived_from")]
+    pub derived_from: Option<Vec<DerivedFromOut>>,
+    #[serde(default = "default_inspect_document_derived_into")]
+    pub derived_into: Option<Vec<DerivedIntoOut>>,
+    #[serde(default = "default_inspect_document_derived_into_more")]
+    pub derived_into_more: bool,
     #[serde(default = "default_inspect_document_anchors")]
     pub anchors: Option<Vec<AnchorOut>>,
     #[serde(default = "default_inspect_document_marks")]
@@ -43763,6 +43890,10 @@ pub struct ConfirmResultOut {
     pub latest_commit: String,
     #[serde(default = "default_confirm_result_out_state")]
     pub state: String,
+    #[serde(default = "default_confirm_result_out_revision_now")]
+    pub revision_now: Integer,
+    #[serde(default = "default_confirm_result_out_deleted")]
+    pub deleted: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -43801,6 +43932,47 @@ pub struct KnowledgeUpdateMetadataOutput {
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
+pub struct SeenSource {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub namespace: Option<Option<String>>,
+    pub source_uri: String,
+    pub revision: Integer,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub deleted: Option<bool>,
+}
+impl SeenSource {
+    pub fn new(source_uri: impl Into<String>, revision: impl Into<Integer>) -> Self {
+        Self {
+            namespace: None,
+            source_uri: source_uri.into(),
+            revision: revision.into(),
+            deleted: None,
+        }
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(Some(namespace.into()));
+        self
+    }
+    pub fn namespace_null(mut self) -> Self {
+        self.namespace = Some(None);
+        self
+    }
+    pub fn deleted(mut self, deleted: bool) -> Self {
+        self.deleted = Some(deleted);
+        self
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
 pub struct ConfirmIn {
     pub section: String,
     #[serde(
@@ -43809,16 +43981,42 @@ pub struct ConfirmIn {
         deserialize_with = "present_value"
     )]
     pub seen_commit: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub seen_source: Option<Option<SeenSource>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub mark_id: Option<String>,
 }
 impl ConfirmIn {
     pub fn new(section: impl Into<String>) -> Self {
         Self {
             section: section.into(),
             seen_commit: None,
+            seen_source: None,
+            mark_id: None,
         }
     }
     pub fn seen_commit(mut self, seen_commit: impl Into<String>) -> Self {
         self.seen_commit = Some(seen_commit.into());
+        self
+    }
+    pub fn seen_source(mut self, seen_source: SeenSource) -> Self {
+        self.seen_source = Some(Some(seen_source));
+        self
+    }
+    pub fn seen_source_null(mut self) -> Self {
+        self.seen_source = Some(None);
+        self
+    }
+    pub fn mark_id(mut self, mark_id: impl Into<String>) -> Self {
+        self.mark_id = Some(mark_id.into());
         self
     }
 }
@@ -44154,6 +44352,12 @@ pub struct KnowledgeUpsertInput {
         deserialize_with = "present_nullable"
     )]
     pub expected_revision: Option<Option<Integer>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub derived_from: Option<Option<Vec<DerivedFromIn>>>,
 }
 impl KnowledgeUpsertInput {
     pub fn new(source_uri: impl Into<String>, content: impl Into<String>) -> Self {
@@ -44175,6 +44379,7 @@ impl KnowledgeUpsertInput {
             session_id: None,
             source_class: None,
             expected_revision: None,
+            derived_from: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -44255,6 +44460,14 @@ impl KnowledgeUpsertInput {
     }
     pub fn expected_revision_null(mut self) -> Self {
         self.expected_revision = Some(None);
+        self
+    }
+    pub fn derived_from(mut self, derived_from: Vec<DerivedFromIn>) -> Self {
+        self.derived_from = Some(Some(derived_from));
+        self
+    }
+    pub fn derived_from_null(mut self) -> Self {
+        self.derived_from = Some(None);
         self
     }
     pub async fn send(
@@ -62037,6 +62250,17 @@ impl Message {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum MemorySetFromMessagesInputSourceClass {
+    #[serde(rename = "derived")]
+    Derived,
+    #[serde(rename = "external")]
+    External,
+    #[serde(rename = "imported")]
+    Imported,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct ChangedFile {
@@ -62130,6 +62354,12 @@ pub struct MemorySetFromMessagesInput {
         deserialize_with = "present_value"
     )]
     pub extra_tags: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub source_class: Option<Option<MemorySetFromMessagesInputSourceClass>>,
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
@@ -62264,6 +62494,7 @@ impl MemorySetFromMessagesInput {
             run_id: None,
             messages,
             extra_tags: None,
+            source_class: None,
             session_values: None,
             changed_files: None,
             count_user_corrections: None,
@@ -62312,6 +62543,14 @@ impl MemorySetFromMessagesInput {
     }
     pub fn extra_tags(mut self, extra_tags: impl IntoIterator<Item = impl Into<String>>) -> Self {
         self.extra_tags = Some(extra_tags.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn source_class(mut self, source_class: MemorySetFromMessagesInputSourceClass) -> Self {
+        self.source_class = Some(Some(source_class));
+        self
+    }
+    pub fn source_class_null(mut self) -> Self {
+        self.source_class = Some(None);
         self
     }
     pub fn session_values(
@@ -86903,6 +87142,24 @@ fn default_close_out_commit_author() -> String {
 fn default_part_out_closed() -> Option<CloseOut> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_derived_from_out_namespace() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_derived_from_out_source_uri() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_derived_from_out_title() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_derived_from_out_revision() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_derived_from_out_revision_now() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_part_out_source() -> Option<DerivedFromOut> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_mark_out_parts() -> Vec<PartOut> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -86922,6 +87179,9 @@ fn default_mark_out_closed() -> Option<CloseOut> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_get_output_stale_sections() -> Option<Vec<MarkOut>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_knowledge_get_output_derived_from() -> Option<Vec<DerivedFromOut>> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_knowledge_get_output_as_recorded() -> KnowledgeGetOutputAsRecorded {
@@ -87120,6 +87380,9 @@ fn default_knowledge_search_hit_code_moved() -> Vec<CodeLink> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_knowledge_search_hit_stale_anchors() -> Vec<PartOut> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_knowledge_search_hit_derived_from_changes() -> Vec<DerivedFromOut> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_knowledge_search_hit_text_owner() -> Option<TextOwner> {
@@ -91387,6 +91650,9 @@ fn default_knowledge_bulk_entry_outcome_marks_open() -> Vec<MarkRef> {
 fn default_knowledge_bulk_add_output_outcomes() -> Option<Vec<KnowledgeBulkEntryOutcome>> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_knowledge_bulk_add_output_sources_linked() -> Option<Integer> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_citation_answer_reason() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
@@ -92091,6 +92357,15 @@ fn default_inspect_document_stale_history() -> Option<Vec<MarkOut>> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_inspect_document_stale_history_more() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_inspect_document_derived_from() -> Option<Vec<DerivedFromOut>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_inspect_document_derived_into() -> Option<Vec<DerivedIntoOut>> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_inspect_document_derived_into_more() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
 fn default_anchor_out_reason() -> String {
@@ -93498,6 +93773,12 @@ fn default_confirm_result_out_latest_commit() -> String {
 }
 fn default_confirm_result_out_state() -> String {
     serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_confirm_result_out_revision_now() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_confirm_result_out_deleted() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_knowledge_update_metadata_output_confirm_results() -> Vec<ConfirmResultOut> {
     serde_json::from_str("[]").expect("schema default")

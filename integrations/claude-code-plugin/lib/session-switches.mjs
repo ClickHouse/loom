@@ -56,6 +56,33 @@ const CLOSE_SKEW_MS = 120000;
 const NEAR_FORMS = ["offrecord", "offtherecord", "onrecord", "ontherecord", "norecall"];
 const SKILL_BODY_MARKER = "<!-- loom-switch skill body -->";
 const SKILL_ECHO_RE = /<command-name>[^<]*loom-switch<\/command-name>/;
+// The blocks a client writes before, around or in place of a typed prompt, the
+// ones `loom ingest` strips before it reads a switch: the IDE's open file and
+// selection, a system reminder, a local command's output, a shell command typed
+// at the prompt and its output, a notice of an ended background task, subagent
+// or turn, Codex's environment and instructions. The skill's command echo
+// (`<command-name>`, `<command-args>`) is not stripped: SKILL_ECHO_RE reads it.
+const PROMPT_BLOCK_TAGS = [
+  "system-reminder",
+  "environment_context",
+  "local-command-stdout",
+  "local-command-caveat",
+  "user_instructions",
+  "turn_aborted",
+  "ide_opened_file",
+  "ide_selection",
+  "ide_context",
+  "task-notification",
+  "user_shell_command",
+  "subagent_notification",
+  "bash-input",
+  "bash-stdout",
+  "bash-stderr",
+];
+// One such block at the start of a text, and the space after it. A block ends
+// at the first closing tag of its name, even one inside its own content.
+const LEAD_BLOCK_RE = new RegExp(`^<(${PROMPT_BLOCK_TAGS.join("|")})\\b[^>]*>[\\s\\S]*?</\\1>\\s*`, "i");
+const BLOCK_CLOSE_RE = new RegExp(`</(?:${PROMPT_BLOCK_TAGS.join("|")})\\s*>`, "i");
 
 // --- the words the person and the agent read ----------------------------------
 
@@ -431,26 +458,45 @@ export function keptTurns(turns, view) {
   return out;
 }
 
-/** A raw transcript row's user text (Claude Code or Codex shape), or null for another row. */
+/** A text block as typed: without the client blocks that open it. Where one
+ *  of them held a closing tag of such a block in its own content, the strip
+ *  ended there and what is left may be that block's text, such as a file a
+ *  shell command printed: text that still holds such a closing tag reads as
+ *  nothing unless it is an `off-record` line, which only keeps more out. */
+function typedText(block) {
+  let text = block.trim();
+  let stripped = false;
+  for (let m = LEAD_BLOCK_RE.exec(text); m; m = LEAD_BLOCK_RE.exec(text)) {
+    text = text.slice(m[0].length);
+    stripped = true;
+  }
+  if (stripped && BLOCK_CLOSE_RE.test(text) && parseSwitch(text).kind !== "off-record") return "";
+  return text;
+}
+
+/** The text a prompt's switch is read from: a string, or the text blocks
+ *  (`text`, Codex `input_text`) of its content, each without the client
+ *  blocks that open it (`typedText`), joined by newlines. The text after
+ *  them stays as typed, so the rest of a switch matches the key its prompt
+ *  hook stored. */
+export function promptText(content) {
+  let blocks = [];
+  if (typeof content === "string") blocks = [content];
+  else if (Array.isArray(content)) {
+    blocks = content
+      .filter((b) => (b?.type === "text" || b?.type === "input_text") && typeof b.text === "string")
+      .map((b) => b.text);
+  }
+  return blocks.map(typedText).filter(Boolean).join("\n");
+}
+
+/** A raw transcript row's user text (Claude Code or Codex shape, read by
+ *  `promptText`), or null for another row. */
 function userText(o) {
-  if (o?.type === "user" && o.message) {
-    const c = o.message.content;
-    if (typeof c === "string") return c;
-    return Array.isArray(c)
-      ? c
-          .filter((b) => b?.type === "text" && typeof b.text === "string")
-          .map((b) => b.text)
-          .join("\n")
-      : "";
-  }
+  if (o?.type === "user" && o.message) return promptText(o.message.content);
   const p = o?.payload;
-  if (p?.type === "message" && p.role === "user" && Array.isArray(p.content)) {
-    return p.content
-      .filter((b) => b?.type === "input_text" && typeof b.text === "string")
-      .map((b) => b.text)
-      .join("\n");
-  }
-  if (p?.type === "user_message") return String(p.message ?? "");
+  if (p?.type === "message" && p.role === "user" && Array.isArray(p.content)) return promptText(p.content);
+  if (p?.type === "user_message") return promptText(String(p.message ?? ""));
   return null;
 }
 

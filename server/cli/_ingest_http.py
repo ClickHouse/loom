@@ -25,15 +25,31 @@ LEDGER_BUSY_RETRIES: Final = 6
 _LEDGER_RUNS: Final = 200
 # not a setting: grants.list answers at most 500 people a page
 _READERS_PAGE: Final = 500
+# not a setting: conversation.get and conversation.list answer at most 1,000 turns a call
+_THREAD_PAGE: Final = 1000
+# not a setting: 10 million turns at 1,000 a page; a cursor that never ends stops here
+_MAX_THREAD_PAGES: Final = 10_000
+
+
+def _error_body(e: urllib.error.HTTPError) -> bytes:
+    try:
+        return e.read() or b""
+    except OSError:
+        return b""
 
 
 def http_error_line(e: urllib.error.HTTPError) -> str:
     """`error_line` of an urllib HTTPError."""
+    return error_line(e.code, str(e.reason), _error_body(e))
+
+
+def _detail_reason(raw: bytes) -> str:
+    """The `detail.reason` of Loom's error envelope; "" for none."""
     try:
-        raw = e.read() or b""
-    except OSError:
-        raw = b""
-    return error_line(e.code, str(e.reason), raw)
+        detail = json.loads(raw or b"{}").get("detail")
+    except (ValueError, AttributeError):
+        return ""
+    return str(detail.get("reason") or "") if isinstance(detail, dict) else ""
 
 
 @dataclass(frozen=True)
@@ -43,6 +59,7 @@ class OpReply:
     error: str  # "" on 2xx; else the HTTP error line, or the network or no-answer text
     rc: int  # 0 on 2xx; 6 HTTP error or a non-object body; 7 network; 1 no answer
     retry_after_s: float = 2.0  # an HTTP error's Retry-After (absent or unparsable 2.0; at most 30)
+    reason: str = ""  # an HTTP error's `detail.reason`; "" for none
 
 
 def _retry_after(headers: Mapping[str, str] | Message[str, str] | None) -> float:
@@ -82,7 +99,9 @@ def post_op(
         with _open(req, headers, timeout) as resp:
             status, raw = resp.status, resp.read()
     except urllib.error.HTTPError as e:  # before URLError: it is one
-        return OpReply(e.code, {}, http_error_line(e), 6, _retry_after(e.headers))
+        raw = _error_body(e)
+        line = error_line(e.code, str(e.reason), raw)
+        return OpReply(e.code, {}, line, 6, _retry_after(e.headers), _detail_reason(raw))
     except urllib.error.URLError as e:  # before OSError: it is one
         return OpReply(0, {}, f"network error: {e.reason}", 7)
     except OSError as e:  # a read timeout, a dropped connection
@@ -98,22 +117,36 @@ def post_op(
     return OpReply(status, parsed, "", 0)
 
 
-def check_op(base: str, headers: dict[str, str], op: str, purpose: str) -> int:
-    """0 when `ops.capabilities` lists `op`; else the error printed and its exit code
-    (4: the server lacks it)."""
+def capabilities(base: str, headers: dict[str, str]) -> tuple[dict[str, set[str]], OpReply]:
+    """Each op `ops.capabilities` lists, with its request fields, and the reply."""
     r = post_op(base, headers, "ops.capabilities", {}, timeout=15.0)
+    ops = r.body.get("ops")
+    listed = [o for o in ops if isinstance(o, dict)] if isinstance(ops, list) else []
+    fields = {str(o.get("name")): {str(f) for f in o.get("request_fields") or []} for o in listed}
+    return fields, r
+
+
+def checked_ops(
+    base: str, headers: dict[str, str], op: str, purpose: str
+) -> tuple[int, dict[str, set[str]]]:
+    """`check_op`, with the request fields of every op the same read listed."""
+    fields, r = capabilities(base, headers)
     if r.rc:
         print(f"ERROR: could not check server capabilities: {r.error}", file=sys.stderr)
-        return r.rc
-    ops = r.body.get("ops")
-    names = {o.get("name") for o in ops if isinstance(o, dict)} if isinstance(ops, list) else set()
-    if op not in names:
+        return r.rc, {}
+    if op not in fields:
         print(
             f"ERROR: server at {base} does not support {op}; upgrade the server before {purpose}",
             file=sys.stderr,
         )
-        return 4
-    return 0
+        return 4, {}
+    return 0, fields
+
+
+def check_op(base: str, headers: dict[str, str], op: str, purpose: str) -> int:
+    """0 when `ops.capabilities` lists `op`; else the error printed and its exit code
+    (4: the server lacks it)."""
+    return checked_ops(base, headers, op, purpose)[0]
 
 
 def post_turn(
@@ -168,6 +201,39 @@ def post_json_op(
     """Best-effort POST of a read; the decoded object, or None on any failure."""
     r = post_op(base, headers, op_name, body, timeout=15.0)
     return r.body if r.rc == 0 else None
+
+
+@dataclass(frozen=True)
+class ThreadTurns:
+    count: int  # the live turns of the thread the reader reaches
+    ids: frozenset[str]  # their msg ids, when they were read
+
+
+def thread_turns(
+    base: str, headers: dict[str, str], where: dict[str, str], thread_id: str, *, ids: bool
+) -> tuple[ThreadTurns, OpReply]:
+    """The live turns of one thread `where` (org, namespace, agent) names: how many, and
+    with `ids` their msg ids, paged through conversation.list. The reply of the last
+    call says whether every call answered."""
+    body = {**where, "thread_id": thread_id}
+    r = post_op(
+        base,
+        headers,
+        "conversation.get",
+        {**body, "include_messages": ids, "limit": _THREAD_PAGE},
+        timeout=30.0,
+    )
+    count = int(r.body.get("msg_count") or 0)
+    found: set[str] = set()
+    rows, cursor = r.body.get("messages"), r.body.get("next_cursor")
+    for _ in range(_MAX_THREAD_PAGES):
+        found.update(str(m.get("msg_id") or "") for m in rows or [] if isinstance(m, dict))
+        if r.rc or not ids or not cursor:
+            break
+        page = {**body, "limit": _THREAD_PAGE, "cursor": cursor}
+        r = post_op(base, headers, "conversation.list", page, timeout=30.0)
+        rows, cursor = r.body.get("rows"), r.body.get("next_cursor")
+    return ThreadTurns(count, frozenset(found)), r
 
 
 @dataclass(frozen=True)

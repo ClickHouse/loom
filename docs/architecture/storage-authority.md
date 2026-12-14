@@ -1069,7 +1069,9 @@ ClickHouse retrieves and ranks; Postgres says what is current
   writer and the parent key, under any session, still cuts its value into that chunk, as
   this build cuts it (a change of the chunker or of `LOOM_MEMORY_SET_CHUNK_MAX_CHUNKS`
   drops a passage until its key is written again); one whose row the leg did not name
-  is judged by its passage alone. The recent-first and anchor-first tier rows are
+  is judged by its passage alone. Both checks read the heads one asked key at a time by
+  index (`pg_memory.live_versions`, `pg_memory.chunk_heads`), so their cost follows the
+  page, not the org's number of heads. The recent-first and anchor-first tier rows are
   checked the same way, even under an `as_of` replay (they are current reads), and are
   not refilled; a tier does not count again a version the page's check dropped, and
   counts the rows it read, before its window. Promoted rows (`loom.shared`), standalone
