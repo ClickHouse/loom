@@ -1071,6 +1071,8 @@ describe("ProposalsPanel", () => {
       expect(button).toHaveAccessibleDescription(SAME_TEXT);
       await userEvent.click(button);
     }
+    // No reason is typed for a rejection that cannot be sent.
+    expect(within(dialog).getByRole("textbox", { name: "Reason for rejecting" })).toBeDisabled();
     expect(api.decideProposals).not.toHaveBeenCalled();
     await userEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
     // The read of the second row answers its own listed hash, which names it.

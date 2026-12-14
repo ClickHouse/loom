@@ -628,6 +628,7 @@ export function ProposalsPanel() {
   // stays available and the server decides.
   const unmet = review?.row?.content_sha256 === checksRead?.sha ? requiredHold(checksRead?.results ?? null) : null;
   const checksReason = unmet ? `A required suite's checks are not satisfied: ${unmet}` : null;
+  const rejectReason = decideReason ?? sameText;
   const keepReason = acceptReason ?? sameText ?? checksReason;
   const unread = !review?.row || !!review.error;
 
@@ -792,7 +793,7 @@ export function ProposalsPanel() {
             label="Reason for rejecting"
             value={reason}
             onChange={setReason}
-            disabled={busy || decideReason !== null}
+            disabled={busy || rejectReason !== null}
             maxLength={REASON_MAX}
             rows={2}
             aria-describedby={reasonHint}
@@ -805,8 +806,7 @@ export function ProposalsPanel() {
           <Button type="secondary" htmlType="button" disabled={busy} onClick={closeReview}>
             Cancel
           </Button>
-          {/* The request dialog opens over the review, on this one proposal: a row with no
-              checkbox is asked about from here. */}
+          {/* The request dialog opens over the review, on this one proposal. */}
           <Unavailable reason={askReason ?? (review?.proposal.sensitivity === "high" ? SENSITIVE_UNASKED : null)}>
             <Button
               type="secondary"
@@ -817,7 +817,7 @@ export function ProposalsPanel() {
               Get an opinion
             </Button>
           </Unavailable>
-          <Unavailable reason={decideReason ?? sameText}>
+          <Unavailable reason={rejectReason}>
             <Button type="danger" htmlType="button" disabled={busy || unread} onClick={() => void decide("reject")}>
               {words.reject.verb}
             </Button>

@@ -2416,11 +2416,13 @@ and is decided from its own review. Each of several pending proposals under one 
 decided from its own row, in its review or in a batch, and the decision names the row by the
 hash of the text read. When another listed proposal of the key lists that hash, the decision
 would land on that proposal, or on neither: the review offers no decision and says why, and
-an **Accept…** plan leaves the text out. A batch holds one row of a key: while one proposal
-of a key is selected, the checkbox of another proposal of that key is unavailable and says
-why, and the select-all checkbox takes one row of each key. A link that names such a key
-opens none of its proposals and says how many hold it. While rows are selected the toolbar
-holds **Reject…** and **Accept…**, and each opens a plan before anything is sent:
+an **Accept…** plan leaves the text out. The check compares every listed proposal of the
+key, also for a writer, whose decision the server makes among their own session memories
+alone. A batch holds one row of a key: while one proposal of a key is selected, the checkbox
+of another proposal of that key is unavailable and says why, and the select-all checkbox
+takes one row of each key. A link that names such a key opens none of its proposals and says
+how many hold it. While rows are selected the toolbar holds **Reject…** and **Accept…**, and
+each opens a plan before anything is sent:
 
 - **Reject…** lists every selected row's key, proposer and preview, takes one optional reason
   kept on each rejected fact, and rejects the rows as listed. Each row shows the hash its
@@ -2432,8 +2434,9 @@ holds **Reject…** and **Accept…**, and each opens a plan before anything is 
   [proposals](memory/writing.md#proposals)).
 - **Accept…** takes at most 20 rows. Its plan reads each text whole and shows it with format
   and bidirectional control characters drawn as code points (`U+202E`), marks a proposal that
-  lands in Conflicts when accepted, and leaves out, by name, a text it could not read. Each
-  row shows the hash of its read, cut and copied the same way, and a row left out shows none.
+  lands in Conflicts when accepted, and leaves out, by name, a text it could not read or
+  whose hash another listed proposal of its key lists. Each row shows the hash of its read,
+  cut and copied the same way, and a row left out shows none.
   It accepts each text under the hash its row shows.
 
 The button of a plan counts the rows it sends, and sends each key with the hash its row
@@ -2465,8 +2468,7 @@ opinions are asked for in that mode, a request that is already queued or running
 and a busy curator offers **Retry**. The rows stay selected when the dialog closes.
 
 A proposal's review offers **Get an opinion** beside its decisions. It opens the same
-dialog on that one proposal, over the review, which stays open: a row with no checkbox,
-whose key several proposals hold, is asked about from there. It is unavailable, with the
+dialog on that one proposal, over the review, which stays open. It is unavailable, with the
 reason, for a role that cannot file a request and for a sensitive proposal, which is not
 sent to a model.
 

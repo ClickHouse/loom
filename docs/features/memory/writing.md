@@ -827,9 +827,11 @@ the proposal back in the queue, waiting again from that moment.
 A call decides one pending row of a key, and the tab decides each of several pending
 proposals of one key from its own row. When another listed proposal of the key lists the
 hash of the text a review read, the review offers no decision and says why: the decision
-would land on that proposal, or on neither. Accepting a proposal that recorded a
-contradiction while on trial stores it `conflicted`, and it waits on the **Conflicts** tab,
-unless every row it contradicted has been retired since.
+would land on that proposal, or on neither. The check compares every listed proposal of
+the key, also for a writer, whose decision the server makes among their own session
+memories alone. Accepting a proposal that recorded a contradiction while on trial stores it
+`conflicted`, and it waits on the **Conflicts** tab, unless every row it contradicted has
+been retired since.
 An administrator can also tick rows and decide them in one call. **Reject…** takes any
 number of the listed rows: its plan shows each row's key, proposer and preview, takes one
 optional reason for all of them, and sends the hashes the list served. **Accept…** takes
