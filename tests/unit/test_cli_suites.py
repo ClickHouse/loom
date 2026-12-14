@@ -275,6 +275,12 @@ def _written(tmp_path: Path, held: object, name: str = "suite.json") -> str:
     return str(path)
 
 
+def _piped(monkeypatch: pytest.MonkeyPatch, data: bytes) -> None:
+    """Standard input that holds `data`. Its text layer decodes as Latin-1, which takes
+    every byte: a command that reads the text and not the bytes gets no UTF-8."""
+    monkeypatch.setattr("sys.stdin", io.TextIOWrapper(io.BytesIO(data), encoding="latin-1"))
+
+
 def _cells(text: str) -> list[list[str]]:
     """The lines of a listing, each split at two spaces or more."""
     return [re.split(r" {2,}", line.strip()) for line in text.split("\n") if line]
@@ -665,10 +671,16 @@ def test_publish_apply_sends_the_file_as_the_body(
     ]
     # One call and no read: the file's object, nothing added and nothing removed.
     assert server.calls == [(PUBLISH, {**SCOPE, **body})]
-    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(_file(cases=[OLD]))))
+    _piped(monkeypatch, json.dumps(_file(cases=[OLD])).encode())
     code, out, err = _run(capsys, "publish", "-", "--apply")
     assert (code, out, err) == (0, "published finance revision 6: 1 case\n", "")
     assert server.calls[-1] == (PUBLISH, {**SCOPE, **_file(cases=[OLD])})
+    # Standard input is UTF-8 as a file is, whatever the locale's encoding.
+    asked = {**OLD, "prompt": "Is the refund window fourteen days for a €5 order?"}
+    _piped(monkeypatch, json.dumps(_file(cases=[asked]), ensure_ascii=False).encode())
+    code, out, err = _run(capsys, "publish", "-", "--apply")
+    assert (code, out, err) == (0, "published finance revision 6: 1 case\n", "")
+    assert server.calls[-1][1]["cases"][0]["prompt"] == asked["prompt"]
     code, out, _ = _run(capsys, "publish", path, "--apply", "--json")
     assert code == 0 and json.loads(out) == {
         "written": True,
@@ -782,12 +794,16 @@ def test_a_file_that_cannot_be_published_is_a_usage_error(
     code, out, err = _run(capsys, "publish", str(path))
     assert (code, out) == (2, "")
     assert err == f"loom suites publish: {path}: cannot read: No such file or directory\n"
-    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(_file(org="other"))))
+    _piped(monkeypatch, json.dumps(_file(org="other")).encode())
     code, out, err = _run(capsys, "publish", "-", "--apply")
     assert (code, out) == (2, "")
     assert err == (
         'loom suites publish: standard input: names "org": --org and --namespace name them\n'
     )
+    _piped(monkeypatch, b"\xff\xfe{}")
+    code, out, err = _run(capsys, "publish", "-", "--apply")
+    assert (code, out) == (2, "")
+    assert err == "loom suites publish: standard input: is not UTF-8 JSON\n"
     assert server.calls == []
 
 
@@ -1136,7 +1152,7 @@ def test_submit_apply_sends_the_file_and_prints_the_state(
     assert (code, err) == (0, "")
     assert out == "recorded for finance revision 5: failed; 1 passed, 1 failed, 0 unavailable\n"
     assert server.calls == [(SUBMIT, {**SCOPE, **RESULT_FILE})]
-    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(RESULT_FILE)))
+    _piped(monkeypatch, json.dumps(RESULT_FILE).encode())
     code, out, err = _run(capsys, "submit", "-", "--apply", "--json")
     assert (code, err) == (0, "")
     assert json.loads(out) == {"state": "failed", "passed": 1, "failed": 1, "unavailable": 0}

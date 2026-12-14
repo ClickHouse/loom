@@ -374,8 +374,9 @@ def _read_object(path: str) -> dict[str, Any]:
     scope than the one the flags name."""
     shown = _shown_file(path)
     try:
-        text = sys.stdin.read() if path == "-" else Path(path).read_text(encoding="utf-8")
-        held = json.loads(text)
+        # The bytes, not the text: standard input's text is in the locale's encoding.
+        data = sys.stdin.buffer.read() if path == "-" else Path(path).read_bytes()
+        held = json.loads(data.decode("utf-8"))
     except OSError as e:
         raise _Usage(f"{shown}: cannot read: {e.strerror or e}") from e
     except ValueError as e:
