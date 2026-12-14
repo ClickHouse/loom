@@ -1216,8 +1216,12 @@ nothing but its cache rows; the agent applies the diff.
   only the ingest resolved names the one include that ends with the specifier's segments
   past the alias head, when no other specifier of the file may name that include; an npm
   scope reads as an alias head too, so several matches, or one another specifier may
-  name, leave the import unresolved. `export *` and named re-exports join their files
-  to the module set, and `export *` binds no local name in its own file. A namespace
+  name, leave the import unresolved. An include no specifier of the file may name came
+  through an alias whose name does not end like its file
+  (`"@env": ["src/environments/environment.ts"]`), so while the file has one, its
+  non-relative imports that name no include are unresolved, not a package's.
+  `export *` and named re-exports join their files to the module set, and `export *`
+  binds no local name in its own file. A namespace
   import (`import * as m`) is the one binding whose members (`m.Foo`,
   `const { Foo } = m`) the plan renames; a member read through another import of a
   repository module, or past a namespace import's own member (`m.ns.Foo`), may be an
@@ -1228,9 +1232,9 @@ nothing but its cache rows; the agent applies the diff.
   static blocks, and through a receiver whose annotation is the class, or a `const`
   constructed from it: a `let` or `var` may be assigned another object later. A barrel
   whose other `export *` reaches a module of the new name, through the nested barrels
-  the plan reads, is a shadowing conflict; while the index defines the new name in a
-  TypeScript or JavaScript module, so is one that reaches a module the plan could not
-  read or resolve.
+  the plan reads, is a shadowing conflict; while the index defines the new name at
+  module level in a TypeScript, JavaScript or component file (`.vue`, `.svelte`,
+  `.astro`, `.mdx`), so is one that reaches a module the plan could not read or resolve.
 - **Edges check; they do not drive.** For a module-level target, a binding comes from
   scope resolution and the module set; an index edge at the same line that names another
   definition makes the site `ambiguous_binding`. A member target, whose receiver a parse

@@ -229,13 +229,15 @@ def _typescript(
     with the specifier's last one or two segments, after any alias head (`@app/`, `~/`,
     `#`, `$lib/`) and extension are dropped: `@app/models.js` matches `.../models`. An
     npm scope reads as an alias head too (`@tanstack/react-query`), so that include must
-    be one no other specifier the file writes may name (`_claimed`); `includes` holds the
+    be one no other specifier the file writes may name (`_named`); `includes` holds the
     file's direct edges, not a barrel's forwards.
 
     Otherwise a relative or local specifier, or one an include may be, is unbound, and
     any other is a package. An include may be it when several match, when the one that
-    matches is another specifier's, when one ends with its last segment, or when one is
-    under a directory of the workspace package it names."""
+    matches is another specifier's, when one ends with its last segment, when one is
+    under a directory of the workspace package it names, or when no specifier the file
+    writes may name one (`_named`): that include came through an alias whose name does
+    not end like its file (`"@env": ["src/environments/environment.ts"]`)."""
     cands = import_candidates(path, spec)
     hit = next((c for c in cands if c in includes), "")
     if not hit and spec.startswith("."):
@@ -247,7 +249,7 @@ def _typescript(
     tail = _tail(spec)
     stems = [(p, f"/{_stem(p)}") for p in includes]
     found = [p for p, stem in stems if stem.endswith(tail)]
-    if len(found) == 1 and not _claimed(path, found[0], spec, written):
+    if len(found) == 1 and not _named(path, found, [s for s in written if s != spec]):
         return Resolved("path", found[0])
     last = "/" + tail.rpartition("/")[2]
     dirs = tuple(f"{d}/" for d in package_dirs_for(spec))
@@ -255,6 +257,7 @@ def _typescript(
         found
         or spec.startswith(_LOCAL_SPECS)
         or any(stem.endswith(last) or p.startswith(dirs) for p, stem in stems)
+        or len(_named(path, includes, written)) < len(includes)
     )
     return UNBOUND if may else EXTERNAL
 
@@ -267,20 +270,20 @@ def _tail(spec: str) -> str:
     return "/" + "/".join(parts[-2:])
 
 
-def _claimed(path: str, include: str, spec: str, written: Sequence[str]) -> bool:
-    """Whether a specifier `path` writes other than `spec` may name `include`: a candidate
+def _named(path: str, includes: Iterable[str], written: Sequence[str]) -> set[str]:
+    """The `includes` a specifier of `written`, written in `path`, may name: a candidate
     of its ladder, or for a non-relative one, an include its end matches (`_tail`)."""
-    stem = f"/{_stem(include)}"
-    return any(
-        include in import_candidates(path, s) or (not s.startswith(".") and stem.endswith(_tail(s)))
-        for s in written
-        if s != spec
-    )
+    ladder = {c for s in written for c in import_candidates(path, s)}
+    tails = tuple(_tail(s) for s in written if not s.startswith("."))
+    return {p for p in includes if p in ladder or f"/{_stem(p)}".endswith(tails)}
+
+
+_EXTS_LONGEST_FIRST = tuple(sorted(IMPORT_EXTS, key=len, reverse=True))  # `.d.ts` before `.ts`
 
 
 def _stem(path: str) -> str:
     """A TypeScript or JavaScript file's path without its extension or `/index`."""
-    for ext in sorted(IMPORT_EXTS, key=len, reverse=True):  # `.d.ts` before `.ts`
+    for ext in _EXTS_LONGEST_FIRST:
         if path.endswith(ext):
             path = path[: -len(ext)]
             break

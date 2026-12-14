@@ -386,6 +386,10 @@ def test_a_module_target_renames_imports_namespace_members_barrels_and_shorthand
         ("@tanstack/models", "./models", {"src/models.ts"}, "unbound_import"),
         # ... or like a file a barrel the file imports forwards, which no include read holds
         ("models", "./lib", {"src/lib/index.ts"}, ""),
+        # an exact alias whose name does not end like its file, which no specifier names
+        ("@env", "react", {"src/environments/environment.ts"}, "unbound_import"),
+        # a package beside an include another specifier's end names
+        ("@acme/ui", "@app/models", {"src/models.ts"}, ""),
     ],
 )
 def test_an_import_the_ingest_resolved_through_a_path_alias(

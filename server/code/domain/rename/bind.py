@@ -1054,18 +1054,18 @@ def _module_member(f: _File, i: int, o: Occ) -> Verdict:
         return SITE, "unbound_import"
     into = _into(f, receiver_specs(v, o.receiver, f.ff.grammar))
     if not any(into):
-        return (SITE, "unbound_import") if _exported(f, v, o.receiver) else _OTHER
+        return (SITE, "unbound_import") if _may_be_namespace(f, v, o.receiver) else _OTHER
     if not all(into):
         return SITE, "unbound_import"
     return EDIT, f"{f.plan.new}: {o.name}" if o.var >= 0 else f.plan.new
 
 
-def _exported(f: _File, v: Variable, receiver: str) -> bool:
-    """Whether `receiver`, a dotted name from `v`, may be a module through a JavaScript
-    import of `v` that names a repository module's export: an import other than a
-    namespace import (`ns.Foo` after `import { ns } from "./index"`), or a namespace
-    import read past its own name (`m.ns.Foo` after `import * as m from "./index"`). Either
-    may be `export * as ns`, which the set does not follow."""
+def _may_be_namespace(f: _File, v: Variable, receiver: str) -> bool:
+    """Whether `receiver`, a dotted name from `v`, may be an `export * as ns` namespace,
+    which the set does not follow, through a JavaScript import of `v` from a module that
+    may be a repository file: a named or default import (`ns.Foo` after
+    `import { ns } from "./index"`), or a namespace import read past its own name
+    (`m.ns.Foo` after `import * as m from "./index"`)."""
     return (
         f.ff.grammar != "python"
         and DOTTED_NAME.fullmatch(receiver) is not None

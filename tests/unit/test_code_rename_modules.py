@@ -544,8 +544,14 @@ def test_a_typescript_spec_resolves_through_the_files_includes(
         ("@tanstack/react-query", ["../lib/react-query"], {"src/lib/react-query.ts"}, UNBOUND),
         ("@tanstack/react-query", ["@app/lib/react-query"], {"src/lib/react-query.ts"}, UNBOUND),
         # the index read keeps a file's own includes, not what a barrel it imports forwards
-        # (`src/lib/redis.ts` through `./lib`)
-        ("redis", ["./lib"], {"src/lib/index.ts"}, EXTERNAL),
+        # (`src/lib/redis.ts` through `../lib`)
+        ("redis", ["../lib"], {"src/lib/index.ts"}, EXTERNAL),
+        # an include no specifier may name came through an exact alias whose name does not
+        # end like its file, which may be this one; one another's end matches is its own
+        ("@env", [], {"src/environments/environment.ts"}, UNBOUND),
+        ("@acme/shared", [], {"modules/shared/src/index.ts"}, UNBOUND),
+        ("react", ["@env"], {"src/environments/environment.ts"}, UNBOUND),
+        ("react", ["@app/models"], {"src/models.ts"}, EXTERNAL),
         (
             "@app/models",
             ["@app/api/client", "react"],
