@@ -172,6 +172,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from loom.cli_curator import _line, _session, _session_options
+from loom.cli_runs import status_text
 from loom.cli_skill import _text
 from loom.errors import PastTimeNotAnswered
 
@@ -1558,7 +1559,7 @@ def render_served_runs(answer: Mapping[str, Any]) -> str:
     """The runs an item was served to: one line a run, how many more the answer does
     not list, then the coverage sentence."""
     lines = [
-        f"{run['run_id']}  {run.get('status') or ''}  {run.get('started_at') or ''}  "
+        f"{run['run_id']}  {status_text(run)}  {run.get('started_at') or ''}  "
         f"{_line(str(run.get('goal') or ''))}"
         for run in answer.get("runs") or []
     ]

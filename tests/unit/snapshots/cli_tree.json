@@ -27573,6 +27573,30 @@
      ],
      "mutually_exclusive": [],
      "arguments": []
+    },
+    "runs": {
+     "prog": "loom runs",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": false,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": []
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": []
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": []
     }
    },
    "aliases_of": {
@@ -27672,7 +27696,8 @@
     "agent-use": "loom agent-use",
     "suites": "loom suites",
     "definitions": "loom definitions",
-    "learnings": "loom learnings"
+    "learnings": "loom learnings",
+    "runs": "loom runs"
    },
    "choices_help": [
     {
@@ -28159,6 +28184,11 @@
      "dest": "learnings",
      "help": "List the candidates that wait for review in a namespace, read one whole, and accept, reject or rewrite it, a curator's draft by the hash of the text read (`loom learnings --help`).",
      "metavar": "learnings"
+    },
+    {
+     "dest": "runs",
+     "help": "List a namespace's runs, read one with what it was served, grade a closed run and retract a run's memory credit (`loom runs --help`; `loom history run` prints the text a run was served).",
+     "metavar": "runs"
     }
    ]
   }

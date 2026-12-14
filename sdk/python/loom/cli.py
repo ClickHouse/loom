@@ -1,7 +1,7 @@
 """`loom login | logout | whoami | call | token | connect | pointers | curator | skill |
 copy-rule | proposals | history | corrections | reports | worklist | memory | namespace |
-instructions | repo-group | docs | agent-use | suites | definitions | learnings`:
-use the dashboard's API from a terminal or an agent's shell. `python -m loom …` runs it
+instructions | repo-group | docs | agent-use | suites | definitions | learnings |
+runs`: use the dashboard's API from a terminal or an agent's shell. `python -m loom …` runs it
 with only the SDK installed; the server's `loom` command hands these commands to it.
 
 `loom call` reaches the whole API with the stored session (or LOOM_API_KEY):
@@ -100,6 +100,11 @@ two texts read, that two definitions both apply or that they disagree, and
 draft, and `loom learnings accept`, `reject` and `rewrite` decide a pending one, a draft
 by that hash (`loom learnings --help`).
 
+`loom runs list` prints a namespace's runs, `loom runs show` prints one with its
+figures, its grade and, with `--served`, what it was served, `loom runs grade` records
+whether a closed run's result held up, and `loom runs retract-credit` cancels a run's
+memory credit (`loom runs --help`).
+
 An op name is POSTed to /v1/<op> with org and namespace filled in from the
 token (`--org`, `--namespace` override). Its fields are typed from the op table of
 the installed SDK. `name=text` sends a number or a boolean where the field takes
@@ -169,6 +174,7 @@ from loom import (
     cli_proposals,
     cli_repo_groups,
     cli_reports,
+    cli_runs,
     cli_skill,
     cli_suites,
     cli_worklist,
@@ -218,6 +224,7 @@ FAMILIES: tuple[tuple[str, _Family], ...] = (
     ("suites", cli_suites),
     ("definitions", cli_definitions),
     ("learnings", cli_learnings),
+    ("runs", cli_runs),
 )
 
 COMMANDS = (
