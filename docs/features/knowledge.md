@@ -2961,6 +2961,8 @@ they say. Agents never read a marked passage:
 - `GET /v1/knowledge.download` serves anyone but a person the text without it
   (`X-Loom-Hidden-Omitted: <n>`) and refuses them the original file of a document that
   holds hidden text; a hidden slide or sheet refuses no original.
+- The coding plugins' file hook (`memory.for_file`) prints a covering section's text
+  without it.
 
 A hidden PowerPoint slide or Excel sheet is not hidden text: it is served, and a hit or a
 passage from it is labelled (`hidden: "hidden_slide"`, `"hidden_sheet"`; `loom_search`

@@ -1308,14 +1308,16 @@ branch sentence follows the same marks.
 **One section, not the document.** `documents.section_slice` reads
 `substringUTF8(content, start + 1, end - start)` of the live row (the parse offsets count
 code points, as `substringUTF8` does) and the row's `hidden_json`, and under the
-Postgres authority slices the head's text. For a heading whose own body is empty the
-slice runs to the end of its subtree, the subsections that are its text. The slice must
-hash to the row's `section_sha256`; otherwise the document changed between the reads and
-the pointer prints instead. Only then are the passages the original hid removed
-(`hidden_text.served_slice`): the section's hash covers the stored text, theirs included.
-A passage crossing the slice's edge is cut to it, and only the passages wholly inside it
-are verified by their hash. The hook never asks for hidden text. Marker lines are
-blanked, blank runs collapsed and each line indented (`covering_rank.hook_text`).
+Postgres authority slices the head's text. A source copy withheld since the page read it
+(`copy_freshness.hidden`) is not read, and the pointer prints. For a heading whose own
+body is empty the slice runs to the end of its subtree, the subsections that are its
+text. The slice must hash to the row's `section_sha256`; otherwise the document changed
+between the reads and the pointer prints instead. Only then are the passages the
+original hid removed (`hidden_text.served_slice`): the section's hash covers the stored
+text, theirs included. A passage crossing the slice's edge is cut to it, and only the
+passages wholly inside it are verified by their hash. The hook never asks for hidden
+text. Marker lines are blanked, blank runs collapsed and each line indented
+(`covering_rank.hook_text`).
 
 **Budget.** `covering_rank.fit_documents` keeps the marks of a repository document read,
 then the rows, each kind under its header, while the headers and the kept pieces fit
