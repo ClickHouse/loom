@@ -2117,7 +2117,7 @@ _SCOPE = Scope(0, "module", -1, 0, 0, 1, "", -1, "", False, False, (), False)
 _VAR = Variable(0, "Foo", 0, ("const",), (0,), (), "", False, False, False)
 _OCC = Occ(1, 0, 3, "Foo", "decl", 0, 0, "", -1, False, "", "")
 TS_FOO = Def("src.m::Foo", "Foo", "const", "src/m.ts", 1, 1, ("t",))
-NO_MODULES = ModuleSet(*(frozenset(),) * 9, ())
+NO_MODULES = ModuleSet(*(frozenset(),) * 10, ())
 
 
 def _js_sites(
@@ -2159,9 +2159,12 @@ def _js(occs: list[Occ], **kw: Any) -> dict[int, str]:
 def test_javascript_roles() -> None:
     shorthand = replace(_OCC, line=2, role="shorthand")
     commonjs = replace(_OCC, line=3, role="commonjs", var=-1)
+    # an object literal's key may hand out the target's module (a mock factory); an
+    # export's public name is what the module set reads
     key = replace(_OCC, line=4, role="key", var=-1)
-    occs = [_OCC, shorthand, commonjs, key]
-    assert _js(occs) == {1: "edit", 2: "edit", 3: "commonjs_module"}
+    public = replace(_OCC, line=5, role="key", var=-1, spec="export")
+    occs = [_OCC, shorthand, commonjs, key, public]
+    assert _js(occs) == {1: "edit", 2: "edit", 3: "commonjs_module", 4: "unbound_import"}
     assert _js_sites(occs).edits["src/m.ts"][1] == (2, 0, 3, "Foo: Bar")  # the object key stays
 
 

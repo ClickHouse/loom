@@ -98,6 +98,9 @@ class ModuleSet:
     # file the set cannot trace or its stub twin with no declaration (`_traced`), and the
     # files `_pending` loses
     lost: frozenset[str]
+    # the twins of definition files (`_twins`) without declaration tokens of their own,
+    # outside `paths`: each keeps what it declares under the name (`_traced`)
+    lost_twins: frozenset[str]
     # Files to read before the next round, each with the names to read it for besides the
     # set's name and the names its facts already hold: a module a receiver reads an
     # attribute of is read for that attribute and `__getattr__` (`module_attrs`). Until a
@@ -514,7 +517,7 @@ def module_set(
     outside the set, after the imports, and in turn for the ones a module read so
     re-exports (`_pending`): the shadowing check reads whether one of them exports the
     new name (`conflicts._star_walks`)."""
-    defs, untraced = _traced(name, decls, facts, resolve, indexed)
+    defs, untraced, twins = _traced(name, decls, facts, resolve, indexed)
     g = _Growth(set(defs))
     parsed = [(path, ff) for path, ff in sorted(facts.items()) if ff.status == "ok"]
     grown = True
@@ -541,6 +544,7 @@ def module_set(
         unbound_vars=frozenset(unbound),
         unbound_sites=frozenset(sites),
         lost=frozenset(lost),
+        lost_twins=frozenset(twins - g.paths),
         follow=tuple((p, tuple(sorted(names))) for p, names in sorted(reads.follow.items())),
     )
 
@@ -551,22 +555,24 @@ def _traced(
     facts: Mapping[str, FileFacts],
     resolve: Resolver,
     indexed: Set[str],
-) -> tuple[set[str], set[str]]:
-    """(the definition files the set starts from; the files it loses). A definition file
-    is lost when its importers may read another object under the name: its module-scope
-    binding of the name has a token beside the declarations (`Foo = wrap(Foo)`, a
-    try/except fallback import, `del Foo`, a `global Foo` assignment in a function), it
-    has none, or something facts do not read may bind it (`binds_unseen`). A twin of a
-    definition file (`_twins`: a stub, or a JavaScript file's declaration file) is traced
-    only through declaration tokens of its own, which a stub the caller folds into the
-    target holds; without them it is lost, since nothing proves what the twin, or the
-    module it describes, binds under the name. A declaration file is lost with an
-    indexed JavaScript twin it loses: its importers run that file."""
+) -> tuple[set[str], set[str], set[str]]:
+    """(the definition files the set starts from; the files it loses; the twins it
+    loses). A definition file is lost when its importers may read another object under
+    the name: its module-scope binding of the name has a token beside the declarations
+    (`Foo = wrap(Foo)`, a try/except fallback import, `del Foo`, a `global Foo`
+    assignment in a function), it has none, or something facts do not read may bind it
+    (`binds_unseen`). A twin of a definition file (`_twins`: a stub, or a JavaScript
+    file's declaration file) is traced only through declaration tokens of its own, which
+    a stub the caller folds into the target holds; without them it is lost, since nothing
+    proves what the twin, or the module it describes, binds under the name, and what it
+    declares under the name keeps it. A declaration file is lost with an indexed
+    JavaScript twin it loses: its importers run that file."""
     tokens: dict[str, set[int]] = {}
     for path, i in decls:
         tokens.setdefault(path, set()).add(i)
     defs: set[str] = set()
-    lost = {t for d in tokens for t in _twins(d) if t not in tokens}
+    twins = {t for d in tokens for t in _twins(d) if t not in tokens}
+    lost = set(twins)
     for path, mine in tokens.items():
         ff = facts[path]
         own = [v for v in ff.variables if v.scope == 0 and v.name == name]
@@ -577,7 +583,7 @@ def _traced(
         for d in defs
         if d.endswith(_DECLARATION_EXTS) and any(t in lost and t in indexed for t in _twins(d))
     }
-    return defs - runs, lost | runs
+    return defs - runs, lost | runs, twins
 
 
 def _grow(name: str, path: str, ff: FileFacts, resolve: Resolver, g: _Growth) -> None:

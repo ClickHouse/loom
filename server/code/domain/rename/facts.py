@@ -29,6 +29,7 @@ VarKind = Literal[
     "def", "class", "param", "assign", "for", "with", "except", "walrus", "case", "del",
     "import", "import_alias", "from_import", "default_import", "namespace_import",
     "let", "const", "var", "catch", "type", "interface", "enum", "namespace", "member",
+    "enum_member",
 ]  # fmt: skip
 Role = Literal[
     "decl", "ref", "type_ref", "member", "import_spec", "export_spec", "reexport_spec",
@@ -654,7 +655,8 @@ def lookup_chain(scopes: Sequence[Scope], scope: int, grammar: str) -> list[Scop
     `chain` less the class bodies it cannot see: a class body is invisible to the scopes
     nested in it, except to the annotation scopes directly inside it (PEP 695). A
     TypeScript or JavaScript class body binds its members, which no read finds, and a
-    class expression's name, which the whole body sees."""
+    class expression's name, which the whole body sees; an enum body its members, which
+    a read inside it finds."""
     if is_script(grammar):
         return chain(scopes, scope)
     out = []
@@ -714,7 +716,7 @@ def variables_by_scope(ff: FileFacts) -> dict[tuple[int, str], tuple[Variable, .
 
 def lexical(v: Variable) -> bool:
     """Whether a read of `v`'s name may find it: any binding but a member's, which only a
-    receiver reaches."""
+    receiver reaches; a TypeScript enum's member is read by its name inside the enum."""
     return "member" not in v.kinds
 
 

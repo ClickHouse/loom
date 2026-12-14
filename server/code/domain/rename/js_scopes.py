@@ -12,14 +12,16 @@ fails that test instead of dropping sites.
 Two namespaces: a TypeScript interface or type alias binds a type, a `let`, `const`,
 `var`, function, parameter or `catch` a value, and a class, an enum, a namespace or an
 import both (`space`). A read of a type (`type_ref`) finds the bindings of types, any
-other read those of values. A member of a class, an interface, an enum or an object
-literal binds in that body's scope under a space no read finds: only a receiver reaches
-it. A JavaScript `export * from` re-exports its module's names and binds none in the
-file (`facts.star_binds`). CommonJS (`require`, `module.exports`, `exports.X`) and a
-dynamic `import()`, with the parameters of its `.then` callback, are `commonjs` sites,
-which the plan leaves to the agent. An ambient module or an augmentation
-(`declare module "./m" {}`, `declare global {}`) merges its declarations into bindings
-outside the file, so its file is read as one a `with` makes dynamic.
+other read those of values. A member of a class, an interface or an object literal
+binds in that body's scope under a space no read finds: only a receiver reaches it. An
+enum's member is read by its name inside the enum's body too (`All = Read | Write`), so
+it binds there as a type and a value. A JavaScript `export * from` re-exports its
+module's names and binds none in the file (`facts.star_binds`). CommonJS (`require`,
+`module.exports`, `exports.X`) and a dynamic `import()`, with the parameters of its
+`.then` callback, are `commonjs` sites, which the plan leaves to the agent. An ambient
+module or an augmentation (`declare module "./m" {}`, `declare global {}`) merges its
+declarations into bindings outside the file, so its file is read as one a `with` makes
+dynamic.
 """
 
 from __future__ import annotations
@@ -122,7 +124,6 @@ _MEMBER_NAMES = {
     "property_signature": "name",
     "method_signature": "name",
     "abstract_method_signature": "name",
-    "enum_assignment": "name",
 }
 # The child a receiver's root name is read from, by the receiver's node type.
 _RECEIVER_PARTS = {
@@ -205,7 +206,7 @@ _DYNAMIC = re.compile(rb"\b(with)\s*\(|\b(eval)\s*\(")
 # The space a binding of each kind takes; '' is both a type and a value.
 _TYPE_KINDS = frozenset({"interface", "type"})
 _IMPORT_KINDS = frozenset({"import", "import_alias", "default_import", "namespace_import"})
-_BOTH_KINDS = _IMPORT_KINDS | {"class", "enum", "namespace"}
+_BOTH_KINDS = _IMPORT_KINDS | {"class", "enum", "namespace", "enum_member"}
 
 
 def _is(parent: Any, field: str, node: Any) -> bool:
@@ -617,14 +618,16 @@ def role(node: Any) -> tuple[Role, VarKind | None]:
 
 def _property_role(parent: Any, node: Any) -> tuple[Role, VarKind | None]:
     """A property name: a member read through its object, a member a body declares, an
-    object literal's key, or a pattern's key, which reads the member of the value it
-    destructures."""
+    enum's member, an object literal's key, or a pattern's key, which reads the member of
+    the value it destructures."""
     pt = parent.type
     if pt == "member_expression":
         obj = parent.child_by_field_name("object")
         return ("commonjs" if _commonjs_object(obj) else "member"), None
+    if pt == "enum_body" or (pt == "enum_assignment" and _is(parent, "name", node)):
+        return "decl", "enum_member"
     field = _MEMBER_NAMES.get(pt)
-    if (field is not None and _is(parent, field, node)) or pt == "enum_body":
+    if field is not None and _is(parent, field, node):
         return "decl", "member"
     if pt == "pair":
         return ("commonjs" if _exports_value(parent.parent) else "key"), None
@@ -646,7 +649,8 @@ def _shorthand_pattern_role(node: Any) -> tuple[Role, VarKind | None]:
 
 def space(role: Role, kind: VarKind | None) -> str:
     """The namespace a binding of `kind` takes, or a read in `role` finds: `type`,
-    `value`, '' for both, or `member`, which no read finds."""
+    `value`, '' for both (an enum's member is both, as TypeScript reads it), or `member`,
+    which no read finds."""
     if kind is None:
         return {"type_ref": "type", "export_spec": ""}.get(role, "value")
     if kind == "member":

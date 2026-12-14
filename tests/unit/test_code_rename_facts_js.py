@@ -222,6 +222,18 @@ def test_enum_and_interface_members_bind_in_their_body() -> None:
     assert ff.occs[-1].receiver == "Color"
 
 
+def test_an_enum_body_reads_its_own_members() -> None:
+    """Inside its body an enum's members are read by their names, before any outer
+    binding of the name; outside it only through the enum."""
+    source = "const A = 1;\nenum E { A = 2, B = A }\nA;\n"
+    assert _occs(source, "A") == [
+        (1, "decl", "module:"),
+        (2, "decl", "class:E"),
+        (2, "ref", "class:E"),
+        (3, "ref", "module:"),
+    ]
+
+
 def test_a_parameter_property_binds_the_parameter() -> None:
     source = "class C {\n  constructor(private Foo: number) { Foo; this.Foo; }\n}\n"
     assert _occs(source) == [
@@ -502,6 +514,60 @@ def test_a_module_read_needs_a_receiver_proven_no_module(use: str, label: str) -
     line = 1 + next(n for n, text in enumerate(use.splitlines(), 1) if ".Foo" in text)
     sites = {("src/use.ts", line): label} if label else {}
     assert _plan(files, FOO) == {("src/models.ts", 1): "edit", **sites}
+
+
+@pytest.mark.parametrize("factory", ["({ Foo: jest.fn() })", "({ Foo() {} })"])
+def test_an_object_literals_key_of_a_module_targets_name_is_the_agents(factory: str) -> None:
+    """A mock factory hands out its module's exports by key: `{ Foo: ... }` and
+    `{ Foo() {} }` name a property, which no scope binds to another declaration. An
+    export's public name (`export { X as Foo }`) is what the module set reads."""
+    files = {
+        "src/models.ts": "export class Foo {}\n",
+        "src/use.test.ts": (
+            f'import {{ Foo }} from "./models";\njest.mock("./models", () => {factory});\n'
+        ),
+        "src/alias.ts": "const X = 1;\nexport { X as Foo };\n",
+    }
+    assert _plan(files, FOO) == {
+        ("src/models.ts", 1): "edit",
+        ("src/use.test.ts", 1): "edit",
+        ("src/use.test.ts", 2): "unbound_import",
+    }
+
+
+@pytest.mark.parametrize(
+    ("target", "twin"),
+    [("src/models.js", "src/models.d.ts"), ("src/models.d.ts", "src/models.js")],
+)
+def test_a_declaration_twin_the_set_loses_keeps_the_name_for_the_agent(
+    target: str, twin: str
+) -> None:
+    """A JavaScript file and its declaration file without the target's declaration
+    tokens: the twin keeps the old name, so the rename is not complete without it."""
+    files = {
+        "src/models.js": "export class Foo {}\n",
+        "src/models.d.ts": "export declare class Foo {}\n",
+    }
+    foo = Def("src.models::Foo", "Foo", "class", target, 1, 1, ("t",))
+    assert _plan(files, foo) == {(target, 1): "edit", (twin, 1): "unbound_import"}
+
+
+def test_an_enum_body_read_of_a_member_is_no_outer_binding() -> None:
+    """`All = Read | Write` reads the enum's own `Read`: a module target `Read` leaves it,
+    and a member target `Perm.Read` renames it, unless an outer `Read` may be meant."""
+    enum = "enum Perm { Read = 1, Write = 2, All = Read | Write }\n"
+    read = Def("src.models::Read", "Read", "function", "src/models.ts", 1, 1, ("r",))
+    files = {"src/models.ts": f"export function Read() {{}}\n{enum}"}
+    assert _plan(files, read, "Grant") == {("src/models.ts", 1): "edit"}
+    owner = Def("src.models::Perm", "Perm", "enum", "src/models.ts", 1, 1, ("p",))
+    member = Def("src.models::Perm::Read", "Read", "field", "src/models.ts", 1, 1, ("m",))
+    files = {"src/models.ts": f"{enum}Perm.Read;\n"}
+    assert _plan_member(files, member, owner) == {
+        ("src/models.ts", 1): "edit",
+        ("src/models.ts", 2): "edit",
+    }
+    files = {"src/models.ts": f"{enum}const Read = 0;\n"}
+    assert _plan_member(files, member, owner)[("src/models.ts", 1)] == "rebound_name"
 
 
 def test_a_shorthand_edit_keeps_its_key() -> None:

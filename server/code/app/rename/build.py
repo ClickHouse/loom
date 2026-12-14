@@ -121,6 +121,7 @@ _NO_MODULES = ModuleSet(
     unbound_vars=frozenset(),
     unbound_sites=frozenset(),
     lost=frozenset(),
+    lost_twins=frozenset(),
     follow=(),
 )
 

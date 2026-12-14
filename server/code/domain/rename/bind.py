@@ -79,7 +79,7 @@ DECL_KINDS: dict[str, frozenset[VarKind]] = {
     "enum": frozenset({"enum", "class"}),
     "type": frozenset({"type", "interface", "assign"}),
     **dict.fromkeys(("const", "variable", "constant"), _VALUE),
-    **dict.fromkeys(("field", "property"), _VALUE | _FUNCTION),
+    **dict.fromkeys(("field", "property"), _VALUE | _FUNCTION | {"enum_member"}),
 }
 _FIELD_KINDS = frozenset({"field", "variable", "property", "constant"})
 # What reads an attribute named by a string, by its callee's last segment or two, the
@@ -631,9 +631,14 @@ def _bind_file(f: _File, state: str, sites: Sites) -> None:
     bindings outside the file, any binding or read of the name may be the target's or
     another's, and every occurrence but one in a comment is the agent's
     (`dynamic_scope`), a string too, since `exec` and `eval` run one as code; only its
-    definition file names a nested target."""
+    definition file names a nested target. A twin of a definition file (a stub or a
+    declaration file, or the module one describes) without a declaration of the target,
+    which the module set loses (`ModuleSet.lost_twins`), keeps what it declares under the
+    name, so no code occurrence there is an edit or no use of the target
+    (`unbound_import`)."""
     p, ff = f.plan, f.ff
     dynamic = any(s.dynamic for s in ff.scopes) and p.can_name(f.path)
+    twin = f.path in p.modules.lost_twins
     edits: list[Edit] = []
     unresolved: list[Unresolved] = []
     renamed: set[int] = set()  # the variables of the edits
@@ -662,6 +667,8 @@ def _bind_file(f: _File, state: str, sites: Sites) -> None:
             what, text = _verdict(f, i, o, answers)
         if what == EDIT and file_cause:
             what, text = SITE, file_cause
+        elif twin and what in (EDIT, OTHER):
+            what, text = SITE, "unbound_import"
         elif what == OTHER and doubt and o.role in _CODE_ROLES:
             what, text = SITE, doubt
         if what == EDIT:
@@ -722,17 +729,21 @@ def _proven_other(f: _File, o: Occ) -> bool:
     declaration, or the value it reads a member of is proven no module of the set and
     no object of the family. For a member target, the member classifier answers so only
     for a proven receiver; a module target's member read needs a receiver proven no
-    module (`_no_module`). The module set proves an import and a re-export, and a label
-    names a statement. A key names a property, which no module target is. For a member
-    target, a key, a shorthand, an object literal's method or accessor and a CommonJS
-    export name a property of a value whose type no fact reads; an assignment pattern's
-    shorthand reads one for any target."""
+    module (`_no_module`). The module set proves an import and a re-export, and the
+    public name an export gives (`export { X as Foo }`), and a label names a statement.
+    An object literal's key, method or accessor, and an object type's member, name a
+    property of a value no fact reads, which may stand for the target's module (a mock
+    factory's `{ Foo: jest.fn() }`) or, for a member target, an object of the owner's
+    type; so do a member target's shorthand and CommonJS export, and an assignment
+    pattern's shorthand for any target."""
     member = f.plan.place.scope == "member"
     if o.role == "member":
         return member or _no_module(f, o)
-    if o.role == "pattern" or (member and (o.role in _PROPERTY_ROLES or _object_member(f.ff, o))):
+    if o.role == "pattern" or _object_member(f.ff, o) or (member and o.role in _PROPERTY_ROLES):
         return False
-    return o.var >= 0 or o.role in ("import_spec", "reexport_spec", "label", "key")
+    if o.role == "key":
+        return o.spec == "export"
+    return o.var >= 0 or o.role in ("import_spec", "reexport_spec", "label")
 
 
 def _no_module(f: _File, o: Occ) -> bool:
@@ -1126,7 +1137,7 @@ def _module_member(f: _File, i: int, o: Occ) -> Verdict:
         return _OTHER
     if not all(into):
         return SITE, "unbound_import"
-    return EDIT, f"{f.plan.new}: {o.name}" if o.var >= 0 else f.plan.new
+    return EDIT, (f"{f.plan.new}: {o.name}" if o.var >= 0 else f.plan.new)
 
 
 def _all_entry(f: _File, i: int, o: Occ) -> Verdict:

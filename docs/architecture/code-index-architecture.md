@@ -1227,14 +1227,17 @@ nothing but its cache rows; the agent applies the diff.
   unresolved. A JavaScript file and the declaration file beside it (`x.js` and
   `x.d.ts`, `x.mjs` and `x.d.mts`) are twins: one without a declaration of the target
   is lost, and so is a declaration file whose JavaScript twin is lost, since its
-  importers run that file. In these files an occurrence is no use of the target only
-  when scope resolution binds it to another declaration or its receiver is proven to be
-  something else: `this` in a method, or, read by its own name, a variable typed by its
-  annotation or a `new`, a package's import, or a namespace import of a module the plan
-  read outside the set. A free name, a member read through any other value (a
-  parameter, an untyped variable, an object's member, what any call returns), an object
-  literal's property, method or accessor of a member's name, and an assignment
-  pattern's `{ Foo }` are sites, and so is every occurrence in a file with an ambient
+  importers run that file. A lost twin keeps what it declares under the old name, so
+  each of its occurrences in code is a site. An enum's members are read by their names
+  inside its body (`All = Read | Write`). In these files an occurrence is no use of the
+  target only when scope resolution binds it to another declaration or its receiver is
+  proven to be something else: `this` in a method, or, read by its own name, a variable
+  typed by its annotation or a `new`, a package's import, or a namespace import of a
+  module the plan read outside the set. A free name, a member read through any other
+  value (a parameter, an untyped variable, an object's member, what any call returns),
+  an object literal's key, method or accessor of the name (a mock factory's
+  `{ Foo: jest.fn() }`), and an assignment pattern's `{ Foo }` are sites, and so is
+  every occurrence in a file with an ambient
   module or an augmentation (`declare module "./m" {}`, `declare global {}`), whose
   declarations merge into bindings outside it. A namespace import (`import * as m`) is
   the one binding whose members (`m.Foo`, `const { Foo } = m`) the plan renames; a
