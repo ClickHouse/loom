@@ -54,6 +54,8 @@ import { SkillsLink } from "../components/SkillsLink";
 import { toast, toastError, toastWithId } from "../components/Toast";
 import { committedAnyway, errorLine, refusedSearchControl, toastCommitted } from "../lib/errorWords";
 import { isPublicationPending } from "../lib/errors";
+import { EXCLUDE_FROM_SOURCE, excludeConfirm, sourceOfTags } from "../lib/knowledgeSources";
+import { sendExclusion } from "../lib/sourceExclusion";
 import { confirmAction } from "../components/ConfirmDialog";
 import { WriteConflictDialog } from "../components/WriteConflictNotice";
 import { CREATE_ONLY, type WriteConflict, changedSinceListed, conflictOf, overRevision } from "../lib/guardedWrite";
@@ -926,6 +928,24 @@ export function Documents() {
     focusSearchOnRead.current = true;
     reloadAfterWrite();
   };
+  // Excludes a source's copy from its source: the copy is retired and later syncs skip
+  // the document, where a delete would see it imported again. The row does not say who
+  // manages its source, so the server's refusal is worded for a caller who does not.
+  const onExclude = async (r: KnowledgeEntry) => {
+    const source = sourceOfTags(r.tags);
+    const title = r.title || r.original_filename || r.source_uri;
+    if (!source || !(await confirmAction(excludeConfirm(source, title)))) return;
+    if (!(await sendExclusion(placeOf(r), source, { source_uri: r.source_uri, title }, "exclude"))) return;
+    // The row and its menu leave with the next read: focus then goes to the search.
+    focusSearchOnRead.current = true;
+    reloadAfterWrite();
+  };
+  // An assigned source's details send their reader here: the search is replaced by the
+  // source's tag, which the list reads as it does a typed one, and takes the focus.
+  const showSourceDocuments = (source: string) => {
+    setQuery(`tag:source:${source}`);
+    (searchRef.current ?? document.getElementById("main"))?.focus();
+  };
 
   // The delete's Undo: the place it was deleted from, whatever the page shows now.
   const onRestore = async (place: { org: string; namespace: string }, source_uri: string) => {
@@ -1357,8 +1377,8 @@ export function Documents() {
   };
   // The deep-link effect, the rows and the passage panel call the latest render's handlers
   // without re-firing on them or rendering every row again.
-  const handlers = useRef({ onOpen, onDownload, onDelete, openByUri, onMove, startDrag });
-  handlers.current = { onOpen, onDownload, onDelete, openByUri, onMove, startDrag };
+  const handlers = useRef({ onOpen, onDownload, onDelete, onExclude, openByUri, onMove, startDrag });
+  handlers.current = { onOpen, onDownload, onDelete, onExclude, openByUri, onMove, startDrag };
   // The open document is read again when the time changes: the panel never shows one
   // time's answer under another.
   const openAt = useRef(then);
@@ -1447,6 +1467,7 @@ export function Documents() {
       edit: setEditEntry,
       steward: setStewardOf,
       remove: (r) => void handlers.current.onDelete(r),
+      exclude: (r) => void handlers.current.onExclude(r),
       move: (r, action) => handlers.current.onMove(r, action),
       toggle: toggleRow,
       tag: (t) => setQuery((cur) => toggleQueryToken(cur, `tag:${t}`)),
@@ -1804,6 +1825,10 @@ export function Documents() {
                   panel={sourcesPanel}
                   // The add dialog lists the Library's collections as destinations.
                   destinations={{ collections, repeated, byName, onOpenPlace: goTo }}
+                  onShowDocuments={showSourceDocuments}
+                  // An exclusion made in a source's details retired a copy this list may
+                  // show. The details stay open and keep the focus.
+                  onExclusionsChanged={reloadAfterWrite}
                 />
               </Suspense>
             )}
@@ -2515,6 +2540,8 @@ interface DocRowActions {
   /** Who answers for the document: a read every reader of the row can make. */
   steward: (r: KnowledgeEntry) => void;
   remove: (r: KnowledgeEntry) => void;
+  /** Exclude a source's copy from its source. */
+  exclude: (r: KnowledgeEntry) => void;
   move: (r: KnowledgeEntry, action?: "add-to-collection") => void;
   /** Selection, for the bulk writes, by the row's key; a row whose writes are unavailable has none. */
   toggle: (key: string, range?: boolean) => void;
@@ -2662,6 +2689,18 @@ const DocRow = memo(function DocRow({
         );
       },
     },
+    // Only a source's copy: a delete of one is undone by the next sync, an exclusion is not.
+    ...(sourceOfTags(r.tags)
+      ? [
+          {
+            label: EXCLUDE_FROM_SOURCE,
+            icon: "line-in-circle",
+            danger: true,
+            reason: writeReason,
+            onSelect: () => actions.exclude(r),
+          } satisfies RowMenuItem,
+        ]
+      : []),
     { label: "Delete", icon: "trash", danger: true, reason: writeReason, onSelect: () => remove(r) },
   ];
   return (

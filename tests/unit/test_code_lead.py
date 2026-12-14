@@ -1484,14 +1484,14 @@ def test_no_refused_lane_statement_is_kept_by_a_cache_every_request_reads(monkey
     refuse = {"at": 0, "count": 0}
     hold = ch.CHClient._hold_best_effort
 
-    async def refusing(self: Any, op_name: str) -> Any:
+    async def refusing(self: Any, op_name: str, key: str) -> Any:
         claim = ch._best_effort_var.get()
         if claim is not None:
             refuse["count"] += 1
             if refuse["count"] == refuse["at"]:
                 claim.refused = True
                 raise ch.BusyError("refused")
-        return await hold(self, op_name)
+        return await hold(self, op_name, key)
 
     monkeypatch.setattr(ch.CHClient, "_hold_best_effort", refusing)
 

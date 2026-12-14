@@ -5937,6 +5937,12 @@ settings:
   # RATE_LIMITED. 0 = no cap. [live]
   # tenant_max_concurrent_held: 256
 
+  # Share of each per-process pool (request and held slots, body bytes, uploads,
+  # ClickHouse slots) that only orgs holding at most an eighth of that share may take; a
+  # Postgres web process adds 2 such connections beside pg_pool_max_size. 0 = none.
+  # [live]
+  # tenant_pool_reserve: 0.0
+
   # ===== Process shape, deployment, event stream and cost budgets =====
 
   # Deployed git commit, stamped at image build (ARG LOOM_BUILD_COMMIT) and shown in

@@ -6107,6 +6107,10 @@ class RateLimitSettings(BaseModel):
     # watch re-reads ClickHouse every 2 s while held. Past it a long-poll waits as a
     # request and a stream gets 429 RATE_LIMITED. 0 = no cap.
     tenant_max_concurrent_held: Annotated[int, LIVE] = Field(default=256, ge=0)
+    # Share of each per-process pool (request and held slots, body bytes, uploads,
+    # ClickHouse slots) that only orgs holding at most an eighth of that share may take;
+    # a Postgres web process adds 2 such connections beside pg_pool_max_size. 0 = none.
+    tenant_pool_reserve: Annotated[float, LIVE] = Field(default=0.0, ge=0.0, le=0.5)
 
 
 # ===== Runtime ================================================================

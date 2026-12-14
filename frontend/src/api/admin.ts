@@ -1120,6 +1120,14 @@ export interface MemoryHistoryEntry {
   held_for?: { start: string; end: string | null } | null;
   /** When the retirement the version records took effect. */
   retired_at?: string | null;
+  /** When the content starts to hold; null when it held from an unknown time until `valid_to`. */
+  valid_from?: string | null;
+  /** Where `valid_from` comes from, or would: `stated`, `anchor` or `first_write`. */
+  valid_basis?: string | null;
+  /** When the content stops holding; null while it still holds. */
+  valid_to?: string | null;
+  /** The version is a correction of a past period, written by `memory.amend`. */
+  amend?: boolean;
 }
 
 /** Version-by-version timeline for a single memory key, newest first. `since` and `until`

@@ -157,6 +157,8 @@ P_ALLOWED: tuple[Allowed, ...] = (
         ["keeper:memory_refusal/"],
         _FENCED_SENDS,
     ),
+    # A user erasure's drain takes its scopes' gates before their stripes.
+    *_allowed((_USER_ERASURE,), ["keeper:memory_gate/"], _FENCED_SENDS),
     *_allowed(
         ("knowledge.add", "knowledge.delete", "knowledge.restore"),
         ["keeper:knowledge-source:"],

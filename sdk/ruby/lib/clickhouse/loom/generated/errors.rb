@@ -820,7 +820,7 @@ module ClickHouse
       CODE = "PAST_TIME_UNSUPPORTED"
     end
 
-    # `PAYLOAD_TOO_LARGE`: HTTP 413. 413 — the request body needs more memory than this server process admits for all bodies at once (`limit_bytes`); no retry would admit it.
+    # `PAYLOAD_TOO_LARGE`: HTTP 413. 413 — the request body needs more memory than this server process admits for one body (`limit_bytes`: its body pool less the tenant reserve); no retry would admit it.
     class PayloadTooLarge < Error
       CODE = "PAYLOAD_TOO_LARGE"
     end

@@ -5007,7 +5007,20 @@ full stop covers it.
      `living_documents.delete` step runs for that scope again. A rollback leaves the
      table and the column, which N-1 ignores.
 
-256. **A Go module the tier moved past without building** (no migration): N's
+256. **Memory deletions gate their scope** (no migration, no setting). A memory deletion
+     (a forget, an erasure's drain) takes a gate key for each scope it covers whole, then
+     every one of the scope's 32 refusal stripes in one sorted order, holding what it has
+     while it waits; N-1's deletions take the same stripes all at once. Writes of both
+     builds take the stripes their rows hash to and read no gate. Every deletion of either
+     build takes every stripe, and every write of either build holds at least one stripe
+     of each of its scopes, on the same names, so a deletion and a write of one scope
+     never run together in any pairing: a deletion waits for a write as for any held
+     stripe. `_STRIPES` stays 32 in both builds: a deletion of a build with fewer stripes
+     would miss a write on a stripe beyond them. A rollback leaves gate keys that expire
+     with their lease and that N-1 never reads.
+     `tests/integration/test_fence_admission_live_ch.py` checks the mixed pairs.
+
+257. **A Go module the tier moved past without building** (no migration): N's
      `code_scip_go_delta` marks each changed file of it that holds compiler rows, and
      every such file of it when the window changed its own `go.mod` or `go.sum`
      (`scip_stale:go:<path>`, value `unbuilt:` and the run's base), before it moves
@@ -5021,7 +5034,7 @@ full stop covers it.
      until a delta applies it, and a module the base build moves past is not marked. N's
      `code_scip_apply` also marks, at the batch's commit, each changed Go file with
      compiler rows that an uploaded Go batch does not hold, before the batch moves
-     `scip_commit_go`. It takes and gives up the namespace's file-rows fence (rule 257)
+     `scip_commit_go`. It takes and gives up the namespace's file-rows fence (rule 258)
      before that read, then inside the fence reads the rows stamped since and writes the
      watermark, stamped two seconds before the second it took the fence in again. N-1's
      apply worker writes no mark, takes no fence and stamps the watermark when it writes
@@ -5052,7 +5065,7 @@ full stop covers it.
      the marks, and `tests/unit/test_code_scip_go_delta_worker.py` the deleted-since key;
      the mixed-version gate does not check this rule.
 
-257. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
+258. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
      compiler delta marks each file it applied whose fast-tier row, no newer than the
      tier's watermark, was indexed at a commit the delta's commit does not contain, with
      a blob other than the file's there, by the entry's mirror

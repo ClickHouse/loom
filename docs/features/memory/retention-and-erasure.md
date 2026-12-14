@@ -803,6 +803,11 @@ After 5 attempts the worker marks the request `failed` for good and writes an
 `erasure.abandoned` audit row, with `failure_reason` and `steps_completed`. A person must
 then escalate. An attempt that found a namespace's credit-retraction claim held by
 another erasure's step is not counted; one that found it held by a credit retraction is.
+An attempt whose `memory.refusals` drain met a write fence left to expire is not counted
+either: that fence expires within one lease TTL, about 142 s at the defaults, and the next
+run takes it over. The server log's
+`erasure <id> failed at step memory.refusals (transient, will retry, attempt not counted)`
+line names the fence and the seconds until it frees.
 `loom erasure-re-verify` re-checks terminal sagas; `--resume` re-runs
 failed ones from their checkpoint (`--skip-external` for a `namespace_list` saga whose
 external step keeps failing). `--completed-since <ISO timestamp>` re-checks the completed
