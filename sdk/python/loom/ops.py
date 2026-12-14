@@ -7225,7 +7225,12 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "knowledge.delete": {"expected_revision": "outcome"},
     "knowledge.get": {"include_hidden": "", "lines": ""},
     "knowledge.grep": {"include_hidden": ""},
-    "knowledge.inspect": {"finding": "", "sample_cursor": ""},
+    "knowledge.inspect": {
+        "document_budget_bytes": "",
+        "finding": "",
+        "sample_cursor": "",
+        "section_budget_bytes": "",
+    },
     "knowledge.list": {
         "delimiter": "",
         "exclude_replaced": "",
@@ -7242,6 +7247,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "knowledge.synthesize": {"include_hidden": ""},
     "knowledge.update_metadata": {
         "auto_anchors": "",
+        "check": "",
         "confirm": "confirm_results",
         "expected_revision": "outcome",
         "hidden_visible": "hidden_visible",
@@ -13594,6 +13600,7 @@ class FactsListBody(TypedDict, total=False):
 class FactsListOutput(TypedDict, total=False):
     rows: Required[list["FactRow"]]
     truncated: NotRequired[bool]
+    identity: NotRequired[Optional[list["IdentityEntry"]]]
     coverage: NotRequired[Optional["Coverage"]]
 
 
@@ -13609,11 +13616,32 @@ class FactRow(TypedDict, total=False):
     source_keys: NotRequired[list[str]]
     sources: NotRequired[list["SourceRef"]]
     stale: NotRequired[bool]
+    current: NotRequired[bool]
+    not_current_reason: NotRequired[Optional[str]]
 
 
 class SourceRef(TypedDict, total=False):
     memory_key: Required[str]
     status: Required[str]
+
+
+class IdentityEntry(TypedDict, total=False):
+    asked: Required[str]
+    namespace: NotRequired[Optional[str]]
+    display_name: Required[str]
+    members_used: NotRequired[list[str]]
+    members_total: NotRequired[int]
+    hidden: NotRequired[bool]
+    decision: NotRequired[Optional["IdentityDecisionRef"]]
+
+
+class IdentityDecisionRef(TypedDict, total=False):
+    "The person decision that shaped an asked name."
+
+    decision_id: Required[str]
+    decision: Required[Literal["same", "not_entity"]]
+    actor: Required[str]
+    decided_at: Required[str]  # date-time as ISO-8601 text
 
 
 class Coverage(TypedDict, total=False):
@@ -13744,6 +13772,7 @@ class FactsPathOutput(TypedDict, total=False):
     edges: Required[list["PathEdge"]]
     hops: Required[int]
     truncated: Required[bool]
+    identity: NotRequired[Optional[list["IdentityEntry"]]]
     coverage: NotRequired[Optional["Coverage"]]
 
 
@@ -13777,6 +13806,7 @@ class FactsRelatedOutput(TypedDict, total=False):
     entity: Required[str]
     entity_type: NotRequired[str]
     related: Required[list["RelatedEntity"]]
+    identity: NotRequired[Optional[list["IdentityEntry"]]]
     coverage: NotRequired[Optional["Coverage"]]
 
 
@@ -13828,11 +13858,13 @@ class FactsTraverseOutput(TypedDict, total=False):
     nodes: Required[list["TraversalNode"]]
     truncated: NotRequired[bool]
     hubs: NotRequired[list[str]]
+    identity: NotRequired[Optional[list["IdentityEntry"]]]
     coverage: NotRequired[Optional["Coverage"]]
 
 
 class TraversalNode(TypedDict, total=False):
     entity: Required[str]
+    spellings: NotRequired[list[str]]
     hop: Required[int]
     cumulative_weight: Required[float]
     via_co_occur: Required[int]
@@ -16101,6 +16133,8 @@ class KnowledgeInspectInput(TypedDict, total=False):
     source_uri: NotRequired[str]
     finding: NotRequired[str]
     sample_cursor: NotRequired[Optional[str]]
+    document_budget_bytes: NotRequired[int]
+    section_budget_bytes: NotRequired[int]
 
 
 class KnowledgeInspectBody(TypedDict, total=False):
@@ -16112,6 +16146,8 @@ class KnowledgeInspectBody(TypedDict, total=False):
     source_uri: NotRequired[str]
     finding: NotRequired[str]
     sample_cursor: NotRequired[Optional[str]]
+    document_budget_bytes: NotRequired[int]
+    section_budget_bytes: NotRequired[int]
 
 
 class KnowledgeInspectOutput(TypedDict, total=False):
@@ -16393,6 +16429,8 @@ class FindingSection(TypedDict, total=False):
     section: Required[str]
     detail: NotRequired[str]
     line: NotRequired[int]
+    group: NotRequired[int]
+    boilerplate: NotRequired[bool]
 
 
 class LowPrecision(TypedDict, total=False):
@@ -19321,7 +19359,7 @@ class SynthesizeCalculation(TypedDict, total=False):
 
 
 class KnowledgeUpdateMetadataInput(TypedDict, total=False):
-    "Edit doc-level metadata (title, description, tags, automatic anchors, the documents"
+    "Edit doc-level metadata (title, description, tags, automatic anchors, content checks,"
 
     org: Required[str]
     namespace: Required[str]
@@ -19331,6 +19369,7 @@ class KnowledgeUpdateMetadataInput(TypedDict, total=False):
     tags: NotRequired[Optional[list[str]]]
     auto_anchors: NotRequired[Optional[bool]]
     replaces: NotRequired[Optional[list[str]]]
+    check: NotRequired[Optional[bool]]
     reindex: NotRequired[bool]
     expected_revision: NotRequired[Optional[int]]
     confirm: NotRequired[Optional[list["ConfirmIn"]]]
@@ -19358,7 +19397,7 @@ class SeenSource(TypedDict, total=False):
 
 
 class KnowledgeUpdateMetadataBody(TypedDict, total=False):
-    "Edit doc-level metadata (title, description, tags, automatic anchors, the documents"
+    "Edit doc-level metadata (title, description, tags, automatic anchors, content checks,"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -19368,6 +19407,7 @@ class KnowledgeUpdateMetadataBody(TypedDict, total=False):
     tags: NotRequired[Optional[list[str]]]
     auto_anchors: NotRequired[Optional[bool]]
     replaces: NotRequired[Optional[list[str]]]
+    check: NotRequired[Optional[bool]]
     reindex: NotRequired[bool]
     expected_revision: NotRequired[Optional[int]]
     confirm: NotRequired[Optional[list["ConfirmIn"]]]
@@ -19391,6 +19431,7 @@ class KnowledgeUpdateMetadataOutput(TypedDict, total=False):
     description: NotRequired[str]
     tags: NotRequired[list[str]]
     auto_anchors: NotRequired[bool]
+    check: NotRequired[bool]
     chunks_reindexed: NotRequired[int]
     confirm_results: NotRequired[list["ConfirmResultOut"]]
     note: NotRequired[str]
@@ -20382,6 +20423,7 @@ class MemorySearchHit(TypedDict, total=False):
     derived_from: NotRequired[list[str]]
     score_components: NotRequired[dict[str, float]]
     resolved_from: NotRequired[Optional[str]]
+    entity_via: NotRequired[Optional[str]]
 
 
 class UpstreamFlag(TypedDict, total=False):
@@ -23361,6 +23403,19 @@ class MemoryMoveOutput(TypedDict, total=False):
     memory_type: NotRequired[str]
     value_preview: NotRequired[str]
     sensitivity: NotRequired[str]
+    edges_carried: NotRequired[list["CarriedEdge"]]
+    edges_refreshed: NotRequired[list["CarriedEdge"]]
+    old_edges_kept: NotRequired[bool]
+    rows_sharing_edges: NotRequired[int]
+
+
+class CarriedEdge(TypedDict, total=False):
+    "A watched edge of the old key as the new key holds it after the move."
+
+    from_key: Required[str]
+    to_key: Required[str]
+    relation: Required[Literal["depends_on", "derived_from"]]
+    already_present: NotRequired[bool]
 
 
 class MemoryOutcomeInput(TypedDict, total=False):
@@ -24242,6 +24297,7 @@ class MemoryRelatedOutput(TypedDict, total=False):
     results: Required[list["MemoryRelatedHit"]]
     source_entities: Required[list[str]]
     reason: NotRequired[str]
+    identity: NotRequired[Optional[list["IdentityEntry"]]]
 
 
 class MemoryRelatedHit(TypedDict, total=False):
@@ -24541,6 +24597,7 @@ class MemorySearchOutput(TypedDict, total=False):
         ]
     ]
     degraded: NotRequired[list[str]]
+    identity: NotRequired[Optional[list["IdentityEntry"]]]
     recipe: NotRequired[str]
     score_explanation: NotRequired[str]
     retrieval_confidence: NotRequired[float]
@@ -25091,6 +25148,7 @@ class MemoryTimelineBody(TypedDict, total=False):
 class MemoryTimelineOutput(TypedDict, total=False):
     events: Required[list["MemoryTimelineEntry"]]
     total_matching: NotRequired[int]
+    identity: NotRequired[Optional[list["IdentityEntry"]]]
 
 
 class MemoryTimelineEntry(TypedDict, total=False):

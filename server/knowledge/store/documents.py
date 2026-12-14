@@ -88,6 +88,7 @@ class DocumentRow(BaseModel):
     hidden_visible_by: str = ""
     hidden_visible_at: datetime | None = None
     hidden_reviewed: list[str] = Field(default_factory=list)
+    check_off: int = 0  # 1: the content checks leave this document out
 
 
 def _hydrate(row: dict[str, Any]) -> DocumentRow:
@@ -129,6 +130,7 @@ def _hydrate(row: dict[str, Any]) -> DocumentRow:
         hidden_visible_by=row.get("hidden_visible_by") or "",
         hidden_visible_at=row.get("hidden_visible_at"),
         hidden_reviewed=list(row.get("hidden_reviewed") or []),
+        check_off=int(row.get("check_off") or 0),
     )
 
 
@@ -442,7 +444,8 @@ async def _read(
                agent, user_id, session_id, actor, toString(source_class) AS source_class,
                revision, toString(format) AS format, artifact_sha256, parser, coverage,
                ingestion_id, access_json, auto_anchors_off, hidden_checked, hidden_json,
-               hidden_visible, hidden_visible_by, hidden_visible_at, hidden_reviewed"""
+               hidden_visible, hidden_visible_by, hidden_visible_at, hidden_reviewed,
+               check_off"""
     )
     return await ch.query_all(
         f"""
@@ -1395,6 +1398,7 @@ DOCUMENT_COLUMNS: tuple[str, ...] = (
     "hidden_visible_by",
     "hidden_visible_at",
     "hidden_reviewed",
+    "check_off",
 )
 
 _REQUIRED_DOCUMENT_COLUMNS = ("org", "namespace", "source_uri", "content", "version")
@@ -1409,6 +1413,7 @@ STICKY_COLUMNS: tuple[str, ...] = (
     "hidden_visible_by",
     "hidden_visible_at",
     "hidden_reviewed",
+    "check_off",
 )
 
 # A version row carries any column of the live table this build does not write
@@ -1457,6 +1462,7 @@ class DocumentInsertRow(TypedDict):
     hidden_visible_by: str
     hidden_visible_at: datetime | None
     hidden_reviewed: list[str]
+    check_off: int
 
 
 def row_of(row: DocumentInsertRow) -> DocumentRow:
@@ -1552,6 +1558,7 @@ def build_document_row(
         "hidden_visible_by": "",
         "hidden_visible_at": None,
         "hidden_reviewed": [],
+        "check_off": 0,
     }
     if existing is not None:
         row.update({c: getattr(existing, c) for c in _CARRIED})

@@ -15,7 +15,7 @@ manage is the operator's to publish. */}}
 {{- $was := dig "metadata" "annotations" "loom.clickhouse.com/must-match" "" ($live | default dict) }}
 {{- $secret := lookup "v1" "Secret" .Release.Namespace $fullname }}
 {{- $root := dig "data" "LOOM_JWT_SECRET" "" ($secret | default dict) | b64dec }}
-{{- if or (and $was (ne $was $mustMatch)) (and $root (not .Values.secrets.existingSecret) (ne $root .Values.secrets.jwtSecret)) }}
+{{- if or (and $was (ne $was $mustMatch)) (and $root (not (include "loom.existingSecret" .)) (ne $root .Values.secrets.jwtSecret)) }}
 {{- fail "this upgrade changes the embedding settings or LOOM_JWT_SECRET, which every pod must share and cannot roll. Set mustMatchChange.publish to a new token to publish the new configuration (pods on the old one stop serving): docs/operations/kubernetes.md" }}
 {{- end }}
 {{- end }}
@@ -85,7 +85,7 @@ spec:
         # A new token rolls the pods, an existingSecret change included.
         loom.clickhouse.com/published: {{ . | quote }}
         {{- end }}
-        {{- if not .Values.secrets.existingSecret }}
+        {{- if not (include "loom.existingSecret" .) }}
         checksum/secret: {{ include "loom.secretChecksum" . }}
         {{- end }}
         checksum/settings-file: {{ include "loom.settingsFileChecksum" . }}

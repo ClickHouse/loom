@@ -56,6 +56,8 @@ def _ctx(**input_kw: Any) -> SimpleNamespace:
         actual_work={"embedding_calls": 0, "vector_queries": 0},
         namespaces=[f"ns{i}" for i in range(9)],
         effective_entity_filter=["worktree"],
+        entity_filter_by_ns={},
+        identity_by_ns={},
         resolved_dates=[],
         search_plan=SimpleNamespace(planes=["fact"]),
         graph_expanded_by_ns={},

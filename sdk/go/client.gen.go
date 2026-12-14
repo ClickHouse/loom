@@ -215,6 +215,9 @@ type CalibrationGetInput = wire.CalibrationGetInput
 // CalibrationGetOutput is the response from calibration.get.
 type CalibrationGetOutput = wire.CalibrationGetOutput
 
+// CarriedEdge is a model used by Loom operations.
+type CarriedEdge = wire.CarriedEdge
+
 // CatalogColumn is a model used by Loom operations.
 type CatalogColumn = wire.CatalogColumn
 
@@ -1621,6 +1624,12 @@ type HookDocumentRow = wire.HookDocumentRow
 
 // HookMarkRow is a model used by Loom operations.
 type HookMarkRow = wire.HookMarkRow
+
+// IdentityDecisionRef is a model used by Loom operations.
+type IdentityDecisionRef = wire.IdentityDecisionRef
+
+// IdentityEntry is a model used by Loom operations.
+type IdentityEntry = wire.IdentityEntry
 
 // InboxCount is a model used by Loom operations.
 type InboxCount = wire.InboxCount

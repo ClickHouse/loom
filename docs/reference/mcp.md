@@ -434,6 +434,11 @@ result. `Operation.mcp_tool` names it, so no second `loom_search_query` tool is
 listed or callable. See
 [unified search](../features/unified-search.md#searchquery-over-http-and-the-sdks).
 
+`loom_search` passes a document search its query, `top_k`, `tags` and
+`namespace_scope`. Passages filtered by a document's date, folder, format, block type
+or every one of several tags come from `knowledge.search`, called by name through
+`loom_op` on a curated listing.
+
 `reviewed_only: true` keeps only the memory rows a person other than their writer
 verified. The answer's text counts the memory hits as verified by another person and
 names what was not searched,
@@ -455,14 +460,14 @@ The structured result keeps the hit's `use_guidance.definition_dispute`, as the
 the same items.
 
 **Hidden ops** (`_MCP_HIDDEN_OPS` in `server/operations/toolsets.py`) are neither
-listed nor callable over MCP: the per-store searches `loom_search` replaces
-(`memory.search`, `knowledge.search`, `conversation.search`), the learnings review
+listed nor callable over MCP: `memory.search`, which `loom_search`
+replaces, the learnings review
 queue, the conflict queue's suggestions and allowlist, snapshot and restore, policy
 administration, audit and cost dashboards, code-index ingest, adding a repository to the
 code index and setting who reads it. A call to one answers `isError` with code
 `OP_NOT_ON_MCP` and what to use
 instead. They stay reachable over HTTP and the SDKs. On the `assistant` toolset
-`memory.search` and `knowledge.search` are listed and callable, and a call to any
+`memory.search` is listed and callable, and a call to any
 other hidden op answers `UNKNOWN_OP`. The rule for hiding an op: would a typical end
 user, not an operator, reach for it in chat? A namespace-wide view can be hidden
 while a variant bounded to the caller stays on MCP: `namespace.list` is hidden and
@@ -624,8 +629,9 @@ that serves it, and give it a `viewer` token in any case. On it:
   A call that names no kind answers every kind's `total` and no rows, a call that names
   one kind adds five of its rows, and a call that names two is refused with
   `VALIDATION_FAILED`, where the op over HTTP lists up to 100 rows of every kind.
-  `memory.search` and `knowledge.search`, which the other
-  listings leave to `loom_search`, are listed here so an answer can come from one plane
+  `memory.search`, which the other listings leave to `loom_search`, and
+  `knowledge.search`, which `all` and `readonly` list and the other listings call by
+  name through `loom_op`, are listed here so an answer can come from one plane
   at a time. A `knowledge.search` hit names
   its `source_uri`, heading breadcrumb (`section`) and the `revision` its passage was
   written as (0 when none was recorded), and an ingested file's hit its `locator`. The

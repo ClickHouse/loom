@@ -2037,7 +2037,14 @@ async def test_the_document_checks_follow_the_chunk_checks_in_order(
     assert kw.pop("hides").__func__ is ki._Inspect.hides
     shared = kw.pop("mark_namespaces")
     assert isinstance(shared, ki.marks_read.MarkNamespaces) and totals_read == [shared]
-    assert kw == {"codes": CODES, "sample_limit": 20, "source_uri": "", "after": None}
+    assert kw == {
+        "codes": CODES,
+        "sample_limit": 20,
+        "source_uri": "",
+        "after": None,
+        "budgets": check_rules.Budgets(),
+        "full": False,
+    }
     assert [t.precision for t in out.repositories] == [precision]
 
 
@@ -2090,7 +2097,13 @@ async def test_one_finding_is_reported_alone_from_its_cursor(stubs: Stubs) -> No
     key = ("docs/b.md", 7)
     cursor = check_rules.encode_cursor("document_link_broken", 1, key)
     out = await ki.handle_knowledge_inspect(
-        _inp(finding="document_link_broken", sample_cursor=cursor, source_uri="docs/b.md")
+        _inp(
+            finding="document_link_broken",
+            sample_cursor=cursor,
+            source_uri="docs/b.md",
+            document_budget_bytes=4096,
+            section_budget_bytes=1024,
+        )
     )
     assert set(stubs.calls) == {"run_checks"}
     ((*_, kw),) = stubs.calls["run_checks"]
@@ -2101,6 +2114,8 @@ async def test_one_finding_is_reported_alone_from_its_cursor(stubs: Stubs) -> No
         "sample_limit": 20,
         "source_uri": "docs/b.md",
         "after": key,
+        "budgets": check_rules.Budgets(4096, 1024),
+        "full": True,
     }
     assert [f.code for f in out.findings] == ["document_link_broken"] and out.listed == []
     assert out.coverage.rules_run == ["document_link_broken"]

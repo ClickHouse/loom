@@ -416,9 +416,17 @@ reads the successor's head and the replaced text's peers together
 (`memory_repo.heads_by_ids`, `conflicts.peer_rows` in the writer's scope), and keeps the
 decided, unpinned rows of other keys at the conflict threshold that the write's own
 verdict did not flag, that do not restate the new value, and whose pair is not allowed
-against the new text (`candidates`, `conflicts.without_exempt`). The policy, threshold
-and allowlist are the ones the write was judged by (`WriteConfig`); the probe reads only
-a field the write did not. Under `append_only` it reads nothing.
+against the new text (`candidates`, `conflicts.without_exempt`). The peers are of the
+replaced value's type (`RestateProbe.retired_type`), the rows a write of that value is
+compared with. When `memory.set` or `memory.bulk_set` changes the key's type, the probe
+also reads the peers of the new type (`successor_type`), whose flags the conflict
+resolver can judge against the successor; rows of any other type are not read. Each
+type's peers are kept at that type's threshold. The policy, allowlist and threshold are
+the ones the write was judged by (`WriteConfig`), a threshold only for the type the
+write was judged at; a batch's probe also takes each type's floor and the namespace row
+the batch read (`RestateProbe.floors`, `namespace_row`). The probe reads the rest. Under
+`append_only` it reads nothing, and a successor with no vector (`high`, `episodic`,
+`profile`) probes nothing (`_disputes`).
 
 **Mark.** `conflicts.mark_restaters` writes each kept row through
 `write_versions_by_ids`, judged, with the successor's content hash as a guard: the row
@@ -739,5 +747,6 @@ titles a call that stopped after its mutation left (`left_titled_threads`). It a
 `more` while turns or such titles remain.
 A batch of `t` turns in `n` threads takes at least max(⌈t/700⌉, ⌈n/10⌉) calls, one waited
 mutation each; the CLI sends them one after another, so 2,000 short sessions take at least
-200 calls, about 4 to 10 minutes. A dry run counts the batch's distinct turns and threads.
+200 calls, about 4 to 10 minutes. A dry run counts the batch's distinct turns and threads,
+and up to ten threads whose titles a stopped call left.
 The op is hidden from MCP: a person undoes an import from the CLI.

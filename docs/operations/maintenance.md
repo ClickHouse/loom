@@ -86,11 +86,13 @@ before ClickHouse applies it; watch `system.mutations`.
 - **`loom lexical-postings-status --org ORG`** prints the state of each namespace's
   postings (`none`, `filling` or `complete`), the largest namespace first, and
   **`loom lexical-postings-reset --org ORG --namespace NS`** asks the worker that fills
-  them to delete one namespace's postings and write them again. The reset writes a
-  request and deletes nothing itself; no chunk changes, and search returns the same
-  results throughout. A namespace is ranked from its postings once they are `complete`
-  and from chunk text until then, so searches of a reset namespace cost more until the
-  worker has refilled it
+  them to delete one namespace's postings and write them again. The deployment's
+  operator runs both, like every command on this page. No operation requests a reset, so
+  the `lexical_ranks_from_text` finding of `knowledge.inspect` sends a namespace's
+  readers to the operator. The reset writes a request and deletes nothing itself; no
+  chunk changes, and search returns the same results throughout. A namespace is ranked
+  from its postings once they are `complete` and from chunk text until then, so searches
+  of a reset namespace cost more until the worker has refilled it
   ([the lexical index of a namespace](../features/knowledge.md#searching)).
 - **`loom reextract --org ORG --namespace SRC --into DST`** replays a namespace's stored
   `set_from_messages` transcripts through a running server's current extractor into

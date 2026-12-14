@@ -4448,11 +4448,30 @@ export interface FactRow {
   source_keys?: string[];
   sources?: SourceRef[];
   stale?: boolean;
+  current?: boolean;
+  not_current_reason?: string | null;
 }
 
 export interface SourceRef {
   memory_key: string;
   status: string;
+}
+
+export interface IdentityEntry {
+  asked: string;
+  namespace?: string | null;
+  display_name: string;
+  members_used?: string[];
+  members_total?: number;
+  hidden?: boolean;
+  decision?: IdentityDecisionRef | null;
+}
+
+export interface IdentityDecisionRef {
+  decision_id: string;
+  decision: "same" | "not_entity";
+  actor: string;
+  decided_at: string; // date-time
 }
 
 export interface Coverage {
@@ -4501,6 +4520,7 @@ export interface ValidBasis {
 export interface FactsListOutput {
   rows: FactRow[];
   truncated?: boolean;
+  identity?: IdentityEntry[] | null;
   coverage?: Coverage | null;
 }
 
@@ -4535,6 +4555,7 @@ export interface FactsPathOutput {
   edges: PathEdge[];
   hops: number;
   truncated: boolean;
+  identity?: IdentityEntry[] | null;
   coverage?: Coverage | null;
 }
 
@@ -4556,6 +4577,7 @@ export interface FactsRelatedOutput {
   entity: string;
   entity_type?: string;
   related: RelatedEntity[];
+  identity?: IdentityEntry[] | null;
   coverage?: Coverage | null;
 }
 
@@ -4577,6 +4599,7 @@ export interface FactsTraverseInput {
 
 export interface TraversalNode {
   entity: string;
+  spellings?: string[];
   hop: number;
   cumulative_weight: number;
   via_co_occur: number;
@@ -4597,6 +4620,7 @@ export interface FactsTraverseOutput {
   nodes: TraversalNode[];
   truncated?: boolean;
   hubs?: string[];
+  identity?: IdentityEntry[] | null;
   coverage?: Coverage | null;
 }
 
@@ -6316,6 +6340,8 @@ export interface KnowledgeInspectInput {
   source_uri?: string;
   finding?: string;
   sample_cursor?: string | null;
+  document_budget_bytes?: number;
+  section_budget_bytes?: number;
 }
 
 export interface DocumentTotals {
@@ -6529,6 +6555,8 @@ export interface FindingSection {
   section: string;
   detail?: string;
   line?: number;
+  group?: number;
+  boilerplate?: boolean;
 }
 
 export interface LowPrecision {
@@ -8911,6 +8939,7 @@ export interface KnowledgeUpdateMetadataInput {
   tags?: string[] | null;
   auto_anchors?: boolean | null;
   replaces?: string[] | null;
+  check?: boolean | null;
   reindex?: boolean;
   expected_revision?: number | null;
   confirm?: ConfirmIn[] | null;
@@ -8943,6 +8972,7 @@ export interface KnowledgeUpdateMetadataOutput {
   description?: string;
   tags?: string[];
   auto_anchors?: boolean;
+  check?: boolean;
   chunks_reindexed?: number;
   confirm_results?: ConfirmResultOut[];
   note?: string;
@@ -9556,6 +9586,7 @@ export interface MemorySearchHit {
   derived_from?: string[];
   score_components?: Record<string, number>;
   resolved_from?: string | null;
+  entity_via?: string | null;
 }
 
 export interface UpstreamFlag {
@@ -11712,6 +11743,13 @@ export interface MemoryMoveInput {
   dry_run?: boolean;
 }
 
+export interface CarriedEdge {
+  from_key: string;
+  to_key: string;
+  relation: "depends_on" | "derived_from";
+  already_present?: boolean;
+}
+
 export interface MemoryMoveOutput {
   from_key: string;
   to_key: string;
@@ -11724,6 +11762,10 @@ export interface MemoryMoveOutput {
   memory_type?: string;
   value_preview?: string;
   sensitivity?: string;
+  edges_carried?: CarriedEdge[];
+  edges_refreshed?: CarriedEdge[];
+  old_edges_kept?: boolean;
+  rows_sharing_edges?: number;
 }
 
 export interface MemoryOutcomeInput {
@@ -12335,6 +12377,7 @@ export interface MemoryRelatedOutput {
   results: MemoryRelatedHit[];
   source_entities: string[];
   reason?: string;
+  identity?: IdentityEntry[] | null;
 }
 
 export interface MemoryResolveOrphanDuplicatesInput {
@@ -12403,7 +12446,7 @@ export interface MemorySearchInput {
   quality_filter?: boolean;
   reviewed_only?: boolean;
   read_scope?: "namespace" | "own_user" | "own_session";
-  /** Up to 64 names; if non-empty, OR-match against extracted entities — rows whose `entities` array intersects this list are boosted alongside cosine matches. */
+  /** Up to 64 names; if non-empty, OR-match against extracted entities — rows whose `entities` array intersects this list, or the other names of each name's cluster  */
   entity_filter?: string[];
   /** If set, restrict the search to memories assigned to this category (one registered in the namespace). Hard filter by default — only members of the category are r */
   category?: string;
@@ -12491,6 +12534,7 @@ export interface MemorySearchOutput {
   abstain_reason?: string;
   abstain_code?: "" | "no_match" | "below_threshold" | "low_calibrated_confidence" | "entity_absent" | "page_expired";
   degraded?: string[];
+  identity?: IdentityEntry[] | null;
   recipe?: string;
   score_explanation?: string;
   retrieval_confidence?: number;
@@ -12539,7 +12583,7 @@ export interface MemorySearchTraceInput {
   quality_filter?: boolean;
   reviewed_only?: boolean;
   read_scope?: "namespace" | "own_user" | "own_session";
-  /** Up to 64 names; if non-empty, OR-match against extracted entities — rows whose `entities` array intersects this list are boosted alongside cosine matches. */
+  /** Up to 64 names; if non-empty, OR-match against extracted entities — rows whose `entities` array intersects this list, or the other names of each name's cluster  */
   entity_filter?: string[];
   /** If set, restrict the search to memories assigned to this category (one registered in the namespace). Hard filter by default — only members of the category are r */
   category?: string;
@@ -12839,6 +12883,7 @@ export interface MemoryTimelineEntry {
 export interface MemoryTimelineOutput {
   events: MemoryTimelineEntry[];
   total_matching?: number;
+  identity?: IdentityEntry[] | null;
 }
 
 export interface MemoryTouchInput {
@@ -18608,7 +18653,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.ingest", group: "knowledge", method: "ingest", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: false, appliedFields: {"recheck_hidden": ""} },
   { name: "knowledge.ingest_cancel", group: "knowledge", method: "ingestCancel", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: false },
   { name: "knowledge.ingest_status", group: "knowledge", method: "ingestStatus", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 40, audit: false, readOnly: true },
-  { name: "knowledge.inspect", group: "knowledge", method: "inspect", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 4000, audit: false, readOnly: true, appliedFields: {"finding": "", "sample_cursor": ""} },
+  { name: "knowledge.inspect", group: "knowledge", method: "inspect", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 4000, audit: false, readOnly: true, appliedFields: {"document_budget_bytes": "", "finding": "", "sample_cursor": "", "section_budget_bytes": ""} },
   { name: "knowledge.list", group: "knowledge", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"delimiter": "", "exclude_replaced": "", "hidden_not_checked": "", "holds_hidden_text": "", "mine": "", "property_equals": "", "repo": "", "stale": ""} },
   { name: "knowledge.move", group: "knowledge", method: "move", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 8000, audit: true, readOnly: false, clientTimeoutMs: 300000 },
   { name: "knowledge.outline", group: "knowledge", method: "outline", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true, appliedFields: {"include_hidden": ""} },
@@ -18667,7 +18712,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.suites.results", group: "knowledge", method: "suitesResults", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
   { name: "knowledge.suites.submit_results", group: "knowledge", method: "suitesSubmitResults", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "knowledge.synthesize", group: "knowledge", method: "synthesize", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"include_hidden": ""} },
-  { name: "knowledge.update_metadata", group: "knowledge", method: "updateMetadata", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false, appliedFields: {"auto_anchors": "", "confirm": "confirm_results", "expected_revision": "outcome", "hidden_visible": "hidden_visible", "replaces": ""} },
+  { name: "knowledge.update_metadata", group: "knowledge", method: "updateMetadata", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false, appliedFields: {"auto_anchors": "", "check": "", "confirm": "confirm_results", "expected_revision": "outcome", "hidden_visible": "hidden_visible", "replaces": ""} },
   { name: "knowledge.upsert", group: "knowledge", method: "upsert", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 165, audit: false, readOnly: false, appliedFields: {"derived_from": "", "expected_revision": "outcome", "replaces": ""} },
   { name: "knowledge.vector_search_set", group: "knowledge", method: "vectorSearchSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 3500, audit: true, readOnly: false },
   { name: "knowledge.vector_search_status", group: "knowledge", method: "vectorSearchStatus", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true },

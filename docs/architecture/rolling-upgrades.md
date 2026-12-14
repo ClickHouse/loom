@@ -5424,6 +5424,52 @@ full stop covers it.
      action and no built-from callout for its answers. A rollback serves N-1's
      dashboard, which sends none of them.
 
+278. **A move carries its row's watched edges and keeps its notes** (the lineage marker
+     `\nmoved:{...}` at the end of the destination's `source_trace`, `duplicate_of` on the
+     tombstone of a `keep_redirect: false` move, and the move's new answer fields):
+     nothing is gated and no migration runs. N-1 moves a row without the edges out of its
+     old key and without the marker, and its tombstone names no destination. N reads such
+     a move as a departure: the rows resting on the old key read the source as `retired`,
+     naming the destination as its successor when the redirect does, and the moved row
+     rests on nothing until its `keep_call` re-points it. N-1's `caller_trace` does not
+     refuse the marker: while N-1 serves, a caller can store a trace that names another
+     row of its namespace as its source, and N reads that row's history as the forged
+     row's own, which changes only the notes of rows resting on the forged row. N-1 does
+     not cut the marker from a trace: its exact `source_trace` filter of `memory.list` and
+     `memory.apply` does not match a row N moved with the marker, a redaction N-1 serves
+     does not reach a profile row N moved with it (the same redaction run again on N
+     does), and its answers serve the trace with the marker, which N refuses when a
+     client sends it back. N-1's `memory.restore` of the tombstone of a
+     `keep_redirect: false` move keeps its `duplicate_of`: the restored row is live and
+     `memory.get` answers `duplicate_of` naming the moved row and
+     `conflict_verdict: "duplicate"` until a `memory.set` writes the row again, or a
+     delete and a restore on N. N-1 answers none of `edges_carried`, `edges_refreshed`, `old_edges_kept` and
+     `rows_sharing_edges`, and a client reads an absent field as not served. A rollback
+     leaves the copied edges, which N-1 reads as plain edges, the markers, and the
+     tombstones' `duplicate_of`; the mixed-version gate does not check this rule.
+
+279. **Content checks and the switch that keeps a document out**
+     (`loom.documents.check_off`, `loom.document_parses.content_bytes` and
+     `section_bytes`, migration `232_document_check_columns.sql`): nothing is gated. N
+     parses at `PARSE_VERSION` 6 and stores the UTF-8 size of each document and section;
+     its reconcile re-parses every record N-1 wrote at 5, quietly, and N-1 never re-parses
+     a record down. A record N-1 writes holds no sizes: N's `document_over_budget` and
+     `section_over_budget` read sizes only from a record at 6 or later and count every
+     other document in `skipped` as not checked, never as clean, as for links (rule 272).
+     N-1 does not know `knowledge.inspect`'s `document_budget_bytes` and
+     `section_budget_bytes` or `knowledge.update_metadata`'s `check`: it names them in
+     `ignored_args` and stores nothing of them, and `APPLIED_FIELDS` names all three, so
+     the SDKs raise `NotAppliedError`. On ClickHouse, N-1's version writes keep
+     `check_off` (rule 2). Under the Postgres memory authority, the head row of a write
+     N-1 commits holds no `check_off`, so N serves the document with the content checks
+     on again: its near-duplicate and budget findings return, nothing is refused or
+     exposed, and `check: false` set again after the rollout holds
+     ([upgrades](../operations/upgrades.md)). `loom-check: false` frontmatter is read from
+     the text and holds once N parses it. N's findings carry the three new codes and each
+     section's `group` and `boilerplate`; N-1 serves none of them, and a client reads a
+     code's absence from `coverage` as not checked. A rollback leaves the columns, which
+     N-1 ignores.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

@@ -24,7 +24,7 @@ from server.code.domain.index import repo_documents
 from server.code.store.index import CodeRepo
 from server.erasure.store import steps_living_documents as living_steps
 from server.knowledge.app import anchor_reconcile, anchoring
-from server.knowledge.domain import anchor_grammar, marks
+from server.knowledge.domain import anchor_grammar, check_rules, marks
 from server.knowledge.domain.anchor_grammar import AnchorRules, AnchorWarning, RepoAnchorOptions
 from server.knowledge.domain.anchor_plan import plan, to_resolve
 from server.knowledge.domain.anchor_rows import AnchorRow, anchor_row, version_ns
@@ -120,8 +120,11 @@ def _record(source_uri: str = "doc://guide.md", user_id: str = "ada") -> ParseRo
         at=AT,
         rec=None,
         auto_anchors=True,
-        links=TextLinks(
-            [DocLink("billing", 12, "setup.md", "", "guide/setup.md", "setup.md")], cut=True
+        text=anchoring.TextFacts(
+            TextLinks(
+                [DocLink("billing", 12, "setup.md", "", "guide/setup.md", "setup.md")], cut=True
+            ),
+            *check_rules.sizes(doc.content, parsed.sections),
         ),
     )
 

@@ -6735,6 +6735,43 @@ pub struct MemorySearchHit {
     pub score_components: std::collections::HashMap<String, f64>,
     #[serde(default = "default_memory_search_hit_resolved_from")]
     pub resolved_from: Option<String>,
+    #[serde(default = "default_memory_search_hit_entity_via")]
+    pub entity_via: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum IdentityDecisionRefDecision {
+    #[serde(rename = "same")]
+    Same,
+    #[serde(rename = "not_entity")]
+    NotEntity,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct IdentityDecisionRef {
+    pub decision_id: String,
+    pub decision: IdentityDecisionRefDecision,
+    pub actor: String,
+    pub decided_at: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct IdentityEntry {
+    pub asked: String,
+    #[serde(default = "default_identity_entry_namespace")]
+    pub namespace: Option<String>,
+    pub display_name: String,
+    #[serde(default = "default_identity_entry_members_used")]
+    pub members_used: Vec<String>,
+    #[serde(default = "default_identity_entry_members_total")]
+    pub members_total: Integer,
+    #[serde(default = "default_identity_entry_hidden")]
+    pub hidden: bool,
+    #[serde(default = "default_identity_entry_decision")]
+    pub decision: Option<IdentityDecisionRef>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -6800,6 +6837,8 @@ pub struct MemorySearchOutput {
     pub abstain_code: String,
     #[serde(default = "default_memory_search_output_degraded")]
     pub degraded: Vec<String>,
+    #[serde(default = "default_memory_search_output_identity")]
+    pub identity: Option<Vec<IdentityEntry>>,
     #[serde(default = "default_memory_search_output_recipe")]
     pub recipe: String,
     #[serde(default = "default_memory_search_output_score_explanation")]
@@ -28680,6 +28719,10 @@ pub struct FactRow {
     pub sources: Vec<SourceRef>,
     #[serde(default = "default_fact_row_stale")]
     pub stale: bool,
+    #[serde(default = "default_fact_row_current")]
+    pub current: bool,
+    #[serde(default = "default_fact_row_not_current_reason")]
+    pub not_current_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -28688,6 +28731,8 @@ pub struct FactsListOutput {
     pub rows: Vec<FactRow>,
     #[serde(default = "default_facts_list_output_truncated")]
     pub truncated: bool,
+    #[serde(default = "default_facts_list_output_identity")]
+    pub identity: Option<Vec<IdentityEntry>>,
     #[serde(default = "default_facts_list_output_coverage")]
     pub coverage: Option<Coverage>,
 }
@@ -28928,6 +28973,8 @@ pub struct FactsPathOutput {
     pub edges: Vec<PathEdge>,
     pub hops: Integer,
     pub truncated: bool,
+    #[serde(default = "default_facts_path_output_identity")]
+    pub identity: Option<Vec<IdentityEntry>>,
     #[serde(default = "default_facts_path_output_coverage")]
     pub coverage: Option<Coverage>,
 }
@@ -29072,6 +29119,8 @@ pub struct FactsRelatedOutput {
     #[serde(default = "default_facts_related_output_entity_type")]
     pub entity_type: String,
     pub related: Vec<RelatedEntity>,
+    #[serde(default = "default_facts_related_output_identity")]
+    pub identity: Option<Vec<IdentityEntry>>,
     #[serde(default = "default_facts_related_output_coverage")]
     pub coverage: Option<Coverage>,
 }
@@ -29148,6 +29197,8 @@ impl FactsRelatedInput {
 #[non_exhaustive]
 pub struct TraversalNode {
     pub entity: String,
+    #[serde(default = "default_traversal_node_spellings")]
+    pub spellings: Vec<String>,
     pub hop: Integer,
     pub cumulative_weight: f64,
     pub via_co_occur: Integer,
@@ -29182,6 +29233,8 @@ pub struct FactsTraverseOutput {
     pub truncated: bool,
     #[serde(default = "default_facts_traverse_output_hubs")]
     pub hubs: Vec<String>,
+    #[serde(default = "default_facts_traverse_output_identity")]
+    pub identity: Option<Vec<IdentityEntry>>,
     #[serde(default = "default_facts_traverse_output_coverage")]
     pub coverage: Option<Coverage>,
 }
@@ -35625,6 +35678,10 @@ pub struct FindingSection {
     pub detail: String,
     #[serde(default = "default_finding_section_line")]
     pub line: Integer,
+    #[serde(default = "default_finding_section_group")]
+    pub group: Integer,
+    #[serde(default = "default_finding_section_boilerplate")]
+    pub boilerplate: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -36012,6 +36069,18 @@ pub struct KnowledgeInspectInput {
         deserialize_with = "present_nullable"
     )]
     pub sample_cursor: Option<Option<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub document_budget_bytes: Option<Integer>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub section_budget_bytes: Option<Integer>,
 }
 impl Default for KnowledgeInspectInput {
     fn default() -> Self {
@@ -36027,6 +36096,8 @@ impl KnowledgeInspectInput {
             source_uri: None,
             finding: None,
             sample_cursor: None,
+            document_budget_bytes: None,
+            section_budget_bytes: None,
         }
     }
     pub fn org(mut self, org: impl Into<String>) -> Self {
@@ -36055,6 +36126,14 @@ impl KnowledgeInspectInput {
     }
     pub fn sample_cursor_null(mut self) -> Self {
         self.sample_cursor = Some(None);
+        self
+    }
+    pub fn document_budget_bytes(mut self, document_budget_bytes: impl Into<Integer>) -> Self {
+        self.document_budget_bytes = Some(document_budget_bytes.into());
+        self
+    }
+    pub fn section_budget_bytes(mut self, section_budget_bytes: impl Into<Integer>) -> Self {
+        self.section_budget_bytes = Some(section_budget_bytes.into());
         self
     }
     pub async fn send(
@@ -44717,6 +44796,8 @@ pub struct KnowledgeUpdateMetadataOutput {
     pub tags: Vec<String>,
     #[serde(default = "default_knowledge_update_metadata_output_auto_anchors")]
     pub auto_anchors: bool,
+    #[serde(default = "default_knowledge_update_metadata_output_check")]
+    pub check: bool,
     #[serde(default = "default_knowledge_update_metadata_output_chunks_reindexed")]
     pub chunks_reindexed: Integer,
     #[serde(default = "default_knowledge_update_metadata_output_confirm_results")]
@@ -44910,6 +44991,12 @@ pub struct KnowledgeUpdateMetadataInput {
     #[serde(
         default,
         skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_nullable"
+    )]
+    pub check: Option<Option<bool>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
         deserialize_with = "present_value"
     )]
     pub reindex: Option<bool>,
@@ -44955,6 +45042,7 @@ impl KnowledgeUpdateMetadataInput {
             tags: None,
             auto_anchors: None,
             replaces: None,
+            check: None,
             reindex: None,
             expected_revision: None,
             confirm: None,
@@ -45009,6 +45097,14 @@ impl KnowledgeUpdateMetadataInput {
     }
     pub fn replaces_null(mut self) -> Self {
         self.replaces = Some(None);
+        self
+    }
+    pub fn check(mut self, check: bool) -> Self {
+        self.check = Some(Some(check));
+        self
+    }
+    pub fn check_null(mut self) -> Self {
+        self.check = Some(None);
         self
     }
     pub fn reindex(mut self, reindex: bool) -> Self {
@@ -57949,6 +58045,25 @@ impl MemoryLockInput {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CarriedEdgeRelation {
+    #[serde(rename = "depends_on")]
+    DependsOn,
+    #[serde(rename = "derived_from")]
+    DerivedFrom,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CarriedEdge {
+    pub from_key: String,
+    pub to_key: String,
+    pub relation: CarriedEdgeRelation,
+    #[serde(default = "default_carried_edge_already_present")]
+    pub already_present: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[non_exhaustive]
 pub struct MemoryMoveOutput {
@@ -57971,6 +58086,14 @@ pub struct MemoryMoveOutput {
     pub value_preview: String,
     #[serde(default = "default_memory_move_output_sensitivity")]
     pub sensitivity: String,
+    #[serde(default = "default_memory_move_output_edges_carried")]
+    pub edges_carried: Vec<CarriedEdge>,
+    #[serde(default = "default_memory_move_output_edges_refreshed")]
+    pub edges_refreshed: Vec<CarriedEdge>,
+    #[serde(default = "default_memory_move_output_old_edges_kept")]
+    pub old_edges_kept: bool,
+    #[serde(default = "default_memory_move_output_rows_sharing_edges")]
+    pub rows_sharing_edges: Integer,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -61362,6 +61485,8 @@ pub struct MemoryRelatedOutput {
     pub source_entities: Vec<String>,
     #[serde(default = "default_memory_related_output_reason")]
     pub reason: String,
+    #[serde(default = "default_memory_related_output_identity")]
+    pub identity: Option<Vec<IdentityEntry>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -64019,6 +64144,8 @@ pub struct MemoryTimelineOutput {
     pub events: Vec<MemoryTimelineEntry>,
     #[serde(default = "default_memory_timeline_output_total_matching")]
     pub total_matching: Integer,
+    #[serde(default = "default_memory_timeline_output_identity")]
+    pub identity: Option<Vec<IdentityEntry>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -88730,6 +88857,9 @@ fn default_memory_search_hit_score_components() -> std::collections::HashMap<Str
 fn default_memory_search_hit_resolved_from() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_memory_search_hit_entity_via() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_memory_search_output_taken_up_results() -> Vec<MemorySearchHit> {
     serde_json::from_str("[]").expect("schema default")
 }
@@ -88816,6 +88946,24 @@ fn default_memory_search_output_abstain_code() -> String {
 }
 fn default_memory_search_output_degraded() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_identity_entry_namespace() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_identity_entry_members_used() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_identity_entry_members_total() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_identity_entry_hidden() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_identity_entry_decision() -> Option<IdentityDecisionRef> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_memory_search_output_identity() -> Option<Vec<IdentityEntry>> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_memory_search_output_recipe() -> String {
     serde_json::from_str("\"\"").expect("schema default")
@@ -92486,8 +92634,17 @@ fn default_fact_row_sources() -> Vec<SourceRef> {
 fn default_fact_row_stale() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
+fn default_fact_row_current() -> bool {
+    serde_json::from_str("true").expect("schema default")
+}
+fn default_fact_row_not_current_reason() -> Option<String> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_facts_list_output_truncated() -> bool {
     serde_json::from_str("false").expect("schema default")
+}
+fn default_facts_list_output_identity() -> Option<Vec<IdentityEntry>> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_facts_list_output_coverage() -> Option<Coverage> {
     serde_json::from_str("null").expect("schema default")
@@ -92504,17 +92661,26 @@ fn default_path_edge_valid_from() -> Option<String> {
 fn default_path_edge_valid_to() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_facts_path_output_identity() -> Option<Vec<IdentityEntry>> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_facts_path_output_coverage() -> Option<Coverage> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_facts_related_output_entity_type() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_facts_related_output_identity() -> Option<Vec<IdentityEntry>> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_facts_related_output_coverage() -> Option<Coverage> {
     serde_json::from_str("null").expect("schema default")
 }
 fn default_facts_traverse_output_seed_community_id() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
+}
+fn default_traversal_node_spellings() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
 }
 fn default_traversal_node_hub() -> bool {
     serde_json::from_str("false").expect("schema default")
@@ -92548,6 +92714,9 @@ fn default_facts_traverse_output_truncated() -> bool {
 }
 fn default_facts_traverse_output_hubs() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
+}
+fn default_facts_traverse_output_identity() -> Option<Vec<IdentityEntry>> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_facts_traverse_output_coverage() -> Option<Coverage> {
     serde_json::from_str("null").expect("schema default")
@@ -93557,6 +93726,12 @@ fn default_finding_section_detail() -> String {
 }
 fn default_finding_section_line() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_finding_section_group() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_finding_section_boilerplate() -> bool {
+    serde_json::from_str("false").expect("schema default")
 }
 fn default_document_finding_sections() -> Vec<FindingSection> {
     serde_json::from_str("[]").expect("schema default")
@@ -94947,6 +95122,9 @@ fn default_knowledge_update_metadata_output_tags() -> Vec<String> {
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_knowledge_update_metadata_output_auto_anchors() -> bool {
+    serde_json::from_str("true").expect("schema default")
+}
+fn default_knowledge_update_metadata_output_check() -> bool {
     serde_json::from_str("true").expect("schema default")
 }
 fn default_knowledge_update_metadata_output_chunks_reindexed() -> Integer {
@@ -97138,6 +97316,21 @@ fn default_memory_move_output_value_preview() -> String {
 fn default_memory_move_output_sensitivity() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_carried_edge_already_present() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_memory_move_output_edges_carried() -> Vec<CarriedEdge> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_memory_move_output_edges_refreshed() -> Vec<CarriedEdge> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_memory_move_output_old_edges_kept() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_memory_move_output_rows_sharing_edges() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
 fn default_memory_outcome_output_quarantined() -> bool {
     serde_json::from_str("false").expect("schema default")
 }
@@ -97609,6 +97802,9 @@ fn default_memory_reject_output_rejected_at() -> Option<String> {
 fn default_memory_related_output_reason() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
+fn default_memory_related_output_identity() -> Option<Vec<IdentityEntry>> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_memory_resolve_orphan_duplicates_output_candidates() -> Integer {
     serde_json::from_str("0").expect("schema default")
 }
@@ -97840,6 +98036,9 @@ fn default_memory_timeline_entry_namespace() -> String {
 }
 fn default_memory_timeline_output_total_matching() -> Integer {
     serde_json::from_str("0").expect("schema default")
+}
+fn default_memory_timeline_output_identity() -> Option<Vec<IdentityEntry>> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_memory_touch_output_version() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")

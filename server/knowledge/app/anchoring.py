@@ -59,7 +59,7 @@ from server.knowledge.app.document_rules import (
 )
 from server.knowledge.app.mark_writes import MarkWrites, WavePlan, write_wave
 from server.knowledge.domain import anchor_grammar as grammar
-from server.knowledge.domain import hidden_text, md_links
+from server.knowledge.domain import check_rules, hidden_text, md_links
 from server.knowledge.domain.anchor_grammar import (
     AnchorRules,
     AnchorWarning,
@@ -439,9 +439,7 @@ async def plan_revision(
     if current is not None and reads_scope:
         warnings = decode_warnings(current["anchor_warnings"])
         return _unchanged(row, current, warnings, held, writer=writer, at=at)
-    parsed, links, stored = await _parsed_and_stored(
-        row, fm, inputs, rules, rec, prior, scope, held
-    )
+    parsed, text, stored = await _parsed_and_stored(row, fm, inputs, rules, rec, prior, scope, held)
     if current is not None:  # the record's warnings may name what this writer cannot read
         answered = _answered(parsed, [], stored.anchors, readable)
         return _unchanged(row, current, answered, stored.marks, writer=writer, at=at)
@@ -458,7 +456,7 @@ async def plan_revision(
         prior=prior,
         close=close,
         namespace_rules=inputs.rules,
-        links=links,
+        text=text,
     )
 
 
@@ -487,19 +485,19 @@ async def _parsed_and_stored(
     prior: DocumentRow | None,
     scope: RepoScope,
     marks: list[Mark],
-) -> tuple[ParsedDocument, TextLinks, _Stored]:
-    """The parse, its links and what it merges with, beside `marks`, the open marks the
-    wave read. The rows are read beside the parse when the record may hold anchors, else
-    only once the text declares some or names code an automatic anchor may follow (a
-    tombstone of an earlier one may hold its key): a document without anchors costs no
-    row read."""
+) -> tuple[ParsedDocument, TextFacts, _Stored]:
+    """The parse, its links and sizes, and what it merges with, beside `marks`, the open
+    marks the wave read. The rows are read beside the parse when the record may hold
+    anchors, else only once the text declares some or names code an automatic anchor may
+    follow (a tombstone of an earlier one may hold its key): a document without anchors
+    costs no row read."""
     parse = _parse(row, fm, inputs, rules, rec, prior)
     if _holds_anchors(rec):
-        (parsed, links), anchors = await asyncio.gather(parse, _stored(row, rec, scope))
-        return parsed, links, _Stored(anchors, marks)
-    parsed, links = await parse
+        (parsed, text), anchors = await asyncio.gather(parse, _stored(row, rec, scope))
+        return parsed, text, _Stored(anchors, marks)
+    parsed, text = await parse
     named = parsed.explicit or parsed.automatic
-    return parsed, links, _Stored(await _stored(row, rec, scope) if named else [], marks)
+    return parsed, text, _Stored(await _stored(row, rec, scope) if named else [], marks)
 
 
 def _holds_anchors(rec: ParseRow | None) -> TypeGuard[ParseRow]:
@@ -537,6 +535,16 @@ def _mark_writes(
     return out
 
 
+@dataclass(frozen=True)
+class TextFacts:
+    """What the document check reads of a parsed text: the links it follows, and the
+    text's UTF-8 bytes and each section's (`check_rules.sizes`)."""
+
+    links: TextLinks
+    content_bytes: int
+    section_bytes: Sequence[int]
+
+
 async def _parse(
     row: DocumentRow,
     fm: Frontmatter,
@@ -544,8 +552,9 @@ async def _parse(
     rules: AnchorRules,
     rec: ParseRow | None,
     prior: DocumentRow | None,
-) -> tuple[ParsedDocument, TextLinks]:
-    """The revision's parse and the links of its text the document check follows."""
+) -> tuple[ParsedDocument, TextFacts]:
+    """The revision's parse, the links of its text the document check follows and its
+    sizes."""
     previous = from_record(rec["sections"]) if rec is not None else []
     same_text = (
         prior is not None and rec is not None and prior.content_sha256 == rec["content_sha256"]
@@ -567,7 +576,7 @@ async def _parse(
     }
     owner = text_owner_of(row, uri=row.source_uri)
 
-    def parse() -> tuple[ParsedDocument, TextLinks]:
+    def parse() -> tuple[ParsedDocument, TextFacts]:
         parsed = grammar.parse_document(**kwargs)
         found = md_links.links(
             row.content,
@@ -578,7 +587,8 @@ async def _parse(
             repo_path=owner.repo_path,
             hidden=hidden,
         )
-        return parsed, found
+        total, by_section = check_rules.sizes(row.content, parsed.sections)
+        return parsed, TextFacts(found, total, by_section)
 
     if len(row.content) > _PARSE_IN_THREAD_CHARS:
         return await asyncio.to_thread(parse)
@@ -647,7 +657,7 @@ async def _plan_parsed(
     prior: DocumentRow | None,
     close: Close,
     namespace_rules: NamespaceAnchorRules,
-    links: TextLinks,
+    text: TextFacts,
 ) -> RevisionPlan:
     heads = {
         rid: _Head(t.repository.code_namespace, t.tip or t.head)
@@ -713,7 +723,7 @@ async def _plan_parsed(
             at=at,
             rec=rec,
             auto_anchors=_auto_found(inp, heads),
-            links=links,
+            text=text,
         ),
         outcome=AnchorOutcome(answered, list(parsed.frontmatter.skipped), cleared, still),
         anchor_commit=inp.anchor_commit,
@@ -1522,12 +1532,12 @@ def record_of(
     at: datetime,
     rec: ParseRow | None,
     auto_anchors: bool,
-    links: TextLinks,
+    text: TextFacts,
 ) -> ParseRow:
-    """The parse record of `row`; `auto_anchors`: whether its automatic anchors are found
-    (`_auto_found`). A re-parse of the live record's title and text (its
-    `content_sha256`) keeps the revision it was first parsed at; after a delete the text
-    is parsed anew."""
+    """The parse record of `row`, with its links and sizes from `text`; `auto_anchors`:
+    whether its automatic anchors are found (`_auto_found`). A re-parse of the live
+    record's title and text (its `content_sha256`) keeps the revision it was first parsed
+    at; after a delete the text is parsed anew."""
     fm = parsed.frontmatter
     same_text = document_parses.is_current(
         rec, content_sha256=row.content_sha256, version=row.version
@@ -1554,10 +1564,12 @@ def record_of(
         properties=dict(fm.properties),
         properties_skipped=list(fm.skipped),
         fm_links=list(fm.links),
-        md_links=[link.as_column() for link in links.found],
-        md_links_cut=int(links.cut),
+        md_links=[link.as_column() for link in text.links.found],
+        md_links_cut=int(text.links.cut),
         fm_auto_anchors=_tristate(fm.auto_anchors),
         fm_check=_tristate(fm.check),
+        content_bytes=text.content_bytes,
+        section_bytes=list(text.section_bytes),
         anchor_warnings=json.dumps([w.as_json() for w in warnings]),
         link_warnings="[]",
         explicit_anchors=len(parsed.explicit),

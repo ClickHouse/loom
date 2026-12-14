@@ -343,8 +343,9 @@ curl -s -X POST "$LOOM_BASE_URL/v1/search.query" \
 | An exact string or a regex in documents       | `knowledge.grep`, line by line ([grepping lines](./knowledge.md#grepping-lines)) |
 | The all-plane search from HTTP or an SDK      | `search.query`                                                                   |
 
-`memory.search` and `knowledge.search` are hidden from MCP: neither listed nor callable through `loom_op`. Call them
-over HTTP or the SDKs. MCP serves `search.query` only as `loom_search`. `conversation.search` is not listed, and an agent
+`memory.search` is hidden from MCP: neither listed nor callable through `loom_op`. Call it
+over HTTP or the SDKs. `knowledge.search` is on no curated listing, and an agent calls it through `loom_op`.
+MCP serves `search.query` only as `loom_search`. `conversation.search` is not listed, and an agent
 calls it through `loom_op` to search past sessions by words, phrase or time window. An exact string or a regex in
 documents, line by line, is `knowledge.grep`, which an agent also calls through `loom_op`.
 

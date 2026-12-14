@@ -1205,6 +1205,7 @@ def test_the_memory_leg_limits_are_the_ones_the_sites_bind(
         actual_work={},
         namespaces=["n"],
         effective_entity_filter=["e1"],
+        entity_filter_by_ns={},
         resolved_dates=[],
         query_vec=[0.1],
         embedder=SimpleNamespace(model_name="m"),

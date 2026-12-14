@@ -13,7 +13,7 @@ chain, and this module answers the question itself.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -109,6 +109,21 @@ def absorb(side: Side, rows: Iterable[Mapping[str, Any]]) -> list[str]:
     side.frontier = new
     side.depth += 1
     return new
+
+
+def join(side: Side, clusters: Mapping[str, Sequence[str]]) -> list[str]:
+    """Record the other names of each entity the last `absorb` reached as reached the
+    same way, by its parent and edge: a cluster is one node, and the side leaves from
+    all its names at once. Returns the frontier: the newly reached entities and those
+    names."""
+    seen = side.visited
+    for entity in list(side.frontier):
+        for name in clusters.get(entity, ()):
+            if name not in seen:
+                side.parents[name] = side.parents[entity]
+                seen.add(name)
+                side.frontier.append(name)
+    return list(side.frontier)
 
 
 def chain_to_root(side: Side, entity: str) -> tuple[list[str], list[PathEdge]]:

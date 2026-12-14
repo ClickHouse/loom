@@ -2220,7 +2220,9 @@ CREATE TABLE IF NOT EXISTS loom.document_parses
         target_namespace String,
         target_uri String,
         alt_uri String)) DEFAULT [],
-    `md_links_cut` UInt8 DEFAULT 0
+    `md_links_cut` UInt8 DEFAULT 0,
+    `content_bytes` UInt32 DEFAULT 0,
+    `section_bytes` Array(UInt32) DEFAULT []
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace, source_uri)
@@ -2295,6 +2297,7 @@ CREATE TABLE IF NOT EXISTS loom.documents
     `hidden_visible_by` String DEFAULT '',
     `hidden_visible_at` Nullable(DateTime64(3)) DEFAULT NULL,
     `hidden_reviewed` Array(String) DEFAULT [],
+    `check_off` UInt8 DEFAULT 0,
     INDEX tags_bloom tags TYPE bloom_filter() GRANULARITY 1,
     INDEX access_keys_bloom access_keys TYPE bloom_filter(0.01) GRANULARITY 4
 )

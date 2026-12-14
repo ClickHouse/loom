@@ -6,21 +6,28 @@ from __future__ import annotations
 
 import asyncio
 import json
+import uuid
 from typing import Any
 
 import pytest
 
 from server.code.app.repo_scope import Repository
+from server.code.domain.index.repo_documents import KIND_TAG
 from server.code.domain.index.repos import RegistryUnread
 from server.core.errors import BackendUnavailableError
 from server.knowledge.app import copy_freshness, marks_read
 from server.knowledge.app import document_checks as dc
 from server.knowledge.app.link_targets import TargetHead
+from server.knowledge.app.near_duplicates import INLINE_SKIPPED, NearDuplicates, Skipped
 from server.knowledge.domain import check_rules
 from server.knowledge.domain.check_rules import CODES
+from server.knowledge.domain.mcp_identity import resource_uri
+from server.knowledge.domain.near_duplicates import Group, Node
 from server.knowledge.domain.section_split import SEPARATOR
 from server.knowledge.domain.sections import DOCUMENT_KEY, PREAMBLE_ADDRESS, SectionCol
-from server.knowledge.store.document_parses import MdLinkRow, ParseCoverage
+from server.knowledge.domain.sources import SYNC_WORKER_ACTOR
+from server.knowledge.domain.text_owner import text_owner
+from server.knowledge.store.document_parses import MdLinkRow, OverBudgetRow, ParseCoverage
 from tests.unit.withheld_copies import withhold
 
 ORG, NS = "o", "docs"
@@ -73,6 +80,39 @@ def _part(how: str, closed: int, **kw: Any) -> dict[str, Any]:
     }
 
 
+def _over(
+    uri: str,
+    content_bytes: int = 100,
+    big: list[tuple[str, list[str], int, int]] | None = None,
+    **kw: Any,
+) -> OverBudgetRow:
+    """A row of the budgets' read: `big` holds (key, path, bytes, 0-based index) of each
+    section over the section budget."""
+    found = big or []
+    return OverBudgetRow(
+        **{
+            "source_uri": uri,
+            "content_bytes": content_bytes,
+            "big_keys": [b[0] for b in found],
+            "big_paths": [b[1] for b in found],
+            "big_bytes": [b[2] for b in found],
+            "big_index": [b[3] for b in found],
+            "tags": [],
+            "metadata": "{}",
+            "actor": "ada",
+            "format": "",
+            "ingestion_id": "",
+            **kw,
+        }
+    )
+
+
+def _group(number: int, *nodes: Node, score: float | None = 0.97) -> Group:
+    pairs = tuple((nodes[0], n, score) for n in nodes[1:])
+    documents = len({uri for uri, _ in nodes})
+    return Group(number, tuple(sorted(nodes)), documents, documents >= 5, pairs)
+
+
 def _after(rows: list[Any], after: Any, key: Any) -> list[Any]:
     return [r for r in rows if after is None or key(r) > tuple(after)]
 
@@ -83,7 +123,11 @@ class World:
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.calls: dict[str, list[Any]] = {}
         self.fail: dict[str, Exception] = {}
-        self.coverage = ParseCoverage(live=4, unparsed=0, before_links=0, links_cut=0)
+        self.coverage = ParseCoverage(
+            live=4, unparsed=0, before_links=0, links_cut=0, before_bytes=0
+        )
+        self.over: list[OverBudgetRow] = []
+        self.near = NearDuplicates()
         self.repo_ids: list[str] = []
         self.anchors: list[dict[str, Any]] = []
         self.warned: list[tuple[str, str]] = []
@@ -189,6 +233,17 @@ class World:
             self._read("repo_namespaces", lambda *_, **__: self.holding),
         )
         p(dc.marks_read, "event_namespaces", self._read("event_namespaces", lambda *_, **__: []))
+        p(
+            dc.parses,
+            "over_budget",
+            self._read(
+                "over_budget",
+                lambda *_, after_uri, limit, **__: [
+                    r for r in self.over if r["source_uri"] >= after_uri
+                ][:limit],
+            ),
+        )
+        p(dc.near_duplicates, "find", self._read("near_duplicates", lambda *_, **__: self.near))
         p(
             dc.document_marks,
             "precision_counts",
@@ -407,7 +462,7 @@ async def test_documents_behind_their_parse_record_are_not_checked_and_say_so(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(dc.settings, "code_doc_anchors_enabled", True)
-    world.coverage = ParseCoverage(live=4, unparsed=1, before_links=2, links_cut=0)
+    world.coverage = ParseCoverage(live=4, unparsed=1, before_links=2, links_cut=0, before_bytes=0)
     out = await _run(["anchor_invalid", "document_link_broken", "derived_from_gone"])
     found = _by_code(out)
     assert not found["anchor_invalid"].samples_complete
@@ -426,7 +481,7 @@ async def test_the_note_says_when_the_anchor_worker_is_off(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(dc.settings, "code_doc_anchors_enabled", False)
-    world.coverage = ParseCoverage(live=4, unparsed=1, before_links=2, links_cut=0)
+    world.coverage = ParseCoverage(live=4, unparsed=1, before_links=2, links_cut=0, before_bytes=0)
     out = await _run(["anchor_invalid", "document_link_broken"])
     assert [line.partition("; ")[2] for line in out.skipped] == [
         "the anchor worker's reconcile leg parses it and is off on this server",
@@ -438,7 +493,7 @@ async def test_the_note_says_when_the_anchor_worker_is_off(
 async def test_documents_holding_more_links_than_their_record_keeps_say_so(world: World) -> None:
     """The links past a record's first 500 were never stored: the finding is partial and
     `skipped` names the documents, so they never read as clean."""
-    world.coverage = ParseCoverage(live=4, unparsed=0, before_links=0, links_cut=2)
+    world.coverage = ParseCoverage(live=4, unparsed=0, before_links=0, links_cut=2, before_bytes=0)
     out = await _run(["document_link_broken"])
     (f,) = out.findings
     assert f.count == 0 and not f.samples_complete
@@ -446,7 +501,7 @@ async def test_documents_holding_more_links_than_their_record_keeps_say_so(world
         "document_link_broken: 2 documents hold more than 500 links: those past the 500th "
         "were not checked; the count is a floor"
     ]
-    world.coverage = ParseCoverage(live=4, unparsed=0, before_links=0, links_cut=1)
+    world.coverage = ParseCoverage(live=4, unparsed=0, before_links=0, links_cut=1, before_bytes=0)
     (line,) = (await _run(["document_link_broken"])).skipped
     assert line.startswith("document_link_broken: 1 document holds more than 500 links:")
 
@@ -467,7 +522,7 @@ async def test_a_withheld_copy_answers_as_an_address_that_holds_nothing(world: W
     hidden = await _run(source_uri=copy)
     assert "gone_sources" not in world.calls and "parse_coverage" not in world.calls
     world.gone = []
-    world.coverage = ParseCoverage(live=0, unparsed=0, before_links=0, links_cut=0)
+    world.coverage = ParseCoverage(live=0, unparsed=0, before_links=0, links_cut=0, before_bytes=0)
     empty = await _run(source_uri="docs/none.md")
     assert [f.model_dump() for f in hidden.findings] == [f.model_dump() for f in empty.findings]
     assert hidden.skipped == empty.skipped
@@ -735,3 +790,234 @@ def test_a_cursor_of_another_rule_or_key_shape_is_refused() -> None:
         "a",
         2,
     )
+
+
+@pytest.mark.asyncio
+async def test_budget_findings_name_each_document_and_section_with_its_bytes(
+    world: World,
+) -> None:
+    world.over = [
+        _over("a.md", 40_000, [("k-setup", ["Guide", "Setup"], 9_000, 1)]),
+        _over("b.md", 9_100, [("k-gone", ["Old", "Part"], 9_000, 0)]),
+    ]
+    world.sections = {"a.md": [SETUP, INTRO]}
+    found = _by_code(await _run(["document_over_budget", "section_over_budget"]))
+    doc, sec = found["document_over_budget"], found["section_over_budget"]
+    assert [(s.source_uri, s.section, s.detail) for s in doc.sections] == [
+        ("a.md", "", "40000 bytes; the budget is 32768")
+    ]
+    assert (doc.count, doc.severity) == (1, "warning")
+    assert [(s.source_uri, s.section, s.detail) for s in sec.sections] == [
+        ("a.md", "Setup", "9000 bytes; the budget is 8192"),
+        # a key the record lacks is named by the path the read holds
+        ("b.md", f"Old{SEPARATOR}Part", "9000 bytes; the budget is 8192"),
+    ]
+    assert sec.count == 2 and sec.samples_complete
+    # both rules share one read
+    assert len(world.calls["over_budget"]) == 1
+
+
+@pytest.mark.asyncio
+async def test_budgets_take_the_call_override(world: World) -> None:
+    world.over = [_over("a.md", 5_000, [("k-setup", ["Guide", "Setup"], 1_500, 1)])]
+    out = await _run(
+        ["document_over_budget", "section_over_budget"],
+        budgets=check_rules.Budgets(4_096, 1_024),
+    )
+    ((_, kw),) = world.calls["over_budget"]
+    assert (kw["document_bytes"], kw["section_bytes"]) == (4_096, 1_024)
+    assert kw["bytes_since"] == check_rules.BYTES_SINCE_PARSE_VERSION == 6
+    found = _by_code(out)
+    assert found["document_over_budget"].sections[0].detail == "5000 bytes; the budget is 4096"
+    assert found["section_over_budget"].sections[0].detail == "1500 bytes; the budget is 1024"
+
+
+@pytest.mark.asyncio
+async def test_budgets_measure_loom_and_repository_documents_only(world: World) -> None:
+    """Fails when a synced page, an MCP worker's copy or an ingested file is measured, or
+    a document written as text or a repository's document is not."""
+    world.over = [
+        _over("a.md", 40_000),
+        _over("repo-doc:a1b2c3d4e5:README.md", 40_000, tags=[KIND_TAG, "repo:a1b2c3d4e5"]),
+        _over("synced.md", 40_000, actor=SYNC_WORKER_ACTOR),
+        _over(resource_uri(str(uuid.UUID(int=1)), "page-1"), 40_000),
+        _over("upload.pdf", 40_000, format="pdf"),
+        _over("job.md", 40_000, ingestion_id="j-1"),
+    ]
+    (f,) = (await _run(["document_over_budget"])).findings
+    assert [s.source_uri for s in f.sections] == ["a.md", "repo-doc:a1b2c3d4e5:README.md"]
+
+
+def test_the_budget_prefilter_never_drops_a_measured_owner() -> None:
+    """The read leaves out rows with a format or an ingestion id: every owner the budgets
+    measure has neither, whatever its address, tags and writer, so the read keeps a
+    superset of what they measure."""
+    for uri, tags in (
+        ("a.md", []),
+        ("repo-doc:a1b2c3d4e5:README.md", [KIND_TAG, "repo:a1b2c3d4e5"]),
+        (resource_uri(str(uuid.UUID(int=1)), "page-1"), []),
+    ):
+        for actor in ("ada", SYNC_WORKER_ACTOR):
+            for fmt, ingestion_id in (("", ""), ("pdf", ""), ("", "j-1"), ("pdf", "j-1")):
+                owner = text_owner(
+                    source_uri=uri,
+                    tags=tags,
+                    metadata={},
+                    actor=actor,
+                    fmt=fmt,
+                    ingestion_id=ingestion_id,
+                    source_link="",
+                    repo_names={},
+                )
+                dropped = bool(fmt or ingestion_id)
+                if dropped and owner.kind in check_rules.OWNERS_MEASURED:
+                    # only a repository's own document could be; its mirror writes no format
+                    assert owner.kind == "repository", (uri, actor, fmt, ingestion_id)
+
+
+@pytest.mark.asyncio
+async def test_documents_whose_record_holds_no_sizes_are_not_checked_and_say_so(
+    world: World,
+) -> None:
+    world.coverage = ParseCoverage(live=4, unparsed=1, before_links=0, links_cut=0, before_bytes=2)
+    out = await _run(["document_over_budget", "section_over_budget", "document_link_broken"])
+    found = _by_code(out)
+    assert not found["document_over_budget"].samples_complete
+    assert out.skipped[0].startswith("document_link_broken: 1 document was not checked")
+    assert out.skipped[1].startswith("document_over_budget: 3 documents were not checked")
+    assert out.skipped[2].startswith("section_over_budget: 3 documents were not checked")
+
+
+@pytest.mark.asyncio
+async def test_a_cut_budget_read_pages_on_after_the_last_document(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(check_rules, "ROWS_MAX", 2)
+    world.over = [
+        _over(f"d{i}.md", 100, [(f"k{j}", [f"S{j}"], 9_000, j) for j in range(2)]) for i in range(3)
+    ]
+    out = await _run(["section_over_budget"])
+    (f,) = out.findings
+    assert len(f.sections) == 4 and not f.samples_complete
+    assert out.skipped == ["section_over_budget: more than 2 problems; the count is a floor"]
+    after = dc.after_key("section_over_budget", f.next_sample_cursor or "")
+    (rest,) = (await _run(["section_over_budget"], after=after)).findings
+    assert [(s.source_uri, s.section) for s in rest.sections] == [("d2.md", "S0"), ("d2.md", "S1")]
+    assert rest.next_sample_cursor is None
+
+
+A, B, C = ("a.md", "k-a"), ("b.md", "k-b"), ("c.md", "k-c")
+
+
+@pytest.mark.asyncio
+async def test_near_duplicates_are_listed_by_group_with_the_section_each_repeats(
+    world: World,
+) -> None:
+    world.near = NearDuplicates(
+        groups=[_group(1, A, B), _group(2, C, ("d.md", "k-d"), score=None)],
+        addresses={A: "Setup", B: "Install", C: "", ("d.md", "k-d"): "Intro"},
+    )
+    (f,) = (await _run(["near_duplicate_sections"])).findings
+    assert [(s.group, s.source_uri, s.section, s.detail) for s in f.sections] == [
+        (1, "a.md", "Setup", "near-identical to `b.md` › Install (cosine 0.97)"),
+        (1, "b.md", "Install", "near-identical to `a.md` › Setup (cosine 0.97)"),
+        (2, "c.md", "", "the same text as `d.md` › Intro"),
+        (2, "d.md", "Intro", "the same text as `c.md`"),
+    ]
+    assert (f.count, f.population, f.severity) == (4, 4, "warning")
+    assert not any(s.boilerplate for s in f.sections) and f.samples_complete
+    # the sections were named by the rule: no record read
+    assert "sections_of_many" not in world.calls
+
+
+@pytest.mark.asyncio
+async def test_a_pair_found_by_its_embeddings_is_never_called_the_same_text(world: World) -> None:
+    world.near = NearDuplicates(groups=[_group(1, A, B, score=1.0000001)])  # float32 rounding
+    (f,) = (await _run(["near_duplicate_sections"])).findings
+    assert f.sections[0].detail == "near-identical to `b.md` (cosine 1.00)"
+
+
+@pytest.mark.asyncio
+async def test_a_page_of_near_duplicates_holds_whole_groups(world: World) -> None:
+    world.near = NearDuplicates(
+        groups=[_group(1, A, B, C), _group(2, ("d.md", "k"), ("e.md", "k"))]
+    )
+    (first,) = (await _run(["near_duplicate_sections"], sample_limit=2)).findings
+    assert [s.group for s in first.sections] == [1, 1, 1] and first.next_sample_cursor
+    assert first.count == 5 and not first.samples_complete
+    after = dc.after_key("near_duplicate_sections", first.next_sample_cursor)
+    (rest,) = (await _run(["near_duplicate_sections"], sample_limit=2, after=after)).findings
+    assert [s.source_uri for s in rest.sections] == ["d.md", "e.md"]
+    assert rest.next_sample_cursor is None and rest.count == 2
+
+
+@pytest.mark.asyncio
+async def test_shared_boilerplate_is_listed_once_and_not_counted(world: World) -> None:
+    nodes = [(f"d{i:02}.md", "k") for i in range(12)]
+    world.near = NearDuplicates(groups=[_group(1, *nodes, score=None), _group(2, A, B)])
+    (f,) = (await _run(["near_duplicate_sections"])).findings
+    shared = [s for s in f.sections if s.boilerplate]
+    assert len(shared) == 10  # BOILERPLATE_LISTED of the twelve
+    assert shared[0].detail == (
+        "shared boilerplate: this section's text is in 12 documents (listed once, not counted)"
+    )
+    assert f.count == 2  # a.md and b.md alone
+
+
+@pytest.mark.asyncio
+async def test_a_report_of_one_document_lists_its_own_near_duplicates(world: World) -> None:
+    shared = [(f"d{i:02}.md", "k") for i in range(12)] + [("z.md", "k")]
+    world.near = NearDuplicates(
+        groups=[_group(1, A, B, C), _group(2, *shared, score=None)], addresses={B: "Install"}
+    )
+    (f,) = (await _run(["near_duplicate_sections"], source_uri="b.md")).findings
+    ((_, kw),) = world.calls["near_duplicates"]
+    assert kw == {"source_uri": "b.md", "full": False}
+    assert [(s.source_uri, s.section) for s in f.sections] == [("b.md", "Install")]
+    assert f.sections[0].detail == "near-identical to `a.md` (cosine 0.97)"
+    assert f.count == 1
+    # its boilerplate lists its own section, though ten of others sort before it
+    (f,) = (await _run(["near_duplicate_sections"], source_uri="z.md")).findings
+    assert [(s.source_uri, s.boilerplate) for s in f.sections] == [("z.md", True)]
+    assert f.count == 0
+
+
+@pytest.mark.asyncio
+async def test_a_withheld_copy_is_never_named_as_a_partner(world: World) -> None:
+    copy = withhold(ORG, NS)
+    world.near = NearDuplicates(groups=[_group(1, A, (copy, "k"))])
+    (f,) = (await _run(["near_duplicate_sections"])).findings
+    assert [s.source_uri for s in f.sections] == ["a.md"] and f.count == 2
+    assert f.sections[0].detail == "near-identical to a section of a document not named here"
+    assert copy not in f.sections[0].detail and not f.samples_complete
+
+
+@pytest.mark.asyncio
+async def test_the_inline_bound_skips_near_duplicates_and_names_the_finding_mode(
+    world: World,
+) -> None:
+    world.fail["near_duplicates"] = Skipped(INLINE_SKIPPED)
+    out = await _run()
+    assert out.rules_skipped == {"near_duplicate_sections": INLINE_SKIPPED}
+    assert f"near_duplicate_sections: {INLINE_SKIPPED}" in out.skipped
+    assert "finding: near_duplicate_sections" in INLINE_SKIPPED
+    assert "near_duplicate_sections" not in out.rules_run
+    del world.fail["near_duplicates"]
+    await _run(["near_duplicate_sections"], full=True)
+    assert world.calls["near_duplicates"][-1][1]["full"] is True
+
+
+@pytest.mark.asyncio
+async def test_a_partial_comparison_and_other_models_say_so(world: World) -> None:
+    world.near = NearDuplicates(
+        groups=[_group(1, A, B)],
+        partial=True,
+        notes=["compared the first 10 documents", "2 documents have chunks under another model"],
+    )
+    out = await _run(["near_duplicate_sections"])
+    (f,) = out.findings
+    assert not f.samples_complete and f.count == 2
+    assert out.skipped == [
+        "near_duplicate_sections: compared the first 10 documents",
+        "near_duplicate_sections: 2 documents have chunks under another model",
+    ]

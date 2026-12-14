@@ -35,6 +35,19 @@ _PINNED_REFS = {
         "body_marks",
         "document_auto_anchors",
     ],
+    "near_duplicate_sections": ["knowledge.update_metadata", "check", "loom-check"],
+    "document_over_budget": [
+        "document_budget_bytes",
+        "knowledge.update_metadata",
+        "check",
+        "loom-check",
+    ],
+    "section_over_budget": [
+        "section_budget_bytes",
+        "knowledge.update_metadata",
+        "check",
+        "loom-check",
+    ],
 }
 
 
