@@ -1,6 +1,7 @@
-"""`loom memory apply-everywhere` (the Python SDK's command): a key, phrase or id names one
-scoped memory, which the command applies everywhere by id with the hash it read; several
-candidates are listed and nothing is written; each refusal prints its own sentence."""
+"""`loom memory apply-everywhere` (the Python SDK's command): an id or a key goes to the op
+as it is; a phrase, a TARGET no memory has as its key, names one scoped memory, which the
+command applies everywhere by key with the hash it read; several candidates are listed and
+nothing is written; each refusal prints its own sentence."""
 
 from __future__ import annotations
 
@@ -27,6 +28,8 @@ APPLIED = {
     "new_version": 2,
     "content_sha256": HASH,
 }
+# The op's answer for a key no live memory has: TARGET is then a phrase.
+NOT_FOUND = {"applied": False, "reason": "not_found"}
 
 
 def _row(key: str, **more: Any) -> dict[str, Any]:
@@ -58,8 +61,8 @@ def _hit(key: str, similarity: float, **more: Any) -> dict[str, Any]:
 
 
 class _Wire:
-    """Answers each op path from `replies` (a body, or a (status, body) pair) and keeps
-    the bodies sent, by op."""
+    """Answers each op path from `replies` (a body, a (status, body) pair, or a list of
+    them answered in turn) and keeps the bodies sent, by op."""
 
     def __init__(self, **replies: Any) -> None:
         self.replies = replies
@@ -69,6 +72,8 @@ class _Wire:
         op = request.url.path.removeprefix("/v1/")
         self.sent.setdefault(op, []).append(json.loads(request.content))
         reply = self.replies[op.replace(".", "_")]
+        if isinstance(reply, list):
+            reply = reply.pop(0)
         status, body = reply if isinstance(reply, tuple) else (200, reply)
         return httpx.Response(status, json=body)
 
@@ -106,7 +111,7 @@ def test_one_match_applies(
         tmp_path,
         _Wire(
             memory_list={"entries": [_row("test_policy_this_session")]},
-            memory_apply_everywhere=APPLIED,
+            memory_apply_everywhere=[NOT_FOUND, APPLIED],
         ),
     )
     code, out = _run(capsys, "skip the tests", "--namespace", "team")
@@ -115,8 +120,18 @@ def test_one_match_applies(
         "Applies everywhere now: test_policy_this_session (was session only). "
         "Undo: loom memory apply-everywhere --undo test_policy_this_session --namespace team\n"
     )
-    # Applied by key and writer, with the hash the listing read; no search was needed.
+    # Tried as a key first, then applied by the listed row's key and writer, with the hash
+    # the listing read; no search was needed.
     assert wire.sent["memory.apply_everywhere"] == [
+        {
+            "org": "acme",
+            "undo": False,
+            "namespace": "team",
+            "memory_key": "skip the tests",
+            "agent": "",
+            "user_id": "",
+            "session_id": "",
+        },
         {
             "org": "acme",
             "undo": False,
@@ -126,7 +141,7 @@ def test_one_match_applies(
             "user_id": "-",
             "session_id": "s1",
             "if_match_sha256": HASH,
-        }
+        },
     ]
     assert "memory.search" not in wire.sent
 
@@ -143,32 +158,54 @@ def test_one_search_hit_applies(
         _Wire(
             memory_list={"entries": []},
             memory_search={"results": [_hit("port_branch", 0.8, fact_scope="branch")]},
-            memory_apply_everywhere={**answer, "fact_branch": "feat/x"},
+            memory_apply_everywhere=[NOT_FOUND, {**answer, "fact_branch": "feat/x"}],
         ),
     )
     code, out = _run(capsys, "the port", "--namespace", "team")
     assert code == 0
     assert out.startswith("Applies everywhere now: port_branch (was branch feat/x only).")
-    assert wire.sent["memory.apply_everywhere"][0]["if_match_sha256"] == ""
+    applied = wire.sent["memory.apply_everywhere"][1]
+    assert (applied["memory_key"], applied["if_match_sha256"]) == ("port_branch", "")
 
 
-def test_exact_key_wins_over_other_matches(
+def test_exact_key_past_the_list_page_applies(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    rows = [_row("port_note_2"), _row("port_note")]
+    """The key is sent to the op as it is: newer rows that hold its text, more than a list
+    page of them, and search hits under other keys do not hide it."""
+    rows = [_row(f"port_note_{n}") for n in range(2, 2 + 20)]
     wire = _wired(
         monkeypatch,
         tmp_path,
-        _Wire(memory_list={"entries": rows}, memory_apply_everywhere=APPLIED),
+        _Wire(
+            memory_list={"entries": rows},
+            memory_search={"results": [_hit("port_note_3", 0.9), _hit("port_note", 0.8)]},
+            memory_apply_everywhere={**APPLIED, "memory_key": "port_note"},
+        ),
     )
-    code, _ = _run(capsys, "port_note", "--namespace", "team")
+    code, out = _run(capsys, "port_note", "--namespace", "team")
     assert code == 0
-    assert wire.sent["memory.apply_everywhere"][0]["memory_key"] == "port_note"
+    assert out.startswith("Applies everywhere now: port_note (was session only).")
+    # Any writer: the op refuses a key live under several, with their ids.
+    assert wire.sent["memory.apply_everywhere"] == [
+        {
+            "org": "acme",
+            "undo": False,
+            "namespace": "team",
+            "memory_key": "port_note",
+            "agent": "",
+            "user_id": "",
+            "session_id": "",
+        }
+    ]
+    assert "memory.list" not in wire.sent and "memory.search" not in wire.sent
 
 
 def test_one_key_of_several_writers_is_refused_with_ids(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
+    """A phrase that names one key under several writers applies it under any writer: the
+    op refuses with their ids."""
     rows = [_row("port_note"), _row("port_note", session_id="s2")]
     candidates = [
         {"memory_id": MEMORY_ID, "agent": "claude-code", "user_id": "-", "session_id": "s1"},
@@ -178,13 +215,17 @@ def test_one_key_of_several_writers_is_refused_with_ids(
     wire = _wired(
         monkeypatch,
         tmp_path,
-        _Wire(memory_list={"entries": rows}, memory_apply_everywhere=(409, refusal)),
+        _Wire(
+            memory_list={"entries": rows},
+            memory_search={"results": []},
+            memory_apply_everywhere=[NOT_FOUND, (409, refusal)],
+        ),
     )
-    code, out = _run(capsys, "port_note", "--namespace", "team")
+    code, out = _run(capsys, "the port note", "--namespace", "team")
     assert code == 2
     assert out.startswith("2 memories are live under port_note; nothing was changed.")
     # Any writer: the server names them, by id.
-    assert wire.sent["memory.apply_everywhere"] == [
+    assert wire.sent["memory.apply_everywhere"][1:] == [
         {
             "org": "acme",
             "undo": False,
@@ -210,7 +251,11 @@ def test_several_list_exit_2(
     wire = _wired(
         monkeypatch,
         tmp_path,
-        _Wire(memory_list={"entries": []}, memory_search={"results": hits}),
+        _Wire(
+            memory_list={"entries": []},
+            memory_search={"results": hits},
+            memory_apply_everywhere=NOT_FOUND,
+        ),
     )
     code, out = _run(capsys, "the port", "--namespace", "team")
     assert code == 2
@@ -220,7 +265,8 @@ def test_several_list_exit_2(
         "  port_branch  branch feat/x only  the text of port_branch",
         "",
     ]
-    assert "memory.apply_everywhere" not in wire.sent
+    # Only the try as a key reached the op.
+    assert [b["memory_key"] for b in wire.sent["memory.apply_everywhere"]] == ["the port"]
     searched = wire.sent["memory.search"][0]
     # Only the named namespace: a hit of another would apply a same-key row of this one.
     assert (searched["top_k"], searched["namespace_scope"]) == (5, "this")
@@ -232,7 +278,11 @@ def test_no_match_exit_1(
     _wired(
         monkeypatch,
         tmp_path,
-        _Wire(memory_list={"entries": []}, memory_search={"results": []}),
+        _Wire(
+            memory_list={"entries": []},
+            memory_search={"results": []},
+            memory_apply_everywhere=NOT_FOUND,
+        ),
     )
     assert _run(capsys, "nothing", "--namespace", "team") == (
         1,
@@ -256,7 +306,11 @@ def test_list_sends_identity_wildcards(
     wire = _wired(
         monkeypatch,
         tmp_path,
-        _Wire(memory_list={"entries": []}, memory_search={"results": []}),
+        _Wire(
+            memory_list={"entries": []},
+            memory_search={"results": []},
+            memory_apply_everywhere=NOT_FOUND,
+        ),
     )
     _run(capsys, "the port", "--namespace", "team")
     listed = wire.sent["memory.list"][0]
@@ -278,17 +332,19 @@ def test_identity_option_replaces_wildcard(
         _Wire(
             memory_list={"entries": []},
             memory_search={"results": []},
-            memory_apply_everywhere={**APPLIED, "applied": True, "scope_after": "session"},
+            memory_apply_everywhere=[NOT_FOUND, {**APPLIED, "scope_after": "session"}],
         ),
     )
     _run(capsys, "the port", "--namespace", "team", "--agent", "claude-code")
+    tried = wire.sent["memory.apply_everywhere"][0]
+    assert (tried["agent"], tried["user_id"], tried["session_id"]) == ("claude-code", "", "")
     listed = wire.sent["memory.list"][0]
     assert (listed["agent"], listed["user_id"], listed["session_id"]) == ("claude-code", "*", "*")
     searched = wire.sent["memory.search"][0]
     assert searched["agent"] == "claude-code" and "session_id" not in searched
     # An undo by key sends what is not given as empty: any writer.
     _run(capsys, "--undo", "port_note", "--namespace", "team", "--session-id", "s1")
-    assert wire.sent["memory.apply_everywhere"][0] == {
+    assert wire.sent["memory.apply_everywhere"][1] == {
         "org": "acme",
         "undo": True,
         "namespace": "team",
@@ -346,10 +402,7 @@ def test_refusal_texts(
     _wired(
         monkeypatch,
         tmp_path,
-        _Wire(
-            memory_list={"entries": [_row("test_policy_this_session")]},
-            memory_apply_everywhere=(http_status, refusal),
-        ),
+        _Wire(memory_apply_everywhere=(http_status, refusal)),
     )
     status, out = _run(capsys, "test_policy_this_session", "--namespace", "team")
     assert (status, out) == (1, said + "\n")
@@ -418,12 +471,44 @@ def test_undo_answers(
     assert _run(capsys, "--undo", MEMORY_ID) == (status, said + "\n")
 
 
+def test_undo_of_a_missing_key_looks_up_no_phrase(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    # The wire answers no memory.list or memory.search.
+    _wired(monkeypatch, tmp_path, _Wire(memory_apply_everywhere=NOT_FOUND))
+    assert _run(capsys, "--undo", "the port", "--namespace", "team") == (
+        1,
+        'No memory matches "the port" in team.\n',
+    )
+
+
 def test_not_scoped_exit_0(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
     answer = {"applied": False, "reason": "not_scoped", "memory_key": "port_rule"}
     _wired(monkeypatch, tmp_path, _Wire(memory_apply_everywhere=answer))
     assert _run(capsys, MEMORY_ID) == (0, "port_rule already applies everywhere.\n")
+
+
+def test_key_already_everywhere_exit_0(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A key whose memory applies everywhere already, as on a second run, says so: the
+    lookup of scoped memories does not run."""
+    answer = {"applied": False, "reason": "not_scoped", "memory_key": "port_note"}
+    wire = _wired(
+        monkeypatch,
+        tmp_path,
+        _Wire(
+            memory_list={"entries": []},
+            memory_search={"results": [_hit("port_note", 0.9, fact_scope="everywhere")]},
+            memory_apply_everywhere=answer,
+        ),
+    )
+    code, out = _run(capsys, "port_note", "--namespace", "team")
+    assert (code, out) == (0, "port_note already applies everywhere.\n")
+    assert wire.sent["memory.apply_everywhere"][0]["memory_key"] == "port_note"
+    assert "memory.list" not in wire.sent
 
 
 def test_key_needs_namespace(capsys: pytest.CaptureFixture[str]) -> None:
