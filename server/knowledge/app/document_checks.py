@@ -12,24 +12,35 @@ trusted only in a record at `LINKS_SINCE_PARSE_VERSION` or later, sizes at
 `BYTES_SINCE_PARSE_VERSION`: a document whose record is older or behind its text is
 counted as not checked. The content rules (near duplicates, budgets) leave out a document
 with `check: false` or `loom-check: false`.
+
+`check_texts` checks a checkout's Markdown instead: it parses each text it is sent as the
+repository mirror would (`anchoring.dry_run`), over the document stored at its address
+(whose text it reads), against the trunk's code index and the documents stored now, and
+stores nothing.
 """
 
 from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Awaitable, Callable, Collection, Sequence
+from collections.abc import Awaitable, Callable, Collection, Iterator, Sequence
 from dataclasses import dataclass, field
 from datetime import timedelta
 
 from server.code.app import memory_links
 from server.code.app.repo_scope import Repository, repositories_by_id
-from server.code.domain.index.repo_documents import KIND_TAG, repo_document_of
-from server.core.background import gather_or_cancel
+from server.code.domain.index.repo_documents import KIND_TAG, repo_document_of, selector
+from server.code.domain.index.repo_documents import address as repo_address
+from server.core.background import bounded_gather, gather_or_cancel
 from server.core.datetimes import utc_now
 from server.core.errors import BACKEND_NOT_NOW
 from server.identity.app.report_rules import RuleContract
 from server.knowledge.api.models_inspect import (
+    CheckTextAnchor,
+    CheckTextIn,
+    CheckTextLink,
+    CheckTextResult,
+    CheckTextWarning,
     ConfirmShares,
     DocumentFinding,
     FindingSection,
@@ -38,12 +49,21 @@ from server.knowledge.api.models_inspect import (
     RepoPrecision,
 )
 from server.knowledge.app import link_targets, marks_read, near_duplicates
-from server.knowledge.app.anchoring import decode_warnings
-from server.knowledge.app.code_readers import CodeReaders
+from server.knowledge.app.anchor_views import anchor_out, in_text_order
+from server.knowledge.app.anchoring import (
+    DryRun,
+    WaveReads,
+    automatic_allowed,
+    decode_warnings,
+    dry_run,
+)
+from server.knowledge.app.code_readers import CodeReaders, readable_repo
+from server.knowledge.app.link_targets import Address
 from server.knowledge.domain import check_rules as rules
+from server.knowledge.domain.anchor_grammar import AnchorWarning
 from server.knowledge.domain.check_rules import Budgets, Key, Place
 from server.knowledge.domain.mark_notes import warning_text
-from server.knowledge.domain.md_links import LINKS_MAX
+from server.knowledge.domain.md_links import LINKS_MAX, DocLink
 from server.knowledge.domain.near_duplicates import BOILERPLATE_LISTED, Group, Node, partners
 from server.knowledge.domain.section_split import SEPARATOR
 from server.knowledge.domain.sections import DOCUMENT_KEY, SectionLookup, from_record
@@ -51,6 +71,7 @@ from server.knowledge.domain.sources import json_object
 from server.knowledge.domain.text_owner import text_owner
 from server.knowledge.store import document_anchors, document_links, document_marks
 from server.knowledge.store import document_parses as parses
+from server.knowledge.store.documents import DocumentRow, carry_sticky, get_many_by_uris
 from server.observability import degradations
 from server.settings import settings
 
@@ -237,6 +258,7 @@ _LINKS_READ = (
 # The rules whose population is the live documents, or that count those not checked:
 # all but flag precision, which counts repositories.
 _COVERED = frozenset(CHECKS) - {"anchor_precision_low"}
+_CROSS_CUT = "links into other namespaces past the first {n} were not checked; the count is a floor"
 _UNPAGED = (
     "no cursor goes past the last place listed: its document's address is too long for a "
     "sample cursor"
@@ -691,13 +713,24 @@ def _anchor_detail(row: dict[str, object]) -> str:
 async def _missing_for_caller(org: str, links: list[parses.MdLinkRow]) -> list[parses.MdLinkRow]:
     """The links into other namespaces whose target the caller cannot know of (an
     unreadable namespace, a withheld copy) or that holds no live document: alike."""
-    targets = {(r["target_namespace"], r["target_uri"]) for r in links}
-    if not targets:
-        return []
-    readable = await link_targets.readable(org, targets)
-    heads = await link_targets.heads(org, readable) if readable else {}
-    live = {t for t, head in heads.items() if not head.deleted}
+    live = await _live_for_caller(org, {(r["target_namespace"], r["target_uri"]) for r in links})
     return [r for r in links if (r["target_namespace"], r["target_uri"]) not in live]
+
+
+async def _live(org: str, targets: Collection[Address]) -> set[Address]:
+    """The targets that hold a live document; no permission is checked."""
+    if not targets:
+        return set()
+    heads = await link_targets.heads(org, targets)
+    return {t for t, head in heads.items() if not head.deleted}
+
+
+async def _live_for_caller(org: str, targets: Collection[Address]) -> set[Address]:
+    """The targets that hold a live document the caller may know of: one in a namespace
+    the caller cannot read, or a withheld copy, reads as missing."""
+    if not targets:
+        return set()
+    return await _live(org, await link_targets.readable(org, targets))
 
 
 async def _fold(
@@ -880,10 +913,7 @@ def _note(code: str, page: _Page, out: DocumentChecks) -> None:
             f"{code}: more than {result.cut} {result.cut_rows}; the count is a floor"
         )
     if result.cross_cut:
-        out.skipped.append(
-            f"{code}: links into other namespaces past the first {result.cross_cut} were not "
-            "checked; the count is a floor"
-        )
+        out.skipped.append(f"{code}: {_CROSS_CUT.format(n=result.cross_cut)}")
     if result.repos_cut:
         n = result.repos_cut
         out.skipped.append(
@@ -891,14 +921,18 @@ def _note(code: str, page: _Page, out: DocumentChecks) -> None:
             f"first {n} by id were not checked; the count is a floor"
         )
     if result.links_cut:
-        n = result.links_cut
-        holds = "1 document holds" if n == 1 else f"{n} documents hold"
-        out.skipped.append(
-            f"{code}: {holds} more than {LINKS_MAX} links: those past the {LINKS_MAX}th were "
-            "not checked; the count is a floor"
-        )
+        out.skipped.append(f"{code}: {_links_cut(result.links_cut)}")
     if page.unpaged:
         out.skipped.append(f"{code}: {_UNPAGED}")
+
+
+def _links_cut(n: int) -> str:
+    """The line of `n` documents whose links past the LINKS_MAX-th were not checked."""
+    holds = "1 document holds" if n == 1 else f"{n} documents hold"
+    return (
+        f"{holds} more than {LINKS_MAX} links: those past the {LINKS_MAX}th were not checked; "
+        "the count is a floor"
+    )
 
 
 def _not_checked(n: int) -> str:
@@ -989,4 +1023,230 @@ def _finding(
         refs=check.refs,
         exceptions=contract.exceptions,
         uncertainty=contract.uncertainty,
+    )
+
+
+def meaning(code: str) -> str:
+    """The rule's `detail`, for namespace.findings_history; '' for a code this build lacks."""
+    check = CHECKS.get(code)
+    return check.detail if check is not None else ""
+
+
+# not a setting: the dry runs of one call that read the code index at once
+_DRY_RUNS_AT_ONCE = 8
+
+
+@dataclass(frozen=True)
+class TextChecks:
+    """What `check_texts` answers: one result per text, in the order sent, and the
+    "code: reason" lines for knowledge.inspect's `skipped`."""
+
+    results: list[CheckTextResult]
+    skipped: list[str]
+
+
+async def check_texts(org: str, texts: Sequence[CheckTextIn]) -> TextChecks:
+    """Parse each text as the repository mirror would and answer its anchors, its anchor
+    warnings and its broken links, in the order sent, storing nothing. A repository the
+    caller cannot read answers as an unknown one, field for field. As in the stored check,
+    a call reads its first CROSS_LINKS_MAX targets in other namespaces and a text its
+    first LINKS_MAX links: no link past either is broken, and `skipped` names the cut."""
+    groups: dict[str, list[CheckTextIn]] = {}
+    for entry in texts:
+        groups.setdefault(entry.repo, []).append(entry)
+    repos = await gather_or_cancel(*(readable_repo(org, ref) for ref in groups))
+    parsed = {
+        ref: await _parsed(org, repo, groups[ref])
+        for ref, repo in zip(groups, repos, strict=True)
+        if repo is not None
+    }
+    cross = sorted({target for group in parsed.values() for target in group.cross})
+    past = cross[rules.CROSS_LINKS_MAX :]
+    held = await _live_for_caller(org, cross[: rules.CROSS_LINKS_MAX]) | set(past)
+    answers: dict[str, Iterator[CheckTextResult]] = {
+        ref: iter(_results(parsed[ref], held) if ref in parsed else [_unknown(e) for e in entries])
+        for ref, entries in groups.items()
+    }
+    skipped = []
+    if past:
+        skipped.append(f"document_link_broken: {_CROSS_CUT.format(n=rules.CROSS_LINKS_MAX)}")
+    if cut := sum(d.links.cut for group in parsed.values() for d in group.dries):
+        skipped.append(f"document_link_broken: {_links_cut(cut)}")
+    return TextChecks([next(answers[entry.repo]) for entry in texts], skipped)
+
+
+def _unknown(entry: CheckTextIn) -> CheckTextResult:
+    warning = AnchorWarning("repository_unknown")
+    return CheckTextResult(
+        repo=entry.repo,
+        repo_path=entry.repo_path,
+        known=False,
+        warnings=[_warning_out(warning)],
+    )
+
+
+@dataclass(frozen=True)
+class _Group:
+    """One repository's texts, parsed, and what each is checked against."""
+
+    repository: Repository
+    entries: Sequence[CheckTextIn]
+    dries: list[DryRun]  # one per entry
+    head: str  # the indexed commit; '' before the first index
+    selects: Callable[[str], bool]  # whether the mirror stores the file at a path
+    # the link targets in the trunk code namespace a live document, or a Markdown file the
+    # index holds at the head, is at (the mirror may have left the file out)
+    found: set[Address]
+    cross: set[Address]  # the link targets in other namespaces, read once for the call
+
+
+async def _parsed(org: str, repository: Repository, entries: Sequence[CheckTextIn]) -> _Group:
+    rid, cns = repository.repo_id, repository.code_namespace
+    uris = [repo_address(rid, e.repo_path) for e in entries]
+    # not served: the rows the mirror's writes would replace (a tombstone too), read beside
+    # the records; the dry runs plan over them and answer only the sent texts
+    stored, wave = await asyncio.gather(
+        get_many_by_uris(org, cns, uris, include_superseded=True),
+        WaveReads.read((org, cns, uri) for uri in uris),
+    )
+    heads = {d.source_uri: d for d in stored}
+    rows = [
+        _document_row(org, repository, uri, e.content, heads.get(uri))
+        for uri, e in zip(uris, entries, strict=True)
+    ]
+    # read before the dry runs, which share it: their scope is the repository
+    target = (await wave.targets(org, [rid])).get(rid)
+    reads = CodeReaders(org).reads
+    dries = await bounded_gather(
+        _DRY_RUNS_AT_ONCE,
+        (dry_run(r, prior=heads.get(r.source_uri), writer_reads=reads, wave=wave) for r in rows),
+    )
+    options = target.options if target is not None else None
+    links = [link for d in dries for link in d.links.found]
+    # split as the stored rule splits them: a link naming no namespace is the trunk's
+    trunk = ("", cns)
+    own = {(cns, uri) for link in links if link.target_namespace in trunk for uri in _uris(link)}
+    cross = {
+        (link.target_namespace, link.target_uri)
+        for link in links
+        if link.target_namespace not in trunk
+    }
+    live, at_head = await gather_or_cancel(_live(org, own), _at_head(org, repository, own))
+    return _Group(
+        repository,
+        entries,
+        dries,
+        target.head if target is not None else "",
+        selector(options.paths) if options is not None and options.enabled else _none,
+        live | at_head,
+        cross,
+    )
+
+
+def _results(group: _Group, cross_held: set[Address]) -> list[CheckTextResult]:
+    """Each text's result; `cross_held` are the targets in other namespaces no link to
+    is broken: a live document the caller may know of is there, or they were not read."""
+    held = group.found | cross_held
+    return [_result(e, d, group, held) for e, d in zip(group.entries, group.dries, strict=True)]
+
+
+def _none(_path: str) -> bool:
+    return False
+
+
+def _document_row(
+    org: str, repository: Repository, source_uri: str, content: str, head: DocumentRow | None
+) -> DocumentRow:
+    """The document the repository mirror would write of `content` at `source_uri` in the
+    trunk code namespace over `head`, the row there (None for none): tagged as the
+    repository's, with the sticky columns of `head`."""
+    row = {
+        "org": org,
+        "namespace": repository.code_namespace,
+        "source_uri": source_uri,
+        "doc_id": "",
+        "content": content,
+        "tags": [KIND_TAG, f"repo:{repository.repo_id}"],
+        "version": 0,
+        "ingested_at": utc_now(),
+    }
+    return DocumentRow(**carry_sticky(head, row))
+
+
+def _uris(link: DocLink) -> list[str]:
+    return [uri for uri in (link.target_uri, link.alt_uri) if uri]
+
+
+def _address(link: DocLink, repository: Repository, uri: str) -> Address:
+    """Where `uri`, a target of `link` in a text of the repository's trunk, is."""
+    return (link.target_namespace or repository.code_namespace, uri)
+
+
+async def _at_head(org: str, repository: Repository, targets: Collection[Address]) -> set[Address]:
+    """The targets that are documents of the repository whose Markdown file its index
+    holds at the head."""
+    paths: dict[str, Address] = {}
+    for target in targets:
+        found = repo_document_of(target[1], [KIND_TAG])
+        if found is not None and found[0] == repository.repo_id:
+            paths[found[1]] = target
+    if not paths:
+        return set()
+    held = await memory_links.present_paths(org, repository.code_namespace, list(paths))
+    return {paths[p] for p in held}
+
+
+def _result(entry: CheckTextIn, dry: DryRun, group: _Group, held: set[Address]) -> CheckTextResult:
+    where = SectionLookup(dry.parsed.sections)
+    return CheckTextResult(
+        repo=entry.repo,
+        repo_path=entry.repo_path,
+        known=True,
+        selected=group.selects(entry.repo_path),
+        indexed_commit=group.head,
+        anchors=_text_anchors(dry, where),
+        warnings=[_warning_out(w) for w in dry.warnings if w.code in rules.INVALID_WARNINGS],
+        links_broken=[
+            _link_out(link, where)
+            for link in dry.links.found
+            if not any(_address(link, group.repository, u) in held for u in _uris(link))
+        ],
+    )
+
+
+def _text_anchors(dry: DryRun, where: SectionLookup) -> list[CheckTextAnchor]:
+    """The text's anchors as `outline` would serve the document's: automatic anchors seen
+    on outside the sections a marker turns them off in."""
+    declared = {d.anchor_key: d for d in dry.parsed.explicit}
+    on, off = automatic_allowed(dry.parsed), dry.parsed.auto_off_sections
+    out = []
+    for row in in_text_order(dry.anchors, where, dry.readable):
+        d = declared.get(row["anchor_key"])
+        reader = row["code_namespace"] in dry.readable
+        auto_seen = on and row["section_key"] not in off
+        out.append(
+            CheckTextAnchor(
+                section=where.address(row["section_key"]),
+                anchor=anchor_out(row, where, reader=reader, auto_seen=auto_seen),
+                glob_re2=d.glob.re2 if d is not None and d.glob is not None else "",
+                declared_path=d.path if d is not None and d.kind != "glob" else "",
+                finding="anchor_broken" if rules.broken(row) else "",
+            )
+        )
+    return out
+
+
+def _warning_out(w: AnchorWarning) -> CheckTextWarning:
+    return CheckTextWarning(
+        code=w.code, declared=w.declared, channel=w.channel, section=w.section, text=warning_text(w)
+    )
+
+
+def _link_out(link: DocLink, where: SectionLookup) -> CheckTextLink:
+    found = repo_document_of(link.target_uri, [KIND_TAG]) if not link.target_namespace else None
+    return CheckTextLink(
+        section=where.address(link.section_key),
+        line=link.line,
+        link=link.raw,
+        target_path=found[1] if found is not None else "",
     )

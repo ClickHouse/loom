@@ -41,6 +41,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "knowledge.get": {"include_hidden": "", "lines": ""},
     "knowledge.grep": {"include_hidden": ""},
     "knowledge.inspect": {
+        "check_texts": "",
         "document_budget_bytes": "",
         "finding": "",
         "sample_cursor": "",

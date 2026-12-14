@@ -2314,7 +2314,8 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "near-duplicate sections, and sections or documents over their size budgets: "
         "`document_budget_bytes`, `section_budget_bytes`), each naming documents and "
         "`sections`; `finding` with `sample_cursor` pages one "
-        "finding's every place; "
+        "finding's every place; `check_texts` checks a checkout's Markdown files against a "
+        "repository's trunk index and answers `check_results` alone, storing nothing; "
         "namespace.audit's document-shaped memory findings. `skipped` names sections not "
         "read; their fields are null or empty, not zero."
     ),

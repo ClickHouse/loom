@@ -164,7 +164,8 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
   // The Library also carries the marked section a link opens the document at (`?mark=`,
   // which the page reads once as the document opens and drops), the place it shows
   // (`?collection=`, or `?place=all`), whether its Sources section is open
-  // (`?sources=open`), how a connection of the person's own worker account ended
+  // (`?sources=open`), whether its document check is open (`?checks=1`), how a
+  // connection of the person's own worker account ended
   // (`?worker_account=`, which the section says once and drops), the list's date range
   // (`from`, `to`) and the filter row of its passage search (the `passage_` keys).
   knowledge: [
@@ -173,6 +174,7 @@ const VIEW_QUERY_KEYS: Partial<Record<View, readonly string[]>> = {
     "collection",
     "place",
     "sources",
+    "checks",
     "worker_account",
     "from",
     "to",
@@ -382,9 +384,11 @@ export const SWITCH_CLEARS = [
   "candidate",
   // A disputed name is one namespace's.
   "term",
-  // The Library's open Sources section lists one namespace's sources, and how a connection
-  // of a worker account ended is about one namespace's collection.
+  // The Library's open Sources section lists one namespace's sources, its open Checks one
+  // namespace's findings, and how a connection of a worker account ended is about one
+  // namespace's collection.
   "sources",
+  "checks",
   "worker_account",
   ...HANDOFF_QUERY_KEYS,
 ];

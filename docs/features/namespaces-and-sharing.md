@@ -1401,10 +1401,10 @@ by. Under the Postgres authority it reads at the published barrier, as the inven
 
 ### Stored findings
 
-`namespace.audit`, `namespace.validate` and `namespace.worklist` answer for the moment
-they are called. To see whether a namespace is getting better, read what the curator's
-scheduled pass stored: once a day it runs the three and keeps how many each rule
-counted ([the finding counts](../architecture/curator.md#the-finding-counts)). A count
+`namespace.audit`, `namespace.validate`, `namespace.worklist` and the [document
+check](./living-documents.md#the-document-check) answer for the moment they are called.
+To see whether a namespace is getting better, read what the curator's scheduled pass
+stored: once a day it runs the four and keeps how many each rule counted ([the finding counts](../architecture/curator.md#the-finding-counts)). A count
 is stored while the curator worker runs (`LOOM_CURATOR_ENABLED`) and the namespace's
 curator mode is not `off`.
 
@@ -1417,7 +1417,7 @@ loom call namespace.findings_history namespace=<ns> days:=30
 
 | Field            | Holds                                                                                                                                                                                                            |
 | ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `codes`          | Every code an answered day counted, once: its `key` (`<source>.<code>`, the source `audit`, `validate` or `worklist`), its severity, its rule version and what the code means.                                   |
+| `codes`          | Every code an answered day counted, once: its `key` (`<source>.<code>`, the source `audit`, `validate`, `worklist` or `knowledge`), its severity, its rule version and what the code means.                      |
 | `days[].counts`  | Each key counted above zero. A key of `codes` that is in neither `counts` nor `not_run` counted zero that day.                                                                                                   |
 | `days[].not_run` | The keys of `codes` whose rule did not run that day: not counted, which is not zero. `complete` is false on a day a rule or a whole report was skipped, named in `rules_skipped`.                                |
 | `days[].rose`    | The keys counted higher than on the previous stored day, whatever the gap between the two, under the same rule version. The oldest answered day is compared only with a row stored on the day before the window. |
