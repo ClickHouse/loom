@@ -1976,3 +1976,19 @@ async def test_a_clickhouse_only_deployment_sends_transfers_no_postgres_statemen
     assert [r.id for r in (await h.handle_list(TransferListInput(limit=5))).transfers] == [t.id]
     assert (await h.handle_delete(TransferDeleteInput(transfer_id=t.id))).status == "deleted"
     assert await _pass() == 0
+
+
+async def test_a_clickhouse_only_boot_carries_no_transfer_and_sends_no_statement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The ledger stays the transfers' store: the boot neither reads it nor opens Postgres."""
+    from server.core import pg
+    from server.identity.app import transfers_boot
+
+    def refused(*_: Any, **__: Any) -> Any:
+        raise AssertionError("a ClickHouse-only boot carried transfers")
+
+    monkeypatch.setattr(pg, "migration_session", refused)
+    monkeypatch.setattr(store, "page", refused)
+    assert not pg.enabled()
+    assert await transfers_boot.carry_at_boot() == 0

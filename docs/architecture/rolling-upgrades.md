@@ -5852,6 +5852,23 @@ full stop covers it.
      blame it runs in process writes none), so a rollback leaves nothing behind. The
      mixed-version gate does not check this rule.
 
+304. **Instance transfers as jobs** (no migration; `loom.jobs`, kind `instance_transfer`):
+     under the Postgres authority N queues a transfer as a job, runs it under the job's
+     claim and fences each of its writes by the job's token, and reads and writes no row of
+     `loom.instance_transfers`. Before a process of N serves, its boot moves each transfer
+     the ledger holds into a job of its id, as its latest version stood, and then deletes
+     its ledger rows (`server/identity/app/transfers_boot.py`), one boot at a time under a
+     Postgres lock; a job that exists is kept. N-1 queues and runs transfers in the ledger
+     under a KeeperMap lease and would neither see N's jobs nor be fenced by them: N is the
+     first release after 1.4, whose upgrade is a full stop, so no N-1 process serves beside
+     it, and the move ends before the first process of N serves. A deployment moved from the
+     ClickHouse authority has its transfers moved at its first boot under the Postgres
+     authority. Under the ClickHouse authority nothing changes. A rollback is the full
+     stop's restore: N-1 reads the ledger the backup holds.
+     `tests/integration/test_instance_transfers_pg.py` and
+     `tests/integration/test_instance_transfers_ch.py` check the move and that no path of N
+     reads the ledger after it; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

@@ -242,10 +242,10 @@ async def drop_instance_transfers(
     the statements name the transfers read here as parameters (a mutation with a subquery
     is refused on a replicated table), so a transfer named after the read keeps its org
     row and fails the census. Every read is sequential: the rows were written on any
-    replica. Under the Postgres authority a transfer kept as a job is cancelled first, its
-    token raised so its run writes nothing more, and the step waits out that run's lease
-    before it deletes the parts, then deletes the job before the org rows. Returns the org
-    rows deleted."""
+    replica. Under the Postgres authority, where a transfer is a job and the ledger is not
+    read, the job is cancelled first, its token raised so its run writes nothing more, and
+    the step waits out that run's lease before it deletes the parts, then deletes the job
+    in place of the ledger's rows. Returns the org rows deleted."""
     del scope  # a bundle is dropped whole
     ch = ch or _default_client()
     total = 0
@@ -271,36 +271,10 @@ async def drop_instance_transfers(
                 final=False,
                 ch=ch,
             )
-            await ch.execute(
-                "INSERT INTO loom.instance_transfers SELECT * REPLACE ("
-                "{deleted:UInt64} AS version, 'deleted' AS status, '' AS map_yaml, "
-                "'' AS result, '' AS error) FROM (SELECT * FROM loom.instance_transfers FINAL "
-                "WHERE id IN {ids:Array(String)})",
-                params=params,
-            )
-            # The org rows are the only way back to a transfer: keep them until every
-            # transfer reads as deleted.
-            live = await ch.query_one(
-                "SELECT count() AS n FROM loom.instance_transfers FINAL "
-                "WHERE id IN {ids:Array(String)} AND status != 'deleted'",
-                params=params,
-            )
-            if live and live["n"]:
-                raise BackendUnavailableError(
-                    f"{live['n']} instance transfers are not deleted yet; retry erasure"
-                )
-            older = "id IN {ids:Array(String)} AND version < {deleted:UInt64}"
-            await count_then_mutate(
-                "loom.instance_transfers",
-                count_where=older,
-                mutation="DELETE",
-                mutation_where=older,
-                params=params,
-                final=False,
-                ch=ch,
-            )
             if job_ids:
                 await jobs.delete_ids(transfer_jobs.ORG, transfer_jobs.KIND, job_ids)
+            else:
+                await _end_ledger_transfers(params, ch)
             total += await delete_scoped(
                 "loom.instance_transfer_orgs",
                 org=org,
@@ -309,6 +283,39 @@ async def drop_instance_transfers(
                 ch=ch,
             )
     return total
+
+
+async def _end_ledger_transfers(params: dict[str, Any], ch: _CHClient) -> None:
+    """Leave each transfer of `params["ids"]` deleted in the ledger, at the version no later
+    write replaces, with no map, result, error or older version."""
+    await ch.execute(
+        "INSERT INTO loom.instance_transfers SELECT * REPLACE ("
+        "{deleted:UInt64} AS version, 'deleted' AS status, '' AS map_yaml, "
+        "'' AS result, '' AS error) FROM (SELECT * FROM loom.instance_transfers FINAL "
+        "WHERE id IN {ids:Array(String)})",
+        params=params,
+    )
+    # The org rows are the only way back to a transfer: keep them until every
+    # transfer reads as deleted.
+    live = await ch.query_one(
+        "SELECT count() AS n FROM loom.instance_transfers FINAL "
+        "WHERE id IN {ids:Array(String)} AND status != 'deleted'",
+        params=params,
+    )
+    if live and live["n"]:
+        raise BackendUnavailableError(
+            f"{live['n']} instance transfers are not deleted yet; retry erasure"
+        )
+    older = "id IN {ids:Array(String)} AND version < {deleted:UInt64}"
+    await count_then_mutate(
+        "loom.instance_transfers",
+        count_where=older,
+        mutation="DELETE",
+        mutation_where=older,
+        params=params,
+        final=False,
+        ch=ch,
+    )
 
 
 async def delete_idempotency_by_user(org: str, user_id: str, *, ch: _CHClient | None = None) -> int:
