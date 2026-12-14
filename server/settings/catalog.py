@@ -2406,8 +2406,10 @@ class ErasureSettings(BaseModel):
     # Bytes of conversation text after which `erasure.export` stops its `conversations`
     # section, marked `truncated`; a page holds up to this plus the turn that crosses it.
     erasure_export_conversation_max_bytes: Annotated[int, LIVE] = Field(default=67108864, ge=1)
-    # Days `loom.erasure_ledger` keeps each erasure under the Postgres authority: the oldest
-    # backup's age plus the longest an erasure runs (at most 89, as ClickHouse's ledger reads).
+    # Days `loom.erasure_ledger` keeps each completed erasure under the Postgres authority:
+    # the oldest backup's age plus the longest an erasure runs (at most 89, as ClickHouse's
+    # ledger reads). An unfinished one (running or abandoned) is kept 90 days, as long as
+    # ClickHouse's ledger keeps it: the erasure fences hold on it.
     erasure_ledger_days: Annotated[int, LIVE] = Field(default=89, ge=1, le=89)
 
     # ---- org deletion ----
@@ -5120,8 +5122,10 @@ class ObservabilitySettings(BaseModel):
     otel_excluded_urls: str = "/v1/health"
 
     # Scales every op's p99 budget (OP_BUDGETS_P99_MS in server/settings/catalog.py,
-    # tuned for local CH) at the comparison site; set e.g. 20.0 on Cloud so SLO alerts
-    # don't fire on baseline RTT.
+    # tuned for local CH) at the comparison site, and sets the entity identity read's
+    # timeout (50 ms times this; past it a read matches names as written and lists
+    # identity_unavailable). Set e.g. 20.0 on Cloud so SLO alerts don't fire on baseline
+    # RTT and name-matching reads keep their clusters.
     latency_budget_multiplier: float = 1.0
     # JSON map {op: ms | "<n>x"} over the op budgets table (OP_BUDGETS_P99_MS in
     # server/settings/catalog.py): an integer replaces that op's budget, "3x"
@@ -6741,6 +6745,14 @@ class TaskSettings(BaseModel):
     # Days until expiry for `memory_run_complete_retain = expire`.
     memory_run_complete_expire_days: int = 7
 
+    # ---- run coordination ----
+    # Seconds with an open turn and no activity after which a run reads as stuck
+    # (reason idle); 0 turns the rule off.
+    run_stuck_idle_seconds: Annotated[int, LIVE] = Field(default=1800, ge=0, le=86_400)
+    # Failing results (fail or error) of one check in a row that make a run read stuck
+    # (reason repeated_failure; 0 = off). No op records check results: it matches no run.
+    run_stuck_fail_streak: Annotated[int, LIVE] = Field(default=3, ge=0, le=50)
+
 
 # ===== Tracker ================================================================
 
@@ -7203,6 +7215,10 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # by its own timeout, not this budget.
     "code.refresh": 1000,
     "code.reindex": 500,
+    # a mirror grep, the candidates' blobs and a 2.5 s parse window; the grep and the
+    # parses stop by 4 s (rename/limits.py BUILD_DEADLINE_S), while the follow and text
+    # reads and the pure pass have no build deadline. A cached plan's page is one blob read
+    "code.rename_plan": 5000,
     "code.repo.add": 30000,
     "code.repo.add_branch": 30000,
     "code.repo.remote_branches": 30000,
@@ -7902,14 +7918,27 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "profile_schema.get": 50,
     # One synchronous insert.
     "profile_schema.set": 100,
-    "run.begin": 150,
+    # For a sent run id, its Keeper claim and the run row's read; then the run row's insert
+    # beside its live state's write, then the claim's release. For a run that exists, that
+    # write reads the live state (sequentially consistent), then, concurrently, a new Loom
+    # task id's task (org-wide, sequentially consistent) and a new repository's registry
+    # entry, then inserts. A re-begin naming a new task: p99 136 to 213 ms on a replicated
+    # table.
+    "run.begin": 250,
     # Two grouped reads of one item's range of the receipts, pruned by the window, then
     # one join of the two revisions' run labels to the run rows of the namespaces read.
     "run.compare_revisions": 800,
     "run.complete": 800,
-    "run.get": 300,
+    # The run row; then its live state, its decisions and the reads of what it wrote,
+    # observed and recalled, concurrent; then its cost.
+    "run.get": 400,
     "run.grade": 800,
     "run.list": 200,
+    # Two point reads with sequential consistency (the run row and its live state,
+    # concurrent; two Keeper transactions each), then one batched insert. With every table
+    # replicated and its own Keeper, p99 was 127 ms at 50 reports a second on one namespace
+    # and 361 ms at 250 a second over ten (bench/run_coordination_seed.py --progress-rate).
+    "run.progress": 400,
     # Without `include_content`: one point read, one keyed read of whether receipts were
     # kept when the run began, and one grouped read by the run_id index over the run's
     # namespace and the others the call names (up to 101). A call with `include_content`

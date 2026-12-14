@@ -55,14 +55,18 @@ def _text_bytes(content: str) -> int:
     return len("\n".join(lines).encode("utf-8"))
 
 
+def _said_bytes(turns: Sequence[ExportTurn]) -> int:
+    """UTF-8 bytes of the user and assistant text of `turns`."""
+    return sum(_text_bytes(t.content) for t in turns if t.role in ("user", "assistant"))
+
+
 def sent(turns: Sequence[ExportTurn]) -> bool:
     """Whether the plugins send a window of `turns`: MIN_TURNS turns or more, a user
     turn among them, and MIN_TEXT_BYTES of user and assistant text."""
-    said = [t for t in turns if t.role in ("user", "assistant")]
     return (
         len(turns) >= MIN_TURNS
         and any(t.role == "user" for t in turns)
-        and sum(_text_bytes(t.content) for t in said) >= MIN_TEXT_BYTES
+        and _said_bytes(turns) >= MIN_TEXT_BYTES
     )
 
 
@@ -88,7 +92,8 @@ def windows(
     not `stored` in the thread, and no older than the namespace's retention `cutoff`,
     which the server refuses), cut in order into windows of at most MAX_TURNS turns and
     MAX_TOTAL_CHARS characters of the text sent, each window the plugins would not send
-    left out. The turns are redacted already, so the sizes are those of the text sent."""
+    left out unless it is turns gained after stored ones (`_gained`). The turns are
+    redacted already, so the sizes are those of the text sent."""
     groups: list[list[tuple[int, ExportTurn]]] = []
     chars = 0
     for i, t in enumerate(turns):
@@ -102,7 +107,26 @@ def windows(
             groups.append([(i, t)])
             chars = size
     cut = [Window([t for _, t in g], g[0][0], g[-1][0]) for g in _last_sent(groups)]
-    return [w for w in cut if sent(w.turns)]
+    return [w for w in cut if sent(w.turns) or _gained(turns, w, stored, cutoff)]
+
+
+def _gained(
+    turns: Sequence[ExportTurn], window: Window, stored: Collection[str], cutoff: datetime | None
+) -> bool:
+    """Whether `window`, which the plugins would not send alone, holds turns a session
+    gained after the ones an earlier run stored, enough to extract: its own text reaches
+    MIN_TEXT_BYTES, and with the stored turns right before it, which ride as its context,
+    it makes a window the plugins send. Left out, those turns would be written and never
+    extracted, since a later run finds them stored, where the plugins hold such turns for
+    their next window. The stored turns stay context, as the import cannot tell which of
+    them an earlier window extracted, so a gain this leaves out (under MIN_TEXT_BYTES, or
+    a session's first prompt alone) is never extracted."""
+    lead: list[ExportTurn] = []
+    for t in reversed(turns[max(0, window.first - MAX_CONTEXT_TURNS) : window.first]):
+        if t.msg_id not in stored or _past(t, cutoff):
+            break
+        lead.insert(0, t)
+    return _said_bytes(window.turns) >= MIN_TEXT_BYTES and sent([*lead, *window.turns])
 
 
 def _fits(group: Sequence[tuple[int, ExportTurn]]) -> bool:

@@ -331,7 +331,10 @@ plugin too old.
 The session's record lives in `~/.loom/state/sessions/`. A session whose record cannot
 be read is off the record. Where the record cannot be written, the switch holds the
 session off through a file in the temp directory, and the answer says it lasts only
-until the session ends or the temp directory is cleared.
+until the session ends or the temp directory is cleared. Where that file cannot be written
+either, `loom: off-record` changes nothing and the prompt typed after it is not run: Claude
+Code blocks it, and Codex tells the agent not to carry out the prompt and to reply with
+Loom's line alone.
 
 ## Requirements
 
@@ -1154,9 +1157,9 @@ claude plugin install clickhouse-loom@loom \
 
 | Mode             | The hooks                                                                             | The MCP entry lists                                                  |
 | ---------------- | ------------------------------------------------------------------------------------- | -------------------------------------------------------------------- |
-| `both` (default) | capture the session, recall memory and answer from the code index                     | 19 tools: the `coding` toolset without four of its tools             |
+| `both` (default) | capture the session, recall memory and answer from the code index                     | 20 tools: the `coding` toolset without four of its tools             |
 | `memory`         | capture the session and recall memory; no request reaches the code index              | 7 tools: the listing without its code tools, and the duplicate check |
-| `code`           | answer from the code index; nothing of the session is captured, recalled or extracted | 13 tools: the code tools alone                                       |
+| `code`           | answer from the code index; nothing of the session is captured, recalled or extracted | 14 tools: the code tools alone                                       |
 
 - **Code mode** captures nothing: no tool observation, chat turn, brief, working-memory
   note or session hand-off. The server has no session to extract facts from, so it makes

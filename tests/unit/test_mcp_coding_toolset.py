@@ -118,6 +118,7 @@ def test_coding_roster_is_the_six_memory_verbs_plus_the_code_tools():
         "code.impact",
         "code.read",
         "code.edit_context",
+        "code.rename_plan",
     }
     # The QA-plane ops a coding session asks for are
     # listed on coding without joining core
@@ -131,7 +132,7 @@ def test_coding_roster_is_the_six_memory_verbs_plus_the_code_tools():
     assert (
         _MCP_CODING_OPS
         - tracker_on_coding
-        - {"working_memory.set", "code.read", "code.edit_context"}
+        - {"working_memory.set", "code.read", "code.edit_context", "code.rename_plan"}
         <= _MCP_CORE_OPS
     )
     assert not (_MCP_CODING_OPS & _MCP_HIDDEN_OPS)
@@ -164,7 +165,7 @@ def test_coding_listing_is_its_roster_plus_the_code_tools_regardless_of_the_flag
     for code in (False, True):
         tools = _listing("coding", code)
         names = _names(tools)
-        assert len(tools) == len(_MCP_CODING_OPS | _MCP_CODE_CORE_OPS) + len(SYNTHETIC) == 23
+        assert len(tools) == len(_MCP_CODING_OPS | _MCP_CODE_CORE_OPS) + len(SYNTHETIC) == 24
         assert "loom_code_read" in names
         assert SYNTHETIC <= names
         assert {TOOL_TO_OP[n] for n in names - SYNTHETIC} == _MCP_CODING_OPS | _MCP_CODE_CORE_OPS
@@ -204,7 +205,7 @@ def test_toolset_is_selectable_per_deployment_and_per_request():
     assert resolve_toolset(None, "bogus") == "core", "an unknown configured value is core"
     assert resolve_toolset("", None) == "core"
     # the per-request override on a `core` deployment is the coding listing
-    assert len(_listing("core", True, requested="coding")) == 23
+    assert len(_listing("core", True, requested="coding")) == 24
     assert (
         len(_listing("core", True, requested="bogus"))
         == len(_MCP_CORE_OPS | _MCP_CODE_CORE_OPS) + 3
@@ -421,7 +422,7 @@ def test_coding_profiles_load_source_tools_upfront(monkeypatch, profile) -> None
     default = Settings.model_fields["mcp_always_load_tools"].get_default()
     monkeypatch.setattr(settings, "mcp_always_load_tools", default)
     tools = asyncio.run(mt._tools_descriptor(schema_profile=profile, toolset="coding"))
-    assert len(tools) == 23
+    assert len(tools) == 24
     flagged = {tool["name"] for tool in tools if tool.get("_meta", {}).get("anthropic/alwaysLoad")}
     expected = {"loom_code_edit_context", "loom_code_grep"}
     if profile != "compact":

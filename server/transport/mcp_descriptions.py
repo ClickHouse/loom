@@ -1998,6 +1998,14 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "consume the touched symbols through an HTTP route, IDL type or published package "
         "(a lower bound)."
     ),
+    "code.rename_plan": (
+        "Rename a symbol: a git-apply diff of every reference the index binds, plus what it "
+        "could not bind.\n\n"
+        "`verdict` `complete`: the diff holds every code reference; `review_unresolved`: "
+        "apply, then fix each `unresolved` site per `next_steps`; else `capped` or a refusal. "
+        "Apply with `patch_command`; if it fails, pipe each page's `diff` to `apply`, paging "
+        "by `next_offset`. Run `local_check` after."
+    ),
     "code.outcome": (
         "Tell loom what you did with a code answer, by its trace_run_id: "
         "'used_in_answer', 'opened_file' (targets = the paths), "
@@ -2302,8 +2310,10 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "structure (usage_heuristic), each with source samples and their job ids (a source a "
         "later write or delete replaced is judged by none); "
         "document checks (broken and unusable anchors, broken Markdown links to Loom "
-        "documents, built-from sources gone, repositories whose marks were mostly confirmed), "
-        "each naming documents and `sections`; `finding` with `sample_cursor` pages one "
+        "documents, built-from sources gone, repositories whose marks were mostly confirmed, "
+        "near-duplicate sections, and sections or documents over their size budgets: "
+        "`document_budget_bytes`, `section_budget_bytes`), each naming documents and "
+        "`sections`; `finding` with `sample_cursor` pages one "
         "finding's every place; "
         "namespace.audit's document-shaped memory findings. `skipped` names sections not "
         "read; their fields are null or empty, not zero."
@@ -2671,7 +2681,8 @@ CODING_TOOL_DESCRIPTIONS: dict[str, str] = {
         "`epistemic` distinguishes exact and lower-bound results. "
         "Grep before deleting or renaming when `risk` is 'unknown'. Empty results carry a "
         "`verdict` and `paths_seen` classifies touched paths. Pass `pr_number` for an open PR. "
-        "`repo_group` adds `cross_repo`, the group's repositories that consume it."
+        "`repo_group` adds `cross_repo`, the group's repositories that consume it. "
+        "For a rename, call code.rename_plan."
     ),
     # Every save / don't-save / revision / TTL sentence is the core text; the
     # chat confirmation habit goes: the coding client shows the tool result

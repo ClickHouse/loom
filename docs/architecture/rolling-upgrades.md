@@ -5248,13 +5248,18 @@ full stop covers it.
      check and an N-1 replica took the call: the import names that call's queue id,
      whose facts carry its `import-batch:` tag, writes that window's turns, holds back
      the rest as on the refusal, and exits with code 4 even when no window was left to
-     hold back. An import without `--extract` sends no `memory.set_from_messages`, so it
-     runs the same on N-1 and N. Turn the setting on once no N-1 replica or worker runs,
-     and off before a rollback; a payload queued while it was on replays on N with its
-     class whatever the setting says. A rollback with such payloads still queued lets an
-     N-1 worker store them `extracted`. `tests/unit/test_observation_provenance.py`
-     checks N's side, and `tests/unit/test_cli_ingest_sessions.py` the import's; the
-     mixed-version gate does not check this rule.
+     hold back. While the namespace does not record conversations, N refuses a request
+     that declares `imported` with 422 `VALIDATION_FAILED` (`detail.reason`
+     `logging_disabled`), and the import stops before it writes that window's turns. N-1
+     queues the request, the import's next turn write is refused, and the run after
+     recording is back on extracts that window a second time. An import without
+     `--extract` sends no `memory.set_from_messages`, so it runs the same on N-1 and N.
+     Turn the setting on once no N-1 replica or worker runs, and off before a rollback;
+     a payload queued while it was on replays on N with its class whatever the setting
+     says. A rollback with such payloads still queued lets an N-1 worker store them
+     `extracted`. `tests/unit/test_observation_provenance.py` checks N's side, and
+     `tests/unit/test_cli_ingest_sessions.py` the import's; the mixed-version gate does
+     not check this rule.
 
 269. **Pages built from other documents** (`loom.document_links` and
      `loom.document_link_targets`, filled by `document_link_targets_mv`, migration
@@ -5419,7 +5424,76 @@ full stop covers it.
      action and no built-from callout for its answers. A rollback serves N-1's
      dashboard, which sends none of them.
 
-278. **A Go module the tier moved past without building** (no migration): N's
+278. **A move carries its row's watched edges and keeps its notes** (the lineage marker
+     `\nmoved:{...}` at the end of the destination's `source_trace`, `duplicate_of` on the
+     tombstone of a `keep_redirect: false` move, and the move's new answer fields):
+     nothing is gated and no migration runs. N-1 moves a row without the edges out of its
+     old key and without the marker, and its tombstone names no destination. N reads such
+     a move as a departure: the rows resting on the old key read the source as `retired`,
+     naming the destination as its successor when the redirect does, and the moved row
+     rests on nothing until its `keep_call` re-points it. N-1's `caller_trace` does not
+     refuse the marker: while N-1 serves, a caller can store a trace that names another
+     row of its namespace as its source, and N reads that row's history as the forged
+     row's own, which changes only the notes of rows resting on the forged row. N-1 does
+     not cut the marker from a trace: its exact `source_trace` filter of `memory.list` and
+     `memory.apply` does not match a row N moved with the marker, a redaction N-1 serves
+     does not reach a profile row N moved with it (the same redaction run again on N
+     does), and its answers serve the trace with the marker, which N refuses when a
+     client sends it back. N-1's `memory.restore` of the tombstone of a
+     `keep_redirect: false` move keeps its `duplicate_of`: the restored row is live and
+     `memory.get` answers `duplicate_of` naming the moved row and
+     `conflict_verdict: "duplicate"` until a `memory.set` writes the row again, or a
+     delete and a restore on N. N-1 answers none of `edges_carried`, `edges_refreshed`, `old_edges_kept` and
+     `rows_sharing_edges`, and a client reads an absent field as not served. A rollback
+     leaves the copied edges, which N-1 reads as plain edges, the markers, and the
+     tombstones' `duplicate_of`; the mixed-version gate does not check this rule.
+
+279. **Content checks and the switch that keeps a document out**
+     (`loom.documents.check_off`, `loom.document_parses.content_bytes` and
+     `section_bytes`, migration `232_document_check_columns.sql`): nothing is gated. N
+     parses at `PARSE_VERSION` 6 and stores the UTF-8 size of each document and section;
+     its reconcile re-parses every record N-1 wrote at 5, quietly, and N-1 never re-parses
+     a record down. A record N-1 writes holds no sizes: N's `document_over_budget` and
+     `section_over_budget` read sizes only from a record at 6 or later and count every
+     other document in `skipped` as not checked, never as clean, as for links (rule 272).
+     N-1 does not know `knowledge.inspect`'s `document_budget_bytes` and
+     `section_budget_bytes` or `knowledge.update_metadata`'s `check`: it names them in
+     `ignored_args` and stores nothing of them, and `APPLIED_FIELDS` names all three, so
+     the SDKs raise `NotAppliedError`. On ClickHouse, N-1's version writes keep
+     `check_off` (rule 2). Under the Postgres memory authority, the head row of a write
+     N-1 commits holds no `check_off`, so N serves the document with the content checks
+     on again: its near-duplicate and budget findings return, nothing is refused or
+     exposed, and `check: false` set again after the rollout holds
+     ([upgrades](../operations/upgrades.md)). `loom-check: false` frontmatter is read from
+     the text and holds once N parses it. N's findings carry the three new codes and each
+     section's `group` and `boilerplate`; N-1 serves none of them, and a client reads a
+     code's absence from `coverage` as not checked. A rollback leaves the columns, which
+     N-1 ignores.
+
+280. **A run's live state is written by N only** (`loom.run_state`, migration
+     `233_run_state.sql`): N-1 drops `repo`, `branch`, `head_sha`, `base_commit`,
+     `task_id` and `presence` on `run.begin` and names them in `ignored_args`, answers 404
+     to `run.progress`, and never writes `loom.run_state`: a run N-1 begins has no
+     live-state row, and N-1's `run.complete` and idle close leave the row of a run N
+     began `active`. N reads a run's status from `agent_runs`, which both builds write,
+     so such a run reads closed. N's `run.progress` on a run with no live-state row writes
+     one from the run row, with `presence` `off` and the caller as the run's person:
+     `agent_runs` holds no actor, so for a run N-1 began the first writer of the namespace
+     that reports its state owns its turn and wait state. That writer already holds the
+     writer role on the namespace, and only the session's own client knows the run id; a
+     re-begin on N keeps the stored person. A client that sends the new `run.begin` fields
+     reads `ignored_args` to tell an answer of N-1. N-1's erasure has no step for
+     `loom.run_state`: `loom erasure-re-verify --completed-since <rollout start> --resume`
+     deletes the rows in its scope. A rollback leaves the rows, which N-1 neither reads nor
+     writes and which expire 30 days after their last write. N-1 also stores a
+     requirement's text, a close's summary and a brief's items as sent, where N masks
+     credentials and empties a blacklisted text: a run row N-1 wrote keeps those texts
+     until a `run.begin` with requirements or a `run.complete` with a summary on N
+     replaces them.
+     `tests/unit/test_run_progress.py` checks the row a report writes for a run with none;
+     the mixed-version gate does not check this rule.
+
+281. **A Go module the tier moved past without building** (no migration): N's
      `code_scip_go_delta` marks each changed file of it that holds compiler rows, and
      every such file of it when the window changed its own `go.mod` or `go.sum`
      (`scip_stale:go:<path>`, value `unbuilt:` and the run's base), before it moves
@@ -5433,7 +5507,7 @@ full stop covers it.
      until a delta applies it, and a module the base build moves past is not marked. N's
      `code_scip_apply` also marks, at the batch's commit, each changed Go file with
      compiler rows that an uploaded Go batch does not hold, before the batch moves
-     `scip_commit_go`. It takes and gives up the namespace's file-rows fence (rule 279)
+     `scip_commit_go`. It takes and gives up the namespace's file-rows fence (rule 282)
      before that read, then inside the fence reads the rows stamped since and writes the
      watermark, stamped two seconds before the second it took the fence in again. N-1's
      apply worker writes no mark, takes no fence and stamps the watermark when it writes
@@ -5464,7 +5538,7 @@ full stop covers it.
      the marks, and `tests/unit/test_code_scip_go_delta_worker.py` the deleted-since key;
      the mixed-version gate does not check this rule.
 
-279. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
+282. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
      compiler delta marks each file it applied whose fast-tier row, no newer than the
      tier's watermark, was indexed at a commit the delta's commit does not contain, with
      a blob other than the file's there, by the entry's mirror

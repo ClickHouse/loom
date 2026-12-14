@@ -626,6 +626,8 @@ _SHARED_THREAD_PREFIXES = (
     "loom-object-store",
     "loom-blacklist",
     "loom-overlay-parse",
+    "loom-rename-parse",
+    "loom-rename-pass",
     "loom-mail",
 )
 _THREAD_JOIN_SECONDS = 2.0

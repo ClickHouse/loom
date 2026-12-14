@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import asyncio
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Coroutine, Mapping, Sequence
 from contextvars import ContextVar
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Literal
@@ -37,6 +37,8 @@ _ACTIVE_RUN: ContextVar[RunScope | None] = ContextVar("loom_active_run", default
 
 
 def current_run() -> RunScope | None:
+    """The scope of the run the caller is inside, or None. Inside a `SyncAgent` scope it
+    is that `SyncRunScope`, whose `progress`, `note`, `append_note` and `trace` block."""
     return _ACTIVE_RUN.get()
 
 
@@ -261,6 +263,8 @@ class AmbientRun:
 
 
 if TYPE_CHECKING:
+    from concurrent.futures import Future
+
     from loom.agent import Agent
 
 
@@ -285,6 +289,12 @@ class RunClient:
         budget_usd: float = 0.0,
         budget_seconds: int = 0,
         requirements: Sequence[Mapping[str, str]] | None = None,
+        repo: str = "",
+        branch: str = "",
+        head_sha: str = "",
+        base_commit: str = "",
+        task_id: str = "",
+        presence: Literal["on", "off"] | None = "on",
     ) -> dict[str, Any]:
         """Open a run. Returns {run_id, status, started_at, next}. Pass the
         run_id on writes (memory.set, memory.update, observe.record); on
@@ -297,7 +307,13 @@ class RunClient:
         `budget_usd` needs `session_id`, whose turns are the run's spend.
         `requirements` = what the run must achieve, at most 20
         `{"id", "text"}` items with unique ids; a begin sent again without
-        them keeps the stored ones."""
+        them keeps the stored ones.
+        `repo` (`host/owner/name`, a remote URL or `owner/name`), `branch`,
+        `head_sha`, `base_commit` and `task_id` go to the run's live state;
+        `presence` is the run's choice of whether people outside its namespace
+        may see that it runs (no answer shows a run outside its namespace);
+        None sends no choice, so a re-begin keeps the stored one and a run no
+        begin chose for stays `off`. Each is sent only when set."""
         payload: dict[str, Any] = {
             "org": self._agent.org,
             "namespace": self._agent.namespace,
@@ -323,7 +339,58 @@ class RunClient:
             payload["user_id"] = user_id
         if requirements:
             payload["requirements"] = [dict(r) for r in requirements]
+        live = {
+            "repo": repo,
+            "branch": branch,
+            "head_sha": head_sha,
+            "base_commit": base_commit,
+            "task_id": task_id,
+            "presence": presence,
+        }
+        payload.update({k: v for k, v in live.items() if v})
         return await self._agent.transport.post("/v1/run.begin", payload)
+
+    async def progress(
+        self,
+        run_id: str,
+        *,
+        doing: str | None = None,
+        turn_open: bool | None = None,
+        waiting: Literal["", "permission", "asked_in_session"] | None = None,
+        signal_seq: int | None = None,
+        last_action: str | None = None,
+        repo: str | None = None,
+        branch: str | None = None,
+        head_sha: str | None = None,
+        base_commit: str | None = None,
+        task_id: str | None = None,
+    ) -> dict[str, Any]:
+        """Report a run's live state: what it is doing, whether a turn is open
+        (`turn_open`), what waits on the person (`waiting`; "" clears), its last
+        action, and its repository, branch and commits. A field left None keeps
+        the stored value. `signal_seq` orders the turn and wait values (an older
+        one than the server holds is not applied). Returns {run_id,
+        state_recorded, live_signal_at, skipped}: `skipped` names each field not
+        applied, as "field: reason"."""
+        fields = {
+            "doing": doing,
+            "turn_open": turn_open,
+            "waiting": waiting,
+            "signal_seq": signal_seq,
+            "last_action": last_action,
+            "repo": repo,
+            "branch": branch,
+            "head_sha": head_sha,
+            "base_commit": base_commit,
+            "task_id": task_id,
+        }
+        payload: dict[str, Any] = {
+            "org": self._agent.org,
+            "namespace": self._agent.namespace,
+            "run_id": run_id,
+            **{k: v for k, v in fields.items() if v is not None},
+        }
+        return await self._agent.transport.post("/v1/run.progress", payload)
 
     async def complete(
         self,
@@ -423,7 +490,10 @@ class RunClient:
     async def get(self, run_id: str) -> dict[str, Any]:
         """Replay one run: the row plus live derivations (recalled keys,
         memories written, observations, turns, cost_usd, elapsed_seconds and
-        the `over_budget` list)."""
+        the `over_budget` list), its live `state` (`state`, `reason`,
+        `state_since`, `doing`, `waiting` and the reported repository fields;
+        null for a run that reports none) and `own`, whether the run is the
+        caller's."""
         return await self._agent.transport.post(
             "/v1/run.get",
             {"org": self._agent.org, "namespace": self._agent.namespace, "run_id": run_id},
@@ -677,7 +747,10 @@ class RunScope:
             ...
             run.final_response = "Pinned the runner image."
 
-    `run.begin` on entry; on exit `run.complete` with the keys the block's
+    `run.begin` on entry, then a `run.progress` that opens the run's turn (its
+    live state reads `working` until it is idle; `progress()` reports more),
+    sent beside the block, which waits on it only to send a report of its own;
+    on exit `run.complete` with the keys the block's
     `memory.ask` answers cited (plus anything passed to `used()`), the version
     of each where an answer or a hit named one, status
     `completed` (or `run.status` when the block set it), `failed` on an
@@ -714,6 +787,10 @@ class RunScope:
         self.completed: dict[str, Any] | None = None
         self._token: Any = None
         self._t0: float = 0.0
+        # The last signal_seq this scope took: each turn or wait report takes a higher one.
+        self._last_seq = 0
+        # The report that opens the run's turn, while it may still be in flight.
+        self._turn: asyncio.Future[Any] | Future[Any] | None = None
 
     def used(self, *items: str | Mapping[str, Any]) -> None:
         """Name memories the run relied on (in addition to what recall cited): each a
@@ -764,6 +841,7 @@ class RunScope:
 
     async def trace(
         self,
+        /,
         actor: str,
         messages: list[dict[str, object]],
         **kwargs: Any,
@@ -796,14 +874,79 @@ class RunScope:
                 self.cited_keys.append(str(key))
                 self._use(str(key), version)
 
-    async def __aenter__(self) -> RunScope:
-        res = await self._client.begin(**self._begin_kwargs)
+    async def progress(
+        self,
+        *,
+        doing: str | None = None,
+        turn_open: bool | None = None,
+        waiting: Literal["", "permission", "asked_in_session"] | None = None,
+        last_action: str | None = None,
+        repo: str | None = None,
+        branch: str | None = None,
+        head_sha: str | None = None,
+        base_commit: str | None = None,
+        task_id: str | None = None,
+    ) -> dict[str, Any] | None:
+        """Report the run's live state (the fields of `RunClient.progress`; None
+        keeps the stored value). A report of `turn_open` or `waiting` is stamped
+        with a `signal_seq` above the last one this scope sent, so the server
+        applies them in the order they were taken. A report waits for the one the
+        scope sent on entry while that is in flight. Best effort: None when the
+        report failed, never an exception."""
+        signal = turn_open is not None or waiting is not None
+        if self._turn is not None and not self._turn.done():
+            # Until a run's first turn or wait value is stored, two reports read from one
+            # row take one version and the one that lands last stands, whatever its
+            # signal. The entry report is bounded by the transport's timeout and retries,
+            # as this one is; `wait` leaves it running if this call is cancelled.
+            await asyncio.wait({asyncio.wrap_future(self._turn)})
+        return await self._report(
+            signal_seq=self._next_signal() if signal else None,
+            doing=doing,
+            turn_open=turn_open,
+            waiting=waiting,
+            last_action=last_action,
+            repo=repo,
+            branch=branch,
+            head_sha=head_sha,
+            base_commit=base_commit,
+            task_id=task_id,
+        )
+
+    def _next_signal(self) -> int:
+        """A signal_seq above the last one this scope took: the clock, in milliseconds."""
+        self._last_seq = max(time.time_ns() // 1_000_000, self._last_seq + 1)
+        return self._last_seq
+
+    async def _report(self, **fields: Any) -> dict[str, Any] | None:
+        """`RunClient.progress` for this run; None when it failed."""
+        try:
+            return await self._client.progress(self.run_id, **fields)
+        except Exception:  # noqa: BLE001 — the ledger never fails the block
+            return None
+
+    def _opened(self, res: Mapping[str, Any]) -> Coroutine[Any, Any, dict[str, Any] | None]:
+        """The step after `run.begin`, for the async and the blocking scope: take the
+        run id and start the clock. The returned report opens the run's turn, with its
+        signal taken now. The caller starts it beside the block, in a context bound to
+        the run, and keeps it in `_turn`, which `progress` waits for."""
         self.run_id = str(res.get("run_id") or self.run_id)
         self._t0 = time.perf_counter()
+        return self._report(turn_open=True, signal_seq=self._next_signal())
+
+    async def __aenter__(self) -> RunScope:
+        turn = self._opened(await self._client.begin(**self._begin_kwargs))
         self._token = _ACTIVE_RUN.set(self)
+        # A task copies this context, so the report carries the run's label; only a report
+        # of the block's own waits on it, however long its pacing, retries or answer take.
+        self._turn = asyncio.ensure_future(turn)
         return self
 
     async def __aexit__(self, exc_type: Any, exc: Any, tb: Any) -> bool:
+        if self._turn is not None:
+            # The close supersedes a turn report still in flight.
+            self._turn.cancel()
+            self._turn = None
         if self._token is not None:
             _ACTIVE_RUN.reset(self._token)
             self._token = None

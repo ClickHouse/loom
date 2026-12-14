@@ -923,6 +923,10 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
     ),
     "loom.graph_writes": "a graph-write counter and its last time per namespace; no content.",
     "loom.leases": "a lease's name, holder, nonce, fencing token and times; no content.",
+    "loom.budget_warning_claims": (
+        "the event id and UTC day of each budget warning sent; no content; a claim deletes "
+        "its org's rows from before the previous day, and the org's go with it."
+    ),
     "loom.org_scan_slots": (
         "an org's search scan slots and the cell's pool: a holder token, the org holding a "
         "pool row and a time per slot; no content. The org's own rows are deleted with it; "
@@ -962,7 +966,8 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
     ),
     "loom.erasure_ledger": (
         "the erasures requested of the deployment (the scope each matched, no content), "
-        "which a restore runs again; swept after LOOM_ERASURE_LEDGER_DAYS."
+        "which a restore runs again; swept after LOOM_ERASURE_LEDGER_DAYS once completed, "
+        "an unfinished one after 90 days."
     ),
     "loom.erased_documents": (
         "deletion evidence: the namespace and doc_id of each version of an erased knowledge "

@@ -1148,7 +1148,9 @@ A request may only declare a downgrade (`derived`, `external` or `imported`); an
 else is a 422. `memory.set_from_messages` takes one for every fact it extracts: the
 sessions `loom ingest-transcript --extract` imports declare `imported`. It refuses the
 field while `LOOM_MEMORY_EXTRACT_DECLARED_SOURCE_CLASS` is off (the default; turn it on
-once every replica and extraction worker runs a build that takes it). Text an agent
+once every replica and extraction worker runs a build that takes it), and refuses
+`imported` while the namespace does not record conversations, since the imported turns
+would be refused too. Text an agent
 copies from its environment is what an attacker controls, so `memory.ask` keeps
 unattested `external` rows out of its synthesis
 (`LOOM_MEMORY_ASK_EXCLUDE_UNVERIFIED_EXTERNAL`, default on), and

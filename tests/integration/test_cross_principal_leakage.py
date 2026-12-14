@@ -326,6 +326,9 @@ _CORE = {
     "consolidations.list",
     "code.search",
     "code.grep",
+    # names tenant A's definition by `name`; the live rename test sends another
+    # namespace's `symbol_id` and gets the 404 of a missing one
+    "code.rename_plan",
     "session.brief_get",
     "session.brief_list",
     "task.get",
@@ -2155,6 +2158,37 @@ def test_writes_addressed_by_id_do_not_cross_the_namespace(control_plane_url, se
     assert after.get("value") == before.get("value") and after.get("version") == before.get(
         "version"
     )
+
+
+def test_a_report_on_another_namespaces_run_is_answered_as_for_a_missing_run(
+    control_plane_url, seed, tokens
+) -> None:
+    """run.progress names its run inside the call's namespace: B's writer naming A's run
+    from namespace B, and another org's token naming it in A, are answered as for a run
+    that does not exist, never with A's text, and A's live state stays as it was."""
+    assert seed.run_id, "the seed began no run"
+    probe = {"run_id": seed.run_id, "doing": "tenant B", "last_action": "tenant B"}
+    # B's own namespace passes the gate, so the answer is the handler's: no such run.
+    for who, namespace, statuses in (
+        ("b_writer", seed.ns_b, {404}),
+        ("other_org", seed.ns_a, {403, 404}),
+    ):
+        r = _post(
+            control_plane_url,
+            tokens[who],
+            "run.progress",
+            {"org": seed.org, "namespace": namespace, **probe},
+        )
+        assert r.status_code in statuses, (who, r.status_code, r.text[:200])
+        assert not seed.leaked(r.text)
+    got = _post(
+        control_plane_url,
+        tokens["a_writer"],
+        "run.get",
+        {"org": seed.org, "namespace": seed.ns_a, "run_id": seed.run_id},
+    ).json()
+    state = got.get("state") or {}
+    assert "tenant B" not in (state.get("doing"), state.get("last_action")), state
 
 
 def test_guarded_write_names_nothing_across_namespaces(control_plane_url, seed, tokens) -> None:

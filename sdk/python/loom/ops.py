@@ -92,6 +92,7 @@ OpName = Literal[
     "code.recent_commits",
     "code.refresh",
     "code.reindex",
+    "code.rename_plan",
     "code.repo.add",
     "code.repo.add_branch",
     "code.repo.remote_branches",
@@ -476,6 +477,7 @@ OpName = Literal[
     "run.get",
     "run.grade",
     "run.list",
+    "run.progress",
     "run.reliance",
     "run.retract_credit",
     "run.revision_runs",
@@ -598,6 +600,7 @@ OP_NAMES: tuple[str, ...] = (
     "code.recent_commits",
     "code.refresh",
     "code.reindex",
+    "code.rename_plan",
     "code.repo.add",
     "code.repo.add_branch",
     "code.repo.remote_branches",
@@ -982,6 +985,7 @@ OP_NAMES: tuple[str, ...] = (
     "run.get",
     "run.grade",
     "run.list",
+    "run.progress",
     "run.reliance",
     "run.retract_credit",
     "run.revision_runs",
@@ -1631,6 +1635,18 @@ OPS: dict[str, OpSpec] = {
         500,
         True,
         False,
+    ),
+    "code.rename_plan": OpSpec(
+        "code.rename_plan",
+        "CodeRenamePlanInput",
+        "CodeRenamePlanBody",
+        "CodeRenamePlanOutput",
+        True,
+        "viewer",
+        "experimental",
+        5000,
+        False,
+        True,
     ),
     "code.repo.add": OpSpec(
         "code.repo.add",
@@ -6184,7 +6200,7 @@ OPS: dict[str, OpSpec] = {
         True,
         "writer",
         "stable",
-        150,
+        250,
         True,
         False,
     ),
@@ -6220,7 +6236,7 @@ OPS: dict[str, OpSpec] = {
         True,
         "viewer",
         "stable",
-        300,
+        400,
         False,
         True,
     ),
@@ -6247,6 +6263,18 @@ OPS: dict[str, OpSpec] = {
         200,
         False,
         True,
+    ),
+    "run.progress": OpSpec(
+        "run.progress",
+        "RunProgressInput",
+        "RunProgressBody",
+        "RunProgressOutput",
+        True,
+        "writer",
+        "experimental",
+        400,
+        False,
+        False,
     ),
     "run.reliance": OpSpec(
         "run.reliance",
@@ -7211,7 +7239,12 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "knowledge.delete": {"expected_revision": "outcome"},
     "knowledge.get": {"include_hidden": "", "lines": ""},
     "knowledge.grep": {"include_hidden": ""},
-    "knowledge.inspect": {"finding": "", "sample_cursor": ""},
+    "knowledge.inspect": {
+        "document_budget_bytes": "",
+        "finding": "",
+        "sample_cursor": "",
+        "section_budget_bytes": "",
+    },
     "knowledge.list": {
         "delimiter": "",
         "exclude_replaced": "",
@@ -7228,6 +7261,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "knowledge.synthesize": {"include_hidden": ""},
     "knowledge.update_metadata": {
         "auto_anchors": "",
+        "check": "",
         "confirm": "confirm_results",
         "expected_revision": "outcome",
         "hidden_visible": "hidden_visible",
@@ -9872,6 +9906,100 @@ class CodeReindexBody(TypedDict, total=False):
 class CodeReindexOutput(TypedDict, total=False):
     previous_head: Required[str]
     new_head: Required[str]
+
+
+class CodeRenamePlanInput(TypedDict, total=False):
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    agent: NotRequired[str]
+    user_id: NotRequired[str]
+    consumer: NotRequired[str]
+    name: NotRequired[str]
+    symbol_id: NotRequired[str]
+    new_name: Required[str]
+    changed_paths: NotRequired[list[str]]
+    include_mentions: NotRequired[bool]
+    offset: NotRequired[int]
+    format: NotRequired[Literal["json", "patch"]]
+
+
+class CodeRenamePlanBody(TypedDict, total=False):
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    agent: NotRequired[str]
+    user_id: NotRequired[str]
+    consumer: NotRequired[str]
+    name: NotRequired[str]
+    symbol_id: NotRequired[str]
+    new_name: Required[str]
+    changed_paths: NotRequired[list[str]]
+    include_mentions: NotRequired[bool]
+    offset: NotRequired[int]
+    format: NotRequired[Literal["json", "patch"]]
+
+
+class CodeRenamePlanOutput(TypedDict, total=False):
+    verdict: Required[
+        Literal[
+            "complete",
+            "review_unresolved",
+            "capped",
+            "invalid_identifier",
+            "shadowing",
+            "ambiguous",
+            "unavailable",
+        ]
+    ]
+    epistemic: NotRequired[Literal["exact", "lower_bound"]]
+    causes: NotRequired[list[str]]
+    next_steps: NotRequired[dict[str, str]]
+    as_of: NotRequired[str]
+    target: NotRequired[Optional["RenameTarget"]]
+    files_count: NotRequired[int]
+    edits_count: NotRequired[int]
+    unresolved_count: NotRequired[int]
+    mentions_count: NotRequired[int]
+    unresolved: NotRequired[list["RenameUnresolved"]]
+    mentions: NotRequired[list[str]]
+    candidates: NotRequired[list["RenameCandidate"]]
+    files: NotRequired[list["RenameFile"]]
+    diff: NotRequired[str]
+    next_offset: NotRequired[Optional[int]]
+    plan_id: NotRequired[str]
+    trace_run_id: NotRequired[str]
+    patch_command: NotRequired[str]
+    apply: NotRequired[str]
+    local_check: NotRequired[str]
+
+
+class RenameTarget(TypedDict, total=False):
+    symbol_id: Required[str]
+    qualified_name: Required[str]
+    kind: Required[str]
+    site: Required[str]
+    tier: Required[str]
+    scope: Required[Literal["module", "member", "nested"]]
+    old_name: Required[str]
+    new_name: Required[str]
+
+
+class RenameUnresolved(TypedDict, total=False):
+    site: Required[str]
+    cause: Required[str]
+
+
+class RenameCandidate(TypedDict, total=False):
+    symbol_id: Required[str]
+    site: Required[str]
+    qualified_name: NotRequired[str]
+    kind: NotRequired[str]
+
+
+class RenameFile(TypedDict, total=False):
+    path: Required[str]
+    old_blob: Required[str]
+    new_blob: Required[str]
+    edits: NotRequired[int]
 
 
 class CodeRepoAddInput(TypedDict, total=False):
@@ -13484,6 +13612,7 @@ class FactsListBody(TypedDict, total=False):
 class FactsListOutput(TypedDict, total=False):
     rows: Required[list["FactRow"]]
     truncated: NotRequired[bool]
+    identity: NotRequired[Optional[list["IdentityEntry"]]]
     coverage: NotRequired[Optional["Coverage"]]
 
 
@@ -13499,11 +13628,32 @@ class FactRow(TypedDict, total=False):
     source_keys: NotRequired[list[str]]
     sources: NotRequired[list["SourceRef"]]
     stale: NotRequired[bool]
+    current: NotRequired[bool]
+    not_current_reason: NotRequired[Optional[str]]
 
 
 class SourceRef(TypedDict, total=False):
     memory_key: Required[str]
     status: Required[str]
+
+
+class IdentityEntry(TypedDict, total=False):
+    asked: Required[str]
+    namespace: NotRequired[Optional[str]]
+    display_name: Required[str]
+    members_used: NotRequired[list[str]]
+    members_total: NotRequired[int]
+    hidden: NotRequired[bool]
+    decision: NotRequired[Optional["IdentityDecisionRef"]]
+
+
+class IdentityDecisionRef(TypedDict, total=False):
+    "The person decision that shaped an asked name."
+
+    decision_id: Required[str]
+    decision: Required[Literal["same", "not_entity"]]
+    actor: Required[str]
+    decided_at: Required[str]  # date-time as ISO-8601 text
 
 
 class Coverage(TypedDict, total=False):
@@ -13634,6 +13784,7 @@ class FactsPathOutput(TypedDict, total=False):
     edges: Required[list["PathEdge"]]
     hops: Required[int]
     truncated: Required[bool]
+    identity: NotRequired[Optional[list["IdentityEntry"]]]
     coverage: NotRequired[Optional["Coverage"]]
 
 
@@ -13667,6 +13818,7 @@ class FactsRelatedOutput(TypedDict, total=False):
     entity: Required[str]
     entity_type: NotRequired[str]
     related: Required[list["RelatedEntity"]]
+    identity: NotRequired[Optional[list["IdentityEntry"]]]
     coverage: NotRequired[Optional["Coverage"]]
 
 
@@ -13718,11 +13870,13 @@ class FactsTraverseOutput(TypedDict, total=False):
     nodes: Required[list["TraversalNode"]]
     truncated: NotRequired[bool]
     hubs: NotRequired[list[str]]
+    identity: NotRequired[Optional[list["IdentityEntry"]]]
     coverage: NotRequired[Optional["Coverage"]]
 
 
 class TraversalNode(TypedDict, total=False):
     entity: Required[str]
+    spellings: NotRequired[list[str]]
     hop: Required[int]
     cumulative_weight: Required[float]
     via_co_occur: Required[int]
@@ -15991,6 +16145,8 @@ class KnowledgeInspectInput(TypedDict, total=False):
     source_uri: NotRequired[str]
     finding: NotRequired[str]
     sample_cursor: NotRequired[Optional[str]]
+    document_budget_bytes: NotRequired[int]
+    section_budget_bytes: NotRequired[int]
 
 
 class KnowledgeInspectBody(TypedDict, total=False):
@@ -16002,6 +16158,8 @@ class KnowledgeInspectBody(TypedDict, total=False):
     source_uri: NotRequired[str]
     finding: NotRequired[str]
     sample_cursor: NotRequired[Optional[str]]
+    document_budget_bytes: NotRequired[int]
+    section_budget_bytes: NotRequired[int]
 
 
 class KnowledgeInspectOutput(TypedDict, total=False):
@@ -16283,6 +16441,8 @@ class FindingSection(TypedDict, total=False):
     section: Required[str]
     detail: NotRequired[str]
     line: NotRequired[int]
+    group: NotRequired[int]
+    boilerplate: NotRequired[bool]
 
 
 class LowPrecision(TypedDict, total=False):
@@ -19211,7 +19371,7 @@ class SynthesizeCalculation(TypedDict, total=False):
 
 
 class KnowledgeUpdateMetadataInput(TypedDict, total=False):
-    "Edit doc-level metadata (title, description, tags, automatic anchors, the documents"
+    "Edit doc-level metadata (title, description, tags, automatic anchors, content checks,"
 
     org: Required[str]
     namespace: Required[str]
@@ -19221,6 +19381,7 @@ class KnowledgeUpdateMetadataInput(TypedDict, total=False):
     tags: NotRequired[Optional[list[str]]]
     auto_anchors: NotRequired[Optional[bool]]
     replaces: NotRequired[Optional[list[str]]]
+    check: NotRequired[Optional[bool]]
     reindex: NotRequired[bool]
     expected_revision: NotRequired[Optional[int]]
     confirm: NotRequired[Optional[list["ConfirmIn"]]]
@@ -19248,7 +19409,7 @@ class SeenSource(TypedDict, total=False):
 
 
 class KnowledgeUpdateMetadataBody(TypedDict, total=False):
-    "Edit doc-level metadata (title, description, tags, automatic anchors, the documents"
+    "Edit doc-level metadata (title, description, tags, automatic anchors, content checks,"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -19258,6 +19419,7 @@ class KnowledgeUpdateMetadataBody(TypedDict, total=False):
     tags: NotRequired[Optional[list[str]]]
     auto_anchors: NotRequired[Optional[bool]]
     replaces: NotRequired[Optional[list[str]]]
+    check: NotRequired[Optional[bool]]
     reindex: NotRequired[bool]
     expected_revision: NotRequired[Optional[int]]
     confirm: NotRequired[Optional[list["ConfirmIn"]]]
@@ -19281,6 +19443,7 @@ class KnowledgeUpdateMetadataOutput(TypedDict, total=False):
     description: NotRequired[str]
     tags: NotRequired[list[str]]
     auto_anchors: NotRequired[bool]
+    check: NotRequired[bool]
     chunks_reindexed: NotRequired[int]
     confirm_results: NotRequired[list["ConfirmResultOut"]]
     note: NotRequired[str]
@@ -20272,6 +20435,7 @@ class MemorySearchHit(TypedDict, total=False):
     derived_from: NotRequired[list[str]]
     score_components: NotRequired[dict[str, float]]
     resolved_from: NotRequired[Optional[str]]
+    entity_via: NotRequired[Optional[str]]
 
 
 class UpstreamFlag(TypedDict, total=False):
@@ -23251,6 +23415,19 @@ class MemoryMoveOutput(TypedDict, total=False):
     memory_type: NotRequired[str]
     value_preview: NotRequired[str]
     sensitivity: NotRequired[str]
+    edges_carried: NotRequired[list["CarriedEdge"]]
+    edges_refreshed: NotRequired[list["CarriedEdge"]]
+    old_edges_kept: NotRequired[bool]
+    rows_sharing_edges: NotRequired[int]
+
+
+class CarriedEdge(TypedDict, total=False):
+    "A watched edge of the old key as the new key holds it after the move."
+
+    from_key: Required[str]
+    to_key: Required[str]
+    relation: Required[Literal["depends_on", "derived_from"]]
+    already_present: NotRequired[bool]
 
 
 class MemoryOutcomeInput(TypedDict, total=False):
@@ -24132,6 +24309,7 @@ class MemoryRelatedOutput(TypedDict, total=False):
     results: Required[list["MemoryRelatedHit"]]
     source_entities: Required[list[str]]
     reason: NotRequired[str]
+    identity: NotRequired[Optional[list["IdentityEntry"]]]
 
 
 class MemoryRelatedHit(TypedDict, total=False):
@@ -24431,6 +24609,7 @@ class MemorySearchOutput(TypedDict, total=False):
         ]
     ]
     degraded: NotRequired[list[str]]
+    identity: NotRequired[Optional[list["IdentityEntry"]]]
     recipe: NotRequired[str]
     score_explanation: NotRequired[str]
     retrieval_confidence: NotRequired[float]
@@ -24981,6 +25160,7 @@ class MemoryTimelineBody(TypedDict, total=False):
 class MemoryTimelineOutput(TypedDict, total=False):
     events: Required[list["MemoryTimelineEntry"]]
     total_matching: NotRequired[int]
+    identity: NotRequired[Optional[list["IdentityEntry"]]]
 
 
 class MemoryTimelineEntry(TypedDict, total=False):
@@ -28464,6 +28644,12 @@ class RunBeginInput(TypedDict, total=False):
     budget_usd: NotRequired[float]
     budget_seconds: NotRequired[int]
     requirements: NotRequired[list["Requirement"]]
+    repo: NotRequired[str]
+    branch: NotRequired[str]
+    head_sha: NotRequired[str]
+    base_commit: NotRequired[str]
+    task_id: NotRequired[str]
+    presence: NotRequired[Optional[Literal["on", "off"]]]
 
 
 class Requirement(TypedDict, total=False):
@@ -28489,6 +28675,12 @@ class RunBeginBody(TypedDict, total=False):
     budget_usd: NotRequired[float]
     budget_seconds: NotRequired[int]
     requirements: NotRequired[list["Requirement"]]
+    repo: NotRequired[str]
+    branch: NotRequired[str]
+    head_sha: NotRequired[str]
+    base_commit: NotRequired[str]
+    task_id: NotRequired[str]
+    presence: NotRequired[Optional[Literal["on", "off"]]]
 
 
 class RunBeginOutput(TypedDict, total=False):
@@ -28730,6 +28922,8 @@ class RunGetOutput(TypedDict, total=False):
     summary: NotRequired[Optional["RunSummary"]]
     requirements: NotRequired[list["RequirementView"]]
     decisions: NotRequired[list["DecisionRow"]]
+    state: NotRequired[Optional["RunStateView"]]
+    own: NotRequired[bool]
 
 
 class RunRow(TypedDict, total=False):
@@ -28766,6 +28960,34 @@ class RequirementView(TypedDict, total=False):
     id: Required[str]
     text: NotRequired[str]
     covered: NotRequired[bool]
+
+
+class RunStateView(TypedDict, total=False):
+    "A run's live state and the state computed from it."
+
+    state: Required[
+        Literal[
+            "working", "waiting_on_person", "stuck", "unknown", "completed", "failed", "cancelled"
+        ]
+    ]
+    reason: NotRequired[str]
+    state_since: NotRequired[str]
+    repo: NotRequired[str]
+    repo_id: NotRequired[str]
+    branch: NotRequired[str]
+    head_sha: NotRequired[str]
+    base_commit: NotRequired[str]
+    task_id: NotRequired[str]
+    turn_open: NotRequired[Optional[bool]]
+    waiting: NotRequired[str]
+    waiting_since: NotRequired[str]
+    live_signal_at: NotRequired[str]
+    last_activity_at: NotRequired[str]
+    doing: NotRequired[str]
+    last_action: NotRequired[str]
+    presence: NotRequired[Literal["on", "off"]]
+    client: NotRequired[str]
+    actor: NotRequired[str]
 
 
 class RunGradeInput(TypedDict, total=False):
@@ -28866,6 +29088,49 @@ class RunListOutput(TypedDict, total=False):
     runs: Required[list["RunRow"]]
     total: NotRequired[Optional[int]]
     coverage: NotRequired[Optional["Coverage"]]
+
+
+class RunProgressInput(TypedDict, total=False):
+    org: Required[str]
+    namespace: Required[str]
+    user_id: NotRequired[str]
+    session_id: NotRequired[str]
+    run_id: Required[str]
+    doing: NotRequired[Optional[str]]
+    turn_open: NotRequired[Optional[bool]]
+    waiting: NotRequired[Optional[Literal["", "permission", "asked_in_session"]]]
+    signal_seq: NotRequired[Optional[int]]
+    last_action: NotRequired[Optional[str]]
+    repo: NotRequired[Optional[str]]
+    branch: NotRequired[Optional[str]]
+    head_sha: NotRequired[Optional[str]]
+    base_commit: NotRequired[Optional[str]]
+    task_id: NotRequired[Optional[str]]
+
+
+class RunProgressBody(TypedDict, total=False):
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    user_id: NotRequired[str]
+    session_id: NotRequired[str]
+    run_id: NotRequired[str]
+    doing: NotRequired[Optional[str]]
+    turn_open: NotRequired[Optional[bool]]
+    waiting: NotRequired[Optional[Literal["", "permission", "asked_in_session"]]]
+    signal_seq: NotRequired[Optional[int]]
+    last_action: NotRequired[Optional[str]]
+    repo: NotRequired[Optional[str]]
+    branch: NotRequired[Optional[str]]
+    head_sha: NotRequired[Optional[str]]
+    base_commit: NotRequired[Optional[str]]
+    task_id: NotRequired[Optional[str]]
+
+
+class RunProgressOutput(TypedDict, total=False):
+    run_id: Required[str]
+    state_recorded: NotRequired[bool]
+    live_signal_at: NotRequired[str]
+    skipped: NotRequired[list[str]]
 
 
 class RunRelianceInput(TypedDict, total=False):

@@ -2897,9 +2897,10 @@ settings:
   # [live]
   # erasure_export_conversation_max_bytes: 67108864
 
-  # Days `loom.erasure_ledger` keeps each erasure under the Postgres authority: the
-  # oldest backup's age plus the longest an erasure runs (at most 89, as ClickHouse's
-  # ledger reads). [live]
+  # Days `loom.erasure_ledger` keeps each completed erasure under the Postgres
+  # authority: the oldest backup's age plus the longest an erasure runs (at most 89, as
+  # ClickHouse's ledger reads). An unfinished one (running or abandoned) is kept 90
+  # days, as long as ClickHouse's ledger keeps it: the erasure fences hold on it. [live]
   # erasure_ledger_days: 89
 
   # --- org deletion ---
@@ -5793,8 +5794,10 @@ settings:
   # otel_excluded_urls: "/v1/health"
 
   # Scales every op's p99 budget (OP_BUDGETS_P99_MS in server/settings/catalog.py, tuned
-  # for local CH) at the comparison site; set e.g. 20.0 on Cloud so SLO alerts don't
-  # fire on baseline RTT. [restart]
+  # for local CH) at the comparison site, and sets the entity identity read's timeout
+  # (50 ms times this; past it a read matches names as written and lists
+  # identity_unavailable). Set e.g. 20.0 on Cloud so SLO alerts don't fire on baseline
+  # RTT and name-matching reads keep their clusters. [restart]
   # latency_budget_multiplier: 1.0
 
   # JSON map {op: ms | "<n>x"} over the op budgets table (OP_BUDGETS_P99_MS in
@@ -6608,6 +6611,17 @@ settings:
 
   # Days until expiry for `memory_run_complete_retain = expire`. [restart]
   # memory_run_complete_expire_days: 7
+
+  # --- run coordination ---
+
+  # Seconds with an open turn and no activity after which a run reads as stuck (reason
+  # idle); 0 turns the rule off. [live]
+  # run_stuck_idle_seconds: 1800
+
+  # Failing results (fail or error) of one check in a row that make a run read stuck
+  # (reason repeated_failure; 0 = off). No op records check results: it matches no run.
+  # [live]
+  # run_stuck_fail_streak: 3
 
   # ===== The tracker plane: records, duplicate checks, bisect =====
 
