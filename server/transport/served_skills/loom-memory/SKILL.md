@@ -32,7 +32,8 @@ Ops are named by their dotted name (`memory.set` is the tool
 | Reasoning, greetings, intermediate tool output | nothing | anything |
 
 Save a durable statement such as "the target is X" without waiting for
-"remember" or a pre-search: the server handles duplicates and conflicts.
+"remember", and without a pre-search: the server handles duplicates and
+conflicts.
 
 ## Shape
 
