@@ -46,6 +46,7 @@ TRANSIENT_TABLES = {
     "knowledge_ingestions": "the ingestion job queue and its status; the document holds the result",
     "knowledge_ingest_cancels": "a cancel of an ingestion job, a row of its own beside the job",
     "document_mark_events": "the opens and closes of section marks that precision counts over",
+    "run_state": "a run's live state, rewritten on every report; the run row keeps its record",
 }
 
 # Objects that are gone and must not come back.
@@ -281,6 +282,11 @@ def test_the_journal_files() -> None:
         "229_document_links.sql",
         "230_document_parses_links.sql",
         "231_hidden_text_review.sql",
+        "232_document_check_columns.sql",
+        "233_run_state.sql",
+        "234_code_chunk_doc_lines.sql",
+        "235_code_repo_embed_exclude.sql",
+        "236_code_repo_indexing_fields.sql",
     ]
 
 

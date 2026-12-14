@@ -13,6 +13,7 @@ from typing import Any, NamedTuple
 from server.core import org_registry
 from server.core.hashing import hash_text
 from server.core.repo_base import _CHClient, _default_client
+from server.identity.domain.read_scope import ReadFilters, scope_and
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.repair_walk import KeySlice
 from server.memory.store.embeddings import retire_copies_under_unembedded_heads
@@ -402,3 +403,38 @@ async def held_entity_spellings(
         },
     )
     return {str(r["entity"]) for r in rows}
+
+
+# The entities of each live row of a key, by namespace and key, then by writer
+# (agent, user_id, session_id).
+RowEntities = dict[tuple[str, str], dict[tuple[str, str, str], list[str]]]
+
+
+async def row_entities(
+    ch: _CHClient,
+    *,
+    org: str,
+    namespaces: Sequence[str],
+    keys: Sequence[str],
+    scope: ReadFilters,
+) -> RowEntities:
+    """The entities of each live row of `keys` in the namespaces that `scope` reaches, by
+    writer, in one keyed statement, so a narrowed token never reads another user's row."""
+    params: dict[str, Any] = {"org": org, "nss": list(namespaces), "keys": sorted(set(keys))}
+    scoped = scope_and(scope, params)
+    rows = await ch.query_all(
+        f"""
+        SELECT namespace, agent, user_id, session_id, memory_key, any(entities) AS entities
+        FROM loom.memory_embeddings FINAL
+        WHERE org = {{org:String}} AND namespace IN {{nss:Array(String)}}
+          AND memory_key IN {{keys:Array(String)}} AND tombstoned_at IS NULL{scoped}
+        GROUP BY namespace, agent, user_id, session_id, memory_key
+        """,
+        params,
+    )
+    found: RowEntities = {}
+    for r in rows:
+        writers = found.setdefault((str(r["namespace"]), str(r["memory_key"])), {})
+        writer = (str(r["agent"]), str(r["user_id"]), str(r["session_id"]))
+        writers[writer] = [str(e) for e in r["entities"] or [] if e]
+    return found

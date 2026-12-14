@@ -177,6 +177,52 @@ def test_a_hidden_op_is_refused_as_a_direct_call_is(monkeypatch: pytest.MonkeyPa
     )
 
 
+def test_knowledge_search_is_called_by_name_on_every_listing_and_listed_on_all_and_readonly() -> (
+    None
+):
+    """`loom_search` passes a document search its query, `top_k`, `tags` and
+    `namespace_scope`; the date, folder, format, block type and every-tag filters are
+    reached by calling the op by name, on every listing that carries `loom_op`. Fails
+    when `loom_op` refuses the op or changes its arguments, when a curated listing
+    carries its tool or `all`, `readonly` or `assistant` lacks it, or when the help row
+    leaves a filter out."""
+    from server.operations.toolsets import op_toolsets
+
+    arguments = {
+        "query": "retention policy",
+        "since": "2024-03-01T00:00:00Z",
+        "uri_prefix": ["guides/"],
+        "formats": ["md"],
+        "tags": ["a", "b"],
+        "tags_every": True,
+    }
+    for toolset in (None, "coding", "readonly"):
+        rewritten, early = mcp_op.route(
+            _call("knowledge.search", dict(arguments)), toolset=toolset, auth=None
+        )
+        assert early is None, (toolset, early)
+        assert rewritten["params"] == {"name": "loom_knowledge_search", "arguments": arguments}
+    assert mcp_op.hidden_refusal("knowledge.search", None) is None
+    refused = mcp_op.hidden_refusal("memory.search", None)
+    assert refused is not None and refused["code"] == "OP_NOT_ON_MCP"
+    assert op_toolsets("knowledge.search") == ["all", "assistant"]
+
+    def names(toolset: str) -> set[str]:
+        return {t["name"] for t in asyncio.run(_tools_descriptor(toolset=toolset))}
+
+    for toolset in ("all", "readonly", "assistant"):
+        assert "loom_knowledge_search" in names(toolset), toolset
+    for toolset in ("core", "coding", "atomic", "tasks", "tracker"):
+        assert "loom_knowledge_search" not in names(toolset), toolset
+    row = next(
+        r for r in mcp_op.catalog("knowledge.search")["ops"] if r["op"] == "knowledge.search"
+    )
+    assert {"since", "until", "uri_prefix", "formats", "block_types", "tags_every"} <= set(
+        row["optional"]
+    )
+    assert "known_as_of" not in row["optional"]
+
+
 def test_an_agent_settles_a_conflict_over_mcp_and_the_queues_own_views_stay_hidden(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -621,8 +621,11 @@ Report a namespace's documents, read-only.
 | `namespace` | `str` | required | The namespace the op reads or writes. |
 | `sample_limit` | `int` | `20` | Newest live documents listed with their chunks and decisions, and the most sample URIs per finding, 0 to 100 (default 20). |
 | `source_uri` | `str` | `''` | Report this one document, live or deleted, with its `revisions` and the document check's findings over it; every other section, the chunk checks among them, is left unread and named in `skipped`. |
-| `finding` | `str` | `''` | Report this one document-check code alone (anchor_broken, anchor_invalid, document_link_broken, derived_from_gone, anchor_precision_low), its places paged from `sample_cursor`; with `source_uri`, over that one document. |
+| `finding` | `str` | `''` | Report this one document-check code alone (anchor_broken, anchor_invalid, document_link_broken, derived_from_gone, anchor_precision_low, near_duplicate_sections, document_over_budget, section_over_budget), its places paged from… |
 | `sample_cursor` | `str \| None` | `None` | Where the places of `finding` resume: a finding's `next_sample_cursor`. |
+| `document_budget_bytes` | `int` | `32768` | document_over_budget: a document written as text or a repository's document larger than this, in UTF-8 bytes, is reported; 1,024 to 16,777,216 (default 32,768). |
+| `section_budget_bytes` | `int` | `8192` | section_over_budget: a section of such a document larger than this, in UTF-8 bytes, is reported; 256 to 4,194,304 (default 8,192). |
+| `check_texts` | `list[CheckTextIn]` | *(computed)* | Check these Markdown files of a checkout as the repository mirror would parse them, against the trunk code index, storing nothing: at most 50, 1 MiB of text in all. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -644,6 +647,7 @@ Report a namespace's documents, read-only.
 | `hidden_text` | `HiddenTextTotals` | Text the originals hid (white text, hidden runs, invisible PDF text). |
 | `anchors` | `AnchorTotals` | The namespace's anchors and open marks. |
 | `repositories` | `list[RepoAnchorTotals]` | Each repository you can read that the namespace's documents describe, by name. |
+| `check_results` | `list[CheckTextResult]` | One per `check_texts` entry, in its order; empty without check_texts. |
 | `skipped` | `list[str]` | Sections not read or read in part (under the Postgres authority, also what a read section may miss), as "section: reason"; an unread section's fields are null or empty, not zero. |
 
 ## `knowledge.list`
@@ -1082,7 +1086,7 @@ Attach a schema check to a shared memory or a document: the tables and columns o
 
 Search the user's uploaded document library — bills, contracts, receipts, resumes, policies, manuals, technical docs.
 
-`POST /v1/knowledge.search` · MCP `loom_knowledge_search` on the `assistant` toolset only · role `viewer` · read
+`POST /v1/knowledge.search` · MCP `loom_knowledge_search` · role `viewer` · read
 
 | Input field | Type | Default | Meaning |
 | --- | --- | --- | --- |
@@ -2099,7 +2103,7 @@ Complete a task over WHOLE documents, not a search slice: every active chunk of 
 
 ## `knowledge.update_metadata`
 
-Edit doc-level metadata (title, description, tags, automatic anchors, the documents it replaces), or confirm that a stale section still holds after its code changed (`confirm`).
+Edit doc-level metadata (title, description, tags, automatic anchors, content checks, the documents it replaces), or confirm that a stale section still holds after its code changed (`confirm`).
 
 `POST /v1/knowledge.update_metadata` · MCP `loom_knowledge_update_metadata` · role `writer` · idempotent · audited · not listed under the MCP `all` toolset
 
@@ -2113,6 +2117,7 @@ Edit doc-level metadata (title, description, tags, automatic anchors, the docume
 | `tags` | `list[str] \| None` | `None` | New tag list, replacing the old one; None leaves it unchanged, `[]` clears it. |
 | `auto_anchors` | `bool \| None` | `None` | Whether names this document writes as code become anchors where its repository and namespace allow them; false turns them off for this document until set true again, through every later write and sync. |
 | `replaces` | `list[str] \| None` | `None` | Set the documents this one replaces without changing its text (the forms and limit of knowledge.upsert's `replaces`); None leaves them unchanged. |
+| `check` | `bool \| None` | `None` | False keeps this document out of the content checks (near-duplicate sections, size budgets) across writes, mirror passes and syncs; true puts it back; None leaves it. |
 | `reindex` | `bool` | `False` | When True, rewrite every chunk with the new title + description in its context (re-embedded, re-scored by the lexical leg), routed through the upsert flow for identical supersession semantics (same content, fresh chunks). |
 | `expected_revision` | `int \| None` | `None` | Edit only this live revision, the `revision` knowledge.get answered; a document at another revision answers `outcome: conflict` with `current` and is left as it is. |
 | `confirm` | `list[ConfirmIn] \| None` | `None` | Close the stale mark of each listed section after you read its change; each entry names the commit you read. |
@@ -2129,11 +2134,12 @@ Edit doc-level metadata (title, description, tags, automatic anchors, the docume
 | `current` | `DocumentCurrent \| None` | With `conflict`: the live revision, its content hash, who wrote it and when; null otherwise. |
 | `marks_cleared` | `list[MarkRef]` | The stale marks this call settled: each section's mark and the anchors it closed (a text change, a removed section or anchor, a delete). |
 | `marks_open` | `list[MarkRef]` | The document's marks still open after the call, with their open anchors, as the call last read them; empty when it read none, as when it stored nothing or its anchoring was deferred. |
-| `updated` | `bool` | True when the title, description, tags, automatic-anchor switch, the documents it replaces or the hidden passages served changed; a reindex's rewrite shows in chunks_reindexed. |
+| `updated` | `bool` | True when the title, description, tags, automatic-anchor switch, content-check switch, the documents it replaces or the hidden passages served changed; a reindex's rewrite shows in chunks_reindexed. |
 | `title` | `str` | Echo the post-update state so the client doesn't need to refetch. |
 | `description` | `str` | The document's description after the call. |
 | `tags` | `list[str]` | The document's tags after the call. |
 | `auto_anchors` | `bool` | The document's automatic-anchor switch after the call. |
+| `check` | `bool` | The document's content-check switch after the call: false keeps it out of the content checks. |
 | `chunks_reindexed` | `int` | Count of chunks re-embedded when reindex=True; 0 otherwise. |
 | `confirm_results` | `list[ConfirmResultOut]` | One result per `confirm` entry, in the order sent. |
 | `note` | `str` | On a confirm conflict: which section changed again and what to read before confirming it; '' otherwise. |

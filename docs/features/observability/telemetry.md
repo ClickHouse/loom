@@ -659,6 +659,12 @@ These catch a search that is fast and wrong, which HTTP metrics cannot see.
 extraction that fails outright is not a drop: `set_from_messages` answers 502
 `EXTRACTION_FAILED`, and partial failures come back in the response's `pipeline_errors`.
 
+### Run coordination
+
+| Metric                    | Type    | Meaning                                                                                                                                                                          |
+| ------------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `loom.run.progress.parts` | counter | the parts of `run.progress` calls, by `part` (`state`) and `accepted` (`true` or `false`); a rising share not applied means clients report on runs that are closed or not theirs |
+
 ### Backlogs and process state
 
 A level is expected to be non-zero and to drain.

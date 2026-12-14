@@ -1,8 +1,9 @@
-"""The finding counts a curator pass stores: what the fold keeps of the three reports'
+"""The finding counts a curator pass stores: what the fold keeps of the four reports'
 answers, and the row it becomes.
 
 The fold is pure, so each test gives it answers built here: a usage report and an
-integrity report with samples and evidence, and a worklist read with rows and entries.
+integrity report with samples and evidence, a worklist read with rows and entries, and a
+document check with sections.
 """
 
 from __future__ import annotations
@@ -22,6 +23,8 @@ from server.identity.api.models_namespace_catalog import (
     NamespaceValidateOutput,
     _NamespaceValidateFinding,
 )
+from server.knowledge.api.models_inspect import DocumentFinding, FindingSection
+from server.knowledge.app.document_checks import DocumentChecks
 from server.memory.app.finding_counts import fold
 from server.memory.domain import curator as codes
 from server.memory.domain.worklist import Counted, Entry, Kind, Listed, NotListed, Waiting
@@ -176,10 +179,39 @@ def waiting_answer(*, unavailable: tuple[str, ...] = (), listed: bool = False) -
     )
 
 
+def knowledge_answer(
+    *, counts: dict[str, int] | None = None, skipped: tuple[str, ...] = ()
+) -> DocumentChecks:
+    """A document check, as `audit_answer`: each finding names a document and a section."""
+    counts = {"anchor_broken": 3, "section_over_budget": 0} if counts is None else counts
+    findings = [
+        DocumentFinding(
+            code=code,
+            severity="warning" if count else "info",
+            count=count,
+            share=0.5 if count else 0.0,
+            samples=[_KEY],
+            sections=[FindingSection(source_uri=_KEY, section=_REASON, detail=_REASON)],
+            detail=_REASON,
+            remedy=_REASON,
+            rule_version=1,
+            source_op="knowledge.inspect",
+            **_CONTRACT,
+        )
+        for code, count in counts.items()
+    ]
+    ran = [code for code in counts if code not in skipped]
+    return DocumentChecks(
+        findings=findings,
+        rules_run=ran,
+        rules_skipped={code: "RuntimeError" for code in skipped},
+    )
+
+
 def test_a_code_whose_rule_ran_with_no_finding_is_stored_as_zero() -> None:
     """A row without the clean codes cannot tell a namespace with nothing to find from
     one whose rules did not run."""
-    found = fold(audit_answer(), validate_answer(), waiting_answer())
+    found = fold(audit_answer(), validate_answer(), waiting_answer(), knowledge_answer())
     assert found.counts == {
         "audit.object_store": 7,
         "audit.index_backlog": 0,
@@ -188,12 +220,16 @@ def test_a_code_whose_rule_ran_with_no_finding_is_stored_as_zero() -> None:
         "worklist.conflict": 5,
         # A capped kind stores its floor.
         "worklist.open_report": 1000,
+        "knowledge.anchor_broken": 3,
+        "knowledge.section_over_budget": 0,
     }
     assert found.severity == {
         "audit.object_store": "warning",
         "audit.index_backlog": "info",
         "validate.orphan_vectors": "error",
         "validate.expired_live": "info",
+        "knowledge.anchor_broken": "warning",
+        "knowledge.section_over_budget": "info",
     }
     assert found.rule_versions == {
         "audit.object_store": 2,
@@ -202,6 +238,8 @@ def test_a_code_whose_rule_ran_with_no_finding_is_stored_as_zero() -> None:
         "validate.expired_live": 3,
         "worklist.conflict": 2,
         "worklist.open_report": 4,
+        "knowledge.anchor_broken": 1,
+        "knowledge.section_over_budget": 1,
     }
     assert found.rules_run == [
         "audit.summary",
@@ -212,6 +250,8 @@ def test_a_code_whose_rule_ran_with_no_finding_is_stored_as_zero() -> None:
         "validate.evidence",
         "worklist.conflict",
         "worklist.open_report",
+        "knowledge.anchor_broken",
+        "knowledge.section_over_budget",
     ]
     assert (found.rules_skipped, found.complete) == ([], True)
 
@@ -224,12 +264,18 @@ def test_a_rule_that_did_not_run_has_no_count() -> None:
         audit_answer(counts={"object_store": 7}, skipped=("hot_keys",)),
         validate_answer(counts={"orphan_vectors": 0, "expired_live": 0}, skipped=("expired_live",)),
         waiting_answer(),
+        knowledge_answer(skipped=("anchor_broken",)),
     )
-    assert found.rules_skipped == ["audit.hot_keys", "validate.expired_live"]
+    not_run = {"audit.hot_keys", "validate.expired_live", "knowledge.anchor_broken"}
+    assert found.rules_skipped == [
+        "audit.hot_keys",
+        "validate.expired_live",
+        "knowledge.anchor_broken",
+    ]
     assert not found.complete
-    assert not {"audit.hot_keys", "validate.expired_live"} & set(found.counts)
-    assert not {"audit.hot_keys", "validate.expired_live"} & set(found.severity)
-    assert not {"audit.hot_keys", "validate.expired_live"} & set(found.rule_versions)
+    assert not not_run & set(found.counts)
+    assert not not_run & set(found.severity)
+    assert not not_run & set(found.rule_versions)
     # The rules that ran keep their counts, zero included.
     assert found.counts["audit.object_store"] == 7 and found.counts["validate.orphan_vectors"] == 0
 
@@ -237,13 +283,13 @@ def test_a_rule_that_did_not_run_has_no_count() -> None:
 def test_a_report_that_did_not_answer_is_skipped_by_its_source_name() -> None:
     """A report that failed leaves no rule name to skip by: without its source name the
     row would read as complete with a third of its counts absent."""
-    found = fold(None, validate_answer(), None)
-    assert found.rules_skipped == ["audit", "worklist"]
+    found = fold(None, validate_answer(), None, None)
+    assert found.rules_skipped == ["audit", "worklist", "knowledge"]
     assert set(found.counts) == {"validate.orphan_vectors", "validate.expired_live"}
     assert not found.complete
 
-    none = fold(None, None, None)
-    assert none.rules_skipped == ["audit", "validate", "worklist"]
+    none = fold(None, None, None, None)
+    assert none.rules_skipped == ["audit", "validate", "worklist", "knowledge"]
     assert (none.counts, none.severity, none.rule_versions, none.rules_run) == ({}, {}, {}, [])
     assert not none.complete
 
@@ -251,7 +297,12 @@ def test_a_report_that_did_not_answer_is_skipped_by_its_source_name() -> None:
 def test_an_unavailable_worklist_kind_is_skipped_by_name() -> None:
     """A kind whose read failed has no total: counted as 0 it would say nothing of the
     kind waits."""
-    found = fold(audit_answer(), validate_answer(), waiting_answer(unavailable=("skill_review",)))
+    found = fold(
+        audit_answer(),
+        validate_answer(),
+        waiting_answer(unavailable=("skill_review",)),
+        knowledge_answer(),
+    )
     assert found.rules_skipped == ["worklist.skill_review"]
     assert "worklist.skill_review" not in found.counts
     assert "worklist.skill_review" not in found.rules_run
@@ -261,7 +312,7 @@ def test_an_unavailable_worklist_kind_is_skipped_by_name() -> None:
 def test_the_row_holds_no_key_sample_user_or_agent() -> None:
     """The table is kept 400 days and no erasure removes its rows: a key, a sample or a
     user in it would outlive the memory it came from."""
-    found = fold(audit_answer(), validate_answer(), waiting_answer(listed=True))
+    found = fold(audit_answer(), validate_answer(), waiting_answer(listed=True), knowledge_answer())
     row = store.row(ORG, "team", 1_800_000_000, AT, found)
     text = json.dumps({**asdict(found), **row}, default=str)
     for secret in SECRETS:
@@ -278,17 +329,17 @@ def test_the_day_and_version_come_from_the_pass_start() -> None:
     file a pass that started before midnight under the next day."""
     before_midnight = int(datetime(2031, 5, 4, 23, 59, 59, tzinfo=UTC).timestamp())
     closed = datetime(2031, 5, 5, 0, 0, 30)
-    found = fold(audit_answer(), None, None)
+    found = fold(audit_answer(), None, None, None)
     row = store.row(ORG, "team", before_midnight, closed, found)
     assert (row["day"].isoformat(), row["version"]) == ("2031-05-04", before_midnight)
     assert (row["org"], row["namespace"], row["computed_at"]) == (ORG, "team", closed)
-    assert (row["complete"], row["rules_skipped"]) == (0, ["validate", "worklist"])
+    assert (row["complete"], row["rules_skipped"]) == (0, ["validate", "worklist", "knowledge"])
     assert row["counts"] == found.counts and row["severity"] == found.severity
     assert row["rule_versions"] == found.rule_versions and row["rules_run"] == found.rules_run
     # Every column of the table, so a rewrite of the day's row leaves none at its default.
     assert tuple(row) == store.COLUMNS
 
-    later = store.row(ORG, "team", before_midnight + 1, closed, fold(None, None, None))
+    later = store.row(ORG, "team", before_midnight + 1, closed, fold(None, None, None, None))
     assert later["day"].isoformat() == "2031-05-05" and later["version"] > row["version"]
 
 

@@ -1053,18 +1053,21 @@ context was shown already. The CLI memoizes the same calls for one command.
 
 ## The document check
 
-`knowledge.inspect` runs five rules over what writes and workers stored
+`knowledge.inspect` runs eight rules over what writes and workers stored
 (`document_checks.run_checks`), after its chunk checks, each a `DocumentFinding` naming
-the documents and sections it found. No rule reads a document's text and none calls a
+the documents and sections it found. No rule returns a document's text and none calls a
 model, so a re-run after the fixes finds nothing.
 
-| Rule                   | Reads                                                                                                                                                        | A place                                                          |
-| ---------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------- |
-| `anchor_broken`        | `document_anchors.broken`: live, unmuted anchors `missing` or `unresolved`, by the code namespaces of the repositories the namespace's records are scoped to | `(source_uri, anchor_key)`, the anchor as declared and its state |
-| `anchor_invalid`       | `document_parses.warned`: the current record's `anchor_warnings` of the four codes a write could not use                                                     | `(source_uri, index)`, the warning's sentence and section        |
-| `document_link_broken` | `document_parses.unresolved_links` (own namespace, the anti-join in ClickHouse) and `cross_links` (other namespaces, checked through `link_targets`)         | `(source_uri, ordinal)`, the link as written and its line        |
-| `derived_from_gone`    | `document_links.gone_sources`: `derived_from` edges whose source was deleted, is gone or was scrubbed                                                        | `(source_uri, edge_id)`, the source's state, never its address   |
-| `anchor_precision_low` | `document_marks.precision_counts`: one repository's closed code parts over 30 days, in the namespaces the caller reads                                       | none; `repositories` lists each low channel or change kind       |
+| Rule                      | Reads                                                                                                                                                                             | A place                                                                     |
+| ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| `anchor_broken`           | `document_anchors.broken`: live, unmuted anchors `missing` or `unresolved`, by the code namespaces of the repositories the namespace's records are scoped to                      | `(source_uri, anchor_key)`, the anchor as declared and its state            |
+| `anchor_invalid`          | `document_parses.warned`: the current record's `anchor_warnings` of the four codes a write could not use                                                                          | `(source_uri, index)`, the warning's sentence and section                   |
+| `document_link_broken`    | `document_parses.unresolved_links` (own namespace, the anti-join in ClickHouse) and `cross_links` (other namespaces, checked through `link_targets`)                              | `(source_uri, ordinal)`, the link as written and its line                   |
+| `derived_from_gone`       | `document_links.gone_sources`: `derived_from` edges whose source was deleted, is gone or was scrubbed                                                                             | `(source_uri, edge_id)`, the source's state, never its address              |
+| `anchor_precision_low`    | `document_marks.precision_counts`: one repository's closed code parts over 30 days, in the namespaces the caller reads                                                            | none; `repositories` lists each low channel or change kind                  |
+| `near_duplicate_sections` | `near_duplicates.section_counts`, `section_spans`, `section_vectors_page` and `section_vectors` over the live chunks under the server's model; `document_parses.identical_bodies` | `(group, source_uri, section key)`, the section it repeats and their cosine |
+| `document_over_budget`    | `document_parses.over_budget`: current records at `BYTES_SINCE_PARSE_VERSION` over a budget, of documents neither ingested nor converted                                          | `(source_uri, 0)`, the size and the budget                                  |
+| `section_over_budget`     | the same read                                                                                                                                                                     | `(source_uri, index + 1)`, the section's size and the budget                |
 
 `anchor_broken` leaves out an anchor whose reason is `repository_unknown` or
 `no_repository_scope` (`anchor_invalid` reports the declaration) and one in a repository
@@ -1132,12 +1135,108 @@ serves every bucket, the confirms by person and agent (a person through the CLI 
 a terminal is stored as an agent), and the open marks older than the window. A report of
 one document does not judge a repository.
 
+**Sizes.** A parse stores the UTF-8 bytes of the text (`content_bytes`) and of each
+section's body, from after its heading line to the next heading (`section_bytes`,
+parallel to `sections`; `check_rules.sizes`), in the thread a large text is parsed in. Sizes are
+trusted from `BYTES_SINCE_PARSE_VERSION` (6), as links are from theirs. One read serves
+both budget rules; it keeps documents with no `format` and no `ingestion_id`, a superset
+of what the budgets measure, and `text_owner` then keeps a document written as text or a
+repository's (`OWNERS_MEASURED`): a synced page is changed at its source, and an
+ingested file by uploading it again. The budgets are `document_budget_bytes` and
+`section_budget_bytes`, per call.
+
+**Near duplicates.** A section's vector is the sum of its live chunks' stored embeddings
+under the server's embedding model (the cosine of two sums is the cosine of two means).
+Every chunk read leaves out the chunks of passages the original hid (`hidden = 0`, [hidden
+text](#hidden-text)), so their embeddings are never compared. The rule reads, per
+namespace and model on the chunks' sort key: each document's sections and highest chunk
+index (`section_counts`, which leaves out a document kept out of the content checks),
+then, side by side, the sections whose chunks cover 400 characters or more
+(`section_spans`, no vector; overlapping windows count once, a hidden passage between two
+chunks not at all) and the chunk vectors in pages of about 16 MiB of float32, as
+fixed-width RowBinary rows of the column's own BFloat16 (`section_vectors_page`; a cast to
+Float32 would double the bytes and take most of the statement's time). A page spans at
+most its rows of chunk indexes, so the chunks hidden passages leave out never lengthen
+one. Two pages are read or projected at once, so one page's projection overlaps the next
+one's read: each is decoded with one `np.frombuffer`, widened to float32 and projected
+with one matrix product to 128 dimensions by a ±1 matrix built from SHAKE-256 bits of a
+fixed seed. A random projection keeps cosine for any embedder; a prefix of the dimensions
+keeps it only for a model trained for that, and Loom serves embedders with no such
+guarantee. Each section's 5 nearest sections of other documents in the projection, at or
+above `candidate_floor` (five standard deviations of the projection's error below the
+threshold), are candidates (a block of 2,560,000 scores at a time, 128 sections by every
+section at 20,000, so a smaller comparison takes fewer matrix products; each row's 5 best
+taken from its scores above the floor, or by partitioning the block's rows when it holds
+more than 5 such scores a row); their full vectors (`section_vectors`, at most 2,000
+sections) decide by exact cosine against the embedder's calibrated duplicate threshold,
+0.95 when uncalibrated. The numpy steps run in threads. The vector index is not used: it
+answers one query vector a statement over chunks, not section sums, and a brute force at
+full width over 20,000 sections is about 10¹² multiply-adds. Sections with the same text
+(`identical_bodies`, by the record's `body_sha256`) are found apart from their embeddings,
+in a read beside the vector reads, since a chunk's embedding also holds its title and
+headings. That read hashes and measures the record's sections over the stored text, hidden
+passages included: which passages a read leaves out is decided from the document's
+`hidden_json` as it is read, which the record does not hold, and a group names places,
+never their text. The verified pairs and the same texts join into groups (union-find); a
+group in 5 or more documents is shared boilerplate, listed once (its first 10 places) and
+not counted. A compared section is named by its parse record when the record's section at
+the chunks' first offset has the chunks' heading path, else by that path. The full report
+compares up to 5,000 sections and skips the rule above that, naming `finding:
+near_duplicate_sections`, which compares up to 20,000 sections, whole documents in address
+order, and names the rest in `skipped`; a report of one document compares its own sections
+with those, and reads only the texts it holds. A page never splits a group, and every cut
+(documents past the bound, candidates past the 2,000 verified sections, texts past the
+first 10,000 shared ones) is a `skipped` line and leaves the finding partial. Every list a
+statement binds is cut to what one form field carries.
+
+**Keeping a document out.** `knowledge.update_metadata check: false` stores
+`loom.documents.check_off`, a sticky column every text write, mirror pass and sync
+carries from the row it replaces (`documents.carry_sticky`); `loom-check: false`
+frontmatter is the record's `fm_check = 0`. The three content rules leave out a document
+with either; the anchor and link rules never do.
+
 **Failures.** A rule whose read fails is skipped by name and the others run; a store that
 is down fails the call. A namespace whose documents are copies served per reader runs no
 rule. In one-document mode every rule but precision reads that document's rows alone,
 through its key or the `source_uri` bloom index, and its live-document subqueries are
 point reads; the link check still reads the namespace's live addresses, where its links
 point.
+
+**A checkout's texts.** `check_texts` (`document_checks.check_texts`) groups its entries by
+repository and resolves each through `code_readers.readable_repo`: a repository the caller
+cannot read answers as one the server does not know, `known: false` with nothing checked.
+Each text is parsed by `anchoring.dry_run` as the mirror would store it, at
+`repo_documents.address(repo_id, path)` in the trunk code namespace with the repository
+document's tags, over the row stored there, at most 8 at a time: the parse, its anchors
+resolved at the indexed head, its warnings and its links. As in the mirror's write, the
+stored row's text lets a renamed and edited section keep its key, its sticky columns
+(`auto_anchors_off`) carry and the mutes of a stored record hold. Nothing is written.
+An anchor is broken by `check_rules.broken`, the predicate the stored rule's statement
+holds (`document_anchors._BROKEN`), so a pending name is never broken. A link into the
+trunk code namespace is checked against its live addresses and the files the index holds
+at the head (`memory_links.present_paths`), a link into another namespace through
+`link_targets`, as the stored rule checks them, with the same bounds: a call reads its
+first `CROSS_LINKS_MAX` targets in other namespaces and a text its first `LINKS_MAX` links,
+and its `skipped` names a cut. `loom docs check --changed` sends a branch's files in
+batches of 50 within 1 MiB and leaves out what resolves after the merge: an anchor whose
+file, glob or symbol the branch brings, and a link to a file of the checkout that git
+does not ignore.
+
+**Counted by the curator.** The curator's pass runs `run_checks` with every code, no place
+listed and the near-duplicate rule's bound of `finding: near_duplicate_sections`, and
+stores a `knowledge.<code>` count for each rule that ran
+([the finding counts](curator.md#the-finding-counts)); `namespace.findings_history` serves
+each with `document_checks.meaning`. The pass has no principal, so `authz.row_reach`
+admits every namespace of the org, as with auth off: a link into another namespace counts
+as resolved whenever a live document is at its target, and `anchor_precision_low` folds
+the marks of every namespace. A stored count can then differ from what a reader's own
+`knowledge.inspect` counts, where a target the reader cannot read is broken and the fold
+covers only the namespaces the reader reads. It moves when a document is written or
+deleted at such a target, or a mark closes in such a namespace. This is accepted because
+the pass stores numbers only: no stored row names a target, a document or a mark. Once a
+pass, a count tells at most whether a live document is at an address the namespace's own
+documents link to, or how many of the repositories they anchor to have a flag kind whose
+precision over every namespace's closed marks is low.
 
 ## Browsing documents
 
@@ -1719,12 +1818,12 @@ leg writes no raise (`anchor_subject.write_edits`) and a source observation skip
 The links leg ends an edge whose declaring document is no longer live or whose target is
 gone (`EndReplaces`), and closes the marks a crash left open on a target.
 
-**Upgrade.** `PARSE_VERSION` is 5. The reconcile leg re-parses the documents parsed
-before, and its `plan_links` call with frontmatter-only items creates their frontmatter
-edges; field edges exist only from writes. An older build keeps no frontmatter edge in
-step with its text, so a parse over a record of an older version reads the document's
-edges even when neither text names a link (`LinkItem.older_record`), and ends an edge
-whose key that build's edit dropped.
+**Upgrade.** The edges come with `PARSE_VERSION` 5. The reconcile leg re-parses the
+documents parsed before, and its `plan_links` call with frontmatter-only items creates
+their frontmatter edges; field edges exist only from writes. An older build keeps no
+frontmatter edge in step with its text, so a parse over a record of an older version reads
+the document's edges even when neither text names a link (`LinkItem.older_record`), and
+ends an edge whose key that build's edit dropped.
 
 **Reads.** `links_read.page_links(..., replaced_by=True)` reads, beside a page's own
 edges, the live replaces edges naming its documents (S2), only for the marks reads that

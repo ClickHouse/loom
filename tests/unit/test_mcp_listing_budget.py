@@ -207,7 +207,7 @@ _TOOLSETS = [
 @pytest.mark.parametrize(("toolset", "code"), _TOOLSETS)
 def test_no_listed_text_names_a_hidden_op(toolset: str, code: bool):
     """A hidden op is refused by tools/call — naming it as a fallback sends
-    the model down a dead path. `assistant` lists two hidden searches."""
+    the model down a dead path. `assistant` lists one hidden search, memory.search."""
     tools = _listing(toolset, code, "full")  # full: output schemas too
     listed = {TOOL_TO_OP.get(t["name"], t["name"]) for t in tools}
     for t in tools:
@@ -284,6 +284,29 @@ def test_an_unlisted_op_loom_op_routes_is_marked_via_loom_op(
                     assert marked(op).search(text), (
                         f"{toolset}: {t['name']} names unlisted {op} without saying how to reach it"
                     )
+
+
+def test_loom_search_names_the_document_search_and_the_line_grep():
+    """`loom_search` passes a document search no date, folder, format, block type or
+    every-tag filter, so its text names the op that takes them and the op that matches
+    lines, each as the listing reaches it. A compact text is the first paragraph. Fails
+    when the text drops either op or a filter, or names an op as its listing cannot
+    call it."""
+
+    def text(toolset: str, profile: str | None = None) -> str:
+        tools = _listing(toolset, False, profile)
+        return next(t["description"] for t in tools if t["name"] == "loom_search")
+
+    core = text("core")
+    assert "knowledge.search (via loom_op)" in core and "knowledge.grep (via loom_op)" in core
+    for word in ("date", "folder", "format", "block type", "tag"):
+        assert word in core.rsplit("\n\n", 1)[1], word
+    listed = text("all")  # it lists the document search and leaves the line grep to loom_op
+    assert "loom_knowledge_search" in listed and "knowledge.search" not in listed
+    assert "knowledge.grep (via loom_op)" in listed
+    compact = text("coding", "compact")
+    assert "knowledge" in compact  # the store, in the first paragraph
+    assert not _op_refs(compact) & {"knowledge.search", "knowledge.grep"}
 
 
 def test_a_listing_of_code_tools_alone_names_no_op_it_leaves_out():
@@ -689,8 +712,10 @@ def test_listing_budget_chars_over_four():
     # `repo_group` on code.search, code.grep and code.symbol, with the code.search
     # sentence that names it and the op its names come from (40 tokens).
     # `repo_group` on code.callers, with the clause on its `cross_repo` block (40 tokens).
-    # `loom_search`'s last sentence names knowledge.grep (23 tokens), on every listing
-    # here: no curated listing carries the op an exact string or a regex in documents needs.
+    # `loom_search`'s last sentence names knowledge.grep and knowledge.search (37 tokens),
+    # on every listing here: no curated listing carries the op a string or a regex in
+    # documents needs, or the one that filters documents by date, folder, format, block
+    # type or every tag.
     assert _tok({"tools": _listing("core", True)}) <= 10_201
     # The next two listings carry the `known_as_of` and `as_of` field descriptions of
     # memory.get (47 tokens).
@@ -711,7 +736,8 @@ def test_listing_budget_chars_over_four():
     # included, and the coding impact text's pointer to it 10.
     assert _tok({"tools": _listing("coding", False)}) <= CODING_CEILING
     # run.complete's `summary` (53 tokens): the agent that closes a run says what it did and
-    # dropped; run.begin's `requirements` are a caller's and stay hidden.
+    # dropped; run.begin's `requirements` and live-state fields are a caller's and stay
+    # hidden.
     assert _tok({"tools": _listing("atomic", False)}) <= 5_152
     # every listed tool on every listing: a text's length depends on the listing,
     # since an unlisted op gains "(via loom_op)" where a listed one is renamed.

@@ -835,7 +835,10 @@ PG_CENSUS: dict[str, str] = {
     "pg:loom.mcp_worker_source_readers": "pg_knowledge.delete",
     "pg:loom.knowledge_datasets": "pg_knowledge.delete",
     # A job's payload may hold memory content: counted through the namespace it acts in,
-    # job_memories and job_users (`jobs.NAMESPACE_RESIDUE`, `jobs.USER_RESIDUE`).
+    # job_memories and job_users (`jobs.NAMESPACE_RESIDUE`, `jobs.USER_RESIDUE`). An
+    # instance transfer's job is under no org and acts in no namespace: the step
+    # `instance_transfers.drop` deletes it, found and counted through
+    # `loom.instance_transfer_orgs` as a ledger transfer is.
     "pg:loom.jobs": "pg_cell_jobs.delete",
     **{f"pg:{table}": "knowledge_suites.delete" for table in _PG_SUITES},
 }
@@ -923,6 +926,10 @@ PG_NO_MEMORY_CONTENT: dict[str, str] = {
     ),
     "loom.graph_writes": "a graph-write counter and its last time per namespace; no content.",
     "loom.leases": "a lease's name, holder, nonce, fencing token and times; no content.",
+    "loom.budget_warning_claims": (
+        "the event id and UTC day of each budget warning sent; no content; a claim deletes "
+        "its org's rows from before the previous day, and the org's go with it."
+    ),
     "loom.org_scan_slots": (
         "an org's search scan slots and the cell's pool: a holder token, the org holding a "
         "pool row and a time per slot; no content. The org's own rows are deleted with it; "

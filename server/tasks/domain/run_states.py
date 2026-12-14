@@ -1,0 +1,222 @@
+"""A run's live state: the label and reason computed at read time from what the run
+reported, how its live-state row is merged on a report, and who may report it.
+
+Pure. The label is never stored: `state_of` derives it from the `run_state` facts, the
+run's status in `agent_runs` (the truth for open or closed), its checks and what it waits
+on, first matching rule first (docs/architecture/run-coordination.md#states).
+"""
+
+from __future__ import annotations
+
+from collections.abc import Collection, Mapping, Sequence
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from typing import Any, Literal, cast, get_args
+
+from server.memory.domain.trust import PROCESS_PREFIX
+
+StateLabel = Literal[
+    "working", "waiting_on_person", "stuck", "unknown", "completed", "failed", "cancelled"
+]
+Reason = Literal[
+    "",
+    "question",
+    "task_blocked",
+    "permission",
+    "asked_in_session",
+    "no_live_signal",
+    "repeated_failure",
+    "turn_ended",
+    "idle",
+    "completed",
+    "failed",
+    "cancelled",
+]
+# What a prompt waiting on the person may be ('' for none); a stored value outside it (a
+# newer build's) reads as ''.
+Waiting = Literal["", "permission", "asked_in_session"]
+# Whether people outside the run's namespace may see that it runs.
+Presence = Literal["on", "off"]
+CLOSED_STATUSES: frozenset[str] = frozenset({"completed", "failed", "cancelled"})
+WAITING_VALUES: frozenset[str] = frozenset(get_args(Waiting))
+
+# The bounds of what a run reports, on the wire and as stored: its texts, then its names.
+# not a setting: every build stores and reads them alike
+DOING_CHARS = 300
+LAST_ACTION_CHARS = 200
+BRANCH_CHARS = 200
+TASK_ID_CHARS = 128
+
+# The run_state columns a report may set; a None value keeps the stored one.
+STATE_FIELDS = (
+    "doing",
+    "turn_open",
+    "waiting",
+    "last_action",
+    "repo",
+    "branch",
+    "head_sha",
+    "base_commit",
+    "task_id",
+)
+# The fields ordered by the client's signal_seq rather than by arrival.
+SIGNAL_FIELDS = ("turn_open", "waiting")
+# 30 days of signal_seq milliseconds, the table's TTL: the most a report's version moves
+# past stored + 1, which a begin or a client's close stays above (`lifecycle_version`).
+# not a setting: part of the version rule, which every build must apply alike
+MAX_SIGNAL_GAP = 2_592_000_000
+
+
+@dataclass(frozen=True, slots=True)
+class StateFacts:
+    status: str  # agent_runs status (the truth)
+    started_at: datetime
+    closed_at: datetime | None  # run_state.closed_at, else agent_runs.completed_at
+    turn_open: bool | None
+    turn_changed_at: datetime | None
+    waiting: str  # unknown stored values read as ''
+    waiting_since: datetime | None
+    live_signal_at: datetime | None
+    last_activity_at: datetime
+
+
+@dataclass(frozen=True, slots=True)
+class CheckSummary:
+    name: str
+    latest: str  # newest non-skipped result; 'skipped' when all are
+    streak: int
+    failing_streak: int
+    failing_since: datetime | None  # ran_at of the oldest failure in the failing streak
+    failures: int
+    last_ran_at: datetime
+    requirements: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class Waits:
+    open_questions: int = 0
+    oldest_question_at: datetime | None = None  # created_at of the run's oldest open question
+    blocked_since: datetime | None = None  # the run's task blocked on a person, since
+
+
+def state_of(
+    f: StateFacts,
+    checks: Sequence[CheckSummary],
+    waits: Waits,
+    now: datetime,
+    *,
+    idle_s: int,
+    streak_n: int,
+) -> tuple[StateLabel, Reason, datetime]:
+    """The run's state, its reason and since when; the first rule that holds wins. A
+    since that is not known reads as the run's start."""
+    label, reason, since = _first_rule(f, checks, waits, now, idle_s=idle_s, streak_n=streak_n)
+    return label, reason, since or f.started_at
+
+
+def _first_rule(
+    f: StateFacts,
+    checks: Sequence[CheckSummary],
+    waits: Waits,
+    now: datetime,
+    *,
+    idle_s: int,
+    streak_n: int,
+) -> tuple[StateLabel, Reason, datetime | None]:
+    if f.status in CLOSED_STATUSES:
+        return cast(StateLabel, f.status), cast(Reason, f.status), f.closed_at
+    if waits.open_questions > 0:
+        return "waiting_on_person", "question", waits.oldest_question_at
+    if waits.blocked_since is not None:
+        return "waiting_on_person", "task_blocked", waits.blocked_since
+    if f.waiting in ("permission", "asked_in_session"):
+        return "waiting_on_person", cast(Reason, f.waiting), f.waiting_since
+    if f.live_signal_at is None:
+        # No live signal: never stuck and never turn_ended, however old the run is.
+        return "unknown", "no_live_signal", f.started_at
+    failing = [c for c in checks if streak_n > 0 and c.failing_streak >= streak_n]
+    if failing:
+        since = min((c.failing_since for c in failing if c.failing_since), default=None)
+        return "stuck", "repeated_failure", since
+    if f.turn_open is False:
+        return "waiting_on_person", "turn_ended", f.turn_changed_at
+    idle = timedelta(seconds=idle_s)
+    if f.turn_open is True and idle_s > 0 and now - f.last_activity_at >= idle:
+        return "stuck", "idle", f.last_activity_at + idle
+    return "working", "", max((t for t in (f.turn_changed_at, f.live_signal_at) if t), default=None)
+
+
+def signal_gap(stored_seq: int, seq: int | None) -> int:
+    """How far the version of a report moves past stored + 1: the growth of the stored
+    signal_seq, 0 without a signal or before the first, at most 30 days. Two reports read
+    from one row then order by their signals, unless both are 30 days or more past the
+    stored one: both take the cap, and the one inserted last stands."""
+    if seq is None or stored_seq <= 0:
+        return 0
+    return min(max(seq - stored_seq, 0), MAX_SIGNAL_GAP)
+
+
+def lifecycle_version(stored_version: int, clock_ns: int) -> int:
+    """The version of a begin or a client's close over a row at `stored_version`: the
+    clock, and one above the most a report built from that row or an older one takes
+    (stored + 1 + MAX_SIGNAL_GAP), so no such report stands over it under FINAL, whatever
+    the insert order or the age of the run's last signal."""
+    return max(clock_ns, stored_version + 2 + MAX_SIGNAL_GAP)
+
+
+def merge_progress(
+    stored: Mapping[str, Any],
+    changes: Mapping[str, Any],
+    now: datetime,
+    *,
+    signal_seq: int | None = None,
+) -> tuple[dict[str, Any], list[str]]:
+    """The next run_state row and the fields left out. Every column of `stored`, with
+    `changes` applied (a None value keeps), except a turn or wait value whose `signal_seq`
+    is older than the stored one (each named "<field>: older signal"). The stored
+    signal_seq becomes the larger of the two; live_signal_at is kept or set to now;
+    last_activity_at and updated_at are now; turn_changed_at is now when turn_open changes;
+    waiting_since is now when a new wait starts and None when it clears. The version is
+    the stored one + 1 + `signal_gap`."""
+    stored_seq = int(stored.get("signal_seq") or 0)
+    older = signal_seq is not None and signal_seq < stored_seq
+    row = dict(stored)
+    skipped: list[str] = []
+    for field, value in changes.items():
+        if value is None:
+            continue
+        if older and field in SIGNAL_FIELDS:
+            skipped.append(f"{field}: older signal")
+            continue
+        row[field] = value
+    if row.get("turn_open") != stored.get("turn_open"):
+        row["turn_changed_at"] = now
+    waiting, was = str(row.get("waiting") or ""), str(stored.get("waiting") or "")
+    if waiting != was:
+        row["waiting_since"] = now if waiting else None
+    row["signal_seq"] = max(stored_seq, signal_seq or 0)
+    row["live_signal_at"] = stored.get("live_signal_at") or now
+    row["last_activity_at"] = row["updated_at"] = now
+    row["version"] = int(stored.get("version") or 0) + 1 + signal_gap(stored_seq, signal_seq)
+    return row, skipped
+
+
+def state_writer_ok(caller: str, run_actor: str, caller_spellings: Collection[str]) -> bool:
+    """Whether `caller` may report the run's live state: the run's own person, in any of
+    their spellings, or anyone for a service run (`process:`)."""
+    return (
+        run_actor.startswith(PROCESS_PREFIX) or caller == run_actor or run_actor in caller_spellings
+    )
+
+
+def known_waiting(value: object) -> Waiting:
+    """A stored wait as this build reads it: a value it does not know (a newer build's)
+    reads as '' (no wait)."""
+    text = str(value or "")
+    return cast(Waiting, text) if text in WAITING_VALUES else ""
+
+
+def known_presence(value: object) -> Presence:
+    """A stored presence choice as this build reads it: anything but `on` reads as `off`,
+    so an unknown value publishes nothing."""
+    return "on" if value == "on" else "off"

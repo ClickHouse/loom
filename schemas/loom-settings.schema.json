@@ -894,6 +894,13 @@
           "type": "string",
           "description": "Comma-separated GitHub logins of autonomous agents that author pull requests or issues in the indexed repositories, beyond the generic bots (dependabot, github-actions, …). They are never suggested as owners, their names are not tracker entities, and bisect ignores the lines they sign."
         },
+        "code_calibrate_probes": {
+          "default": 200,
+          "maximum": 1000,
+          "minimum": 20,
+          "type": "integer",
+          "description": "Probes `code.calibrate` samples from a namespace's documented functions, three embeddings each (four uncached) and no LLM call; under 20 usable probes it uses the fixed corpus."
+        },
         "code_calibration_enabled": {
           "default": false,
           "type": "boolean",
@@ -4274,7 +4281,7 @@
         "latency_budget_multiplier": {
           "default": 1.0,
           "type": "number",
-          "description": "Scales every op's p99 budget (OP_BUDGETS_P99_MS in server/settings/catalog.py, tuned for local CH) at the comparison site; set e.g. 20.0 on Cloud so SLO alerts don't fire on baseline RTT."
+          "description": "Scales every op's p99 budget (OP_BUDGETS_P99_MS in server/settings/catalog.py, tuned for local CH) at the comparison site, and sets the entity identity read's timeout (50 ms times this; past it a read matches names as written and lists identity_unavailable). Set e.g. 20.0 on Cloud so SLO alerts don't fire on baseline RTT and name-matching reads keep their clusters."
         },
         "latency_budget_overrides": {
           "default": "",
@@ -6116,7 +6123,7 @@
           "default": 5000,
           "minimum": 1,
           "type": "integer",
-          "description": "Most exposure rows one usage-fold pass reads to credit acted-on memories; the watermark holds until a pass drains below it."
+          "description": "Most acted pairs one usage-fold pass reads; a full page moves the watermark to the second before its last write, past that second when one second fills the page (its pairs beyond the limit go uncredited), never past the write lag behind the pass clock."
         },
         "memory_usage_fold_max_memories_per_pass": {
           "default": 1000,
@@ -7447,6 +7454,20 @@
           "minimum": 0,
           "type": "integer",
           "description": "Seconds without a request naming it after which the mcp_session_run_sweep worker closes a run a client opened with `run.begin` and never completed (outcome `none`, its memories kept); 0 never closes one. Longer than `mcp_session_run_idle_seconds`: a closed session run re-opens on its next call, a client's does not."
+        },
+        "run_stuck_fail_streak": {
+          "default": 3,
+          "maximum": 50,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Failing results (fail or error) of one check in a row that make a run read stuck (reason repeated_failure; 0 = off). No op records check results: it matches no run."
+        },
+        "run_stuck_idle_seconds": {
+          "default": 1800,
+          "maximum": 86400,
+          "minimum": 0,
+          "type": "integer",
+          "description": "Seconds with an open turn and no activity after which a run reads as stuck (reason idle); 0 turns the rule off."
         },
         "runtime_dir": {
           "default": "",

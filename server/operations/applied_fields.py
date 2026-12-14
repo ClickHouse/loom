@@ -40,7 +40,13 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # hidden passages answers alike with or without `include_hidden`.
     "knowledge.get": {"include_hidden": "", "lines": ""},
     "knowledge.grep": {"include_hidden": ""},
-    "knowledge.inspect": {"finding": "", "sample_cursor": ""},
+    "knowledge.inspect": {
+        "check_texts": "",
+        "document_budget_bytes": "",
+        "finding": "",
+        "sample_cursor": "",
+        "section_budget_bytes": "",
+    },
     "knowledge.list": {
         "delimiter": "",
         "exclude_replaced": "",
@@ -59,6 +65,7 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     # A server that confirms answers `confirm_results`.
     "knowledge.update_metadata": {
         "auto_anchors": "",
+        "check": "",
         "confirm": "confirm_results",
         "expected_revision": "outcome",
         "hidden_visible": "hidden_visible",

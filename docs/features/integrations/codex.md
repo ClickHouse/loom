@@ -45,10 +45,11 @@ Codex records each approval as a `trusted_hash` under `[hooks.state]` in
 not run, including under `codex exec`. Approval permits execution; use
 [Checking it works](#checking-it-works) to verify that capture reaches the server.
 
-Until `loom-session-switch` is trusted, a `loom:` switch gets no answer, and until
+Until `loom-session-switch` is trusted, a `loom:` switch gets no answer; until
 `loom-tool-hold` is trusted, the agent's Loom tools are not held while the session is
-[off the record](claude-code.md#off-the-record). The `hooks` row of the `loom-status`
-skill names a Loom hook Codex has not run.
+[off the record](claude-code.md#off-the-record); and until `loom-session-start` is
+trusted, a fork or a `/clear` of an off session starts on the record. The `hooks` row of
+the `loom-status` skill names a Loom hook Codex has not run.
 
 ### The token
 
@@ -181,6 +182,9 @@ The plugin carries `loom-memory`, `loom-code`, `loom-mentor`, `loom-optimize`,
 `improve-loom-for-my-repo`, described in [claude-code.md](claude-code.md#skills). Codex
 loads them from the plugin; invoke one by name (`$loom-status`) or let its description
 trigger it. `loom-switch` never loads on its own: only `$loom-switch <switch>` runs it.
+`loom-code` asks the agent to run `loom docs check --changed` before it pushes a change to
+Markdown that names code, and to fix what it counts
+([from a terminal](../living-documents.md#from-a-terminal-loom-docs-check)).
 
 ## Off the record
 

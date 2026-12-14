@@ -191,18 +191,20 @@ attention line shown weekly, per server, org and namespace: when it was shown, w
 count or a version. It holds no prompt or memory content
 ([needs attention at session start](#needs-attention-at-session-start)).
 
-The [off-the-record switches](#off-the-record) keep three more kinds of file, none with
+The [off-the-record switches](#off-the-record) keep four more kinds of file, none with
 prompt or memory content, each mode 0600. `~/.loom/state/sessions/<hash>.json`, one per
 session, holds its off spans, its transcript path, the session it continues, the time
 before which its history was copied, a pending `loom: no-recall` and a hash of the text
 typed after each `loom: on-record`. One whose session never went off is removed after 90
 days untouched; one that ever went off stays until you remove it. Under Codex,
-`~/.loom/state/hooks/` holds one empty file per hook script and event, and one for the
-last Loom tool call, whose times tell `loom-status` which hooks Codex has run; they stay
-until you remove them. Where a session's record cannot be written,
-`loom-offhold-<hash>.hold.json` in the system temp directory holds the session ID, the
-transcript path and the off spans. `loom: on-record` removes it; otherwise the
-stale-state sweep removes it once it is a day old and the transcript it names is gone,
+`~/.loom/state/hooks/` holds one empty file per hook script and event, one for the last
+Loom tool call and one for the last session whose first prompt found no record, whose
+times tell `loom-status` which hooks Codex has run; they stay until you remove them. Such
+a session also has an empty `loom-unrecorded-<hash>` file in the system temp directory,
+which the stale-state sweep removes a day after its last prompt. Where a session's record
+cannot be written, `loom-offhold-<hash>.hold.json` in the system temp directory holds the
+session ID, the transcript path and the off spans. `loom: on-record` removes it; otherwise
+the stale-state sweep removes it once it is a day old and the transcript it names is gone,
 and always after 90 days.
 
 In a checkout that configures pytest, one more file in that directory, mode 0600, holds
@@ -323,15 +325,19 @@ trusted, no switch gets an answer: `loom: off-record` takes effect only when the
 the end of the reply finds the line, after what the agent's tool calls sent before then,
 and `loom: on-record` does nothing, so the session stays off until you trust the prompt
 hook and type it again. Until the tool hold is trusted, the agent is only told at each
-prompt not to call Loom tools. The `hooks` row of `loom-status` names a Loom hook Codex has
-not run. When Loom gives no answer to a switch, Loom's MCP primer has the agent tell you
+prompt not to call Loom tools. Until the start hook is trusted, a fork or a `/clear` of an
+off session starts on the record. The `hooks` row of `loom-status` names a Loom hook Codex
+has not run. When Loom gives no answer to a switch, Loom's MCP primer has the agent tell you
 that it has not taken effect and that the hooks may be untrusted (`/hooks`) or the
 plugin too old.
 
 The session's record lives in `~/.loom/state/sessions/`. A session whose record cannot
 be read is off the record. Where the record cannot be written, the switch holds the
 session off through a file in the temp directory, and the answer says it lasts only
-until the session ends or the temp directory is cleared.
+until the session ends or the temp directory is cleared. Where that file cannot be written
+either, `loom: off-record` changes nothing and the prompt typed after it is not run: Claude
+Code blocks it, and Codex tells the agent not to carry out the prompt and to reply with
+Loom's line alone.
 
 ## Requirements
 

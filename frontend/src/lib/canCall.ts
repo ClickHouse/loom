@@ -80,6 +80,9 @@ export const OP_MIN_ROLE = {
   "knowledge.source.sync_now": WRITER,
   // The card's Markdown files as documents (`canCallOn`): the switch and its Save.
   "code.repo.set_documents": ADMIN,
+  // The card's Check documents (`canCallOn`), and the Library's Checks and the Assistant
+  // page's documents card (`callReason`).
+  "knowledge.inspect": VIEWER,
   // The Library's gaps tile lists other people's questions.
   "knowledge.gaps.list": ADMIN,
   // A writer decides the session memories it wrote in a namespace that is its own; an
@@ -114,9 +117,10 @@ export function canCall(op: GatedOp, role: NamespaceRole | null, whoami: WhoAmI 
 // The flat claims, lowercased: org and platform admin reach no more than admin here.
 export const CLAIM_RANK: Record<string, number> = { ...RANK, org_admin: RANK.admin, platform_admin: RANK.admin };
 
-/** The ops `canCallOn` answers: namespace-gated at writer or above, the card's verbs. */
+/** The ops `canCallOn` answers: the card's namespace-gated verbs and its Check documents. */
 export type RowOp = Extract<
   GatedOp,
+  | "knowledge.inspect"
   | "knowledge.add"
   | "knowledge.delete"
   | "knowledge.source.add"

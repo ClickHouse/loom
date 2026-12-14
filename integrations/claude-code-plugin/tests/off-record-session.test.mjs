@@ -327,6 +327,7 @@ async function switchAnswer(argv, dir, prompt) {
 const CODEX_SWITCH = [path.join(CODEX, "hooks", "loom-session-switch.mjs"), "UserPromptSubmit", "codex"];
 const ONLY = "The user's prompt is only a Loom switch. Reply with this line, word for word, and nothing else: ";
 const FIRST = "Start your reply with this line, word for word, then answer the rest of the prompt: ";
+const HELD = "Do not carry out the user's prompt. Reply with this line, word for word, and nothing else: ";
 
 test("codex switch output pins both leads", async (t) => {
   const codexSwitch = (prompt) => switchAnswer(CODEX_SWITCH, scratch(t), prompt);
@@ -339,6 +340,22 @@ test("codex switch output pins both leads", async (t) => {
   );
   assert.equal(await codexSwitch("loom: help"), `${ONLY}${confirmationText("T-HELP", { state: "on the record" })}`);
   assert.equal(await codexSwitch("fix the bug"), "");
+});
+
+test("codex tells the agent not to carry out a prompt whose off-record could not be recorded", {
+  skip: process.platform === "win32" || process.getuid?.() === 0,
+}, async (t) => {
+  const dir = scratch(t);
+  const sessions = path.join(dir, ".loom", "state", "sessions");
+  fs.mkdirSync(sessions, { recursive: true });
+  // Neither the record nor the temp directory's hold can be written.
+  for (const d of [sessions, dir]) fs.chmodSync(d, 0o500);
+  try {
+    const answer = await switchAnswer(CODEX_SWITCH, dir, "loom: off-record\nfix the bug");
+    assert.equal(answer, `${HELD}${confirmationText("T-DOUBLE")}`);
+  } finally {
+    for (const d of [dir, sessions]) fs.chmodSync(d, 0o700);
+  }
 });
 
 test("the generic wiring's switch holds no tools, so every off prompt tells the agent", async (t) => {

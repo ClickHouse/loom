@@ -30,12 +30,15 @@ import {
   LIST_ALL,
   listAllName,
   NOTHING_IN_WHAT_WAS_READ,
+  openSuiteName,
   REST_UNREAD,
   RETRY,
   retryName,
   showing,
   showingFirst,
+  SUITE_DRAFTS,
   totalWords,
+  WAITING_FOR_REVIEW,
 } from "../../../lib/worklistWords";
 import { reviewQuery, revisionState } from "../../skills/revision";
 import type { LastCorrectionRead } from "./lastCorrection";
@@ -53,9 +56,10 @@ import { useCardSection } from "./section";
  * verification opens in the memory drawer under the writer's identity; a proposal, a
  * review and a disputed definition open their address in the Review queue, a report opens
  * the queue's Reports tab at the report, a drafted answer opens its Learnings tab at the
- * candidate, a skill draft opens its skill's page on Changes, a correction opens its
- * record on the queue's Corrections tab, and a possibly stale section opens its document in
- * the Library at the section's callout. A kind the answer did not read for the caller is
+ * candidate, a skill draft opens its skill's page on Changes, a suite whose draft cases
+ * wait opens on Regression suites, a correction opens its record on the queue's
+ * Corrections tab, and a possibly stale section opens its document in the Library at the
+ * section's callout. A kind the answer did not read for the caller is
  * one line with no number. Under the sections one line names the newest correction the
  * card's read found, where it found the kind listed. The card settles nothing: it links to
  * where a person does.
@@ -142,7 +146,7 @@ const KINDS: Record<string, KindSpec> = {
             name: `Open the drafted answer ${e.label} in the Review queue`,
           }
         : null,
-    stateWords: () => "Waiting for review",
+    stateWords: () => WAITING_FOR_REVIEW,
   },
   definition_dispute: {
     label: "Disputed definitions",
@@ -217,6 +221,15 @@ const KINDS: Record<string, KindSpec> = {
     stateWords: stateWord,
   },
   stale_verification: { label: "Stale verifications", opens: "drawer" },
+  suite_draft: {
+    label: SUITE_DRAFTS,
+    // The suite on Regression suites, where an admin takes or dismisses its drafts. The
+    // query holds the suite alone: the card lists the suites of the namespace it read.
+    link: (e) => (e.ref ? { view: "admin:suites", query: { suite: e.ref }, name: openSuiteName(e.ref) } : null),
+    // A suite is named by its name; its label holds how many of its drafts wait.
+    name: (e) => e.ref,
+    stateWords: () => WAITING_FOR_REVIEW,
+  },
   upstream_changed: {
     label: "Upstream changes",
     // The Upstream changes tab, showing the changed upstream alone, where a person settles.
