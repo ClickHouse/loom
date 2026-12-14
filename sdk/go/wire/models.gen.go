@@ -192,18 +192,20 @@ type ApplyProtected struct {
 
 // ApplyRow is a model used by Loom operations.
 type ApplyRow struct {
-	MemoryKey   string          `json:"memory_key"`
-	MemoryID    *string         `json:"memory_id,omitempty"`
-	Agent       *string         `json:"agent,omitempty"`
-	UserID      *string         `json:"user_id,omitempty"`
-	SessionID   *string         `json:"session_id,omitempty"`
-	Status      string          `json:"status"`
-	Version     Optional[int64] `json:"version,omitempty"`
-	VersionText *string         `json:"version_text,omitempty"`
-	Detail      *string         `json:"detail,omitempty"`
-	Pinned      *bool           `json:"pinned,omitempty"`
-	Verified    *bool           `json:"verified,omitempty"`
-	HasFiles    *bool           `json:"has_files,omitempty"`
+	MemoryKey       string            `json:"memory_key"`
+	MemoryID        *string           `json:"memory_id,omitempty"`
+	Agent           *string           `json:"agent,omitempty"`
+	UserID          *string           `json:"user_id,omitempty"`
+	SessionID       *string           `json:"session_id,omitempty"`
+	Status          string            `json:"status"`
+	Version         Optional[int64]   `json:"version,omitempty"`
+	VersionText     *string           `json:"version_text,omitempty"`
+	Detail          *string           `json:"detail,omitempty"`
+	Pinned          *bool             `json:"pinned,omitempty"`
+	Verified        *bool             `json:"verified,omitempty"`
+	HasFiles        *bool             `json:"has_files,omitempty"`
+	Confidence      Optional[float64] `json:"confidence,omitempty"`
+	ConfidenceAfter Optional[float64] `json:"confidence_after,omitempty"`
 }
 
 // ApplyRowRef is a model used by Loom operations.

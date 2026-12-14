@@ -298,6 +298,10 @@ full stop covers it.
     and its relay names no kept memory as now recorded as the user's decision.
     A row N stores in these paths is an ordinary proposal, or an `active` row with no
     attestation, so a rollback leaves nothing N-1 cannot read.
+    A `demote` row of a `memory.apply` answer from an N-1 replica carries no `confidence`
+    or `confidence_after`: a client reads the row as not stating them, and
+    `loom memory apply` prints no confidence on it. Nothing is stored, so a rollback
+    leaves nothing behind.
 13. **A name N spells differently is a different node.** N keeps combining marks and
     NFKC-normalises an entity's name (`दिल्ली`, `İstanbul` as `istanbul`); N-1 split them
     into fragments (`द ल ल`, `i stanbul`). ASCII names spell the same in both, and so do

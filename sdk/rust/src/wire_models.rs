@@ -44308,6 +44308,10 @@ pub struct ApplyRow {
     pub verified: bool,
     #[serde(default = "default_apply_row_has_files")]
     pub has_files: bool,
+    #[serde(default = "default_apply_row_confidence")]
+    pub confidence: Option<f64>,
+    #[serde(default = "default_apply_row_confidence_after")]
+    pub confidence_after: Option<f64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -91445,6 +91449,12 @@ fn default_apply_row_verified() -> bool {
 }
 fn default_apply_row_has_files() -> bool {
     serde_json::from_str("false").expect("schema default")
+}
+fn default_apply_row_confidence() -> Option<f64> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_apply_row_confidence_after() -> Option<f64> {
+    serde_json::from_str("null").expect("schema default")
 }
 fn default_memory_apply_output_rows() -> Vec<ApplyRow> {
     serde_json::from_str("[]").expect("schema default")

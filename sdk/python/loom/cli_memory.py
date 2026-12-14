@@ -45,9 +45,9 @@ would change as a plan file, and apply exactly that file.
 The preview form (no `--from`) sends `memory.apply` as a dry run: the server selects the
 rows and writes nothing. The first line printed is the totals: how many rows match and
 how many of them are pinned, verified (attested for their current content) or carry file
-rules. Then one line a row: its status, its key, its marks in brackets and, for a
-refused or failed row, why. No memory's text is printed. It needs `--agent`, `--action`,
-`--reason` and one target:
+rules. Then one line a row: its status, its key, its marks in brackets, for a `demote`
+row its confidence before and after, and, for a refused or failed row, why. No memory's
+text is printed. It needs `--agent`, `--action`, `--reason` and one target:
 
 - the selecting flags, at least one: `--tag` (repeat it: every tag named), `--any-tag`
   (repeat it: one of the tags named), `--type`, `--key-prefix`, `--created-before`,
@@ -495,12 +495,17 @@ def plan_body(head: Mapping[str, Any], rows: list[dict[str, str]]) -> dict[str, 
 
 
 def _row_line(row: Mapping[str, Any]) -> str:
-    """One row: its status, its key, its marks in brackets and why it was refused or
-    failed. A key and a detail are their writer's text, printed on one line."""
+    """One row: its status, its key, its marks in brackets, its confidence before and
+    after when the row states both as numbers (a `demote` row does), and why it was
+    refused or failed. A key and a detail are their writer's text, printed on one line."""
     marks = [word for field, word in _MARKS if row.get(field)]
     line = f"  {_line(row.get('status'))} {_line(row.get('memory_key'))}"
     if marks:
         line += f" [{', '.join(marks)}]"
+    before, after = row.get("confidence"), row.get("confidence_after")
+    # A bool is an int in Python and is not a confidence.
+    if all(isinstance(v, (int, float)) and not isinstance(v, bool) for v in (before, after)):
+        line += f" confidence {before:.2f} -> {after:.2f}"
     return line + (f": {_line(row['detail'])}" if row.get("detail") else "")
 
 
