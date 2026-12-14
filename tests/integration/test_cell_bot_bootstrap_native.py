@@ -211,6 +211,7 @@ async def _bootstrap(cell_clickhouse_databases, monkeypatch, tmp_path, dsn):
         _only_counts(before_pg, {"loom.pg_migrations"})
         assert before_pg["loom.pg_migrations"] > 0
         # This is the ordinary initializer, not hand-inserted authority or cell state.
+        await boot.start_postgres(ch)
         await boot.require_storage_authority(ch)
         fixed = await _fixed_records(ch, conn)
         assert len(fixed["ch_authority"]) == len(fixed["pg_authority"]) == 1

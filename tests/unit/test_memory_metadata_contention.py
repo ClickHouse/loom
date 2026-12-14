@@ -15,7 +15,7 @@ from server.memory.app import lock, verify
 from server.memory.store import rows
 from server.memory.store.inserts import insert_memory_versions
 from server.memory.store.pg_memory import AdmissionContendedError, ContendedBeforeCommitError
-from tests.unit.claims_fake import keys_one_by_one
+from tests.unit.claims_fake import keys_one_by_one, lease_rows
 from tests.unit.test_memory_verify import _row
 from tests.unit.test_procedure_contention import _answered
 
@@ -266,20 +266,19 @@ async def test_source_publication_takes_no_key_fence_under_postgres(
 ) -> None:
     """Under Postgres a value writer takes no `memory_insert/` fence, and the promotion's
     locked read of its source head orders it after them. The promotion holds its refusal
-    stripes alone when it reads that head."""
-    from server.core import pg
+    stripes alone when it reads that head, as lease rows."""
     from server.memory.store import pg_memory, refusals
 
     class HeadRead(Exception):
         """The promotion holds its fences and reads its source's durable head."""
 
     held: set[str] = set()
+    leases = lease_rows(monkeypatch)
 
     async def heads_by_keys(*args: Any, **kw: Any) -> Any:
-        held.update(memory_insert_keeper.keys)
+        held.update(leases.rows)
         raise HeadRead
 
-    monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_memory, "heads_by_keys", heads_by_keys)
     source = _row()
     head = memory_repo.build_memory_version_row(source)
@@ -287,6 +286,7 @@ async def test_source_publication_takes_no_key_fence_under_postgres(
         async with refusals.source_publication(Replica([head]), source, "k"):
             pass
     assert len(held) == 3 and _one_stripe_of_each_scope(held, [head])
+    assert not memory_insert_keeper.statements
 
 
 @pytest.mark.parametrize("change", [{"value": "rejected"}, {"tags": ["revised"]}])

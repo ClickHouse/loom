@@ -628,7 +628,7 @@ async def test_held_reads_live_then_left_to_expire_then_stale_with_no_overlap() 
             assert sql == leases.LOCK_HELD
             return [{"name": name, **rows[name]} for name in params["names"]]
 
-    held = await leases._held(Store(), ["live", "left", "stale"])
+    held = await leases._held(leases._Keys(Store()), ["live", "left", "stale"])
     assert held == {
         "live": leases.Held(stale=False, expiring=False, left_s=140.0),
         "left": leases.Held(stale=False, expiring=True, left_s=71.0),
@@ -643,4 +643,4 @@ async def test_held_answers_lease_unavailable_when_the_store_does_not() -> None:
             raise RuntimeError("connection refused")
 
     with pytest.raises(leases.LeaseUnavailable):
-        await leases._held(Down(), ["a"])
+        await leases._held(leases._Keys(Down()), ["a"])

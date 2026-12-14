@@ -20,7 +20,7 @@ from server.code.domain.extract.treesitter import node_text
 from server.code.domain.identifiers import word_starts
 from server.code.domain.rename.limits import MAX_RECEIVER_ROOTS
 
-FACTS_VERSION = 1  # bump when a walker's output changes: cached facts key on it
+FACTS_VERSION = 2  # bump when a walker's output changes: cached facts key on it
 
 ScopeKind = Literal[
     "module", "class", "function", "comprehension", "generator", "annotation", "block", "object"
