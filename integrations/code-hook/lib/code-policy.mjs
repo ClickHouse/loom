@@ -700,11 +700,15 @@ function repoRelative(raw) {
  * off, for a plan that names another repository than the checkout's, where
  * the changed files cannot be told (no base both sides hold, more files than
  * git lists here, no git answer in time), when they are more than the op
- * takes and when the op would refuse one of them (repoRelative). No event:
+ * takes and when the op would refuse the list: the caller's is not a list of
+ * strings, or a path is not repository-relative (repoRelative). No event:
  * the hook judged no read or search.
  */
 async function fillRenamePlan(call, ctx) {
   const { input } = call.rename_plan;
+  const raw = input.changed_paths;
+  if (raw !== undefined && !(Array.isArray(raw) && raw.every((p) => typeof p === "string"))) return ALLOW;
+  const given = raw ?? [];
   const repo = await indexedCheckout(call, ctx.deadline);
   const ofCheckout =
     repo && (!input.namespace || input.namespace === repo.namespace) && (!input.org || input.org === repo.org);
@@ -713,7 +717,6 @@ async function fillRenamePlan(call, ctx) {
   if (state.mode !== "local" && state.mode !== "server") return ALLOW;
   const worktree = worktreeChanges(repo.root, ctx.deadline);
   if (!worktree) return ALLOW;
-  const given = Array.isArray(input.changed_paths) ? input.changed_paths.map(String) : [];
   const paths = [...new Set([...state.committed, ...worktree, ...given])].sort();
   if (paths.length > RENAME_CHANGED_PATHS_MAX || !paths.every(repoRelative)) return ALLOW;
   const scope = { org: input.org || repo.org, namespace: repo.namespace };

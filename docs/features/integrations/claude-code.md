@@ -3064,15 +3064,16 @@ so the plan and its changed files are of one repository. The hook approves the c
 as it rewrites the input (`permissionDecision: "allow"` with `updatedInput`): the op is a
 read that edits nothing. A plan whose `namespace` or `org` names another repository runs as
 sent, as does one in a checkout whose changes cannot be told (`index_base_unknown`,
-`base_diff_capped`), one whose list would pass the op's 5,000 paths and one with a path the
-op refuses as not repository-relative. Apply the plan by running its `patch_command`.
+`base_diff_capped`), one whose list would pass the op's 5,000 paths and one whose
+`changed_paths` the op refuses: not a list of strings, or a path not repository-relative.
+Apply the plan by running its `patch_command`.
 
 ### Turning it off
 
 `LOOM_CODE_SHUNT=off` stands the shunt down everywhere, `git config loom.codeShunt off` (or
-`local_first`) in one repository. Either way every read and search runs, a rename plan
-runs as sent, and the index is not asked; the calls are recorded as `shunt_off` unless
-`LOOM_SHUNT_REPORT=off`. To search your working tree for everything, set `local_first` / `LOOM_CODE_LOCAL_FIRST=on`: the shunt stands down the same
+`local_first`) in one repository. Either way every read and search runs and is recorded as
+`shunt_off` unless `LOOM_SHUNT_REPORT=off`, a rename plan runs as sent and is not recorded,
+and the index is not asked. To search your working tree for everything, set `local_first` / `LOOM_CODE_LOCAL_FIRST=on`: the shunt stands down the same
 way and the primer skips the code map.
 
 ### Lookups and logs

@@ -752,14 +752,12 @@ async function buildCodeBlock(scope, token, lookup, endpoint, project) {
   return { text, bundle, indexed: true, entry, bound, notices: notices.filter(Boolean) };
 }
 
-/** The checkout's local changes against the indexed commit
- *  (lib/code-policy.mjs localChanges) and whether the code hook runs here
- *  (`on`): computed now so the session's first judged call finds them cached.
- *  With `forBundle`, also where the hook is off, and `changed` holds every path
- *  the checkout changed since the indexed commit, its working tree's
- *  included, or null when they cannot be told. Neither, where the hook is
- *  off and no bundle is asked for, and on a failure: the first judged call
- *  computes them then. */
+/** {on, state, changed}: whether the code hook runs here, the checkout's
+ *  local changes against the indexed commit (lib/code-policy.mjs
+ *  localChanges), computed now so the first judged call finds them cached,
+ *  and, with `forBundle`, every path changed since the indexed commit,
+ *  working tree included (null when they cannot be told). All empty when the
+ *  hook is off and no bundle is asked for, and on a failure. */
 async function localState(root, entry, forBundle) {
   const none = { on: false, state: null, changed: null };
   if (!root || !entry.namespace) return none;
@@ -777,12 +775,15 @@ async function localState(root, entry, forBundle) {
   }
 }
 
-/** The primer bundle: one `code.read` count of the repository's indexed
- *  files within `budget` tokens and, when they fit, one bundle of them,
- *  less the files the checkout changed (`local`, the promise of localState).
- *  The sentence that says so when they do not fit; "" where the changed
- *  files cannot be told, and for a request that fails or times out. */
+/** The primer bundle: once the files the checkout changed are told (`local`,
+ *  the promise of localState), one `code.read` count of the repository's
+ *  indexed files within `budget` tokens and, when they fit, one bundle of
+ *  them, less those files. The sentence that says so when they do not fit;
+ *  "" with no request where the changed files cannot be told, and for a
+ *  request that fails or times out. */
 async function primerBundle(token, entry, budget, local) {
+  const { changed } = await local;
+  if (!changed) return "";
   const serverUrl = resolveServerUrl();
   const body = {
     ...indexStatusBody(entry),
@@ -790,11 +791,8 @@ async function primerBundle(token, entry, budget, local) {
     token_budget: budget,
     consumer: "claude-code-session-start",
   };
-  const [count, { changed }] = await Promise.all([
-    postBounded("code.read", { ...body, count_only: true }, { token, serverUrl }),
-    local,
-  ]);
-  if (!changed || !count?.counts) return "";
+  const count = await postBounded("code.read", { ...body, count_only: true }, { token, serverUrl });
+  if (!count?.counts) return "";
   if (count.counts.fits !== true) return overBundleLine(count.counts.total_tokens);
   const read = await postBounded("code.read", body, { token, serverUrl });
   return bundleBlock(read?.bundle, changed);

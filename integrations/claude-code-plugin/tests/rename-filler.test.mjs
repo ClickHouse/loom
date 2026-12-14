@@ -262,6 +262,11 @@ test("a changed path the op would refuse runs the plan as sent", async (t) => {
       const input = { name: "a", new_name: "b", changed_paths: ["a.py", given] };
       assert.equal(await plan(dir, input), ALLOW, JSON.stringify(given));
     }
+    // So does a caller's list the op refuses whole: not a list, or not of strings.
+    for (const changed_paths of ["a.py", [1], ["a.py", null], null]) {
+      const input = { name: "a", new_name: "b", changed_paths };
+      assert.equal(await plan(dir, input), ALLOW, JSON.stringify(changed_paths));
+    }
     // A path the op reads as repository-relative once trimmed is sent as git lists it.
     fs.writeFileSync(path.join(dir, " lead.py"), "x\n");
     assert.deepEqual((await plan(dir, { name: "a", new_name: "b", changed_paths: ["./b.py"] })).input.changed_paths, [

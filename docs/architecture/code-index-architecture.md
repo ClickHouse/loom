@@ -1774,8 +1774,9 @@ The hook is one policy and a thin adapter per client:
   `permissionDecision: "allow"` with `updatedInput`, since `code.rename_plan` is a read
   that edits nothing: Codex 0.177.3 was recorded applying the input to the MCP call with
   that decision and ignoring it without one. A plan for another repository, a checkout
-  whose changes cannot be told, a hook turned off, a list over the op's 5,000 paths and
-  a list holding a path the op refuses (`changed_paths()` in
+  whose changes cannot be told, a hook turned off, a list over the op's 5,000 paths, a
+  caller's `changed_paths` that is not a list of strings (the input model refuses it)
+  and a list holding a path the op refuses (`changed_paths()` in
   `server/code/app/rename/handler.py`, which refuses the whole call) run as sent.
 - The spool (`lib/code-events.mjs`) keeps the events before the verdict returns, and a
   detached flusher posts them to `code.hook_events` (below).

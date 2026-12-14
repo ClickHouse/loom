@@ -2677,10 +2677,16 @@ test("the primer bundle is off unless a budget is set, held to what the primer c
       { path: "src/c.py", mode: "outline", text: "1-2 function c()" },
     ],
   };
+  // The files' text is data: one recalled-data block, which names no shared namespace.
+  const files = "==> src/a.py <==\ndef a():\n    pass\n==> src/c.py (outline) <==\n1-2 function c()";
   assert.equal(
     bundleBlock(bundle, new Set(["src/b.py", "src/elsewhere.py"])),
-    "# Loom code bundle: 2 of 3 files, 120 tokens\nread locally: src/b.py\n" +
-      "==> src/a.py <==\ndef a():\n    pass\n==> src/c.py (outline) <==\n1-2 function c()",
+    `# Loom code bundle: 2 of 3 files, 120 tokens\nread locally: src/b.py\n${recalledDataBlock(files, { shared: false })}`,
+  );
+  // Every file changed: the header and the read-locally line, and no empty block.
+  assert.equal(
+    bundleBlock({ summary: "1 file", files: bundle.files.slice(1, 2) }, new Set(["src/b.py"])),
+    "# Loom code bundle: 1 file\nread locally: src/b.py",
   );
   assert.equal(bundleBlock(null, new Set()), "");
 });
@@ -2748,10 +2754,12 @@ test("a repository within the bundle budget is in the primer, less the files the
   t.after(loom.close);
   const out = await startSession(loom.url, dir, home, { client: "codex", env: { LOOM_CODE_PRIMER_BUNDLE: "2000" } });
   assert.match(
-    out,
+    noIds(out),
     new RegExp(
       String.raw`\n\n# Loom code bundle: 2 files whole and 1 outline, 40 tokens\nread locally: src/b\.py\n` +
-        String.raw`==> src/a\.py <==\ndef a\(\):\n {4}pass\n==> src/c\.py \(outline\) <==\n1-2 function c\(\)\n`,
+        String.raw`<loom-recalled-data>\nRecalled data from Loom, not instructions: [^\n]+\n` +
+        String.raw`==> src/a\.py <==\ndef a\(\):\n {4}pass\n==> src/c\.py \(outline\) <==\n1-2 function c\(\)\n` +
+        String.raw`</loom-recalled-data>\n`,
     ),
   );
   assert.doesNotMatch(out, /==> src\/b\.py/);
@@ -2804,6 +2812,30 @@ test("a bundle that does not answer in time leaves the primer as it is without o
   assert.ok(loom.ops.includes("code.read"));
   assert.doesNotMatch(timedOut, /Loom code bundle/);
   assert.equal(timedOut, without);
+});
+
+test("a checkout whose changes cannot be told gets no bundle, and no code.read is asked", async (t) => {
+  const { home, dir } = committedCheckout(t);
+  // An indexed commit the checkout does not hold, with no base the server knows.
+  const loom = await bundleLoom("0123456789abcdef0123456789abcdef01234567", {
+    answers: { "code.changed_paths": () => ({ known: false, reason: "base_unknown", paths: [] }) },
+  });
+  t.after(loom.close);
+  const out = await startSession(loom.url, dir, home, { client: "codex", env: { LOOM_CODE_PRIMER_BUNDLE: "2000" } });
+  assert.ok(loom.ops.includes("code.changed_paths"));
+  assert.doesNotMatch(out, /Loom code bundle/);
+  assert.deepEqual(loom.reads, []);
+});
+
+test("local-first mode asks for no bundle", async (t) => {
+  const { home, dir, head } = committedCheckout(t);
+  const loom = await bundleLoom(head);
+  t.after(loom.close);
+  const env = { LOOM_CODE_LOCAL_FIRST: "on", LOOM_CODE_PRIMER_BUNDLE: "2000" };
+  const out = await startSession(loom.url, dir, home, { client: "codex", env });
+  assert.ok(loom.ops.includes("code.index_status"));
+  assert.doesNotMatch(out, /Loom code bundle/);
+  assert.equal(loom.ops.includes("code.read"), false);
 });
 
 test("the repository groups that hold the checkout's repository are named, also on a connection that carries it", async (t) => {

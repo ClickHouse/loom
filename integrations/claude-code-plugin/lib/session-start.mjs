@@ -527,8 +527,9 @@ export function overBundleLine(totalTokens) {
 
 /** The primer's text of a `code.read` bundle: its summary, the files the
  *  checkout changed (`changed`, a Set of repository paths) named on one line
- *  to read locally and left out, then each other file under a `==> path <==`
- *  line (an outline says so). "" for no bundle. */
+ *  to read locally and left out, then one recalled-data block of each other
+ *  file under a `==> path <==` line (an outline says so): a file's text is
+ *  data, never the hook's own words. "" for no bundle. */
 export function bundleBlock(bundle, changed) {
   if (!bundle || !Array.isArray(bundle.files)) return "";
   const files = bundle.files.filter((f) => f && typeof f.path === "string" && typeof f.text === "string");
@@ -539,7 +540,7 @@ export function bundleBlock(bundle, changed) {
   return [
     `# Loom code bundle: ${String(bundle.summary || "").trim()}`,
     local.length ? `read locally: ${local.join(", ")}` : "",
-    ...blocks,
+    blocks.length ? recalledDataBlock(blocks.join("\n"), { shared: false }) : "",
   ]
     .filter(Boolean)
     .join("\n");

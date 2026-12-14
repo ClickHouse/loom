@@ -539,14 +539,16 @@ in.
   to pass `repo_group` to look across one, also on a connection that carries
   the checkout; with a primer bundle budget (`LOOM_CODE_PRIMER_BUNDLE`, the
   Codex plugin's `code_primer_bundle`: 500 to 2,500 tokens, 0 or unset is
-  off), one `code.read` count of the repository's indexed files and, when they
-  fit, one `code.read` bundle of them, less the files the checkout changed
-  since the indexed commit, which one `read locally:` line names, or else one
-  sentence that the repository is over the budget (no bundle in local-first
-  mode, where the checkout's changes cannot be told, or when a request fails
-  or times out); a bundle that would take the whole text past 10,000
-  characters, which Claude Code shows only as a saved file and its first
-  2,000, gives way to one sentence naming `loom_code_read` with `prefix=""`;
+  off), once the files the checkout changed since the indexed commit are
+  told, one `code.read` count of the repository's indexed files and, when
+  they fit, one `code.read` bundle of them in one recalled-data block, less
+  the changed files, which one `read locally:` line names, or else one
+  sentence that the repository is over the budget (no request in local-first
+  mode or where the checkout's changes cannot be told, and no bundle when a
+  request fails or times out); a bundle that would take the whole text past
+  10,000 characters, which Claude Code shows only as a saved file and its
+  first 2,000, gives way to one sentence naming `loom_code_read` with
+  `prefix=""`;
   the task inbox line
   (`LOOM_TASK_INBOX_LINE=off`); the saved-briefs line (only with
   `LOOM_SESSION_BRIEF_PRIMER=on`); the collections line
@@ -1128,8 +1130,9 @@ in.
   the checkout's changes cannot be told (no base both sides hold, over 20,000
   files in the checkout's diff or 5,000 in the server's list, a `git status`
   with no answer in time), when the union is over 5,000 paths, the op's cap,
-  and when the op would refuse one of its paths as not repository-relative
-  (empty, absolute, drive-led or with a `..` segment); it records no event.
+  and when the op would refuse the list: the caller's is not a list of
+  strings, or one path is not repository-relative (empty, absolute,
+  drive-led or with a `..` segment); it records no event.
   LOOM_CODE_SHUNT=off, local_first and `git config loom.codeShunt off` (one
   repository) stand it down; the calls then run and are recorded as shunt_off,
   and a rename plan runs as sent.
