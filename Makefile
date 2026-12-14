@@ -487,10 +487,11 @@ bench-clickgap-replay:
 		--max-mean-tokens $(or $(MAX_MEAN_TOKENS),4000)
 
 # Hygiene: the CI lint job's checks, minus formatting and types (format-check,
-# typecheck). Every generated file with a --check (SDK tables, Codex plugin
-# copies, the served skills, the configuration and docs/reference tables, the reach
-# manifest, the plugin eval's tool definitions, the invisible-character fixture) must
-# match its source; regenerate with the script named in the failure.
+# typecheck). Every generated file with a --check (SDK tables, the SDK's copy of the
+# section split, Codex plugin copies, the served skills, the configuration and
+# docs/reference tables, the reach manifest, the plugin eval's tool definitions, the
+# invisible-character fixture) must match its source; regenerate with the script
+# named in the failure.
 lint:
 	$(PYTHON) -m ruff check server extractor sdk/python tests scripts .claude
 	$(PYTHON) scripts/gates/function_length_gate.py
@@ -498,6 +499,7 @@ lint:
 	$(PYTHON) scripts/codegen/sdk_py_gen.py --check
 	$(PYTHON) scripts/codegen/sdk_py_client_gen.py --check
 	$(PYTHON) scripts/codegen/sdk_py_admin_gen.py --check
+	$(PYTHON) scripts/codegen/sdk_section_split.py --check
 	$(PYTHON) scripts/codegen/sdk_ts_gen.py --check
 	$(PYTHON) scripts/codegen/sdk_rb_gen.py --check
 	$(PYTHON) scripts/codegen/sdk_rust_gen.py --check

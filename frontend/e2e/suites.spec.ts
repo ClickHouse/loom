@@ -1,10 +1,11 @@
 import { expect, test, type Page } from "@playwright/test";
 import { violations } from "./axe";
-import { installApi, NAMESPACE, SUITES } from "./fixtures";
+import { installApi, NAMESPACE, SUITES, suiteFixture } from "./fixtures";
 
 // The Regression suites page: the namespace's suites in a Click UI Table (a list of cards
 // under 769 px), New suite, one suite's selection and cases at its address with Publish,
-// and Retire. At desktop and phone width it has rows, stays clean under axe and never
+// Retire, a past revision at its own address, and the draft cases with their details and
+// their dismissal. At desktop and phone width it has rows, stays clean under axe and never
 // scrolls the page sideways.
 
 /** Neither the document nor the scrolling main is wider than the window. */
@@ -153,6 +154,133 @@ for (const width of [1400, 375]) {
     expect(sent).toHaveLength(3);
     expect(sent.find((c) => c.case_id === "refund-window")?.expectation).toBe("Sixty days from delivery.");
     await expect(page.getByText(`Published revision ${SUITES[0].revision + 1}`, { exact: true })).toBeVisible();
+  });
+}
+
+/** Revision 2 of the first suite, as a read that names it is answered. */
+const PAST = {
+  found: true,
+  revision: 2,
+  memory_keys: ["billing/refund-window"],
+  memory_key_prefixes: [],
+  cases: [
+    {
+      case_id: "refund-window",
+      kind: "expect",
+      prompt: "How long may a customer wait before asking for a refund?",
+      expectation: "Twenty days from delivery.",
+      withdrawn: "",
+      origin: [{ namespace: NAMESPACE, run_id: "run-000041" }],
+    },
+  ],
+  written_by: "human:alice",
+  written_at: "2026-08-30T09:30:00Z",
+};
+
+const draft = (id: string, prompt: string, expectation: string) => ({
+  case_id: id,
+  case: { case_id: id, kind: "expect", prompt, expectation, withdrawn: "", origin: [] },
+  drafted_by: "process:sa:support-bot",
+  drafted_at: "2026-09-19T09:00:00Z",
+});
+const DRAFTS = [
+  draft("draft-0a1b2c3d4e5f", "What is the late fee?", "Two percent a month."),
+  draft("draft-1b2c3d4e5f6a", "When is an invoice due?", "Thirty days after it is sent."),
+  draft("draft-2c3d4e5f6a7b", "Which currencies can an invoice use?", "Euro and US dollar."),
+];
+
+for (const width of [1400, 375]) {
+  test(`A past revision is read-only and returns to the current one at ${width}px, axe clean and no sideways scroll`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await installApi(page);
+    // Registered after installApi, so this answers first: a read that names revision 2
+    // gets it, and any other read is installApi's.
+    await page.route("**/v1/knowledge.suites.get", (route) => {
+      const body = route.request().postDataJSON() as Record<string, unknown>;
+      return body.revision === 2 ? route.fulfill({ json: PAST }) : route.fallback();
+    });
+
+    await page.goto("/admin/suites?suite=finance");
+    await expect(page.getByRole("heading", { level: 1, name: "finance", exact: true })).toBeVisible();
+    const select = page.getByLabel("Revision", { exact: true });
+    await expect(select).toContainText("3 (current)");
+    await select.click();
+    await page.locator("[cui-select-item]").filter({ hasText: /^2$/ }).click();
+
+    // The choice is an address, and its arrival puts the focus on the select.
+    await expect(page).toHaveURL(/[?&]revision=2(&|$)/);
+    await expect(page.getByText("Revision 2 of 3. Read-only.", { exact: true })).toBeVisible();
+    await expect(page.getByLabel("Revision", { exact: true })).toBeFocused();
+    await expect(page.getByRole("button", { name: /^Publish/ })).toHaveCount(0);
+    await expect(page.getByRole("button", { name: "Add case", exact: true })).toHaveCount(0);
+    const cases = page.getByRole("table", { name: "Cases", exact: true });
+    await expect(cases.locator("tbody tr")).toHaveCount(1);
+    await expect(cases.getByText("Twenty days from delivery.", { exact: true })).toHaveCount(0);
+    const toggle = cases.getByRole("button", { name: "refund-window", exact: true });
+    await toggle.click();
+    await expect(toggle).toHaveAttribute("aria-expanded", "true");
+    await expect(cases.getByText("Twenty days from delivery.", { exact: true })).toBeVisible();
+    await expect(cases.getByRole("link", { name: "run-000041", exact: true })).toBeVisible();
+    expect(await sideways(page)).toBeLessThanOrEqual(0);
+    expect(await violations(page)).toEqual([]);
+
+    await page.getByRole("button", { name: "Back to the current revision", exact: true }).click();
+    await expect(page.getByRole("button", { name: "Publish", exact: true })).toBeVisible();
+    await expect(page).not.toHaveURL(/revision=/);
+
+    // A number the suite does not have says so, with the way back and no select.
+    await page.goto("/admin/suites?suite=finance&revision=9");
+    await expect(page.getByText("This suite has no revision 9.", { exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Back to the current revision", exact: true })).toBeVisible();
+    await expect(page.getByLabel("Revision", { exact: true })).toHaveCount(0);
+    expect(await sideways(page)).toBeLessThanOrEqual(0);
+    expect(await violations(page)).toEqual([]);
+  });
+
+  test(`A draft opens to its text and two drafts are dismissed together at ${width}px, axe clean and no sideways scroll`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await installApi(page);
+    // Registered after installApi, so these answer first.
+    await page.route("**/v1/knowledge.suites.get", (route) =>
+      route.fulfill({ json: { ...suiteFixture("finance"), drafts: DRAFTS } }),
+    );
+    const dismissed: Record<string, unknown>[] = [];
+    await page.route("**/v1/knowledge.suites.dismiss_drafts", (route) => {
+      dismissed.push(route.request().postDataJSON() as Record<string, unknown>);
+      return route.fulfill({ json: { dismissed: 2 } });
+    });
+
+    await page.goto("/admin/suites?suite=finance");
+    const drafts = page.getByRole("table", { name: "Draft cases", exact: true });
+    await expect(drafts.locator("tbody tr")).toHaveCount(3);
+    const details = drafts.getByRole("button", { name: `Details: ${DRAFTS[0].case_id}`, exact: true });
+    await details.click();
+    await expect(details).toHaveAttribute("aria-expanded", "true");
+    await expect(drafts.getByText("Two percent a month.", { exact: true })).toBeVisible();
+    await drafts.getByRole("checkbox", { name: `Select ${DRAFTS[0].case_id}`, exact: true }).click();
+    await drafts.getByRole("checkbox", { name: `Select ${DRAFTS[2].case_id}`, exact: true }).click();
+    await expect(page.getByText("2 selected", { exact: true })).toBeVisible();
+    expect(await sideways(page)).toBeLessThanOrEqual(0);
+    expect(await violations(page)).toEqual([]);
+
+    await page.getByRole("button", { name: "Dismiss selected…", exact: true }).click();
+    const confirm = page.getByRole("dialog", { name: "Dismiss 2 drafts?", exact: true });
+    await expect(confirm.getByText("A dismissed draft cannot be brought back.", { exact: true })).toBeVisible();
+    expect(await violations(page)).toEqual([]);
+    expect(dismissed).toEqual([]);
+    await confirm.getByRole("button", { name: "Dismiss", exact: true }).click();
+    await expect.poll(() => dismissed.length).toBe(1);
+    expect(dismissed[0]).toMatchObject({
+      suite: "finance",
+      case_ids: [DRAFTS[0].case_id, DRAFTS[2].case_id],
+    });
+    await expect(drafts.locator("tbody tr")).toHaveCount(1);
+    await expect(page.getByRole("heading", { level: 2, name: /^Draft cases/ })).toBeFocused();
+    expect(dismissed).toHaveLength(1);
   });
 }
 

@@ -258,7 +258,7 @@ async def test_every_statement_of_the_leg_carries_its_scope() -> None:
     await lexical_leg.keys_page(q, ch=ch)
     assert ch.sent() == ["ranking", "group", "rows"]
     where, bound = _common_where(q)
-    assert len(where) == 13
+    assert len(where) == 14
     for _kind, sql, params in ch.calls:
         for term in where:
             assert " ".join(term.split()) in sql

@@ -219,8 +219,7 @@ idempotent.
 those whose ledger row says `purge` false, and a single namespace's that completed before
 the ledger kept a census, which recorded the `purge` asked for and tombstoned anyway. With
 `--completed-since` it takes only those whose census ran since then. For each it counts, in
-the tables the census counts and, for a namespace, the entity alias map
-(`loom.entity_canonical_map`), the rows of the scope stamped (`tombstoned_at`, a document's
+the tables the census counts, the rows of the scope stamped (`tombstoned_at`, a document's
 `superseded_at`, a chunk's `doc_superseded_at`) at or before the saga's census, and with
 `--resume` deletes them: what the saga hid. A user's rows are deleted by the user steps as
 they find them, limited to those stamps. A row written since, served or stamped later,

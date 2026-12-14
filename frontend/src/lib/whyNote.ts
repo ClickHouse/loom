@@ -1,9 +1,10 @@
 // The Memories list says why each search hit ranked where it did: every non-zero score
 // component by magnitude, signed, in plain words. The base scores (`rank_score`,
 // `rank_score_raw`, a reranked row's `rank_score_pre_rerank`) and a rerank's trail of
-// positions (`rerank_*`) are not reasons, so they are skipped. Two moves count places, not
-// score: a reranker's (`rerank_delta`, shown as `reranked`) and a memory whose linked code
-// changed (`code_changed_places`, shown as `code changed`).
+// positions (`rerank_*`) are not reasons, so they are skipped. Three moves count places, not
+// score: a reranker's (`rerank_delta`, shown as `reranked`), a memory whose linked code
+// changed (`code_changed_places`, shown as `code changed`) and a memory that rests on one
+// that changed (`upstream_changed_places`, shown as `upstream changed`).
 
 export interface WhyTerm {
   /** Plain-language label for the ranking term. */
@@ -32,6 +33,13 @@ const LABELS: Record<string, string> = {
   trust: "provenance",
 };
 
+// Server move term -> label, in the order the moves lead the note.
+const MOVES = new Map([
+  ["rerank_delta", "reranked"],
+  ["code_changed_places", "code changed"],
+  ["upstream_changed_places", "upstream changed"],
+]);
+
 const SKIP = new Set(["rank_score_raw", "rank_score", "rank_score_pre_rerank"]);
 const MIN_ABS = 0.005;
 
@@ -39,15 +47,11 @@ const MIN_ABS = 0.005;
 export function whyTerms(components: Record<string, unknown> | null | undefined): WhyTerm[] {
   if (!components || typeof components !== "object") return [];
   const out: WhyTerm[] = [];
-  let moved: WhyTerm | null = null;
-  let stale: WhyTerm | null = null;
+  const moves = new Map<string, WhyTerm>();
   for (const [name, raw] of Object.entries(components)) {
-    if (name === "rerank_delta" && typeof raw === "number" && raw !== 0) {
-      moved = { label: "reranked", value: raw, places: true };
-      continue;
-    }
-    if (name === "code_changed_places" && typeof raw === "number" && raw !== 0) {
-      stale = { label: "code changed", value: raw, places: true };
+    const move = MOVES.get(name);
+    if (move !== undefined) {
+      if (typeof raw === "number" && raw !== 0) moves.set(name, { label: move, value: raw, places: true });
       continue;
     }
     if (SKIP.has(name) || name.startsWith("rerank_")) continue;
@@ -56,9 +60,9 @@ export function whyTerms(components: Record<string, unknown> | null | undefined)
     out.push({ label: LABELS[name] ?? name.replace(/_/g, " "), value: raw });
   }
   out.sort((a, b) => Math.abs(b.value) - Math.abs(a.value));
-  // A move counts places, not score: the reranker's, then a stale memory's, lead, as
-  // in the MCP why note.
-  return [moved, stale, ...out].filter((t): t is WhyTerm => t !== null);
+  // A move counts places, not score: the reranker's, then a stale memory's, then one whose
+  // upstream changed, lead, as in the MCP why note.
+  return [...[...MOVES.keys()].flatMap((name) => moves.get(name) ?? []), ...out];
 }
 
 /** A term as shown: a score lift as `+0.12`, a move in places as `+3`. */

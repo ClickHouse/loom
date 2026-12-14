@@ -1,17 +1,26 @@
-"""Reads over `loom.operator_edges` for the bundle.
+"""Reads over `loom.operator_edges` for the bundle and for upstream notes.
 
 The table is `ReplacingMergeTree(created_at)` keyed
 `(org, namespace, from_key, to_key, relation)`, so a namespace's live edges
 are one keyed range read, and the same tuple is the keyset cursor. The
 `memory.export_evidence kind=edges` handler reads through here. The writers
 (`memory.link`, the digest chain, trajectory notes) insert in their own modules.
+
+The table is partitioned by the month of `created_at`, and `FINAL` merges one
+partition's rows only: an edge written again in a later month keeps a row in each.
+The watched-edge read (`counted_edges`) therefore reads the tombstones too and keeps
+each edge's newest row, so a re-link or a tombstone in another month reads as the
+last write.
 """
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
-from server.core.repo_base import _CHClient, _default_client
+from server.core.datetimes import as_aware_utc
+from server.core.repo_base import _CHClient, _default_client, query_all_sliced
+from server.memory.domain.upstream import WATCHED, Edge
 
 EDGE_COLS = "from_key, to_key, relation, confidence, explanation, created_at"
 
@@ -44,3 +53,53 @@ async def list_live(
         """,
         params=params,
     )
+
+
+# The watched edges out of a key list, a primary-key range per `from_key`. Under FINAL a
+# tombstone and a re-link in one second read as the last insert; `argMax` would skip a
+# NULL `tombstoned_at`.
+_WATCHED_EDGES_SQL = """
+        SELECT from_key, to_key, relation, created_at, author, run_id, tombstoned_at
+        FROM loom.operator_edges FINAL
+        WHERE org = {org:String} AND namespace = {ns:String}
+          AND from_key IN {keys:Array(String)}
+          AND relation IN {watched:Array(String)}
+        """
+
+
+def _newest_live_edges(rows: Sequence[dict[str, Any]]) -> list[Edge]:
+    """Each edge's newest row as an `Edge`, unless that row is a tombstone."""
+    newest: dict[tuple[str, str, str], dict[str, Any]] = {}
+    for r in rows:
+        key = (str(r["from_key"]), str(r["to_key"]), str(r["relation"]))
+        if key not in newest or r["created_at"] >= newest[key]["created_at"]:
+            newest[key] = r
+    return [
+        Edge(
+            from_key=key[0],
+            to_key=key[1],
+            relation=key[2],
+            written_at=as_aware_utc(r["created_at"]),
+            author=str(r["author"] or ""),
+            run_id=str(r["run_id"] or "-"),
+        )
+        for key, r in newest.items()
+        if r["tombstoned_at"] is None
+    ]
+
+
+async def counted_edges(
+    org: str, namespace: str, from_keys: Sequence[str], *, ch: _CHClient | None = None
+) -> list[Edge]:
+    """The live `depends_on` and `derived_from` edges out of `from_keys`, each as its newest
+    row; a run reflection's included (`upstream.counted` tells it apart)."""
+    if not from_keys:
+        return []
+    params = {
+        "org": org,
+        "ns": namespace,
+        "keys": sorted(set(from_keys)),
+        "watched": sorted(WATCHED),
+    }
+    rows = await query_all_sliced(ch or _default_client(), _WATCHED_EDGES_SQL, params, "keys")
+    return _newest_live_edges(rows)

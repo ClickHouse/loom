@@ -5,6 +5,8 @@
   loom docs cat docs/adr/0001.md --lines 10:40 -n
   loom docs grep -i 'token validation' docs/
   loom docs stale --repo widgets
+  loom docs covering src/auth/token.ts
+  loom docs covering --changed
   loom docs confirm docs/specs/auth.md --repo widgets --section 'Token validation' \\
       --seen a1b2c3d4e5f6 --note "the change kept the token check"
   loom docs enable --repo widgets
@@ -100,6 +102,35 @@ CLI_TEXT: Mapping[str, str] = {
         "to grant you writer"
     ),
     "cli.stale_by_commit": "{c} ({author}): {n} sections",
+    # What this checkout's copy of a marked section of its own repository means.
+    "cli.stale_fixed": "fixed in your checkout",
+    "cli.stale_fixed_confirm": "clears when your change reaches trunk; don't confirm",
+    "cli.stale_predates": "your checkout predates {c}",
+    "cli.covering_usage": "loom docs covering: name a path, --symbol or --changed",
+    "cli.covering_header.one": "{path} in {repo}: 1 covering section",
+    "cli.covering_header.many": "{path} in {repo}: {n} covering sections",
+    "cli.covering_anchor.symbol": "describes {name}",
+    "cli.covering_anchor.file": "covers {path}",
+    "cli.covering_anchor.glob": "covers {declared}",
+    # Covering rows may be unmarked, so the class a stale listing leaves bare has a label.
+    "cli.label.possibly_stale": "[possibly stale]",
+    "cli.covering_not_in_hook": "not in your hook: {reason}",
+    "cli.covering_reason.not_taken_up": "not taken up",
+    "cli.covering_reason.host_loaded": "loaded by the agent already",
+    "cli.covering_reason.glob_without_prefix": "glob without a folder",
+    "cli.covering_more": "{n} more: {cmd}",
+    # Past --limit's bound no command lists more.
+    "cli.covering_nearest": "the nearest {n} of {total} covering sections are listed",
+    "cli.covering_changed_cut": "{n} more changed files were left out; name them one at a time",
+    "cli.covering_changed_failed": (
+        "loom docs covering: git could not list this checkout's changes against {base}"
+    ),
+    "cli.covering_changed_no_checkout": (
+        "loom docs covering: --changed reads a git checkout; this directory is not one"
+    ),
+    "cli.covering_changed_none": "the branch changes no file against {base}",
+    "cli.covering_none.one": "1 changed file has no covering section",
+    "cli.covering_none.many": "{m} changed files have no covering section",
     "cli.row_missing": (
         "loom docs confirm: no row {n} in a listing from this server and org; run loom docs "
         "stale first"
@@ -163,7 +194,7 @@ class Stop(Exception):
 
 
 def add_parser(sub: Any) -> None:
-    from loom import cli_docs_files, cli_docs_marks
+    from loom import cli_docs_covering, cli_docs_files, cli_docs_marks
 
     p = sub.add_parser(
         "docs",
@@ -191,6 +222,7 @@ def add_parser(sub: Any) -> None:
     cli_docs_files.add_grep_parser(actions, common)
     cli_docs_marks.add_stale_parser(actions, common)
     cli_docs_marks.add_confirm_parser(actions, common)
+    cli_docs_covering.add_covering_parser(actions, common)
     _add_enable_parser(actions, common)
 
 
@@ -242,7 +274,7 @@ def positive(text: str) -> int:
 
 def run(args: argparse.Namespace, base_url: str | None) -> int:
     """Run one `loom docs` command; its exit code."""
-    from loom import cli_docs_files, cli_docs_marks
+    from loom import cli_docs_covering, cli_docs_files, cli_docs_marks
 
     commands: dict[str, tuple[Runner, Done]] = {
         "ls": (cli_docs_files.run_ls, "listed"),
@@ -250,6 +282,7 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
         "grep": (cli_docs_files.run_grep, "searched"),
         "stale": (cli_docs_marks.run_stale, "listed"),
         "confirm": (cli_docs_marks.run_confirm, "changed"),
+        "covering": (cli_docs_covering.run_covering, "listed"),
         "enable": (run_enable, "changed"),
     }
     runner, done = commands[args.action]

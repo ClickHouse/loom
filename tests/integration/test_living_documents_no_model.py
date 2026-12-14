@@ -2,7 +2,8 @@
 on each call's `loom.agent_events` row (`llm_calls`, `model`, the token counts) at zero; a
 document write that anchors its sections, the `code_doc_anchors` follow pass that marks
 one, and the reads of the document ask the model provider for nothing (`anchored_repo`
-records and refuses every completion).
+records and refuses every completion). Hidden text is detected, carried and served with
+no model either.
 
 The anchoring case runs its handlers in-process; it skips without LOOM_CH_HOST (house
 rule).
@@ -172,3 +173,62 @@ async def test_writes_passes_and_reads_make_no_model_call(anchored: Anchored) ->
         listed = await handle_knowledge_list(KnowledgeListInput(org=ORG, namespace=ns))
     assert [d.source_uri for d in listed.rows] == [uri]
     assert anchored.model_calls == []
+
+
+@pytest.mark.usefixtures("ch_target_required", "reference_extractor")
+async def test_hidden_text_ingest_and_reads_call_no_model(
+    control_plane_url: str, mint_test_token: Any, ch_client: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Detecting hidden text and carrying it to the document, its chunks and its reads
+    calls no LLM (FR-78): the ingest job runs in this process with every LLM client
+    refused, and each read that leaves the passages out, or serves them to a person,
+    records a request row with no model and no token."""
+    from server.llm import client as llm_client
+    from tests.integration._hidden_docx import RUN, ingest
+
+    def refused(*_: Any, **__: Any) -> Any:
+        raise AssertionError("hidden-text ingest asked for an LLM client")
+
+    llm_client.reset()
+    monkeypatch.setattr(llm_client, "_build_llm_client", refused)
+    org, ns = unique_org("hidden-no-model"), f"kb-{uuid.uuid4().hex[:8]}"
+    agent = mint_test_token(org=org, namespaces=[ns], roles=["writer"], subject="no-model")
+    person = mint_test_token(
+        org=org, namespaces=[ns], roles=["writer"], subject="ana", is_service_account=False
+    )
+    uri = "policies/refunds.docx"
+    lexical = {"query": "zanzibar refund", "search_mode": "lexical", "namespace_scope": "this"}
+    calls = [
+        (agent, "knowledge.get", {"source_uri": uri}),
+        (agent, "knowledge.outline", {"source_uri": uri}),
+        (agent, "knowledge.grep", {"pattern": "refund", "ignore_case": True}),
+        (agent, "knowledge.search", lexical),
+        (person, "knowledge.get", {"source_uri": uri, "include_hidden": True}),
+        (person, "knowledge.search", {**lexical, "include_hidden": True}),
+    ]
+    async with httpx.AsyncClient(base_url=control_plane_url, timeout=60) as c:
+        await ingest(c, org, ns, uri, agent)
+        answers = []
+        for token, op, body in calls:
+            r = await c.post(
+                f"/v1/{op}",
+                json={"org": org, "namespace": ns, **body},
+                headers={"Authorization": f"Bearer {token}"},
+            )
+            assert r.status_code == 200, f"{op}: {r.text[:400]}"
+            answers.append(r)
+    # The person's two reads serve the run, so the reads ran over the hidden passages.
+    assert all(RUN in a.text for a in answers[-2:]), [a.text[:300] for a in answers[-2:]]
+    rids = [a.headers["X-Request-Id"] for a in answers]
+
+    def recorded() -> list[tuple] | None:
+        rows = ch_client.query(
+            "SELECT model, llm_calls, input_tokens, output_tokens, embedding_tokens"
+            " FROM loom.agent_events WHERE org = {org:String} AND namespace = {ns:String}"
+            " AND request_id IN {rids:Array(String)}",
+            parameters={"org": org, "ns": ns, "rids": rids},
+        ).result_rows
+        return [tuple(row) for row in rows] if len(rows) == len(rids) else None
+
+    spent = wait_until(recorded, description="the event rows of the hidden-text reads")
+    assert spent == [("", 0, 0, 0, 0)] * len(rids), spent

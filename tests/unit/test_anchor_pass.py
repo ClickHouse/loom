@@ -8,8 +8,9 @@ here that takes the lease, counts as failed or keeps its last error, a backlog f
 newest first, a closed gate that still advances the
 checked commit, mark lag measured for parts no followed range raised, a glob that never
 turns `missing` or back, an automatic name kept pending forever, a container the pending
-sweep resolves that raises on every member edit, and `code.refresh`'s follow reading the
-state of every repository in the deployment."""
+sweep resolves that raises on every member edit or follows a member only a hidden
+passage cites, and `code.refresh`'s follow reading the state of every repository in the
+deployment."""
 
 from __future__ import annotations
 
@@ -30,8 +31,10 @@ from server.core.datetimes import naive_utc_now_ms
 from server.knowledge.app import anchor_lag, anchor_pass
 from server.knowledge.app.anchor_pass import AnchorPassResult, _Work
 from server.knowledge.app.anchor_subject import DocumentAnchors, Edit
+from server.knowledge.domain import hidden_text
 from server.knowledge.domain.anchor_check import PASS_KEY, PassDetail
 from server.knowledge.domain.anchor_rows import AnchorRow, anchor_row
+from server.knowledge.domain.hidden_text import Part
 from server.knowledge.domain.sections import keyed, to_record
 from server.knowledge.store import document_anchors, document_parses, documents
 from server.knowledge.store.documents import DocumentRow
@@ -447,8 +450,9 @@ def _invoice(**fields: Any) -> Definition:
 
 @pytest.fixture
 def sweep(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
-    """A never-resolved `Invoice` in the Billing section of a document whose parse record
-    is current for its text, the index and the mirror holding the class at NEW."""
+    """A never-resolved `Invoice` in the Billing section of a document (`doc`) whose parse
+    record is current for its text and parsed from it, the index and the mirror holding
+    the class at NEW."""
     sections = keyed("doc://a.md", GUIDE, [])
     billing = next(sec for sec in sections if sec.path[-1] == "Billing")
     doc = DocumentRow(
@@ -462,7 +466,7 @@ def sweep(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         actor="human:ada",
         content_sha256="sha-guide",
     )
-    world: dict[str, Any] = {"record_sha": "sha-guide"}
+    world: dict[str, Any] = {"record_sha": "sha-guide", "doc": doc}
 
     async def candidates(org: str, cns: str, *, names: Any) -> list[Definition]:
         return [_invoice()]
@@ -471,11 +475,13 @@ def sweep(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
         return {}
 
     async def records(org: str, ns: str, uris: Any, **_: Any) -> dict[str, Any]:
+        d = world["doc"]
+        parsed = keyed(d.source_uri, d.content, [], shape=hidden_text.row_shape(d))
         rec = {"content_sha256": world["record_sha"], "tombstoned_at": None}
-        return {"doc://a.md": rec | {"sections": to_record(sections)}}
+        return {"doc://a.md": rec | {"sections": to_record(parsed)}}
 
     async def get_many(org: str, ns: str, uris: Any, **_: Any) -> list[DocumentRow]:
-        return [doc]
+        return [world["doc"]]
 
     monkeypatch.setattr(code, "candidates", candidates)
     monkeypatch.setattr(document_anchors, "for_documents_many", no_files)
@@ -541,6 +547,27 @@ async def test_a_resolved_container_follows_only_the_members_its_section_cites(
 
     assert await p.subject._quiet_change(new, member_edit("shipping"))
     assert not await p.subject._quiet_change(new, member_edit("surcharge"))
+
+
+async def test_a_container_follows_no_member_only_a_hidden_passage_cites(
+    sweep: dict[str, Any],
+) -> None:
+    """Fails when a section's cited names are read from the stored text: the parse never
+    read `shipping` in the passage the original hid, so the container does not follow it."""
+    r = hidden_text.join_parts(
+        [
+            Part("# Guide"),
+            Part("## Billing"),
+            Part("An `Invoice` sums `total` and `surcharge`."),
+            Part("It adds `shipping`.", "vanish"),
+        ]
+    )
+    hidden_json = hidden_text.spans_json(r.spans, checked=True)
+    sweep["doc"] = sweep["doc"].model_copy(
+        update={"content": r.content, "hidden_json": hidden_json}
+    )
+    (edit,) = await anchor_pass._resolved(sweep["p"], [sweep["row"]], NEW, datetime(2026, 11, 20))
+    assert edit.writes[1]["cited_names"] == ["Invoice", "surcharge", "total"]
 
 
 async def test_a_resolved_leaf_is_one_and_a_container_of_a_changed_text_stays_pending(

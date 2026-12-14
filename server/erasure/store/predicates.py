@@ -16,6 +16,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 
 from server.core.principals import USER
+from server.erasure.domain.scopes import ERASED
 from server.memory.domain.curator import REPORT_SOURCE_PREFIX
 from server.memory.domain.definitions import CURATOR_DRAFT_KIND
 from server.memory.domain.trust import HUMAN_PREFIX, PROCESS_PREFIX, fold_principal
@@ -292,6 +293,15 @@ RECEIPT_NS_BEFORE = f"({NS_EQ} AND ts < {{verified_at:DateTime}})"
 # A usage label the user posted: its principal (`actor`, stamped case-folded) is one of
 # `label_actors(spellings)`. An exact match, so `actor_bloom_idx` serves it.
 LABEL_ACTOR = "actor IN {label_actors:Array(String)}"
+# An identity decision the user revoked: its revoker, stamped case-folded as `actor` is.
+DECISION_REVOKER = "revoked_by IN {label_actors:Array(String)}"
+# What a census counts of the identity decisions in a user scope: those the user made or
+# revoked, and any whose erased principal kept its words. A user erasure rewrites both
+# principals and empties both reasons, so all of them count 0 after it.
+DECISION_PERSON = (
+    f"({LABEL_ACTOR} OR {DECISION_REVOKER} OR (actor = '{ERASED}' AND reason != '')"
+    f" OR (revoked_by = '{ERASED}' AND revoke_reason != ''))"
+)
 # A code call the user made: its row is filed under the user id the request named, or
 # stamped with the principal of the token that made it (`actor`, as a usage label's is).
 CODE_CALLER = f"({UID} OR {LABEL_ACTOR})"

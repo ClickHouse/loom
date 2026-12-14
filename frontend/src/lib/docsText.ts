@@ -173,6 +173,26 @@ export const DOCS_TEXT = {
   "ui.source.repo": "Repository its documents describe",
   "ui.source.repo_hint":
     "Each document the source writes is tagged with this repository, so names it writes as code become anchors there.",
+  // DocsCovering: the document sections that describe a file or a symbol of a repository.
+  "ui.covering.title_file": "Docs covering this file",
+  "ui.covering.title_symbol": "Docs covering {name}",
+  "ui.covering.loading": "Loading the covering sections",
+  "ui.covering.empty_file":
+    "No document section covers this file. A section covers code through `paths:` frontmatter, a `<!-- loom:covers … -->` line or a backticked name.",
+  "ui.covering.empty_symbol":
+    "No document section describes {name}. A section describes a symbol through a `#Name` anchor in its frontmatter or a `<!-- loom:covers … -->` line, or a backticked name.",
+  "ui.covering.anchor.symbol": "describes {name}",
+  "ui.covering.anchor.file": "covers {path}",
+  "ui.covering.anchor.glob": "covers {declared}",
+  "ui.covering.not_in_hook": "Not in coding sessions: {reason}",
+  "ui.covering.reason.not_taken_up": "not taken up",
+  "ui.covering.reason.host_loaded": "loaded by the agent already",
+  "ui.covering.reason.glob_without_prefix": "glob without a folder",
+  "ui.covering.show_all": "Show all ({n})",
+  "ui.covering.nearest": "The nearest {n} of {total} covering sections.",
+  "ui.covering.failed": "Couldn't load the covering sections: {error}",
+  "ui.covering.retry": "Retry",
+  "ui.covering.not_supported": "This server does not support Docs covering.",
   // Dialog words.
   "ui.dialog.cancel": "Cancel",
   "ui.dialog.load_more": "Load more",

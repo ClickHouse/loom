@@ -1737,6 +1737,15 @@ MCP, `X-Loom-Hint` on HTTP), capped by `LOOM_MENTOR_MAX_HINTS_PER_SESSION`.
 `loom mentor --org … --namespace … --agent …` prints the whole brief. See the
 [mentor ops](../reference/operations/mentor.md).
 
+`planes` lists every plane the mentor knows: its name, the agent's calls to it in the window,
+whether the namespace has it (`available`; `null` when the mentor could not tell: a fact it could
+not read, and always for `tasks`, since the profile reads no inbox and
+[`inbox.list`](../reference/operations/inbox.md#inboxlist) answers that) and one line on when to
+use it. The mentor has a rule for a plane with `mentored: true`. The others (`skills`, `tasks`,
+`conversations`, `profile`, `namespace` and `erasure`) are listed and counted, never reported as
+unused. `skills` counts the `skill.*` calls; `tasks` counts the `task.*` and `inbox.*` calls, among
+them the `task.counts` a coding-agent plugin sends at session start under the session's agent.
+
 A response's hint never waits for a read. A call that finds no profile cached starts the
 profile read in the background, and a later call carries the profile's hints. Each server
 process runs at most an eighth of `LOOM_CH_POOL_MAXSIZE` of these background reads at once

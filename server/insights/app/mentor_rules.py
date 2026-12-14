@@ -162,6 +162,27 @@ PLANES: tuple[tuple[str, str, str, bool], ...] = (
         True,
     ),
     (
+        "skill",
+        "skills",
+        "published instructions for a kind of task: skill.list names them, skill.get "
+        "loads the one that fits before you start",
+        False,
+    ),
+    (
+        "task",
+        "tasks",
+        "work queued between agents: inbox.list names the inboxes, task.pull claims your "
+        "next task, task.create posts work into another agent's inbox",
+        False,
+    ),
+    (
+        "inbox",
+        "tasks",
+        "work queued between agents: inbox.list names the inboxes, task.pull claims your "
+        "next task, task.create posts work into another agent's inbox",
+        False,
+    ),
+    (
         "conversation",
         "conversations",
         "the transcript itself, where the owner turned recording on",
@@ -208,8 +229,9 @@ def hint_plane(ops: list[str] | tuple[str, ...]) -> str | None:
 
 
 def plane_mentored(plane: str) -> bool:
-    """Planes the mentor has a rule for. The transcript, the profile, the
-    namespace ops and erasure are not things an agent is nudged toward."""
+    """Planes the mentor has a rule for. Skills, the task inbox, the transcript, the profile,
+    the namespace ops and erasure have none: they are listed and counted, never reported as
+    unused."""
     for _, name, _, mentored in PLANES:
         if name == plane:
             return mentored

@@ -39,13 +39,18 @@ const code = fs.readFileSync(path.join(assets, index), "utf8");
 const map = new TraceMap(JSON.parse(fs.readFileSync(path.join(assets, `${index}.map`), "utf8")));
 const by = new Map();
 const lines = code.split("\n");
+// The chunk ends with its export list, which has no source map segment: a lookup there
+// answers the module the minifier put last, so the list is counted as a row of its own.
+const exportLine = lines.findLastIndex((L) => /export\{[^{}]*\};?\s*$/.test(L));
+const exportCol = exportLine < 0 ? -1 : lines[exportLine].lastIndexOf("export{");
 for (let li = 0; li < lines.length; li++) {
   const L = lines[li];
   let prevCol = 0;
   for (let c = 16; c <= L.length + 16; c += 16) {
     const col = Math.min(c, L.length);
-    const p = originalPositionFor(map, { line: li + 1, column: Math.max(0, col - 16) });
-    let src = p.source || "(unmapped)";
+    const start = Math.max(0, col - 16);
+    const p = originalPositionFor(map, { line: li + 1, column: start });
+    let src = li === exportLine && start >= exportCol ? "(exports)" : p.source || "(unmapped)";
     const i = src.lastIndexOf("/src/");
     if (i >= 0) src = src.slice(i + 5);
     else if (src.includes("node_modules/")) src = "node_modules";

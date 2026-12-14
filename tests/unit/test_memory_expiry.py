@@ -22,6 +22,7 @@ from server.memory.app import handlers as mem_handlers
 from server.memory.app import restore as _restore_mod
 from server.memory.app import stack as _stack_mod
 from server.memory.app import update as update_mod
+from server.memory.domain.expire_reasons import ANONYMIZED_SHA
 from server.memory.store import MemoryRow, build_memory_version_row, identity_key
 from tests.unit.memory_store import one_holder
 
@@ -1023,11 +1024,11 @@ async def test_a_replay_mirrors_the_heads_as_they_are_now(
         locked: head(310),
         relabelled: head(320, sensitivity="high"),
         # Still the anonymized shell, its head moved by a supersede at 350.
-        shell: head(350, sha=X._ANONYMIZED_SHA, redaction_reason="expired:anonymize|gdpr"),
+        shell: head(350, sha=ANONYMIZED_SHA, redaction_reason="expired:anonymize|gdpr"),
         # Rewritten by a memory.set since: its vectors hold the new text.
         rewritten: head(360),
         # A memory.set of the marker text itself is not the sweep's shell.
-        marker: head(370, sha=X._ANONYMIZED_SHA),
+        marker: head(370, sha=ANONYMIZED_SHA),
     }
 
     async def _heads(keys, *, ch=None) -> dict[Any, Any]:
@@ -1086,7 +1087,7 @@ async def test_a_replay_retires_bare_and_copies_the_head_unpinned(
     heads = {
         _key("shell"): SimpleNamespace(
             version=350,
-            content_sha256=X._ANONYMIZED_SHA,
+            content_sha256=ANONYMIZED_SHA,
             redaction_reason="expired:anonymize",
             sensitivity="",
         ),
