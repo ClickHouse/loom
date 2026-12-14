@@ -28,12 +28,16 @@ the earlier revision serving. Chunks a publish inserted for a document row it
 never wrote (an error, a cancel, a cancelled pass, a crash) are retired by the
 job's retry, its failure or its next run; the document row names the job that
 wrote it (`ingestion_id`), which is how a run tells its own publish. A job is
-taken under a deployment-wide lease on its id, so two workers never run it at
-once, and re-read under it, so a cancel (recorded apart from the job's versions,
-`ingest_jobs.request_cancel`) or a finished run is seen. A transient failure (an
-extractor, store or provider outage) puts the job back with a growing delay
-until `knowledge_ingest_max_attempts`; anything else, a source the extractor
-refuses included, fails the job with a typed code.
+taken under a lease, so two workers never run it at once (under the Postgres
+authority its row's own, `pg_jobs.JobLease`; otherwise a deployment-wide lease on
+its id), and re-read under it, so a cancel (recorded apart from the job's versions,
+`ingest_jobs.request_cancel`) or a finished run is seen. One case is the exception:
+once an erasure deletes a running job's Postgres row, nothing holds the job until
+its run's next renewal or save finds the row gone and stops it, and meanwhile a
+worker may run the copy ClickHouse still holds, under a lease row on its id. A
+transient failure (an extractor, store or provider outage) puts the job back with
+a growing delay until `knowledge_ingest_max_attempts`; anything else, a source the
+extractor refuses included, fails the job with a typed code.
 """
 
 from __future__ import annotations
@@ -48,7 +52,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import TYPE_CHECKING, Any
 
-from server.core import org_quota, pg
+from server.core import leases, org_quota, pg
 from server.core.ch import sequential_reads
 from server.core.error_summary import error_summary
 from server.core.errors import (
@@ -112,7 +116,7 @@ _RUN_TOKEN: contextvars.ContextVar[int | None] = contextvars.ContextVar(
 # landed or stopped. The run's last `lease.held` check is inside the claimed block, and the lease
 # was renewed within JOB_LEASE_S / 2 before it; the send comes within the block's bound of that
 # check, so the lease expires at least JOB_LEASE_S / 2 minus the block's bound after the send,
-# judged on the server's clock. That is past the insert's own bound: its send may start on the
+# judged on the lease store's clock. That is past the insert's own bound: its send may start on the
 # server up to `rmt_carry._TRANSIT_S` later, run for a claimed statement's server-side limit, and
 # commit within `rmt_carry._RELEASE_MARGIN_S`. The rerun reads its outcome from the stored rows.
 JOB_LEASE_S = 120.0  # not a setting: renewed while the job runs; it bounds a dead holder
@@ -1153,15 +1157,14 @@ async def take_and_run(job: dict[str, Any]) -> str | None:
     an earlier open job of its source (`_take`), an erasure deleted it while it ran,
     or the lease was lost (the job is another worker's then, and this run writes
     nothing more)."""
-    from server.core import leases
-
-    lease = await leases.take(f"knowledge-ingest:{job['ingestion_id']}", ttl_s=JOB_LEASE_S)
-    if lease is None:
+    taken = await _take(job)
+    if taken is None:
         return None
-    reset = _RUN_TOKEN.set(None)
+    lease, row = taken
+    reset = _RUN_TOKEN.set(None if row is None else lease.token)
     try:
         async with lease.renewed():
-            current = await _take(job)
+            current = row if row is not None else await _read(job)
             if current is None or current["state"] not in OPEN_STATES:
                 return None
             # A due row read from a lagging replica can name a job that has since been put
@@ -1199,21 +1202,26 @@ async def take_and_run(job: dict[str, Any]) -> str | None:
         _RUN_TOKEN.reset(reset)
 
 
-async def _take(job: dict[str, Any]) -> dict[str, Any] | None:
-    """The job read again under its lease, as it is now; None when it is gone or must
-    wait. Under the Postgres authority a job Postgres holds is taken there
-    (`pg_jobs.take`), ClickHouse's version first adopted when an older build wrote a
-    newer one, and its saves carry the take's token; one only ClickHouse holds (an older
-    build queued it, or an erasure or the expiry deleted it from Postgres) runs in
-    ClickHouse alone, as under the ClickHouse authority (rolling upgrades, rule 40). A
-    held job whose projection did not land (an ended one has no next save to repair it)
-    is projected again here, each time the queue offers it."""
-    key = (job["org"], job["namespace"], job["ingestion_id"])
+async def _take(job: dict[str, Any]) -> tuple[leases.Lease, dict[str, Any] | None] | None:
+    """The lease a run of `job` holds it under, and the job as the take read it when
+    Postgres holds it (None: the run reads it under the lease, `_read`); None when another
+    run holds it, or it is gone, expired, ended or waits behind an earlier open job of its
+    source.
+
+    Under ClickHouse alone the lease is the deployment-wide one on the job's id. Under the
+    Postgres authority a job Postgres holds is taken there (`pg_jobs.take`: its row's token
+    and `lease_until`, no Keeper statement), ClickHouse's version first adopted when an
+    older build wrote a newer one, and its saves carry the take's token; one only
+    ClickHouse holds (an older build queued it, or an erasure or the expiry deleted it from
+    Postgres) runs in ClickHouse alone, as under the ClickHouse authority (rolling upgrades,
+    rule 40), under a lease row on its id (`leases.RowLease`). A held job whose projection
+    did not land (an ended one has no next save to repair it) is projected again here, each
+    time the queue offers it."""
+    name = f"knowledge-ingest:{job['ingestion_id']}"
     if not pg.enabled():
-        # Sequentially consistent: the run that held the lease before may have just
-        # ended the job on another replica, and the worker takes the next job at once.
-        with sequential_reads():
-            return await ingestions.get_ingestion(*key)
+        lease = await leases.take(name, ttl_s=JOB_LEASE_S)
+        return None if lease is None else (lease, None)
+    key = (job["org"], job["namespace"], job["ingestion_id"])
     held, projected = await ingest_jobs.both(*key)
     if (
         held is not None
@@ -1221,11 +1229,10 @@ async def _take(job: dict[str, Any]) -> dict[str, Any] | None:
     ):
         return None  # expired: `pg_jobs.expire` deletes it, and ClickHouse's queue skips it
     if held is None:
-        # It waits too for an earlier job of its source Postgres holds, whose projection
-        # may not have landed.
-        if projected is not None and await pg_jobs.earlier_open(projected):
+        if projected is None:
             return None
-        return projected
+        lease = await leases.take(name, ttl_s=JOB_LEASE_S, row=True)
+        return None if lease is None else (lease, None)
     if projected is not None and int(projected["version"]) > int(held["version"]):
         await pg_jobs.adopt(projected)
         held = projected
@@ -1237,11 +1244,21 @@ async def _take(job: dict[str, Any]) -> dict[str, Any] | None:
         if durable is not None and int(durable["version"]) == int(held["version"]):
             await pg_jobs.project(durable)
     if held["state"] not in OPEN_STATES:
-        return held
+        return None
     if await ingest_jobs.earlier_open(held):
         return None
-    taken = await pg_jobs.take(*key)
-    if taken is None:
+    taken = await pg_jobs.take(*key, ttl_s=JOB_LEASE_S)
+    return None if taken is None else (taken, taken.row)
+
+
+async def _read(job: dict[str, Any]) -> dict[str, Any] | None:
+    """The job ClickHouse holds, read again under the lease on its id; None when it is
+    gone, or under the Postgres authority while an earlier job of its source Postgres holds
+    is open, whose projection may not have landed."""
+    # Sequentially consistent: the run that held the lease before may have just ended
+    # the job on another replica, and the worker takes the next job at once.
+    with sequential_reads():
+        current = await ingestions.get_ingestion(job["org"], job["namespace"], job["ingestion_id"])
+    if pg.enabled() and current is not None and await pg_jobs.earlier_open(current):
         return None
-    _RUN_TOKEN.set(taken[0])
-    return taken[1]
+    return current
