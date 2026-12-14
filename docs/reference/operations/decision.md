@@ -64,10 +64,11 @@ BEFORE deciding, ask what was decided in similar situations: semantic search ove
 | `category` | `str` | `''` | Only decisions in this category (case-insensitive); "" searches every category. |
 | `top_k` | `int` | `5` | At most this many precedents, 1-25. |
 | `with_outcome_only` | `bool` | `False` | Only decisions whose realized outcome is known (decision.outcome called). |
+| `namespaces` | `list[str]` | *(computed)* | Other namespaces to search besides `namespace`, each one you can read; up to 10. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
-| `precedents` | `list[DecisionRow]` | Active past decisions, the most similar decision statement first. |
+| `precedents` | `list[DecisionRow]` | Active past decisions of every namespace searched, the most similar decision statement first, `top_k` in all. |
 | `embedding_model` | `str` | The embedder the underlying memory search used. |
 
 ## `decision.record`
@@ -100,6 +101,7 @@ Record a DECISION as a first-class object — call it whenever you choose betwee
 | `files` | `list[str] \| None` | `None` | The repo files this decision governs (repo-relative path or bare filename); memory.for_file serves it before an edit of them. |
 | `source_class` | `Literal['derived', 'external', 'imported'] \| None` | `None` | Declare that this decision was derived from other content (`derived`) or came from outside (`external`, `imported`). |
 | `source_resource_id` | `str` | `''` | The file path, document id or URL this decision was taken from, cited on its hits. |
+| `answered_via` | `str` | `''` | How the person answered, `in_session` for a question your person answered in this session (needs your own run in `run_id`); any other value, and this one over MCP, is not stored as given. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -112,6 +114,9 @@ Record a DECISION as a first-class object — call it whenever you choose betwee
 | `upstream_not_live` | `list[NotLive]` | depends_on keys with memory history and no live row, still linked: rest on the successor_key instead, where there is one. |
 | `watches_upstream` | `bool` | A depends_on edge written raises a note when its upstream changes. |
 | `notes_settled` | `list[SettledNote]` | Each upstream change this call cleared, with every row it cleared it on: a depends_on edge written again clears its note on every row at the decision's key, and new decision text clears every note on the decision's own row. |
+| `answered_via` | `str` | How the answer came, as stored: `in_session` when the call's run is the caller's own, `mcp` over MCP, `agent_http` from the command line in an agent's shell; '' otherwise. |
+| `addressed_to` | `str` | The person the decision is for, set by the server (the run's person for an `in_session` decision); '' for anyone. |
+| `ignored_args` | `list[str]` | Request fields not applied: `answered_via` when it was not stored as sent. |
 | `next` | `str` | Plain-text hint naming the follow-up operations. |
 
 <!-- prettier-ignore-end -->

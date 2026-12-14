@@ -5502,13 +5502,14 @@ type DecisionOutcomeOutput struct {
 
 // DecisionPrecedentsInput is the request to decision.precedents.
 type DecisionPrecedentsInput struct {
-	Org             string  `json:"org"`
-	Namespace       string  `json:"namespace"`
-	Agent           *string `json:"agent,omitempty"`
-	Query           string  `json:"query"`
-	Category        *string `json:"category,omitempty"`
-	TopK            *int64  `json:"top_k,omitempty"`
-	WithOutcomeOnly *bool   `json:"with_outcome_only,omitempty"`
+	Org             string    `json:"org"`
+	Namespace       string    `json:"namespace"`
+	Agent           *string   `json:"agent,omitempty"`
+	Query           string    `json:"query"`
+	Category        *string   `json:"category,omitempty"`
+	TopK            *int64    `json:"top_k,omitempty"`
+	WithOutcomeOnly *bool     `json:"with_outcome_only,omitempty"`
+	Namespaces      *[]string `json:"namespaces,omitempty"`
 }
 
 // DecisionPrecedentsOutput is the response from decision.precedents.
@@ -5545,6 +5546,7 @@ type DecisionRecordInput struct {
 	Files            Optional[[]string] `json:"files,omitempty"`
 	SourceClass      Optional[string]   `json:"source_class,omitempty"`
 	SourceResourceID *string            `json:"source_resource_id,omitempty"`
+	AnsweredVia      *string            `json:"answered_via,omitempty"`
 }
 
 // DecisionRecordOutput is the response from decision.record.
@@ -5562,12 +5564,15 @@ type DecisionRecordOutput struct {
 	UpstreamNotLive  *[]NotLive         `json:"upstream_not_live,omitempty"`
 	WatchesUpstream  *bool              `json:"watches_upstream,omitempty"`
 	NotesSettled     *[]SettledNote     `json:"notes_settled,omitempty"`
+	AnsweredVia      *string            `json:"answered_via,omitempty"`
+	AddressedTo      *string            `json:"addressed_to,omitempty"`
 	Next             *string            `json:"next,omitempty"`
 }
 
 // DecisionRow is a model used by Loom operations.
 type DecisionRow struct {
 	MemoryKey       string            `json:"memory_key"`
+	Namespace       *string           `json:"namespace,omitempty"`
 	Category        *string           `json:"category,omitempty"`
 	Scenario        *string           `json:"scenario,omitempty"`
 	Reasoning       *string           `json:"reasoning,omitempty"`
@@ -5581,6 +5586,10 @@ type DecisionRow struct {
 	MadeAt          *string           `json:"made_at,omitempty"`
 	Stage           *string           `json:"stage,omitempty"`
 	Similarity      *float64          `json:"similarity,omitempty"`
+	AnsweredVia     *string           `json:"answered_via,omitempty"`
+	AddressedTo     *string           `json:"addressed_to,omitempty"`
+	QuestionID      *string           `json:"question_id,omitempty"`
+	RecordID        *string           `json:"record_id,omitempty"`
 }
 
 // DecisionStage is a model used by Loom operations.

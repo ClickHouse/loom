@@ -151,6 +151,7 @@ class _CH:
             return [
                 {
                     "memory_key": k,
+                    "rid": f"rec-{k}",
                     "record_json": json.dumps(v),
                     "created_at": datetime(2026, 1, 1),
                     "proposed": k in self.proposed,
@@ -212,7 +213,10 @@ def env(monkeypatch):
     }
 
     async def fake_schema_by_name(org, ns, name):
-        return {"status": "active"} if calls["schema"] else None
+        return {"status": "active", "schema_id": "sid"} if calls["schema"] else None
+
+    async def fake_schema_fields(org, ns, schema_id):
+        return [{"field_name": f.name} for f in calls["schema"][-1].fields]
 
     async def fake_register(inp):
         calls["schema"].append(inp)
@@ -281,6 +285,7 @@ def env(monkeypatch):
     from server.memory.app import write as write_mod
 
     monkeypatch.setattr(hrec, "_schema_by_name", fake_schema_by_name)
+    monkeypatch.setattr(hrec, "_schema_fields", fake_schema_fields)
     monkeypatch.setattr(hrec, "handle_memory_schema_register", fake_register)
     monkeypatch.setattr(hrec, "handle_memory_record_write", fake_record_write)
     monkeypatch.setattr(write_mod, "handle_memory_set", fake_set)
@@ -516,6 +521,96 @@ def test_outcome_on_unknown_decision_is_not_found(env) -> None:
                 )
             )
         )
+
+
+@pytest.fixture
+def maya_runs(monkeypatch):
+    """A person's token, and the run people: `r-maya` is hers, `r-sam` a teammate's."""
+    from server.memory.app import answer_provenance as ap
+    from tests.unit.principals import acting_as, principal
+
+    people = {"r-maya": "human:maya@example.com", "r-sam": "human:sam@example.com"}
+
+    async def run_person(org, namespace, run_id):
+        return people.get(run_id, "")
+
+    monkeypatch.setattr(ap, "run_person", run_person)
+    with acting_as(principal("writer", subject="Maya@example.com", service_account=False)):
+        yield
+
+
+@pytest.mark.usefixtures("maya_runs")
+def test_an_in_session_decision_on_the_persons_own_run_records_whom_it_was_for(env) -> None:
+    from server.memory.api.models_decision import DecisionPrecedentsInput
+
+    ch, calls, h = env
+    out = asyncio.run(
+        h.handle_decision_record(
+            record_input(run_id="r-maya", answered_via="in_session", decision_maker="claude")
+        )
+    )
+    assert (out.answered_via, out.addressed_to, out.ignored_args) == (
+        "in_session",
+        "human:maya@example.com",
+        [],
+    )
+    fields = calls["record"][-1].fields
+    assert fields["answered_via"].value == "in_session"
+    assert fields["addressed_to"].value == "human:maya@example.com"
+    assert fields["question_id"].state == "absent"
+    # The token's principal made it, not the name the body gave.
+    assert fields["decision_maker"].value == "human:Maya@example.com"
+    (row,) = asyncio.run(
+        h.handle_decision_precedents(DecisionPrecedentsInput(org="o", namespace="n", query="q"))
+    ).precedents
+    assert (row.namespace, row.answered_via, row.addressed_to, row.question_id) == (
+        "n",
+        "in_session",
+        "human:maya@example.com",
+        "",
+    )
+    assert row.record_id == f"rec-{out.memory_key}"
+
+
+@pytest.mark.usefixtures("maya_runs")
+def test_an_in_session_decision_on_a_teammates_run_is_a_plain_decision(env) -> None:
+    ch, calls, h = env
+    out = asyncio.run(
+        h.handle_decision_record(
+            record_input(run_id="r-sam", answered_via="in_session", decision_maker="claude")
+        )
+    )
+    assert (out.answered_via, out.addressed_to, out.ignored_args) == ("", "", ["answered_via"])
+    fields = calls["record"][-1].fields
+    assert all(fields[f].state == "absent" for f in ("answered_via", "addressed_to"))
+    assert fields["decision_maker"].value == "claude"
+
+
+def test_a_handler_that_proved_the_answer_passes_its_provenance(env) -> None:
+    from server.memory.domain.decision_provenance import DecisionProvenance
+
+    ch, calls, h = env
+    proved = DecisionProvenance("dashboard", "human:maya@example.com", "q-1", "human:sam")
+    out = asyncio.run(h.handle_decision_record(record_input(), provenance=proved))
+    assert (out.answered_via, out.addressed_to, out.ignored_args) == (
+        "dashboard",
+        "human:maya@example.com",
+        [],
+    )
+    fields = calls["record"][-1].fields
+    assert fields["question_id"].value == "q-1" and fields["decision_maker"].value == "human:sam"
+
+
+def test_a_stored_provenance_this_build_does_not_know_reads_empty(env) -> None:
+    from server.memory.api.models_decision import DecisionPrecedentsInput
+
+    ch, calls, h = env
+    out = asyncio.run(h.handle_decision_record(record_input()))
+    ch.records[out.memory_key]["answered_via"] = "telepathy"
+    (row,) = asyncio.run(
+        h.handle_decision_precedents(DecisionPrecedentsInput(org="o", namespace="n", query="q"))
+    ).precedents
+    assert row.answered_via == ""
 
 
 def test_ops_registered_and_search_accepts_decision_type() -> None:

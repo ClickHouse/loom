@@ -6,8 +6,8 @@ what it is doing and when it last did anything. `loom.run_state` holds it, one r
 begun with `run.begin`. Readers of the run's namespace read it with `run.get`, which
 computes a state label from it, and nothing outside the namespace reads it. This page
 describes the table, the version rule every write follows, how a call names its run,
-how the state is computed, the erasure of the rows and how two builds serve the table
-side by side. What a caller sends and reads is in
+how the state is computed, how a decision records the way its answer came and whom it
+was for, the erasure of the rows and how two builds serve the table side by side. What a caller sends and reads is in
 [live state](../features/runs.md#live-state).
 
 ## Tables
@@ -228,6 +228,61 @@ tell when a turn ends) never reads `turn_ended` or `idle`, and a run that never 
 reads `unknown` however old it is, never `stuck`. Either setting at 0 turns its rule off.
 The flag is advisory: Loom never stops, reassigns or messages a run.
 
+## Answer provenance
+
+A decision's record says how its answer reached Loom and whom it was for, in three
+optional fields of the built-in `decision` schema (`SCHEMA_FIELDS` in
+`server/memory/domain/decision_schema.py`): `answered_via`, `addressed_to` and
+`question_id`. The server sets them; a request body never does. `record_provenance` in
+`server/memory/app/answer_provenance.py` decides them for `decision.record`:
+
+- The transport comes first (`transport_override`): an MCP call stores `mcp`, and a call
+  whose consumer is `loom-cli-agent`, the command line in an agent's shell, stores
+  `agent_http`, whatever the body says.
+- A body may claim `in_session` only, and only for a run of the caller's own person.
+  `run_person` in `server/tasks/app/run_resolve.py` reads the run's live-state `actor`
+  with sequential consistency, so a run begun a moment ago on another replica is found.
+  The claim holds when that actor is a person (`human:`) and equals the caller's
+  `label_actor()`, both folded. The record is then addressed to that person, and its
+  `decision_maker` is the token's principal (`writer_actor()`), which the check has just
+  shown to be the run's person, whatever name the body gives. A run with no live-state
+  row vouches for no one; a service account's run is any writer's to report on
+  (`state_writer_ok`), so it vouches for no person either; and without sign-in every
+  caller is `-`.
+- Any other value, and `in_session` on a run that does not vouch, stores `''` and is
+  named in `ignored_args`. `addressed_to` and `question_id` are not request fields.
+- A handler that proved the answer itself passes its `DecisionProvenance`
+  (`server/memory/domain/decision_provenance.py`) to `handle_decision_record`. The
+  decision extractor passes an empty one, so a pass started over MCP stores no `mcp`.
+
+`answered_via` is declared provenance and never authorization: no access check reads it.
+`PERSON_ANSWERED` names the values that mean a person answered, and a reader maps a value
+it does not know to `''` (`known_answered_via`), so a value a later build writes reads
+as unknown here.
+
+The record plane refuses a field its schema does not declare
+(`server/memory/domain/record_values.py`), and `record_fields` writes every
+`SCHEMA_FIELDS` name. `_write_decision` in `server/memory/app/decision.py`, the one
+record writer behind `decision.record` and `decision.outcome`, therefore calls
+`ensure_schema` first. A namespace with no `decision` schema registers it whole; an
+active schema gains the fields it lacks through `add_schema_fields`
+(`server/memory/app/records.py`), which inserts optional field rows under the same
+`schema_id` and refuses a required or identity field, since a build that predates a
+field writes records without it. A second schema of the name is never registered,
+because `_schema_by_name` reads one row in no order. Two writes that evolve one schema
+at once insert the same `(org, namespace, schema_id, field_name)` keys, which the table's
+merge folds into one. A schema found complete is not read again for ten minutes in that
+process (`memory.decision_schema_fields`). The evolution's reads and the record write's
+validation run under `own_write_reads()`, so a write validates against field rows that
+another process inserted a moment before.
+
+`decision.precedents` reads the call's namespace and each of `namespaces` that
+`readable_namespaces` admits, refusing with 403 at the first it does not. It runs the
+per-namespace search for each at once, merges the rows by similarity and cuts them to
+`top_k` in all, and a call that reads more than one namespace is priced by the
+`namespaces` budget shape. Each row carries its `namespace` and the `record_id` of the
+record version it reads.
+
 ## Erasure
 
 The rows carry the run's identity tuple, copied from its `agent_runs` row, and the run's
@@ -249,6 +304,7 @@ The deletes are lightweight (`LIGHTWEIGHT_PURGE_TABLES` in
 ## Rolling upgrades
 
 - [A run's live state is written by N only](rolling-upgrades.md#the-rules)
+- [Decision provenance is stored by N only](rolling-upgrades.md#the-rules)
 
 ## Invariants
 
@@ -277,7 +333,13 @@ The deletes are lightweight (`LIGHTWEIGHT_PURGE_TABLES` in
   `state_writer_ok`.
 - `server/tasks/app/run_progress.py` — `handle_run_progress`, `write_begin_state`,
   `write_close_state`, `state_view`, `task_inbox_of`.
-- `server/tasks/app/run_resolve.py` — `resolve_run`, the run a call acts on.
+- `server/tasks/app/run_resolve.py` — `resolve_run`, the run a call acts on; `run_person`,
+  the person of a run.
+- `server/memory/domain/decision_provenance.py` — `ANSWERED_VIA`, `PERSON_ANSWERED`,
+  `DecisionProvenance`.
+- `server/memory/app/answer_provenance.py` — `transport_override`, `record_provenance`.
+- `server/memory/app/decision.py` — `ensure_schema`, `handle_decision_record`,
+  `handle_decision_precedents`; `server/memory/app/records.py` — `add_schema_fields`.
 - `server/tasks/domain/repo_ref.py`, `server/tasks/app/repo_ref.py` — the repository
   reference.
 - `server/tasks/domain/run_text.py`, `server/tasks/app/run_text.py` — `clean`, `masked`,

@@ -16,6 +16,9 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     "code.review_brief": {"order": ""},
     # The switches of automatic anchors, which `ignored_args` alone tells.
     "code.repo.set_documents": {"auto_anchor_exclude": "", "auto_anchors": "", "body_marks": ""},
+    # A server a release behind searches `namespace` alone, and names `namespaces` in
+    # `ignored_args`.
+    "decision.precedents": {"namespaces": ""},
     # A server a release behind writes the decision without its depends_on edges.
     "decision.record": {"depends_on": ""},
     # A namespace's rules, the protected prefixes among them; a server that stores them
