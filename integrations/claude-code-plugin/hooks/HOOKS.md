@@ -138,6 +138,11 @@ is JSON on stdin.
 - **Hooks do not retry.** A write that must land (conversation turns, a
   session brief) goes through the detached flusher and a cursor: the cursor
   moves only when the write landed, so the next event re-sends.
+- **Conversation turns land in transcript order.** The server stamps a turn
+  when its `conversation.append` arrives, so the flusher sends a Stop's turns
+  one at a time, starts none after four request bounds, and stops at the
+  first that fails; turns sent side by side could store a reply before its
+  own prompt.
 
 The payload is normalized once (`normalizePayload` in `lib/loom-client.mjs`):
 Claude Code's field names are canonical, the other spellings a generic
@@ -2941,7 +2946,8 @@ own session and no inherited stdio, so neither the hook's exit nor the
 client's ends it, and the client has nothing to cancel: `run.complete`, the
 `observe.crystallize` that starts the server's extraction, and the flushers
 that carry the last turns, session memory and the brief finish after the
-client has exited, each inside the hooks' own request bound. Run in the
+client has exited, each request inside the hooks' own bound; a flusher
+starts a batch's turns for up to four bounds, one at a time. Run in the
 hook, they would be cancelled, and the session's close lost, whenever the
 server took longer than the budget to answer.
 

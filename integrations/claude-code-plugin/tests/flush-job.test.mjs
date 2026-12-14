@@ -110,6 +110,51 @@ test("appends advance the cursor only when every one landed", async () => {
   assert.equal(thrown.files["/c"], "10");
 });
 
+test("a batch's turns reach the server in transcript order, so a reply is never stamped before its prompt", async () => {
+  // The server stamps a turn when its append arrives. The prompt's request
+  // takes 3 ms to arrive and its reply's 1 ms: sent side by side, the reply
+  // would be stamped 2 ms before its own prompt.
+  const arrival = { prompt: 3, reply: 1 };
+  const stamped = [];
+  const post = (_op, body) =>
+    new Promise((resolve) =>
+      setTimeout(() => {
+        stamped.push(body.msg_id);
+        resolve({ stored: true });
+      }, arrival[body.msg_id]),
+    );
+  const job = { appends: [{ msg_id: "prompt" }, { msg_id: "reply" }], cursorPath: "/c", advanceTo: 9 };
+  const cursor = memCursor({ "/c": "0" });
+  assert.deepEqual(await runFlushJob(job, { post, cursor }), { postsOk: false, appendsOk: true });
+  assert.deepEqual(stamped, ["prompt", "reply"]);
+  assert.equal(cursor.files["/c"], "9");
+});
+
+test("the first failed append ends the batch, so a re-send never lands a later turn first", async () => {
+  const sent = [];
+  const post = async (_op, body) => (sent.push(body.msg_id), body.msg_id === "b" ? null : { stored: true });
+  const job = { appends: [{ msg_id: "a" }, { msg_id: "b" }, { msg_id: "c" }], cursorPath: "/c", advanceTo: 9 };
+  const cursor = memCursor({ "/c": "0" });
+  assert.equal((await runFlushJob(job, { post, cursor })).appendsOk, false);
+  assert.deepEqual(sent, ["a", "b"]);
+  assert.equal(cursor.files["/c"], "0");
+});
+
+test("no append starts after appendsStartBy, and the cursor stays for the next Stop", async () => {
+  const sent = [];
+  const slow = (_op, body) =>
+    new Promise((resolve) => {
+      sent.push(body.msg_id);
+      setTimeout(() => resolve({ stored: true }), 40);
+    });
+  const job = { appends: [{ msg_id: "a" }, { msg_id: "b" }], cursorPath: "/c", advanceTo: 9 };
+  const cursor = memCursor({ "/c": "0" });
+  const result = await runFlushJob(job, { post: slow, cursor, appendsStartBy: Date.now() + 20 });
+  assert.equal(result.appendsOk, false);
+  assert.deepEqual(sent, ["a"]);
+  assert.equal(cursor.files["/c"], "0");
+});
+
 test("the replies reach the recording note", async () => {
   const seen = [];
   await runFlushJob(
