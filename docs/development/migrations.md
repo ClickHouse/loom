@@ -131,8 +131,11 @@ checksums: it drops the experimental NLP flag where the server forbids it, creat
 columns with the `Quantized` codec where it can be on, dropping a general codec chained
 after it where `allow_suspicious_codecs` cannot be (`server/core/schema/vector_codec_ddl.py`),
 creates every view under the user running the migration
-(`DEFINER = CURRENT_USER`: the dump names its own user, which another server may not have), and waits for every mutation a file issues before
-recording it (`LOOM_MIGRATE_MUTATION_WAIT_S`).
+(`DEFINER = CURRENT_USER`: the dump names its own user, which another server may not have),
+under the Postgres authority leaves out the partition key of the memory tables and of the
+tenant-partitioned tables without a vector index
+([partitioning](../architecture/clickhouse.md#partitioning-and-ttl)), and waits for every
+mutation a file issues before recording it (`LOOM_MIGRATE_MUTATION_WAIT_S`).
 
 **Block-number columns.** A lightweight `UPDATE` needs `enable_block_number_column` and
 `enable_block_offset_column` on its table, which `032_table_settings.sql` and

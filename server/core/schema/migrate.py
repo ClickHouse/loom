@@ -51,6 +51,7 @@ from server.core.leases import LOCK_TABLE
 from server.core.paths import MIGRATIONS_DIR
 from server.core.schema import (
     block_columns,
+    partition_layout,
     preflight,
     table_rebuild,
     vector_index_ddl,
@@ -607,10 +608,13 @@ def definer_rewrite(stmt: str) -> str:
     return _DEFINER_RE.sub("DEFINER = CURRENT_USER", stmt)
 
 
-def _rewrite_ddl(stmt: str, *, replicated: bool, dims: bool) -> str:
+def _rewrite_ddl(stmt: str, *, replicated: bool, dims: bool, unpartitioned: bool = False) -> str:
     stmt = definer_rewrite(stmt)
     if replicated:
         stmt = replicated_mergetree_rewrite(stmt)
+    if unpartitioned and (dropped := partition_layout.drop_partition_key(stmt)) != stmt:
+        print("    ~ created with no partition key (Postgres authority)")
+        stmt = dropped
     return dimensions_rewrite(stmt) if dims else stmt
 
 
@@ -627,9 +631,11 @@ def _apply_file(
     dims: bool = False,
     mutations: FileMutations | None = None,
     replicated: bool = False,
+    unpartitioned: bool = False,
 ) -> None:
     """Run the file's statements in order. With `mutations`, a statement that
-    mutates a loom table is issued and waited on there."""
+    mutates a loom table is issued and waited on there. With `unpartitioned`, the tables
+    of `partition_layout.UNPARTITIONED` are created with no partition key."""
     sql = path.read_text()
     stmts = split_statements(sql)
     tolerated = _tolerated_errors(sql)
@@ -674,7 +680,7 @@ def _apply_file(
             width = codec_dim or _configured_vector_width()
             stmt = vector_index_ddl.rewrite_statement(stmt, width)
             print(f"    ~ vector index declared for {width}-wide vectors")
-        stmt = _rewrite_ddl(stmt, replicated=replicated, dims=dims)
+        stmt = _rewrite_ddl(stmt, replicated=replicated, dims=dims, unpartitioned=unpartitioned)
         table = polled_table(stmt) if mutations is not None else None
         settings = _stmt_experimental_settings(stmt) or {}
         settings.update(_consistency_settings(stmt))
@@ -829,6 +835,7 @@ def _run_file(
     codec_dim: int = 0,
     codec: CodecSettings = NO_CODEC,
     replicated: bool = False,
+    unpartitioned: bool = False,
 ) -> None:
     """Apply one file; each statement waits for the mutations it started."""
     from server.settings import settings as _s
@@ -851,6 +858,7 @@ def _run_file(
         dims=dims,
         mutations=mutations,
         replicated=replicated,
+        unpartitioned=unpartitioned,
     )
     mutations.finish()
 
@@ -881,6 +889,7 @@ def _apply_pending(
     """Apply `to_apply` in order, recording each; 1 on the first failure. A
     file in `baselined` or `renamed` (its text already ran under an older
     name) is recorded without running."""
+    from server.core import pg
     from server.core.schema.vector_codec_ddl import creates_coded_table
 
     # Probe NLP support once: it decides whether the NLP experimental flag is
@@ -898,6 +907,7 @@ def _apply_pending(
         print(f"  · {layout}")
     if dims:
         print(f"  · aggregating tables are created with {DIMENSIONS_SETTING} = 1")
+    unpartitioned = pg.enabled()
 
     def record(f: Path) -> None:
         _record(ch, f.name, _checksum(f.read_text()))
@@ -920,6 +930,7 @@ def _apply_pending(
             codec_dim=codec_dim,
             codec=codec,
             replicated=replicated,
+            unpartitioned=unpartitioned,
         )
         record(f)
         print(f"  ✓ {f.name}")
