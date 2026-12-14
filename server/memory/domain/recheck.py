@@ -106,8 +106,13 @@ def changes(row: Any, request: Any, now: datetime, *, confirmed: bool) -> bool:
     if not names_recheck(request):
         return False
     sent = next_columns(row, request, confirmed=confirmed, now=now)
-    held = _columns(_field(row, "recheck_at"), int(_field(row, "recheck_after_seconds") or 0))
-    return sent not in (next_columns(row, confirmed=confirmed, now=now), held)
+    return sent not in (next_columns(row, confirmed=confirmed, now=now), held(row))
+
+
+def held(row: Any) -> dict[str, Any]:
+    """The `recheck_at` and `recheck_after_seconds` that `row` (a row, a mapping of its
+    columns, or None for no row) holds; a column the read did not select counts as unset."""
+    return _columns(_field(row, "recheck_at"), int(_field(row, "recheck_after_seconds") or 0))
 
 
 def next_columns(

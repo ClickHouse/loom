@@ -418,6 +418,15 @@ def test_a_changed_source_and_a_passed_recheck_time_name_their_reason_once() -> 
     )
     assert both.reasons.count("source_recheck_needed") == 1
     assert (both.freshness.source, both.freshness.recheck) == ("changed", "due")
+    # An unchanged source keeps its own reason beside the one a passed time gives.
+    due = guidance_for_row(
+        _guidance_row(recheck_at=_NOW),
+        code_state="not_applicable",
+        source_state="unchanged",
+        dispute="none",
+    )
+    assert {"source_recheck_needed", "source_unchanged"} <= set(due.reasons)
+    assert (due.freshness.source, due.freshness.recheck) == ("unchanged", "due")
 
 
 @pytest.mark.asyncio

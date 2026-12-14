@@ -43,7 +43,10 @@ no rule, and the reader asks the user before acting on it.
 `freshness.recheck` is `due` once the row's `recheck_at` has passed and `not_due` before
 it; a row with no recheck time, or one that is no longer current (retired, redacted, past
 its expiry or its `valid_to`), leaves it off. The row is served either way
-([facts to recheck](writing.md#facts-to-recheck)).
+([facts to recheck](writing.md#facts-to-recheck)). A due row's reasons name
+`source_recheck_needed`, the reason a changed source gives, and keep `source_unchanged`
+when its source did not change: `freshness.recheck` and `freshness.source` say which
+applies.
 
 A person or process attests to a content hash. A missing hash gives `unknown`;
 a successful read showing no verifier gives `none`. Freshness measures the source
