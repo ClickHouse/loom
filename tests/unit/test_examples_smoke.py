@@ -216,13 +216,19 @@ def test_claude_agent_loop_names_its_missing_prerequisite(
 # ---- task_result_receiver ---------------------------------------------------
 
 
+def loom_time(epoch: float, timespec: str = "seconds") -> str:
+    """A time as Loom returns it: UTC with no offset; `updated_at` in whole seconds, an
+    event's `ts` in milliseconds."""
+    return datetime.fromtimestamp(epoch, UTC).replace(tzinfo=None).isoformat(timespec=timespec)
+
+
 async def test_task_result_receiver_posts_each_finished_task_once(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:
     example = load("task_result_receiver", monkeypatch)
     store = example.Store(tmp_path / "receiver.sqlite")
-    after = datetime.fromtimestamp(store.started + 1, UTC).isoformat()
-    before = datetime.fromtimestamp(store.started - 86_400, UTC).isoformat()
+    after = loom_time(store.started + 1)
+    before = loom_time(store.started - 86_400)
     github = "https://github.com/acme/api/issues/812"
 
     def task(task_id: str, status: str, **fields: Any) -> dict[str, Any]:
@@ -252,6 +258,7 @@ async def test_task_result_receiver_posts_each_finished_task_once(
         "t-reopened": task("t-reopened", "in_progress"),
         "t-history": task("t-history", "done", updated_at=before),
         "t-outage": task("t-outage", "done", origin="https://github.com/acme/api/issues/813"),
+        "t-elsewhere": task("t-elsewhere", "done", origin="https://github.com/other/api/issues/1"),
     }
 
     def handler(op: str, body: dict[str, Any]) -> dict[str, Any] | None:
@@ -286,20 +293,28 @@ async def test_task_result_receiver_posts_each_finished_task_once(
                 ("t-history", "done"),
                 ("t-unknown", "done"),
                 ("t-outage", "done"),
+                ("t-elsewhere", "done"),
             ],
             start=1,
         )
     ]
-    store.queue("ci-bot", events)
-    env = {"GITHUB_TOKEN": "<github token>", "LINEAR_API_KEY": "<linear api key>"}
+    # Declined in triage: never queued, so never read.
+    triaged = {"seq": 10, "task_id": "t-triaged", "from_status": "triage", "to_status": "wont_do"}
+    store.queue("ci-bot", [*events, triaged])
+    drain = functools.partial(
+        example.drain,
+        allow=example.Allow(frozenset({"acme/api"}), frozenset({"ENG"})),
+        max_disclosure="public_ok",
+        env={"GITHUB_TOKEN": "<github token>", "LINEAR_API_KEY": "<linear api key>"},
+    )
     async with (
         example.Agent("acme", "my-team", "task-result-receiver") as agent,
         httpx.AsyncClient(transport=httpx.MockTransport(trackers)) as http,
     ):
-        assert await example.drain(agent, http, store, max_disclosure="public_ok", env=env) == 2
+        assert await drain(agent, http, store) == 2
         # Loom delivers the batch again: nothing is read or posted twice.
         store.queue("ci-bot", events)
-        assert await example.drain(agent, http, store, max_disclosure="public_ok", env=env) == 0
+        assert await drain(agent, http, store) == 0
     # The refused post is due again after the first wait.
     retry_at = time.time() + example.RETRY_SECONDS + 1
     assert [(r.task_id, r.seq) for r in store.due(now=retry_at)] == [("t-outage", 8)]
@@ -329,3 +344,40 @@ async def test_task_result_receiver_posts_each_finished_task_once(
     assert created["body"].splitlines()[-1] == "loom-task: t-linear event 2"
     assert "Reason: the bucket is gone" in created["body"]
     assert all("stays in Loom" not in r.content.decode() for r in posts)
+
+
+async def test_task_result_receiver_polls_from_its_cursor(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    example = load("task_result_receiver", monkeypatch)
+    store = example.Store(tmp_path / "receiver.sqlite")
+    now = loom_time(store.started + 1, "milliseconds")
+    old = loom_time(store.started - 86_400, "milliseconds")
+
+    def event(seq: int, task_id: str, to_status: str, ts: str = now) -> dict[str, Any]:
+        statuses = {"from_status": "in_progress", "to_status": to_status}
+        return {"seq": seq, "task_id": task_id, "event": to_status, **statuses, "ts": ts}
+
+    answers = {
+        0: {"events": [event(4, "t-old", "done", old), event(5, "t-1", "in_progress")]},
+        5: {"events": [event(6, "t-1", "done"), event(7, "t-2", "failed")]},
+    }
+
+    def handler(op: str, body: dict[str, Any]) -> dict[str, Any] | None:
+        out = answers[body["since_seq"]]
+        return {**out, "next_seq": out["events"][-1]["seq"], "waited_ms": 0}
+
+    calls = serve(monkeypatch, handler)
+    async with example.Agent("acme", "my-team", "task-result-receiver") as agent:
+        await example.poll(agent, store, "ci-bot")
+        assert store.due() == []
+        await example.poll(agent, store, "ci-bot")
+    assert [(r.seq, r.task_id, r.status) for r in store.due()] == [
+        (6, "t-1", "done"),
+        (7, "t-2", "failed"),
+    ]
+    assert store.cursor("ci-bot") == 7
+    store.close()
+    sent = [(b["inbox"], b["since_seq"], b["limit"], b["wait_seconds"]) for _, b in calls]
+    assert ops(calls) == ["task.updates"] * 2
+    assert sent == [("ci-bot", 0, example.POLL_LIMIT, 30), ("ci-bot", 5, example.POLL_LIMIT, 30)]

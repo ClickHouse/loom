@@ -8,10 +8,9 @@ queues an event Loom announces twice once (`test_examples_smoke.py` drives its p
 from __future__ import annotations
 
 import base64
-import importlib.util
+import http.client
 import json
 import re
-import sys
 import threading
 import time
 from contextlib import closing
@@ -26,6 +25,7 @@ from server.core.webhooks import secret_bytes, signed_headers
 from server.tasks.api.models_task import InboxPayload, InboxRegisterInput
 from server.tasks.store.rows import TaskEventRow
 from server.tasks.workers.webhook_deliver import NOTICE_TYPE, notice_body
+from tests.unit.test_examples_smoke import load
 
 ROOT = Path(__file__).resolve().parents[2]
 GUIDE = ROOT / "docs" / "guides" / "post-task-results.md"
@@ -35,13 +35,7 @@ NOW = 1_800_000_000  # `verify` takes the time as an argument: no wall clock her
 
 @pytest.fixture
 def receiver(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
-    spec = importlib.util.spec_from_file_location("task_result_receiver", EXAMPLE)
-    assert spec and spec.loader
-    module = importlib.util.module_from_spec(spec)
-    # A dataclass looks its module up by name while the class is built.
-    monkeypatch.setitem(sys.modules, spec.name, module)
-    spec.loader.exec_module(module)
-    return module
+    return load("task_result_receiver", monkeypatch)
 
 
 def _section(heading: str) -> str:
@@ -62,7 +56,10 @@ def _event(seq: int, task_id: str, event: str, from_status: str, to_status: str)
 
 
 def test_the_guide_embeds_the_example() -> None:
-    assert _blocks(_section("## The receiver"), "python") == [EXAMPLE.read_text(encoding="utf-8")]
+    """In parts, each a code block one translation request can hold, joined by the two
+    blank lines between top-level definitions."""
+    parts = _blocks(_section("## The receiver"), "python")
+    assert "\n\n".join(parts) == EXAMPLE.read_text(encoding="utf-8")
 
 
 def test_the_printed_notice_parses() -> None:
@@ -118,6 +115,8 @@ def test_the_receiver_verifies_what_loom_signs(receiver: ModuleType, raw: str) -
         assert not receiver.verify(raw, missing, body, now=NOW), name
     unsigned = {**headers, "webhook-signature": headers["webhook-signature"].replace("v1,", "v2,")}
     assert not receiver.verify(raw, unsigned, body, now=NOW)
+    # `http.server` reads a header as latin-1: a byte outside ASCII is a refusal too.
+    assert not receiver.verify(raw, {**headers, "webhook-signature": "v1,\xe9"}, body, now=NOW)
 
 
 @pytest.mark.parametrize(
@@ -144,6 +143,40 @@ def test_targets(receiver: ModuleType, origin: str, expected: tuple[str, str, in
     assert (got and (got.host, got.ref, got.number)) == expected
 
 
+@pytest.mark.parametrize(
+    ("origin", "allowed"),
+    [
+        ("https://github.com/acme/api/issues/812", True),
+        ("https://github.com/Acme/API/pull/815", True),
+        ("https://github.com/acme/web/issues/1", False),
+        ("https://github.com/tools/cli/issues/1", True),
+        ("https://github.com/tools-fork/cli/issues/1", False),
+        ("https://github.com/other/api/issues/1", False),
+        ("https://linear.app/acme/issue/ENG-123", True),
+        ("https://linear.app/acme/issue/OPS-7", False),
+        ("https://linear.app/acme/issue/ENGX-1", False),
+    ],
+)
+def test_the_allow_list_names_where_the_token_writes(
+    receiver: ModuleType, origin: str, allowed: bool
+) -> None:
+    allow = receiver.Allow(frozenset({"acme/api", "tools/*"}), frozenset({"ENG"}))
+    assert (receiver.target(origin) in allow) is allowed
+    assert receiver.target(origin) not in receiver.Allow()
+
+
+@pytest.mark.parametrize(
+    "where", [[], ["--repo", "acme"], ["--repo", "https://github.com/acme/api"]]
+)
+def test_the_receiver_starts_only_when_told_where_it_may_comment(
+    receiver: ModuleType, monkeypatch: pytest.MonkeyPatch, where: list[str]
+) -> None:
+    monkeypatch.setenv("GITHUB_TOKEN", "<github token>")
+    with pytest.raises(SystemExit) as refused:
+        receiver.main(["--poll", "--inbox", "ci-bot", *where])
+    assert refused.value.code == 2
+
+
 def test_a_redelivered_event_is_queued_once(receiver: ModuleType, tmp_path: Path) -> None:
     first = [
         _event(1, "t-1", "claimed", "todo", "in_progress"),
@@ -152,8 +185,10 @@ def test_a_redelivered_event_is_queued_once(receiver: ModuleType, tmp_path: Path
     # Loom retried the batch after a failure, and it grew meanwhile under a new webhook-id.
     grown = [
         *first,
-        _event(3, "t-2", "wont_do", "triage", "wont_do"),
+        _event(3, "t-2", "wont_do", "todo", "wont_do"),
         _event(4, "t-3", "progress", "in_progress", "in_progress"),
+        # Declined in triage: the owner never took it on, and its poster chose its origin.
+        _event(5, "t-4", "wont_do", "triage", "wont_do"),
     ]
     with closing(receiver.Store(tmp_path / "receiver.sqlite")) as store:
         assert store.queue("ci-bot", first) == 1
@@ -227,11 +262,12 @@ def test_the_handler_queues_a_verified_notice_and_refuses_the_rest(
 ) -> None:
     path = tmp_path / "receiver.sqlite"
     wake = threading.Event()
-    server = receiver.serve(0, "a plain secret", path, wake)
+    server = receiver.serve(0, "a plain secret", path, wake.set)
     thread = threading.Thread(target=server.serve_forever)
     thread.start()
     try:
-        url = f"http://127.0.0.1:{server.server_address[1]}/"
+        port = server.server_address[1]
+        url = f"http://127.0.0.1:{port}/"
         body = notice_body("acme", "ci-bot", 0, [_event(7, "t-1", "done", "in_progress", "done")])
         # The receiver checks the timestamp against its own clock: sign with that clock.
         signed = signed_headers(
@@ -243,6 +279,14 @@ def test_the_handler_queues_a_verified_notice_and_refuses_the_rest(
             assert client.post(url, content=body, headers=signed).status_code == 204
             assert client.get(url).status_code == 501
         assert wake.is_set()
+        # A length that is not a count, or one above the bound, is refused before a read.
+        for length, status in (("-1", 411), ("", 411), (str(receiver.MAX_NOTICE_BYTES + 1), 413)):
+            raw = http.client.HTTPConnection("127.0.0.1", port, timeout=5)
+            raw.putrequest("POST", "/")
+            raw.putheader("Content-Length", length)
+            raw.endheaders()
+            assert raw.getresponse().status == status, length
+            raw.close()
     finally:
         server.shutdown()
         server.server_close()

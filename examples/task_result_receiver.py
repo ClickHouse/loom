@@ -3,12 +3,15 @@
 Loom announces an inbox's task events, by a signed webhook notice (`--listen PORT`)
 or to a `task.updates` long poll (`--poll`). This process reads each finished task
 with a Loom token, and posts one comment with the team's own GitHub token
-(`GITHUB_TOKEN`) or Linear API key (`LINEAR_API_KEY`). Loom holds neither.
+(`GITHUB_TOKEN`) or Linear API key (`LINEAR_API_KEY`). Loom holds neither. A task's
+poster sets its `origin`, so the process comments only in the GitHub repositories
+(`--repo`) and Linear teams (`--linear-team`) it is given.
 
 Every finished event is queued under its (inbox, seq) key in a SQLite file before
 anything is posted, and the posts are made from that queue. A notice Loom sends
 again, or a batch that grew while Loom retried it, queues each event once. The file
-must outlive the process. The guide: docs/guides/post-task-results.md.
+must outlive the process, and one process uses it. The guide:
+docs/guides/post-task-results.md.
 """
 
 from __future__ import annotations
@@ -26,7 +29,7 @@ import sqlite3
 import threading
 import time
 from collections.abc import Awaitable, Callable, Iterable, Mapping
-from contextlib import closing
+from contextlib import closing, suppress
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -46,7 +49,10 @@ TEXT_LIMIT = 1_000  # characters of the outcome and of the reason a comment quot
 MAX_TRIES = 6  # a post that failed this often is logged and left as `failed`
 RETRY_SECONDS = 60  # the wait after a failed post, doubled after each later one
 DRAIN_SECONDS = 10  # webhook mode posts at least this often, and at once on a notice
-MAX_NOTICE_BYTES = 1 << 20  # a notice of 200 events, the default batch, is about 30 KB
+# An event takes at most about 155 bytes of a notice: the default batch of 200 events is
+# about 30 KB, and this holds about 6,700.
+MAX_NOTICE_BYTES = 1 << 20
+POLL_LIMIT = 1_000  # the most events one `task.updates` call returns
 # A task's `updated_at` is in whole seconds on Loom's clock, so "finished before the
 # receiver first started" allows this much for the rounding and for clock skew.
 HISTORY_GRACE_SECONDS = 300
@@ -65,6 +71,22 @@ class Target:
         return f"github {self.ref}#{self.number}" if self.host == "github" else f"linear {self.ref}"
 
 
+@dataclass(frozen=True)
+class Allow:
+    """Where the team's token may comment: GitHub repositories (`owner/name`, or
+    `owner/*` for all of an owner's) and Linear team keys (`ENG`). A task's poster sets
+    its `origin`, so this list, not the task, decides where the token writes."""
+
+    repos: frozenset[str] = frozenset()  # lower case: GitHub ignores the case of names
+    teams: frozenset[str] = frozenset()
+
+    def __contains__(self, to: Target) -> bool:
+        if to.host == "linear":
+            return to.ref.partition("-")[0] in self.teams
+        ref = to.ref.lower()
+        return ref in self.repos or f"{ref.partition('/')[0]}/*" in self.repos
+
+
 class Pending(NamedTuple):
     inbox: str
     seq: int
@@ -74,6 +96,10 @@ class Pending(NamedTuple):
 
 class NotPosted(Exception):
     """The tracker answered without creating the comment."""
+
+
+class Skip(Exception):
+    """Why an event is not posted."""
 
 
 def _key(secret: str) -> bytes:
@@ -98,9 +124,9 @@ def verify(
     if abs(now - int(stamp)) > tolerance_s:
         return False
     digest = hmac.new(_key(secret), f"{msg_id}.{stamp}.".encode() + body, hashlib.sha256)
-    expected = base64.b64encode(digest.digest()).decode()
+    expected = base64.b64encode(digest.digest())
     return any(
-        version == "v1" and hmac.compare_digest(sig, expected)
+        version == "v1" and hmac.compare_digest(sig.encode(), expected)
         for version, _, sig in (s.partition(",") for s in signatures.split())
     )
 
@@ -161,11 +187,14 @@ class Store:
         self.db.close()
 
     def queue(self, inbox: str, events: Iterable[Mapping[str, Any]]) -> int:
-        """Queue the events that finished a task; returns how many were not queued yet."""
+        """Queue the events that finished a task; returns how many were not queued yet.
+        A task declined in triage is left out: its owner never took it on, and its
+        poster chose its title and `origin`."""
         rows = [
             (inbox, int(e["seq"]), str(e["task_id"]), str(e["to_status"]))
             for e in events
-            if e.get("to_status") in FINISHED and e.get("from_status") != e.get("to_status")
+            if e.get("to_status") in FINISHED
+            and e.get("from_status") not in {"triage", e["to_status"]}
         ]
         before = self.db.total_changes
         with self.db:
@@ -266,29 +295,33 @@ def _epoch(at: str) -> float:
     return (when if when.tzinfo else when.replace(tzinfo=UTC)).timestamp()
 
 
-def _not_posted(
-    task: Mapping[str, Any] | None,
+def _destination(
+    task: Mapping[str, Any],
     row: Pending,
-    to: Target | None,
-    token: str,
+    env: Mapping[str, str],
     *,
+    allow: Allow,
     max_disclosure: str,
     started: float,
-) -> str:
-    """Why the event is not posted, or "" to post it."""
-    if task is None:
-        return "the task is not readable with this token"
+) -> tuple[Target, str]:
+    """The issue to post the event on and the token to post with. Raises Skip, with the
+    reason, for an event it does not post."""
+    if not task:
+        raise Skip("the task is not readable with this token")
+    to = target(str(task.get("origin") or ""))
     if to is None:
-        return "its origin is not a GitHub or Linear issue address"
+        raise Skip("its origin is not a GitHub or Linear issue address")
+    if to not in allow:
+        raise Skip(f"{to} is not in --repo or --linear-team")
     if task["status"] != row.status:
-        return f"the task is {task['status']} now"
+        raise Skip(f"the task is {task['status']} now")
     if DISCLOSURES.index(task["disclosure"]) > DISCLOSURES.index(max_disclosure):
-        return f"its disclosure {task['disclosure']} is above {max_disclosure}"
+        raise Skip(f"its disclosure {task['disclosure']} is above {max_disclosure}")
     if _epoch(task["updated_at"]) < started - HISTORY_GRACE_SECONDS:
-        return "it finished before the receiver first started"
-    if not token:
-        return f"{TOKENS[to.host]} is not set"
-    return ""
+        raise Skip("it finished before the receiver first started")
+    if not (token := env.get(TOKENS[to.host], "")):
+        raise Skip(f"{TOKENS[to.host]} is not set")
+    return to, token
 
 
 async def drain(
@@ -296,6 +329,7 @@ async def drain(
     http: httpx.AsyncClient,
     store: Store,
     *,
+    allow: Allow,
     max_disclosure: str,
     env: Mapping[str, str],
 ) -> int:
@@ -305,13 +339,17 @@ async def drain(
     posted = 0
     while rows := store.due():
         for row in rows:
-            task = await agent.tasks.get(row.task_id)
-            to = target(str(task.get("origin") or "")) if task else None
-            token = env.get(TOKENS[to.host], "") if to else ""
-            why = _not_posted(
-                task, row, to, token, max_disclosure=max_disclosure, started=store.started
-            )
-            if task is None or to is None or why:
+            task = await agent.tasks.get(row.task_id) or {}
+            try:
+                to, token = _destination(
+                    task,
+                    row,
+                    env,
+                    allow=allow,
+                    max_disclosure=max_disclosure,
+                    started=store.started,
+                )
+            except Skip as why:
                 store.mark(row.inbox, row.seq, "skipped")
                 log.info("task %s event %d skipped: %s", row.task_id, row.seq, why)
                 continue
@@ -331,19 +369,24 @@ async def drain(
 
 
 def serve(
-    port: int, secret: str, store_path: Path, wake: threading.Event | None = None
+    port: int, secret: str, store_path: Path, on_notice: Callable[[], object]
 ) -> ThreadingHTTPServer:
-    """An HTTP server that queues each verified notice and answers 204, or 401 to a
-    notice it cannot verify. It makes no network call, so it answers well inside the
-    10 seconds Loom waits; `drain` posts."""
+    """An HTTP server that queues each verified notice, answers 204 and calls
+    `on_notice`, or answers 401 to a notice it cannot verify. It makes no network call,
+    so it answers well inside the 10 seconds Loom waits; `drain` posts."""
 
     class Notices(BaseHTTPRequestHandler):
+        timeout = 30  # seconds a stalled client may hold its thread
+
         def do_POST(self) -> None:
-            length = int(self.headers.get("content-length") or 0)
-            if length > MAX_NOTICE_BYTES:
+            size = self.headers.get("content-length") or ""
+            if not (size.isascii() and size.isdigit()):
+                self.send_error(411)
+                return
+            if int(size) > MAX_NOTICE_BYTES:
                 self.send_error(413)
                 return
-            body = self.rfile.read(length)
+            body = self.rfile.read(int(size))
             headers = {name.lower(): value for name, value in self.headers.items()}
             if not verify(secret, headers, body, now=int(time.time())):
                 self.send_error(401)
@@ -354,8 +397,7 @@ def serve(
                     store.queue(str(notice["inbox"]), notice["events"])
             self.send_response(204)
             self.end_headers()
-            if wake is not None:
-                wake.set()
+            on_notice()
 
         def log_message(self, format: str, *args: Any) -> None:
             log.debug(format, *args)
@@ -364,18 +406,23 @@ def serve(
 
 
 async def poll(agent: Agent, store: Store, inbox: str) -> None:
-    """One long poll of the inbox's events. The cursor moves only after the events are
-    queued, so a crash in between reads them again and queues each once."""
-    out = await agent.tasks.updates(inbox=inbox, since_seq=store.cursor(inbox), wait_seconds=30)
-    store.queue(inbox, out["events"])
+    """One long poll of the inbox's events. An event from before the receiver first
+    started is not queued, so its task is not read. The cursor moves only after the
+    events are queued, so a crash in between reads them again and queues each once."""
+    out = await agent.tasks.updates(
+        inbox=inbox, since_seq=store.cursor(inbox), limit=POLL_LIMIT, wait_seconds=30
+    )
+    since = store.started - HISTORY_GRACE_SECONDS
+    store.queue(inbox, (e for e in out["events"] if _epoch(e["ts"]) >= since))
     store.advance(inbox, int(out["next_seq"]))
 
 
 async def _run(args: argparse.Namespace, secret: str, env: Mapping[str, str]) -> None:
     store = Store(args.db)
-    wake = threading.Event()
+    allow = Allow(frozenset(args.repo), frozenset(args.linear_team))
+    loop, noticed = asyncio.get_running_loop(), asyncio.Event()
     if args.listen is not None:
-        server = serve(args.listen, secret, args.db, wake)
+        server = serve(args.listen, secret, args.db, lambda: loop.call_soon_threadsafe(noticed.set))
         threading.Thread(target=server.serve_forever, daemon=True).start()
         log.info("taking notices on port %d", args.listen)
     async with (
@@ -386,13 +433,16 @@ async def _run(args: argparse.Namespace, secret: str, env: Mapping[str, str]) ->
             try:
                 if args.poll:
                     await poll(agent, store, args.inbox)
-                await drain(agent, http, store, max_disclosure=args.max_disclosure, env=env)
+                await drain(
+                    agent, http, store, allow=allow, max_disclosure=args.max_disclosure, env=env
+                )
             except BackendUnavailable as e:
                 log.warning("Loom did not answer (%s); trying again in %d s", e, DRAIN_SECONDS)
                 await asyncio.sleep(DRAIN_SECONDS)
             if args.listen is not None:
-                await asyncio.to_thread(wake.wait, DRAIN_SECONDS)
-                wake.clear()
+                with suppress(TimeoutError):
+                    await asyncio.wait_for(noticed.wait(), DRAIN_SECONDS)
+                noticed.clear()
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -409,6 +459,22 @@ def main(argv: list[str] | None = None) -> int:
     mode.add_argument("--listen", type=int, metavar="PORT", help="take Loom's webhook notices")
     mode.add_argument("--poll", action="store_true", help="long-poll the inbox named by --inbox")
     ap.add_argument("--inbox", help="the inbox --poll reads")
+    ap.add_argument(
+        "--repo",
+        action="append",
+        default=[],
+        type=str.lower,
+        metavar="OWNER/NAME",
+        help="a GitHub repository it may comment in, or OWNER/* for all of an owner's",
+    )
+    ap.add_argument(
+        "--linear-team",
+        action="append",
+        default=[],
+        type=str.upper,
+        metavar="KEY",
+        help="a Linear team key, such as ENG, whose issues it may comment on",
+    )
     ap.add_argument("--db", type=Path, default=Path("receiver.sqlite"), help="the queue file")
     ap.add_argument(
         "--max-disclosure",
@@ -420,6 +486,10 @@ def main(argv: list[str] | None = None) -> int:
     secret = os.environ.get("RECEIVER_WEBHOOK_SECRET", "").strip()
     if args.poll and not args.inbox:
         ap.error("--poll needs --inbox")
+    if not (args.repo or args.linear_team):
+        ap.error("name where it may comment: --repo OWNER/NAME or --linear-team KEY")
+    if any(repo.count("/") != 1 for repo in args.repo):
+        ap.error("--repo takes OWNER/NAME or OWNER/*")
     if args.listen is not None:
         try:
             if not _key(secret):
