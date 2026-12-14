@@ -390,6 +390,7 @@ What points at one memory: its version chain, the digests whose lineage names it
 | `digests` | `list[_BacklinkDigest]` | Live session digests whose `derived_from` names this key, newest first. |
 | `links_in` | `list[_BacklinkEdge]` | Live operator links pointing at this key: the source key and relation. |
 | `links_out` | `list[_BacklinkEdge]` | Live operator links from this key: the target key and relation. |
+| `dependents_total` | `int` | The `depends_on` and `derived_from` links into this key, a run's reflection links aside, whose source key holds a live memory the reader can see: one per resting key and relation, however many rows that key holds. |
 | `evidence_count` | `int` | Distinct live evidence items (belief sources) that support this key. |
 | `related` | `list[_BacklinkRelated]` | Other memories sharing an entity with this key, most shared first (up to four shared entities listed per memory). |
 
@@ -1316,7 +1317,7 @@ Knowledge-base health for (org, namespace): how much of what is stored is ever r
 | `run_id` | `str` | `'-'` | The agent run (task scope) the call belongs to; `'-'` for none. |
 | `silent_after_days` | `int` | `30` | A live row with no recall credit and no agent read in this many days is silent; `silent_older` also needs the row to be older than this. |
 | `top_k` | `int` | `10` | How many entries `top_recalled` lists. |
-| `events_only` | `bool` | `False` | True skips the scan of the live rows: only `staleness.event_*` and `conflicted` are filled, and every other count is 0. |
+| `events_only` | `bool` | `False` | True skips the scan of the live rows: only `staleness.event_*`, `staleness.upstream_*` and `conflicted` are filled, and every other count is 0. |
 | `correction_weeks` | `int` | `12` | How many ISO weeks, this one included, `user_corrections` reports (1-12). |
 
 | Output field | Type | Meaning |
@@ -1609,6 +1610,8 @@ Author an explicit edge between two memories (or two entities).
 | `run_id` | `str` | `'-'` | The run that asserted the edge (run.begin); joins the edge to its ledger. |
 | `weight` | `float` | `1.0` | edge strength; higher = stronger preference at graph-mode rank time |
 | `tombstone` | `bool` | `False` | rescind a prior edge (writes a tombstone row) |
+| `reaffirm` | `bool` | `False` | Write the live depends_on or derived_from edge (from_key, to_key, relation) again with every stored field and its declaring author and a new write time, which settles its note. |
+| `successor_key` | `str \| None` | `None` | With reaffirm: the key of the row that replaced the upstream, from an `upstream_changes` entry's `successor.key`. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1619,6 +1622,12 @@ Author an explicit edge between two memories (or two entities).
 | `confidence` | `float` | The relationship confidence as stored, echoed. |
 | `conflict_opened` | `bool` | relation == contradicts and both endpoints are live memories: both rows are now status='conflicted' and appear in conflicts.list. |
 | `relation_defaulted` | `bool` | The caller passed no relation; the row was stored as `related_to`. |
+| `watches_upstream` | `bool` | The edge written raises a note when the memory at to_key changes: a depends_on or derived_from edge, other than a run reflection's. |
+| `notes_settled` | `list[SettledNote]` | Each upstream change this write cleared, with every row at from_key it cleared it on; empty when nothing was flagged. |
+| `upstream_not_live` | `list[NotLive]` | Upstream keys an edge now points at that have memory history and no live row: rest on the successor_key instead, where there is one. |
+| `upstream_unknown` | `bool` | No memory has ever been written at to_key: check it for a typo. |
+| `repointed_to` | `str \| None` | The key a reaffirm with successor_key moved the edge to. |
+| `kept_old_edge` | `KeptOldEdge \| None` | A re-point kept the edge to to_key, re-affirmed; null otherwise. |
 
 ## `memory.list`
 
@@ -2663,7 +2672,7 @@ Run LLM extraction on `messages` and write the extracted facts.
 | `premise_facts` | `int` | The user's facts read from the assistant's premises ("since you enjoy X…"), added to the batch (at most 50 a window). |
 | `learning_candidates` | `int` | Rules the assistant stated about itself that wrote to the learnings queue: a new candidate or this session's support of one (a session restating a rule it already backs counts 0). |
 | `adopted` | `int` | Stored undecided memories this capture's user turns decided: each a new version of that memory (an adoption, memory.history shows both), not a new row. |
-| `ignored_args` | `list[str]` | Request fields the server did not apply: unknown keys, `agent_learnings=true` while the deployment setting memory_extract_agent_learnings is off, and `proposed` and `expire_offered_before` in a namespace that is not the caller's own. |
+| `ignored_args` | `list[str]` | Request fields the server did not apply: unknown keys, `agent_learnings=true` while memory_extract_agent_learnings is off or with a `source_class`, and `proposed` and `expire_offered_before` outside the caller's own namespace. |
 | `segmenter` | `str` | Which planner cut them: whole \| size. |
 | `cached_tokens_in` | `int` | Subset of tokens_in the provider served from its prompt cache (billed at a discount). |
 | `ontology_warnings` | `list[str]` | Extracted entity types / relation verbs outside the namespace's ontology (loom.namespace_ontology). |

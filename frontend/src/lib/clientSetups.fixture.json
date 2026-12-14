@@ -44,6 +44,9 @@
                 "loom_code_read": {
                   "output_token_limit": 25000
                 },
+                "loom_code_rename_plan": {
+                  "output_token_limit": 25000
+                },
                 "loom_op": {
                   "output_token_limit": 25000
                 }
@@ -51,7 +54,7 @@
             }
           }
         },
-        "config_toml": "[mcp_servers.loom]\nurl = \"http://x/mcp?toolset=coding\"\nbearer_token_env_var = \"LOOM_API_KEY\"\n\n[mcp_servers.loom.tools.loom_code_read]\noutput_token_limit = 25000\n\n[mcp_servers.loom.tools.loom_op]\noutput_token_limit = 25000\n",
+        "config_toml": "[mcp_servers.loom]\nurl = \"http://x/mcp?toolset=coding\"\nbearer_token_env_var = \"LOOM_API_KEY\"\n\n[mcp_servers.loom.tools.loom_code_read]\noutput_token_limit = 25000\n\n[mcp_servers.loom.tools.loom_code_rename_plan]\noutput_token_limit = 25000\n\n[mcp_servers.loom.tools.loom_op]\noutput_token_limit = 25000\n",
         "command": "codex mcp add loom --url \"http://x/mcp?toolset=coding\" --bearer-token-env-var LOOM_API_KEY",
         "env": {
           "LOOM_API_KEY": "T"
@@ -234,6 +237,9 @@
                 "loom_code_read": {
                   "output_token_limit": 25000
                 },
+                "loom_code_rename_plan": {
+                  "output_token_limit": 25000
+                },
                 "loom_op": {
                   "output_token_limit": 25000
                 }
@@ -241,7 +247,7 @@
             }
           }
         },
-        "config_toml": "[mcp_servers.loom]\nurl = \"http://x/mcp?a=1&toolset=coding\"\nbearer_token_env_var = \"LOOM_API_KEY\"\n\n[mcp_servers.loom.tools.loom_code_read]\noutput_token_limit = 25000\n\n[mcp_servers.loom.tools.loom_op]\noutput_token_limit = 25000\n",
+        "config_toml": "[mcp_servers.loom]\nurl = \"http://x/mcp?a=1&toolset=coding\"\nbearer_token_env_var = \"LOOM_API_KEY\"\n\n[mcp_servers.loom.tools.loom_code_read]\noutput_token_limit = 25000\n\n[mcp_servers.loom.tools.loom_code_rename_plan]\noutput_token_limit = 25000\n\n[mcp_servers.loom.tools.loom_op]\noutput_token_limit = 25000\n",
         "command": "codex mcp add loom --url \"http://x/mcp?a=1&toolset=coding\" --bearer-token-env-var LOOM_API_KEY",
         "env": {
           "LOOM_API_KEY": "T"
@@ -431,6 +437,9 @@
                 "loom_code_read": {
                   "output_token_limit": 25000
                 },
+                "loom_code_rename_plan": {
+                  "output_token_limit": 25000
+                },
                 "loom_op": {
                   "output_token_limit": 25000
                 }
@@ -438,7 +447,7 @@
             }
           }
         },
-        "config_toml": "[mcp_servers.loom]\nurl = \"http://x/mcp?mytoolset=x&toolset=coding\"\nbearer_token_env_var = \"LOOM_API_KEY\"\n\n[mcp_servers.loom.tools.loom_code_read]\noutput_token_limit = 25000\n\n[mcp_servers.loom.tools.loom_op]\noutput_token_limit = 25000\n",
+        "config_toml": "[mcp_servers.loom]\nurl = \"http://x/mcp?mytoolset=x&toolset=coding\"\nbearer_token_env_var = \"LOOM_API_KEY\"\n\n[mcp_servers.loom.tools.loom_code_read]\noutput_token_limit = 25000\n\n[mcp_servers.loom.tools.loom_code_rename_plan]\noutput_token_limit = 25000\n\n[mcp_servers.loom.tools.loom_op]\noutput_token_limit = 25000\n",
         "command": "codex mcp add loom --url \"http://x/mcp?mytoolset=x&toolset=coding\" --bearer-token-env-var LOOM_API_KEY",
         "env": {
           "LOOM_API_KEY": "T"

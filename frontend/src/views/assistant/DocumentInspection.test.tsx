@@ -161,4 +161,85 @@ describe("DocumentInspection", () => {
       `Lexical index: filling, 20% of ${fmtInt(150_000)} chunks`,
     );
   });
+
+  it("names each place of a document check by document, section and line, apart from the chunks", () => {
+    const check = (code: string, over: Partial<DocumentFinding>): DocumentFinding => ({
+      code,
+      kind: "contract_violation",
+      severity: "warning",
+      rule_version: 1,
+      source_op: "knowledge.inspect",
+      count: 1,
+      population: 4,
+      share: 0.25,
+      sample_limit: 20,
+      samples: ["guide/intro.md"],
+      samples_complete: true,
+      detail: "Markdown links to a Loom document that does not exist for you.",
+      remedy: "Point the link at the document's current address, or remove it.",
+      exceptions: "",
+      uncertainty: "",
+      ingested: 0,
+      ingested_samples: [],
+      ...over,
+    });
+    const links = check("document_link_broken", {
+      sections: [
+        {
+          source_uri: "guide/intro.md",
+          section: "Setup",
+          detail: "link to `old.md`: no Loom document there",
+          line: 12,
+        },
+      ],
+      next_sample_cursor: null,
+    });
+    const precision = check("anchor_precision_low", {
+      kind: "usage_heuristic",
+      population: 1,
+      share: 1,
+      samples: [],
+      repositories: [
+        {
+          repo: "a1b2c3d4e5",
+          dimension: "channel",
+          value: "automatic",
+          precision: 0.2,
+          closed: 40,
+          remedy: "Turn automatic anchors down for this repository.",
+        },
+      ],
+    });
+    render(
+      <DocumentInspection
+        result={{
+          ...BASE,
+          findings: [links, precision],
+          coverage: { rules_run: ["document_link_broken", "anchor_precision_low"], rules_skipped: [], complete: true },
+          anchors: {
+            anchored_documents: 2,
+            anchors: [
+              { state: "fresh", channel: "frontmatter", anchors: 5, tracking: 5 },
+              { state: "missing", channel: "inline", anchors: 1, tracking: 1 },
+            ],
+            open_marks: 1,
+            open_marks_by_state: { "code.missing": 1 },
+          },
+        }}
+      />,
+    );
+    const section = screen.getByRole("region", { name: "Anchors and links" });
+    expect(within(section).getByTestId("docs-anchors").textContent).toBe("6 anchors in 2 documents · open marks: 1");
+    const card = within(section).getByRole("listitem", { name: "Broken document links" });
+    const places = within(card).getByRole("list", { name: "Places of Broken document links" });
+    expect(places.textContent).toBe("guide/intro.md › Setup:12 · link to `old.md`: no Loom document there");
+    const low = within(section).getByRole("listitem", { name: "Low flag precision" });
+    expect(within(low).getByText("1 repository of 1 (100%)")).toBeTruthy();
+    expect(within(low).getByRole("list", { name: "Repositories of Low flag precision" }).textContent).toBe(
+      "a1b2c3d4e5: automatic 20% of 40 · Turn automatic anchors down for this repository.",
+    );
+    // The chunk section lists none of them.
+    const chunks = screen.getByRole("region", { name: "Live chunks" });
+    expect(within(chunks).queryByRole("listitem", { name: "Broken document links" })).toBeNull();
+  });
 });

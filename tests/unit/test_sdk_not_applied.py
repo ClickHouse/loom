@@ -197,3 +197,37 @@ async def test_knowledge_client_sends_expected_revision_only_when_given(
         ("knowledge.upsert", "absent"),
         ("knowledge.delete", "absent"),
     ]
+
+
+async def test_a_review_brief_in_call_order_from_an_older_server_raises(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Fails when `review_brief` sends `order` for the stored order (an older server would
+    name it ignored), or takes an answer that names a sent `order` in `ignored_args` as
+    one in call order: that server answered the stored order."""
+    sent: list[dict[str, Any]] = []
+
+    def handle(req: httpx.Request) -> httpx.Response:
+        body = json.loads(req.content)
+        sent.append(body)
+        ignored = ["order"] if "order" in body else []
+        return httpx.Response(200, json={"pr_number": 7, "sections": {}, "ignored_args": ignored})
+
+    monkeypatch.setattr(
+        httpx,
+        "AsyncClient",
+        functools.partial(httpx.AsyncClient, transport=httpx.MockTransport(handle)),
+    )
+    async with Agent(
+        "acme", "docs", "a", base_url="http://loom.test", api_key="k", auto_run=False
+    ) as a:
+        await a.code.review_brief(7)
+        await a.code.review_brief(7, order="stored")
+        with pytest.raises(NotAppliedError) as raised:
+            await a.code.review_brief(7, order="reading")
+    assert [body.get("order", "absent") for body in sent] == ["absent", "absent", "reading"]
+    err = raised.value
+    assert (err.fields, err.stored, err.code) == (("order",), False, "NOT_APPLIED")
+    assert str(err) == (
+        "code.review_brief: this server does not support order; it answered without it"
+    )

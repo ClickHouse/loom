@@ -136,8 +136,8 @@ When the marks cannot be read, the search still answers, every hit's code reads
 
 `knowledge.list` with `stale: true` lists only the documents with an open mark: a
 section whose code changed, moved or went, or whose source changed. It combines with the
-namespace, tag, date, `property_equals`, `uri_prefix` and `include_superseded` filters,
-in every order, and not with `delimiter`.
+namespace, tag, date, `property_equals`, `exclude_replaced`, `uri_prefix` and
+`include_superseded` filters, in every order, and not with `delimiter`.
 
 ```bash
 loom call knowledge.list namespace=<ns> stale:=true order=stale_since
@@ -562,6 +562,65 @@ Erasing a source's namespace or user scrubs the address from every page that nam
 no row keeps the address, the page reads the source `gone`, and the reconcile pass that
 follows marks it.
 
+## Replaces and renames
+
+A document that supersedes others names them in `replaces` on `knowledge.add`,
+`knowledge.upsert`, a `knowledge.bulk_add` entry or `knowledge.update_metadata`: up to 10
+addresses. A plain `source_uri` names a document in the same namespace;
+`knowledge:<namespace>/<source_uri>` names one in another namespace, which you must be able
+to write. A repository's own document may name another file of its repository by its path,
+relative to its own (`../api/old.md`) or to the repository's root (`/docs/old.md`). The
+frontmatter keys `replaces` and `supersedes` declare the same links in the text, as a list
+or as one comma-separated value:
+
+```markdown
+---
+replaces: [docs/billing-v1.md, knowledge:support/billing-faq.md]
+---
+```
+
+Sending the field replaces the list the field declared; omitting it keeps it; `[]` ends
+every link it declared. A link declared in both places is kept while either declares it.
+An entry that names a missing document, one in a namespace you cannot write, a malformed
+address, the document itself or the same address twice is refused with one 422, reason
+`replaces_unknown`, whose text names only the entry (`replaces[1]`,
+`entries[2].replaces[0]`). A frontmatter entry never refuses the write: the document is
+stored and the answer's `link_warnings` says why the entry is not linked, each with its
+`message`:
+
+```text
+Stored; supersedes: docs/old.md is not linked: it names no document you can write.
+```
+
+A frontmatter entry in another namespace that a sync or a worker wrote is linked by the
+next save from a person or an agent, whose write grant can be checked.
+
+When a link is made, every open mark of the replaced document closes as `replaced`, in the
+writer's name, and in its history (`knowledge.inspect`) the close's `replaced_by` names the
+replacing document as you may know of it. While a live document replaces it, no new mark
+opens on it. The replaced document stays live and searchable, and a read says what
+replaces it:
+
+- A search hit carries `replaced_by` (`readable`, and for a document you can read its
+  `namespace`, `source_uri` and `title`), ranks below its peers as a stale section does,
+  and its note and `use_guidance` say to read the other document:
+
+  ```text
+  (replaced by [docs/billing.md] Billing: read that one instead)
+  ```
+
+- `knowledge.get` answers `replaced_by`, and `replaces`: each document this one replaces,
+  who declared it (`field` or `frontmatter`) and whether it is still `live`.
+- A `knowledge.list` row carries `replaced_by`; `exclude_replaced: true` leaves those rows
+  out.
+
+To rename a document, write it at the new address with `replaces` naming the old one, then
+delete the old one. A get of the old address then answers `found: false` with
+`replaced_by`, and `loom docs cat` of it names the new address. The link stays through
+the new document's later saves while they still declare it. A replacer you cannot read
+is named by `readable: false` alone. Deleting the replacer ends its links, and the
+replaced document reads as before.
+
 ## Repository documents are edited in their file
 
 A repository's Markdown file that `code.repo.set_documents` mirrors as a document is
@@ -754,8 +813,18 @@ the server's notes (a mark's `note` and `cannot_check_note`, a check's `note` an
   **Confirm all back to anchored text (n)** follows per commit for the sections whose code
   came back and whose change the caller reads, where n counts the sections the caller may
   write. An empty **Mine to act on** says nothing listed is yours and opens the namespace's
-  **Stewardship…**. A server that ignores a filter, on any page, or refuses the order lists
-  nothing and says `This server does not support <field>; nothing was listed.`
+  **Stewardship…**. Once a loaded row has a [frontmatter
+  property](knowledge.md#frontmatter-properties) or a replacement, property filters and
+  **Hide replaced** show too: a filter picks a key of the loaded rows' properties
+  and the value it must equal, typed or picked from the values the loaded rows hold for that
+  key (up to four, sent as `property_equals`), and **Hide replaced** sends
+  `exclude_replaced: true`. The first property filter turns **Hide replaced** on, and it
+  stays a switch the person can turn off. A server that ignores a filter, on any page, or
+  refuses the order lists nothing and says
+  `This server does not support <field>; nothing was listed.`
+- **Replaced by.** A row, and the header of its document, that a live document replaces
+  says **Replaced by** with the replacement's title, which opens it, or **Replaced by a
+  document you can't read**, naming nothing.
 - **Callouts.** A document with an open mark opens on its extracted text, with one
   callout directly above the first line of each marked section (the document level above
   the text). A document with no stored file shows that text in place of the file. Above
@@ -768,18 +837,23 @@ the server's notes (a mark's `note` and `cannot_check_note`, a check's `note` an
   file, the source page, **Upload a new revision**, or **Replace…** with the current text,
   stored only over the revision it was read at
   ([Library writes](./dashboard.md#library-writes-and-the-revision-you-opened)). Each
-  missing anchor offers **Update or remove the anchor** with its declaration. A link with
-  `?doc=<source_uri>&mark=<mark_id>` opens the document with focus on that mark's callout.
+  missing anchor offers **Update or remove the anchor** with its declaration. A page built
+  from other documents has one callout for the document level, with the server's note on
+  its sources and **View source**, which opens its first changed source the caller reads.
+  A link with `?doc=<source_uri>&mark=<mark_id>` opens the document with focus on that
+  mark's callout.
 - **Still accurate.** The dialog lists every open part the confirm closes, with its
   state and kind of change, and requires a note. It sends `knowledge.update_metadata`
   with `confirm` at the mark's `latest_commit`, the revision read and
-  `client_channel: "dashboard"`. When the section's code changed again, the dialog shows
-  the server's note and **Reload the document**; when the document was written after the
-  revision read, it says what is live now and offers **Reload**, as a Library write does.
-  When every open part is missing or unresolved, **Ignore the missing anchors** takes its
-  place and lists the anchors it mutes. A caller who cannot read the change sees the
-  mark's `cannot_check_note` instead. A known viewer of the namespace sees these controls
-  disabled with the writer role they need.
+  `client_channel: "dashboard"`. For a built-from mark it sends one `seen_source` entry
+  per open source at its `revision_now` (with `deleted` for a deleted one), then the
+  mark's `mark_id` when a source is no longer available. When the section's code changed
+  again, the dialog shows the server's note and **Reload the document**; when the
+  document was written after the revision read, it says what is live now and offers
+  **Reload**, as a Library write does. When every open part is missing or unresolved,
+  **Ignore the missing anchors** takes its place and lists the anchors it mutes. A caller
+  who cannot read the change sees the mark's `cannot_check_note` instead. A known viewer
+  of the namespace sees these controls disabled with the writer role they need.
 - **Panels.** Under the text, **Open outdated reports (n)** lists the first 20 of the
   document's open `outdated` reports, each linking to the Review queue, and counts them
   as 20+ when more are open (**Your open outdated reports** for someone who does not
@@ -791,11 +865,29 @@ the server's notes (a mark's `note` and `cannot_check_note`, a check's `note` an
   document**, which sends `auto_anchors` with `knowledge.update_metadata` at the revision
   read and reads the outline again; a document written since says what is live now and
   offers **Reload**. A known viewer sees it disabled with the writer role they need.
-  **Stale history** lists every episode: when it opened and closed, how, and who closed it
-  ("Dana (person, via CLI)"); only an open episode carries a trust word. A history the
-  server did not serve is said to be unread, never shown as empty.
-- **Writes.** After a text write through **Add document**, the anchor warnings the write
-  answered are shown as served.
+  **Built from** lists each source with the revision used and its state (**Current**,
+  **Revised to n**, **Deleted**, **No longer available**, **Back to the text used**), a
+  source the caller cannot read as **A source you can't read** with no name, and opens a
+  source in the Library. **Built into**, read when it first opens (`knowledge.inspect`),
+  lists the pages built from the document that the caller reads, with **and more** past
+  the first hundred, or says they could not be read. **Stale history** lists every
+  episode: its anchors, or the sources the caller reads for a page built from others,
+  when it opened and closed, how, and who closed it ("Dana (person, via CLI)"); only an
+  open episode carries a trust word. A history the server did not serve is said to be
+  unread, never shown as empty. Built into and Stale history opened together share one
+  `knowledge.inspect` read. **Properties** lists the frontmatter properties
+  `knowledge.get` serves; a copy of a source serves none and shows no panel.
+- **Replaces….** The document view's **Replaces…** lists what the document's frontmatter
+  declares it replaces, read-only, and edits the list its `replaces` field holds: a
+  document of the namespace picked by its address, or any address typed as
+  `knowledge:<namespace>/<address>`, up to ten. A listed document a rename deleted is
+  marked **deleted**. Save sends `replaces`, stored only over the revision read; an entry
+  the server refuses is marked in the list. A list holding a document the person cannot
+  read is shown read-only and not saved, as sending it without that document would end
+  its link.
+- **Writes.** After a text write through **Add document**, the anchor warnings and the
+  link warnings the write answered are shown as served, and so are the frontmatter values
+  not served as properties.
 
 ### Elsewhere in the dashboard
 
@@ -843,6 +935,50 @@ and name cannot have them on and shows neither. A namespace's settings hold **Au
 anchors** and **Documents here describe repository** for its own documents, with the
 chosen repository's exclusions shown read-only.
 
+## The document check
+
+`knowledge.inspect` checks a namespace's documents for anchors and links that lead
+nowhere. Each check is a finding in `findings`, after the chunk checks, a clean one at
+`info` with count 0, and each place it found is in `sections`: the document, the
+section's address (`"(preamble)"` above the first heading, `""` for the whole document),
+a `detail` and, for a link, its `line`.
+
+| Code                   | Finds                                                                                                                                                                                                                                           |
+| ---------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `anchor_broken`        | An anchor resolving to nothing at the indexed head: a file or glob that matches no file (`missing`), a symbol whose definition is gone (`missing`), or a name with no definition or several (`unresolved`). A muted anchor is left out.         |
+| `anchor_invalid`       | An anchor declaration a write could not use, as it answered it in `anchor_warnings`: `bad_syntax`, `no_repository_scope`, `limit_exceeded` or `repository_unknown`.                                                                             |
+| `document_link_broken` | A Markdown link to a Loom document that does not exist for you: a relative path in a repository document or a Loom page, or `knowledge:<namespace>/<source_uri>`. A target you cannot read counts as missing. External links are never fetched. |
+| `derived_from_gone`    | A document built from a source that was deleted or is no longer available, until a write drops it from `derived_from`. The source is not named.                                                                                                 |
+| `anchor_precision_low` | A repository where, over 30 days, fewer than half of the closed marks of one anchor channel or one change kind were fixed in the text rather than confirmed. `repositories` names each such kind with the switch that turns it down.            |
+
+A link is checked from the record a write or the anchor worker stores for the document's
+text: a document whose record is older than the links (written by an earlier release) or
+behind its text is counted in `skipped` as not checked, never as clean, and so are the
+links of a document past its first 500 and, for `anchor_broken` and
+`anchor_precision_low`, the repositories past the first 200 by id that the documents are
+scoped to. A link in a passage the original hid ([hidden text](./knowledge.md#hidden-text))
+is not checked: an agent is never shown it. A detail names an anchor as declared and its
+state, never a code path, commit or author.
+
+`finding: <code>` reports that one check alone, with `sample_limit` places a page;
+`next_sample_cursor` is set while more remain (not with `sample_limit: 0`, nor past a
+document whose address is too long for a cursor, which `skipped` names), and passing it
+as `sample_cursor` with the same `finding` returns the next ones (422 `VALIDATION_FAILED`
+with `reason` `bad_cursor` for a cursor another finding answered, `unknown_finding` for a
+code that is not one of the five, `field_combination` for a cursor without `finding`).
+With `source_uri` the checks cover that one document, and `anchor_precision_low` is not
+judged.
+
+Each repository in `repositories` carries `precision`: the closed code marks of the last
+30 days by channel, state, change kind, definition kind and who closed them, each with
+the closes by a text change and by a confirm and the ratio of the two (null under 10),
+apart from text changes that changed no visible word, marks whose code returned and
+other closes; the confirms by a person and by an agent; and the marks open for longer
+than the window, which never close and so are never judged.
+
+The dashboard's document card lists the checks under **Anchors and links**, each place
+by document and section.
+
 ## Related
 
 - [Code anchors](./knowledge.md#code-anchors): declaring anchors and what a write answers.
@@ -852,3 +988,5 @@ chosen repository's exclusions shown read-only.
   the reads, the redaction point and the review of write routes.
 - [Built from, architecture](../architecture/living-documents.md#built-from): the edge
   tables, the write effects and the links pass.
+- [The document check, architecture](../architecture/living-documents.md#the-document-check):
+  what each rule reads, paging and flag precision.

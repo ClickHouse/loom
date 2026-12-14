@@ -284,6 +284,12 @@ adds an extractor capability, such as hidden-text detection (`hidden_text`), upg
 extractor after them, so every server that reads what the extractor writes knows it. The Helm chart rolls both images
 in one upgrade: pin `extractor.image.tag` to the running version for the server rollout, then raise it.
 
+Documents extracted before the extractor checked for hidden text stay not checked until they are checked again from
+their stored originals. Once every server and the extractor run the new release, run
+`loom docs recheck-hidden --org <org>` to count them and add `--apply` to check them
+([hidden text](../features/knowledge.md#hidden-text)); before the rollout ends the server refuses it with 503
+`rollout_incomplete`.
+
 ## Upgrade procedure
 
 Upgrading to the first release after 1.4 does not roll: it is

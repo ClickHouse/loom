@@ -387,7 +387,10 @@ describe("dialogs: every control is labelled and axe is clean", () => {
     };
     render(<CopyRulePreviewDialog rule={rule} consent onClose={noop} onRule={noop} />);
     await screen.findByRole("table", { name: "Memories the rule selects" });
-    expect(screen.getByRole("button", { name: "Schedule daily" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "Save schedule" })).toBeEnabled();
+    // The schedule's form is drawn: its number field and its unit select each have a name.
+    expect(screen.getByRole("checkbox", { name: "Run on a schedule" })).toBeChecked();
+    expect(screen.getByRole("group", { name: "Every" })).toBeInTheDocument();
     await expectLabelledAndClean("CopyRulePreviewDialog, consent");
   });
 

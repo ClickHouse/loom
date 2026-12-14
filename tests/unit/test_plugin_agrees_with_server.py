@@ -501,7 +501,7 @@ def test_every_legend_part_names_a_label_prompt_recall_keeps_it_for() -> None:
     from server.memory.domain import served_label
 
     source = (PLUGIN / "lib" / "prompt-recall.mjs").read_text(encoding="utf-8")
-    words = re.search(r"const EXPLAINED_WORDS = /(.+)/g;", source)
+    words = re.search(r"const EXPLAINED_WORDS =\s+/(.+)/g;", source)
     assert words, "lib/prompt-recall.mjs no longer defines EXPLAINED_WORDS"
     sentences = [part.sentence for part in served_label.LEGEND_PARTS]
 

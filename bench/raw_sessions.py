@@ -33,6 +33,7 @@ import csv
 import dataclasses
 import hashlib
 import json
+import logging
 import math
 import os
 import random
@@ -82,6 +83,7 @@ from bench.agent_arms import (
     McpError,
     McpSession,
     ShippedDispatcher,
+    _loc_fields,
     arm_tools,
     canonical_json,
     chunk_sessions_in,
@@ -140,6 +142,8 @@ from bench.judges import ANTHROPIC_URL
 from bench.models_used import fix_lines, policy_refusal, policy_violations, snapshot
 from server.observability.cost_accumulator import embed_cost_usd, is_priced, turn_cost_usd
 from server.operations.registry import OPERATIONS_BY_NAME
+
+log = logging.getLogger(__name__)
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCHEMA = 1
@@ -217,6 +221,11 @@ MINT_HINT = (
     "--namespaces 'bench-raw-vs-extracted-home,*' --roles admin "
     "--consumer eval-raw-vs-extracted --traffic-class bench --ttl-days 7"
 )
+# A shipped loop's token (`ItemToken`): the role a plugin user holds on their own
+# namespace, and a lifetime that ends the token of a killed run within a day (each token
+# is revoked once its item's loops end).
+ITEM_TOKEN_ROLE = "writer"
+ITEM_TOKEN_TTL_DAYS = 1
 DIRECT_COMMAND = "PYTHONPATH=$PWD .venv/bin/python bench/{harness}.py --answerer agent"
 MAKE_TARGET = "make bench-raw-vs-extracted"
 DECIDE_COMMAND = "PYTHONPATH=$PWD .venv/bin/python -m bench.raw_sessions decide"
@@ -1160,6 +1169,13 @@ class Run:
     def shipped(self) -> list[str]:
         return [a for a in self.arms if a in SHIPPED_ARMS]
 
+    @property
+    def register_extra(self) -> dict[str, str] | None:
+        """What a namespace's registration adds: a run with a shipped arm registers memory
+        namespaces, since the server makes only a memory namespace a token's default and a
+        shipped loop's token must default to its item's (`ItemToken`)."""
+        return {"kind": "memory"} if self.shipped else None
+
     def arms_for(self, item_id: str) -> list[str]:
         return item_arms(self.arms, item_id, self.plan)
 
@@ -1288,8 +1304,9 @@ async def erasure_check(run: Run) -> list[str]:
 
 async def shipped_preflight(run: Run) -> list[str]:
     """The shipped arms' surface: node for the hooks, the live listing against the plan's,
-    MCP instructions that do not ask the model for a namespace, and, for the listed arm,
-    conversation.search callable over MCP. Sets each shipped arm's listing and tools."""
+    for the listed arm conversation.search callable over MCP, and an item's token with MCP
+    instructions that do not ask the model for a namespace and searching its item's
+    namespace (`item_token_probe`). Sets each shipped arm's listing and tools."""
     lines = []
     if not await _node_runs():
         lines.append(
@@ -1297,11 +1314,12 @@ async def shipped_preflight(run: Run) -> list[str]:
         )
     session = McpSession(run.loom, run.base_url, run.token, name=run.adapter.writer_agent)
     try:
-        return lines + await _shipped_surface(run, session)
+        lines += await _shipped_surface(run, session)
     except (httpx.HTTPError, McpError, ValueError) as e:
         return [*lines, f"surface: the plugin MCP listing failed: {type(e).__name__}: {e}"]
     finally:
         await session.close()
+    return lines or await item_token_probe(run)
 
 
 async def _shipped_surface(run: Run, session: McpSession) -> list[str]:
@@ -1319,12 +1337,6 @@ async def _shipped_surface(run: Run, session: McpSession) -> list[str]:
             )
         run.listings[arm] = listing
         run.tools[arm] = listing.offered()
-    if "no default namespace" in live.instructions.lower():
-        lines.append(
-            "surface: the server sees no default namespace for the bench token, so its MCP "
-            "instructions would list namespaces; mint the token with a namespace before "
-            f'"*" ({MINT_HINT.format(org=run.org)})'
-        )
     if LISTED_ARM in run.arms:
         tool = OPERATIONS_BY_NAME[LISTED_OP].mcp_tool_name
         args = {"query": "probe", "namespace": run.probe_namespace, "namespace_scope": "this"}
@@ -1339,6 +1351,101 @@ async def _shipped_surface(run: Run, session: McpSession) -> list[str]:
                 f"surface: {LISTED_OP} is not callable over MCP; run a server that serves "
                 f"{LISTED_OP} to MCP clients"
             )
+    return lines
+
+
+@dataclass(frozen=True)
+class ItemToken:
+    """A shipped loop's token: writer on the item's namespace alone, which is its default
+    (see `McpDispatcher`)."""
+
+    name: str  # its name in the bench token's token list, which revokes it
+    token: str = ""  # "" when the mint failed
+    error: str = ""  # why the mint failed
+
+
+async def mint_item_token(run: Run, ns: str) -> ItemToken:
+    """A shipped loop's token for the item namespace `ns`, refused when the server says it
+    defaults elsewhere (the mint's `saves_to`). A `saves_to` of null, a default the server
+    could not read just then, keeps the token: the token's claim is settled before it is
+    saved, and the preflight's `item_token_probe` showed such a token searches its item."""
+    name = f"{ns}-shipped"
+    body = {
+        "name": name,
+        "namespaces": [ns],
+        "role": ITEM_TOKEN_ROLE,
+        "ttl_days": ITEM_TOKEN_TTL_DAYS,
+    }
+    try:
+        reply = await run.post_path("/v1/me/service_accounts.create", body)
+    except httpx.HTTPError as e:
+        return ItemToken(name, error=f"the bench token could not mint a token for {ns}: {e}")
+    minted = ItemToken(name, str(reply.get("token") or ""))
+    default = reply.get("saves_to")
+    if default is not None and default != ns:
+        await revoke_item_token(run, minted)
+        return ItemToken(
+            name,
+            error=f"a token minted for {ns} defaults to {default or 'no namespace'}, so "
+            "loom_search would not search the item; the server makes only a memory "
+            "namespace a token's default",
+        )
+    return minted
+
+
+async def revoke_item_token(run: Run, token: ItemToken) -> None:
+    """Revoke a minted item token. A failure is logged, never raised: the token expires
+    within ITEM_TOKEN_TTL_DAYS anyway."""
+    if not token.token:
+        return
+    try:
+        await run.post_path("/v1/me/service_accounts.revoke", {"name": token.name})
+    except httpx.HTTPError as e:  # bookkeeping, never the measurement
+        log.warning("revoking the item token %s failed (it expires on its own): %s", token.name, e)
+
+
+async def item_token_probe(run: Run) -> list[str]:
+    """A shipped loop's token, tried on the probe namespace before any paid call: minted,
+    its MCP instructions, which the model reads, must not say it has no default
+    namespace, and `loom_search` sent over MCP as a shipped loop sends it must search the
+    probe namespace (`namespaces_searched`)."""
+    ns = run.probe_namespace
+    token = await mint_item_token(run, ns)
+    if not token.token:
+        return [f"surface: {token.error}"]
+    session = McpSession(run.loom, run.base_url, token.token, name=run.adapter.writer_agent)
+    search = OPERATIONS_BY_NAME["search.query"].mcp_tool_name
+    args = {"query": "probe", "namespace": ns, "namespace_scope": "this"}  # as a loop sends it
+    try:
+        instructions = await session.open()
+        result = await session.rpc("tools/call", {"name": search, "arguments": args})
+    except (httpx.HTTPError, McpError, ValueError) as e:
+        return [f"surface: {search} over MCP failed with the item token: {type(e).__name__}: {e}"]
+    finally:
+        await session.close()
+        await revoke_item_token(run, token)
+    lines = []
+    if "no default namespace" in instructions.lower():
+        lines.append(
+            f"surface: the server sees no default namespace for a token minted for {ns}, so "
+            "its MCP instructions would list namespaces"
+        )
+    structured = result.get("structuredContent")
+    if result.get("isError"):
+        refused = _loc_fields(structured.get("errors") if isinstance(structured, dict) else None)
+        said = " ".join(str(c.get("text") or "") for c in result.get("content") or [])
+        return lines + [
+            f"surface: {search} over MCP refused the field {', '.join(refused)} a shipped "
+            "loop sends"
+            if refused
+            else f"surface: {search} over MCP failed with the item token: {said[:400]}"
+        ]
+    searched = ((structured or {}).get("memory") or {}).get("namespaces_searched") or []
+    if ns not in searched:
+        lines.append(
+            f"surface: {search} over MCP with a token for {ns} searched "
+            f"{', '.join(searched) or 'no namespace'}"
+        )
     return lines
 
 
@@ -1360,7 +1467,12 @@ async def probe(run: Run) -> list[str]:
     remember_bench_namespace(org, ns)  # before registering: erasure covers a partial one
     run.probe_namespace = ns  # erased by the last preflight step (`erasure_check`)
     if not await register_bench_namespace(
-        run.post_path, org=org, namespace=ns, description="raw vs extracted probe", capture=False
+        run.post_path,
+        org=org,
+        namespace=ns,
+        description="raw vs extracted probe",
+        capture=False,
+        extra=run.register_extra,
     ):
         return [
             f"probe: namespace.register failed for {ns}; the bench token needs admin on "
@@ -1605,6 +1717,7 @@ async def ingest(run: Run, item: DatasetItem, ns: str, state: ItemState) -> dict
         namespace=ns,
         description=f"{run.adapter.title} agent item",
         capture=False,
+        extra=run.register_extra,
     ):
         receipt["broken"] = "namespace_register"
         return receipt
@@ -2032,13 +2145,21 @@ def _item_line(
 async def _answer_item(
     run: Run, item: DatasetItem, ns: str, state: ItemState
 ) -> list[dict[str, Any]]:
+    """Every loop of the item, then the judges. An item with a shipped arm mints its token
+    first and revokes it once the loops end."""
+    arms = run.arms_for(item.item_id)
+    token = await mint_item_token(run, ns) if any(a in SHIPPED_ARMS for a in arms) else None
     loops = [
-        run_question(run, item, ns, state, q, arm, r)
+        run_question(run, item, ns, state, q, arm, r, token)
         for q in item.questions
-        for arm in run.arms_for(item.item_id)
+        for arm in arms
         for r in range(run.repeats)
     ]
-    rows = await asyncio.gather(*loops)
+    try:
+        rows = await asyncio.gather(*loops)
+    finally:
+        if token is not None:
+            await revoke_item_token(run, token)
     questions = {q.qid: q for q in item.questions}
     await asyncio.gather(*(_judge_row(run, questions[r["question"]], r) for r in rows))
     if run.rejudge:
@@ -2081,14 +2202,23 @@ class ShippedStart:
 
 
 async def start_shipped(
-    run: Run, home: Path, session: McpSession, ns: str, q: Question, arm: str
+    run: Run,
+    home: Path,
+    session: McpSession,
+    ns: str,
+    q: Question,
+    arm: str,
+    token: ItemToken,
 ) -> ShippedStart:
     """What Claude Code does before the model's first request: the SessionStart and
-    UserPromptSubmit hooks run in `home`, then the MCP session opens."""
+    UserPromptSubmit hooks run in `home`, then the MCP session opens. The hooks run on the
+    item's `token`, as a plugin user's hooks share their MCP credential, so what they read
+    across namespaces is the item's alone. Their memory reads go through `context.pack`,
+    which searches with `auto_touch` off, so they credit nothing without an `eval-` claim."""
     env = HookEnv(
         home=home,
         base_url=run.base_url,
-        token=run.token,
+        token=token.token,
         org=run.org,
         namespace=ns,
         agent=run.adapter.writer_agent,
@@ -2115,16 +2245,24 @@ async def start_shipped(
 
 
 async def run_question(
-    run: Run, item: DatasetItem, ns: str, state: ItemState, q: Question, arm: str, repeat: int
+    run: Run,
+    item: DatasetItem,
+    ns: str,
+    state: ItemState,
+    q: Question,
+    arm: str,
+    repeat: int,
+    token: ItemToken | None = None,
 ) -> dict[str, Any]:
-    """One loop of one arm on one question."""
+    """One loop of one arm on one question; a shipped arm's loop runs on the item's
+    `token`."""
     first = [{"type": "text", "text": f"Current date: {q.date}\n\n{q.text}"}]
     shipped: ShippedStart | None = None
     run.progress.loops_inflight += 1
     start = time.perf_counter()
     try:
         if arm in SHIPPED_ARMS:
-            result, shipped = await _shipped_loop(run, item, ns, q, arm, repeat, first)
+            result, shipped = await _shipped_loop(run, item, ns, q, arm, repeat, first, token)
         else:
             dispatcher = HttpDispatcher(
                 run.loom,
@@ -2174,16 +2312,20 @@ async def _shipped_loop(
     arm: str,
     repeat: int,
     first: list[dict[str, Any]],
+    token: ItemToken | None,
 ) -> tuple[LoopResult, ShippedStart | None]:
     """One shipped loop on a fresh developer machine: a new, empty home for the hooks and
-    a new MCP session. Afterwards the session is ended and the home removed (kept with
-    --keep-namespaces)."""
+    a new MCP session on the item's token. Afterwards the session is ended and the home
+    removed (kept with --keep-namespaces)."""
+    if token is None or not token.token:
+        why = token.error if token is not None else "no token was minted"
+        return _failed_loop(f"shipped start failed: item token: {why}"), None
     name = "".join(c if c.isalnum() or c in "-_." else "_" for c in f"{item.item_id}-{q.qid}")
     home = fresh_home(run.out / "homes", f"{name}-{arm}-r{repeat}")
-    session = McpSession(run.loom, run.base_url, run.token, name=run.adapter.writer_agent)
+    session = McpSession(run.loom, run.base_url, token.token, name=run.adapter.writer_agent)
     try:
         try:
-            shipped = await start_shipped(run, home, session, ns, q, arm)
+            shipped = await start_shipped(run, home, session, ns, q, arm, token)
         except (httpx.HTTPError, McpError, ValueError) as e:
             return _failed_loop(f"shipped start failed: {type(e).__name__}: {e}"), None
         result = await run_loop(

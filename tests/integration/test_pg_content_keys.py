@@ -210,7 +210,8 @@ async def _claimed_from_head(conn: Any) -> list[dict[str, Any]]:
 
 async def _locked(conn: Any) -> dict[Any, dict[str, Any]]:
     async with conn.transaction():
-        return await pg_memory._locked_heads(conn, [KEY, OTHER])
+        _generations, heads = await pg_memory._judge(conn, [], [KEY, OTHER])
+        return heads
 
 
 async def _captured(conn: Any, monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
@@ -322,7 +323,7 @@ async def test_a_sealed_row_read_without_its_key_fails(conn: Any) -> None:
         await pg_memory.head_by_key(KEY, scope=WHOLE_NAMESPACE)
 
 
-@pytest.mark.parametrize("reader", ["heads_on_connection", "_locked_heads"])
+@pytest.mark.parametrize("reader", ["heads_on_connection", "_judge"])
 async def test_a_locked_read_that_waited_on_a_sealing_commit_opens_its_row(
     conn: Any, dsn: str, reader: str
 ) -> None:
@@ -333,7 +334,8 @@ async def test_a_locked_read_that_waited_on_a_sealing_commit_opens_its_row(
     async def read() -> dict[Any, dict[str, Any]]:
         if reader == "heads_on_connection":
             return await pg_memory.heads_on_connection(conn, [KEY], lock=True)
-        return await pg_memory._locked_heads(conn, [KEY])
+        _generations, heads = await pg_memory._judge(conn, [], [KEY])
+        return heads
 
     plain = await read()
     writer = await asyncpg.connect(dsn)

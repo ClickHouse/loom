@@ -259,12 +259,18 @@ See [configuration: task inbox](../reference/configuration.md#task-inbox).
 ## Decisions
 
 A decision record holds a choice that matters later: a vendor, an architecture, a policy exception.
-`decision.record` takes `category`, `scenario`, `reasoning`, `outcome`, `alternatives`, `confidence`, and the keys it
-was `caused_by` or `influenced_by`. It writes:
+`decision.record` takes `category`, `scenario`, `reasoning`, `outcome`, `alternatives`, `confidence`, the keys it
+was `caused_by` or `influenced_by`, and the keys of the facts it `depends_on`. It writes:
 
 - a typed record of the built-in `decision` schema;
 - a searchable memory row of type `decision` under the same key;
-- an edge from each `caused_by` / `influenced_by` key to the decision.
+- an edge from each `caused_by` / `influenced_by` key to the decision;
+- a `depends_on` edge from the decision to each `depends_on` key. When a memory at one of those keys changes, reads of
+  the decision name the change. The answer lists in `depends_on_unknown` the keys no memory was ever written at (check
+  them for a typo) and in `upstream_not_live` those with no live row, with the key that replaced each where one did.
+  Naming a key again writes its edge again, which settles its note, listed in `notes_settled`. A `depends_on` edge
+  that fails to write fails the call with `DEPENDS_ON_NOT_LINKED` after the decision is recorded: the same call again
+  restates the decision and writes the edges.
 
 A decision recorded in a repository's trunk code namespace also reaches MCP `loom_search` from a checkout of that
 repository, for a caller who may read the namespace ([unified search](unified-search.md#reading-the-memory-section)).
@@ -375,10 +381,14 @@ superseded in the record plane and does not keep the record.
 
 | Operation             | Role   | Does                                                                                               |
 | --------------------- | ------ | -------------------------------------------------------------------------------------------------- |
-| `decision.record`     | writer | Record a decision and its causal edges.                                                            |
+| `decision.record`     | writer | Record a decision, its causal edges and the facts it depends on.                                   |
 | `decision.precedents` | viewer | Semantic search over past decisions (at most 25), optionally by `category` or `with_outcome_only`. |
-| `decision.chain`      | viewer | Walk causal edges `upstream`, `downstream` or `both`, up to 4 hops.                                |
+| `decision.chain`      | viewer | Walk causal and dependency edges `upstream`, `downstream` or `both`, up to 4 hops.                 |
 | `decision.outcome`    | writer | Record `realized_outcome` and `success`; credit or charge the memories the deciding run relied on. |
+
+`decision.chain` takes a `caused` or `influenced` edge's `from_key` as upstream of its `to_key`, and a `depends_on` or
+`derived_from` edge's `to_key` as upstream of its `from_key`: `upstream` from a decision reaches what caused it and the
+facts it depends on, and `downstream` from a fact reaches what it caused and the decisions that depend on it.
 
 Pass the `run_id` the decision was made under: `decision.outcome` finds the memories to credit through that run's
 `memories_used` ([runs](runs.md)).

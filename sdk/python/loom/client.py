@@ -476,6 +476,14 @@ class CodeOps:
             "_ops.CodeReindexOutput", await self._agent.call("code.reindex", body, **options)
         )
 
+    async def rename_plan(
+        self, body: _ops.CodeRenamePlanBody | None = None, /, **options: Any
+    ) -> _ops.CodeRenamePlanOutput:
+        """`code.rename_plan`."""
+        return cast(
+            "_ops.CodeRenamePlanOutput", await self._agent.call("code.rename_plan", body, **options)
+        )
+
     async def repo_add(
         self, body: _ops.CodeRepoAddBody | None = None, /, **options: Any
     ) -> _ops.CodeRepoAddOutput:

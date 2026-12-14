@@ -65,6 +65,18 @@ CODE_SPAN_KEYS: frozenset[str] = frozenset(
         "cross_repo_ms",  # how long it ran
         "lead_unread",  # the lead block's legs that did not answer, `leg:why`
         "at_dropped",  # test files a read at an older commit left out
+        # code.rename_plan's stages: candidate files and whether the index chose them,
+        # facts parsed, cached and left to a later call, and what the plan and page hold
+        "candidates",
+        "fallback",
+        "parsed",
+        "cached",
+        "late",
+        "edits",
+        "unresolved",
+        "mentions",
+        "files",
+        "tokens",
     }
 )
 _MAX_STR = 64

@@ -47,8 +47,8 @@ RULES_LEASE_TTL_S = 30  # not a setting: one read and one insert
 RULES_LEASE_WAIT_S = 5  # not a setting: another setter of the same namespace
 
 # The acts only a person may take, and the refusal each answers.
-PersonAct = Literal["include_hidden"]
-PersonRefusal = Literal["include_hidden_person_only"]
+PersonAct = Literal["include_hidden", "hidden_visible"]
+PersonRefusal = Literal["include_hidden_person_only", "person_only"]
 
 
 @dataclass(frozen=True)

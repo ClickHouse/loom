@@ -274,6 +274,33 @@ def test_cat_prints_raw_text_numbered_ranges_and_exit_codes(
     )
 
 
+def test_cat_of_a_replaced_address_names_its_replacer(
+    wired: Wire, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def renamed(**replacer: Any) -> dict[str, Any]:
+        return {"found": False, "source_uri": "old.md", "replaced_by": replacer}
+
+    mine = {"readable": True, "namespace": "team", "source_uri": "new.md", "title": "New"}
+    wired(ScriptedServer(knowledge_get=[renamed(**mine)]))
+    assert _docs(capsys, "cat", "old.md") == (
+        2,
+        "",
+        "loom docs cat: old.md: replaced by new.md: read that one instead\n",
+    )
+    other = {**mine, "namespace": "ops"}
+    wired(ScriptedServer(knowledge_get=[renamed(**other)]))
+    assert _docs(capsys, "cat", "old.md", "-n")[2] == (
+        "loom docs cat: old.md: replaced by knowledge:ops/new.md: read that one instead\n"
+    )
+    wired(ScriptedServer(knowledge_get=[renamed(readable=False)]))
+    assert _docs(capsys, "cat", "old.md")[2] == (
+        "loom docs cat: old.md: replaced by a document you cannot read\n"
+    )
+    wired(ScriptedServer(knowledge_get=[renamed(**mine)]))
+    code, out, err = _docs(capsys, "cat", "old.md", "--json")
+    assert (code, json.loads(out)["replaced_by"], err) == (2, mine, "")
+
+
 def test_cat_pages_by_the_servers_line_bound(
     wired: Wire, capsys: pytest.CaptureFixture[str]
 ) -> None:

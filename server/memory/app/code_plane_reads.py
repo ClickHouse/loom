@@ -250,8 +250,9 @@ async def decisions_for_paths(
     `memory_id`, `code_state` the worst over its links on every path,
     `code_changed_since` the commit of that state, `code_rev` the commit the link in that
     state was anchored at, `code_moved` its relocated links and `links` its links on every
-    path, `line` (the pre-edit block's line, the value cut) and `text` (the value as that
-    read holds it: cut at its ceiling when `value_truncated`). Each path's read keeps its
+    path, `found_on` the paths whose read returned it, in the order given, `line` (the
+    pre-edit block's line, the value cut) and `text` (the value as that read holds it:
+    cut at its ceiling when `value_truncated`). Each path's read keeps its
     top PER_PATH_ROWS rows. `refused`, and nothing read, when the caller may not read
     `trunk_ns`."""
     from server.memory.api.models_for_file import MemoryForFileInput
@@ -262,6 +263,7 @@ async def decisions_for_paths(
         return DecisionRows([], [])
     if trunk_ns not in await readable_namespaces(org, {trunk_ns}):
         return DecisionRows([], [], refused=True)
+    unique = list(dict.fromkeys(paths))
     # One pre-edit read per path. The read follows code links only into the trunk an
     # extra namespace names, so the trunk is named there too (it is not read twice).
     per_path = await asyncio.gather(
@@ -276,13 +278,14 @@ async def decisions_for_paths(
                 ),
                 whole_only=True,
             )
-            for p in dict.fromkeys(paths)
+            for p in unique
         )
     )
     rows: dict[str, dict[str, Any]] = {}  # by memory_id: one row found on several paths
-    for hits, _skipped in per_path:
+    for path, (hits, _skipped) in zip(unique, per_path, strict=True):
         for hit in hits:
             row = rows.setdefault(hit["memory_id"], hit)
+            row.setdefault("found_on", []).append(path)
             if worst([row["code_state"], hit["code_state"]]) != row["code_state"]:
                 row["code_state"] = hit["code_state"]
                 row["code_changed_since"] = hit.get("code_changed_since", "")

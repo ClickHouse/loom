@@ -9,7 +9,7 @@ import hashlib
 import logging
 import posixpath
 import sys
-from collections.abc import Callable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, cast
@@ -39,6 +39,16 @@ _PY_LAYOUT_CACHE: TtlCache[tuple[str, ...], Layout] = TtlCache(
 )
 
 
+def layout_manifests(paths: Iterable[str]) -> list[str]:
+    """The manifests among `paths` a Python layout reads: the shallow ones first, the
+    repository's own before a fixture package's, at most `MAX_MANIFESTS`. A rename plan
+    reads the ones the ingest read, so its import roots are the ingest's."""
+    from server.code.domain.extract import py_layouts as pl
+
+    manifests = (p for p in paths if pl.is_manifest_path(p))
+    return sorted(manifests, key=lambda p: (p.count("/"), p))[: pl.MAX_MANIFESTS]
+
+
 async def _py_layout(repo: CodeRepo, org: str, ns: str, present: set[str]) -> Layout:
     """The namespace's Python layout — the roots its manifests declare (`pyproject.toml` /
     `setup.py` / `setup.cfg` / `pytest.ini` / `tox.ini`, read the way package.json is: from
@@ -54,10 +64,7 @@ async def _py_layout(repo: CodeRepo, org: str, ns: str, present: set[str]) -> La
         return hit
 
     async def _read() -> Layout:
-        manifests = sorted(
-            (p for p in present if pl.is_manifest_path(p)), key=lambda p: (p.count("/"), p)
-        )[: pl.MAX_MANIFESTS]
-        texts = {p: await _package_json_text(repo, org, ns, p) for p in manifests}
+        texts = {p: await _package_json_text(repo, org, ns, p) for p in layout_manifests(present)}
         # off the event loop: the manifests are repository text, up to their cap each; the
         # live set is copied here, since `_live_paths` adds to it while the thread reads
         layout = await asyncio.to_thread(

@@ -1548,6 +1548,27 @@ test("only the last sentence of the person's latest prompt can rule the tests ou
   assert.equal(declinesTests([said("Fix f. Do not run the tests."), ...later]), true);
 });
 
+test("a decline typed after an IDE's open-file block counts, and a row with nothing typed takes none back", () => {
+  const ide = "<ide_opened_file>The user opened the file /w/a.py in the IDE.</ide_opened_file>";
+  const decline = "Do not run the tests.";
+  assert.equal(declinesTests([said([{ type: "text", text: ide }, { type: "text", text: decline }])]), true);
+  assert.equal(declinesTests([said(`${ide}\n${decline}`)]), true);
+  // A shell line typed at the prompt, its output and a background task's notice are not prompts.
+  const notice =
+    "<task-notification>\n<task-id>b1</task-id>\n<status>completed</status>\n</task-notification>\n" +
+    "<system-reminder>The task finished.</system-reminder>";
+  for (const row of [
+    said("<bash-input>ls</bash-input>"),
+    said("<bash-stdout>a.py</bash-stdout><bash-stderr></bash-stderr>"),
+    said(notice, { origin: { kind: "task-notification" } }),
+  ]) {
+    assert.equal(declinesTests([said(decline), row]), true, row.message.content);
+  }
+  // A slash command is a request: it takes a decline back.
+  const command = said("<command-name>/review</command-name><command-args>f</command-args>");
+  assert.equal(declinesTests([said(decline), command]), false);
+});
+
 test("the tree's newest change is unknown when a file or the listing cannot be read", () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "loom-gate-newest-"));
   try {

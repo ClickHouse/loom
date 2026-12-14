@@ -2687,7 +2687,8 @@
           "sections",
           "token_budget",
           "store",
-          "open"
+          "open",
+          "order"
         ],
         "search": [
           "query",
@@ -2942,6 +2943,7 @@
           "decision_maker",
           "caused_by",
           "influenced_by",
+          "depends_on",
           "tags",
           "run_id",
           "session_id",
@@ -3281,7 +3283,8 @@
           "source_link",
           "source_modified_at",
           "expected_revision",
-          "derived_from"
+          "derived_from",
+          "replaces"
         ],
         "bulk_add": [
           "entries",
@@ -3313,7 +3316,8 @@
           "include_superseded",
           "lines",
           "known_as_of",
-          "revision"
+          "revision",
+          "include_hidden"
         ],
         "grep": [
           "pattern",
@@ -3323,7 +3327,8 @@
           "ignore_case",
           "context",
           "limit",
-          "cursor"
+          "cursor",
+          "include_hidden"
         ],
         "ingest": [
           "upload_id",
@@ -3368,7 +3373,10 @@
           "tags_none",
           "stale",
           "repo",
-          "mine"
+          "mine",
+          "holds_hidden_text",
+          "hidden_not_checked",
+          "exclude_replaced"
         ],
         "outline": [
           "source_uri",
@@ -3392,6 +3400,7 @@
           "cursor",
           "match",
           "contains",
+          "include_hidden",
           "extra"
         ],
         "search_page": [
@@ -3407,6 +3416,7 @@
           "cursor",
           "match",
           "contains",
+          "include_hidden",
           "extra"
         ],
         "synthesize": [
@@ -3433,7 +3443,8 @@
           "source_link",
           "source_modified_at",
           "expected_revision",
-          "derived_from"
+          "derived_from",
+          "replaces"
         ],
         "wait_for_ingest": [
           "ingestion_id",
@@ -3649,7 +3660,9 @@
           "confidence",
           "run_id",
           "weight",
-          "tombstone"
+          "tombstone",
+          "reaffirm",
+          "successor_key"
         ],
         "list": [
           "prefix",

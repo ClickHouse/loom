@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import type { CopyRule, CopyRuleConditions, CopyRuleRun } from "../api/copyRules";
 import { escapeRegExp, opNames, repositoryText } from "../test/opNames";
 import {
-  DAILY_HOURS,
+  DAILY_FORM,
   EMPTY_FORM,
   FAILED_OUTCOME,
   LIMITS,
@@ -14,11 +14,16 @@ import {
   RUN_BUSY,
   RUN_REFUSED,
   RUN_TOO_WIDE,
+  SCHEDULE_EVERY,
   SCHEDULE_HINT,
   SCHEDULE_IGNORED,
   SCHEDULE_LABEL,
+  SCHEDULE_MAX_HOURS,
   SCHEDULE_NEEDS_ENABLED,
-  SCHEDULE_SWITCH,
+  SCHEDULE_ON,
+  SCHEDULE_RANGE,
+  SCHEDULE_UNITS,
+  SCHEDULE_UNIT_NAME,
   TRUNCATED,
   UNKNOWN_OUTCOME,
   UNREADABLE,
@@ -41,6 +46,7 @@ import {
   runUnavailable,
   runWords,
   sameConditions,
+  scheduleHours,
   scheduleUnavailable,
   scheduleWords,
   scheduled,
@@ -50,6 +56,7 @@ import {
   undecidedWords,
   whoDecides,
   whoReads,
+  type ScheduleForm,
 } from "./copyRules";
 import { ApiError } from "./errors";
 
@@ -576,7 +583,7 @@ describe("runWords", () => {
       ...pairs.map(([outcome, reason]) => runWords(outcome, reason)).filter((s) => s !== null),
       runWords("refused", null),
       runWords("failed", "error"),
-      ...[24, 1, 6, 0].flatMap((hours) =>
+      ...[24, 1, 6, 72, 0].flatMap((hours) =>
         [true, false].map((enabled) =>
           scheduleWords({ enabled, schedule: hours ? { ...SCHEDULE, every_hours: hours } : null }),
         ),
@@ -585,8 +592,12 @@ describe("runWords", () => {
       undecidedWords({ pending: 4 }),
       scheduleUnavailable({ truncated: true }),
       scheduleUnavailable({ truncated: null }),
-      SCHEDULE_SWITCH,
+      SCHEDULE_ON,
       SCHEDULE_LABEL,
+      SCHEDULE_EVERY,
+      SCHEDULE_UNIT_NAME,
+      SCHEDULE_RANGE,
+      ...SCHEDULE_UNITS,
       SCHEDULE_HINT,
       SCHEDULE_NEEDS_ENABLED,
       SCHEDULE_IGNORED,
@@ -604,14 +615,18 @@ describe("runWords", () => {
 const SCHEDULE = { every_hours: 24, revision: 3, consented_at: "2026-03-05T10:00:00", live: true };
 
 describe("a rule's schedule in words", () => {
-  // Fails when an interval reads as daily, a paused rule as running, or a rule a server
-  // answered without a schedule as scheduled.
-  it("says daily, the interval, paused and not scheduled", () => {
-    expect(scheduleWords({ enabled: true, schedule: SCHEDULE })).toBe("Scheduled daily");
-    expect(scheduleWords({ enabled: true, schedule: { ...SCHEDULE, every_hours: 6 } })).toBe("Runs every 6 hours");
-    expect(scheduleWords({ enabled: true, schedule: { ...SCHEDULE, every_hours: 1 } })).toBe("Runs every hour");
-    expect(scheduleWords({ enabled: true, schedule: { ...SCHEDULE, every_hours: 720 } })).toBe("Runs every 720 hours");
-    expect(scheduleWords({ enabled: false, schedule: { ...SCHEDULE, live: false } })).toBe("Scheduled daily; paused");
+  // Fails when an interval reads as daily, a whole number of days in hours, a paused rule as
+  // running, or a rule a server answered without a schedule as scheduled.
+  it("says daily, days, hours, paused and not scheduled", () => {
+    const every = (hours: number) => scheduleWords({ enabled: true, schedule: { ...SCHEDULE, every_hours: hours } });
+    expect(scheduleWords({ enabled: true, schedule: SCHEDULE })).toBe("Runs daily");
+    expect(every(6)).toBe("Runs every 6 hours");
+    expect(every(72)).toBe("Runs every 3 days");
+    expect(every(100)).toBe("Runs every 100 hours");
+    expect(every(48)).toBe("Runs every 2 days");
+    expect(every(720)).toBe("Runs every 30 days");
+    expect(every(1)).toBe("Runs every hour");
+    expect(scheduleWords({ enabled: false, schedule: { ...SCHEDULE, live: false } })).toBe("Runs daily; paused");
     expect(scheduleWords({ enabled: false, schedule: { ...SCHEDULE, every_hours: 6, live: false } })).toBe(
       "Runs every 6 hours; paused",
     );
@@ -621,8 +636,42 @@ describe("a rule's schedule in words", () => {
       expect(scheduled({ schedule })).toBe(false);
     }
     expect(scheduled({ schedule: SCHEDULE })).toBe(true);
-    // The switch schedules daily, and the server takes that interval.
-    expect(DAILY_HOURS).toBe(24);
+  });
+
+  // Fails when the form sends another interval than the one typed, clamps a value out of
+  // range into it, reads a fraction or a sign as a number, or sends an interval with the
+  // schedule off.
+  it("the schedule form sends hours, zero when off and nothing out of range", () => {
+    const sent = (every: string, unit: ScheduleForm["unit"], on = true) => scheduleHours({ on, every, unit });
+    expect(scheduleHours(DAILY_FORM)).toBe(24);
+    expect(sent("6", "hours")).toBe(6);
+    expect(sent("3", "days")).toBe(72);
+    expect(sent("30", "days")).toBe(720);
+    expect(sent("720", "hours")).toBe(720);
+    expect(sent(" 6 ", "hours")).toBe(6);
+    const unread: Array<[string, ScheduleForm["unit"]]> = [
+      ["31", "days"],
+      ["721", "hours"],
+      ["0", "hours"],
+      ["0", "days"],
+      ["", "days"],
+      ["1.5", "days"],
+      ["-1", "hours"],
+    ];
+    for (const [every, unit] of unread) {
+      expect(sent(every, unit), `${every} ${unit}`).toBeNull();
+      expect(sent(every, unit, false), `${every} ${unit}, off`).toBe(0);
+    }
+    expect(scheduleHours({ ...DAILY_FORM, on: false })).toBe(0);
+  });
+
+  // Fails when the page's upper bound and the server's part, so the form refuses an interval
+  // the server stores or sends one it refuses.
+  it("the interval's bound is the server's", async () => {
+    expect(SCHEDULE_RANGE).toBe("Enter 1 hour to 30 days.");
+    const models = await repositoryText("server", "memory/api/models_copy_rules.py");
+    if (models === null) return; // a frontend-only checkout has no server tree
+    expect(models).toContain(`schedule_hours: int | None = Field(default=None, ge=0, le=${SCHEDULE_MAX_HOURS})`);
   });
 
   // Fails when a write that failed is left out of the line, or a zero is printed for it.

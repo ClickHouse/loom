@@ -37,8 +37,11 @@ def http_error(url: str, status: int, headers: dict[str, str] | None = None) -> 
 
 
 class Server:
-    """Knobs: `logging_on`, `advertise_import_op`, `has_import_op`, `ops` (the op names
-    `ops.capabilities` lists), `recording`, `retention_days`, `own`, `owner_email`,
+    """Knobs: `logging_on` (false: the namespace stopped recording after the policy
+    read, so a turn write answers `logging_disabled` and a memory.set_from_messages
+    that declares `imported` answers 422 `logging_disabled`), `advertise_import_op`,
+    `has_import_op`, `ops` (the op names `ops.capabilities` lists), `recording` (the
+    policy's switch), `retention_days`, `own`, `owner_email`,
     `fail_policy`, `grants` (rows) or None to refuse grants.list, `runs` (namespace ->
     session id -> runs), `run_list_answers` (scripted `(status, headers)` before the
     real answer), `run_list_refused` (namespaces answering 403), `ignored_args`,
@@ -232,6 +235,15 @@ class Server:
             raise http_error(url, 503)
         if not self.extraction_on and self.takes_source_class and "source_class" in body:
             detail = {"code": "VALIDATION_FAILED", "reason": "declared_source_class_off"}
+            raise urllib.error.HTTPError(
+                url, 422, "Unprocessable", {}, io.BytesIO(json.dumps({"detail": detail}).encode())
+            )  # type: ignore[arg-type]
+        if (
+            not self.logging_on
+            and self.takes_source_class
+            and body.get("source_class") == "imported"
+        ):
+            detail = {"code": "VALIDATION_FAILED", "reason": "logging_disabled"}
             raise urllib.error.HTTPError(
                 url, 422, "Unprocessable", {}, io.BytesIO(json.dumps({"detail": detail}).encode())
             )  # type: ignore[arg-type]
