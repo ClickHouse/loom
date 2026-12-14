@@ -43,7 +43,8 @@ in the steward's place, the interval, the state, the next review and the problem
 the counts over every item and the fallback steward. `--mine` lists the items you are
 responsible for and `--problems` the ones whose steward has a problem. `list` takes the
 op's other fields as `name=value` after the flags (`state=overdue`, one token a state);
-`loom call stewardship.list --help` lists them.
+`loom call stewardship.list --help` lists them. `fields=<name>` narrows the items and
+goes with `--json`.
 
 `assign` names the steward (`--steward`), the days between reviews (`--every`), or both;
 a flag left out keeps what is stored. A steward is a Loom account with a direct writer
@@ -92,6 +93,7 @@ from loom import cli_fields, cli_output
 from loom.cli_apply import APPLY_HINT, add_apply_flags
 from loom.cli_curator import _WAITING_STATES, _line, _plural, _session, _session_options
 from loom.cli_proposals import _age
+from loom.cli_reports import _given, _scope, _table
 from loom.cli_skill import _text
 from loom.errors import PreconditionFailed
 
@@ -248,6 +250,9 @@ def _target_error(args: argparse.Namespace) -> str:
 def _usage_error(args: argparse.Namespace) -> str:
     """Why a command cannot be sent as given; "" when it can."""
     if args.action == "list":
+        # The lines print fields the server leaves out of a narrowed item.
+        if args.token_fields.get("fields") and not args.json:
+            return "fields narrows the items of the JSON answer: add --json"
         return ""
     if why := _target_error(args):
         return why
@@ -371,11 +376,7 @@ def render_list(answer: Mapping[str, Any], namespace: str, *, filtered: bool) ->
     the counts, the fallback steward and a line when more match than were listed."""
     rows = [_row(item) for item in answer.get("items") or [] if isinstance(item, Mapping)]
     if rows:
-        widths = [max(map(len, column)) for column in zip(*rows, strict=True)]
-        lines = [
-            "  ".join(cell.ljust(width) for cell, width in zip(row, widths, strict=True)).rstrip()
-            for row in rows
-        ]
+        lines = _table(rows)
     elif filtered:
         lines = ["No item matches the filters."]
     else:
@@ -562,12 +563,8 @@ def _refuse(args: argparse.Namespace, *lines: str) -> int:
 
 
 async def _list(args: argparse.Namespace, agent: Any) -> int:
-    flags: dict[str, Any] = {"namespace": args.namespace}
-    given = {"org": args.org, "mine": args.mine, "problems_only": args.problems}
-    flags.update({name: value for name, value in given.items() if value})
-    if args.limit is not None:
-        flags["limit"] = args.limit
-    body = cli_fields.with_flags(flags, args.token_fields)
+    flags = {**_scope(args), "mine": args.mine, "problems_only": args.problems, "limit": args.limit}
+    body = cli_fields.with_flags(_given(flags), args.token_fields)
     answer: dict[str, Any] = await agent.call(LIST_OP, body)
     filtered = any(body.get(name) for name in _FILTERS)
     text = render_list(answer, args.namespace, filtered=filtered)

@@ -384,7 +384,12 @@ def test_list_flags_and_tokens_build_the_body(
         assert (
             err == f"loom stewardship list: {name} is set by a flag and by a field; give it once\n"
         )
+    # `fields` leaves out of each item what a line prints, so it goes with --json.
+    code, out, err = _run(capsys, "list", "fields=state")
+    assert (code, out) == (2, "") and err.endswith("add --json\n")
     assert len(server.calls) == 2
+    code, _, _ = _run(capsys, "list", "fields=state", "--json")
+    assert code == 0 and server.calls[-1] == (LIST, {**CLI, "fields": ["state"]})
     # With no --org the token names the org, as on `loom call`.
     assert cli.main(["stewardship", "list", "--namespace", "team", "org=acme"]) == 0
     capsys.readouterr()
@@ -392,7 +397,7 @@ def test_list_flags_and_tokens_build_the_body(
     assert "has no field 'bogus'" in _usage(capsys, "list", "bogus=1")
     # Only `list` takes the op's fields: a token after another action is a mistake.
     assert "unrecognized arguments: state=due" in _usage(capsys, "show", *MEMORY, "state=due")
-    assert len(server.calls) == 3
+    assert len(server.calls) == 4
 
 
 def test_list_says_when_it_is_cut_and_when_nothing_matches(
@@ -719,8 +724,8 @@ def test_assign_without_apply_prints_the_change(
         APPLY_HINT,
         "",
     ]
-    # The steward reads as the operation stores what `--apply` sends: without the spaces
-    # around it, and nobody when nothing is left.
+    # The new steward is printed without the spaces around it, and nobody when nothing
+    # is left; the operation drops them too.
     for typed, stored in ((" bo@example.com ", "bo@example.com"), ("  ", "nobody")):
         code, out, _ = _run(capsys, "assign", *MEMORY, "--steward", typed)
         assert code == 0 and out.split("\n")[1] == f"  steward      ana@example.com -> {stored}"
