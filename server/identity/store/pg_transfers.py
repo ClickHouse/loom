@@ -32,8 +32,8 @@ _KEPT_PAST_EXPIRY = timedelta(days=30)  # not a setting: the ledger's TTL
 _GET = "SELECT id, token, payload FROM loom.jobs WHERE org = $1 AND kind = $2 AND id = $3"
 # The newest first, deleted ones left out, each without its map and result.
 _RECENT = (
-    'SELECT id, token, payload || \'{"map_yaml": "", "result": ""}\'::jsonb AS payload '
-    "FROM loom.jobs WHERE org = $1 AND kind = $2 AND state <> 'cancelled' "
+    "SELECT id, token, payload || jsonb_build_object('map_yaml', '', 'result', '') "
+    "AS payload FROM loom.jobs WHERE org = $1 AND kind = $2 AND state <> 'cancelled' "
     "ORDER BY created_at DESC LIMIT $3"
 )
 # A transfer no run holds failed (a stored bundle, a receiving upload): a running one is

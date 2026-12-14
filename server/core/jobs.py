@@ -531,14 +531,17 @@ async def renewed(job: Job, lease_s: float) -> AsyncIterator[Held]:
         renewer.cancel()
 
 
+def _left(held: Held, lease_s: float) -> float:
+    """How long until the run is given up: half a lease after its last renewal, well before
+    another claim can take the job."""
+    return held.job.deadline - lease_s / 2 - time.monotonic()
+
+
 async def _keep(held: Held, lease_s: float, body: asyncio.Task[Any] | None) -> None:
     pause = lease_s / 6
     while not held.stopped:
-        # Given up half a lease after the last renewal, well before another claim can take
-        # the job.
-        cutoff = held.job.deadline - lease_s / 2
-        await asyncio.sleep(max(0.0, min(pause, cutoff - time.monotonic())))
-        left = cutoff - time.monotonic()
+        await asyncio.sleep(max(0.0, min(pause, _left(held, lease_s))))
+        left = _left(held, lease_s)  # read again: the run may have renewed the job itself
         if held.stopped or left <= 0:
             break
         try:

@@ -213,6 +213,25 @@ async def test_a_run_past_half_its_lease_is_given_up_without_waiting_out_a_pause
     assert time.monotonic() - started < 5
 
 
+async def test_a_renewal_the_run_made_itself_keeps_it_going_through_an_outage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A part's send renews the job too (`instance_jobs._JobRun.put_part`): the run is given
+    up half a lease after that renewal, not after the last one the renewer made."""
+
+    async def renew(job: jobs.Job, lease_s: float, **_: Any) -> jobs.Job:
+        raise pg.PostgresUnavailableError("down")
+
+    monkeypatch.setattr(jobs, "renew", renew)
+    lease_s = 12
+    # Half a lease passes 0.5 s from now: the renewer sleeps until then.
+    async with jobs.renewed(_job(time.monotonic() + lease_s / 2 + 0.5), lease_s) as held:
+        await asyncio.sleep(0.1)
+        held.job = _job(time.monotonic() + lease_s)  # the send's renewal
+        await asyncio.sleep(0.6)
+    assert not held.lost
+
+
 async def test_a_run_that_stopped_renewing_is_not_cancelled_once_its_job_ended(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

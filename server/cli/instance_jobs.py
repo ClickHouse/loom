@@ -163,8 +163,8 @@ async def _run_jobs() -> int:
         try:
             async with jobs.renewed(job, _LEASE_S) as held:
                 ran = await _settle(pg_transfers.row_of(job), _JobRun(held))
-        except jobs.JobLost:  # a delete or an erasure took it: it ran as far as it got
-            log.info("instance transfer %s was taken from its run", job.id)
+        except jobs.JobLost:  # it ran as far as it got
+            log.info("instance transfer %s lost its claim (taken, or its renewals failed)", job.id)
             return 1
         if ran:
             return 1
@@ -249,10 +249,11 @@ class _JobRun:
         try:
             await pg_transfers.finish(self.held, ended, retry_after_s=wait)
         except jobs.JobLost:
-            # Deleted meanwhile: parts this run stored after the delete dropped them go now.
-            # An erasure drops them itself, and a run that claimed it since owns them.
+            # Deleted meanwhile: drop the parts again, as this run may have stored one since
+            # the delete dropped them. An erasure drops them itself, and a run that claimed
+            # the job since owns them.
             current = await pg_transfers.get(row["id"])
-            if (current is None or current["status"] == "deleted") and row["kind"] in BUNDLES:
+            if current is not None and current["status"] == "deleted" and row["kind"] in BUNDLES:
                 await store.drop_parts(row["id"])
             return
         if changes.get("status") == "failed" and row["kind"] in BUNDLES:

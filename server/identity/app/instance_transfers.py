@@ -304,9 +304,8 @@ async def handle_put_part(inp: BundlePutPartInput) -> Transfer:
         if inp.seq != 0:
             raise ValidationError("a new upload starts at part 0")
         await require_rollout()
-        # First: the parts of an upload are found through its row. A job falls due for the
-        # idle check an hour after its last part, and until its first is counted, an hour
-        # from now.
+        # First: the parts of an upload are found through its row. A new upload's job is due
+        # for the idle check an hour from now; each part counted moves that an hour on.
         idle_s = store.UPLOAD_IDLE.total_seconds()
         row = await _queue(_new_row("upload", "receiving", actor), delay_s=idle_s)
     else:
@@ -333,9 +332,8 @@ async def handle_put_part(inp: BundlePutPartInput) -> Transfer:
             raise PreconditionFailedError(f"transfer {row['id']}: {error}; upload it again")
     await store.put_part(row["id"], inp.seq, data, row["expires_at"])
     if pg_transfers.is_job(row):
-        if added := await pg_transfers.add_part(
-            row["id"], inp.seq, last=inp.last, sha256=inp.sha256
-        ):
+        added = await pg_transfers.add_part(row["id"], inp.seq, last=inp.last, sha256=inp.sha256)
+        if added is not None:
             return transfer(added)
         current = await _ended_upload(row["id"], await read(row["id"]))
         if current["status"] == "receiving":  # the idle check took it since the read

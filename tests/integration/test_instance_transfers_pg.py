@@ -5,7 +5,8 @@ under its token, a run whose token was taken writes nothing more, the handlers s
 ledger transfer and a job side by side, an org's erasure fences a job, waits out its run
 and deletes it, and the sweep keeps a job as long as the ledger's TTL keeps a row
 (server/identity/store/pg_transfers.py, server/cli/instance_jobs.py,
-`drop_instance_transfers` in server/erasure/store/steps_ledgers.py)."""
+`drop_instance_transfers` in server/erasure/store/steps_ledgers.py). An export's round trip
+through jobs on a real ClickHouse is in test_instance_transfers_ch.py."""
 
 from __future__ import annotations
 
