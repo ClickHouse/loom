@@ -884,8 +884,9 @@ is refused at commit and reached again on peers read anew, whatever the gap:
 - a row that cannot be a peer is ruled out: another memory type, the writer's own key
   (rechecked under its head lock), the key a `memory.move` renames, a row not live or
   not active (a delete or a retirement of a memory the verdict did not read), a row
-  with no search document (a `sensitivity='high'` relabel or a redaction: the peer read
-  reads `loom.memory_embeddings`), a row whose scope key is not the write's (for
+  with no search document (a `sensitivity='high'` row is never a peer and a redacted one
+  holds no value, though the peer read can return either until the retirement of the
+  key's older vector is published), a row whose scope key is not the write's (for
   `memory.bulk_set`, the entry's), a row outside the writer's scope (`_writer_scope`)
   and not pinned, and a vector farther than the check reaches;
 - vectors are measured on this process's copy of the vectors it committed, and only a

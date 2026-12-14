@@ -8925,11 +8925,11 @@ async def test_an_absorb_waits_for_every_gap_revision_of_a_key_it_measures(
 async def test_a_gap_revision_with_no_search_document_is_never_a_peer(
     monkeypatch: pytest.MonkeyPatch, hidden: dict[str, object]
 ) -> None:
-    """A gap revision that relabels its key 'high' or redacts it has no search document,
-    so a fresh check never reads it as a peer: the gap checks clear it inside the
-    transaction, and an absorb neither measures it on the key's vector from before the
-    gap, still in ClickHouse until its retirement is published, nor adds its value to
-    the peers."""
+    """A gap revision that relabels its key 'high' or redacts it is never a peer (a
+    'high' row's value never reaches the LLM, a redacted one holds none), though the
+    key's vector from before the gap stays in ClickHouse until its retirement is
+    published: the gap checks clear it inside the transaction, and an absorb neither
+    measures it on that vector nor adds its value to the peers."""
     near = _gap_peer("near", version=2, seq=12, **hidden)
     _gap_publication(monkeypatch, [near], set(), lands_on_help=None, vector=lambda: [1.0, 0.0])
 
