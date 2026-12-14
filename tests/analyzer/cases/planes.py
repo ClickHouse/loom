@@ -2180,10 +2180,10 @@ async def _report_corrections(ch: RecordingCH, c: dict[str, Any]) -> None:
 
 
 async def _legal_holds(ch: RecordingCH, c: dict[str, Any]) -> None:
-    """Every statement of `server.knowledge.store.legal_holds`: a namespace's active holds,
-    their count and the namespaces holding one, a page of holds (named namespaces, then
-    every namespace the org-wide view reads), one hold and the highest number, the holds an
-    erasure marks; the head reads coverage makes (in memory and for a stored page), the
+    """Every statement of `server.knowledge.store.legal_holds`: a namespace's active holds
+    (and those of several namespaces), their count and the namespaces holding one, a page
+    of holds (named namespaces, then every namespace the org-wide view reads), one hold
+    and the highest number, the holds an erasure marks; the head reads coverage makes (in memory and for a stored page), the
     let-go set of a release, a hold's documents, the held documents per source tag and the
     namespace's own retention."""
     from server.knowledge.store import legal_holds as store
@@ -2191,6 +2191,7 @@ async def _legal_holds(ch: RecordingCH, c: dict[str, Any]) -> None:
     other = "n2"
     pairs = [(NS, 7), (other, 9)]
     await store.active_rows(ORG, NS, ch=ch)
+    await store.active_rows_in(ORG, [NS, other], ch=ch)
     await store.active_count(ORG, NS, ch=ch)
     await store.active_namespaces(ORG, None, ch=ch)
     await store.active_namespaces(ORG, [NS, other], ch=ch)

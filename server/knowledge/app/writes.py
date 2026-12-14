@@ -341,22 +341,6 @@ def _require_source_tags_kept(
         )
 
 
-async def _require_held_tags_kept(
-    org: str, namespace: str, writes: Mapping[str, tuple[DocumentRow | None, list[str]]]
-) -> None:
-    """Refuse a write that drops a `source:*` tag of a document under legal hold: a hold
-    on a source covers the documents carrying its tag, so dropping it would let the
-    document go. Adding a tag is never refused; a write that keeps every source tag of
-    its prior row (live or deleted) reads nothing."""
-    dropping = [
-        uri
-        for uri, (prior, tags) in writes.items()
-        if prior is not None and source_tags(prior.tags) - source_tags(tags)
-    ]
-    if dropping:
-        await legal_holds.assert_not_held(org, namespace, dropping, verb="retag")
-
-
 def _require_source_metadata_kept(
     prior: DocumentRow | None, writer: str, author_actor: str, metadata: dict[str, Any]
 ) -> None:
@@ -802,7 +786,9 @@ async def prepare_text(
     fresh_sha = _fresh_sha(body)
     plan = _plan(prior, body, stamp, fresh_sha)
     # Before the claim, so a refused write spends no embedding; again under it.
-    await _require_held_tags_kept(body.org, body.namespace, {body.source_uri: (prior, body.tags)})
+    await legal_holds.assert_tags_kept(
+        body.org, body.namespace, {body.source_uri: (prior, body.tags)}
+    )
     if settled := _settle_text(body, prior, stamp, fresh_sha):
         return settled
     if verdict == "draft":
@@ -955,7 +941,7 @@ async def commit_text(
     org, ns, uri = body.org, body.namespace, body.source_uri
     heads = await source_claims.heads_under_claim(org, ns, {uri: p.prior})
     head = heads.rows[uri]
-    await _require_held_tags_kept(org, ns, {uri: (head, body.tags)})  # a hold placed since
+    await legal_holds.assert_tags_kept(org, ns, {uri: (head, body.tags)})  # a hold placed since
     over = documents_repo.version_of(head)
     if read_version is not None and over != read_version:
         raise HeadMoved(uri)
@@ -1791,7 +1777,9 @@ async def _edit_under_claim(
     if shown is not None:
         edited |= shown.fields
         changed = changed or bool(shown.fields) or shown.flags is not None
-    await _require_held_tags_kept(org, ns, {uri: (live, edited["tags"])})  # a hold placed since
+    await legal_holds.assert_tags_kept(
+        org, ns, {uri: (live, edited["tags"])}
+    )  # a hold placed since
     settled = write_outcome.settle(
         input.expected_revision,
         write_outcome.live_of(live),
@@ -2022,7 +2010,7 @@ async def handle_knowledge_update_metadata(
         raise _not_found(input)
     _refuse_ingested_reindex(input, existing)
     edited, changed = _edits(input, existing)
-    await _require_held_tags_kept(
+    await legal_holds.assert_tags_kept(
         input.org, input.namespace, {input.source_uri: (existing, edited["tags"])}
     )
     links = await link_targets.resolve(
@@ -2566,7 +2554,7 @@ async def _store_bulk_under_claim(
     heads = await source_claims.heads_under_claim(
         org, ns, {e.source_uri: b.priors.get(e.source_uri) for e in every}
     )
-    await _require_held_tags_kept(  # a hold placed since the check before the claims
+    await legal_holds.assert_tags_kept(  # a hold placed since the check before the claims
         org, ns, {e.source_uri: (heads.rows[e.source_uri], e.tags) for e in every}
     )
     judged = await _judged(b.input, every, heads.rows, b.stamp["actor"], b.links)
@@ -2719,7 +2707,7 @@ async def handle_knowledge_bulk_add(
     judged = await _judged(input, input.entries, priors, stamp["actor"], links)
     kept = [e for e in input.entries if e.source_uri not in judged.refused]
     plans = _bulk_plans(input, kept, priors, stamp)
-    await _require_held_tags_kept(
+    await legal_holds.assert_tags_kept(
         org, ns, {e.source_uri: (priors.get(e.source_uri), e.tags) for e in kept}
     )
     outcomes, admission = await _kept_back(

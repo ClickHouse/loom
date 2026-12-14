@@ -80,9 +80,10 @@ from server.knowledge.domain.legal_holds import (
     unreadable_message,
     would_run_sha256,
 )
-from server.knowledge.domain.sources import served, shown, source_tag
+from server.knowledge.domain.sources import served, shown, source_tag, source_tags
 from server.knowledge.store import legal_holds as store
 from server.knowledge.store import sources as sources_store
+from server.knowledge.store.documents import DocumentRow
 from server.memory.app.provenance import writer_actor
 from server.observability import degradations
 from server.operations.base import Role
@@ -114,6 +115,7 @@ _HOLD_LIMIT = (
     "targets to an existing hold."
 )
 _LEASE_BUSY = "another change to this namespace's legal holds is running; retry"
+_DIRECTORY_BUSY = "the namespace's settings are being changed; retry"
 _STALE = (
     "What this change lets run changed since the preview. Review the new counts and confirm again."
 )
@@ -155,6 +157,12 @@ async def _active_holds(org: str, namespace: str) -> list[Hold]:
             rows = await store.active_rows(org, namespace)
     except Exception as e:  # an unread hold state means every document is held
         raise HoldsUnreadable(type(e).__name__) from e
+    return _holds_of(rows)
+
+
+def _holds_of(rows: Sequence[Mapping[str, Any]]) -> list[Hold]:
+    """One namespace's active hold rows, parsed. HoldsUnreadable on more active holds
+    than this build takes, or a row it cannot parse."""
     if len(rows) > MAX_ACTIVE_HOLDS:
         raise HoldsUnreadable("more active holds than this build takes")
     return [hold_from_row(r) for r in rows]
@@ -212,10 +220,12 @@ async def assert_not_held(
     for `caller_is_admin` asks the caller's role only when something is held."""
     message = unreadable_message(verb)  # a verb no caller words fails before any read
     uris = list(dict.fromkeys(uris))
+    if not uris:
+        return
     try:
         holds = await _active_holds(org, namespace)
         held = held_set_of(holds)
-        if held.empty() or not uris:
+        if held.empty():
             return
         presence = await _presence(org, namespace, uris) if held.has_sources() else {}
     except HoldsUnreadable as e:
@@ -231,6 +241,26 @@ async def assert_not_held(
     if admin and len(uris) == 1 and not presence:
         presence = await _titles(org, namespace, uris)
     raise _refusal(verb, uris, hits, {h.hold_no: h for h in holds}, presence, admin=admin)
+
+
+async def assert_tags_kept(
+    org: str,
+    namespace: str,
+    writes: Mapping[str, tuple[DocumentRow | None, Sequence[str]]],
+    *,
+    caller_is_admin: bool | None = None,
+) -> None:
+    """Refuse a write (address -> its prior row, live or deleted, and the tags it writes)
+    that drops a `source:*` tag of a held document: a hold on a source covers the
+    documents carrying its tag, so dropping the tag would let the document go
+    (`assert_not_held` with `retag`). Adding a tag is never refused, and a write that
+    keeps every source tag of its prior row reads nothing."""
+    dropping = [
+        uri
+        for uri, (prior, tags) in writes.items()
+        if prior is not None and source_tags(prior.tags) - source_tags(list(tags))
+    ]
+    await assert_not_held(org, namespace, dropping, verb="retag", caller_is_admin=caller_is_admin)
 
 
 async def _titles(org: str, namespace: str, uris: Sequence[str]) -> store.Presence:
@@ -279,8 +309,10 @@ def _refusal_message(
     if m > 1 and admin:
         labels = ", ".join(hold_label(x) for x in sorted({x for u in held for x in hits[u]}))
         keep = " Keep their source tags in the write." if verb == "retag" else ""
+        are = "is" if n == 1 else "are"
         return (
-            f"{n} of these {m} documents are on legal hold ({labels}), so nothing was {done}.{keep}"
+            f"{n} of these {m} documents {are} on legal hold ({labels}), so nothing was "
+            f"{done}.{keep}"
         )
     if m > 1:
         if verb == "retag":
@@ -489,7 +521,7 @@ async def _directory_row(org: str, namespace: str) -> AsyncIterator[None]:
         async with account_change(org, namespace):
             yield
     except GrantBusyError:
-        raise OverloadedError(_LEASE_BUSY, retry_after_s=2) from None
+        raise OverloadedError(_DIRECTORY_BUSY, retry_after_s=2) from None
 
 
 # ============================================================
@@ -1072,19 +1104,36 @@ def release_audit_subject(input: KnowledgeLegalHoldReleaseInput, response: Any) 
 
 
 async def admin_held_sets(org: str, namespaces: Iterable[str]) -> dict[str, HeldSet]:
-    """The held set of each namespace of `namespaces` the caller administers. One whose
-    holds could not be read is left out, logged and noted in `degraded`: a read never
-    fails on holds."""
+    """The held set of each namespace of `namespaces` the caller administers, from one
+    read of their active holds. A namespace whose holds could not be read (all of them
+    when the read fails) is left out, logged and noted in `degraded`: a read never fails
+    on holds."""
     names = list(dict.fromkeys(namespaces))
     admin = await asyncio.gather(*(authz.row_reach(org, ns, Role.ADMIN) for ns in names))
+    mine = [n for n, ok in zip(names, admin, strict=True) if ok]
+    if not mine:
+        return {}
+    try:
+        with sequential_reads():
+            rows = await store.active_rows_in(org, mine)
+    except Exception as e:  # noqa: BLE001 — a read never fails on holds
+        _hold_fields_unread(", ".join(mine), type(e).__name__)
+        return {}
+    by_ns: dict[str, list[dict[str, Any]]] = {ns: [] for ns in mine}
+    for r in rows:
+        by_ns[str(r["namespace"])].append(r)
     out: dict[str, HeldSet] = {}
-    for ns in (n for n, ok in zip(names, admin, strict=True) if ok):
+    for ns, ns_rows in by_ns.items():
         try:
-            out[ns] = await held_set(org, ns)
+            out[ns] = held_set_of(_holds_of(ns_rows))
         except HoldsUnreadable as e:
-            log.warning("legal holds of %s unread; the read answers no hold fields: %s", ns, e)
-            degradations.partial("knowledge", "hold_fields_unread")
+            _hold_fields_unread(ns, e)
     return out
+
+
+def _hold_fields_unread(namespaces: str, why: object) -> None:
+    log.warning("legal holds of %s unread; the read answers no hold fields: %s", namespaces, why)
+    degradations.partial("knowledge", "hold_fields_unread")
 
 
 def document_hold_fields(

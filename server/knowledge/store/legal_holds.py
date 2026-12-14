@@ -51,6 +51,24 @@ async def active_rows(
     )
 
 
+async def active_rows_in(
+    org: str, namespaces: Sequence[str], *, ch: _CHClient | None = None
+) -> list[dict[str, Any]]:
+    """The active holds of each of `namespaces`, each one more than it may hold so the
+    app sees too many."""
+    return await _ch(ch).query_all(
+        f"SELECT {COLS} FROM {TABLE} FINAL WHERE org = {{org:String}} "
+        "AND namespace IN {ns:Array(String)} AND state = 'active' "
+        "LIMIT {lim:UInt32} BY namespace LIMIT {total:UInt32}",
+        params={
+            "org": org,
+            "ns": list(namespaces),
+            "lim": MAX_ACTIVE_HOLDS + 1,
+            "total": (MAX_ACTIVE_HOLDS + 1) * len(namespaces),
+        },
+    )
+
+
 async def active_count(org: str, namespace: str, *, ch: _CHClient | None = None) -> int:
     row = await _ch(ch).query_one(
         f"SELECT count() AS n FROM {TABLE} FINAL WHERE org = {{org:String}} "

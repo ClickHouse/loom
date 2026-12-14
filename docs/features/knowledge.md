@@ -4440,9 +4440,10 @@ document:
   `knowledge.source.exclude` answer 423 `LEGAL_HOLD`. A bulk delete or a move with any
   held document writes nothing, and `detail.held` names every held address of the call,
   so the caller can leave them out and send the rest again.
-- `knowledge.add`, `knowledge.upsert`, `knowledge.bulk_add` and
-  `knowledge.update_metadata` answer 423 when they would drop the document's
-  `source:<name>` tag, which the hold covers it by. Keep the tag in the write.
+- `knowledge.add`, `knowledge.upsert`, `knowledge.bulk_add`,
+  `knowledge.update_metadata` and `knowledge.ingest` answer 423 when they would drop the
+  document's `source:<name>` tag, which the hold covers it by. Keep the tag in the write.
+  An ingest job whose publish would drop it fails with `error_code` `legal_hold`.
 - A sync leaves a held document that is gone from its source as it is, and a removed
   source's retirement skips held documents.
 - An interrupted `knowledge.restore` of a held document stays restored.
@@ -4530,6 +4531,7 @@ last change, an upload's for 7 days after it expires. A failed job names why in
 | `too_large`             | the original is over the extractor's `max_bytes`, or it cut more chunks than `LOOM_KNOWLEDGE_INGEST_MAX_CHUNKS`                         |
 | `revision_conflict`     | the live revision is not `expected_revision`, or a later write of the source landed after this ingest began to publish                  |
 | `checks_required`       | a [required regression suite](regression-suites.md#a-document) holds the text; `error_message` names the hash to record results for     |
+| `legal_hold`            | the publish would drop a `source:<name>` tag of a [held document](#documents-under-legal-hold); keep the tag                            |
 | `original_gone`         | the upload's bytes are no longer stored                                                                                                 |
 | `retries_exhausted`     | the extractor, a provider or a store failed `LOOM_KNOWLEDGE_INGEST_MAX_ATTEMPTS` times (`retrying` before)                              |
 | `invalid_artifact`      | the extractor answered with an artifact that breaks the contract                                                                        |

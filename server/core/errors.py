@@ -907,8 +907,8 @@ class ErasureRunningError(LoomServerError):
 class LegalHoldError(LoomServerError):
     """423 — a legal hold preserves a document the call would delete, move or strip of its
     source:* tags (knowledge.delete, knowledge.bulk_delete, knowledge.move,
-    knowledge.source.exclude, knowledge.add/upsert/bulk_add/update_metadata). Nothing was
-    written, for any document of the call. A call over several documents names every
+    knowledge.source.exclude, knowledge.add/upsert/bulk_add/update_metadata/ingest).
+    Nothing was written, for any document of the call. A call over several documents names every
     held one (`held`, `held_count`); a namespace admin's answer also names the holds
     (`hold_ids`), anyone else's none. Leave the documents out and call again; a namespace
     admin releases a hold when its matter closes."""

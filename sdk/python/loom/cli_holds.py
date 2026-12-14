@@ -4,7 +4,7 @@
   loom holds update H-7 --namespace eng [--add-source N]... [--remove-source N]... [--add-document ADDRESS]... [--remove-document ADDRESS]... [--reason "..."] [--dry-run] [--confirm H-7 --preview-sha256 H]
   loom holds release H-7 --namespace eng [--dry-run] [--confirm H-7 --preview-sha256 H]
   loom holds show H-7 --namespace eng [--documents] [--limit N] [--cursor C]
-  loom holds list --namespace eng [--all-namespaces] [--include-released]
+  loom holds list --namespace eng [--all-namespaces] [--include-released] [--limit N] [--cursor C]
 
 A legal hold keeps a source's documents, or named documents, from being deleted or moved
 until a namespace admin releases it. Releasing it, or removing a target, lets deletions and
@@ -216,6 +216,8 @@ def add_parser(sub: Any) -> None:
         help="every namespace of the org (org admins)",
     )
     _flag(listing, "--include-released", switch=True, help="list released holds too")
+    _flag(listing, "--limit", type=int, metavar="N", default=50, help="holds per page (1-200)")
+    _flag(listing, "--cursor", metavar="C", help="the next page, as the last one printed it")
 
 
 # ---------------------------------------------------------------- rendering
@@ -233,21 +235,33 @@ def apply_command(args: argparse.Namespace, would_run: Mapping[str, Any] | None 
     """The command that applies a dry run: the arguments as given, in the order given,
     without --dry-run (and without a confirm or hash sent with it); with
     `--confirm H-N --preview-sha256 <hash>` when the preview lets something run."""
-    words = ["loom", "holds", args.holds_cmd]
-    if getattr(args, "hold_id", None):
-        words.append(_quoted(args.hold_id))
-    for flag, value in getattr(args, "given", None) or []:
-        if flag in ("--dry-run", "--confirm", "--preview-sha256"):
-            continue
-        words.append(flag if value is None else f"{flag} {_quoted(value)}")
-    for flag in ("org", "server", "profile"):
-        if value := getattr(args, flag, None):
-            words.append(f"--{flag} {_quoted(value)}")
+    words = _typed(args, leave_out=("--dry-run", "--confirm", "--preview-sha256"))
     digest = str((would_run or {}).get("preview_sha256") or "")
     if digest:
         label = hold_label(args)
         words.append(f"--confirm {label} --preview-sha256 {digest}")
     return " ".join(words)
+
+
+def _next_page(args: argparse.Namespace, cursor: object) -> str:
+    """The command that prints the next page: the arguments as given, with `cursor`."""
+    words = _typed(args, leave_out=("--cursor",))
+    return " ".join([*words, f"--cursor {_quoted(str(cursor))}"])
+
+
+def _typed(args: argparse.Namespace, *, leave_out: Sequence[str]) -> list[str]:
+    """The command as typed, in the order typed, without the flags of `leave_out`."""
+    words = ["loom", "holds", args.holds_cmd]
+    if getattr(args, "hold_id", None):
+        words.append(_quoted(args.hold_id))
+    for flag, value in getattr(args, "given", None) or []:
+        if flag in leave_out:
+            continue
+        words.append(flag if value is None else f"{flag} {_quoted(value)}")
+    for flag in ("org", "server", "profile"):
+        if value := getattr(args, flag, None):
+            words.append(f"--{flag} {_quoted(value)}")
+    return words
 
 
 def hold_label(args: argparse.Namespace) -> str:
@@ -476,16 +490,16 @@ def _body(args: argparse.Namespace) -> dict[str, Any]:
             "dry_run": args.dry_run,
         }
     if cmd == "list":
-        return {
-            "namespaces": ["*"] if args.all_namespaces else [],
-            "include_released": args.include_released,
-        }
+        return _paged(
+            args,
+            {
+                "namespaces": ["*"] if args.all_namespaces else [],
+                "include_released": args.include_released,
+            },
+        )
     body: dict[str, Any] = {"hold_id": args.hold_id}
     if cmd == "show":
-        body.update(documents=args.documents, limit=args.limit)
-        if args.cursor:
-            body["cursor"] = args.cursor
-        return body
+        return _paged(args, {**body, "documents": args.documents})
     if cmd == "update":
         body.update(
             add_targets=_targets(args.add_source, args.add_document),
@@ -496,6 +510,13 @@ def _body(args: argparse.Namespace) -> dict[str, Any]:
     body["dry_run"] = args.dry_run
     if args.confirm:
         body.update(confirm=args.confirm, preview_sha256=args.preview_sha256)
+    return body
+
+
+def _paged(args: argparse.Namespace, body: dict[str, Any]) -> dict[str, Any]:
+    body["limit"] = args.limit
+    if args.cursor:
+        body["cursor"] = args.cursor
     return body
 
 
@@ -523,8 +544,8 @@ def _render(args: argparse.Namespace, answer: Mapping[str, Any]) -> list[str]:
     if cmd == "list":
         holds = [h for h in answer.get("holds") or [] if isinstance(h, Mapping)]
         lines = [list_line(h) for h in holds] or ["No legal holds."]
-        if answer.get("next_cursor"):
-            lines.append("More holds than one page; narrow the list with --namespace.")
+        if cursor := answer.get("next_cursor"):
+            lines.append(f"More: {_next_page(args, cursor)}")
         if args.all_namespaces and answer.get("partial"):
             lines.append(_PARTIAL)
         return lines
@@ -539,10 +560,7 @@ def _render(args: argparse.Namespace, answer: Mapping[str, Any]) -> list[str]:
         docs = [d for d in answer.get("documents") or [] if isinstance(d, Mapping)]
         lines += [document_line(d) for d in docs]
         if cursor := answer.get("next_cursor"):
-            lines.append(
-                f"More: loom holds show {hold_label(args)} --namespace "
-                f"{_quoted(args.namespace)} --documents --cursor {cursor}"
-            )
+            lines.append(f"More: {_next_page(args, cursor)}")
         return lines
     if cmd == "place":
         if args.dry_run:

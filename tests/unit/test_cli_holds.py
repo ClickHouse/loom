@@ -244,6 +244,24 @@ def test_list_every_namespace_says_when_some_were_left_out(
     assert wire.calls[0][1]["namespaces"] == ["*"]
 
 
+def test_list_pages_by_cursor_and_prints_the_next_page(
+    wired: Any, capsys: pytest.CaptureFixture[str]
+) -> None:
+    page = {"holds": [HOLD], "next_cursor": "abc=", "placement": "not_in_release"}
+    wire = wired((200, page), (200, {**page, "next_cursor": None}))
+    code, out, _ = _run(
+        capsys, "list", "--namespace", "legal", "--include-released", "--limit", "1"
+    )
+    assert code == 0
+    more = "loom holds list --namespace legal --include-released --limit 1 --cursor abc="
+    assert out.splitlines()[-1] == f"More: {more}"
+    assert wire.calls[0][1]["limit"] == 1 and "cursor" not in wire.calls[0][1]
+    code, out, _ = _run(capsys, *shlex.split(more)[2:])
+    assert code == 0 and "More:" not in out
+    sent = wire.calls[1][1]
+    assert (sent["cursor"], sent["limit"], sent["include_released"]) == ("abc=", 1, True)
+
+
 def test_apply_command_keeps_the_typed_order_and_quotes() -> None:
     args = argparse.Namespace(
         holds_cmd="update",

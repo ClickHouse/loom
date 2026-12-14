@@ -62,6 +62,28 @@ def test_unread_holds_leave_the_fields_out(held: HoldsWorld) -> None:
     assert all(r.on_hold is None for r in rows)
 
 
+def _other(uri: str, *tags: str) -> Any:
+    return SimpleNamespace(
+        namespace="other", source_uri=uri, tags=list(tags), on_hold=None, hold_ids=None
+    )
+
+
+def test_a_page_of_several_namespaces_reads_their_holds_at_once(held: HoldsWorld) -> None:
+    held.seed(3, ("source", "a"), ns="other")
+    rows = [*_rows(), _other("docs://o/1", "source:a")]
+    asyncio.run(legal_holds.fill_document_rows(ORG, rows))
+    assert held.active_reads == [[NS, "other"]]
+    assert (rows[0].hold_ids, rows[-1].hold_ids) == (["H-7"], ["H-3"])
+
+
+def test_a_namespace_past_the_hold_limit_leaves_only_its_fields_out(held: HoldsWorld) -> None:
+    for n in range(10, 211):
+        held.seed(n, ("document", f"docs://x/{n}"), ns="other")
+    rows = [*_rows(), _other("docs://o/1")]
+    asyncio.run(legal_holds.fill_document_rows(ORG, rows))
+    assert rows[0].on_hold is True and rows[-1].on_hold is None
+
+
 def test_a_source_reads_its_holds_and_documents(
     held: HoldsWorld, monkeypatch: pytest.MonkeyPatch
 ) -> None:

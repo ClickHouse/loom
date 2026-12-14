@@ -50,8 +50,10 @@ preserves what the address holds when it is placed, and the text of a rewrite ma
 the hold is already gone.
 
 A write that would drop a held document's `source:<name>` tag (`knowledge.add`,
-`knowledge.upsert`, `knowledge.bulk_add`, `knowledge.update_metadata`) is refused like a
-delete, since the hold would stop covering it.
+`knowledge.upsert`, `knowledge.bulk_add`, `knowledge.update_metadata`, `knowledge.ingest`)
+is refused like a delete, since the hold would stop covering it. Each checks before it
+claims the source and again under the claim. An ingest job whose publish would drop the
+tag fails with `error_code` `legal_hold`, worded for any reader of the job's status.
 
 ## Three layers
 
@@ -163,7 +165,7 @@ store's own copies) before an org is deleted.
 - `server/knowledge/store/legal_holds.py`: every statement on `loom.legal_holds` and the
   coverage reads.
 - `server/knowledge/app/legal_holds.py`: `held_set`, `held_documents`, `assert_not_held`,
-  `table_ttl_reason`, the five handlers and the admin-only fields.
+  `assert_tags_kept`, `table_ttl_reason`, the five handlers and the admin-only fields.
 - `server/knowledge/store/documents.py`: `_refuse_held`, the funnel's backstop.
 - `server/identity/app/namespace.py`: `_refuse_table_ttl_under_holds`.
 - `server/erasure/app/saga_steps.py`: `_step_release_erased`;

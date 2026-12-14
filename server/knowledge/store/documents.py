@@ -1813,11 +1813,20 @@ async def insert_many(
 async def _refuse_held(rows: Sequence[DocumentInsertRow]) -> None:
     """No tombstone of a held document is written, by any path (fail closed): every
     deleting caller checks first and words its own refusal, and this answers one that a
-    hold placed since, or a caller that never checked, would write. A row is covered by
-    the source names of its own tags or of the address's head in ClickHouse (under the
+    hold placed since, or a caller that never checked, would write. Each namespace of
+    `rows` is checked against its own holds before anything is written."""
+    by_ns: dict[tuple[str, str], list[DocumentInsertRow]] = {}
+    for r in rows:
+        by_ns.setdefault((str(r["org"]), str(r["namespace"])), []).append(r)
+    for (org, ns), ns_rows in by_ns.items():
+        await _refuse_held_in(org, ns, ns_rows)
+
+
+async def _refuse_held_in(org: str, ns: str, rows: Sequence[DocumentInsertRow]) -> None:
+    """`_refuse_held` over the tombstones of one namespace. A row is covered by the
+    source names of its own tags or of the address's head in ClickHouse (under the
     Postgres authority the row's head may not be there yet), or by its address. It runs
     below authorization, so the refusal names no hold."""
-    org, ns = str(rows[0]["org"]), str(rows[0]["namespace"])
     uris = list(dict.fromkeys(str(r["source_uri"]) for r in rows))
     try:
         with sequential_reads():

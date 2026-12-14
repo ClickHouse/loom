@@ -5,6 +5,8 @@ hash of a change that lets something run, release, the erasure mark and get's pa
 from __future__ import annotations
 
 import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import timedelta
 from typing import Any
 
@@ -19,6 +21,7 @@ from server.core.errors import (
     ValidationError,
     error_class,
 )
+from server.identity.api.models import NamespaceRegisterInput
 from server.knowledge.api.models_legal_holds import (
     HoldTargetInput,
     KnowledgeLegalHoldGetInput,
@@ -36,7 +39,7 @@ from server.knowledge.domain.legal_holds import (
     would_run_sha256,
 )
 from server.settings import settings
-from tests.unit.legal_holds_fake import NS, ORG, PLACED, HoldsWorld
+from tests.unit.legal_holds_fake import ADMIN, NS, ORG, PLACED, HoldsWorld
 from tests.unit.legal_holds_fake import world as world  # the fixture
 
 
@@ -174,6 +177,16 @@ def test_the_201st_active_hold_is_refused(corpus: HoldsWorld, placing: None) -> 
         assert e.value.extra["reason"] == "hold_limit"
 
 
+def test_a_request_past_1000_targets_is_refused_before_it_is_read() -> None:
+    from pydantic import ValidationError as ModelError
+
+    many = [_doc(f"docs://a/{n % 3}") for n in range(1001)]
+    with pytest.raises(ModelError):
+        KnowledgeLegalHoldPlaceInput(org=ORG, namespace=NS, reason="Matter", targets=many)
+    with pytest.raises(ModelError):
+        KnowledgeLegalHoldUpdateInput(org=ORG, namespace=NS, hold_id="H-7", remove_targets=many)
+
+
 def test_501_targets_are_refused(corpus: HoldsWorld) -> None:
     with pytest.raises(BadConfigError) as e:
         place(*[_doc(f"docs://x/{n}") for n in range(501)], dry_run=True)
@@ -257,6 +270,87 @@ def test_an_org_default_never_reaches_documents_or_chunks(monkeypatch: pytest.Mo
     monkeypatch.setattr(pg, "enabled", lambda: True)
     assert not retention_overrides.namespace_retention_applies("loom.documents")
     assert not retention_overrides.namespace_retention_applies("loom.chunks")
+
+
+# ---- namespace.register's half of the table-TTL lock ----
+
+
+@pytest.fixture
+def directory(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """`namespace.register` over one stored loom.namespaces row of `NS`, by its admin, on a
+    deployment where a namespace's retention reaches documents and chunks."""
+    from server.identity.app import namespace as h
+    from server.storage import retention_overrides
+    from tests.unit.test_namespace_register_preserve import _CH, _existing
+
+    monkeypatch.setattr(retention_overrides, "namespace_retention_applies", lambda t: True)
+    monkeypatch.setattr(h, "resolve_subject", lambda *_a, **_k: ADMIN)
+
+    async def is_admin(*_a: Any, **_k: Any) -> None:
+        return None
+
+    async def no_estimate(*_a: Any, **_k: Any) -> None:
+        return None
+
+    @asynccontextmanager
+    async def admitted(*_a: Any, **_k: Any) -> AsyncIterator[None]:
+        yield
+
+    monkeypatch.setattr(h, "require_admin_of_existing", is_admin)
+    monkeypatch.setattr(h, "retention_admitted", admitted)
+    monkeypatch.setattr(h, "_applies_by", no_estimate)
+
+    def register(*, stored: int, days: int) -> tuple[Any, list[Any]]:
+        ch = _CH(_existing(retention_days=stored, warm_days=0, active=True))
+        monkeypatch.setattr(h, "get_client", lambda: ch)
+        body = NamespaceRegisterInput(
+            org=ORG, namespace=NS, owner_email="ana@acme.com", retention_days=days
+        )
+        return asyncio.run(h.handle_namespace_register(body)), ch.inserts
+
+    return register
+
+
+def test_register_turning_retention_on_under_an_active_hold_is_refused(
+    corpus: HoldsWorld, directory: Any
+) -> None:
+    corpus.seed(7, ("source", "a"))
+    with pytest.raises(BadConfigError) as e:
+        directory(stored=0, days=30)
+    assert e.value.extra == {"reason": "table_ttl", "ttl": "namespace", "retention_days": 30}
+    with pytest.raises(BadConfigError):
+        directory(stored=30, days=60)  # a changed value, too
+
+
+def test_register_without_an_active_hold_sets_retention(corpus: HoldsWorld, directory: Any) -> None:
+    corpus.seed(7, ("source", "a"), state="released")
+    out, inserts = directory(stored=0, days=30)
+    assert out.registered and inserts[0][1][0]["retention_days"] == 30
+
+
+@pytest.mark.parametrize(("stored", "days"), [(30, 30), (30, 0)])
+def test_register_keeping_or_clearing_retention_reads_no_hold(
+    corpus: HoldsWorld, directory: Any, stored: int, days: int
+) -> None:
+    corpus.seed(7, ("source", "a"))
+    corpus.unreadable = True  # a read would refuse
+    out, _ = directory(stored=stored, days=days)
+    assert out.registered
+
+
+def test_register_with_unreadable_holds_answers_503(corpus: HoldsWorld, directory: Any) -> None:
+    corpus.unreadable = True
+    with pytest.raises(HoldsUnreadableError):
+        directory(stored=0, days=30)
+
+
+def test_a_hold_placed_first_refuses_the_register_after_it(
+    corpus: HoldsWorld, placing: None, directory: Any
+) -> None:
+    assert place(_src("a")).placed
+    with pytest.raises(BadConfigError) as e:
+        directory(stored=0, days=30)
+    assert e.value.extra["reason"] == "table_ttl"
 
 
 # ---- the fleet and the lease ----

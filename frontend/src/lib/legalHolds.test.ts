@@ -120,6 +120,9 @@ describe("what a release lets go", () => {
     expect(letGoSentence(kept, "H-7")).toBe(
       "Its 31 documents are no longer preserved by H-7; H-9 still preserves 2 of them.",
     );
+    expect(letGoSentence({ ...NOTHING, documents_let_go: 1 }, "H-7")).toBe(
+      "Its 1 document is no longer preserved by H-7.",
+    );
   });
 
   it("says nothing waits, or what runs, leaving out what is zero", () => {

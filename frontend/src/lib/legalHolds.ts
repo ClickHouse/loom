@@ -172,7 +172,8 @@ function keptClause(w: WouldRun): string {
 
 /** The first sentence of a release or a removal: what it stops preserving. */
 export function letGoSentence(w: WouldRun, holdId: string): string {
-  return `Its ${plural(w.documents_let_go ?? 0, "document")} are no longer preserved by ${holdId}${keptClause(w)}.`;
+  const n = w.documents_let_go ?? 0;
+  return `Its ${plural(n, "document")} ${n === 1 ? "is" : "are"} no longer preserved by ${holdId}${keptClause(w)}.`;
 }
 
 /** What a change lets run, one sentence each; with nothing waiting, the one sentence that
@@ -192,7 +193,7 @@ export function runSentences(w: WouldRun, removal: boolean): string[] {
     const causes = Object.entries(counts)
       .map(([cause, n]) => `${causeWords(cause)}: ${n.toLocaleString()}`)
       .join("; ");
-    out.push(`${plural(total, "document")} wait to be deleted (${causes}).`);
+    out.push(`${plural(total, "document")} ${total === 1 ? "waits" : "wait"} to be deleted (${causes}).`);
     const restorable = RESTORE_WINDOW_CAUSES.reduce((a, c) => a + (counts[c] ?? 0), 0);
     if (restorable)
       out.push(

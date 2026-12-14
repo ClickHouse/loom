@@ -90,8 +90,19 @@ def test_a_retag_says_to_keep_the_tags(held: HoldsWorld) -> None:
     )
 
 
+def test_one_held_of_several_is_said_in_the_singular(held: HoldsWorld) -> None:
+    assert refuse(["docs://a/1", "docs://free"], admin=True).message == (
+        "1 of these 2 documents is on legal hold (H-7), so nothing was deleted."
+    )
+
+
 def test_nothing_held_passes(held: HoldsWorld) -> None:
     asyncio.run(legal_holds.assert_not_held(ORG, NS, ["docs://free"], verb="delete"))
+
+
+def test_no_address_reads_no_hold(held: HoldsWorld) -> None:
+    held.unreadable = True  # a read would refuse
+    asyncio.run(legal_holds.assert_not_held(ORG, NS, [], verb="delete"))
 
 
 def test_unreadable_holds_refuse_with_the_verbs_words(held: HoldsWorld) -> None:
@@ -149,21 +160,21 @@ def _row(uri: str, tags: list[str]) -> Any:
 
 def test_dropping_a_held_source_tag_is_refused(held: HoldsWorld) -> None:
     keep = {"docs://a/1": (_row("docs://a/1", ["source:a"]), ["source:a", "team"])}
-    asyncio.run(writes._require_held_tags_kept(ORG, NS, keep))
+    asyncio.run(legal_holds.assert_tags_kept(ORG, NS, keep))
     drop = {"docs://a/1": (_row("docs://a/1", ["source:a"]), ["team"])}
     with pytest.raises(LegalHoldError):
-        asyncio.run(writes._require_held_tags_kept(ORG, NS, drop))
+        asyncio.run(legal_holds.assert_tags_kept(ORG, NS, drop))
     fresh = {"docs://new": (None, [])}
-    asyncio.run(writes._require_held_tags_kept(ORG, NS, fresh))
+    asyncio.run(legal_holds.assert_tags_kept(ORG, NS, fresh))
 
 
 # ---- the funnel's backstop ----
 
 
-def _tombstone(uri: str, tags: list[str] | None = None) -> dict[str, Any]:
+def _tombstone(uri: str, tags: list[str] | None = None, ns: str = NS) -> dict[str, Any]:
     return {
         "org": ORG,
-        "namespace": NS,
+        "namespace": ns,
         "source_uri": uri,
         "tags": tags or [],
         "superseded_at": "2026-12-04 10:00:00",
@@ -202,6 +213,23 @@ def test_the_funnel_refuses_a_held_tombstone_by_head_tags(
         )
     assert e.value.extra == {"source_uri": "docs://a/1", "held": ["docs://a/1"], "held_count": 1}
     assert "hold_ids" not in e.value.extra
+    assert no_publish == []
+
+
+def test_the_funnel_reads_the_holds_of_each_namespace_it_tombstones_in(
+    held: HoldsWorld, no_publish: list[Any]
+) -> None:
+    held.doc("docs://o/1", "a", ns="other")
+    held.seed(3, ("source", "a"), ns="other")
+    with pytest.raises(LegalHoldError) as e:
+        asyncio.run(
+            documents.insert_many(
+                [_tombstone("docs://free"), _tombstone("docs://o/1", ns="other")],
+                admission=_Admits(),  # type: ignore[arg-type]
+                over={},
+            )
+        )
+    assert e.value.extra["held"] == ["docs://o/1"]
     assert no_publish == []
 
 

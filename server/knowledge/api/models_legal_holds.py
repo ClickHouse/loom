@@ -9,7 +9,16 @@ from typing import Annotated, Any, Literal
 
 from pydantic import AfterValidator, BaseModel, Field, field_validator
 
-from server.knowledge.domain.legal_holds import MAX_REASON, hold_label, parse_hold_label
+from server.knowledge.domain.legal_holds import (
+    MAX_REASON,
+    MAX_TARGETS,
+    hold_label,
+    parse_hold_label,
+)
+
+# A request's target list: twice a hold's targets, so a list with repeats still reaches
+# the `target_limit` refusal once they are dropped, while the body stays bounded.
+_MAX_TARGET_ITEMS = 2 * MAX_TARGETS
 
 TargetKind = Literal["source", "document"]
 Placement = Literal["open", "not_in_release", "rolling_out"]
@@ -152,8 +161,8 @@ class KnowledgeLegalHoldPlaceInput(BaseModel):
     # The matter, 1-500 characters, shown to namespace admins only.
     reason: str = Field(..., min_length=1, max_length=MAX_REASON)
     # What to preserve: sources by name, documents by address (1-500 once repeats are
-    # dropped; more answers BAD_CONFIG `target_limit`).
-    targets: list[HoldTargetInput] = Field(..., min_length=1)
+    # dropped; more answers BAD_CONFIG `target_limit`; at most 1,000 entries sent).
+    targets: list[HoldTargetInput] = Field(..., min_length=1, max_length=_MAX_TARGET_ITEMS)
     # Answer what the hold would cover; write nothing. Default false.
     dry_run: bool = False
 
@@ -179,10 +188,13 @@ class KnowledgeLegalHoldUpdateInput(BaseModel):
     namespace: str
     # The hold, "H-7".
     hold_id: HoldId
-    # Targets to add (up to 500 on the hold; more answers BAD_CONFIG `target_limit`).
-    add_targets: list[HoldTargetInput] = Field(default_factory=list)
-    # Targets to remove; a hold keeps at least one.
-    remove_targets: list[HoldTargetInput] = Field(default_factory=list)
+    # Targets to add (up to 500 on the hold; more answers BAD_CONFIG `target_limit`; at
+    # most 1,000 entries sent).
+    add_targets: list[HoldTargetInput] = Field(default_factory=list, max_length=_MAX_TARGET_ITEMS)
+    # Targets to remove, at most 1,000 entries; a hold keeps at least one.
+    remove_targets: list[HoldTargetInput] = Field(
+        default_factory=list, max_length=_MAX_TARGET_ITEMS
+    )
     # The new matter, 1-500 characters; null keeps it.
     reason: str | None = Field(default=None, min_length=1, max_length=MAX_REASON)
     # Answer what the change would let run, with its preview_sha256; write nothing.

@@ -230,14 +230,14 @@ def _no_page_documents(request: pytest.FixtureRequest) -> Iterator[None]:
 
 @pytest.fixture(autouse=True)
 def _no_legal_holds(request: pytest.FixtureRequest) -> Iterator[None]:
-    """A delete, move, exclusion, retag, source retirement and a turn of namespace
-    retention on read the namespace's active legal holds (`server.knowledge.app.
-    legal_holds`), and so does the funnel's backstop. The unit fakes hold no hold, so
-    each read finds none unless a test is marked `legal_holds` and answers it. No
-    `monkeypatch`, as above."""
+    """A delete, move, exclusion, retag, source retirement, a turn of namespace
+    retention on and an admin's document or source read read the active legal holds
+    (`server.knowledge.app.legal_holds`), and so does the funnel's backstop. The unit
+    fakes hold no hold, so each read finds none unless a test is marked `legal_holds`
+    and answers it. No `monkeypatch`, as above."""
     from server.knowledge.store import legal_holds
 
-    names = ("active_rows", "active_count", "active_namespaces")
+    names = ("active_rows", "active_rows_in", "active_count", "active_namespaces")
     before = {name: getattr(legal_holds, name) for name in names}
     if not request.node.get_closest_marker("legal_holds"):
 
@@ -251,6 +251,7 @@ def _no_legal_holds(request: pytest.FixtureRequest) -> Iterator[None]:
             return set()
 
         legal_holds.active_rows = _none  # type: ignore[assignment]
+        legal_holds.active_rows_in = _none  # type: ignore[assignment]
         legal_holds.active_count = _zero  # type: ignore[assignment]
         legal_holds.active_namespaces = _no_namespace  # type: ignore[assignment]
     yield

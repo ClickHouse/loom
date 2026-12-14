@@ -52,6 +52,7 @@ class HoldsWorld:
     unreadable: bool = False
     hidden: set[str] = field(default_factory=set)  # what the org-wide view may not read
     pages: list[tuple[Any, Any]] = field(default_factory=list)  # rows_page calls
+    active_reads: list[list[str]] = field(default_factory=list)  # active_rows_in calls
 
     # ---- seeding ----
 
@@ -143,6 +144,11 @@ class HoldsWorld:
     async def active_rows(self, org: str, ns: str) -> list[dict[str, Any]]:
         self._check()
         return [dict(r) for r in self.heads(ns).values() if r["state"] == "active"]
+
+    async def active_rows_in(self, org: str, namespaces: Sequence[str]) -> list[dict[str, Any]]:
+        self.active_reads.append(list(namespaces))
+        self._check()
+        return [r for ns in namespaces for r in await self.active_rows(org, ns)]
 
     async def active_count(self, org: str, ns: str) -> int:
         return len(await self.active_rows(org, ns))
@@ -310,6 +316,7 @@ def world(monkeypatch: pytest.MonkeyPatch) -> HoldsWorld:
     w = HoldsWorld()
     for name in (
         "active_rows",
+        "active_rows_in",
         "active_count",
         "active_namespaces",
         "row",
