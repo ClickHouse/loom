@@ -96,7 +96,10 @@ output_token_limit = 25000
 ```
 
 Without the `tools` tables, Codex cuts a long reply of those tools to its default
-output limit.
+output limit. `loom doctor --client` warns (`client:codex:mcp-limits`) when a started
+`[mcp_servers.*]` entry for this server lacks one of these tables. Its fix is
+`loom install --client codex` (with `--name <entry>` for an entry not named `loom`) or
+adding the table by hand.
 
 Codex runs the helper through `sh -c` on macOS and Linux and through `cmd.exe` on
 Windows, with a reduced environment (`HOME` or `USERPROFILE`, `PATH`, the locale and a few

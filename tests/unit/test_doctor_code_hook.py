@@ -19,6 +19,7 @@ import server.cli.doctor_client as dc
 import server.cli.install_hooks as hooks
 from server.cli._install_common import RecordSessions
 from server.code.domain.clients import ALLOW_UNVERIFIED
+from server.code.domain.units import LARGE_REPLY_TOOLS
 
 pytestmark = pytest.mark.skipif(shutil.which("sh") is None, reason="needs a POSIX sh")
 
@@ -205,6 +206,8 @@ def test_an_opencode_entry_in_jsonc_is_read(home: Path) -> None:
 
 
 def test_the_checkout_lines_come_from_the_installed_bundle_check(home: Path) -> None:
+    """A machine may hold several copies of the hook, each with its own settings and saved
+    state: the checkout line names the one whose view the lines give."""
     _install("gemini")
     checks = [
         CHECKOUT,
@@ -218,7 +221,11 @@ def test_the_checkout_lines_come_from_the_installed_bundle_check(home: Path) -> 
         {"HOME": str(home), "PATH": "", "FAKE_CHECK": json.dumps({"checks": checks})},
         home,
     )
-    assert lines[1:] == [(f"client:code-hook:{c['name']}", c["grade"], c["detail"]) for c in checks]
+    copy = f" (checked with ~/.loom/code-hook/{hooks.bundle_version()})"
+    assert lines[1:] == [
+        (f"client:code-hook:{c['name']}", c["grade"], c["detail"] + (copy if c is CHECKOUT else ""))
+        for c in checks
+    ]
 
 
 def test_an_opencode_only_hook_runs_its_bundle_check_with_the_node_on_path(
@@ -229,7 +236,10 @@ def test_an_opencode_only_hook_runs_its_bundle_check_with_the_node_on_path(
     _install("opencode")
     assert hooks.hook_state("opencode").node == ""
     lines = _checks(home, FAKE_CHECK=json.dumps({"checks": [CHECKOUT]}))
-    assert lines["client:code-hook:checkout"] == ("PASS", CHECKOUT["detail"])
+    assert lines["client:code-hook:checkout"] == (
+        "PASS",
+        f"{CHECKOUT['detail']} (checked with ~/.loom/code-hook/{hooks.bundle_version()})",
+    )
     monkeypatch.setenv("FAKE_NODE_VERSION", "v16.20.0")
     assert _checks(home)["client:code-hook:checkout"][1].startswith("skipped: needs Node 18+")
 
@@ -243,7 +253,10 @@ def test_a_check_that_prints_no_json_is_one_warn_naming_its_error(home: Path) ->
         "client:code-hook:checkout"
     ]
     assert grade == "WARN"
-    assert detail.endswith("loom-code-check.mjs: Error: cannot find module 'x'")
+    assert detail.endswith(
+        "loom-code-check.mjs: Error: cannot find module 'x' (checked with "
+        f"~/.loom/code-hook/{hooks.bundle_version()})"
+    )
 
 
 def test_a_check_that_hangs_is_one_warn(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -255,7 +268,10 @@ def test_a_check_that_hangs_is_one_warn(home: Path, monkeypatch: pytest.MonkeyPa
     assert lines["client:code-hook:gemini"][0] == "PASS"
     grade, detail = lines["client:code-hook:checkout"]
     assert grade == "WARN"
-    assert detail.startswith("could not run ") and detail.endswith("timed out after 0.5 seconds")
+    assert detail.startswith("could not run ")
+    assert detail.endswith(
+        f"timed out after 0.5 seconds (checked with ~/.loom/code-hook/{hooks.bundle_version()})"
+    )
 
 
 def test_without_a_hook_or_without_node_the_checkout_is_skipped_once(
@@ -308,7 +324,9 @@ def test_the_claude_code_plugin_runs_the_check_with_the_node_on_path(home: Path)
     (root / "bin" / "loom-code-check.mjs").write_text("")
     _install_claude_plugin(home, root)
     lines = _checks(home, FAKE_CHECK=json.dumps({"checks": [CHECKOUT]}))
-    assert lines == {"client:code-hook:checkout": ("PASS", CHECKOUT["detail"])}
+    assert lines == {
+        "client:code-hook:checkout": ("PASS", f"{CHECKOUT['detail']} (checked with ~/plugin)")
+    }
 
 
 @pytest.mark.skipif(REAL_NODE is None, reason="needs node")
@@ -329,7 +347,7 @@ def test_the_real_check_answers_the_doctor(
         (
             "client:code-hook:checkout",
             "PASS",
-            "not inside a git checkout: the hook judges nothing here",
+            f"not inside a git checkout: the hook judges nothing here (checked with {PLUGIN})",
         ),
         ("client:code-hook:reporting", "PASS", "on: nothing waits to be posted"),
     ]
@@ -351,9 +369,9 @@ def test_a_code_events_job_is_no_stranded_capture(tmp_path: Path) -> None:
 
 def test_a_codex_entry_without_output_limits_warns(tmp_path: Path) -> None:
     entry = '[mcp_servers.loom]\nurl = "https://loom.test/mcp?toolset=coding"\n'
+    *present, last = LARGE_REPLY_TOOLS
     tables = "".join(
-        f"\n[mcp_servers.loom.tools.{t}]\noutput_token_limit = 25000\n"
-        for t in ("loom_code_read", "loom_code_rename_plan")
+        f"\n[mcp_servers.loom.tools.{t}]\noutput_token_limit = 25000\n" for t in present
     )
 
     def limits(toml: str) -> list[str]:
@@ -363,10 +381,10 @@ def test_a_codex_entry_without_output_limits_warns(tmp_path: Path) -> None:
 
     (detail,) = limits(entry + tables)
     assert detail.startswith(
-        "[mcp_servers.loom] in ~/.codex/config.toml sets no output_token_limit for loom_op,"
+        f"[mcp_servers.loom] in ~/.codex/config.toml sets no output_token_limit for {last},"
     )
     assert "Fix: `loom install --client codex` again, or add a [mcp_servers.loom.tools." in detail
-    own = entry + tables + "\n[mcp_servers.loom.tools.loom_op]\nenabled = true\n"
+    own = entry + tables + f"\n[mcp_servers.loom.tools.{last}]\nenabled = true\n"
     assert limits(own) == [], "a table there is the user's"
     (detail,) = limits('[mcp_servers.myloom]\nurl = "https://loom.test/mcp"\n')
     assert "Fix: `loom install --client codex --name myloom` again" in detail, (

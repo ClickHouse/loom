@@ -160,8 +160,9 @@ function worktreePaths(root, deadline) {
     const entry = parts[i];
     if (entry.length < 4) continue;
     paths.push(entry.slice(3));
-    // A rename or a copy is followed by the path it came from.
-    if (entry[0] === "R" || entry[0] === "C") paths.push(parts[++i]);
+    // A rename or a copy, in the index or the work tree (an intent-to-add file),
+    // is followed by the path it came from.
+    if ("RC".includes(entry[0]) || "RC".includes(entry[1])) paths.push(parts[++i]);
   }
   return paths.filter(Boolean);
 }
@@ -180,7 +181,7 @@ function offWords(off) {
 /** The remote or setting the index was matched through. */
 function viaWords(via) {
   if (via === "configured") return "the configured code_repo";
-  if (via === "fork_of") return "the repository origin is a fork of";
+  if (via === "fork_of") return "origin, a fork of it";
   return `the ${via.startsWith("remote:") ? via.slice("remote:".length) : via || "origin"} remote`;
 }
 
