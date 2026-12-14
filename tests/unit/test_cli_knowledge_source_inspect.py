@@ -38,7 +38,7 @@ HELD = (
 )
 # A newline, a carriage return, an escape, a tab, a C1 control and the two Unicode
 # separators, and the line a terminal may print for them.
-HOSTILE = "Tide\ntables\r\x1b[2Jlamp\troom\x9bK log book"
+HOSTILE = "Tide\ntables\r\x1b[2Jlamp\troom\x9bK\u2028log\u2029book"
 CALMED = "Tide tables  [2Jlamp room K log book"
 
 
@@ -222,8 +222,8 @@ def test_a_value_that_is_empty_absent_or_zero_prints_no_line(
 ) -> None:
     """Fails when a default the server dumps prints a line or a `sync:` header, when
     `silent` or a withheld count of 0 is dropped, when `false` outside `sync` prints
-    nothing, when a field a newer server adds or a note of a partial read is not
-    printed, or when `config` or `mirrored` prints a line."""
+    nothing, when a field a newer server adds is not printed, or when `config` or
+    `mirrored` prints a line."""
     assert _shown(monkeypatch, capsys, {"name": "decks", "kind": "gdrive"}) == [
         "name: decks",
         "kind: gdrive",
@@ -263,17 +263,64 @@ def test_a_value_that_is_empty_absent_or_zero_prints_no_line(
         "labels": {"team": "sales"},
         "nothing": None,
         "pairs": [["a", 1]],
-        "ignored_args": ["verbose"],
-        "degraded": ["documents: could not be read", "exclusions: could not be read"],
     }
     assert _shown(monkeypatch, capsys, newer) == [
         "name: decks",
         "listing_mode: paged",
         "retries: 2",
         'labels: {"team": "sales"}',
-        "ignored_args: verbose",
-        "degraded: documents: could not be read, exclusions: could not be read",
     ]
+
+
+@pytest.mark.parametrize(
+    ("argv", "answer", "waiting"),
+    [
+        (INSPECT, _assigned(), [HELD]),
+        (CHECK, KnowledgeSourceCheckOutput(name="decks").model_dump(mode="json"), []),
+    ],
+)
+def test_what_the_answer_is_missing_goes_to_standard_error(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    argv: list[str],
+    answer: dict[str, Any],
+    waiting: list[str],
+) -> None:
+    """Fails when a field the server did not apply, the server's guess for it or a note
+    of a partial read prints among the answer's own lines, is not on standard error
+    after the held retirement, is worded otherwise than the SDK package's commands word
+    it, can break its line, or is printed beside the JSON."""
+    from loom.cli_output import notes
+
+    transport = ("ignored_args", "did_you_mean", "degraded")
+    missing = {"ignored_args": ["nam"], "degraded": ["knowledge: mirror_unread", "titles: cut"]}
+    _answers(monkeypatch, 200, answer | missing)
+    assert _run(argv) == 0
+    printed = capsys.readouterr()
+    assert not any(line.startswith(transport) for line in printed.out.splitlines())
+    assert printed.err.splitlines() == [
+        *waiting,
+        "not applied by the server: nam",
+        "degraded: knowledge: mirror_unread",
+        "degraded: titles: cut",
+    ]
+    assert printed.err.splitlines()[len(waiting) :] == notes(answer | missing)
+
+    guessed = {"ignored_args": ["nam"], "did_you_mean": {"nam": "name"}}
+    _answers(monkeypatch, 200, answer | guessed | {"degraded": ["titles:\ncut"]})
+    assert _run(argv) == 0
+    printed = capsys.readouterr()
+    assert not any(line.startswith(transport) for line in printed.out.splitlines())
+    assert printed.err.splitlines()[len(waiting) :] == [
+        "not applied by the server: nam",
+        "degraded: titles: cut",
+    ]
+
+    _answers(monkeypatch, 200, answer | missing)
+    assert _run([*argv, "--json"]) == 0
+    printed = capsys.readouterr()
+    assert json.loads(printed.out) == answer | missing
+    assert printed.err.splitlines() == waiting
 
 
 @pytest.mark.parametrize(

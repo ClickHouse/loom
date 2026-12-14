@@ -2,9 +2,10 @@
 (`knowledge.source.inspect`) or probed now (`knowledge.source.check`), as the token's
 principal. Each prints the answer's own field names as text, or the answer whole with
 `--json`. `inspect` names on standard error, in both forms, a held retirement and the
-files a required regression suite holds, as `list` does. `check` exits 0 only for an
-answer that says the source was reached. The server, the token and every refusal are
-`server.cli.knowledge_source._call`'s."""
+files a required regression suite holds, as `list` does. The text form names on
+standard error the fields the server did not apply and what the answer is missing.
+`check` exits 0 only for an answer that says the source was reached. The server, the
+token and every refusal are `server.cli.knowledge_source._call`'s."""
 
 from __future__ import annotations
 
@@ -41,10 +42,13 @@ INSPECT_SECTIONS = (
     ("exclusions", "", ("source_uri", "title")),
 )
 CHECK_SECTIONS = (("sample", "", ()),)
+# The transport's keys of an answer, never a line of the source: `_notes` words the
+# first and the last on standard error.
+NOTE_KEYS = ("ignored_args", "did_you_mean", "degraded")
 # Never a line of the text form: the mark of private source text, which `_call` words on
 # standard error, and for `inspect` the config, which says what the items say.
-INSPECT_UNPRINTED = ("config", "mirrored")
-CHECK_UNPRINTED = ("mirrored",)
+INSPECT_UNPRINTED = ("config", "mirrored", *NOTE_KEYS)
+CHECK_UNPRINTED = ("mirrored", *NOTE_KEYS)
 # The block whose `false` prints no line: `silent` is false for every source that is not
 # silent, the empty block of a caller without the source's details included.
 SYNC = "sync"
@@ -81,7 +85,7 @@ def register_knowledge_source_inspect_cli(ssub: Any) -> None:
         parser.set_defaults(func=func)
 
 
-def _worded(value: Any, block: str = "", key: str = "") -> str:
+def _worded(value: Any, block: str, key: str) -> str:
     """How a value of an answer prints, '' for one that prints no line: yes or no, a
     number, text on one line (`_one_line`), a list of text joined by commas, an object
     as JSON. Nothing for an empty text, list or object, null, 0 and any other list; in
@@ -165,6 +169,18 @@ def _text(
     return lines
 
 
+def _notes(out: dict[str, Any]) -> list[str]:
+    """What the answer is missing, as the SDK package's commands word it
+    (`loom.cli_output.notes`): the fields the server did not apply, then a line for each
+    `degraded` entry, in the answer's order."""
+    ignored, degraded = out.get("ignored_args"), out.get("degraded")
+    names = [_one_line(str(name)) for name in ignored] if isinstance(ignored, list) else []
+    lines = [f"not applied by the server: {', '.join(names)}"] if names else []
+    if isinstance(degraded, list):
+        lines += [f"degraded: {_one_line(str(entry))}" for entry in degraded]
+    return lines
+
+
 def _cmd_inspect(args: argparse.Namespace) -> int:
     def waiting(out: dict[str, Any]) -> list[str]:
         # The lines `list` prints for a source, worded once.
@@ -174,7 +190,7 @@ def _cmd_inspect(args: argparse.Namespace) -> int:
     def show(out: dict[str, Any]) -> None:
         for line in _text(out, INSPECT_BLOCKS, INSPECT_SECTIONS, INSPECT_UNPRINTED):
             print(line)
-        for line in waiting(out):
+        for line in [*waiting(out), *_notes(out)]:
             print(line, file=sys.stderr)
 
     body = {"name": args.name}
@@ -190,6 +206,8 @@ def _cmd_check(args: argparse.Namespace) -> int:
         answered.update(out)
         for line in _text(out, (), CHECK_SECTIONS, CHECK_UNPRINTED):
             print(line)
+        for line in _notes(out):
+            print(line, file=sys.stderr)
 
     def keep(out: dict[str, Any]) -> list[str]:
         answered.update(out)
