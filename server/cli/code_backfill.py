@@ -594,7 +594,7 @@ async def _backfill_run(args: argparse.Namespace, stack: contextlib.AsyncExitSta
     if repair and not counters["errors"]:
         from server.code.app.index.reconcile import record_repair_done
 
-        await record_repair_done(repo, org, ns, head)
+        await record_repair_done(repo, org, ns, head, list(paths))
     if repair:
         print(f"repair complete at {head[:12]} (watermark untouched): {counters}")
         return backfill_index_exit_code(counters["files"], counters["errors"])

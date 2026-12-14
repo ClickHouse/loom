@@ -5,7 +5,7 @@ from __future__ import annotations
 import json
 import re
 from datetime import datetime
-from typing import TypedDict
+from typing import Any, TypedDict
 
 from server.core.errors import stored_caller_text
 
@@ -31,6 +31,11 @@ NAME_TABLE_KEY = "name_table"
 # value is the commit it repaired. An aborted repair still records `NAME_TABLE_KEY` (the
 # state generation moves with the rows it wrote) but never this.
 REPAIR_DONE_KEY = "repair_done"
+# The most paths one `repair_done` row names. Its detail lists the files the repair
+# covered, newest repair last, so the row stays a few tens of KiB; past the bound the oldest
+# are dropped, and a path left out is never settled by it (the pair stays unstable until a
+# repair names it again or a new commit lands).
+REPAIR_COVER_MAX = 500
 # A file whose compiler-tier document the tier's last delta for it skipped (it failed
 # to parse or convert) keeps the rows of an earlier state: `scip_stale:<tier>:<path>`
 # holds that delta's commit, under the tier that applied it whatever the path's suffix,
@@ -87,6 +92,49 @@ _CLONE_OSERROR = "clone failed: "
 # A tier's detail after its base commit could not be read; anything after it is the
 # harness's output, which names checkout paths on this host.
 _BASE_UNKNOWN = "base unknown"
+
+
+def repair_cover(detail: str) -> dict[str, int]:
+    """path -> the ns clock at which a repair that named it finished, from the detail of a
+    `repair_done` row; {} for a detail that is empty, unparsable or another shape (a row
+    written without paths covers nothing)."""
+    try:
+        runs = json.loads(detail)["runs"] if detail else []
+        out: dict[str, int] = {}
+        for stamp, paths in runs:
+            for path in paths:
+                out[str(path)] = max(out.get(str(path), 0), int(stamp))
+        return out
+    except (ValueError, TypeError, KeyError):
+        return {}
+
+
+def repair_cover_detail(prior: str, paths: list[str], stamp_ns: int) -> str:
+    """The detail of a `repair_done` row that adds a repair of `paths`, finished at
+    `stamp_ns`, to the repairs `prior` already names at the same commit. A path keeps the
+    stamp of the newest repair that named it: the read settles a tombstone only when its
+    own path's stamp is past it. Past `REPAIR_COVER_MAX` the oldest paths go first, and a
+    single repair longer than the bound keeps the first `REPAIR_COVER_MAX` of its paths in
+    order."""
+    fresh = sorted(set(paths))[:REPAIR_COVER_MAX]
+    again = set(fresh)
+    runs: list[list[Any]] = []
+    try:
+        for stamp, held in json.loads(prior)["runs"] if prior else []:
+            kept = [str(p) for p in held if str(p) not in again]
+            if kept:
+                runs.append([int(stamp), kept])
+    except (ValueError, TypeError, KeyError):
+        runs = []
+    runs.append([stamp_ns, fresh])
+    over = sum(len(r[1]) for r in runs) - REPAIR_COVER_MAX
+    while over > 0 and runs:
+        cut = min(over, len(runs[0][1]))
+        runs[0][1] = runs[0][1][cut:]
+        over -= cut
+        if not runs[0][1]:
+            runs.pop(0)
+    return json.dumps({"runs": runs}, separators=(",", ":"))
 
 
 def shown_detail(key: str, detail: str) -> str:

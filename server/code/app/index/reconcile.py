@@ -35,7 +35,11 @@ from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
 from server.code.domain.extract.extractor_stamp import STAGES
-from server.code.domain.index.state import NAME_TABLE_KEY, REPAIR_DONE_KEY
+from server.code.domain.index.state import (
+    NAME_TABLE_KEY,
+    REPAIR_DONE_KEY,
+    repair_cover_detail,
+)
 from server.core.background import gather_or_cancel
 from server.core.errors import caller_text
 from server.llm import customer
@@ -489,8 +493,8 @@ async def heal(
     Once a file's rows may have been written, the heal records `name_table` on its way
     out, when it raises too, so every caller (the server's reconcile and re-chunk, and
     `loom code reconcile --heal`) moves the state generation. A heal that wrote nothing
-    records nothing. It also records `repair_done` when it ran to its end and no file failed:
-    a heal that raised, or whose file failed after it retired a row, leaves that row to a
+    records nothing. It also records `repair_done`, naming the paths it reached, when it ran
+    to its end and no file failed: a heal that raised, or whose file failed after it retired a row, leaves that row to a
     later repair."""
     if ingest_file is None:
         from server.code.app.index.ingest import ingest_file as _if
@@ -527,7 +531,8 @@ async def heal(
     if started or out.files or out.errors:
         await _record_heal(repo, cfg, head, out, raising=False)
         if not out.errors:
-            await record_repair_done(repo, cfg.org, cfg.namespace, head)
+            # Only the paths the heal reached: a partial heal leaves the rest unnamed.
+            await record_repair_done(repo, cfg.org, cfg.namespace, head, paths[: out.attempted])
     return out
 
 
@@ -541,11 +546,21 @@ async def record_name_table(
     await repo.set_state(org, ns, NAME_TABLE_KEY, head, detail=json.dumps(detail))
 
 
-async def record_repair_done(repo: Any, org: str, ns: str, head: str) -> None:
-    """Record that a repair of the namespace at `head` ran to its end with no failed file.
-    Written after the repair's rows and its `name_table` row, it is the only record
-    `rows_after_head` reads to settle the tombstones a repair wrote."""
-    await repo.set_state(org, ns, REPAIR_DONE_KEY, head)
+async def record_repair_done(repo: Any, org: str, ns: str, head: str, paths: list[str]) -> None:
+    """Record that a repair of `paths` at `head` ran to its end with no failed file. Written
+    after the repair's rows and its `name_table` row, it is the record `rows_after_head`
+    reads to settle the tombstones a repair wrote, and only the tombstones of the paths it
+    names: the detail keeps them with the clock they finished at, added to the paths
+    earlier repairs at this head named (`repair_cover_detail`). Two repairs that finish
+    together can each drop the other's paths, which leaves a tombstone counted, never one
+    settled."""
+    if not paths:
+        return
+    prior = (await repo.all_state(org, ns)).get(REPAIR_DONE_KEY) or {}
+    held = str(prior.get("detail") or "") if prior.get("value") == head else ""
+    await repo.set_state(
+        org, ns, REPAIR_DONE_KEY, head, detail=repair_cover_detail(held, paths, time.time_ns())
+    )
 
 
 async def _record_heal(repo: Any, cfg: Any, head: str, out: HealResult, *, raising: bool) -> None:

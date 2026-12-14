@@ -321,6 +321,9 @@ def test_a_cli_heal_moves_the_state_generation(monkeypatch: pytest.MonkeyPatch) 
         "no watermark moves: a repair proves nothing else"
     )
     assert repo.state["repair_done"]["value"] == HEAD
+    from server.code.domain.index.state import repair_cover
+
+    assert set(repair_cover(repo.state["repair_done"]["detail"])) == {"src/a.cpp", "src/b.cpp"}
     row = repo.state["name_table"]
     detail = json.loads(row["detail"])
     assert row["value"] == HEAD and (detail["by"], detail["files"]) == ("heal", 2)
@@ -1394,3 +1397,38 @@ async def test_a_full_cache_checks_scope_only_for_the_evicted_entry(monkeypatch)
     assert detail["missing"] == 1, "the evicted path is missing to the next scan"
     assert len(detail["unindexable"]) == 2000
     assert evicted not in detail["unindexable"] and added in detail["unindexable"]
+
+
+def test_a_heal_names_the_paths_it_reached_in_its_finished_repair() -> None:
+    """The `repair_done` row's detail lists the paths the heal reached with the clock it
+    finished at; a heal the budget stopped names only the rounds it ran."""
+    import time
+
+    from server.code.domain.index.state import repair_cover
+
+    repo = _Generations()
+
+    async def show_file(git_dir, sha, path, max_bytes=0):
+        return b"int x;"
+
+    async def ingest_file(*_a: Any, **_k: Any) -> Any:
+        await asyncio.sleep(0.1)
+        return _Moved()
+
+    res = asyncio.run(
+        heal(
+            repo,
+            _heal_cfg(),
+            HEAD,
+            ["src/a.cpp", "src/b.cpp", "src/c.cpp"],
+            embedder=_Emb(),
+            ingest_file=ingest_file,
+            show_file=show_file,
+            round_files=1,
+            stop_after=time.monotonic() + 0.05,
+        )
+    )
+    assert res.partial and res.attempted == 1
+    row = repo.state["repair_done"]
+    assert row["value"] == HEAD
+    assert set(repair_cover(row["detail"])) == {"src/a.cpp"}
