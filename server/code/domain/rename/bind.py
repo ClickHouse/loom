@@ -312,7 +312,7 @@ def bind(
         family=frozenset((d.path, d.start_line, d.name) for d in classes),
         mixed=bool(mixed) or incomplete,
         overridden=ix.family is not None and bool(ix.family.overriders or ix.family.overridden),
-        sole_fixture=_sole_fixture(place, ix, target_ids),
+        sole_fixture=_sole_fixture(place, ix, facts, target_ids),
         other_owners=_other_owners(ix, facts, classes),
     )
     # Only a module target is imported; a nested one is named in its own file alone.
@@ -355,18 +355,42 @@ def bind(
     return sites
 
 
-def _sole_fixture(place: Placement, ix: IndexFacts, target_ids: frozenset[str]) -> bool:
-    """Whether a fixture target is the only fixture of its name the index knows, at
-    module scope, with no definition of the name past the census cap
+def _sole_fixture(
+    place: Placement, ix: IndexFacts, facts: Mapping[str, FileFacts], target_ids: frozenset[str]
+) -> bool:
+    """Whether a fixture target is the only fixture of its name the index and the facts
+    know, at module scope, with no definition of the name past the census cap
     (`MAX_SAME_NAME_DEFS`): no other fixture the repository defines may answer a request
-    of the name. pytest's conftest and class visibility is not modelled: any other
-    fixture of the name, or a fixture method, leaves every request to the agent."""
+    of the name. The facts hold every file with the name, so they read the fixtures the
+    index names otherwise (`named_fixtures`). pytest's conftest and class visibility is
+    not modelled: any other fixture of the name, or a fixture method, leaves every
+    request to the agent."""
     return (
         place.kind == "fixture"
         and place.scope == "module"
         and len(ix.same_name) < MAX_SAME_NAME_DEFS
         and all(d.kind != "fixture" or not target_ids.isdisjoint(d.ids) for d in ix.same_name)
+        and all(
+            (path, i) in place.decls
+            for path, ff in facts.items()
+            for _, i in named_fixtures(ff, place.old)
+        )
     )
+
+
+def named_fixtures(ff: FileFacts, name: str) -> list[tuple[int, int]]:
+    """(line, occ index) of each fixture `ff` serves as `name` that the index may name
+    otherwise, since it reads `pytest.fixture` alone and names a fixture by its
+    function: a def of the name any fixture decorator marks (`pytest_asyncio.fixture`,
+    a function to the index), at its name token, and a string that is the name in a
+    fixture decorator's call (`fixture(name="db")`)."""
+    out = [(s.line, s.owner_decl) for s in ff.scopes if s.fixture and s.owner == name]
+    out += [
+        (o.line, i)
+        for i, o in enumerate(ff.occs)
+        if o.name == name and o.role == "string_exact" and o.call_name.endswith("fixture")
+    ]
+    return out
 
 
 def _other_owners(
@@ -729,8 +753,9 @@ def _request_doubt(f: _File, o: Occ, v: Variable | None) -> Verdict | None:
     no fixture outside the index, a plugin's, answers instead; a mark on a class or in
     `pytestmark` has no function), no `parametrize` mark that reaches the function names
     the parameter or may (`Scope.parametrized`), and a fixture's parameter does not name
-    the fixture itself, which requests the fixture it overrides while the index's
-    nearest-first edge names the function."""
+    the fixture's own function, which requests the fixture it overrides while the
+    index's nearest-first edge names the function. A fixture that overrides the target
+    under `name=` is another fixture of the name, which `sole_fixture` counts."""
     p = f.plan
     if v is None:
         line, supplied = o.mark_line, False
@@ -739,7 +764,7 @@ def _request_doubt(f: _File, o: Occ, v: Variable | None) -> Verdict | None:
     else:
         fn = f.ff.scopes[v.scope]
         line = fn.line
-        supplied = (fn.fixture and v.name in (fn.owner, fn.fixture_name)) or any(
+        supplied = (fn.fixture and v.name == fn.owner) or any(
             {v.name, ""} & s.parametrized for s in chain(f.ff.scopes, fn.id)
         )
     hits = p.ix.edges_at.get((f.path, line), ()) if line else ()
@@ -1258,7 +1283,7 @@ _MEMBER_ROLES: dict[str, Callable[[_File, int, Occ], Verdict]] = {
     "key": _structural,
     "kwarg": _keyword,
     "type_name": _type_name,
-    "string_exact": _lookup(_ATTR_LOOKUPS | ATTRIBUTE_LISTS),
+    "string_exact": _lookup(_ATTR_LOOKUPS | ATTRIBUTE_LISTS | {"getfixturevalue"}),
     "string_dotted": _member_dotted,
     "fixture_mark": _fixture_mark,
 }

@@ -816,6 +816,7 @@ DB_FOO = Def("pkg.db.models::Foo", "Foo", "class", "pkg/db/models.py", 1, 2, ("t
         ("from pkg import models\nmodels.Foo()\n", {2: "unbound_import"}),
         ("from pkg import Order\nOrder.Foo\n", {}),  # no module of the set ends with Order
         ("from other import models\nmodels.Foo()\n", {}),  # no repository file
+        ("import pkg\npkg.models.Foo()\n", {2: "unbound_import"}),  # through pkg's module
     ],
 )
 def test_a_module_receiver_a_repository_module_may_hold_is_left_to_check(
@@ -896,6 +897,33 @@ def test_a_request_is_left_to_check_beside_another_fixture_of_its_name(
     assert labels == {("tests/conftest.py", n): "weak_binding" for n in (5, 6)}
 
 
+@pytest.mark.parametrize(
+    ("sub", "same_name"),
+    [
+        # the index names it `sub_db`, while pytest serves it as `db`
+        ('@pytest.fixture(name="db")\ndef sub_db():\n    return 2\n', (FIXTURE,)),
+        # the index reads `pytest.fixture` alone, and records this one as a function
+        (
+            "@pytest_asyncio.fixture\nasync def db():\n    return 2\n",
+            (FIXTURE, replace(SUB_DB, kind="function")),
+        ),
+    ],
+)
+def test_a_request_is_left_to_check_beside_a_fixture_the_index_names_otherwise(
+    sub: str, same_name: tuple[Def, ...]
+) -> None:
+    # pytest gives test_x the sub conftest's fixture, while the index's edge names the root
+    files = {
+        "tests/conftest.py": CONFTEST,
+        "tests/sub/conftest.py": sub,
+        "tests/sub/test_x.py": "def test_x(db):\n    assert db == 2\n",
+    }
+    edges = {("tests/sub/test_x.py", 1): (replace(FX_EDGE, confidence=0.8),)}
+    labels, _ = _run(files, _ix(FIXTURE, edges_at=edges, same_name=same_name))
+    assert labels.pop(("tests/conftest.py", 2)) == "edit"
+    assert _lines(labels, "tests/sub/test_x.py") == {1: "weak_binding", 2: "weak_binding"}
+
+
 def test_a_fixture_methods_requests_are_left_to_check() -> None:
     # pytest gives a fixture method to the tests of its class alone: `test_y` gets the
     # conftest's `db`, while the index's edge from it names the method in its own module
@@ -909,17 +937,20 @@ def test_a_fixture_methods_requests_are_left_to_check() -> None:
         "    def test_a(self): pass\n"
         "    def test_b(self, db):\n"
         "        assert db\n"
+        "    def test_c(self, request):\n"
+        "        assert request.getfixturevalue('db')\n"
         "def test_y(db):\n"
         "    assert db\n"
     )
     files = {"tests/conftest.py": CONFTEST, "tests/test_a.py": source}
-    edges = {("tests/test_a.py", n): (FX_EDGE,) for n in (6, 7, 9)}
+    edges = {("tests/test_a.py", n): (FX_EDGE,) for n in (6, 7, 11)}
     ix = _ix(method, edges_at=edges, same_name=(method, FIXTURE))
     labels, found = _run(files, ix, owner="TestA")
     assert found.scope == "member"
     assert _lines(labels, "tests/test_a.py") == {
         3: "edit",
-        **dict.fromkeys((5, 7, 8, 9, 10), "weak_binding"),
+        **dict.fromkeys((5, 7, 8, 11, 12), "weak_binding"),
+        10: "name_in_string",  # a request by name
     }
 
 
@@ -941,8 +972,10 @@ def test_a_fixture_that_requests_the_fixture_it_overrides_is_left_to_check(
     # pytest gives the parameter the `db` above the override, never the override itself,
     # which the index's nearest-first edge names
     files = {**files, "tests/sub/conftest.py": override}
-    edges = {("tests/sub/conftest.py", 2): (EdgeHit("sdb", "t", "fixture_use", "treesitter", 1.0),)}
-    labels, _ = _run(files, _ix(target, edges_at=edges, same_name=(target,)))
+    edge = replace(FX_EDGE, to_id=target.ids[0])
+    labels, _ = _run(
+        files, _ix(target, edges_at={("tests/sub/conftest.py", 2): (edge,)}, same_name=(target,))
+    )
     # the override's own name is renamed when it is the target, never its parameter
     own = "edit+" if target is SUB_DB else ""
     sub = _lines(labels, "tests/sub/conftest.py")
@@ -962,8 +995,21 @@ def test_a_fixture_that_requests_the_fixture_it_overrides_is_left_to_check(
         ("@pytest.mark.parametrize(NAMES, VALUES)\n", "weak_binding"),
         ('@pytest.mark.parametrize("db", [None])\nclass TestA:\n', "weak_binding"),
         ('pytestmark = [pytest.mark.parametrize("db", [None])]\n', "weak_binding"),
+        (
+            'pytestmark = []\npytestmark += [pytest.mark.parametrize("db", [None])]\n',
+            "weak_binding",
+        ),
+        ('if X:\n    pytestmark = pytest.mark.parametrize("db", [None])\n', "weak_binding"),
+        ('NAME = "db"\n@pytest.mark.parametrize(f"{NAME}", [None])\n', "weak_binding"),
+        # a mark the parse cannot see through may be a parametrize mark
+        ('sqlite_only = pytest.mark.parametrize("db", [None])\n@sqlite_only\n', "weak_binding"),
+        ("pytestmark = SHARED\n", "weak_binding"),
+        ("pytestmark = [pytest.mark.slow, *SHARED]\n", "weak_binding"),
+        ("pytestmark.append(SHARED)\n", "weak_binding"),
         ('@pytest.mark.parametrize("value", [1])\n', "edit"),
         ('pytestmark = pytest.mark.parametrize("value", [1])\n', "edit"),
+        ("pytestmark = pytest.mark.asyncio\n@pytest.mark.slow\n", "edit"),
+        ('pytestmark = []\npytestmark += [pytest.mark.parametrize("value", [1])]\n', "edit"),
     ],
 )
 def test_a_parameter_a_parametrize_mark_may_name_is_left_to_check(

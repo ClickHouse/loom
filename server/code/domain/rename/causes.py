@@ -112,7 +112,8 @@ NEXT_STEP: dict[str, str] = {
     " read, hands the name out dynamically, or another binding of the name may replace it;"
     " check what it imports.",
     "star_import": "A star import may supply the name; import it by name, or rename this site.",
-    "weak_binding": "Only a low-confidence edge binds this site; check it.",
+    "weak_binding": "Another value may answer this site: only a low-confidence edge binds it,"
+    " another fixture of the name exists, or a parametrize mark may supply it; check it.",
     "ambiguous_binding": "The index binds this line to another definition of the name too;"
     " check it.",
     "rebound_name": "The name is bound here other than by the target's declaration, or as"

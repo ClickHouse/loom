@@ -550,7 +550,7 @@ def _unbound_sites(
                 not reads.all_read(got)
                 or any(r.kind == "unbound" or r.path in lost for r in got)
                 or _getattr_only(name, path, ff, specs, got, resolved, reads.facts)
-                or (root is not None and _held_module(path, ff, root, o.receiver, got, resolved, g))
+                or (root is not None and _held_module(path, ff, specs, got, resolved, g))
             ):
                 sites.add((path, i))
     return sites
@@ -559,28 +559,28 @@ def _unbound_sites(
 def _held_module(
     path: str,
     ff: FileFacts,
-    root: Variable,
-    receiver: str,
+    specs: list[str],
     got: list[Resolved],
     resolved: _Resolve,
     g: _Growth,
 ) -> bool:
-    """Whether a module receiver that names no repository file (`got`) may still be a
-    module of the set: `models` of `from pkg import models`, beside no `pkg/models.py`,
-    is what `pkg`'s module binds under that name, which may be a module of the set it
-    imports (`from .db import models`), when `pkg` is a repository file and the imported
-    name and the rest of the receiver end the dotted name of a module of the set."""
+    """Whether a module receiver that names no repository file (`got`, the files its
+    `specs` name) may still be a module of the set: `models` of `from pkg import models`,
+    or `pkg.models` of `import pkg`, beside no `pkg/models.py`, is what `pkg`'s module
+    binds under that name, which may be a module of the set it imports
+    (`from .db import models`): the segments after the longest prefix of the spec that
+    names a repository file end the dotted name of a module of the set."""
     if not got or any(r.kind == "path" for r in got):
         return False
-    rest = receiver.partition(".")[2]
-    return any(
-        resolved(path, ff, [imp.module_spec])[0].kind == "path"
-        and any(
-            names_module(m, f"{imp.imported}.{rest}" if rest else imp.imported) for m in g.paths
-        )
-        for imp in root.imports
-        if imp.imported
-    )
+    for spec in specs:
+        dots = len(spec) - len(spec.lstrip("."))  # a relative spec's own prefix
+        parts = spec[dots:].split(".")
+        for k in range(len(parts) - 1, -1 if dots else 0, -1):
+            if resolved(path, ff, [spec[:dots] + ".".join(parts[:k])])[0].kind == "path":
+                if any(names_module(m, ".".join(parts[k:])) for m in g.paths):
+                    return True
+                break
+    return False
 
 
 class _Read(NamedTuple):

@@ -171,6 +171,30 @@ def test_every_fixture_of_the_new_name_is_a_conflict(database: str) -> None:
     assert found == [(database, 2)]
 
 
+@pytest.mark.parametrize(
+    ("database", "line"),
+    [
+        # the index names it `make_db`, while pytest serves it as `database`
+        ('@pytest.fixture(name="database")\ndef make_db():\n    return 2\n', 1),
+        # the index reads `pytest.fixture` alone, and records this one as a function
+        ("@pytest_asyncio.fixture\nasync def database():\n    return 2\n", 2),
+    ],
+)
+def test_a_fixture_of_the_new_name_the_index_names_otherwise_is_a_conflict(
+    database: str, line: int
+) -> None:
+    hit = EdgeHit("t", "t", "fixture_use", "treesitter", 1.0)
+    others = {
+        "tests/conftest.py": "@pytest.fixture\ndef db():\n    return 1\n"
+        "@pytest.fixture\ndef user(db):\n    return db.user()\n",
+        "tests/sub/conftest.py": database,
+    }
+    found = _conflicts(
+        "", "database", CONFTEST_DB, others=others, edges_at={("tests/conftest.py", 5): (hit,)}
+    )
+    assert found == [("tests/sub/conftest.py", line)]
+
+
 def test_conflicts_are_capped() -> None:
     source = "class Foo: pass\n" + "".join(
         f"def f{i}():\n    Bar = 1\n    Foo()\n" for i in range(30)

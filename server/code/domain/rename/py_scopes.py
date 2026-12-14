@@ -137,6 +137,10 @@ _TYPE_MAKERS = frozenset(
     " ParamSpec TypeVarTuple TypeAliasType make_dataclass make_class create_model".split()
 )
 _STAR = re.compile(rb"\bimport\s*\*")
+_PYTESTMARK = re.compile(rb"pytestmark\b")  # a statement on a body's marks
+# A decorator or mark the parse reads as no parametrize mark, besides a call: a
+# `mark.<name>` attribute (`pytest.mark.slow`) and a fixture decorator.
+_PLAIN_MARK = re.compile(r"(?:^|\.)mark\.\w+$|fixture$")
 # What may bind a module's names by computed ones (`_rebinds_globals`): a call of `exec`
 # or `eval` (a walrus binds), or of what returns the dict of its globals, and the module
 # looked up by its own name (`sys.modules[__name__]`).
@@ -682,32 +686,49 @@ def _fixture_name(fn: Any, source: bytes) -> str:
 
 def _parametrized(node: Any, source: bytes) -> frozenset[str]:
     """The names the pytest `parametrize` marks of a def or class give values: its
-    decorators', and for a class or a module, those of the `pytestmark = ...` of its body,
-    a mark or a list or tuple of them. '' stands for any name: a mark that passes
-    `indirect=`, which hands its values to the fixture of the name, or whose argnames the
-    parse cannot read."""
+    decorators', and for a class or a module, those of each `pytestmark = ...` or
+    `pytestmark += ...` in its body, its blocks included, a mark or a list or tuple of
+    them. '' stands for any name: a mark that passes `indirect=`, which hands its values
+    to the fixture of the name, or whose argnames the parse cannot read; a mark the
+    parse cannot see through, any but a call, a `mark.<name>` attribute and a fixture
+    decorator (`@sqlite_only`, `pytestmark = MARKS`); and any other statement on
+    `pytestmark` (`pytestmark.append(...)`)."""
     module = node.type == "module"
     marks = [] if module else [d.named_children[0] for d in _decorators(node) if d.named_children]
-    body = node if module else node.child_by_field_name("body")
-    if node.type != "function_definition" and body is not None:
-        for stmt in body.named_children:
-            parts = stmt.named_children if stmt.type == "expression_statement" else []
-            first = parts[0] if parts else None
-            if first is None or first.type != "assignment":
-                continue
-            left, right = first.child_by_field_name("left"), first.child_by_field_name("right")
-            if right is not None and node_text(left, source) == "pytestmark":
-                marks += right.named_children if right.type in ("list", "tuple") else [right]
     names: set[str] = set()
+    body = node if module else node.child_by_field_name("body")
+    walked = node.type != "function_definition" and body is not None
+    todo = list(body.named_children) if walked else []
+    while todo:
+        stmt = todo.pop()
+        if stmt.type in _COMPOUND:
+            todo += stmt.named_children
+            continue
+        first = stmt.named_children[0] if stmt.type == "expression_statement" else None
+        if first is None or not _PYTESTMARK.match(source, first.start_byte):
+            continue
+        assigned = first.type in ("assignment", "augmented_assignment")
+        left = first.child_by_field_name("left") if assigned else None
+        right = first.child_by_field_name("right") if left is not None else None
+        if right is None or node_text(left, source) != "pytestmark":
+            names.add("")
+        elif right.type in ("list", "tuple"):
+            marks += [m for m in right.named_children if m.type != "comment"]
+        else:
+            marks.append(right)
     for mark in marks:
-        if _callee(mark, source).endswith("parametrize"):
-            names |= _argnames(mark, source)
+        if mark.type == "call":
+            if _callee(mark, source).endswith("parametrize"):
+                names |= _argnames(mark, source)
+        elif not _PLAIN_MARK.search(node_text(mark, source)):
+            names.add("")
     return frozenset(names)
 
 
 def _argnames(call: Any, source: bytes) -> set[str]:
     """The names a `parametrize(argnames, ...)` call gives values: a comma-separated
-    string, or a tuple or list of strings, positional or `argnames=`; {''} for any name."""
+    string, or a tuple or list of strings, positional or `argnames=`; {''} for any name:
+    `indirect=`, or argnames that are no such strings or interpolate a value."""
     args = call.child_by_field_name("arguments")
     given = [a for a in args.named_children if a.type != "comment"] if args is not None else []
     keywords = {
@@ -720,7 +741,10 @@ def _argnames(call: Any, source: bytes) -> set[str]:
     items = (
         names.named_children if names is not None and names.type in ("list", "tuple") else [names]
     )
-    if "indirect" in keywords or any(n is None or n.type != "string" for n in items):
+    if "indirect" in keywords or any(
+        n is None or n.type != "string" or any(c.type == "interpolation" for c in n.children)
+        for n in items
+    ):
         return {""}
     return {part.strip() for n in items for part in _string_content(n, source).split(",")}
 

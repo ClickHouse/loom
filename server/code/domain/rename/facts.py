@@ -77,7 +77,7 @@ class Scope:
     fixture_name: str = ""  # its decorator's `name=`, '' without one
     # Python: the names the pytest `parametrize` marks of a def, of a class, or of a class
     # or module body's `pytestmark` give values; '' for any name (`indirect=`, argnames
-    # the parse cannot read)
+    # or a mark the parse cannot read)
     parametrized: frozenset[str] = frozenset()
 
 

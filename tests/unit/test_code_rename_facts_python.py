@@ -622,6 +622,37 @@ def test_a_scope_holds_the_names_its_parametrize_marks_give_values() -> None:
 
 
 @pytest.mark.parametrize(
+    ("source", "expected"),
+    [
+        ("@sqlite_only\ndef t(db): pass\n", {"t": {""}}),  # a name bound to any mark
+        ("@marks.sqlite\ndef t(db): pass\n", {"t": {""}}),
+        ('@pytest.mark.parametrize(f"{N}", [1])\ndef t(db): pass\n', {"t": {""}}),
+        ("@pytest.fixture\n@pytest.mark.slow\ndef t(db): pass\n", {}),
+        ("pytestmark = MARKS\ndef t(db): pass\n", {"module": {""}}),
+        ("pytestmark = [*MARKS]\ndef t(db): pass\n", {"module": {""}}),
+        ("pytestmark.extend(MARKS)\ndef t(db): pass\n", {"module": {""}}),
+        ('pytestmark += [pytest.mark.parametrize("m", [1])]\ndef t(db): pass\n', {"module": {"m"}}),
+        (
+            'try:\n    pytestmark = pytest.mark.parametrize("m", [1])\nexcept E:\n    pass\n'
+            "def t(db): pass\n",
+            {"module": {"m"}},
+        ),
+        (
+            'class TestA:\n    if X:\n        pytestmark = pytest.mark.parametrize("k", [1])\n'
+            "    def t(self, db): pass\n",
+            {"TestA": {"k"}},
+        ),
+    ],
+)
+def test_a_mark_the_parse_cannot_see_through_may_name_any_parameter(
+    source: str, expected: dict[str, set[str]]
+) -> None:
+    ff = _facts(source, "db")
+    found = {s.owner or s.kind: s.parametrized for s in ff.scopes}
+    assert {k: v for k, v in found.items() if v} == expected
+
+
+@pytest.mark.parametrize(
     ("source", "dynamic"),
     [
         ("exec(code)\n", True),
