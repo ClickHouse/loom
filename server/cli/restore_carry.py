@@ -290,13 +290,12 @@ _SESSIONS_OPEN = (
     "GROUP BY org, ns, sid) AS c ON s.org = c.org AND s.ns = c.ns AND s.sid = c.sid "
     "WHERE c.done_at < s.started_at ORDER BY started_at SETTINGS join_use_nulls = 0"
 )
-# How long ago a process that may have written a session saga's audit rows best effort
-# last beat: a build from the session scope's migration to the receipts'. An older build
-# erased no session, but one before migration 176 prunes every beat an hour old, so after
-# a rollback past the scope its own beat may be the only one left of that time: it counts
-# when it beat after the scope's migration was applied. One that stopped before then,
-# 1.4's at the full stop, sets no bound. Its time, on the server's clock as written: an
-# age would be measured when the query runs, after the export's scans.
+# When a process that may have written a session saga's audit rows best effort last beat,
+# on the server's clock as written: a build from the session scope's migration to the
+# receipts'. An older build erased no session, but one before migration 176 prunes every
+# beat an hour old, so after a rollback past the scope its own beat may be the only one
+# left of that time: it counts when it beat after the scope's migration was applied. One
+# that stopped before then, 1.4's at the full stop, sets no bound.
 _BEST_EFFORT_BEAT = (
     "SELECT toUnixTimestamp64Milli(max(heartbeat_at)) AS newest_ms "
     "FROM loom.instances WHERE schema_version < {receipts:UInt32} "
@@ -705,6 +704,14 @@ async def _receipts_from(ch: Any) -> datetime:
     return UNIX_EPOCH + timedelta(milliseconds=int(row["newest_ms"]), seconds=after)
 
 
+async def _server_time(ch: Any) -> datetime:
+    """The server's clock, which its TTLs and `now()` windows run on."""
+    row = await ch.query_one("SELECT toUnixTimestamp64Milli(now64(3)) AS ms")
+    if row is None:
+        raise ValueError("the server's clock returned no row")
+    return UNIX_EPOCH + timedelta(milliseconds=int(row["ms"]))
+
+
 def _start_line(r: dict[str, Any]) -> str:
     """The export's refusal's line for one open session start, its org's state with it."""
     org = f"{r['org']} {r['state']}" if r["state"] else r["org"]
@@ -770,15 +777,16 @@ async def export(ch: Any, out: Path, *, orgs: Collection[str] | None = None) -> 
             )
             return 2
         erasures += await _session_erasures(ch, erasures, kept)
-        # The audit log's retention drops rows while the scans run: the read holds those it
-        # still kept once the read ended, not those it kept at the export's start.
-        read = datetime.now(UTC)
+        # The ledger's window and the audit log's retention run on the server's clock and
+        # drop rows while the scans run: the reads hold what they still kept once they
+        # ended, not what they kept at the export's start.
+        read = await _server_time(ch)
         header = {
             "format": FORMAT,
             "version": VERSION,
             "deployment_id": await _deployment_id(ch),
             "exported_at": now.isoformat(),
-            "erasures_from": (now - timedelta(days=LIVE_LEDGER_DAYS)).isoformat(),
+            "erasures_from": (read - timedelta(days=LIVE_LEDGER_DAYS)).isoformat(),
             "sessions_from": (read - timedelta(days=audited)).isoformat() if audited else None,
             "receipts_from": (await _receipts_from(ch)).isoformat(),
         }

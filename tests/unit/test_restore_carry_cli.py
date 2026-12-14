@@ -62,13 +62,21 @@ _RETENTION_TIMES = (
 )
 
 
-def _instances(ch: RecordingCH, older_build: timedelta | None = None) -> RecordingCH:
-    """`ch` with the heartbeats' answer: the last beat of a process that wrote session
+def _ms(at: datetime) -> int:
+    return (at - EPOCH) // timedelta(milliseconds=1)
+
+
+def _instances(
+    ch: RecordingCH, older_build: timedelta | None = None, clock: list[datetime] | None = None
+) -> RecordingCH:
+    """`ch` with the heartbeats' answer, the last beat of a process that wrote session
     receipts best effort (a build from migration 205 to 225) `older_build` before `NOW`,
-    by default none ever (the epoch)."""
+    by default none ever (the epoch), and the server's clock, `clock[0]` when it is read
+    (`NOW` by default)."""
     beat = NOW - older_build if older_build is not None else EPOCH
-    row = {"newest_ms": (beat - EPOCH) // timedelta(milliseconds=1)}
-    return ch.on("WHERE schema_version <", [row])
+    server = clock or [NOW]
+    ch.on("toUnixTimestamp64Milli(now64(3)) AS ms", lambda *_: [{"ms": _ms(server[0])}])
+    return ch.on("WHERE schema_version <", [{"newest_ms": _ms(beat)}])
 
 
 def _store(
@@ -80,6 +88,7 @@ def _store(
     states: dict[str, str] | None = None,
     audit_days: int = 0,
     older_build: timedelta | None = None,
+    clock: list[datetime] | None = None,
 ) -> RecordingCH:
     """A current store holding one removal of each kind and no running erasure; with
     `patterns` false, its blacklist read fails. `tombstone` overrides columns of the
@@ -87,8 +96,8 @@ def _store(
     holds, `started` those of sessions no receipt follows; `states` the directory's orgs
     that are not active; `audit_days` the audit log's retention the server recorded;
     `older_build` how long ago a process of a build from migration 205 to 225 last beat
-    (none ever, by default)."""
-    ch = _instances(_authority(RecordingCH()), older_build)
+    (none ever, by default); `clock` the server's (`_instances`)."""
+    ch = _instances(_authority(RecordingCH()), older_build, clock)
     ch.on("FROM loom.org_directory", [{"org": o, "state": st} for o, st in (states or {}).items()])
     recorded = {"table_name": "loom.audit_log", "default_days": audit_days}
     recorded |= dict.fromkeys(_RETENTION_TIMES)
@@ -204,8 +213,8 @@ def test_the_export_writes_every_kind_owner_only_without_a_value(
     header, *entries = (json.loads(line) for line in out.read_text().splitlines())
     assert header["format"] == "loom-restore-carry" and header["version"] == 1
     assert header["deployment_id"] == DEPLOYMENT
-    exported = datetime.fromisoformat(header["exported_at"])
-    assert exported - datetime.fromisoformat(header["erasures_from"]) == timedelta(days=89)
+    # The ledger's window on the server's clock, read once the scans ended.
+    assert datetime.fromisoformat(header["erasures_from"]) == NOW - timedelta(days=89)
     *entries, end = entries
     assert end == {"kind": "end", "entries": 6}
     assert [e["kind"] for e in entries] == [
@@ -1779,8 +1788,7 @@ def test_a_point_older_than_the_audit_logs_session_erasures_is_refused_unless_as
     assert asyncio.run(restore_carry.export(store, out)) == 0
     header = json.loads(out.read_text().splitlines()[0])
     exported = datetime.fromisoformat(header["exported_at"])
-    read = datetime.fromisoformat(header["sessions_from"]) + timedelta(days=30)
-    assert exported <= read < exported + timedelta(seconds=5)  # once the audit read ended
+    assert datetime.fromisoformat(header["sessions_from"]) == NOW - timedelta(days=30)
     # Open session starts are read from a session saga's 7 days before that: one may have
     # deleted since, and an older one's receipt may have left before it.
     (started,) = store.statements("event_type = 'erasure.started'")
@@ -1790,9 +1798,7 @@ def test_a_point_older_than_the_audit_logs_session_erasures_is_refused_unless_as
     unrecorded = tmp_path / "unrecorded.jsonl"
     assert asyncio.run(restore_carry.export(_store(), unrecorded)) == 0
     header = json.loads(unrecorded.read_text().splitlines()[0])
-    exported = datetime.fromisoformat(header["exported_at"])
-    read = datetime.fromisoformat(header["sessions_from"]) + timedelta(days=7)
-    assert exported <= read < exported + timedelta(seconds=5)
+    assert datetime.fromisoformat(header["sessions_from"]) == NOW - timedelta(days=7)
     copy = _Copy(monkeypatch, _copy())
     old = NOW - timedelta(days=40)
     assert _run(out, apply=False, ch=copy.ch, point=old) == 2
@@ -1854,26 +1860,27 @@ def test_a_point_before_an_older_build_last_ran_is_refused_unless_asked(
 
 
 def test_the_exports_bounds_hold_however_long_its_scans_take(tmp_path: Path) -> None:
-    """A delay between the export's clock read and its heartbeat query leaves the cutoff at
-    the older build's beat itself, plus its live window and drain. The audit log's bound
-    is taken once its read ended: its retention drops rows while the scans run."""
-    import time
-
+    """90 s of scans between the export's clock read and its heartbeat query leave the
+    cutoff at the older build's beat itself, plus its live window and drain. The ledger's
+    and the audit log's bounds are taken on the server's clock once the reads ended: their
+    windows drop rows while the scans run."""
     from server.core import instances
 
-    def slow(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
-        time.sleep(0.25)  # the open session starts' scan, between the two
+    clock = [NOW]
+
+    def scanned(sql: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+        clock[0] += timedelta(seconds=90)  # the open session starts' scan
         return []
 
     out = tmp_path / "carry.jsonl"
-    store = _store(older_build=timedelta(days=2), started=slow, audit_days=30)
+    store = _store(older_build=timedelta(days=2), started=scanned, audit_days=30, clock=clock)
     assert asyncio.run(restore_carry.export(store, out)) == 0
     header = json.loads(out.read_text().splitlines()[0])
     after = timedelta(seconds=instances.live_window_s() + instances.SHUTDOWN_DRAIN_BUDGET_S)
     assert datetime.fromisoformat(header["receipts_from"]) == NOW - timedelta(days=2) + after
-    exported = datetime.fromisoformat(header["exported_at"])
-    read = datetime.fromisoformat(header["sessions_from"]) + timedelta(days=30)
-    assert read - exported >= timedelta(seconds=0.25)
+    read = NOW + timedelta(seconds=90)
+    assert datetime.fromisoformat(header["sessions_from"]) == read - timedelta(days=30)
+    assert datetime.fromisoformat(header["erasures_from"]) == read - timedelta(days=89)
 
 
 def test_the_copys_unfinished_erasures_leave_out_a_stale_session_row(
