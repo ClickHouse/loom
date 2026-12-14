@@ -1412,7 +1412,10 @@ worded by whether the caller administers the trunk code namespace, the gate
   `documents_off_notice`; `server/knowledge/store/documents.py`: `section_slice`;
   `server/memory/app/for_file.py`: `_documents`, `_request_trunks`;
   `server/core/invisible_chars.py`: `escape_invisible`, `json_literal`.
-- `sdk/python/loom/cli_docs.py`, `cli_docs_files.py`: `loom docs ls | cat | grep`.
+- `sdk/python/loom/cli_docs.py`, `cli_docs_files.py`: `loom docs ls | cat | grep`, `enable`,
+  `CLI_TEXT`, `resolve_document`; `sdk/python/loom/cli_docs_marks.py`:
+  `loom docs stale | confirm`, `StaleListingRow`; `sdk/python/loom/_checkout.py`:
+  `origin_repo`, `trunk_ref`.
 - `sdk/python/loom/integrations/_stale_signal.py`: `stale_signal`, the stale signal the
   Python LangChain, LlamaIndex and DSPy retrievers and the Python Google ADK memory
   service copy into their documents' metadata;

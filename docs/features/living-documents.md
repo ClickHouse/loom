@@ -317,6 +317,51 @@ states in `client_channel` (`dashboard`, `cli`, `cli_unattended` for a terminal-
 `http` when it states none). The field is hidden from MCP tools, whose calls always
 record `mcp`.
 
+## From a terminal: `loom docs stale` and `confirm`
+
+`loom docs stale` and `loom docs confirm` run with the session `loom login` stored, from
+any terminal. They print the server's notes as served.
+
+```bash
+loom docs stale                         # the repository of this checkout's origin remote
+loom docs stale --repo acme/widgets --by-commit
+loom docs confirm docs/auth.md --repo widgets --section 'Token validation' \
+  --seen a1b2c3d4e5f6 --note "validate() still rejects expired tokens"
+loom docs confirm --row 3 --note "only its logging changed"
+loom docs confirm --commit a1b2c3d4e5f6 --moved --repo widgets --note "a rename only"
+```
+
+`stale` lists the marked sections of a repository's documents, or of `--namespace`'s:
+a header with each repository's check state (and how many commits your local trunk is
+ahead of what Loom checked), the count by class, then one numbered row a section with
+its class, the served note, who made the change, and the confirm line to run once you
+have read it. A confirm line names the document by its full address
+(`<repo path> --repo <repo>` or `knowledge:<namespace>/<uri>`) and quotes each value, so
+it runs as printed from any directory. A caller known to hold only `viewer` on the
+document's namespace gets a line naming who can confirm in its place.
+`--mine` lists only the documents you are responsible for, `--by-commit` groups the rows
+by the commit that marked them, and `--refresh` asks Loom to check the repository now
+(its hint shows only for a writer or admin of it; a refused refresh still lists). The
+listing printed as text is saved, readable by you only, for `confirm --row`; `--json`
+removes the saved one, since its rows are not numbered. It exits 0 when it listed,
+empty or not, and 2 for a repository the server does not know or you cannot read.
+
+`confirm` takes one of three forms, each with a `--note`:
+
+| Form                                                        | Confirms                                                                                                                                                                                                                                              |
+| ----------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `<document> (--section <heading> \| --document) --seen <c>` | one section, or the document level, with the commit you read; `--seen` is never filled in for you                                                                                                                                                     |
+| `--row <n>`                                                 | row `n` of the saved listing, refused (exit 2) for a listing of another server or org and for a row whose change you cannot read (printing who can check it), and (exit 1, printing the newer note) when the mark changed or closed since the listing |
+| `--commit <c> (--moved \| --body \| --returned)`            | each section the commit only moved, only changed in function bodies, or changed in code that is now back as the text describes it (`--returned`: name the reverted commit, not the revert), at most 50 sections a call, each mark with its own commit |
+
+`--commit` lists the sections before it writes and leaves out documents you are known
+not to be able to write. A write records the client `cli` from a terminal and
+`cli_unattended` from a script or an agent's shell. `confirm` exits 0 when every section
+was confirmed, 1 when one was not (its mark changed or is no longer open, or `--commit`
+left out a document you are known not to be able to write; a conflict prints the
+server's note), and 2 when it could not run, a refusal of the server included. Against a
+server that does not apply a field the command sends, both commands say so and exit 2.
+
 ## A document's history and outline
 
 `knowledge.inspect` with `source_uri` answers `stale_history`: every episode of the

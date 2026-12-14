@@ -478,6 +478,10 @@ _CATALOGUE = frozenset(
         "check.failing",
         "check.failing_unread",
         "check.not_checked",
+        "documents_enable_effects",
+        "documents_off.ask_admin",
+        "documents_off.can_enable",
+        "documents_off_notice",
         "edit.automatic",
         "edit.frontmatter_path",
         "edit.frontmatter_symbol",
@@ -614,6 +618,27 @@ def test_location_names_a_section_by_its_file_or_its_address() -> None:
     assert mark_notes.location(loom, source_uri="notes/a", title="", section_path=["H"]) == (
         "[notes/a] › H"
     )
+
+
+def test_documents_off_notice_is_the_persons_text_with_who_can_turn_it_on() -> None:
+    """The J1 text exactly, the possessive of a name ending in s and in another letter,
+    and no sentence to an agent: the notice is relayed to the person as it is."""
+    effects = (
+        "puts widgets' Markdown in loom_search and the file hook for everyone who reads "
+        "widgets, and makes Loom's copies read-only (you edit the file and commit)."
+    )
+    assert mark_notes.documents_off_notice("widgets", can_enable=True) == (
+        "Loom can mark docs in widgets when the code they describe changes. Turning it on "
+        f"also {effects} Run loom docs enable --repo widgets in your terminal."
+    )
+    assert mark_notes.documents_enable_effects("widgets") == f"Turning it on {effects}"
+    reader = mark_notes.documents_off_notice("payments-svc", can_enable=False)
+    assert "puts payments-svc's Markdown" in reader
+    assert reader.endswith(
+        "Ask an admin of payments-svc to run loom docs enable --repo payments-svc."
+    )
+    for text in (reader, mark_notes.documents_off_notice("widgets", can_enable=True)):
+        assert "agent" not in text.lower() and "code.repo.set_documents" not in text
 
 
 def test_mirrored_refusal_is_prd_text() -> None:

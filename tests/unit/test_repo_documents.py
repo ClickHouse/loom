@@ -692,7 +692,9 @@ async def test_the_listing_row_carries_the_option_and_what_the_pass_left(world: 
     world.commit(_TREE)
     world.option(link_template=TEMPLATE)
     await world.run()
-    block = _documents(NS, world.state)
+    from server.knowledge.domain import mark_notes
+
+    block = _documents(NS, world.state, repo_id=RID, can_enable=False)
     assert block is not None and block.model_dump() == {
         "enabled": True,
         "paths": ["**/*.md"],
@@ -704,8 +706,12 @@ async def test_the_listing_row_carries_the_option_and_what_the_pass_left(world: 
         "auto_anchors": True,
         "auto_anchor_exclude": list(docs.DEFAULT_AUTO_ANCHOR_EXCLUDE),
         "body_marks": "demote",
+        "repo_id": RID,
+        "can_enable": False,
+        "notice": "",
+        "enable_effects": mark_notes.documents_enable_effects(NS),
     }
-    never_set = _documents(NS, {})
+    never_set = _documents(NS, {}, repo_id=RID, can_enable=False)
     assert never_set is not None and never_set.model_dump() == {
         "enabled": False,
         "paths": ["**/*.md"],
@@ -717,8 +723,12 @@ async def test_the_listing_row_carries_the_option_and_what_the_pass_left(world: 
         "auto_anchors": True,
         "auto_anchor_exclude": list(docs.DEFAULT_AUTO_ANCHOR_EXCLUDE),
         "body_marks": "demote",
+        "repo_id": RID,
+        "can_enable": False,
+        "notice": mark_notes.documents_off_notice(NS, can_enable=False),
+        "enable_effects": mark_notes.documents_enable_effects(NS),
     }
-    assert _documents(NS, None) is None
+    assert _documents(NS, None, repo_id=RID, can_enable=False) is None
 
 
 async def test_a_glob_selects_markdown_files_by_whole_path() -> None:
