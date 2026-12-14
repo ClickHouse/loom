@@ -1774,9 +1774,10 @@ The hook is one policy and a thin adapter per client:
   the caller's list and the files the checkout changed since the indexed commit (the
   committed part the hook keeps, and `git status` with untracked files), so the plan
   never edits a file that differs locally. A call that names no namespace also gets the
-  checkout's org and namespace: the server fills them from the connection's code scope,
-  which only the Claude Code plugin's entry sends, so without them the plan could be of
-  the default repository with this checkout's paths. The reply is
+  checkout's org and namespace. The server fills an absent namespace from the code scope
+  of the checkout the MCP connection was opened in (the plugins' own entries send it),
+  else from the deployment's default repository; the filler names the call's own
+  checkout, so the plan and its changed files are of one repository. The reply is
   `permissionDecision: "allow"` with `updatedInput`, since `code.rename_plan` is a read
   that edits nothing: Codex 0.177.3 was recorded applying the input to the MCP call with
   that decision and ignoring it without one. A plan for another repository, a checkout

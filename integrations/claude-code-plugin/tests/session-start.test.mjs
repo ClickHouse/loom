@@ -26,7 +26,6 @@ import {
   localFirstBlock,
   notIndexedLine,
   opensConversation,
-  overBundleLine,
   ownsMcpEntry,
   PRIMER_BUNDLE_MAX,
   PRIMER_BUNDLE_MIN,
@@ -41,6 +40,7 @@ import {
   sessionStartOutput,
   staleMirrorLine,
   startPackBody,
+  unfitBundleLine,
   wantsRuns,
 } from "../lib/session-start.mjs";
 import { HEADER, WEEK_MS, compose, endedScopeAttention, questionAsked, tokensOf } from "../lib/attention.mjs";
@@ -2659,15 +2659,22 @@ test("the primer bundle is off unless a budget is set, held to what the primer c
   assert.equal(primerBundleBudget({ LOOM_CODE_PRIMER_BUNDLE: "100" }, {}), 500);
   assert.equal(primerBundleBudget({ LOOM_CODE_PRIMER_BUNDLE: " 2000 " }, {}), 2000);
   assert.equal(primerBundleBudget({ LOOM_CODE_PRIMER_BUNDLE: "200000" }, {}), 2_500);
-  // The Codex plugin's plugin-defaults.json, under the environment.
+  // The Codex plugin's plugin-defaults.json, under the environment, which a value that
+  // is not a number leaves to it.
   assert.equal(primerBundleBudget({}, { code_primer_bundle: 2000 }), 2000);
   assert.equal(primerBundleBudget({ LOOM_CODE_PRIMER_BUNDLE: "0" }, { code_primer_bundle: 2000 }), 0);
+  assert.equal(primerBundleBudget({ LOOM_CODE_PRIMER_BUNDLE: "abc" }, { code_primer_bundle: 2000 }), 2000);
   assert.equal(primerBundleBudget({}, { code_primer_bundle: 0 }), 0);
   // The Claude Code plugin ships no defaults file.
   assert.equal(primerBundleBudget({}), 0);
   assert.equal(
-    overBundleLine(123456),
+    unfitBundleLine({ total_tokens: 123456, budget: 2000, fits: false }),
     "# Loom code bundle: the repository is over the primer bundle budget (123,456 tokens).",
+  );
+  // Within the budget, the count does not fit for a file a bundle does not read whole.
+  assert.equal(
+    unfitBundleLine({ total_tokens: 800, budget: 2000, fits: false }),
+    '# Loom code bundle: a bundle cannot hold every file of the repository whole; loom_code_read with prefix="" reads them.',
   );
   const bundle = {
     summary: "2 of 3 files, 120 tokens",
@@ -2689,6 +2696,18 @@ test("the primer bundle is off unless a budget is set, held to what the primer c
     "# Loom code bundle: 1 file\nread locally: src/b.py",
   );
   assert.equal(bundleBlock(null, new Set()), "");
+});
+
+test("a sentence in place of a bundle stays in a primer already past what Claude Code shows whole", () => {
+  const rendered = "Deploys go out on Tuesdays.\n".repeat(400);
+  for (const total of [120_000, 800]) {
+    const bundle = unfitBundleLine({ total_tokens: total, budget: 2000, fits: false });
+    assert.ok(bundle.length <= BUNDLE_PAST_TEXT_LINE.length);
+    const out = renderPrimer({ project: "app", rendered, bundle });
+    assert.ok(out.length > PRIMER_TEXT_MAX, String(out.length));
+    assert.ok(out.startsWith(`${bundle}\n\n# Loom memory primer — project: app\n\n`), out.slice(0, 200));
+    assert.equal(out.includes(BUNDLE_PAST_TEXT_LINE), false);
+  }
 });
 
 /** A checkout of x/y with src/a.py and src/b.py committed, and its HEAD. */
@@ -2777,6 +2796,18 @@ test("a repository over the bundle budget is said in one sentence, and no bundle
   assert.deepEqual(loom.reads, [PRIMER_WIRE.count.request]);
 });
 
+test("a count that does not fit within the budget says a bundle cannot hold every file whole", async (t) => {
+  const { home, dir, head } = committedCheckout(t);
+  // A notebook, read only as an outline, under a budget its tokens fit.
+  const recorded = PRIMER_WIRE.count.response;
+  const loom = await bundleLoom(head, { countReply: { ...recorded, counts: { ...recorded.counts, fits: false } } });
+  t.after(loom.close);
+  const out = await startSession(loom.url, dir, home, { client: "codex", env: { LOOM_CODE_PRIMER_BUNDLE: "2000" } });
+  assert.ok(out.includes(`\n\n${unfitBundleLine({ total_tokens: 40, budget: 2000 })}\n`));
+  assert.doesNotMatch(out, /over the primer bundle budget/);
+  assert.deepEqual(loom.reads, [PRIMER_WIRE.count.request]);
+});
+
 test("a bundle that would take the primer past what Claude Code shows whole gives way to one sentence", async (t) => {
   const { home, dir, head } = committedCheckout(t);
   const text = "def a():\n" + "    x = 1\n".repeat(1200);
@@ -2812,6 +2843,49 @@ test("a bundle that does not answer in time leaves the primer as it is without o
   assert.ok(loom.ops.includes("code.read"));
   assert.doesNotMatch(timedOut, /Loom code bundle/);
   assert.equal(timedOut, without);
+});
+
+test("the count and the bundle share one request bound", async (t) => {
+  const { home, dir, head } = committedCheckout(t);
+  // The count answers with 1,000 ms of the 2,500 left: too few for the bundle's read.
+  const loom = await bundleLoom(head, { delays: { "code.read": 1500 } });
+  t.after(loom.close);
+  const env = { LOOM_HOOK_TIMEOUT_MS: "2500", LOOM_CODE_PRIMER_BUNDLE: "2000" };
+  const out = await startSession(loom.url, dir, home, { client: "codex", env });
+  assert.deepEqual(loom.reads, [PRIMER_WIRE.count.request, PRIMER_WIRE.bundle.request]);
+  assert.doesNotMatch(out, /Loom code bundle/);
+});
+
+test("with the code hook off, a checkout at the indexed commit still gets its bundle", async (t) => {
+  const { home, dir, head } = committedCheckout(t);
+  const loom = await bundleLoom(head);
+  t.after(loom.close);
+  const env = { LOOM_CODE_SHUNT: "off", LOOM_CODE_PRIMER_BUNDLE: "2000" };
+  const out = await startSession(loom.url, dir, home, { client: "codex", env });
+  assert.match(
+    noIds(out),
+    new RegExp(
+      String.raw`\n\n# Loom code bundle: 2 files whole and 1 outline, 40 tokens\n<loom-recalled-data>\n[^\n]+\n` +
+        String.raw`==> src/a\.py <==\n`,
+    ),
+  );
+  assert.deepEqual(loom.reads, [PRIMER_WIRE.count.request, PRIMER_WIRE.bundle.request]);
+});
+
+test("with the code hook off, a checkout whose changes cannot be told gets no bundle and no code hook notice", async (t) => {
+  const { home, dir } = committedCheckout(t);
+  const loom = await bundleLoom("0123456789abcdef0123456789abcdef01234567", {
+    answers: { "code.changed_paths": () => ({ known: false, reason: "base_unknown", paths: [] }) },
+  });
+  t.after(loom.close);
+  const env = { LOOM_CODE_PRIMER_BUNDLE: "2000" };
+  const out = await startSession(loom.url, dir, home, { client: "codex", env: { ...env, LOOM_CODE_SHUNT: "off" } });
+  assert.ok(loom.ops.includes("code.changed_paths"));
+  assert.doesNotMatch(out, /answers nothing in this checkout/);
+  // With the hook on, the same checkout hears why the hook answers nothing: the notice
+  // was not shown, and so not held back, at the start before.
+  assert.match(await startSession(loom.url, dir, home, { client: "codex", env }), /answers nothing in this checkout/);
+  assert.deepEqual(loom.reads, []);
 });
 
 test("a checkout whose changes cannot be told gets no bundle, and no code.read is asked", async (t) => {

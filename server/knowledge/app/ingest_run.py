@@ -59,6 +59,7 @@ from server.core.errors import (
     BACKEND_NOT_NOW,
     BackendUnavailableError,
     ChecksRequiredError,
+    DocumentLockedError,
     EmbedTimeoutError,
     QuotaExceededError,
     ValidationError,
@@ -447,20 +448,24 @@ async def _still_to_publish(
         raise LeaseLost(f"knowledge-ingest:{job['ingestion_id']}")
 
 
-def _judge(job: dict[str, Any], prior: DocumentRow | None) -> None:
+async def _judge(job: dict[str, Any], prior: DocumentRow | None) -> None:
     """JobFailed with the refusal's reason and sentence when the review refuses this
     publish over the source's newest row `prior` (`document_rules.judge`: the source is a
-    repository's document, whose text is edited in its file)."""
-    refused = document_rules.refusal(
-        "knowledge.ingest",
-        org=job["org"],
-        uri=job["source_uri"],
-        actor=str(job["actor"]),
-        prior=prior,
-        write_tags=list(job["tags"]),
-    )
-    if refused is not None:
-        raise JobFailed(str(refused.extra["reason"]), refused.message)
+    repository's document, whose text is edited in its file, or the job's agent publishes
+    over a protected document or under a protected prefix)."""
+    try:
+        await document_rules.judge(
+            "knowledge.ingest",
+            org=job["org"],
+            namespace=job["namespace"],
+            uri=job["source_uri"],
+            actor=str(job["actor"]),
+            prior=prior,
+            write_tags=list(job["tags"]),
+        )
+    except DocumentLockedError as refused:
+        # Loom's own refusal: its reason code and sentence, never an outside error's text
+        raise JobFailed(refused.extra["reason"], refused.message) from refused
 
 
 async def _check_under_claim(
@@ -481,7 +486,7 @@ async def _check_under_claim(
     # every earlier one in FINAL.
     if uri in heads.moved:
         raise JobFailed("revision_conflict", "the source changed while it was published")
-    _judge(job, prior)
+    await _judge(job, prior)
     await datasets.check_unchanged(job, datasets_read)
 
 
@@ -727,7 +732,7 @@ async def _refuse_early(job: dict[str, Any]) -> None:
     # not served: a write's prior row; the write serves no text
     org, ns, uri = job["org"], job["namespace"], job["source_uri"]
     prior = await documents_repo.get_one(org, ns, uri, include_superseded=True)
-    _judge(job, prior)
+    await _judge(job, prior)
     room = await org_quota.room(org, org_quota.DOCUMENTS)
     if room is None or room > 0:
         return
@@ -1089,8 +1094,13 @@ async def _head_to_recheck(live: DocumentRow) -> DocumentRow:
     head = heads.rows[uri]
     if uri in heads.moved or head is None or head.superseded_at is not None:
         raise JobFailed("revision_conflict", "the document changed while it was re-checked")
-    document_rules.judge(
-        "internal:recheck-hidden", org=org, uri=uri, actor=RECHECK_HIDDEN_ACTOR, prior=head
+    await document_rules.judge(
+        "internal:recheck-hidden",
+        org=org,
+        namespace=ns,
+        uri=uri,
+        actor=RECHECK_HIDDEN_ACTOR,
+        prior=head,
     )
     return head
 

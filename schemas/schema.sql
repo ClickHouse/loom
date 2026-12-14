@@ -2252,7 +2252,11 @@ CREATE TABLE IF NOT EXISTS loom.document_rules
     `auto_anchors_channel` LowCardinality(String) DEFAULT '',
     `updated_by` String DEFAULT '',
     `updated_at` DateTime64(3) DEFAULT now64(3),
-    `version` UInt64
+    `version` UInt64,
+    `protected_prefixes` Array(Tuple(
+        prefix String,
+        set_by String,
+        set_at DateTime64(3))) DEFAULT []
 )
 ENGINE = ReplacingMergeTree(version)
 ORDER BY (org, namespace)
@@ -2306,6 +2310,9 @@ CREATE TABLE IF NOT EXISTS loom.documents
     `hidden_visible_at` Nullable(DateTime64(3)) DEFAULT NULL,
     `hidden_reviewed` Array(String) DEFAULT [],
     `check_off` UInt8 DEFAULT 0,
+    `protected_by` String DEFAULT '',
+    `protected_at` Nullable(DateTime64(3)) DEFAULT NULL,
+    `protected_channel` LowCardinality(String) DEFAULT '',
     INDEX tags_bloom tags TYPE bloom_filter() GRANULARITY 1,
     INDEX access_keys_bloom access_keys TYPE bloom_filter(0.01) GRANULARITY 4
 )

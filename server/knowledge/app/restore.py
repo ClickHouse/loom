@@ -37,6 +37,7 @@ from server.knowledge.app import (
     chunk_writes,
     document_effects,
     document_gate,
+    document_rules,
     source_claims,
 )
 from server.knowledge.app.document_effects import WriteContext
@@ -133,6 +134,16 @@ async def _restore(input: KnowledgeRestoreInput, call: _Call) -> KnowledgeRestor
             return _answer(doc, restored=False, reason="revision_mismatch")
         if doc.superseded_at < naive_utc_now() - RESTORE_WINDOW:
             return _answer(doc, restored=False, reason="expired")
+        # An agent's restore of a protected document (a tombstone keeps its protection);
+        # the claim's re-read refuses a version other than this one.
+        await document_rules.judge(
+            "knowledge.restore",
+            org=org,
+            namespace=ns,
+            uri=uri,
+            actor=document_rules.review_actor(),
+            prior=doc,
+        )
         # Run to its end under the claim; a cancelled caller's restore is taken back.
         try:
             return await shielded(_claimed(doc, doc.superseded_at, call), name="knowledge.restore")

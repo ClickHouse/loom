@@ -723,10 +723,16 @@ class _KnowledgeBulkEntryResult(BaseModel):
 
 class _KnowledgeEntryRefusal(BaseModel):
     # The error code the entry would have answered alone: `CHECKS_REQUIRED` for a text a
-    # required regression suite holds, `LOCKED` for new text on a repository's document.
+    # required regression suite holds, `LOCKED` for new text on a repository's document
+    # or an agent's write that a protected document refuses.
     code: str
     # That error's `reason`; '' when it has none.
     reason: str = ""
+    # That error's `refused_action`: `bulk_add` for the entry's own protected document,
+    # `replaces` for a protected one its `replaces` names; '' when it has none.
+    refused_action: str = ""
+    # With `refused_action` `replaces`: that entry of `replaces`, as sent.
+    declared: str = ""
 
 
 class _KnowledgeBulkEntryOutcome(BaseModel):
@@ -1163,6 +1169,14 @@ class KnowledgeGetOutput(BaseModel):
     # The documents this one replaces, each with who declared it and whether it is still
     # live, as you may know of them; [] when it replaces none, null when not read.
     replaces: list[ReplacesOut] | None = None
+    # Whether an agent's change of the document is refused: a person protected it, or a
+    # protected prefix of its namespace covers it.
+    protected: bool | None = None
+    # Who protected the document and when (UTC); '' and null when only a prefix covers it.
+    protected_by: str | None = None
+    protected_at: datetime | None = None
+    # The protected prefix of its namespace that covers it; null when none does.
+    protected_prefix: str | None = None
     # With `known_as_of` or `revision`: `exact` when the answer is the document's current
     # row, unchanged since the time asked; `identified` when it is an earlier ingestion's
     # passages, with today's title, description, tags and metadata; else ''.
@@ -1324,6 +1338,11 @@ class _KnowledgeListEntry(ProjectedRow):
     # deleted document and for a copy of a source. Rides whatever `fields` names unless
     # None.
     properties: dict[str, str] | None = None
+    # As knowledge.get's, on a protected document only; null otherwise.
+    protected: bool | None = None
+    protected_by: str | None = None
+    protected_at: datetime | None = None
+    protected_prefix: str | None = None
 
     # Living documents
 
@@ -1561,11 +1580,18 @@ class KnowledgeUpdateMetadataInput(BaseModel):
         default=None, json_schema_extra=MCP_HIDDEN
     )
 
+    # --- living documents: protection ---
+
+    # True protects the document: an agent's change of it is refused until a person
+    # removes the protection (false), which its setter or an admin of the namespace may
+    # do. A person's call over HTTP only. None leaves it unchanged.
+    protected: bool | None = Field(default=None, json_schema_extra=MCP_HIDDEN)
+
 
 class KnowledgeUpdateMetadataOutput(_DocumentWriteAnswer):
     # True when the title, description, tags, automatic-anchor switch, content-check
-    # switch, the documents it replaces or the hidden passages served changed; a reindex's
-    # rewrite shows in chunks_reindexed.
+    # switch, the documents it replaces, the hidden passages served or protection changed;
+    # a reindex's rewrite shows in chunks_reindexed.
     updated: bool
     # Echo the post-update state so the client doesn't need to refetch.
     title: str = ""
@@ -1580,6 +1606,11 @@ class KnowledgeUpdateMetadataOutput(_DocumentWriteAnswer):
     check: bool = True
     # Count of chunks re-embedded when reindex=True; 0 otherwise.
     chunks_reindexed: int = 0
+    # The document's own protection after the call, who protected it and when (UTC); a
+    # protected prefix may still cover it (knowledge.get's `protected_prefix`).
+    protected: bool = False
+    protected_by: str = ""
+    protected_at: datetime | None = None
     # One result per `confirm` entry, in the order sent. A confirm that closes a mark
     # answers `updated` and lists it in `marks_cleared`; when an entry's section's code
     # changed again since its commit, the outcome is `conflict` and nothing of the call
