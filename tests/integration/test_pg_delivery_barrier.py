@@ -374,6 +374,100 @@ async def test_the_barrier_reads_one_owed_delivery_of_a_namespace_far_behind(
             await conn.close()
 
 
+async def test_a_searchs_barrier_finds_a_parked_write_through_its_index(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # Fails when a parked delivery owing no searched target, one parked with its payload
+    # cleared, or one of another namespace or org counts, when a parked write of a
+    # namespace read does not, or when the probe reads past the parked index.
+    import asyncpg
+
+    async with own_database() as dsn:
+        conn = await asyncpg.connect(dsn)
+        try:
+            # Parked deliveries of many other orgs, so a probe that reads every parked row
+            # (the queue's index on lease_until) would read thousands.
+            await conn.execute(
+                "INSERT INTO loom.memory_revisions (org, namespace, seq, user_id, memory_id, "
+                "version, content_sha256, actor, source_class, audit) "
+                "SELECT 'f' || i, 'n', s, '-', gen_random_uuid(), 1, 'x', 'a', 'derived', "
+                "'{}'::jsonb FROM generate_series(1, 400) i, generate_series(1, 5) s"
+            )
+            await conn.execute(
+                "INSERT INTO loom.memory_deliveries (org, namespace, seq, targets, "
+                "lease_until, fenced_until) SELECT org, namespace, seq, 3, 'infinity', now() "
+                "FROM loom.memory_revisions"
+            )
+
+            async def owe(
+                org: str, namespace: str, targets: int, lease: str, error: str = ""
+            ) -> None:
+                await conn.execute(
+                    "INSERT INTO loom.memory_revisions (org, namespace, seq, user_id, "
+                    "memory_id, version, content_sha256, actor, source_class, audit) "
+                    "VALUES ($1, $2, 1, '-', gen_random_uuid(), 1, 'x', 'a', 'derived', "
+                    "'{}'::jsonb)",
+                    org,
+                    namespace,
+                )
+                await conn.execute(
+                    "INSERT INTO loom.memory_deliveries (org, namespace, seq, targets, "
+                    f"lease_until, fenced_until, last_error) VALUES ($1, $2, 1, $3, {lease}, "
+                    "now(), $4)",
+                    org,
+                    namespace,
+                    targets,
+                    error,
+                )
+                await conn.execute(
+                    "INSERT INTO loom.scope_generations (org, scope, generation) "
+                    "VALUES ($1, $2, 1)",
+                    org,
+                    namespace,
+                )
+
+            row, audit = pg_memory.MEMORY_ROW, pg_memory.AUDIT_ROW
+            leased, parked = "now() + interval '30 seconds'", "'infinity'"
+            await owe(ORG, "p", row, parked, "ClickHouseError code 241")
+            await owe(ORG, "q", audit, parked, "ClickHouseError code 241")
+            await owe(ORG, "r", row, parked, pg_memory.PAYLOAD_CLEARED)
+            await owe(ORG, "s", row, leased)
+            await owe(OTHER, "t", row, parked, "ClickHouseError code 241")
+            await conn.execute("ANALYZE loom.memory_deliveries")
+            await conn.execute(
+                "CREATE FUNCTION pg_temp.generic_plan(q text) RETURNS SETOF text "
+                "LANGUAGE plpgsql AS $f$ BEGIN "
+                "RETURN QUERY EXECUTE 'EXPLAIN (GENERIC_PLAN) ' || q; END $f$"
+            )
+            sent: list[str] = []
+
+            async def fetch(sql: str, *args: Any) -> list[Any]:
+                sent.append(sql)
+                return await conn.fetch(sql, *args)
+
+            monkeypatch.setattr(pg, "fetch", fetch)
+
+            async def seen(namespaces: Any, window_s: float = 0.0) -> pg_memory.Barrier:
+                return await pg_memory.barrier(
+                    ORG, namespaces, pg_memory.SEARCHED, window_s, parked=True
+                )
+
+            assert await seen(["p"]) == pg_memory.Barrier({}, False, parked=True)
+            assert not (await seen(["q", "r"])).parked
+            assert await seen(["s", "t"]) == pg_memory.Barrier({"s": 1}, False)
+            assert (await seen(None)).parked
+            # With the stamps' clause too, in the same statement.
+            assert await seen(["p", "s"], 20.0) == pg_memory.Barrier({"s": 1}, False, True)
+            for sql in sent:
+                plan = await conn.fetch("SELECT * FROM pg_temp.generic_plan($1)", sql)
+                assert "memory_deliveries_parked" in "\n".join(r[0] for r in plan), plan
+            # Not asked for: the statement has no parked probe.
+            plain = await pg_memory.barrier(ORG, ["p"], pg_memory.SEARCHED, 0.0)
+            assert plain == pg_memory.Barrier({}, False) and "'parked'" not in sent[-1]
+        finally:
+            await conn.close()
+
+
 async def test_the_oldest_owed_row_is_of_a_delivery_that_can_still_send_it(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

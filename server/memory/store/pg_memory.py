@@ -85,6 +85,8 @@ SEARCHED = MEMORY_ROW | SEARCH_DOC  # the targets a search reads
 # A delivery still owed and not parked, on alias `d`: the predicate of the partial index
 # memory_deliveries_owed, which a read can use only when it spells this out.
 _OWED_DELIVERY = "NOT d.settled AND d.lease_until <> 'infinity'"
+# A parked delivery, on alias `d`: the predicate of memory_deliveries_parked.
+_PARKED_DELIVERY = "NOT d.settled AND d.lease_until = 'infinity'"
 
 # The lease token a delivery is written with: the committing writer's own.
 COMMIT_TOKEN = 1
@@ -560,34 +562,43 @@ async def parked_heads(
 @dataclass(frozen=True)
 class Barrier:
     """What a search's barrier saw: each namespace holding a revision that still owes
-    ClickHouse a target, with its current generation, and whether one it reads has a write
-    stamp within the read-your-writes window."""
+    ClickHouse a target, with its current generation, whether one it reads has a write
+    stamp within the read-your-writes window, and whether one holds a parked delivery."""
 
     behind: dict[str, int]
     fresh: bool
+    parked: bool = False
 
 
 async def barrier(
-    org: str, namespaces: Sequence[str] | None, owed: int, window_s: float
+    org: str,
+    namespaces: Sequence[str] | None,
+    owed: int,
+    window_s: float,
+    *,
+    parked: bool = False,
 ) -> Barrier:
     """One statement, so one snapshot: the namespaces (any of the org's when None) holding
     a revision that owes ClickHouse one of the `owed` targets, each with its current
     generation (a later commit numbers its revision above it), and whether one of them has
     a write stamp within `window_s` on Postgres's clock. A stamp may trail its write by
     `write_stamps.SLACK_S`, so the window is widened by that; `window_s` <= 0 reads no
-    stamps."""
+    stamps. With `parked`, also whether one of them holds a parked delivery owing one of
+    `owed`, which no watermark covers. One parked with PAYLOAD_CLEARED does not count: its
+    revision is no longer the head, so ClickHouse lacks nothing current."""
     if pg.unstorable(org):
         return Barrier({}, False)  # Postgres holds no such org, so nothing of it is owed
     args: list[Any] = [org, owed]
-    scoped = stamped = ""
+    scoped = stamped = parked_in = ""
     if namespaces is not None:
         args.append([n for n in namespaces if not pg.unstorable(n)])
         scoped = " AND g.scope = ANY($3::text[])"
         stamped = " AND s.namespace = ANY($3::text[])"
+        parked_in = " AND d.namespace = ANY($3::text[])"
     # The namespace list filters scope_generations, so each listed namespace is one probe
     # of memory_deliveries_owed that stops at its first row owing one of `owed`.
     sql = (
-        "SELECT g.scope, g.generation FROM loom.scope_generations g "
+        "SELECT 'behind' AS kind, g.scope, g.generation FROM loom.scope_generations g "
         f"WHERE g.org = $1{scoped} AND EXISTS ("
         "  SELECT 1 FROM loom.memory_deliveries d "
         "  WHERE d.org = g.org AND d.namespace = g.scope "
@@ -596,13 +607,22 @@ async def barrier(
     if window_s > 0:
         args.append(float(window_s + write_stamps.SLACK_S))
         sql += (
-            " UNION ALL SELECT NULL, NULL WHERE EXISTS ("
+            " UNION ALL SELECT 'fresh', NULL, NULL WHERE EXISTS ("
             f"  SELECT 1 FROM {write_stamps.TABLE} s WHERE s.org = $1{stamped}"
             f"  AND s.stamp >= statement_timestamp() - make_interval(secs => ${len(args)}))"
         )
+    if parked:
+        args.append(PAYLOAD_CLEARED)
+        # Through memory_deliveries_parked, which holds only the parked rows.
+        sql += (
+            " UNION ALL SELECT 'parked', NULL, NULL WHERE EXISTS ("
+            f"  SELECT 1 FROM loom.memory_deliveries d WHERE d.org = $1{parked_in}"
+            f"  AND {_PARKED_DELIVERY} AND d.targets & $2 <> 0 AND d.last_error <> ${len(args)})"
+        )
     rows = await pg.fetch(sql, *args)
-    behind = {r["scope"]: int(r["generation"]) for r in rows if r["scope"] is not None}
-    return Barrier(behind, fresh=any(r["scope"] is None for r in rows))
+    behind = {r["scope"]: int(r["generation"]) for r in rows if r["kind"] == "behind"}
+    kinds = {r["kind"] for r in rows}
+    return Barrier(behind, fresh="fresh" in kinds, parked="parked" in kinds)
 
 
 # Evidence expires by age, so a refusal never waits on the sweep, which only reclaims it.

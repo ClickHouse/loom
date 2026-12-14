@@ -715,6 +715,10 @@ Per namespace, `namespace.register` sets `retrieval_defaults` (`search_mode`, `t
 - **Degraded providers are reported** in `degraded` (a reranker timeout, a skipped HyDE
   call).
 - **Off-model vectors are invisible** until `loom reembed` runs.
+- **A parked write is not searched.** Under the Postgres memory authority, a write
+  ClickHouse kept refusing waits, parked, until an operator retries it ([Postgres
+  operations](../../operations/postgres.md#what-the-boot-checks)). A search of its namespace
+  reads without it and names `memory.search: writes_parked` in `degraded`.
 - **A `reviewed_only` page can be short.** The pool is widened by a fixed multiplier and
   no further, so where rows a service account attested fill it, the page holds fewer
   than `top_k` rows.

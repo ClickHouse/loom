@@ -687,13 +687,17 @@ def unresolved(instants: Instants) -> PastRead:
     return PastRead({}, _coverage(instants, "", [], history=HistoryStart(), window=None))
 
 
-async def _admit(org: str, namespace: str) -> None:
+async def _admit(org: str, namespace: str, *, parked: bool = False) -> None:
     """Under the Postgres authority, wait until ClickHouse's history holds every revision
-    `namespace` has committed, or raise 503 PROJECTION_BEHIND; nothing otherwise."""
+    `namespace` has committed, or raise 503 PROJECTION_BEHIND; nothing otherwise. With
+    `parked` (a search), a parked revision, which nothing waits for, is named in
+    `degraded`."""
     from server.memory.app.search import pg_validation
     from server.memory.store import pg_memory
 
-    await pg_validation.admit(org, [namespace], owed=pg_memory.MEMORY_ROW, stamps=False)
+    await pg_validation.admit(
+        org, [namespace], owed=pg_memory.MEMORY_ROW, stamps=False, parked=parked
+    )
 
 
 async def key_of_id(org: str, namespace: str, memory_id: str, *, live: bool) -> KeyId | None:

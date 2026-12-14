@@ -26,7 +26,7 @@ from server.memory.app.set_chunks import set_chunk_identities
 from server.memory.domain.redaction_lineage import is_content_hash
 from server.memory.domain.search_types import hit_row_key, is_shared_row
 from server.memory.store import pg_memory, read_your_writes_enabled
-from server.observability import pg_pipeline
+from server.observability import degradations, pg_pipeline
 from server.settings import settings
 
 if TYPE_CHECKING:
@@ -40,6 +40,7 @@ async def admit(
     owed: int = pg_memory.SEARCHED,
     *,
     stamps: bool = True,
+    parked: bool = False,
 ) -> bool:
     """Whether the rest of the read goes sequentially, which the barrier's one statement
     decides: a revision of these namespaces (all the org's when None) still owes ClickHouse
@@ -48,13 +49,18 @@ async def admit(
     LOOM_PG_PROJECTION_WAIT_MS (and `cap_s`, a re-entrant pass's time left). A wait is
     recorded in `loom.pg.search_wait_ms` under the op the request invoked. The stamps are
     not read for a caller that reads sequentially anyway (`stamps=False`) or inside
-    `sequential_reads()`."""
+    `sequential_reads()`. With `parked` (a search), the statement also looks for a parked
+    delivery of these namespaces owing one of `owed`: nothing waits for it, so the read
+    goes on without its rows and the answer says so in `degraded`
+    (`memory.search: writes_parked`)."""
     if not pg.enabled():
         return False
     window_s = 0.0
     if stamps and read_your_writes_enabled() and not sequential_reads_active():
         window_s = settings.ch_read_your_writes_window_s
-    seen = await pg_memory.barrier(org, namespaces, owed, window_s)
+    seen = await pg_memory.barrier(org, namespaces, owed, window_s, parked=parked)
+    if seen.parked:
+        degradations.partial("memory.search", "writes_parked")
     if not seen.behind:
         return seen.fresh
     started = time.monotonic()

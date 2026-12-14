@@ -704,16 +704,17 @@ async def search_at(
     fusion, and are then served under their own guards (`past_time.serve_shared`).
 
     Under the Postgres authority the search first waits until ClickHouse holds the
-    namespace's committed revisions, or answers 503 PROJECTION_BEHIND. A store or a
-    ledger that fails fails the request: there is no partial answer. A scope past a
-    ceiling of one request is refused, never read in part."""
+    namespace's committed revisions, or answers 503 PROJECTION_BEHIND; a parked revision
+    is not waited for and is named in `degraded`. A store or a ledger that fails fails
+    the request: there is no partial answer. A scope past a ceiling of one request is
+    refused, never read in part."""
     from server.memory.app.read_receipts import note_row
     from server.observability.budget_shape import note_budget_shape
 
     note_budget_shape("past_time")
     started_s = int(time.time())
     input, ceiling = _settled(input)
-    await past_time._admit(input.org, input.namespace)
+    await past_time._admit(input.org, input.namespace, parked=True)
     if input.search_mode != "lexical":  # a words-only search scans no vector
         # The org's scan share is checked before the query is embedded.
         tenant_slots.check_vector_scan(input.org)

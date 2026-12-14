@@ -26,9 +26,17 @@ from server.memory.app import (
 )
 from server.memory.app.search import pg_validation
 from server.memory.store import pg_memory
+from server.observability import degradations
 from server.settings import settings
 
-FRESH = {"scope": None, "generation": None}  # the row a stamp within the window adds
+# The rows of the barrier's statement: a namespace behind, a stamp within the window, a
+# parked delivery in a namespace it reads.
+FRESH = {"kind": "fresh", "scope": None, "generation": None}
+PARKED = {"kind": "parked", "scope": None, "generation": None}
+
+
+def _behind(scope: str, generation: int) -> dict[str, Any]:
+    return {"kind": "behind", "scope": scope, "generation": generation}
 
 
 class _PG:
@@ -70,7 +78,7 @@ async def test_the_owed_deliveries_and_the_stamps_are_read_in_one_statement(
 ) -> None:
     """A stamp read in a statement of its own could miss a delivery cleared between the
     two reads; the barrier reads both before any wait."""
-    fake.rows = [{"scope": "n", "generation": 7}]
+    fake.rows = [_behind("n", 7)]
     assert await pg_validation.admit("o", ["n"]) is True
     (sql, args), *rest = fake.calls
     assert rest == [] and waits == [("n", 7)]
@@ -116,7 +124,7 @@ async def test_without_a_window_the_statement_reads_no_stamps_and_owed_still_wai
     else:
         monkeypatch.setattr(settings, "ch_read_your_writes", False)
     assert await pg_validation.admit("o", ["n"]) is False
-    fake.rows = [{"scope": "n", "generation": 3}]
+    fake.rows = [_behind("n", 3)]
     assert await pg_validation.admit("o", ["n"]) is True
     assert waits == [("n", 3)]
     assert all(write_stamps.TABLE not in sql and len(args) == 3 for sql, args in fake.calls)
@@ -214,6 +222,74 @@ async def test_a_search_with_a_fresh_stamp_launches_its_term_leg_sequential(
         await run.term_task
         assert sequential_reads_active()
     assert seen == [1] and not sequential_reads_active()
+
+
+def _search_admit() -> Awaitable[None]:
+    """A search's barrier over two namespaces (`handler._admit`)."""
+    from server.memory.api.models_search import MemorySearchInput
+    from server.memory.app.search import handler
+
+    run = SimpleNamespace(namespaces=["n", "m"], sequential_scope=ExitStack())
+    budget = SimpleNamespace(wall_left_s=lambda: 1.0)
+    search = MemorySearchInput(org="o", namespace="n", query="q", memory_type="semantic")
+    return handler._admit(search, run, budget, None, "fake-ngram-1024")
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [[PARKED], [_behind("m", 4), PARKED], [], [_behind("m", 4)]],
+    ids=["parked", "owed-and-parked", "none", "owed"],
+)
+@pytest.mark.asyncio
+async def test_a_search_over_a_namespace_with_a_parked_write_says_so(
+    fake: _PG,
+    waits: list[tuple[str, int]],
+    monkeypatch: pytest.MonkeyPatch,
+    rows: list[dict[str, Any]],
+) -> None:
+    """A parked delivery is in no namespace's watermark, so the barrier waits for none and
+    the search reads without its rows: the answer names that in `degraded`, and the
+    namespace is not refused."""
+    from server.memory.app.search import term_leg
+
+    monkeypatch.setattr(term_leg, "launch", lambda *_: None)
+    fake.rows = rows
+    degradations.begin()
+    await _search_admit()
+    parked = PARKED in rows
+    assert degradations.current() == (["memory.search: writes_parked"] if parked else [])
+    assert waits == ([("m", 4)] if _behind("m", 4) in rows else [])
+    # The barrier's one statement probes the parked deliveries of the namespaces read.
+    ((sql, args),) = fake.calls
+    assert "UNION ALL SELECT 'parked'" in sql and "d.namespace = ANY($3::text[])" in sql
+    assert args[2] == ["n", "m"] and args[-1] == pg_memory.PAYLOAD_CLEARED
+
+
+@pytest.mark.asyncio
+async def test_other_barrier_reads_send_no_parked_probe(fake: _PG) -> None:
+    """Only a search names a parked write: another read at the barrier sends its
+    statement as before."""
+    await pg_validation.admit("o", ["n"])
+    ((sql, _),) = fake.calls
+    assert "'parked'" not in sql
+
+
+@pytest.mark.asyncio
+async def test_under_clickhouse_a_search_reads_no_parked_writes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """ClickHouse alone has no deliveries: the search sends no Postgres statement."""
+    from server.memory.app.search import term_leg
+
+    async def _fetch(*_: Any) -> Any:
+        raise AssertionError("no Postgres statement under ClickHouse")
+
+    monkeypatch.setattr(pg, "enabled", lambda: False)
+    monkeypatch.setattr(pg, "fetch", _fetch)
+    monkeypatch.setattr(term_leg, "launch", lambda *_: None)
+    degradations.begin()
+    await _search_admit()
+    assert degradations.current() == []
 
 
 @pytest.mark.asyncio

@@ -584,7 +584,7 @@ async def test_a_search_with_a_time_field_answers_429_before_embedding(
     from server.memory.app import past_time as history
     from server.memory.app.search import past_time
 
-    async def admitted(org: str, namespace: str) -> None:
+    async def admitted(org: str, namespace: str, **_: Any) -> None:
         return None
 
     async def embedded(*args: Any) -> Any:
@@ -664,7 +664,7 @@ async def test_a_words_only_search_with_a_time_field_is_not_refused(
     class _Searched(Exception):
         pass
 
-    async def admitted(org: str, namespace: str) -> None:
+    async def admitted(org: str, namespace: str, **_: Any) -> None:
         return None
 
     async def no_vector(*args: Any) -> None:

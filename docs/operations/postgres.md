@@ -401,8 +401,11 @@ HTTP status or Postgres SQLSTATE, never its text, which may quote the memory. Un
 retried or released, one that still owes its memory row (`targets` holds 1) and has a
 payload to send starts every `graph_relink` sweep no later than its commit, so each sweep
 reads every row written since then
-([delivery](../architecture/storage-authority.md#delivery)). This statement retries one
-(never a reconcile hold, which `loom reconcile` releases itself):
+([delivery](../architecture/storage-authority.md#delivery)). While one owes its memory row
+or search document (`targets` holds 1 or 2) and has a payload to send, a `memory.search` of
+its namespace reads without it and answers with `memory.search: writes_parked` in `degraded`
+([search](../architecture/storage-authority.md#search)). This statement retries one (never a
+reconcile hold, which `loom reconcile` releases itself):
 
 ```sql
 UPDATE loom.memory_deliveries SET attempts = 0, held = false, lease_until = now() WHERE …

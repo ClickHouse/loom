@@ -442,7 +442,9 @@ def _memory_content(monkeypatch: pytest.MonkeyPatch, admit: Any) -> tuple[Any, l
 
         return read
 
-    async def barrier(org: str, namespaces: list[str], *, owed: int, stamps: bool) -> None:
+    async def barrier(
+        org: str, namespaces: list[str], *, owed: int, stamps: bool, **_: Any
+    ) -> None:
         sent.append("barrier")
         await admit()
 

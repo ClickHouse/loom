@@ -237,7 +237,7 @@ async def test_head_by_key_of_one_identity(fake: _PG) -> None:
 
 @pytest.mark.asyncio
 async def test_the_search_barrier_reads_the_namespaces_asked_for(fake: _PG) -> None:
-    fake.rows = [{"scope": "n", "generation": 4}]
+    fake.rows = [{"kind": "behind", "scope": "n", "generation": 4}]
     seen = await pg_memory.barrier("o", ["n", NUL], pg_memory.SEARCHED, 0.0)
     assert seen == pg_memory.Barrier({"n": 4}, False)
     sql, args = fake.only()
@@ -247,6 +247,13 @@ async def test_the_search_barrier_reads_the_namespaces_asked_for(fake: _PG) -> N
     await pg_memory.barrier("o", None, pg_memory.SEARCHED, 0.0)
     sql, args = fake.only()
     assert len(args) == 2 and "ANY(" not in sql
+    # A search's parked probe, with the stamps: the whole org's parked deliveries.
+    fake.calls.clear()
+    fake.rows = [{"kind": "parked", "scope": None, "generation": None}]
+    seen = await pg_memory.barrier("o", None, pg_memory.SEARCHED, 20.0, parked=True)
+    assert seen == pg_memory.Barrier({}, False, parked=True)
+    sql, args = fake.only()
+    assert "ANY(" not in sql and args[-1] == pg_memory.PAYLOAD_CLEARED
     assert await pg_memory.barrier(NUL, None, pg_memory.SEARCHED, 20.0) == pg_memory.Barrier(
         {}, False
     )
