@@ -15,7 +15,7 @@ from typing import Any
 
 import pytest
 
-from server.code.app.index import seed, seed_access
+from server.code.app.index import seed, seed_access, seed_state
 from tests.unit.code_fixtures import repo_config
 
 pytestmark = pytest.mark.asyncio
@@ -54,6 +54,22 @@ _ORG = "o"
 
 def _cfg(ns: str = "code-feat") -> Any:
     return repo_config(org=_ORG, namespace=ns, path_prefixes=("src/",))
+
+
+def _hold(phase: str, ns: str = "code-feat", **body: Any) -> Any:
+    """The seed document of `ns`, as a build left it in `phase`; the control state."""
+    from server.core.control_state import control_state
+
+    fake = control_state()
+    fake.seed(_ORG, ns, phase=phase, **body)
+    return fake
+
+
+def _doc(ns: str = "code-feat") -> dict[str, Any]:
+    """The seed document of `ns` as it stands, empty when it has none."""
+    from server.core.control_state import control_state
+
+    return control_state().doc(_ORG, ns)
 
 
 class _Repo:
@@ -156,6 +172,7 @@ async def _heal_world(
     reconcile = importlib.import_module("server.code.app.index.reconcile")
     ingest = importlib.import_module("server.code.app.index.ingest")
     embedder = importlib.import_module("server.embedding.embedder")
+    _hold(seed.HEAL, base="code-main")
 
     async def find_stale_paths(
         repo_: Any, git_dir: str, org: str, ns: str, head: str, *, unindexable: Any, **_kw: Any
@@ -219,21 +236,17 @@ async def test_a_crash_before_the_watermark_leaves_no_seed_armed() -> None:
                 raise RuntimeError("the process died here")
             await super().set_state(org, ns, key, value, detail)
 
-    repo = _Crashing(
-        {
-            "code-feat": {
-                "seed_cursor": {"value": "heal", "detail": "{}"},
-                "seed_carried_from": {"value": "code-main"},
-                "chunk_id_seed": {"value": "code-main"},
-                "seed_copy_mark": {"value": "41"},
-            }
-        }
+    _hold(
+        seed.HEAL,
+        base="code-main",
+        carried_from="code-main",
+        chunk_id_seed="code-main",
+        copy_mark=41,
     )
+    repo = _Crashing()
     with pytest.raises(RuntimeError, match="died here"):
         await bootstrap.finish_first_index(repo, _ORG, "code-feat", "c" * 40, total=3)
-    state = await repo.all_state(_ORG, "code-feat")
-    for key in ("seed_cursor", "seed_carried_from", "chunk_id_seed", "seed_copy_mark"):
-        assert not (state.get(key) or {}).get("value"), key
+    assert _doc() == {"phase": "done", "base": "code-main", "at": _doc()["at"]}
 
 
 async def test_a_file_the_heal_cannot_index_does_not_abandon_the_seed(
@@ -267,7 +280,7 @@ async def test_a_spent_path_is_tombstoned_once_and_its_callers_are_owed(
     assert repo.chunk_retires == [["src/a.py"]], "every model's chunks go with the file"
     assert repo.owed == [["src/a.py"]]
     # A second call reads the detail the first one wrote, and retires nothing again.
-    again = json.loads(repo.state["code-feat"][seed.CURSOR_KEY]["detail"])
+    again = _doc()
     assert await seed._heal_phase(repo, _cfg(), head, again, None, None) == 0
     assert repo.tombstoned == ["src/a.py"]
 
@@ -346,8 +359,7 @@ async def test_a_moved_head_starts_the_heal_tries_afresh(monkeypatch: pytest.Mon
     )
     assert repo.attempted[0] == "src/a.py"  # healed again, its old head's tries not spent
     assert len(repo.attempted) == seed._HEAL_TRIES  # and tried afresh
-    detail = json.loads(repo.written[-1][3])
-    assert detail["head"] == head
+    assert _doc()["head"] == head
 
 
 async def test_the_heal_scope_takes_a_generated_file_the_full_build_declares(
@@ -374,17 +386,21 @@ async def test_a_give_up_after_the_copy_discards_what_the_copy_left() -> None:
     full build, whose manifest must not carry them. A full build resumes from the file
     cursor, so a discard that leaves the cursor at its mark tombstones files it will not
     index again: the cursor goes back with the rows."""
-    repo = _Repo({"code-feat": {"seed_cursor": {"value": "heal", "detail": "{}"}}})
+    repo = _Repo()
+    _hold(seed.HEAL, base="code-main")
     await seed._give_up(repo, _cfg(), "the base is being erased")
     assert repo.discarded == ["code-feat"]
     assert ("code-feat", "backfill_cursor:index", "", "") in repo.written
+    assert _doc()["phase"] == "done" and _doc()["full"] == "the base is being erased"
 
 
 async def test_a_give_up_before_the_copy_discards_nothing() -> None:
-    repo = _Repo({"code-feat": {"seed_cursor": {"value": "choose", "detail": "{}"}}})
+    repo = _Repo()
+    _hold(seed.CHOOSE, candidates=["code-main"])
     await seed._give_up(repo, _cfg(), "no base qualifies")
     assert repo.discarded == []
     assert not [w for w in repo.written if w[1] == "backfill_cursor:index"]
+    assert _doc()["phase"] == "done" and "candidates" not in _doc()
 
 
 async def test_a_give_up_after_a_sibling_started_its_slice_discards_the_copy() -> None:
@@ -393,14 +409,8 @@ async def test_a_give_up_after_a_sibling_started_its_slice_discards_the_copy() -
     branch's tree. The copied base rows stay live under the branch and never leave, and
     the full build publishes its manifest over them. The rows go with the cursor back
     before them, so the full build covers the files the discard removed."""
-    repo = _Repo(
-        {
-            "code-feat": {
-                "seed_cursor": {"value": "heal", "detail": "{}"},
-                "backfill_cursor:index": {"value": "400"},
-            }
-        }
-    )
+    _hold(seed.HEAL, base="code-main")
+    repo = _Repo({"code-feat": {"backfill_cursor:index": {"value": "400"}}})
     await seed._give_up(repo, _cfg(), "a full build is under way")
     assert repo.discarded == ["code-feat"]
     assert ("code-feat", "backfill_cursor:index", "", "") in repo.written
@@ -412,10 +422,10 @@ async def test_a_give_up_under_a_running_full_build_discards_and_resets_the_curs
     The build left `choose`, so what it copied goes, and the cursor goes back with it —
     the case the old guard skipped was exactly this one, and the base's files published
     under the branch's head."""
+    _hold(seed.COPY, base="code-main")
     repo = _Repo(
         {
             "code-feat": {
-                "seed_cursor": {"value": "copy", "detail": "{}"},
                 "commit_slice": {"value": "slice:4"},
                 "backfill_cursor:index": {"value": "12"},
             }
@@ -440,70 +450,56 @@ class _StateRepo(_Repo):
 
 
 async def test_a_pass_clears_the_seed_state_a_build_that_is_not_the_seeds_finished() -> None:
-    """An N-1 replica reads no seed row: it builds the branch in full under the namespace's
-    own name and finishes without the clear, so the seed stays armed over rows that are not
-    the base's. The pass already asks for the namespace's state, so it settles the residue
-    there — a namespace with a head and a seed cursor was finished by another build — and
-    nothing else is touched: an unfinished seed has no head, and a finished one has no
-    cursor."""
+    """An N-1 replica reads no seed document: it builds the branch in full under the
+    namespace's own name and finishes without the clear, so the seed stays armed over rows
+    that are not the base's. The pass already reads the documents and the heads, so it
+    settles the residue there — a namespace with a head and a document that holds copied
+    rows was finished by another build — and nothing else is touched: an unfinished seed has
+    no head, and a finished one has a `done` document."""
     from server.code.app.index import id_seed
 
     head = "c" * 40
+    _hold(
+        "heal",
+        base="code-main",
+        chunk_id_seed="code-main",
+        carried_from="code-main",
+        copy_mark=150,
+    )
+    _hold("heal", "code-seeding", base="code-main", chunk_id_seed="code-main")
+    _hold("done", "code-built", base="code-main", chunk_id_seed="code-main")
     repo = _StateRepo(
         {
-            "code-feat": {
-                seed.CURSOR_KEY: {"value": "heal", "detail": "{}"},
-                id_seed.SEED_KEY: {"value": "code-main"},
-                seed.CARRIED_FROM_KEY: {"value": "code-main"},
-                seed.MARK_KEY: {"value": "150"},
-                "git_head": {"value": head},
-            },
-            "code-seeding": {
-                seed.CURSOR_KEY: {"value": "heal", "detail": "{}"},
-                id_seed.SEED_KEY: {"value": "code-main"},
-            },
-            "code-built": {
-                id_seed.SEED_KEY: {"value": "code-main"},
-                "git_head": {"value": head},
-            },
+            "code-feat": {"git_head": {"value": head}},
+            "code-built": {"git_head": {"value": head}},
         }
     )
     id_seed.reset()
     await id_seed.refresh(repo)
 
     assert id_seed.seed_for(_ORG, "code-feat") == "code-feat"
-    for key in (seed.CURSOR_KEY, id_seed.SEED_KEY, seed.MARK_KEY, seed.CARRIED_FROM_KEY):
-        assert not await repo.get_state(_ORG, "code-feat", key), key
+    assert _doc() == {"phase": "done", "base": "code-main", "at": _doc()["at"]}
     assert id_seed.seed_for(_ORG, "code-seeding") == "code-main"
-    assert await repo.get_state(_ORG, "code-seeding", seed.CURSOR_KEY) == "heal"
+    assert _doc("code-seeding")["phase"] == "heal"
     assert id_seed.seed_for(_ORG, "code-built") == "code-main"
+    assert _doc("code-built")["chunk_id_seed"] == "code-main"
     id_seed.reset()
 
 
 async def test_a_pass_keeps_the_seed_of_a_build_that_is_publishing() -> None:
-    """`_finish` sets the cursor to `finish` before `finish_first_index` writes the head, so
-    a refresh between the head and the cursor's clear drops the cursor and keeps the seed."""
+    """`_finish` sets the phase to `finish` before `finish_first_index` writes the head, so
+    a refresh between the head and the document's completion completes it and keeps the
+    seed."""
     from server.code.app.index import id_seed
 
     head = "c" * 40
-    repo = _StateRepo(
-        {
-            "code-feat": {
-                seed.CURSOR_KEY: {
-                    "value": seed.FINISH,
-                    "detail": json.dumps({"base": "code-main", "head": "b" * 40}),
-                },
-                id_seed.SEED_KEY: {"value": "code-main"},
-                "git_head": {"value": head, "detail": seed.SEEDED_HEAD},
-            },
-        }
-    )
+    _hold(seed.FINISH, base="code-main", chunk_id_seed="code-main", head="b" * 40)
+    repo = _StateRepo({"code-feat": {"git_head": {"value": head, "detail": seed.SEEDED_HEAD}}})
     id_seed.reset()
     await id_seed.refresh(repo)
 
     assert id_seed.seed_for(_ORG, "code-feat") == "code-main"
-    assert await repo.get_state(_ORG, "code-feat", id_seed.SEED_KEY) == "code-main"
-    assert not await repo.get_state(_ORG, "code-feat", seed.CURSOR_KEY)
+    assert _doc()["phase"] == "done" and _doc()["chunk_id_seed"] == "code-main"
     id_seed.reset()
 
 
@@ -511,31 +507,25 @@ async def test_a_pass_keeps_the_seed_of_a_build_that_is_publishing() -> None:
 async def test_a_finish_cursor_over_a_head_another_build_wrote_is_not_the_seed_publishing(
     head: str,
 ) -> None:
-    """An older build that takes the branch after `_finish` wrote its cursor builds it in
+    """An older build that takes the branch after `_finish` wrote its phase builds it in
     full and writes `git_head` itself, at the head the heal reconciled or at a later one,
-    and leaves the cursor at `finish`. The cursor reads the same as the seed's own
+    and leaves the phase at `finish`. The phase reads the same as the seed's own
     publication; the head's writer does not, and the seed state goes."""
     from server.code.app.index import id_seed
 
-    repo = _StateRepo(
-        {
-            "code-feat": {
-                seed.CURSOR_KEY: {
-                    "value": seed.FINISH,
-                    "detail": json.dumps({"base": "code-main", "head": "b" * 40}),
-                },
-                id_seed.SEED_KEY: {"value": "code-main"},
-                seed.CARRIED_FROM_KEY: {"value": "code-main"},
-                "git_head": {"value": head, "detail": "bootstrap"},
-            },
-        }
+    _hold(
+        seed.FINISH,
+        base="code-main",
+        chunk_id_seed="code-main",
+        carried_from="code-main",
+        head="b" * 40,
     )
+    repo = _StateRepo({"code-feat": {"git_head": {"value": head, "detail": "bootstrap"}}})
     id_seed.reset()
     await id_seed.refresh(repo)
 
     assert id_seed.seed_for(_ORG, "code-feat") == "code-feat"
-    for key in (seed.CURSOR_KEY, id_seed.SEED_KEY, seed.CARRIED_FROM_KEY):
-        assert not await repo.get_state(_ORG, "code-feat", key), key
+    assert _doc() == {"phase": "done", "base": "code-main", "at": _doc()["at"]}
     id_seed.reset()
 
 
@@ -590,12 +580,8 @@ class _EdgeRepo(_Repo):
     heal wrote after them; the copy's mark is the version the copied rows landed at."""
 
     def __init__(self, rows: dict[str, tuple[int, str]], mark: int, head: str) -> None:
-        super().__init__(
-            {
-                "code-feat": {seed.MARK_KEY: {"value": str(mark)}},
-                "code-main": {"git_head": {"value": head}},
-            }
-        )
+        super().__init__({"code-main": {"git_head": {"value": head}}})
+        _hold(seed.EDGES, base="code-main", copy_mark=mark)
         self.rows = rows  # path -> (row version, indexed commit)
         self.head = head
 
@@ -661,8 +647,7 @@ async def test_the_edge_pass_advances_past_a_failed_path_under_a_cut_budget(
     await _edge_world(monkeypatch, seen)
     monkeypatch.setattr(dependents, "reextract_paths", reextract_paths)
     await seed._edges_phase(repo, _cfg(), head, {"base": "code-main"}, 0.0)
-    detail = json.loads(repo.written[-1][3])
-    assert detail["through"] == "src/a.py"
+    assert _doc()["phase"] == seed.EDGES and _doc()["through"] == "src/a.py"
 
 
 async def test_a_failed_edge_pass_path_is_queued_for_the_drain_and_the_reconcile(
@@ -700,7 +685,7 @@ def _full_queue(repo: Any, paths: list[str]) -> None:
     """The branch's dependents queue holds `paths`."""
     from server.code.app.index import dependents
 
-    repo.state["code-feat"][dependents.PENDING_KEY] = {
+    repo.state.setdefault("code-feat", {})[dependents.PENDING_KEY] = {
         "value": str(len(paths)),
         "detail": json.dumps({"paths": paths, "dropped_total": 0}),
     }
@@ -739,8 +724,7 @@ async def test_the_seed_takes_the_full_build_when_the_dependents_queue_is_full(
     head = "c" * 40
     rows = {f"src/{c}.py": (200, head) for c in "abc"}
     repo = _EdgeRepo(rows, mark=150, head=head)
-    detail = json.dumps({"base": "code-main", "head": head})
-    repo.state["code-feat"][seed.CURSOR_KEY] = {"value": seed.EDGES, "detail": detail}
+    _hold(seed.EDGES, base="code-main", copy_mark=150, head=head)
     queued = ["x/1.py", "x/2.py"]
     _full_queue(repo, queued)
     seen: list[str] = []
@@ -748,9 +732,7 @@ async def test_the_seed_takes_the_full_build_when_the_dependents_queue_is_full(
     monkeypatch.setattr(repos, "repo_for_namespace", lambda org, ns: _cfg(ns))
 
     assert await seed.build_step(_cfg(), repo, head, result=None) is None
-    last = repo.state["code-feat"][seed.CURSOR_KEY]
-    assert last["value"] == ""
-    assert json.loads(last["detail"]) == {"full": "the dependents queue is full"}
+    assert _doc()["phase"] == "done" and _doc()["full"] == "the dependents queue is full"
     assert repo.discarded == ["code-feat"]
     held = json.loads(repo.state["code-feat"][dependents.PENDING_KEY]["detail"])
     assert held["paths"] == queued and not held["dropped_total"]
@@ -803,7 +785,7 @@ async def test_a_budget_that_expires_on_a_batch_boundary_runs_no_further_batch(
     monkeypatch.setattr(seed, "raised_dependents_cap", lambda: 1)
     assert await seed._edges_phase(repo, _cfg(), head, {"base": "code-main"}, 0.0) == 2
     assert seen == ["src/a.py"]
-    assert json.loads(repo.written[-1][3])["through"] == "src/a.py"
+    assert _doc()["through"] == "src/a.py"
 
 
 async def test_the_copy_checks_both_entry_leases(
@@ -876,6 +858,7 @@ async def test_the_copy_does_not_carry_the_bases_unindexable_map(
         return ""
 
     monkeypatch.setattr(seed, "copy", copy)
+    _hold(seed.COPY, base="code-main")
     repo = _Repo(
         {
             "code-main": {
@@ -887,8 +870,8 @@ async def test_the_copy_does_not_carry_the_bases_unindexable_map(
         }
     )
     await seed._copy_phase(repo, _cfg(), "code-main")
-    detail = json.loads([w for w in repo.written if w[2] == "heal"][0][3])
-    assert "unindexable" not in detail
+    assert _doc()["phase"] == "heal" and "unindexable" not in _doc()
+    assert _doc()["copy_mark"] > 0, "the mark goes with the phase that follows the copy"
 
 
 async def test_a_seed_read_that_fails_clears_nothing_and_does_not_fail_the_pass() -> None:
@@ -904,27 +887,28 @@ async def test_a_seed_read_that_fails_clears_nothing_and_does_not_fail_the_pass(
     id_seed.reset()
 
 
-async def test_a_seed_read_that_fails_after_it_began_keeps_the_seeds_loaded() -> None:
-    """The map replaces the loaded one whole: a read that dies half way through it leaves
-    every seed as it was, not a map cleared and half filled."""
+async def test_a_seed_read_that_fails_after_it_began_keeps_the_seeds_loaded(
+    seed_control: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The map replaces the loaded one whole: a read that dies keeps every seed as it was,
+    not a map cleared and half filled."""
     from server.code.app.index import id_seed
 
-    class _Rows(dict):
-        def items(self):  # type: ignore[override]
-            yield ("o", "code-a"), "base"
-            raise RuntimeError("ch down")
-
-    class _Repo:
-        def __init__(self, rows: Any) -> None:
-            self.rows = rows
-
+    class _Heads:
         async def state_values_for_keys(self, keys: Any) -> Any:
-            return {key: (self.rows if key == id_seed.SEED_KEY else {}) for key in keys}
+            return {key: {} for key in keys}
 
+    seed_control.seed("o", "code-a", phase="done", chunk_id_seed="base")
+    seed_control.seed("o", "code-b", phase="done", chunk_id_seed="base2")
     id_seed.reset()
-    await id_seed.refresh(_Repo({("o", "code-a"): "base", ("o", "code-b"): "base2"}))
+    await id_seed.refresh(_Heads())
     assert id_seed.seed_for("o", "code-a") == "base"
-    await id_seed.refresh(_Repo(_Rows()))
+
+    async def down() -> Any:
+        raise RuntimeError("keeper down")
+
+    monkeypatch.setattr(seed_state, "read_all", down)
+    await id_seed.refresh(_Heads())
     assert id_seed.seed_for("o", "code-a") == "base"
     assert id_seed.seed_for("o", "code-b") == "base2"
     id_seed.reset()
@@ -999,21 +983,20 @@ async def test_a_process_that_loaded_the_seeds_keeps_writing_after_a_failed_read
 
 
 def _seeds_whose_writes_fail(cursor: str) -> Any:
-    """A seed read that succeeds over one namespace another build finished (`cursor`), and a
-    store whose writes fail: the settling `refresh` does in the same call dies half way."""
-    from server.code.app.index import id_seed
+    """A seed read that succeeds over one namespace another build finished (its document is
+    in phase `cursor`), and a control state whose writes fail: the settling `refresh` does
+    in the same call dies half way."""
+    from server.core.control_state import control_state
+
+    fake = control_state()
+    fake.seed(_ORG, "code-feat", phase=cursor, base="code-main", chunk_id_seed="code-main")
+    fake.fail_writes = True
 
     class _WritesDown:
         async def state_values_for_keys(self, keys: Any) -> Any:
-            key = (_ORG, "code-feat")
             return {
-                id_seed.SEED_KEY: {key: "code-main"},
-                "git_head": {key: "c" * 40},
-                seed.CURSOR_KEY: {key: cursor},
+                key: ({(_ORG, "code-feat"): "c" * 40} if key == "git_head" else {}) for key in keys
             }
-
-        async def set_state(self, *args: Any, **kwargs: Any) -> None:
-            raise RuntimeError("ch down")
 
     return _WritesDown
 
@@ -1035,15 +1018,16 @@ async def test_a_first_refresh_whose_write_fails_leaves_the_seeds_unknown(
     id_seed.reset()
 
 
-async def test_a_loaded_process_whose_refresh_write_fails_keeps_its_map() -> None:
+async def test_a_loaded_process_whose_refresh_write_fails_keeps_its_map(
+    seed_control: Any,
+) -> None:
     from server.code.app.index import id_seed
 
     class _Up:
         async def state_values_for_keys(self, keys: Any) -> Any:
-            return {
-                key: ({(_ORG, "code-a"): "base"} if key == id_seed.SEED_KEY else {}) for key in keys
-            }
+            return {key: {} for key in keys}
 
+    seed_control.seed(_ORG, "code-a", phase="done", chunk_id_seed="base")
     id_seed.reset()
     await id_seed.refresh(_Up())
     await id_seed.refresh(_seeds_whose_writes_fail("heal")())
@@ -1053,13 +1037,12 @@ async def test_a_loaded_process_whose_refresh_write_fails_keeps_its_map() -> Non
     id_seed.reset()
 
 
-async def test_an_offer_records_only_the_candidates_it_offered() -> None:
+async def test_an_offer_records_only_the_candidates_it_offered(seed_control: Any) -> None:
     """`named` said whether the add named a base; nothing reads it, and the branch's own
     first step re-decides from the candidates it was offered."""
-    repo = _Repo()
-    await seed.offer(repo, _ORG, "code-feat", ["code-main"])
-    detail = json.loads([w for w in repo.written if w[2] == "choose"][0][3])
-    assert detail == {"candidates": ["code-main"]}
+    await seed.offer(_ORG, "code-feat", ["code-main"])
+    assert set(_doc()) == {"phase", "candidates", "at"}
+    assert _doc()["phase"] == "choose" and _doc()["candidates"] == ["code-main"]
 
 
 async def test_the_rounds_reach_the_seed_through_one_import() -> None:
@@ -1068,12 +1051,7 @@ async def test_the_rounds_reach_the_seed_through_one_import() -> None:
     assert round_models.seed_for is not None
 
 
-_SEEDED_STATE: dict[str, dict[str, Any]] = {
-    "seed_cursor": {"value": "copy", "detail": json.dumps({"base": "code-main"})},
-    "seed_from": {"value": "code-main", "detail": ""},
-    "seed_carried_from": {"value": "code-main", "detail": ""},
-    "chunk_id_seed": {"value": "code-main", "detail": ""},
-}
+_SEEDED = {"base": "code-main", "carried_from": "code-main", "chunk_id_seed": "code-main"}
 
 
 class _FinishRepo(_Repo):
@@ -1084,26 +1062,25 @@ class _FinishRepo(_Repo):
 
 
 async def test_a_finish_that_is_not_the_seed_build_leaves_no_seed_state() -> None:
-    """An older build finishing a seeded namespace writes `git_head` and leaves the cursor
+    """An older build finishing a seeded namespace writes `git_head` and leaves the phase
     and the base's seed armed; N then computes the ids of every file it touches in the
     base's namespace, against rows that build made under the namespace, and re-chunks each
-    of them (rolling-upgrades rule 4). A finish by a build that is not the seed's clears
-    the cursor, the carried-from and the seed — the process's map with them — and keeps
-    `seed_from` as the record of the base."""
+    of them (rolling-upgrades rule 4). A finish by a build that is not the seed's ends the
+    document: the carried-from and the seed go — the process's map with them — and the base
+    stays as the record."""
     bootstrap = importlib.import_module("server.code.app.index.bootstrap")
     from server.code.app.index import id_seed
 
     target = _cfg()
-    repo = _FinishRepo({target.namespace: dict(_SEEDED_STATE)})
+    _hold(seed.COPY, **_SEEDED)
+    repo = _FinishRepo()
     id_seed.reset()
     id_seed.remember(_ORG, target.namespace, "code-main")
 
     await bootstrap.finish_first_index(repo, _ORG, target.namespace, "b" * 40, 4)
 
-    for key in ("seed_cursor", "seed_carried_from", "chunk_id_seed"):
-        assert await repo.get_state(_ORG, target.namespace, key) == ""
+    assert _doc() == {"phase": "done", "base": "code-main", "at": _doc()["at"]}
     assert id_seed.seed_for(_ORG, target.namespace) == target.namespace
-    assert await repo.get_state(_ORG, target.namespace, "seed_from") == "code-main"
     id_seed.reset()
 
 
@@ -1113,30 +1090,26 @@ async def test_only_the_seeds_finish_marks_the_head_it_writes() -> None:
 
     for seeded, expected in ((True, True), (False, False)):
         target = _cfg()
-        repo = _FinishRepo({target.namespace: dict(_SEEDED_STATE)})
+        repo = _FinishRepo()
         await bootstrap.finish_first_index(repo, _ORG, target.namespace, "b" * 40, 4, seeded=seeded)
         assert await seed.publishing(repo, _ORG, target.namespace) is expected
 
 
 async def test_a_seed_finish_keeps_its_own_bookkeeping() -> None:
-    """The seed build's finish (`seeded`) writes the stage and leaves the cursor, the
-    carried-from and the seed to `_finish`, the only place that knows the build was a
-    seed's."""
+    """The seed build's finish (`seeded`) writes the stage and leaves the document to
+    `_finish`, the only place that knows the build was a seed's."""
     bootstrap = importlib.import_module("server.code.app.index.bootstrap")
     from server.code.app.index import id_seed
 
     target = _cfg()
-    state = dict(_SEEDED_STATE)
-    state["seed_cursor"] = {"value": seed.HEAL, "detail": json.dumps({"base": "code-main"})}
-    state["seed_carried_from"] = {"value": "", "detail": ""}
-    repo = _FinishRepo({target.namespace: state})
+    _hold(seed.HEAL, **_SEEDED)
+    repo = _FinishRepo()
     id_seed.reset()
     id_seed.remember(_ORG, target.namespace, "code-main")
 
     await bootstrap.finish_first_index(repo, _ORG, target.namespace, "b" * 40, 4, seeded=True)
 
-    assert await repo.get_state(_ORG, target.namespace, "seed_cursor") == seed.HEAL
-    assert await repo.get_state(_ORG, target.namespace, "chunk_id_seed") == "code-main"
+    assert _doc()["phase"] == seed.HEAL and _doc()["chunk_id_seed"] == "code-main"
     assert id_seed.seed_for(_ORG, target.namespace) == "code-main"
     id_seed.reset()
 
@@ -1196,17 +1169,12 @@ async def test_a_policy_change_between_two_calls_gives_the_build_up(
 
     monkeypatch.setattr(repos, "repo_for_namespace", lambda org, ns: _cfg(ns))
     monkeypatch.setattr(seed, "access_refusal", wider)
-    repo = _Repo(
-        {
-            "code-feat": {
-                "seed_cursor": {"value": "heal", "detail": json.dumps({"base": "code-main"})},
-            }
-        }
-    )
+    _hold("heal", base="code-main")
+    repo = _Repo()
     out = await seed.build_step(_cfg(), repo, "b" * 40, result=None)
     assert out is None
     assert repo.discarded == ["code-feat"]
-    assert ("code-feat", "seed_cursor", "") == repo.written[-1][:3]
+    assert _doc()["phase"] == "done"
 
 
 async def _wider(base: Any, cfg: Any) -> str:
@@ -1229,19 +1197,14 @@ async def test_a_resume_at_finish_after_a_reader_was_added_gives_up(
     monkeypatch.setattr(repos, "repo_for_namespace", lambda org, ns: _cfg(ns))
     monkeypatch.setattr(seed, "access_refusal", _wider)
     monkeypatch.setattr(seed, "_finish", finish)
-    repo = _Repo(
-        {
-            "code-feat": {
-                "seed_cursor": {"value": seed.FINISH, "detail": json.dumps({"base": "code-main"})},
-            }
-        }
-    )
+    _hold(seed.FINISH, base="code-main")
+    repo = _Repo()
     out = await seed.build_step(_cfg(), repo, "b" * 40, result=None)
     assert out is None
     assert finished == []
     assert repo.discarded == ["code-feat"]
     assert not [w for w in repo.written if w[1] == "git_head"]
-    assert ("code-feat", "seed_cursor", "") == repo.written[-1][:3]
+    assert _doc()["phase"] == "done"
 
 
 async def test_readers_that_change_between_the_choice_and_the_copy_give_up_before_it(
@@ -1253,12 +1216,8 @@ async def test_readers_that_change_between_the_choice_and_the_copy_give_up_befor
     copied: list[str] = []
 
     async def choose(repo: Any, cfg: Any, head: str, detail: dict[str, Any]) -> str:
-        await repo.set_state(
-            cfg.org,
-            cfg.namespace,
-            "seed_cursor",
-            seed.COPY,
-            detail=json.dumps({"base": "code-main"}),
+        await seed_state.advance(
+            cfg.org, cfg.namespace, seed.COPY, expect=(seed.CHOOSE,), base="code-main"
         )
         return "code-main"
 
@@ -1269,25 +1228,17 @@ async def test_readers_that_change_between_the_choice_and_the_copy_give_up_befor
     monkeypatch.setattr(seed, "access_refusal", _wider)
     monkeypatch.setattr(seed, "_choose", choose)
     monkeypatch.setattr(seed, "_copy_phase", copy_phase)
-    repo = _Repo(
-        {
-            "code-feat": {
-                "seed_cursor": {
-                    "value": seed.CHOOSE,
-                    "detail": json.dumps({"candidates": ["code-main"]}),
-                },
-            }
-        }
-    )
+    _hold(seed.CHOOSE, candidates=["code-main"])
+    repo = _Repo()
     out = await seed.build_step(_cfg(), repo, "b" * 40, result=None)
     assert out is None
     assert copied == []
-    assert ("code-feat", "seed_cursor", "") == repo.written[-1][:3]
+    assert _doc()["phase"] == "done"
 
 
 def _resume(phase: str) -> _Repo:
-    detail = json.dumps({"base": "code-main"})
-    return _Repo({"code-feat": {"seed_cursor": {"value": phase, "detail": detail}}})
+    _hold(phase, base="code-main")
+    return _Repo()
 
 
 async def test_nothing_is_copied_while_a_replica_that_does_not_gate_is_serving(
@@ -1300,12 +1251,8 @@ async def test_nothing_is_copied_while_a_replica_that_does_not_gate_is_serving(
     copied: list[str] = []
 
     async def choose(repo: Any, cfg: Any, head: str, detail: dict[str, Any]) -> str:
-        await repo.set_state(
-            cfg.org,
-            cfg.namespace,
-            "seed_cursor",
-            seed.COPY,
-            detail=json.dumps({"base": "code-main"}),
+        await seed_state.advance(
+            cfg.org, cfg.namespace, seed.COPY, expect=(seed.CHOOSE,), base="code-main"
         )
         return "code-main"
 
@@ -1314,8 +1261,8 @@ async def test_nothing_is_copied_while_a_replica_that_does_not_gate_is_serving(
         return {"done": 0, "total": 0, "stage": "indexing"}
 
     def choosing() -> _Repo:
-        detail = json.dumps({"candidates": ["code-main"]})
-        return _Repo({"code-feat": {"seed_cursor": {"value": seed.CHOOSE, "detail": detail}}})
+        _hold(seed.CHOOSE, candidates=["code-main"])
+        return _Repo()
 
     monkeypatch.setattr(repos, "repo_for_namespace", lambda org, ns: _cfg(ns))
     monkeypatch.setattr(seed, "_choose", choose)
@@ -1325,8 +1272,7 @@ async def test_nothing_is_copied_while_a_replica_that_does_not_gate_is_serving(
     repo = choosing()
     assert await seed.build_step(_cfg(), repo, "b" * 40, result=None) is None
     assert copied == []
-    last = repo.state["code-feat"]["seed_cursor"]
-    assert last["value"] == "" and "does not gate" in json.loads(last["detail"])["full"]
+    assert _doc()["phase"] == "done" and "does not gate" in _doc()["full"]
 
     _fleet.version = seed.SEED_GATE_MIGRATION
     assert await seed.build_step(_cfg(), choosing(), "b" * 40, result=None) is not None
@@ -1360,7 +1306,7 @@ async def test_a_fleet_that_drops_below_the_migration_after_the_copy_discards_it
     assert await seed.build_step(_cfg(), repo, "b" * 40, result=None) is None
     assert healed == ["b" * 40]
     assert repo.discarded == ["code-feat"]
-    assert ("code-feat", "seed_cursor", "") == repo.written[-1][:3]
+    assert _doc()["phase"] == "done"
 
 
 async def test_a_resume_at_finish_after_the_branch_moved_heals_again(
@@ -1392,8 +1338,8 @@ async def test_a_resume_at_finish_after_the_branch_moved_heals_again(
     monkeypatch.setattr(seed, "_edges_phase", edges)
     monkeypatch.setattr(seed, "_drain_phase", drain)
     monkeypatch.setattr(seed, "_finish", finish)
-    detail = json.dumps({"base": "code-main", "head": "a" * 40})
-    repo = _Repo({"code-feat": {"seed_cursor": {"value": seed.FINISH, "detail": detail}}})
+    _hold(seed.FINISH, base="code-main", head="a" * 40)
+    repo = _Repo()
 
     await seed.build_step(_cfg(), repo, "b" * 40, result=None)
     assert healed == ["b" * 40]
@@ -1401,20 +1347,23 @@ async def test_a_resume_at_finish_after_the_branch_moved_heals_again(
 
     healed.clear()
     finished.clear()
-    same = _Repo({"code-feat": {"seed_cursor": {"value": seed.FINISH, "detail": detail}}})
+    _hold(seed.FINISH, base="code-main", head="a" * 40)
+    same = _Repo()
     await seed.build_step(_cfg(), same, "a" * 40, result=None)
     assert healed == [] and finished == ["a" * 40]
 
 
-async def test_the_finish_cursor_keeps_the_head_the_heal_reconciled() -> None:
+async def test_the_finish_phase_keeps_the_head_the_heal_reconciled(seed_control: Any) -> None:
     class _Files(_FinishRepo):
         async def file_identities(self, org: str, ns: str) -> dict[str, Any]:
             return {}
 
-    repo = _Files()
-    await seed._finish(repo, _cfg(), "c" * 40, "code-main")
-    row = [w for w in repo.written if w[1] == "seed_cursor" and w[2] == seed.FINISH][0]
-    assert json.loads(row[3]) == {"base": "code-main", "head": "c" * 40}
+    _hold(seed.DEPENDENTS, base="code-main", carried_from="code-main", head="c" * 40)
+    await seed._finish(_Files(), _cfg(), "c" * 40, "code-main")
+    (intent,) = [w for w in seed_control.writes if w[2].get("phase") == seed.FINISH]
+    assert intent[2]["head"] == "c" * 40 and intent[2]["base"] == "code-main"
+    assert _doc()["phase"] == "done" and _doc()["built_from"] == "code-main"
+    assert "carried_from" not in _doc(), "the completion releases the carried state"
 
 
 async def test_a_resume_at_finish_publishes_nothing_while_a_replica_does_not_gate(
@@ -1436,106 +1385,52 @@ async def test_a_resume_at_finish_publishes_nothing_while_a_replica_does_not_gat
     assert not [w for w in repo.written if w[1] == "git_head"]
 
 
-class _FlakyClear(_StateRepo):
-    """A store whose `fail_on`-th write fails once, as a write in the middle of `clear` can."""
-
-    def __init__(self, state: dict[str, dict[str, Any]], fail_on: int) -> None:
-        super().__init__(state)
-        self.fail_on = fail_on
-        self.calls = 0
-
-    async def set_state(self, org: str, ns: str, key: str, value: str, detail: str = "") -> None:
-        self.calls += 1
-        if self.calls == self.fail_on:
-            raise RuntimeError("ch down")
-        await super().set_state(org, ns, key, value, detail)
-
-
-@pytest.mark.parametrize("cursor", ["heal", "giving_up"])
-async def test_a_clear_that_fails_part_way_is_taken_again_by_the_next_refresh(cursor: str) -> None:
-    """`clear` writes the cursor last. A write that fails before it leaves the head, the
-    seed and the cursor in place, so the next refresh sees the leftover state of the build
-    that was not the seed's and drops the chunk-id seed. A cursor of `giving_up` is a phase
-    like any other for that rule."""
-    from server.code.app.index import id_seed
-
-    repo = _FlakyClear(
-        {
-            "code-feat": {
-                seed.CURSOR_KEY: {"value": cursor, "detail": "{}"},
-                id_seed.SEED_KEY: {"value": "code-main"},
-                seed.CARRIED_FROM_KEY: {"value": "code-main"},
-                seed.MARK_KEY: {"value": "150"},
-                "git_head": {"value": "c" * 40},
-            }
-        },
-        fail_on=2,
-    )
-    id_seed.reset()
-    await id_seed.refresh(repo)
-    assert await repo.get_state(_ORG, "code-feat", id_seed.SEED_KEY) == "code-main"
-    assert await repo.get_state(_ORG, "code-feat", seed.CURSOR_KEY) == cursor
-
-    await id_seed.refresh(repo)
-    assert not await repo.get_state(_ORG, "code-feat", id_seed.SEED_KEY)
-    assert not await repo.get_state(_ORG, "code-feat", seed.CURSOR_KEY)
-    assert id_seed.seed_for(_ORG, "code-feat") == "code-feat"
-    id_seed.reset()
-
-
 @pytest.mark.parametrize("cursor", ["heal", "giving_up", "finish"])
-async def test_a_clear_whose_cursor_write_fails_is_taken_again_by_the_next_refresh(
-    cursor: str,
+async def test_a_clear_that_fails_is_taken_again_by_the_next_refresh(
+    seed_control: Any, cursor: str
 ) -> None:
-    """The cursor is `clear`'s last write. When that write fails after the seed row went,
-    the namespace still holds a head and a cursor: the next refresh finds it by those two,
-    not by the seed row, and the cursor goes. (A `finish` cursor over a head another build
-    wrote is the same case.)"""
+    """The clear is one write of the document. One that fails leaves the head, the seed and
+    the phase in place, so the next refresh sees the leftover state of the build that was
+    not the seed's and drops the chunk-id seed. A phase of `giving_up` is a phase like any
+    other for that rule, and so is a `finish` over a head another build wrote."""
     from server.code.app.index import id_seed
 
-    repo = _FlakyClear(
-        {
-            "code-feat": {
-                seed.CURSOR_KEY: {
-                    "value": cursor,
-                    "detail": json.dumps({"base": "code-main", "head": "b" * 40}),
-                },
-                id_seed.SEED_KEY: {"value": "code-main"},
-                seed.CARRIED_FROM_KEY: {"value": "code-main"},
-                seed.MARK_KEY: {"value": "150"},
-                "git_head": {"value": "c" * 40, "detail": "bootstrap"},
-            }
-        },
-        fail_on=4,
+    _hold(
+        cursor,
+        base="code-main",
+        chunk_id_seed="code-main",
+        carried_from="code-main",
+        copy_mark=150,
+        head="b" * 40,
     )
+    repo = _StateRepo({"code-feat": {"git_head": {"value": "c" * 40, "detail": "bootstrap"}}})
     id_seed.reset()
+    seed_control.fail_writes = True
     await id_seed.refresh(repo)
-    assert not await repo.get_state(_ORG, "code-feat", id_seed.SEED_KEY)
-    assert await repo.get_state(_ORG, "code-feat", seed.CURSOR_KEY) == cursor
+    assert _doc()["chunk_id_seed"] == "code-main" and _doc()["phase"] == cursor
+    assert id_seed.unknown(), "a first refresh that failed leaves the seeds unknown"
 
+    seed_control.fail_writes = False
     await id_seed.refresh(repo)
-    assert not await repo.get_state(_ORG, "code-feat", seed.CURSOR_KEY)
+    assert _doc() == {"phase": "done", "base": "code-main", "at": _doc()["at"]}
     assert id_seed.seed_for(_ORG, "code-feat") == "code-feat"
     id_seed.reset()
 
 
 class _Watched(_Repo):
     """What a reader of the namespace sees at the moment the copied rows are discarded: the
-    gate's answer (`common.seeding`, read from the state the way the transport reads it)
-    and the cursor."""
+    gate's answer (`common.seeding`, read from the documents and the heads the way the
+    transport reads them) and the document's phase."""
 
     def __init__(self, state: dict[str, dict[str, Any]], monkeypatch: pytest.MonkeyPatch) -> None:
         super().__init__(state)
         self.gated: list[bool] = []
         self.cursors: list[str] = []
-        self.fail_on_mark = False
+        self.fail_after_discard = False
         store = importlib.import_module("server.code.store.index")
         repo = self
 
         class _Gate:
-            async def get_states(self, org: str, ns: str, keys: list[str]) -> dict[str, str]:
-                return {k: await repo.get_state(org, ns, k) for k in keys}
-
             async def state_versions(
                 self, pairs: list[tuple[str, str]], keys: list[str]
             ) -> dict[Any, dict[str, tuple[str, int]]]:
@@ -1549,23 +1444,21 @@ class _Watched(_Repo):
         from server.code.app import common
 
         self.gated.append(await common.seeding(org, ns))
-        self.cursors.append(await self.get_state(org, ns, seed.CURSOR_KEY))
+        self.cursors.append(_doc(ns).get("phase", ""))
         await super().seed_discard(org, ns)
+        if self.fail_after_discard:  # the next write of the give-up fails
+            from server.core.control_state import control_state
 
-    async def set_state(self, org: str, ns: str, key: str, value: str, detail: str = "") -> None:
-        if key == seed.MARK_KEY and self.fail_on_mark:
-            self.fail_on_mark = False
-            raise RuntimeError("ch down")
-        await super().set_state(org, ns, key, value, detail)
+            control_state().fail_writes = True
 
 
 @pytest.mark.seeding_read
 async def test_a_give_up_during_the_copy_keeps_the_namespace_refused_and_starts_the_full_build(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """The copy finds the base no longer qualifies. The cursor is `giving_up` while the rows
-    go (the gate keeps refusing reads), it clears last, and the call returns None, so the
-    ingest pass starts the full build in the same call and not on the next."""
+    """The copy finds the base no longer qualifies. The phase is `giving_up` while the rows
+    go (the gate keeps refusing reads), the document ends last, and the call returns None, so
+    the ingest pass starts the full build in the same call and not on the next."""
     repos = importlib.import_module("server.code.domain.index.repos")
 
     async def refused(repo: Any, cfg: Any, base: Any) -> str:
@@ -1573,24 +1466,20 @@ async def test_a_give_up_during_the_copy_keeps_the_namespace_refused_and_starts_
 
     monkeypatch.setattr(repos, "repo_for_namespace", lambda org, ns: _cfg(ns))
     monkeypatch.setattr(seed, "copy", refused)
-    repo = _Watched(
-        {"code-feat": {seed.CURSOR_KEY: {"value": seed.COPY, "detail": '{"base": "code-main"}'}}},
-        monkeypatch,
-    )
+    _hold(seed.COPY, base="code-main")
+    repo = _Watched({}, monkeypatch)
     assert await seed.build_step(_cfg(), repo, "b" * 40, result=None) is None
     assert repo.discarded == ["code-feat"]
     assert repo.gated == [True]
     assert repo.cursors == ["giving_up"]
-    last = repo.state["code-feat"][seed.CURSOR_KEY]
-    assert last["value"] == "" and "erased" in json.loads(last["detail"])["full"]
-    assert repo.written[-1][:3] == ("code-feat", seed.CURSOR_KEY, "")
+    assert _doc()["phase"] == "done" and "erased" in _doc()["full"]
 
 
 async def test_a_give_up_that_stops_after_the_discard_is_run_again_by_the_next_call(
-    monkeypatch: pytest.MonkeyPatch, _fleet: _Fleet
+    monkeypatch: pytest.MonkeyPatch, _fleet: _Fleet, seed_control: Any
 ) -> None:
-    """A write fails between the discard and the cursor's clear. The cursor stays at
-    `giving_up`, not at the phase it left: the next call runs the give-up again, discards
+    """A write fails between the discard and the document's end. The phase stays at
+    `giving_up`, not at the one it left: the next call runs the give-up again, discards
     again, and returns None for the full build, whatever the fleet and the readers say by
     then; a resume at the old phase would have walked the empty branch and published it."""
     repos = importlib.import_module("server.code.domain.index.repos")
@@ -1602,23 +1491,22 @@ async def test_a_give_up_that_stops_after_the_discard_is_run_again_by_the_next_c
 
     monkeypatch.setattr(repos, "repo_for_namespace", lambda org, ns: _cfg(ns))
     monkeypatch.setattr(seed, "_heal_phase", heal)
-    repo = _Watched(
-        {"code-feat": {seed.CURSOR_KEY: {"value": seed.HEAL, "detail": '{"base": "code-main"}'}}},
-        monkeypatch,
-    )
+    _hold(seed.HEAL, base="code-main")
+    repo = _Watched({}, monkeypatch)
     _fleet.version = seed.SEED_GATE_MIGRATION - 1
-    repo.fail_on_mark = True
+    repo.fail_after_discard = True
     with pytest.raises(RuntimeError):
         await seed.build_step(_cfg(), repo, "b" * 40, result=None)
+    seed_control.fail_writes = False
+    repo.fail_after_discard = False
     assert repo.discarded == ["code-feat"]
-    assert repo.state["code-feat"][seed.CURSOR_KEY]["value"] == "giving_up"
+    assert _doc()["phase"] == "giving_up"
 
     _fleet.version = seed.SEED_GATE_MIGRATION
     assert await seed.build_step(_cfg(), repo, "b" * 40, result=None) is None
     assert healed == []
     assert repo.discarded == ["code-feat", "code-feat"]
-    last = repo.state["code-feat"][seed.CURSOR_KEY]
-    assert last["value"] == "" and "does not gate" in json.loads(last["detail"])["full"]
+    assert _doc()["phase"] == "done" and "does not gate" in _doc()["full"]
     assert await seed.build_step(_cfg(), repo, "b" * 40, result=None) is None
     assert repo.discarded == ["code-feat", "code-feat"]
 
@@ -1637,23 +1525,15 @@ async def test_a_branch_that_already_holds_rows_has_them_retired_behind_the_gate
 ) -> None:
     """The choice finds live rows under the branch and gives up. Paths the new tree does not
     cover would stay readable until a later reconcile, so the rows are discarded with the
-    cursor at `giving_up` (the gate refuses reads while they go), the cursor clears last, and
+    phase at `giving_up` (the gate refuses reads while they go), the document ends last, and
     the call returns None for the full build."""
-    repo = _Leftover(
-        {
-            "code-feat": {
-                seed.CURSOR_KEY: {"value": seed.CHOOSE, "detail": '{"candidates": ["code-main"]}'}
-            }
-        },
-        monkeypatch,
-    )
+    _hold(seed.CHOOSE, candidates=["code-main"])
+    repo = _Leftover({}, monkeypatch)
     assert await seed.build_step(_cfg(), repo, "b" * 40, result=None) is None
     assert repo.discarded == ["code-feat"]
     assert repo.gated == [True]
     assert repo.cursors == ["giving_up"]
-    last = repo.state["code-feat"][seed.CURSOR_KEY]
-    assert last["value"] == "" and "already holds rows" in json.loads(last["detail"])["full"]
-    assert repo.written[-1][:3] == ("code-feat", seed.CURSOR_KEY, "")
+    assert _doc()["phase"] == "done" and "already holds rows" in _doc()["full"]
 
 
 class _Stopping(_FinishRepo):
@@ -1691,50 +1571,58 @@ def _inherited(repo: _Repo, ns: str = "code-feat") -> list[str]:
     ]
 
 
-@pytest.mark.parametrize("stop_at", [1, 2, 3, 4, 5])
+@pytest.mark.parametrize("stop_at", [2, 3, 4])
 async def test_a_carry_that_stops_part_way_is_dropped_by_the_next_give_up(stop_at: int) -> None:
-    """The carried-from marker is how `_drop_carried` finds what the copy handed over, so
-    it is written before the first inherited row: a carry that stops after any row leaves
+    """The document's `carried_from` is how `_drop_carried` finds what the copy handed over,
+    so it is written before the first inherited row: a carry that stops after any row leaves
     the marker for the next give-up, which drops the rows, `dependents_pending` included,
     before the full build starts."""
-    repo = _Stopping({"code-feat": {seed.CURSOR_KEY: {"value": seed.COPY}}}, stop_at)
+    _hold(seed.COPY, base="code-main")
+    repo = _Stopping({}, stop_at)
     with pytest.raises(RuntimeError, match="stopped"):
         await seed._carry(repo, _cfg(), "code-main", _INHERITED)
-    if _inherited(repo):
-        assert await repo.get_state(_ORG, "code-feat", seed.CARRIED_FROM_KEY) == "code-main"
+    assert _inherited(repo)
+    assert _doc()["carried_from"] == "code-main"
 
     repo.stop_at = 0
     await seed._give_up(repo, _cfg(), "the base is no longer an index here")
 
     assert _inherited(repo) == []
-    assert not await repo.get_state(_ORG, "code-feat", seed.CARRIED_FROM_KEY)
+    assert "carried_from" not in _doc()
 
 
-async def test_a_finish_that_stops_keeps_the_carried_marker_for_a_give_up() -> None:
-    """`_finish` clears the marker after the state is the namespace's own, not before: a
-    resume at `finish` that gives up (the fleet fell below the gate, or a reader was added)
-    drops the base's owed state only while the marker is there. Every write of the finish
-    is a stop point."""
+async def test_a_finish_that_stops_keeps_the_carried_marker_for_a_give_up(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """`_finish` releases the marker in the completion, after the state is the namespace's
+    own, not before: a resume at `finish` that gives up (the fleet fell below the gate, or a
+    reader was added) drops the base's owed state only while the marker is there. Every write
+    of the finish, the completion included, is a stop point."""
+    from server.code.app.index import seed_state
 
-    def world() -> dict[str, dict[str, Any]]:
+    def world() -> _Stopping:
         rows = {k: {"value": v, "detail": d} for k, (v, d) in _INHERITED.items()}
-        rows[seed.CARRIED_FROM_KEY] = {"value": "code-main"}
-        rows[seed.CURSOR_KEY] = {"value": seed.DEPENDENTS, "detail": "{}"}
-        return {"code-feat": rows}
+        _hold(seed.DEPENDENTS, base="code-main", carried_from="code-main")
+        return _Stopping({"code-feat": rows})
 
-    whole = _Stopping(world())
+    whole = world()
     await seed._finish(whole, _cfg(), "c" * 40, "code-main")
-    assert not await whole.get_state(_ORG, "code-feat", seed.CARRIED_FROM_KEY)
+    assert "carried_from" not in _doc() and _doc()["phase"] == "done"
 
-    for stop_at in range(1, whole.calls + 1):
-        repo = _Stopping(world(), stop_at)
-        with pytest.raises(RuntimeError, match="stopped"):
-            await seed._finish(repo, _cfg(), "c" * 40, "code-main")
-        assert await repo.get_state(_ORG, "code-feat", seed.CARRIED_FROM_KEY) == "code-main", (
-            stop_at
-        )
+    async def completion_fails(*_a: Any, **_kw: Any) -> None:
+        raise RuntimeError("stopped")
 
-        repo.stop_at = 0
+    for stop_at in range(0, whole.calls + 1):
+        repo = world()
+        repo.stop_at = stop_at
+        with monkeypatch.context() as m:
+            if stop_at == 0:  # every row lands, the document's completion does not
+                m.setattr(seed_state, "complete", completion_fails)
+            with pytest.raises(RuntimeError, match="stopped"):
+                await seed._finish(repo, _cfg(), "c" * 40, "code-main")
+        assert _doc()["carried_from"] == "code-main", stop_at
+
+        repo.stop_at = -1
         await seed._give_up(repo, _cfg(), "a replica that does not gate is serving")
         assert _inherited(repo) == [], stop_at
 

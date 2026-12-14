@@ -828,11 +828,11 @@ async def finish_first_index(
     of every file it touches would read the base's namespace (rule 4). The watermark is
     written last, so it is the one row a crash can leave half made. A replica of an older
     build writes none of this: its seed residue is cleared by the ingest pass that reads
-    the seed rows (`id_seed.refresh`)."""
+    the seed documents (`id_seed.refresh`)."""
     from server.code.app.index import seed as seed_build
 
     if not seeded:
-        await seed_build.clear(repo, org, ns)
+        await seed_build.clear(org, ns)
     await repo.set_state(org, ns, CURSOR_KEY, "")
     await repo.set_state(
         org, ns, "git_head", head, detail=seed_build.SEEDED_HEAD if seeded else "bootstrap"

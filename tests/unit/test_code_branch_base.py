@@ -231,30 +231,21 @@ async def test_a_base_embedding_other_files_is_another_profile() -> None:
 # ---- the offer, inside the registration's claim --------------------------------------
 
 
-class _State:
-    """The state rows an offer writes, by namespace."""
-
-    def __init__(self) -> None:
-        self.rows: dict[str, dict[str, str]] = {}
-
-    async def set_state(self, org: str, ns: str, key: str, value: str, detail: str = "") -> None:
-        self.rows.setdefault(ns, {})[key] = value
-
-    async def get_state(self, org: str, ns: str, key: str) -> str:
-        return self.rows.get(ns, {}).get(key, "")
-
-
-async def test_an_offer_with_no_candidate_clears_the_cursor_an_earlier_add_left() -> None:
+async def test_an_offer_with_no_candidate_deletes_the_document_an_earlier_add_left(
+    seed_control: Any,
+) -> None:
     """A namespace name registered afresh starts its index in full. Candidates a failed
     add wrote must not answer for this one, or the branch copies from a base it never
-    chose and the full build resumes the cursor it left."""
+    chose and the full build resumes the phase it left."""
     from server.code.app.index import seed
 
-    repo = _State()
-    await seed.offer(repo, _ORG, "code-x", ["code-app"])
-    assert await repo.get_state(_ORG, "code-x", seed.CURSOR_KEY) == seed.CHOOSE
-    await seed.offer(repo, _ORG, "code-x", [])
-    assert await repo.get_state(_ORG, "code-x", seed.CURSOR_KEY) == ""
+    await seed.offer(_ORG, "code-x", ["code-app"])
+    assert seed_control.doc(_ORG, "code-x")["phase"] == seed.CHOOSE
+    assert seed_control.doc(_ORG, "code-x")["candidates"] == ["code-app"]
+    await seed.offer(_ORG, "code-x", ["code-other"])  # replaces what the name's last life left
+    assert seed_control.doc(_ORG, "code-x")["candidates"] == ["code-other"]
+    await seed.offer(_ORG, "code-x", [])
+    assert seed_control.doc(_ORG, "code-x") == {}
 
 
 def _register_world(monkeypatch: pytest.MonkeyPatch, *, taken: bool) -> tuple[list[str], Any]:
@@ -277,7 +268,7 @@ def _register_world(monkeypatch: pytest.MonkeyPatch, *, taken: bool) -> tuple[li
         events.append("taken")
         return taken
 
-    async def _offer(repo: Any, org: str, ns: str, candidates: list[str]) -> None:
+    async def _offer(org: str, ns: str, candidates: list[str]) -> None:
         events.append(f"offer:{','.join(candidates)}")
 
     async def _insert(**_kw: Any) -> None:

@@ -232,7 +232,7 @@ async def _register(
         # would move the winner's seed cursor before failing. The worker reads the row and
         # the cursor in one pass, so the offer is written first either way.
         if bases is not None:
-            await seed.offer(CodeRepo(), org, namespace, bases)
+            await seed.offer(org, namespace, bases)
         # Rows a removed namespace of this name left (N-1 clears none; the purge is
         # detached), emptied only once the name is this caller's.
         await _empty_tracker_links(org, namespace, detail="stale row of a removed namespace")

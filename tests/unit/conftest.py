@@ -816,6 +816,22 @@ def _seed_rows_loaded() -> Iterator[None]:
 
 
 @pytest.fixture(autouse=True)
+def seed_control(monkeypatch: pytest.MonkeyPatch) -> Any:
+    """The control state a build from a base keeps its documents in, in memory: the real
+    contract (`mutate`, compare-and-set on `rev`) over a store that is not connected. A test
+    holds a namespace's document with `seed_control.seed(org, ns, phase=...)`."""
+    from server.code.app.index import seed_state
+    from tests.unit.ctl_fake import FakeControlState
+
+    fake = FakeControlState()
+    monkeypatch.setattr("server.core.control_state.control_state", lambda ch=None: fake)
+    seed_state.reset()
+    # the earlier-rows load reads a store the test has none of
+    monkeypatch.setattr(seed_state, "_loaded_earlier", True)
+    return fake
+
+
+@pytest.fixture(autouse=True)
 def _seeding_read_stubbed(request: pytest.FixtureRequest) -> Iterator[None]:
     """Every gated code read asks the store which of its namespaces a build from a base is
     still seeding (`common.seeding_each`); unit tests have no store, and a fake repository

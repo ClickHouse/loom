@@ -2648,6 +2648,9 @@ backend per authority, chosen where the server starts (`control_state()`, `pg.en
    `pg.enabled()`.
 
 `tests/integration/test_control_state_live_ch.py` holds every backend to the same promises and
-races two writers on each. A deployment that moves from the ClickHouse authority to Postgres
+races two writers on each. A build of a branch from a base keeps its phase, its base and the
+branch's chunk-id seed in one document per namespace, `seed/<org>:<namespace>`
+(`server/code/app/index/seed_state.py`); the seed of a published branch stays in its document for as
+long as the namespace lives, and a namespace's erasure deletes it. A deployment that moves from the ClickHouse authority to Postgres
 with documents in the KeeperMap table has them in neither the mover's copy (`authority_copy`
 classes the table empty by design) nor the new table until its feature writes them again.

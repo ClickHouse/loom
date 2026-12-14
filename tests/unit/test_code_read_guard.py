@@ -46,6 +46,7 @@ _NOT_ROWS: dict[str, str] = {
     "get_state": "code_index_state, which a copy does not carry",
     "set_state": "a state write",
     "all_state": "code_index_state, which a copy does not carry",
+    "all_state_many": "code_index_state, which a copy does not carry",
     "state_values_for_keys": "code_index_state, which a copy does not carry",
     "items_by_number": "the issue and PR items (code_gh_items), not copied",
     "prs_by_number": "the merged-PR ledger (code_pr_history), not copied",

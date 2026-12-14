@@ -160,36 +160,39 @@ full stop covers it.
    stage key until it completes. N-1 on the same stamp continues and completes it, and a
    symbol walk that N-1 completes has no edge walk; on another stamp N-1 restarts the heal
    from the recorded keys, as it does mid-walk.
-   The build-from-a-base state (the `seed_cursor`, `seed_from`, `seed_carried_from` and
-   `chunk_id_seed` rows of `code_index_state`) is N's, and an N-1 build reads none of it. On a
-   namespace N seeded, N-1 ignores `seed_cursor` and builds the branch in full over the branch's
-   tree: the files only the base carries are not in its walk and are not its to retire, so their
-   rows stay live; the rows N-1 writes are chunked from the namespace's name where N chunks the
-   branch from the base's seed, so each file it touches has the chunks the copy brought tombstoned
-   and written again under the namespace's ids; and its finish writes `git_head` and no clear, so
-   the seed stays armed over rows that are not the base's. What that costs is those rows and one
-   re-chunk: the base-only rows stay live until the first reconcile after publication retires them
-   (`ingest_pass._tombstone_gone`), and each file N-1 touched is chunked once more under the base's
-   ids. N settles it at the pass, not at the add, where the read already is: `id_seed.refresh`
-   reads `chunk_id_seed` with `git_head` and `seed_cursor`, and a namespace carrying a `git_head`
-   and a non-empty `seed_cursor` was finished by a build that is not the seed's, so its seed state
-   is cleared there (`seed.clear`: the cursor, `seed_carried_from`, `chunk_id_seed` and the copy's
-   mark) and it drops out of the loaded map. The cursor and the head find the namespace, not the
-   seed row, so a clear that stopped after the seed row went is taken again by the next refresh.
-   A cursor of `finish` is the seed's own publication only over a head the seed's finish wrote (its
-   detail, `seed.SEEDED_HEAD`); a build that is not the seed's writes the head with another detail,
-   at the same head or a later one, and its namespace is cleared like any other. A finish by a
-   build that carries this rule needs no
-   repair: it clears the same state before it writes `git_head`
-   (`bootstrap.finish_first_index`, by the `seeded` its caller states), so a crash cannot leave the
-   watermark published with the seed still armed; `seed_from` stays as the record of the base. An
-   add asks the fleet nothing, but the copy does: it runs only while every live replica carries
-   migration 240 (`seed.SEED_GATE_MIGRATION`, `machines.fleet_at`), the first build that refuses a
-   read of a namespace being seeded (`gates.refuse_unpublished`), and drops the answer of a read that
-   a seed started, went on or ended under (`gates.serve_published`, by the version of the seed cursor
-   row). A build without it never sees
-   copied rows, because none are copied while it serves; where the fleet is below the migration the
-   branch takes the full build, and where it is at it the branch seeds from the base the view
+   The build-from-a-base state is one control-state document per namespace
+   (`seed/<org>:<namespace>`, `code/app/index/seed_state.py`), N's, and an N-1 build reads none
+   of it. On a namespace N seeded, N-1 ignores the document and builds the branch in full over
+   the branch's tree: the files only the base carries are not in its walk and are not its to
+   retire, so their rows stay live; the rows N-1 writes are chunked from the namespace's name
+   where N chunks the branch from the base's seed, so each file it touches has the chunks the
+   copy brought tombstoned and written again under the namespace's ids; and its finish writes
+   `git_head` and ends no document, so the seed stays armed over rows that are not the base's.
+   What that costs is those rows and one re-chunk: the base-only rows stay live until the first
+   reconcile after publication retires them (`ingest_pass._tombstone_gone`), and each file N-1
+   touched is chunked once more under the base's ids. N settles it at the pass, not at the add,
+   where the read already is: `id_seed.refresh` reads every document with the heads, and a
+   namespace whose document holds copied rows (a phase from `copy` to `giving_up`) and carries a
+   `git_head` was finished by a build that is not the seed's, so its seed state is ended there
+   (`seed.clear`, one write: the phase `done`, the seed, the carried-from marker and the copy's
+   mark gone, the base kept as the record) and it drops out of the loaded map; a clear that
+   failed is taken again by the next refresh. A phase of `finish` is the seed's own publication
+   only over a head the seed's finish wrote (its detail, `seed.SEEDED_HEAD`); a build that is not
+   the seed's writes the head with another detail, at the same head or a later one, and its
+   namespace is ended like any other. A finish by a build that carries this rule needs no
+   repair: it ends the same state before it writes `git_head` (`bootstrap.finish_first_index`, by
+   the `seeded` its caller states), so a crash cannot leave the watermark published with the seed
+   still armed. A process reads the seed state an earlier build kept in `code_index_state` rows
+   (`seed_cursor`, `seed_from`, `seed_carried_from`, `chunk_id_seed`) once, and makes a document
+   from it for a namespace that has none (`seed_state.load_earlier`, a strict create): a branch
+   published from a base keeps its seed, and a build in flight is given up and the branch takes
+   the full build. An add asks the fleet nothing, but the copy does: it runs only while every
+   live replica carries migration 240 (`seed.SEED_GATE_MIGRATION`, `machines.fleet_at`), the
+   first build that refuses a read of a namespace being seeded (`gates.refuse_unpublished`), and
+   drops the answer of a read that a seed started, went on or ended under
+   (`gates.serve_published`, by the `rev` of the seed document). A build without it never sees
+   copied rows, because none are copied while it serves; where the fleet is below the migration
+   the branch takes the full build, and where it is at it the branch seeds from the base the view
    names. The check runs at the copy and before every later step a resume can start at, finish
    included, so a rollback during a seed discards the copy at the next step (`seed._give_up`).
    The mixed-version gate does not check this rule.

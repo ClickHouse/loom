@@ -404,7 +404,7 @@ holds no method). A chunk id is `uuid5("loom://code/{seed}/{path}#{scope}@{sha16
 content-addressed, so an unchanged chunk keeps its id and hash and the embed step skips it
 without a lookup. Identical chunks in one file get an ordinal suffix. The seed is the
 namespace's own name, unless the namespace was built from a base: it then keeps the base's
-seed (`code_index_state` key `chunk_id_seed`, `code/app/index/id_seed.py`), so the chunk
+seed (`chunk_id_seed` of its seed document, `code/app/index/id_seed.py`), so the chunk
 rows it copied keep their ids.
 
 Class skeletons carry compacted presentation text, not physical source coordinates.
@@ -612,10 +612,18 @@ own head, as the base's converge it at its. The base's reconcile record is not c
 the heal measures the files left to heal against the branch's head itself. When none qualifies, or
 the nearest differs in more than `code_seed_max_differing_share` (a tenth by default) of
 the files it and the branch hold between them, the branch is built in full and the
-cursor's detail records why: the copy costs seconds at any distance, but the re-extract
+seed document records why: the copy costs seconds at any distance, but the re-extract
 of the files that depend on the differing ones grows with it.
 
-The first-index leg runs the build a step at a time, resumed from `seed_cursor`:
+The build's control state is one document per namespace in the control-state store
+(`seed/<org>:<namespace>`, `code/app/index/seed_state.py`; Keeper on a ClickHouse authority,
+Postgres on a Postgres one): the phase, the base, the chunk-id seed, the carried-from marker
+and the copy's row mark, with where the heal and the edge pass stopped. The add creates it,
+and every step is a compare-and-set on its `rev`, which is also the generation a read is bound
+to (`common.bound_to_publication`). The content a step writes is idempotent, so a step that
+died is repeated from the phase the document names. A namespace's erasure deletes it.
+
+The first-index leg runs the build a step at a time, resumed from that phase:
 
 1. Copy, under the branch's and the base's entry locks: the manifest, then the chunk rows
    of every vector table, then the fast-tier graph (`code_symbols` and `code_edges` at

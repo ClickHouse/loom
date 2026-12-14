@@ -30,6 +30,7 @@ from typing import Any
 
 import pytest
 
+from server.code.app.index import seed_state
 from tests.integration._resources import unique_org
 from tests.unit.code_fixtures import repo_config
 
@@ -164,7 +165,7 @@ async def _build_from_base(repo: Any, cfg: Any, base: Any, head: str) -> list[di
     from server.code.app.index import seed
     from server.code.app.index.pass_budget import CodeIngestResult, git_text_source
 
-    await seed.offer(repo, cfg.org, cfg.namespace, [base.namespace])
+    await seed.offer(cfg.org, cfg.namespace, [base.namespace])
     steps: list[dict[str, Any]] = []
     for _ in range(10):
         result = CodeIngestResult()
@@ -271,7 +272,7 @@ async def test_a_branch_built_from_its_base_answers_as_the_same_head_built_in_fu
 
     assert steps[-1]["stage"] in ("ready", "embedding")
     assert await repo.get_state(seeded.org, seeded.namespace, "git_head") == feat_sha
-    assert await repo.get_state(seeded.org, seeded.namespace, "seed_from") == base.namespace
+    assert (await seed_state.body(seeded.org, seeded.namespace)).get("base", "") == base.namespace
     ch = get_client()
     for table, cols in _KEYS.items():
         assert await _rows(ch, table, seeded, cols) == await _rows(ch, table, full, cols), table
@@ -311,7 +312,9 @@ async def test_a_branch_built_from_its_base_answers_as_the_same_head_built_in_fu
     ]
     assert any(p == "src/lib.py" for p, *_ in kept), kept
     assert all(same for *_, same in kept), kept
-    assert await repo.get_state(seeded.org, seeded.namespace, "chunk_id_seed") == base.namespace
+    assert (await seed_state.body(seeded.org, seeded.namespace)).get(
+        "chunk_id_seed", ""
+    ) == base.namespace
 
 
 async def test_a_base_written_to_during_the_copy_is_copied_again(env, monkeypatch) -> None:
@@ -347,7 +350,7 @@ async def test_a_base_written_to_during_the_copy_is_copied_again(env, monkeypatc
         return await real_copy(self, t, org, base_ns, target)
 
     monkeypatch.setattr(CodeRepo, "seed_copy_table", copy_and_write)
-    await seed.offer(repo, seeded.org, seeded.namespace, [base.namespace])
+    await seed.offer(seeded.org, seeded.namespace, [base.namespace])
     assert await seed.copy(repo, seeded, base) == ""
 
     assert copies.count("loom.code_files") == 2
@@ -379,9 +382,9 @@ async def test_a_base_that_has_no_index_yet_is_refused_then_built_in_full(env, m
     assert refused.value.extra["code"] == "BASE_NOT_READY"
     assert "no index yet" in refused.value.message
 
-    await seed.offer(repo, seeded.org, seeded.namespace, [base.namespace])
+    await seed.offer(seeded.org, seeded.namespace, [base.namespace])
     assert await seed.build_step(seeded, repo, main_sha, result=CodeIngestResult()) is None
-    assert await repo.get_state(seeded.org, seeded.namespace, "seed_cursor") == ""
+    assert (await seed_state.body(seeded.org, seeded.namespace)).get("phase") == "done"
     assert await repo.get_state(seeded.org, seeded.namespace, "git_head") == ""
 
 
@@ -398,11 +401,11 @@ async def test_the_default_base_is_the_sibling_whose_files_differ_least(env) -> 
     # `full` indexes the branch head itself: no file differs.
     await _build_full(repo, full, feat_sha)
 
-    await seed.offer(repo, seeded.org, seeded.namespace, [base.namespace, full.namespace])
+    await seed.offer(seeded.org, seeded.namespace, [base.namespace, full.namespace])
     with git_text_source(seeded.git_dir, feat_sha):
         await seed.build_step(seeded, repo, feat_sha, result=CodeIngestResult())
 
-    assert await repo.get_state(seeded.org, seeded.namespace, "seed_from") == full.namespace
+    assert (await seed_state.body(seeded.org, seeded.namespace)).get("base", "") == full.namespace
 
 
 class _Killed(BaseException):
@@ -460,7 +463,7 @@ async def test_a_build_killed_between_a_heal_and_its_dependents_runs_them_on_its
     repo, entries, work = env
     base, seeded, full = entries["base"], entries["seeded"], entries["full"]
     feat_sha = await _branch_and_base(repo, entries, work)
-    await seed.offer(repo, seeded.org, seeded.namespace, [base.namespace])
+    await seed.offer(seeded.org, seeded.namespace, [base.namespace])
 
     async def killed(*_a: Any, **_k: Any) -> Any:
         raise _Killed
@@ -495,7 +498,7 @@ async def test_a_build_whose_dependents_step_fails_runs_it_again_before_it_finis
     repo, entries, work = env
     base, seeded, full = entries["base"], entries["seeded"], entries["full"]
     feat_sha = await _branch_and_base(repo, entries, work)
-    await seed.offer(repo, seeded.org, seeded.namespace, [base.namespace])
+    await seed.offer(seeded.org, seeded.namespace, [base.namespace])
 
     async def down(*_a: Any, **_k: Any) -> Any:
         raise RuntimeError("ch down")
@@ -539,18 +542,16 @@ async def _seed_offer(
     _git(work, "checkout", "-q", "-b", "feat")
     feat_sha = _commit(work, edit, gone=gone)
     await _build_full(repo, base, main_sha)
-    await seed.offer(repo, seeded.org, seeded.namespace, [base.namespace])
+    await seed.offer(seeded.org, seeded.namespace, [base.namespace])
     with git_text_source(seeded.git_dir, feat_sha):
         return await seed.build_step(seeded, repo, feat_sha, result=CodeIngestResult())
 
 
 async def _full_reason(env: Any) -> str:
     """Why the branch took the full build, as `seed._give_up` records it."""
-    import json
-
-    repo, entries, _work = env
-    row = (await repo.all_state(entries["seeded"].org, entries["seeded"].namespace))["seed_cursor"]
-    return str(json.loads(row["detail"]).get("full") or "")
+    _repo, entries, _work = env
+    doc = await seed_state.body(entries["seeded"].org, entries["seeded"].namespace)
+    return str(doc.get("full") or "")
 
 
 async def test_the_seed_distance_defaults_to_a_tenth_of_the_files() -> None:
@@ -567,7 +568,7 @@ async def test_a_branch_a_few_files_from_its_base_is_seeded(env, monkeypatch) ->
     assert await _seed_offer(env, edit) is not None
     repo, entries, _work = env
     seeded = entries["seeded"]
-    assert await repo.get_state(seeded.org, seeded.namespace, "seed_from") == (
+    assert (await seed_state.body(seeded.org, seeded.namespace)).get("base", "") == (
         entries["base"].namespace
     )
 
@@ -582,7 +583,7 @@ async def test_files_ingest_refuses_do_not_count_as_differing(env, monkeypatch) 
     edit = {"src/m3.py": b"def f3():\n    return 33\n"}  # 1 of 50 files differs
     assert await _seed_offer(env, edit, also=refused) is not None
     seeded = entries["seeded"]
-    assert await repo.get_state(seeded.org, seeded.namespace, "seed_from") == (
+    assert (await seed_state.body(seeded.org, seeded.namespace)).get("base", "") == (
         entries["base"].namespace
     )
 
@@ -600,8 +601,8 @@ async def test_a_branch_far_from_its_base_takes_the_full_build_and_records_why(
     why = await _full_reason(env)
     assert entries["base"].namespace in why and "6 of 20" in why, why
     assert "code_seed_max_differing_share" in why, why
-    assert await repo.get_state(seeded.org, seeded.namespace, "seed_from") == ""
-    assert await repo.get_state(seeded.org, seeded.namespace, "chunk_id_seed") == ""
+    assert (await seed_state.body(seeded.org, seeded.namespace)).get("base", "") == ""
+    assert (await seed_state.body(seeded.org, seeded.namespace)).get("chunk_id_seed", "") == ""
 
 
 async def test_a_share_of_zero_turns_seeding_off(env, monkeypatch) -> None:
@@ -678,8 +679,8 @@ async def _busy_build(env: Any, feat_sha: str) -> list[dict[str, Any]]:
     await _build_full(repo, entries["full"], feat_sha)
     steps = await _build_from_base(repo, entries["seeded"], entries["base"], feat_sha)
     assert steps[-1]["stage"] in ("ready", "embedding")
-    assert await repo.get_state(
-        entries["seeded"].org, entries["seeded"].namespace, "seed_from"
+    assert (await seed_state.body(entries["seeded"].org, entries["seeded"].namespace)).get(
+        "base", ""
     ) == (entries["base"].namespace)
     return steps
 
@@ -815,7 +816,9 @@ async def test_a_base_in_a_stamp_migration_seeds_a_branch_that_continues_it(
         row = (await repo.all_state(seeded.org, seeded.namespace))["extractor_stamp"]
         if row["value"] == extractor_stamp():
             break
-        assert json.loads(row["detail"])["through"] > "src/changed.py"
+        walk = json.loads(row["detail"])
+        if "chunk" in walk["stages"]:  # the edge walk that follows starts again at the first path
+            assert walk["through"] > "src/changed.py"
     assert row["value"] == extractor_stamp()
     stages = stage_stamps()
     for s in STAGES:
@@ -840,7 +843,7 @@ async def test_a_branch_that_takes_the_full_build_after_the_copy_keeps_none_of_t
     await dependents.write_pending(repo, base.org, base.namespace, ["src/b.py"], head=main_sha)
     await dependents.owe(repo, base.org, base.namespace, {"src/a.py": []})
     await repo.set_state(base.org, base.namespace, seed._EDGES_OWED_KEY, "workers")
-    await seed.offer(repo, seeded.org, seeded.namespace, [base.namespace])
+    await seed.offer(seeded.org, seeded.namespace, [base.namespace])
     assert await seed.copy(repo, seeded, base) == ""
     state = await repo.all_state(seeded.org, seeded.namespace)
     assert state["dependents_pending"]["value"] == "1" and "extractor_stamp" in state
@@ -907,7 +910,7 @@ async def test_a_file_the_heal_cannot_index_leaves_none_of_the_bases_payload(
     monkeypatch.setattr(ingest_chunks, "_chunks_for", _chunks_for)
     monkeypatch.setattr(seed, "_edges_phase", edges_phase_spy)
     monkeypatch.setattr(dependents, "reextract_paths", reextract_spy)
-    await seed.offer(repo, seeded.org, seeded.namespace, [base.namespace])
+    await seed.offer(seeded.org, seeded.namespace, [base.namespace])
     with git_text_source(seeded.git_dir, feat_sha):
         step = await seed.build_step(seeded, repo, feat_sha, result=CodeIngestResult())
 
@@ -969,7 +972,7 @@ async def test_a_build_that_stops_between_its_error_row_and_the_retire_leaves_no
 
     monkeypatch.setattr(ingest_chunks, "_chunks_for", _chunks_for)
     monkeypatch.setattr(ingest, "tombstone_file", _tombstone_once)
-    await seed.offer(repo, seeded.org, seeded.namespace, [base.namespace])
+    await seed.offer(seeded.org, seeded.namespace, [base.namespace])
     with git_text_source(seeded.git_dir, feat_sha):
         with pytest.raises(_StoppedAfterTheErrorRow):
             await seed.build_step(seeded, repo, feat_sha, result=CodeIngestResult())
@@ -1015,12 +1018,18 @@ async def test_a_branch_an_n_minus_one_replica_built_in_full_keeps_no_seed_state
     main_sha, _mid_sha, feat_sha = await _commits(work)
     await _build_full(repo, base, main_sha)
     await _build_full(repo, full, feat_sha)
-    await seed.offer(repo, seeded.org, seeded.namespace, [base.namespace])
-    # What `_choose` records with the choice: the copy inherits the base's chunk-id seed.
-    await repo.set_state(seeded.org, seeded.namespace, id_seed.SEED_KEY, base.namespace)
-    # `_choose` also leaves the cursor at the copy step; the test skips `_choose`, so a
-    # cursor left at `choose` would be a state the seed refresh deliberately leaves alone.
-    await repo.set_state(seeded.org, seeded.namespace, seed.CURSOR_KEY, seed.COPY)
+    await seed.offer(seeded.org, seeded.namespace, [base.namespace])
+    # What `_choose` records with the choice: the copy inherits the base's chunk-id seed, and
+    # the document is at the copy step (the test skips `_choose`, and a document left at
+    # `choose` would be a state the seed refresh deliberately leaves alone).
+    await seed_state.advance(
+        seeded.org,
+        seeded.namespace,
+        seed.COPY,
+        expect=(seed.CHOOSE,),
+        base=base.namespace,
+        chunk_id_seed=base.namespace,
+    )
     assert await seed.copy(repo, seeded, base) == ""
     ch = get_client()
     # The copy carried the base's rows for a path this branch's head dropped.
@@ -1029,16 +1038,17 @@ async def test_a_branch_an_n_minus_one_replica_built_in_full_keeps_no_seed_state
     # N-1: the head built in full by a replica that reads no seed row and writes no clear —
     # its finish is the head and the stamps, and the seed it never read stays armed.
     await _build_full(repo, seeded, feat_sha)
-    state = await repo.all_state(seeded.org, seeded.namespace)
-    assert (state.get("chunk_id_seed") or {}).get("value") == base.namespace, "still armed"
-    assert (state.get("seed_cursor") or {}).get("value"), "with its cursor"
+    doc = await seed_state.body(seeded.org, seeded.namespace)
+    assert doc.get("chunk_id_seed") == base.namespace, "still armed"
+    assert doc.get("phase") == seed.COPY, "with its phase"
 
     # The pass reads the seed rows and the head in one go: a namespace that carries both
     # was finished by a build that is not the seed's, and its seed state goes there.
     await id_seed.refresh(repo)
-    state = await repo.all_state(seeded.org, seeded.namespace)
-    for key in ("seed_cursor", seed.CARRIED_FROM_KEY, "chunk_id_seed", seed.MARK_KEY):
-        assert not (state.get(key) or {}).get("value"), key
+    doc = await seed_state.body(seeded.org, seeded.namespace)
+    assert doc.get("phase") == "done" and not (
+        {"chunk_id_seed", "carried_from", "copy_mark"} & set(doc)
+    )
     await ingest_pass._maybe_reconcile(repo, seeded, feat_sha, CodeIngestResult())
     assert await _rows(ch, "code_chunks", seeded, "path", "AND path = 'src/old.py'") == []
     assert await _rows(ch, "code_symbols", seeded, "path", "AND path = 'src/old.py'") == []
@@ -1048,9 +1058,8 @@ async def test_a_branch_an_n_minus_one_replica_built_in_full_keeps_no_seed_state
     await _build_full(repo, seeded, feat_sha)
     await ingest_pass._maybe_reconcile(repo, seeded, feat_sha, CodeIngestResult())
     assert await _rows(ch, "code_chunks", seeded, "path", "AND path = 'src/old.py'") == []
-    state = await repo.all_state(seeded.org, seeded.namespace)
-    for key in ("seed_cursor", seed.CARRIED_FROM_KEY, "chunk_id_seed", seed.MARK_KEY):
-        assert not (state.get(key) or {}).get("value"), key
+    doc = await seed_state.body(seeded.org, seeded.namespace)
+    assert not ({"chunk_id_seed", "carried_from", "copy_mark"} & set(doc))
     await _assert_same_as_full(repo, seeded, full)
 
 
@@ -1112,7 +1121,7 @@ async def test_a_branch_whose_source_advances_during_its_build_is_published_at_o
         return 1 if len(calls) == 1 else left  # the pass budget stops the first call here
 
     monkeypatch.setattr(seed, "_drain_phase", cut_once)
-    await seed.offer(repo, seeded.org, seeded.namespace, [base.namespace])
+    await seed.offer(seeded.org, seeded.namespace, [base.namespace])
     with git_text_source(seeded.git_dir, first):
         step = await seed.build_step(seeded, repo, first, result=CodeIngestResult())
     assert step is not None and step.get("partial")
@@ -1195,7 +1204,7 @@ async def test_the_parity_drill_on_a_real_repository(env, monkeypatch, capsys) -
         )
     assert steps[-1]["stage"] in ("ready", "embedding")
     assert await repo.get_state(seeded.org, seeded.namespace, "git_head") == head
-    assert await repo.get_state(seeded.org, seeded.namespace, "seed_from") == base.namespace
+    assert (await seed_state.body(seeded.org, seeded.namespace)).get("base", "") == base.namespace
     # What a full build reads in the order of the tree, a branch healed against the finished
     # name table can read better: an edge's confidence, a facet that names a file read later.
     # Two full builds of one head differ in the same way, so only these are not compared

@@ -238,7 +238,7 @@ def invalidate_index_as_of(org: str, ns: str) -> None:
 
 async def seeding(org: str, ns: str) -> bool:
     """Whether `ns` holds rows a build from a base has copied and not yet published:
-    its seed cursor is past `choose` and it has no `git_head`."""
+    its seed document is past `choose` (`seed_state.UNPUBLISHED`) and it has no `git_head`."""
     return await seeding_among([(org, ns)]) is not None
 
 
@@ -291,23 +291,27 @@ async def _publication(
     pairs: list[tuple[str, str]],
 ) -> tuple[list[tuple[str, str]], dict[tuple[str, str], int]]:
     """The `pairs` that are seeding, in order, and the publication generation of each of
-    `pairs`: the version of its seed cursor row, 0 for a namespace no build from a base
-    ever wrote one for. The cursor is written at every step of a seed, so the generation
-    moves when a seed starts, goes on and ends, and not when an ingest pass moves the head."""
-    from server.code.app.index.seed import CHOOSE, CURSOR_KEY
+    `pairs`: the `rev` of its seed document (`seed_state`), 0 for a namespace no build from a
+    base ever made one for. The document is written at every step of a seed, so the
+    generation moves when a seed starts, goes on and ends, and not when an ingest pass moves
+    the head. A namespace is seeding when its document holds copied rows (`UNPUBLISHED`) and
+    the namespace has no head; the heads are read for those alone, so the read of a
+    namespace no seed touched is one document read and no ClickHouse statement."""
+    from server.code.app.index import seed_state
     from server.code.store.index import CodeRepo
 
     if not pairs:
         return [], {}
-    rows = await CodeRepo().state_versions(list(dict.fromkeys(pairs)), [CURSOR_KEY, "git_head"])
-    held: list[tuple[str, str]] = []
-    generations: dict[tuple[str, str], int] = {}
-    for pair in dict.fromkeys(pairs):
-        values = rows.get(pair, {})
-        cursor, generation = values.get(CURSOR_KEY, ("", 0))
-        generations[pair] = generation
-        if cursor and cursor != CHOOSE and not values.get("git_head", ("", 0))[0]:
-            held.append(pair)
+    unique = list(dict.fromkeys(pairs))
+    docs = await seed_state.read_many(unique)
+    generations = {pair: doc.rev if doc else 0 for pair, doc in zip(unique, docs, strict=True)}
+    open_ = [
+        pair
+        for pair, doc in zip(unique, docs, strict=True)
+        if doc and doc.body.get("phase") in seed_state.UNPUBLISHED
+    ]
+    heads = await CodeRepo().state_versions(open_, ["git_head"]) if open_ else {}
+    held = [pair for pair in open_ if not heads.get(pair, {}).get("git_head", ("", 0))[0]]
     return held, generations
 
 

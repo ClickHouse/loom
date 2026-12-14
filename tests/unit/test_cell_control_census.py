@@ -203,6 +203,7 @@ GENERIC_SQL_EXCLUSIONS = {
     "server/code/store/index/seed_copy.py": {
         ("SeedCopyMixin.seed_copy_table", "INSERT INTO", "{t.table}"): 1,
         ("SeedCopyMixin.seed_discard", "INSERT INTO", "{t.table}"): 1,
+        ("SeedCopyMixin.seed_retire_chunks", "INSERT INTO", "{table}"): 1,
     },
     # Versioned control state, one Keeper key per subject: a create, a compare-and-set on the
     # revision and a delete at the revision.

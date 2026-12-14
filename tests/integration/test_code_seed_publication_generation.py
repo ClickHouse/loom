@@ -1,5 +1,5 @@
-"""The publication generation a read is bound to is the version of the seed cursor row: it
-moves with every cursor write of a seed and not with the head an ingest pass writes."""
+"""The publication generation a read is bound to is the `rev` of the seed document: it moves
+with every step of a seed and not with the head an ingest pass writes."""
 
 from __future__ import annotations
 
@@ -8,13 +8,14 @@ from typing import Any
 import pytest
 
 from server.code.app import common
+from server.code.app.index import seed_state
 from server.code.store.index import CodeRepo
 from server.core.ch import get_client
 from tests.integration._resources import unique_org
 
 
 @pytest.mark.asyncio
-async def test_the_generation_moves_with_the_seed_cursor_and_not_with_the_head(
+async def test_the_generation_moves_with_the_seed_document_and_not_with_the_head(
     ch_client: Any,
 ) -> None:
     org, ns = unique_org("seed-generation"), "code-feat"
@@ -29,14 +30,21 @@ async def test_the_generation_moves_with_the_seed_cursor_and_not_with_the_head(
     assert (await common._publication([pair]))[1] == {pair: 0}
 
     await repo.set_state(org, ns, "git_head", "")
-    await repo.set_state(org, ns, "seed_cursor", "copy")
-    held, copying = await common._publication([pair])
-    assert held == [pair] and copying[pair] > 0
+    await seed_state.offer(org, ns, ["code-main"])
+    held, offered = await common._publication([pair])
+    assert held == [] and offered[pair] > 0, "an offer holds no copied rows"
 
-    await repo.set_state(org, ns, "seed_cursor", "heal")
+    await seed_state.advance(
+        org, ns, seed_state.COPY, expect=(seed_state.CHOOSE,), base="code-main"
+    )
+    held, copying = await common._publication([pair])
+    assert held == [pair] and copying[pair] > offered[pair]
+
+    await seed_state.advance(org, ns, seed_state.HEAL, expect=seed_state.RUNNING)
     assert (await common._publication([pair]))[1][pair] > copying[pair]
 
     await repo.set_state(org, ns, "git_head", "c" * 40)
-    await repo.set_state(org, ns, "seed_cursor", "")
+    await seed_state.complete(org, ns, built_from="code-main")
     held, ended = await common._publication([pair])
     assert held == [] and ended[pair] > copying[pair]
+    await seed_state.forget(org, ns)

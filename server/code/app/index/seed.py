@@ -1,9 +1,11 @@
 """A new branch built from its base, instead of from every file.
 
-`code.repo.add_branch` records the indexed branches a new branch may be built from
-(`seed_cursor` = `choose`, the candidates in its detail; `branch_base.seed_bases`). The
-first-index leg of the ingest pass then builds the branch here, one step per call,
-resumed from `seed_cursor`:
+`code.repo.add_branch` records the indexed branches a new branch may be built from (the
+namespace's control-state document at `choose`, the candidates in it; `branch_base.seed_bases`;
+`seed_state` holds the document's layout). The first-index leg of the ingest pass then builds
+the branch here, one step per call, resumed from the document's phase. Each step is one
+compare-and-set on the document: the intent first, the content work, which a repeat redoes,
+then the completion:
 
 1. choose: of the candidates `base_refusal` lets through (a settled base: indexed,
    no first index under way; what it still owes is carried), the one whose
@@ -27,7 +29,7 @@ resumed from `seed_cursor`:
    its writes (`reconcile.owe_dependents`) and the step takes its delta from the rows
    against that record (`resolve_owed_dependents`), so a build that dies between the
    writes and the step, or whose step fails, runs it on its next call.
-4. edges: the second edge pass, edges-only in path order from the cursor's `through`:
+4. edges: the second edge pass, edges-only in path order from the document's `through`:
    over the whole manifest when the base owed it, otherwise over the files the heal
    indexed (the full build binds every file again once the name table is whole, and a
    file indexed in one pass has not been).
@@ -38,43 +40,38 @@ resumed from `seed_cursor`:
    re-extracts what the base had not yet reached, and the first reconcile after it
    measures what the heal left, so the reconcile record is not carried.
 
-The branch stays `indexing` with no `git_head` until the last step. Compiler tiers are
+The branch stays `indexing` with no `git_head` until the last step, and no reader sees its
+rows until the document says `done` (`common.seeding`). Compiler tiers are
 not copied: a branch built from a base runs them in full.
 """
 
 from __future__ import annotations
 
 import bisect
-import json
 import logging
 import time
 from typing import Any
 
-from server.code.app.index import id_seed
+from server.code.app.index import id_seed, seed_state
 from server.code.app.index.seed_access import access_refusal
+from server.code.app.index.seed_state import (
+    CHOOSE,
+    COPY,
+    DEPENDENTS,
+    EDGES,
+    FINISH,
+    GIVING_UP,
+    HEAL,
+    RUNNING,
+)
 from server.settings import settings
 
 logger = logging.getLogger("loom.code_index.seed")
 
-FROM_KEY = "seed_from"
-CURSOR_KEY = "seed_cursor"
-CHOOSE, COPY, HEAL, EDGES, DEPENDENTS = "choose", "copy", "heal", "edges", "dependents"
-# The cursor while the build writes its head: the last step before the cursor clears.
-FINISH = "finish"
 # The detail of the `git_head` row the seed's own finish writes (`bootstrap.finish_first_index`):
-# any other build that finishes the branch leaves its own, so a `finish` cursor over a head
+# any other build that finishes the branch leaves its own, so a `finish` phase over a head
 # written by one of those is not the seed publishing (`publishing`).
 SEEDED_HEAD = "seeded"
-# The cursor while a give-up discards the copy: non-empty and not `choose`, so the namespace
-# stays unreadable (`common.seeding`) until the rows are gone, and a call that finds it
-# there runs the give-up again. The give-up clears the cursor as its last write.
-GIVING_UP = "giving_up"
-# The base whose owed state the branch holds: set with the copy, cleared by the build's end
-# or by a give-up (which also removes that state).
-CARRIED_FROM_KEY = "seed_carried_from"
-# The row version the copy's rows landed at: the edge pass covers the branch's own writes
-# after it, not the rows it read from the base.
-MARK_KEY = "seed_copy_mark"
 # Tries of the copy in one call while the base keeps moving under it; the next pass
 # tries again.
 _COPY_TRIES = 3
@@ -100,14 +97,6 @@ SEED_GATE_MIGRATION = 240
 
 def _value(state: Any, key: str) -> str:
     return str((state.get(key) or {}).get("value") or "")
-
-
-def _detail(state: Any, key: str) -> dict[str, Any]:
-    try:
-        out = json.loads(str((state.get(key) or {}).get("detail") or "{}"))
-    except ValueError:
-        return {}
-    return out if isinstance(out, dict) else {}
 
 
 def same_repository(base: Any, cfg: Any) -> bool:
@@ -177,37 +166,29 @@ async def base_refusal(repo: Any, base: Any, cfg: Any) -> str:
     return await access_refusal(base, cfg)
 
 
-async def offer(repo: Any, org: str, ns: str, candidates: list[str]) -> None:
-    """Record the bases a new branch may be built from (`branch_base.seed_bases`). No
-    candidates clears the row: a namespace name registered afresh starts its index in
-    full, and a failed add's candidates must not answer for a later one."""
-    if not candidates:
-        await repo.set_state(org, ns, CURSOR_KEY, "", detail=json.dumps({"full": "no base"}))
-        return
-    await repo.set_state(org, ns, CURSOR_KEY, CHOOSE, detail=json.dumps({"candidates": candidates}))
+async def offer(org: str, ns: str, candidates: list[str]) -> None:
+    """Record the bases a new branch may be built from (`branch_base.seed_bases`), over what
+    an earlier namespace of the name left. No candidates deletes the document: a namespace
+    name registered afresh starts its index in full."""
+    await seed_state.offer(org, ns, candidates)
+    id_seed.remember(org, ns, "")
 
 
-async def clear(repo: Any, org: str, ns: str) -> None:
-    """Nothing of a build from a base outlives a build that is not the seed's: the cursor,
+async def clear(org: str, ns: str) -> None:
+    """Nothing of a build from a base outlives a build that is not the seed's: the phase,
     the carried-from marker, the inherited chunk-id seed and the copy's row mark. A build
     that finds a seeded namespace and builds it in full (an N-1 replica after a rollout)
     computes its rows under the namespace's own name; a seed left armed over those rows
     sends the next ingest of every file it touches into the base's namespace, and each of
-    them is re-chunked (rolling-upgrades rule 4). `seed_from` stays: it records the base.
-
-    The cursor goes last, and the seed row after the other keys: `id_seed.refresh` finds a
-    namespace to settle by its head, its seed and its cursor, so a write that fails leaves
-    them in place and the next refresh runs the clear again."""
-    await repo.set_state(org, ns, CARRIED_FROM_KEY, "")
-    await repo.set_state(org, ns, MARK_KEY, "")
-    await repo.set_state(org, ns, id_seed.SEED_KEY, "")
-    await repo.set_state(org, ns, CURSOR_KEY, "")
+    them is re-chunked (rolling-upgrades rule 4). The base stays in the document: it records
+    where the branch came from. One write."""
+    await seed_state.settle(org, ns)
     id_seed.remember(org, ns, "")
 
 
 async def publishing(repo: Any, org: str, ns: str) -> bool:
     """Whether the head of `ns` was written by the seed's own finish. A build that is not the
-    seed's (an N-1 replica builds the branch in full and ignores the cursor) writes the head
+    seed's (an N-1 replica builds the branch in full and ignores the document) writes the head
     with another detail, even at the head the seed reconciled."""
     state = await repo.all_state(org, ns)
     return str((state.get("git_head") or {}).get("detail") or "") == SEEDED_HEAD
@@ -222,21 +203,37 @@ async def build_step(
     stop_after: float | None = None,
 ) -> dict[str, Any] | None:
     """One call of the build from a base: its progress, or None when the branch takes
-    the full build (no base recorded, none qualifies, or a full build is under way)."""
+    the full build (no base recorded, none qualifies, or a full build is under way). A step
+    that finds the document moved since it read it (`SeedMoved`) stops with no progress; the
+    next call reads what is there."""
+    try:
+        return await _build_step(cfg, repo, head, result=result, stop_after=stop_after)
+    except seed_state.SeedMoved as e:
+        logger.info("seed: %s", e)
+        return {"done": 0, "total": 0, "stage": "indexing", "partial": True}
+
+
+async def _build_step(
+    cfg: Any,
+    repo: Any,
+    head: str,
+    *,
+    result: Any,
+    stop_after: float | None,
+) -> dict[str, Any] | None:
     from server.code.app.index.bootstrap import CURSOR_KEY as SLICE_KEY
 
     org, ns = cfg.org, cfg.namespace
-    if not await repo.get_state(org, ns, CURSOR_KEY):
+    detail = await seed_state.body(org, ns)
+    phase = str(detail.get("phase") or "")
+    if phase in ("", seed_state.DONE):
         return None
-    state = await repo.all_state(org, ns)
-    phase = _value(state, CURSOR_KEY)
-    if _value(state, SLICE_KEY):
+    if _value(await repo.all_state(org, ns), SLICE_KEY):
         # A build that cannot read this row (or one that gave up) took the entry.
         await _give_up(repo, cfg, "a full build is under way")
         return None
-    detail = _detail(state, CURSOR_KEY)
     if phase == GIVING_UP:
-        # A give-up that stopped before its cursor cleared: the discard may not have run.
+        # A give-up that stopped before it ended: the discard may not have run.
         await _give_up(repo, cfg, str(detail.get("full") or "an earlier give-up"))
         return None
     if phase == CHOOSE:
@@ -244,7 +241,7 @@ async def build_step(
         if base is None:
             return None
         phase, detail = COPY, {"base": base}
-    base_ns = str(detail.get("base") or _value(state, FROM_KEY))
+    base_ns = str(detail.get("base") or "")
     # Before the copy and before every step a resume can start at, finish included: the
     # readers may have changed since the choice or the copy, and a replica may have joined
     # or rolled back that does not hold the rows back.
@@ -292,7 +289,7 @@ async def _barred(cfg: Any, base_ns: str) -> str:
 
 
 async def _access_refusal(cfg: Any, base_ns: str) -> str:
-    """Why the base named in the cursor no longer may seed the branch; '' when it may."""
+    """Why the base named in the document no longer may seed the branch; '' when it may."""
     from server.code.domain.index.repos import repo_for_namespace
 
     base = repo_for_namespace(cfg.org, base_ns)
@@ -304,24 +301,22 @@ async def _access_refusal(cfg: Any, base_ns: str) -> str:
 async def _give_up(repo: Any, cfg: Any, why: str, *, leftover: bool = False) -> None:
     """The branch takes the full build: its seed goes back to its own name. A build past
     `choose`, or a choice that found live rows under the branch (`leftover`), first writes
-    the cursor `giving_up`, which keeps the namespace unreadable while those rows go, and
-    clears the cursor as the last write: a call that dies in between leaves `giving_up`, and
-    the next call runs the give-up again. Every caller returns None to the ingest pass in the
-    same call, so the full build starts at once."""
+    the phase `giving_up`, which keeps the namespace unreadable while those rows go, and ends
+    the document (`done`, with why) as the last write: a call that dies in between leaves
+    `giving_up`, and the next call runs the give-up again. Every caller returns None to the
+    ingest pass in the same call, so the full build starts at once."""
     from server.code.app.index.bootstrap import CURSOR_KEY as SLICE_KEY
 
     logger.info("seed: %s is built in full: %s", cfg.label, why)
-    state = await repo.all_state(cfg.org, cfg.namespace)
+    doc = await seed_state.body(cfg.org, cfg.namespace)
     # Rows a choice found stay readable past the give-up, and the paths the new tree does not
-    # cover with them until a later reconcile: they go behind the cursor like a copy's.
-    if leftover or _value(state, CURSOR_KEY) not in ("", CHOOSE):
-        await repo.set_state(
-            cfg.org, cfg.namespace, CURSOR_KEY, GIVING_UP, detail=json.dumps({"full": why})
-        )
+    # cover with them until a later reconcile: they go behind the phase like a copy's.
+    if leftover or str(doc.get("phase") or "") not in ("", CHOOSE, seed_state.DONE):
+        await seed_state.note(cfg.org, cfg.namespace, phase=GIVING_UP, full=why)
         # The build left the choice, so what it copied is live under the branch and the
         # full build's manifest must not carry it. That holds when a slice cursor is
         # already written too: it is either a writer that took the entry after the copy
-        # (an N-1 replica, which reads no seed row and walks only the branch's tree) or
+        # (an N-1 replica, which reads no seed document and walks only the branch's tree) or
         # this build's own resumed pass, and in both cases the rows about to go are the
         # copy's. The full build resumes from the file cursor, so that goes back before
         # the rows do: a discard that leaves it at its mark tombstones files the build
@@ -329,12 +324,11 @@ async def _give_up(repo: Any, cfg: Any, why: str, *, leftover: bool = False) -> 
         await repo.set_state(cfg.org, cfg.namespace, SLICE_KEY, "")
         await repo.seed_discard(cfg.org, cfg.namespace)
     await _drop_carried(repo, cfg)
-    # The copy's mark counts row versions in the branch: the rows it named are gone, and
-    # the next copy writes its own before the edge pass reads one.
-    await repo.set_state(cfg.org, cfg.namespace, MARK_KEY, "")
-    await repo.set_state(cfg.org, cfg.namespace, id_seed.SEED_KEY, "")
+    # The document ends with the seed, the copy's mark and the carried marker gone: the
+    # rows they named are, and the next copy writes its own mark before the edge pass reads
+    # one.
     id_seed.remember(cfg.org, cfg.namespace, "")
-    await repo.set_state(cfg.org, cfg.namespace, CURSOR_KEY, "", detail=json.dumps({"full": why}))
+    await seed_state.settle(cfg.org, cfg.namespace, full=why)
 
 
 async def _choose(repo: Any, cfg: Any, head: str, detail: dict[str, Any]) -> str | None:
@@ -361,15 +355,18 @@ async def _choose(repo: Any, cfg: Any, head: str, detail: dict[str, Any]) -> str
             f"the {share:.0%} a seed pays for (code_seed_max_differing_share)",
         )
         return None
-    seed = await repo.get_state(cfg.org, best, id_seed.SEED_KEY) or best
-    await repo.set_state(
-        cfg.org, cfg.namespace, FROM_KEY, best, detail=json.dumps({"differing": best_diff})
+    seed = (await seed_state.body(cfg.org, best)).get("chunk_id_seed") or best
+    # The base, the seed and the phase in one write: no window holds one without the others.
+    await seed_state.advance(
+        cfg.org,
+        cfg.namespace,
+        COPY,
+        expect=(CHOOSE,),
+        base=best,
+        differing=best_diff,
+        chunk_id_seed=seed,
     )
-    await repo.set_state(cfg.org, cfg.namespace, id_seed.SEED_KEY, seed)
     id_seed.remember(cfg.org, cfg.namespace, seed)
-    await repo.set_state(
-        cfg.org, cfg.namespace, CURSOR_KEY, COPY, detail=json.dumps({"base": best})
-    )
     logger.info("seed: %s is built from %s (%d files differ)", cfg.label, best, best_diff)
     return best
 
@@ -436,15 +433,9 @@ async def _copy_phase(repo: Any, cfg: Any, base_ns: str) -> dict[str, Any] | Non
         return _GAVE_UP
     from server.code.store.index.rows import version_now
 
-    # Taken after the copy's last table, so every copied row is at or below it.
-    await repo.set_state(cfg.org, cfg.namespace, MARK_KEY, str(version_now()))
-    await repo.set_state(
-        cfg.org,
-        cfg.namespace,
-        CURSOR_KEY,
-        HEAL,
-        detail=json.dumps({"base": base_ns}),
-    )
+    # Taken after the copy's last table, so every copied row is at or below it; written
+    # with the phase that follows the copy.
+    await seed_state.advance(cfg.org, cfg.namespace, HEAL, expect=(COPY,), copy_mark=version_now())
     return None
 
 
@@ -529,28 +520,28 @@ async def _carry(repo: Any, cfg: Any, base_ns: str, owed: dict[str, tuple[str, s
     `through` are at the running extractor, the rest are not). A row a previous try
     carried and the base no longer holds is cleared.
 
-    The marker (`CARRIED_FROM_KEY`) is how `_drop_carried` finds the rows, so it exists
+    The document's `carried_from` is how `_drop_carried` finds the rows, so it exists
     whenever they may: written before the first row they are written to, and, for a drop
     (`base_ns` empty), cleared after the last one is gone."""
     from server.code.app.index.dependents import OWED_KEY
 
     held = await repo.all_state(cfg.org, cfg.namespace)
-    stale = {k for k in held if carries(k)} if _value(held, CARRIED_FROM_KEY) else set()
+    doc = await seed_state.body(cfg.org, cfg.namespace)
+    stale = {k for k in held if carries(k)} if doc.get("carried_from") else set()
     if base_ns:
-        await repo.set_state(cfg.org, cfg.namespace, CARRIED_FROM_KEY, base_ns)
+        await seed_state.note(cfg.org, cfg.namespace, carried_from=base_ns)
     for key in sorted(set(owed) | stale):
         value, detail = owed.get(key, ("", ""))
         write = repo.rewrite_state if key == OWED_KEY else repo.set_state
         await write(cfg.org, cfg.namespace, key, value, detail)
     if not base_ns:
-        await repo.set_state(cfg.org, cfg.namespace, CARRIED_FROM_KEY, "")
+        await seed_state.note(cfg.org, cfg.namespace, carried_from="")
 
 
 async def _drop_carried(repo: Any, cfg: Any) -> None:
     """The branch takes the full build: what it carried from the base goes, so that the
     build records its own stamps and owes nothing the base owed."""
-    held = await repo.all_state(cfg.org, cfg.namespace)
-    if not _value(held, CARRIED_FROM_KEY):
+    if not (await seed_state.body(cfg.org, cfg.namespace)).get("carried_from"):
         return
     await _carry(repo, cfg, "", {})
 
@@ -583,20 +574,14 @@ async def _heal_phase(
     await _retire_error_payloads(repo, cfg, record)
 
     async def _record() -> None:
-        await repo.set_state(
+        await seed_state.advance(
             cfg.org,
             cfg.namespace,
-            CURSOR_KEY,
             HEAL,
-            detail=json.dumps(
-                {
-                    "base": detail.get("base"),
-                    "head": head,
-                    "tries": tries,
-                    _UNINDEXABLE: unindexable,
-                    _RETIRED: sorted(retired),
-                }
-            ),
+            expect=RUNNING,
+            head=head,
+            tries=tries,
+            **{_UNINDEXABLE: unindexable, _RETIRED: sorted(retired)},
         )
 
     while True:
@@ -659,9 +644,7 @@ async def _scope(cfg: Any, head: str) -> Any:
     return lambda path: takes_path(cfg.path_prefixes, rules, path, declared=True)
 
 
-async def _retire_payload(
-    repo: Any, cfg: Any, paths: list[str], *, keep_row: bool = False
-) -> None:
+async def _retire_payload(repo: Any, cfg: Any, paths: list[str], *, keep_row: bool = False) -> None:
     """Retire the branch's rows of `paths`: `ingest.tombstone_file` for the graph, the
     facets, the served model's chunks and, unless `keep_row`, the manifest row, then the
     chunk rows of every other model and table the copy brought (`seed_retire_chunks`). A
@@ -690,8 +673,7 @@ async def _retire_error_payloads(repo: Any, cfg: Any, owed: dict[str, Any]) -> N
     """
     from server.code.app.index import reconcile
 
-    state = await repo.all_state(cfg.org, cfg.namespace)
-    mark = int(_value(state, MARK_KEY) or 0)
+    mark = int((await seed_state.body(cfg.org, cfg.namespace)).get("copy_mark") or 0)
     paths = await repo.seed_error_payloads(cfg.org, cfg.namespace, mark)
     if not paths:
         return
@@ -793,7 +775,7 @@ async def _edges_phase(
     # The branch's own writes are the rows landed after the copy; a commit is no measure
     # of that (a file healed while the base was behind carries the heal's head, and one
     # the base's pass reached carries the branch head without the branch writing it).
-    mark = int(_value(state, MARK_KEY) or 0)
+    mark = int((await seed_state.body(org, ns)).get("copy_mark") or 0)
     versions = await repo.file_versions(org, ns)
     paths = sorted(p for p, v in versions.items() if owed or v > mark)
     if not paths:
@@ -833,13 +815,7 @@ async def _edges_phase(
                 rest = batch[first:] + rest[cap:]
             else:
                 through, rest = batch[-1], rest[cap:]
-            await repo.set_state(
-                org,
-                ns,
-                CURSOR_KEY,
-                EDGES,
-                detail=json.dumps({"base": detail.get("base"), "through": through, "head": head}),
-            )
+            await seed_state.advance(org, ns, EDGES, expect=RUNNING, through=through, head=head)
             return len(rest)
         through, rest = batch[-1], rest[cap:]
     if owed:
@@ -892,13 +868,7 @@ async def _drain_phase(
     from server.code.app.index.reconcile import drain_dependents_pending
     from server.embedding.embedder import get_embedder
 
-    await repo.set_state(
-        cfg.org,
-        cfg.namespace,
-        CURSOR_KEY,
-        DEPENDENTS,
-        detail=json.dumps({"base": base_ns, "head": head}),
-    )
+    await seed_state.advance(cfg.org, cfg.namespace, DEPENDENTS, expect=RUNNING, head=head)
     while True:
         drained = await drain_dependents_pending(
             repo,
@@ -936,28 +906,14 @@ async def _progress(
 
 async def _finish(repo: Any, cfg: Any, head: str, base_ns: str) -> dict[str, Any]:
     """The branch is built: `git_head`, the stamps and the stage, as a full build's last
-    slice, then the cursor, then the carried-from marker."""
+    slice, between the intent (`finish`) and the completion (`done`, with the carried state
+    released)."""
     from server.code.app.index.bootstrap import finish_first_index
 
     files = len(await repo.file_identities(cfg.org, cfg.namespace))
-    # The head is written next, with the seed's own detail: a cursor of `finish` over a head
+    # The head is written next, with the seed's own detail: a `finish` phase over a head
     # that carries it is this build publishing, not another build's finish (`publishing`).
-    await repo.set_state(
-        cfg.org,
-        cfg.namespace,
-        CURSOR_KEY,
-        FINISH,
-        detail=json.dumps({"base": base_ns, "head": head}),
-    )
+    await seed_state.advance(cfg.org, cfg.namespace, FINISH, expect=RUNNING, head=head)
     stage = await finish_first_index(repo, cfg.org, cfg.namespace, head, files, seeded=True)
-    await repo.set_state(
-        cfg.org,
-        cfg.namespace,
-        CURSOR_KEY,
-        "",
-        detail=json.dumps({"built_from": base_ns, "at": int(time.time())}),
-    )
-    # Last: until the cursor is clear a resume at `finish` can still give up, and the
-    # give-up drops the base's owed state only through this marker (`_drop_carried`).
-    await repo.set_state(cfg.org, cfg.namespace, CARRIED_FROM_KEY, "")
+    await seed_state.complete(cfg.org, cfg.namespace, built_from=base_ns)
     return {"done": files, "total": files, "stage": stage}

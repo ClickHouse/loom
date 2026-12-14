@@ -251,7 +251,7 @@ async def _run_legs(
 
 
 def _without_unread_seeds(repos: list[Any], result: CodeIngestResult) -> list[Any]:
-    """No entry while no read of the seed rows has ever succeeded in this process
+    """No entry while no read of the seed documents has ever succeeded in this process
     (`id_seed.unknown`): an entry written now could lose the ids a copy gave its chunks.
     Each waits, cut as a budget cut leaves it, and the next pass reads the seeds again."""
     from server.code.app.index import id_seed

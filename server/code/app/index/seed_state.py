@@ -1,0 +1,232 @@
+"""The control state of a build from a base: one document per namespace.
+
+A new branch built from a base keeps what it knows about the build in one control-state
+document (`server/core/control_state.py`), key `seed/<org>:<namespace>`, version `rev`:
+
+    phase         offered at `choose`, then `copy`, `heal`, `edges`, `dependents`, `finish`,
+                  and `done` once the build ended or was given up; `giving_up` while a
+                  give-up discards the copy
+    candidates    the bases the add offered (`choose`)
+    base          the base the build runs from; `differing` the files that differ from it
+    chunk_id_seed the seed the branch's chunk ids are computed with (the base's), "" for none
+    carried_from  the base whose owed state the branch holds
+    copy_mark     the row version the copy landed at
+    head, tries, unindexable, retired, through
+                  where the heal and the edge pass stopped, for the head they reconciled
+    full          why the branch takes the full build
+    at            when the document was last written
+
+Every change is one compare-and-set on `rev` (`advance`, `note`, `settle`, `offer`): a step
+writes its intent, does the content work, which a repeat of the step can redo, and writes
+the completion. A step that finds the document in another phase than it began in (a clear,
+a give-up, another seeder) does not write and raises `SeedMoved`, so a stale seeder never
+moves a cursor past a clear. `rev` is the publication generation `common.bound_to_publication`
+binds a read to.
+
+The document is also where a namespace's chunk-id seed lives for as long as the namespace
+does: published branches keep a `done` document with their seed. A namespace that is gone
+(erased, retired) has its document deleted with the rest of its rows
+(`forget`; the leader's sweep takes one an erasure missed, `_is_dead`).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import time
+from typing import Any
+
+from server.core import control_state as cs
+
+PREFIX = "seed/"
+CHOOSE, COPY, HEAL, EDGES, DEPENDENTS, FINISH = (
+    "choose",
+    "copy",
+    "heal",
+    "edges",
+    "dependents",
+    "finish",
+)
+GIVING_UP = "giving_up"
+DONE = "done"
+# The phases that hold copied rows no reader may see until the build publishes.
+UNPUBLISHED = (COPY, HEAL, EDGES, DEPENDENTS, FINISH, GIVING_UP)
+# The phases a step of the build runs in: only these may be advanced.
+RUNNING = (COPY, HEAL, EDGES, DEPENDENTS, FINISH)
+# What a change of phase keeps: the facts fixed when the base was chosen or copied.
+_STABLE = ("base", "differing", "chunk_id_seed", "carried_from", "copy_mark")
+# A `done` document of a namespace with no `git_head` is swept after this long.
+_GRACE_S = 3600
+
+
+class SeedMoved(Exception):
+    """The document is not in a phase the step may write from: the build was cleared, given
+    up or taken by another seeder since the step read it."""
+
+
+def key_for(org: str, ns: str) -> str:
+    return f"{PREFIX}{org}:{ns}"
+
+
+def _split(key: str) -> tuple[str, str]:
+    org, _, ns = key[len(PREFIX) :].partition(":")
+    return org, ns
+
+
+async def read(org: str, ns: str) -> cs.Versioned | None:
+    return await cs.control_state().read(key_for(org, ns))
+
+
+async def body(org: str, ns: str) -> dict[str, Any]:
+    """The namespace's document body, empty when it has none."""
+    doc = await read(org, ns)
+    return doc.body if doc else {}
+
+
+async def read_many(pairs: list[tuple[str, str]]) -> list[cs.Versioned | None]:
+    state = cs.control_state()
+    return list(await asyncio.gather(*(state.read(key_for(o, n)) for o, n in pairs)))
+
+
+async def read_all() -> dict[tuple[str, str], dict[str, Any]]:
+    """Every namespace's document body."""
+    return {_split(d.key): d.body for d in await cs.control_state().read_prefix(PREFIX)}
+
+
+async def offer(org: str, ns: str, candidates: list[str]) -> None:
+    """The bases a new branch may be built from, replacing what the name's last life left.
+    No candidates deletes the document: a namespace name registered afresh starts its index
+    in full, and a failed add's candidates must not answer for a later one."""
+    if not candidates:
+        await forget(org, ns)
+        return
+
+    async def decide(cur: cs.Versioned | None) -> cs.Change[None]:
+        return cs.write({"phase": CHOOSE, "candidates": candidates, "at": int(time.time())}, None)
+
+    await cs.mutate(cs.control_state(), key_for(org, ns), decide)
+
+
+async def advance(org: str, ns: str, phase: str, *, expect: tuple[str, ...], **detail: Any) -> int:
+    """Enter `phase` with `detail`, keeping what the base choice and the copy fixed
+    (`_STABLE`) and dropping the rest, when the document is in a phase of `expect`. Returns
+    the new `rev`; raises `SeedMoved` otherwise."""
+
+    async def decide(cur: cs.Versioned | None) -> cs.Change[bool]:
+        have = cur.body if cur else {}
+        if have.get("phase", "") not in expect:
+            return cs.keep(False)
+        kept = {k: have[k] for k in _STABLE if k in have}
+        return cs.write({**kept, "phase": phase, **detail, "at": int(time.time())}, True)
+
+    done = await cs.mutate(cs.control_state(), key_for(org, ns), decide)
+    if not done.result:
+        raise SeedMoved(f"{ns}: the build is no longer in {'/'.join(expect)}")
+    return done.rev
+
+
+async def note(org: str, ns: str, **fields: Any) -> None:
+    """Merge `fields` into the document, whatever its phase, creating it when there is none."""
+
+    async def decide(cur: cs.Versioned | None) -> cs.Change[None]:
+        have = cur.body if cur else {}
+        return cs.write({**have, **fields, "at": int(time.time())}, None)
+
+    await cs.mutate(cs.control_state(), key_for(org, ns), decide)
+
+
+async def settle(org: str, ns: str, **fields: Any) -> None:
+    """End the build: phase `done`, no seed, no carried state, no copy mark, the base kept as
+    the record of where the branch came from, `fields` (why, from where) added. A namespace
+    with no document, or one that already says it, is left alone."""
+
+    async def decide(cur: cs.Versioned | None) -> cs.Change[None]:
+        if cur is None:
+            return cs.keep(None)
+        have = cur.body
+        kept: dict[str, Any] = {k: have[k] for k in ("base", "differing") if k in have}
+        ended: dict[str, Any] = {**kept, "phase": DONE, **fields}
+        if all(have.get(k) == v for k, v in ended.items()) and not (
+            have.get("chunk_id_seed") or have.get("carried_from") or have.get("copy_mark")
+        ):
+            return cs.keep(None)
+        return cs.write({**ended, "at": int(time.time())}, None)
+
+    await cs.mutate(cs.control_state(), key_for(org, ns), decide)
+
+
+async def complete(org: str, ns: str, **fields: Any) -> None:
+    """The seed's own publication: phase `done`, the carried state released, the chunk-id
+    seed and the base kept."""
+
+    async def decide(cur: cs.Versioned | None) -> cs.Change[bool]:
+        if cur is None or cur.body.get("phase") not in RUNNING:
+            return cs.keep(False)
+        keep: dict[str, Any] = {
+            k: cur.body[k] for k in ("base", "differing", "chunk_id_seed") if k in cur.body
+        }
+        return cs.write({**keep, "phase": DONE, **fields, "at": int(time.time())}, True)
+
+    if not (await cs.mutate(cs.control_state(), key_for(org, ns), decide)).result:
+        raise SeedMoved(f"{ns}: the build ended before it could complete")
+
+
+async def forget(org: str, ns: str) -> None:
+    """Delete the namespace's document."""
+    state = cs.control_state()
+    if (doc := await state.read(key_for(org, ns))) is not None:
+        await state.delete_if(doc.key, doc.rev)
+
+
+async def _is_dead(doc: cs.Versioned) -> bool:
+    """A `done` document of a namespace that holds no index head, untouched for an hour: the
+    namespace was erased or never finished its first index, and its seed names no rows."""
+    from server.code.store.index import CodeRepo
+
+    if doc.body.get("phase") != DONE or time.time() - int(doc.body.get("at") or 0) < _GRACE_S:
+        return False
+    org, ns = _split(doc.key)
+    return not await CodeRepo().get_state(org, ns, "git_head")
+
+
+cs.register_dead(PREFIX, _is_dead)
+
+_loaded_earlier = False
+
+
+async def load_earlier(repo: Any) -> None:
+    """Bring the seed state a build kept in `loom.code_index_state` rows
+    (`seed_cursor`, `seed_from`, `seed_carried_from`, `chunk_id_seed`) into documents, once
+    per process: a namespace with no document gets one, made by a strict create, so a repeat
+    and a second process change nothing. A branch published from a base keeps its seed. A
+    build the rows left in a running phase, and no head, is given up: its copy is discarded
+    and the branch takes the full build, which costs the copy and loses no row, where
+    finishing it would need the code that wrote the rows. A branch another build finished
+    (it has a head and a running cursor), a `choose` the add never completed and a seed that
+    names the namespace itself leave no document."""
+    global _loaded_earlier
+    if _loaded_earlier:
+        return
+    keys = ["chunk_id_seed", "seed_cursor", "seed_from", "seed_carried_from", "git_head"]
+    rows = await repo.state_values_for_keys(keys)
+    state = cs.control_state()
+    for (org, ns), seed in rows["chunk_id_seed"].items():
+        if not seed or seed == ns:
+            continue
+        cursor = rows["seed_cursor"].get((org, ns), "")
+        head = rows["git_head"].get((org, ns), "")
+        base = {"base": rows["seed_from"].get((org, ns), ""), "at": int(time.time())}
+        if head and cursor in ("", FINISH):  # published (a crash before the cursor cleared)
+            doc = {**base, "phase": DONE, "chunk_id_seed": seed}
+        elif cursor not in ("", CHOOSE) and not head:
+            carried = rows["seed_carried_from"].get((org, ns), "")
+            doc = {**base, "phase": GIVING_UP, "carried_from": carried, "full": "an earlier build"}
+        else:
+            continue
+        await state.create(key_for(org, ns), doc)
+    _loaded_earlier = True
+
+
+def reset() -> None:
+    """Test hook: load the earlier rows again."""
+    global _loaded_earlier
+    _loaded_earlier = False

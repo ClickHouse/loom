@@ -109,12 +109,17 @@ async def _step_purge_code_index_by_ns(org: str, namespace: _NS) -> int:
     loom.code_* table keyed by (org, namespace) — leaves with the namespace, once no
     work begun before the erasure was recorded may still write it."""
     await erasing.refuse_while_in_use(org, namespaces_of(namespace), recorded())
-    return await memory_steps.purge_code_index_by_namespace(
+    removed = await memory_steps.purge_code_index_by_namespace(
         org,
         namespace,
         code_tables=code_tables_keyed_by_namespace,
         refresh_views=refresh_code_views,
     )
+    from server.code.app.index import seed_state
+
+    for ns in namespaces_of(namespace):  # the seed document is the namespace's, no table row
+        await seed_state.forget(org, ns)
+    return removed
 
 
 # how long a code-link erasure waits for a linking pass to give up the queue lease: longer

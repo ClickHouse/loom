@@ -55,9 +55,28 @@ def _world(
     *,
     by_ns: dict[str, dict[str, Any]] | None = None,
 ) -> _Repo:
+    from server.code.app.index import seed_state
+    from server.core.control_state import Versioned
+
     store = __import__("server.code.store.index", fromlist=["CodeRepo"])
     repo = _Repo(state or {}, by_ns)
     monkeypatch.setattr(store, "CodeRepo", lambda: repo)
+
+    async def read_many(pairs: list[tuple[str, str]]) -> list[Any]:
+        """The seed documents of the namespaces, from the `seed_cursor` entry a test holds
+        for each: its value is the document's phase and its version the document's `rev`."""
+        out: list[Any] = []
+        for org, ns in pairs:
+            row = repo._of(ns).get("seed_cursor")
+            phase, rev = (
+                (str(row.get("value") or ""), int(row.get("version", 0))) if row else ("", 0)
+            )
+            out.append(
+                Versioned(seed_state.key_for(org, ns), rev, "", {"phase": phase}) if row else None
+            )
+        return out
+
+    monkeypatch.setattr(seed_state, "read_many", read_many)
     common._AS_OF_CACHE.pop(("o", "code-feat"))
     return repo
 
