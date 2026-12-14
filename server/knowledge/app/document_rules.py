@@ -86,9 +86,10 @@ async def set_anchor_rules(
     org: str, namespace: str, change: RulesChange, *, actor: str, channel: str
 ) -> DocumentRulesOut:
     """Store the rules `change` sets that differ from the stored ones under the
-    namespace's rules lease, as the caller's identity tuple, and have the reconcile leg
-    bring its documents to them; a change that differs in nothing writes nothing.
-    OverloadedError `rules_busy` while another setter holds the lease."""
+    namespace's rules lease, as the caller's identity tuple with `actor` (the caller's
+    `setter_actor`) as the setter, and have the reconcile leg bring its documents to
+    them; a change that differs in nothing writes nothing. OverloadedError `rules_busy`
+    while another setter holds the lease."""
     # both import anchoring, which reads these rules
     from server.knowledge.app import anchor_reconcile
     from server.knowledge.app.writes import authorship_of

@@ -1161,7 +1161,7 @@ def _anchor_switches(
     changed switch or exclusion list records who changed it, when and through which
     client, as the closes it causes are theirs."""
     from server.knowledge.domain.marks import iso, write_channel
-    from server.memory.app.provenance import writer_actor
+    from server.memory.app.provenance import setter_actor
 
     wanted = replace(
         options,
@@ -1172,7 +1172,7 @@ def _anchor_switches(
     if wanted.anchor_switches() == options.anchor_switches():
         # the same exclusions in another order change nothing: the stored order stays
         return replace(wanted, auto_anchor_exclude=options.auto_anchor_exclude)
-    actor = writer_actor()
+    actor = setter_actor()
     return replace(
         wanted,
         auto_anchors_set_by=actor,

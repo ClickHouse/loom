@@ -7,6 +7,7 @@ erasure keeps what was written since its census."""
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 from collections.abc import Sequence
@@ -550,10 +551,20 @@ async def test_re_verify_keeps_what_was_written_since_a_users_census(
     assert focused == [("acme", [("docs", "doc://erased.md"), ("docs", "doc://guide.md")], True)]
 
 
-async def test_a_users_erasure_blanks_each_of_their_names_in_the_anchor_rules(ch: KeptCH) -> None:
+async def test_a_users_erasure_blanks_each_of_their_names_in_the_anchor_rules(
+    ch: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Each rewritten column reads the stored row, not a column the same rewrite blanks:
     the agent and session go with the user's id, the client with the setter's name.
-    Another user's row loses only the user's name as its setter."""
+    Another user's row loses only the user's name as its setter. The setters are stamped
+    as a write stamps them, from a token whose subject keeps its case."""
+    from server.memory.app import provenance
+
+    def stamped(actor: str) -> str:
+        monkeypatch.setattr(provenance, "writer_actor", lambda: actor)
+        return provenance.setter_actor()
+
+    person, account = stamped("human:Alice"), stamped("process:ALICE")
     rows = [
         {
             "org": "acme",
@@ -561,15 +572,31 @@ async def test_a_users_erasure_blanks_each_of_their_names_in_the_anchor_rules(ch
             "agent": "agent:bot",
             "user_id": user,
             "session_id": "s1",
-            "auto_anchors_set_by": "human:alice",
+            "auto_anchors_set_by": account,
             "auto_anchors_channel": "cli",
-            "updated_by": f"human:{user.lower()}",
+            "updated_by": updated_by,
             "version": 1,
         }
-        for namespace, user in (("docs", "Alice"), ("ops", "bob"))
+        for namespace, user, updated_by in (("docs", "Alice", person), ("ops", "bob", "human:bob"))
     ]
     await ch.insert("loom.document_rules", rows)
-    assert await living_steps.scrub_rules("acme", ["alice"], ch=ch) == 2  # type: ignore[arg-type]
+    options = repo_documents.Options(
+        auto_anchors=False, auto_anchors_set_by=person, auto_anchors_channel="cli"
+    )
+    await ch.insert(
+        "loom.code_index_state",
+        [
+            {
+                "org": "acme",
+                "namespace": "acme-billing",
+                "state_key": repo_documents.STATE_KEY,
+                "state_value": "on",
+                "detail": options.detail(),
+                "version": 1,
+            }
+        ],
+    )
+    await living_steps.delete_by_user("acme", ["alice"], ch=ch)  # type: ignore[arg-type]
     names = "agent, user_id, session_id, auto_anchors_set_by, auto_anchors_channel, updated_by"
     left = await ch.query_all(
         f"SELECT namespace, {names} FROM loom.document_rules FINAL ORDER BY namespace"
@@ -594,6 +621,9 @@ async def test_a_users_erasure_blanks_each_of_their_names_in_the_anchor_rules(ch
             "updated_by": "human:bob",
         },
     ]
+    (repo,) = await ch.query_all("SELECT detail FROM loom.code_index_state FINAL")
+    scrubbed = repo_documents.parse(repo["detail"])
+    assert scrubbed == dataclasses.replace(options, auto_anchors_set_by="", auto_anchors_channel="")
 
 
 async def test_a_repositorys_open_marks_are_read_page_after_page(

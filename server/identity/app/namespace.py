@@ -72,7 +72,7 @@ from server.knowledge.app.sources import (
 )
 from server.knowledge.domain.marks import write_channel
 from server.memory.app import namespace_retrieval_defaults as _rd
-from server.memory.app.provenance import writer_actor
+from server.memory.app.provenance import setter_actor
 from server.memory.domain import code_change, curator, review_policy
 from server.observability import audit, budget
 from server.observability.budget_shape import note_budget_shape
@@ -832,7 +832,7 @@ async def _document_rules_set(
     if change is None:
         return None
     note_budget_shape("document_rules")
-    actor = writer_actor()
+    actor = setter_actor()
     return await document_rules.set_anchor_rules(
         input.org, input.namespace, change, actor=actor, channel=write_channel(actor)
     )

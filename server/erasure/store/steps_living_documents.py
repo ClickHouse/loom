@@ -169,7 +169,8 @@ async def scrub_rules(
 ) -> int:
     """Rewrite the anchor rules rows that name the user, as the last setter's identity or
     as the setter of a switch, with those names blank; with `before`, only rows written
-    before that time. The rows rewritten."""
+    before that time. The rows rewritten. A setter is stored case-folded
+    (`provenance.setter_actor`), as `label_actors` spells the user's principals."""
     params: dict[str, Any] = {
         "org": org,
         "uids": list(spellings),
@@ -201,8 +202,9 @@ async def scrub_repository_setters(
 ) -> int:
     """Rewrite the documents options of the org's repositories (`repo_documents` rows in
     `loom.code_index_state`) whose automatic-anchor switches the user set last, with the
-    setter's name and client blank and the rest of the options kept; with `before`, only
-    rows written before that time. The rows rewritten."""
+    setter's name (case-folded, as for `scrub_rules`) and client blank and the rest of
+    the options kept; with `before`, only rows written before that time. The rows
+    rewritten."""
     ch = ch or _default_client()
     params: dict[str, Any] = {
         "org": org,

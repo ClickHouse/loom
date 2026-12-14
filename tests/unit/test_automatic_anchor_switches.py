@@ -93,9 +93,10 @@ def test_an_exclusion_is_stored_in_the_form_loom_reads_and_a_bad_one_refused() -
 def test_a_changed_switch_records_its_setter_and_body_marks_alone_does_not(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    """The setter is stored case-folded, as a user erasure matches it."""
     from server.memory.app import provenance
 
-    monkeypatch.setattr(provenance, "writer_actor", lambda: "human:bea")
+    monkeypatch.setattr(provenance, "writer_actor", lambda: "human:Bea")
     stored = repo_documents.Options()
     off = repo_admin._anchor_switches(stored, auto_anchors=False, exclude=None, body_marks=None)
     assert (off.auto_anchors, off.auto_anchors_set_by) == (False, "human:bea")

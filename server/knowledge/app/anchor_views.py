@@ -249,7 +249,10 @@ async def outline(
     found: DocumentAnchors,
 ) -> KnowledgeOutlineOutput:
     """`output` with the anchors of `doc`: each entry's section and anchors, and the
-    document's other anchors, warnings and scope, as served to the caller."""
+    document's other anchors, warnings and scope, as served to the caller. `automatic`
+    goes only to a reader of every scope repository; each anchor's `tracks` goes to
+    everyone with its state, though a file anchor tracks names only where automatic
+    anchors are on."""
     rec = found.record
     if rec is None:
         return output

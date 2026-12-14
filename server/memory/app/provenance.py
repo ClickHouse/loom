@@ -115,3 +115,11 @@ def label_actor() -> str:
     `run.retract_credit` and a user erasure match the spellings, folded the same way,
     exactly and through the `actor` index."""
     return trust.fold_principal(writer_actor() or "-")
+
+
+def setter_actor() -> str:
+    """The principal a setting records as its setter (a namespace's anchor rules, a
+    repository's automatic-anchor switches): `writer_actor()`, case-folded as
+    `label_actor` is, so a user erasure finds it exactly among the user's folded
+    spellings (`server.erasure.store.predicates.label_actors`)."""
+    return trust.fold_principal(writer_actor())

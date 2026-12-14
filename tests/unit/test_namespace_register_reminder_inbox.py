@@ -20,6 +20,7 @@ from server.identity.api.models import (
 )
 from server.identity.app import namespace as h
 from server.knowledge.api.models_anchors import DocumentRulesOut
+from server.memory.app import provenance
 
 NOW = datetime(2026, 9, 28, 12, 0, 0)
 ORG, NS, OTHER = "acme", "support", "billing"
@@ -219,14 +220,18 @@ async def test_the_document_rules_are_stored_once_the_namespace_row_is(
     refused row leaves rules for a namespace never registered, or stores anything once
     the repository it names is refused."""
     stored: list[int] = []  # the namespace rows written when the rules were stored
+    setters: list[str] = []
 
     async def rules_change(org: str, **named: Any) -> Any:
         if named["document_repo"] == "acme/secret":
             raise ValidationError("document_repo: acme/secret is unknown to this server")
         return h.document_rules.RulesChange(None, named["document_auto_anchors"])
 
-    async def set_rules(org: str, namespace: str, change: Any, **_: Any) -> DocumentRulesOut:
+    async def set_rules(
+        org: str, namespace: str, change: Any, *, actor: str, **_: Any
+    ) -> DocumentRulesOut:
         stored.append(len(registry.written))
+        setters.append(actor)
         return DocumentRulesOut(namespace=namespace, document_auto_anchors=change.auto_anchors)
 
     async def refused(table: str, rows: list[dict[str, Any]], **_: Any) -> None:
@@ -241,10 +246,11 @@ async def test_the_document_rules_are_stored_once_the_namespace_row_is(
         with pytest.raises(BackendUnavailableError):
             await _register(document_auto_anchors=False)
     assert (registry.written, stored) == ([], [])
+    monkeypatch.setattr(provenance, "writer_actor", lambda: "human:Owner")
     out = await h.handle_namespace_register(
         NamespaceRegisterInput(
             org=ORG, namespace=NS, owner_email="owner@example.com", document_auto_anchors=False
         )
     )
-    assert stored == [1]
+    assert (stored, setters) == ([1], ["human:owner"])  # case-folded, as erasure matches it
     assert out.document_rules is not None and out.document_rules.document_auto_anchors is False
