@@ -5007,6 +5007,19 @@ full stop covers it.
      `living_documents.delete` step runs for that scope again. A rollback leaves the
      table and the column, which N-1 ignores.
 
+256. **Memory deletions gate their scope** (no migration, no setting). A memory deletion
+     (a forget, an erasure's drain) takes a gate key for each scope it covers whole, then
+     every one of the scope's 32 refusal stripes in one sorted order, holding what it has
+     while it waits; N-1's deletions take the same stripes all at once. Writes of both
+     builds take the stripes their rows hash to and read no gate. Every deletion of either
+     build takes every stripe, and every write of either build holds at least one stripe
+     of each of its scopes, on the same names, so a deletion and a write of one scope
+     never run together in any pairing: a deletion waits for a write as for any held
+     stripe. `_STRIPES` stays 32 in both builds: a deletion of a build with fewer stripes
+     would miss a write on a stripe beyond them. A rollback leaves gate keys that expire
+     with their lease and that N-1 never reads.
+     `tests/integration/test_fence_admission_live_ch.py` checks the mixed pairs.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

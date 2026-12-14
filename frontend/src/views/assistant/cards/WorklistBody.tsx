@@ -1,17 +1,40 @@
-import type { ReactNode } from "react";
+import { type ReactNode, useEffect, useRef, useState } from "react";
 import { Badge } from "@clickhouse/click-ui/Badge";
 import { Link } from "@clickhouse/click-ui/Link";
-import type { NamespaceWorklist, WorklistEntry, WorklistItem, WorklistKind, WorklistNotListed } from "../../../api";
+import {
+  namespaceWorklist,
+  WORKLIST_MAX_LIMIT,
+  type NamespaceWorklist,
+  type WorklistEntry,
+  type WorklistItem,
+  type WorklistKind,
+  type WorklistNotListed,
+} from "../../../api";
 import { AgentBadge, NameBadge } from "../../../components/AgentBadge";
-import { SectionHeading } from "../../../components/ui";
+import { SectionHeading, Unavailable } from "../../../components/ui";
+import { BusyButton } from "../../../components/ui/BusyButton";
+import { DegradedNotes } from "../../../components/ui/DegradedNotes";
 import { ListTime } from "../../../components/ui/ListTime";
+import { ROLE_LOADING } from "../../../lib/callReason";
 import { outcomeWords, usd, waitingWords } from "../../../lib/corrections";
 import { fmtInt, sentenceCase } from "../../../lib/format";
 import { kindLabel as reportKindLabel, stateLabel as reportStateLabel } from "../../../lib/reportWords";
 import { isNamespaceAdmin } from "../../../lib/role";
 import { useStore, type View } from "../../../lib/state";
 import { problemLabel, stateLabel, stewardName } from "../../../lib/stewardship";
+import { useLastPageFocus } from "../../../lib/useLastPageFocus";
 import { type ShowMoreRows, useShowMore } from "../../../lib/useShowMore";
+import {
+  LIST_ALL,
+  listAllName,
+  NOTHING_IN_WHAT_WAS_READ,
+  REST_UNREAD,
+  RETRY,
+  retryName,
+  showing,
+  showingFirst,
+  totalWords,
+} from "../../../lib/worklistWords";
 import { reviewQuery, revisionState } from "../../skills/revision";
 import type { LastCorrectionRead } from "./lastCorrection";
 import { CardKey, useCardLinked } from "./linked";
@@ -33,6 +56,12 @@ import { useCardSection } from "./section";
  * one line with no number. Under the sections one line names the newest correction the
  * card's read found, where it found the kind listed. The card settles nothing: it links to
  * where a person does.
+ *
+ * What the answer left out stands first, in the server's notes, and an answer with a note
+ * never reads as empty. A kind that holds more than the card read says how many of it show
+ * and offers List all, one read of that kind alone at the op's largest limit: its answer
+ * replaces the section's rows and is kept in the section, never with the conversation, whose
+ * stored card is bounded.
  */
 
 /** Where an entry opens: the page, its query and the link's accessible name. */
@@ -188,8 +217,9 @@ export const worklistKindLabel = (kind: string) => specOf(kind)?.label ?? kindWo
 
 const openQueue = (query: Record<string, string>) => useStore.getState().navigate("admin:review_queue", { query });
 
-/** The rows a kind shows before "Show the other N listed": the count the assistant's
- *  connection lists, so the card and an answer show the same head of a kind. */
+/** The rows a kind shows at rest: the count the assistant's connection lists, so the card
+ *  and an answer show the same head of a kind. "Show the other N listed" shows the rest of
+ *  a kind the card read whole; List all reads the rest of one it did not. */
 const FIRST_ROWS = 5;
 
 /** One row of a kind: a memory row, keyed by its id, or an entry, keyed by its whole
@@ -207,6 +237,21 @@ const ROWS: ShowMoreRows<KindRow> = {
 
 /** An answer's list field; a missing one, or one that is not a list, is empty. */
 const listOf = <T,>(value: T[] | undefined): T[] => (Array.isArray(value) ? value : []);
+
+/** The rows an answer lists of one kind: its memory rows, else its entries. */
+function rowsOf(answer: NamespaceWorklist, kind: string): KindRow[] {
+  const items = answer.items.filter((i) => i.kind === kind);
+  if (items.length > 0) return items.map((item) => ({ key: item.memory_id, item }));
+  return listOf(answer.entries)
+    .filter((e) => e.kind === kind)
+    .map((entry) => ({
+      key: JSON.stringify([entry.kind, entry.target_kind, entry.ref, entry.agent, entry.target_key]),
+      entry,
+    }));
+}
+
+/** The window an answer's served counts cover, in words. */
+const periodOf = (answer: NamespaceWorklist) => `the last ${answer.window_days} days`;
 
 /** Who looks after a row, in the Stewardship tab's words; null for an answer without the
  *  field. An empty steward is "none", and a null one was not read. */
@@ -252,45 +297,41 @@ function runsPart(item: WorklistItem, evidence: NamespaceWorklist["runs_evidence
 }
 
 /** `namespace` is the conversation's, which the rows were read in: the link to the admin's
- *  page shows only to an admin of it. */
+ *  page shows only to an admin of it. `blocked` is why the card's read cannot run for the
+ *  person now, which List all shows as its reason. */
 export function WorklistBody({
   result,
   namespace,
+  blocked,
 }: {
   result: NamespaceWorklist & LastCorrectionRead;
   namespace: string;
+  blocked: string | null;
 }) {
   const whoami = useStore((s) => s.whoami);
   const mine = useStore((s) => s.myNamespaces);
   const linked = useCardLinked();
   const admin = isNamespaceAdmin(whoami, mine, namespace);
   const waiting = result.kinds.filter((k) => k.total > 0);
-  const entries = listOf(result.entries);
   const notListed = listOf(result.not_listed);
-  const period = `the last ${result.window_days} days`;
-  const rowsOf = (kind: string): KindRow[] => {
-    const items = result.items.filter((i) => i.kind === kind);
-    if (items.length > 0) return items.map((item) => ({ key: item.memory_id, item }));
-    return entries
-      .filter((e) => e.kind === kind)
-      .map((entry) => ({
-        key: JSON.stringify([entry.kind, entry.target_kind, entry.ref, entry.agent, entry.target_key]),
-        entry,
-      }));
-  };
+  const notes = listOf(result.degraded);
   return (
     <div className="space-y-3">
+      <DegradedNotes notes={notes} />
       {waiting.length === 0 ? (
         <p className="text-sm text-text-muted" role="status">
+          {/* A kind that was not read, or a note, is never an empty namespace. */}
           {notListed.length > 0
             ? "Nothing waits in the kinds you can list."
-            : "Nothing waits for a decision in this namespace."}
+            : notes.length > 0
+              ? NOTHING_IN_WHAT_WAS_READ
+              : "Nothing waits for a decision in this namespace."}
         </p>
       ) : (
         <>
           {!result.served_recorded && (
             <p className="text-xs text-text-muted">
-              No agent read is recorded in this namespace in {period}; the order is by last write.
+              No agent read is recorded in this namespace in {periodOf(result)}; the order is by last write.
             </p>
           )}
           {waiting.map((k) => (
@@ -298,10 +339,9 @@ export function WorklistBody({
               key={k.kind}
               kind={k}
               namespace={namespace}
-              rows={rowsOf(k.kind)}
               answer={result}
-              // With no served read recorded, a count of 0 is not the row's own.
-              served={result.served_recorded ? period : null}
+              shownNotes={notes}
+              blocked={blocked}
             />
           ))}
           {/* What each number counts, with the server's own sentence on what it covers. */}
@@ -397,37 +437,102 @@ function NotListedLine({ kind: k }: { kind: WorklistNotListed }) {
   );
 }
 
-/** What stands beside a kind's heading: its count, or how many of it are listed. A capped
- *  kind's total is a floor. */
-function countOf(k: WorklistKind, listed: number): { count?: number; caption?: string } {
-  if (k.truncated) return { caption: `${listed} of ${k.capped ? "at least " : ""}${k.total} listed` };
-  return k.capped ? { caption: `at least ${k.total}` } : { count: k.total };
+/** What stands beside a kind's heading: its count, or its floor in words when the kind's
+ *  read stopped at a scan cap. How many of it show is the line under its rows. */
+function countOf(k: WorklistKind): { count?: number; caption?: string } {
+  return k.capped ? { caption: totalWords(k) } : { count: k.total };
 }
 
+/** One kind's section. A kind the card read whole shows its first rows and the rest on
+ *  request. A kind that holds more than the card read (`truncated`) says how many of it
+ *  show beside List all, which reads that kind alone in the scope the card's answer names:
+ *  the answer that lands replaces the section's entry, rows and the fields a row reads from
+ *  its answer, and a read that fails replaces nothing. The read is the section's own state
+ *  and is stopped when the section leaves. */
 function KindSection({
-  kind: k,
+  kind: first,
   namespace,
-  rows,
-  answer,
-  served,
+  answer: firstAnswer,
+  shownNotes,
+  blocked,
 }: {
   kind: WorklistKind;
   namespace: string;
-  rows: KindRow[];
-  /** The whole answer: a row reads the fallback steward and the run evidence from it. */
+  /** The card's answer: a row reads the fallback steward and the run evidence from it. */
   answer: NamespaceWorklist;
-  served: string | null;
+  /** The notes the card already shows above its sections. */
+  shownNotes: string[];
+  blocked: string | null;
 }) {
   const { prefix, level } = useCardSection();
+  // The List all answer that holds the kind, once one landed.
+  const [all, setAll] = useState<NamespaceWorklist | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [failed, setFailed] = useState(false);
+  const reading = useRef<AbortController | null>(null);
+  useEffect(() => () => reading.current?.abort(), []);
+  const answer = all ?? firstAnswer;
+  const k = all?.kinds.find((x) => x.kind === first.kind) ?? first;
+  const rows = rowsOf(answer, k.kind);
   const spec = specOf(k.kind);
   const label = worklistKindLabel(k.kind);
   const id = `${prefix}-worklist-${k.kind}`;
-  const { shown, list, moreLabel, showMore } = useShowMore(rows, FIRST_ROWS, ROWS);
+  // With no served read recorded, a count of 0 is not the row's own.
+  const served = answer.served_recorded ? periodOf(answer) : null;
+  const more = useShowMore(rows, FIRST_ROWS, ROWS);
+  // List all, or Retry, stands under the rows until an answer lands.
+  const offered = k.truncated && all === null;
+  // The five-row fold opens where List all cannot bring the rest: a failed read, or a
+  // reason that is settled. A role still loading keeps the fold, so a card restored at
+  // page load does not draw every row and fold back when the role lands.
+  const open = failed || (blocked !== null && blocked !== ROLE_LOADING);
+  const shown = !k.truncated && all === null ? more.shown : offered && !open ? rows.slice(0, FIRST_ROWS) : rows;
+  // A landed read removes the button, which held the focus: the first row it added takes
+  // it, else the last row, else the heading. A failed read keeps the button and the focus.
+  const markShown = useLastPageFocus({
+    loading: busy,
+    more: offered,
+    rows: () => ROWS.rows(more.list.current),
+    fallback: () => document.getElementById(id),
+  });
+  const listAll = () => {
+    if (reading.current) return;
+    const mine = new AbortController();
+    reading.current = mine;
+    markShown(shown.map((row) => row.key));
+    setBusy(true);
+    const settle = (landed: NamespaceWorklist | null) => {
+      // The section left, or the card was read again: a late answer draws nothing.
+      if (mine.signal.aborted) return;
+      reading.current = null;
+      if (landed) setAll(landed);
+      setFailed(landed === null);
+      setBusy(false);
+    };
+    namespaceWorklist(
+      { org: firstAnswer.org, namespace: firstAnswer.namespace },
+      { kinds: [k.kind], limit: WORKLIST_MAX_LIMIT, signal: mine.signal },
+    ).then(
+      (full) => {
+        // An answer that did not read the kind, or does not hold it, replaces nothing.
+        const read =
+          Array.isArray(full?.kinds) &&
+          Array.isArray(full.items) &&
+          full.kinds.some((x) => x.kind === k.kind) &&
+          !listOf(full.not_listed).some((x) => x.kind === k.kind);
+        settle(read ? full : null);
+      },
+      () => settle(null),
+    );
+  };
+  const total = totalWords(k);
   return (
     <section aria-labelledby={id} className="space-y-1.5" data-kind={k.kind}>
-      <SectionHeading id={id} level={level} label={label} {...countOf(k, rows.length)} />
+      <SectionHeading id={id} level={level} label={label} {...countOf(k)} focusable />
       <p className="text-xs text-text-muted">{k.reason}</p>
-      <ul ref={list} className="space-y-1.5" aria-label={label}>
+      {/* What the List all answer left out, where the card does not already say it. */}
+      {all !== null && <DegradedNotes notes={listOf(all.degraded).filter((note) => !shownNotes.includes(note))} />}
+      <ul ref={more.list} className="space-y-1.5" aria-label={label}>
         {shown.map((row) =>
           "item" in row ? (
             <Row
@@ -450,10 +555,32 @@ function KindSection({
           ),
         )}
       </ul>
-      {moreLabel && (
-        <Link component="button" type="button" size="sm" onClick={showMore}>
+      {!k.truncated && all === null && more.moreLabel && (
+        <Link component="button" type="button" size="sm" onClick={more.showMore}>
           Show the other {rows.length - shown.length} listed
         </Link>
+      )}
+      {k.truncated && (
+        <div className="flex flex-wrap items-center gap-x-3 text-xs text-text-muted" data-cut>
+          <p role="status">
+            {offered
+              ? `${showing(shown.length, total)}${failed ? `. ${REST_UNREAD}` : ""}`
+              : showingFirst(shown.length, total)}
+          </p>
+          {offered && (
+            <Unavailable reason={blocked}>
+              <BusyButton
+                busy={busy}
+                type="empty"
+                htmlType="button"
+                aria-label={failed ? retryName(label) : listAllName(label)}
+                onClick={listAll}
+              >
+                {failed ? RETRY : LIST_ALL}
+              </BusyButton>
+            </Unavailable>
+          )}
+        </div>
       )}
     </section>
   );
@@ -515,7 +642,8 @@ function Row({
       </>,
     );
   return (
-    // The row takes the focus when "Show the other N listed" added it and it holds no link.
+    // The row takes the focus when "Show the other N listed" or List all added it and it
+    // holds no link.
     <li className="text-sm" data-row={rowKey} tabIndex={-1}>
       <div className="flex flex-wrap items-center gap-x-2">
         {opens === "drawer" ? (
