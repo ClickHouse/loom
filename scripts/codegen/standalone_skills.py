@@ -48,9 +48,9 @@ DESCRIPTIONS = {
         "duplicate or bisect checks."
     ),
     "loom-code": (
-        "Use before you grep or open files to answer a question about a Loom-indexed "
-        "codebase: where something is defined, how it works, who calls it, what a change "
-        "touches. NOT for unindexed repositories."
+        "Use before you grep or open files of a Loom-indexed codebase: where something is "
+        "defined, how it works, who calls it, what a change touches, a Mermaid diagram of "
+        "it. NOT for unindexed repositories."
     ),
     "loom-status": (
         "Use when Loom seems quiet or wrong: a Loom tool answers unauthenticated or finds "

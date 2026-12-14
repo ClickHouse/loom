@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import time
 from collections.abc import AsyncIterator
 from typing import Any
 from uuid import UUID
@@ -139,3 +140,114 @@ def test_the_step_fences_waits_out_the_runs_then_erases_and_marks_itself(
     assert asyncio.run(steps_pg.delete_pg_cell_jobs_by_namespace("o", ["b", "a", "b"])) == 3
     assert done[1] == ("fence", ["a", "b"])
     assert done[5] == ("erase", {"namespaces": ["a", "b"], "user_id": None})
+
+
+def _job(deadline: float) -> jobs.Job:
+    return jobs.Job("o", MEMORY_ID, "k", "", {}, 1, 1, deadline)
+
+
+async def test_a_run_whose_renewal_finds_its_job_lost_is_cancelled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The fence a lease gives: the block stops at the renewal that finds the token moved."""
+    renewals: list[jobs.Job] = []
+
+    async def renew(job: jobs.Job, lease_s: float, **_: Any) -> jobs.Job:
+        renewals.append(job)
+        if len(renewals) == 2:
+            raise jobs.JobLost("taken")
+        return job
+
+    monkeypatch.setattr(jobs, "renew", renew)
+    reached = []
+    with pytest.raises(jobs.JobLost):
+        async with jobs.renewed(_job(time.monotonic() + 60), 0.06):
+            await asyncio.sleep(1)
+            reached.append("end")  # never: the second renewal cancels the block
+    assert reached == [] and len(renewals) == 2
+
+
+async def test_a_run_keeps_renewing_through_an_outage_until_half_its_lease(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Renewals are tried again through an outage, every twelfth of the lease after the
+    first fails, and the run is given up half a lease after its last renewal: before its
+    lease ends, so no other claim takes the job while it still runs."""
+    renewals: list[float] = []
+
+    async def renew(job: jobs.Job, lease_s: float, **_: Any) -> jobs.Job:
+        renewals.append(time.monotonic())
+        raise pg.PostgresUnavailableError("down")
+
+    monkeypatch.setattr(jobs, "renew", renew)
+    lease_s = 1.2
+    started = time.monotonic()
+    with pytest.raises(jobs.JobLost):
+        async with jobs.renewed(_job(started + lease_s), lease_s):
+            await asyncio.sleep(5)
+    ran = time.monotonic() - started
+    # Tried at a sixth of the lease, then each twelfth until half of it: 0.2, 0.3, 0.4, 0.5.
+    assert len(renewals) >= 3
+    assert lease_s / 2 - 0.05 <= ran < lease_s
+    # A block that ends before a renewal is lost is left as it ended.
+    async with jobs.renewed(_job(time.monotonic() + 60), 60) as held:
+        pass
+    assert not held.lost
+
+
+async def test_a_run_past_half_its_lease_is_given_up_without_waiting_out_a_pause(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A renewal pause (a sixth of the lease, 20 s here) never carries the run past the
+    point where it is given up."""
+
+    async def renew(job: jobs.Job, lease_s: float, **_: Any) -> jobs.Job:
+        raise pg.PostgresUnavailableError("down")
+
+    monkeypatch.setattr(jobs, "renew", renew)
+    started = time.monotonic()
+    with pytest.raises(jobs.JobLost):
+        # Its last renewal was a little under half a lease ago.
+        async with jobs.renewed(_job(started + 60.3), 120):
+            await asyncio.sleep(30)
+    assert time.monotonic() - started < 5
+
+
+async def test_a_renewal_the_run_made_itself_keeps_it_going_through_an_outage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A part's send renews the job too (`instance_jobs._JobRun.put_part`): the run is given
+    up half a lease after that renewal, not after the last one the renewer made."""
+
+    async def renew(job: jobs.Job, lease_s: float, **_: Any) -> jobs.Job:
+        raise pg.PostgresUnavailableError("down")
+
+    monkeypatch.setattr(jobs, "renew", renew)
+    lease_s = 12
+    # Half a lease passes 0.5 s from now: the renewer sleeps until then.
+    async with jobs.renewed(_job(time.monotonic() + lease_s / 2 + 0.5), lease_s) as held:
+        await asyncio.sleep(0.1)
+        held.job = _job(time.monotonic() + lease_s)  # the send's renewal
+        await asyncio.sleep(0.6)
+    assert not held.lost
+
+
+async def test_a_run_that_stopped_renewing_is_not_cancelled_once_its_job_ended(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A run writes its job's end, then still drops what it must: no renewal finding the
+    job ended cancels that."""
+
+    renewals = []
+
+    async def renew(job: jobs.Job, lease_s: float, **_: Any) -> jobs.Job:
+        renewals.append(job)
+        await asyncio.sleep(0.03)
+        raise jobs.JobLost("ended")
+
+    monkeypatch.setattr(jobs, "renew", renew)
+    async with jobs.renewed(_job(time.monotonic() + 60), 0.6) as held:
+        await asyncio.sleep(0.11)  # the first renewal, at 0.1 s, is under way
+        held.stop()  # then the run writes its job's end, which that renewal finds
+        await asyncio.sleep(0.1)
+    assert len(renewals) == 1 and not held.lost

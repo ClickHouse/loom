@@ -548,7 +548,7 @@ The refusal judges the row the call writes, with no further read. A first row th
 
 ## The scheduled pass
 
-The worker `curator` runs a pass over each namespace whose mode is not `off`, once every `LOOM_CURATOR_CADENCE_SECONDS` (a day by default, an hour at the least; a runtime override reaches the next tick). A pass counts what `curator.status` reports for the namespace and writes one row of the [run ledger](../features/runs.md#curator-passes) that says when it ran, how it ended and what it counted. It changes no fact and stores no finding: the report is still computed when someone asks for it. It also runs the namespace's usage report, its integrity report and its worklist and stores how many each rule counted, one row a namespace and day ([the finding counts](#the-finding-counts)): counts of findings, and still no finding. In `findings` mode it calls no model. In `assist` mode it then runs [the model step](#the-model-step), and its row also holds the model's opinions. It then decides which of the questions people keep asking, and of the namespace's open missing-knowledge reports, a shared document could answer ([the question walk](#the-question-walk)), and its row holds a count for each code. It then drafts an answer to the questions the walk left `draftable` ([the draft step](#the-draft-step)): each is a review candidate that only the namespace's administrators read, and no fact.
+The worker `curator` runs a pass over each namespace whose mode is not `off`, once every `LOOM_CURATOR_CADENCE_SECONDS` (a day by default, an hour at the least; a runtime override reaches the next tick). A pass counts what `curator.status` reports for the namespace and writes one row of the [run ledger](../features/runs.md#curator-passes) that says when it ran, how it ended and what it counted. It changes no fact and stores no finding: the report is still computed when someone asks for it. It also runs the namespace's usage report, its integrity report, its worklist and its document check and stores how many each rule counted, one row a namespace and day ([the finding counts](#the-finding-counts)): counts of findings, and still no finding. In `findings` mode it calls no model. In `assist` mode it then runs [the model step](#the-model-step), and its row also holds the model's opinions. It then decides which of the questions people keep asking, and of the namespace's open missing-knowledge reports, a shared document could answer ([the question walk](#the-question-walk)), and its row holds a count for each code. It then drafts an answer to the questions the walk left `draftable` ([the draft step](#the-draft-step)): each is a review candidate that only the namespace's administrators read, and no fact.
 
 The worker is off until the operator sets `LOOM_CURATOR_ENABLED`. A stored mode this build does not know, which a later build wrote, runs the same pass as `findings`.
 
@@ -575,7 +575,7 @@ For each due namespace the tick:
 4. Writes one `namespace.restricted_access` audit row when the namespace is restricted, under the actor `worker:curator`, before it counts a section. A row that cannot be written stops the pass.
 5. Writes the pass row as `active`.
 6. Counts the sections in five steps: `proposals`, `flagged`, `stale`, `pin`, then `primer` and `unpin` together, which share one read of the pinned facts. Each calls the function `curator.status` computes that section with, at 20 findings a section.
-7. When every section was counted, the fleet has the table of [the finding counts](#the-finding-counts) and the pass is less than 30 s old, reads the mode again, runs the namespace's three reports and reads the mode once more: a mode set to `off` before the reports or while they ran ends the pass as `mode_changed`.
+7. When every section was counted, the fleet has the table of [the finding counts](#the-finding-counts) and the pass is less than 30 s old, reads the mode again, runs the namespace's four reports and reads the mode once more: a mode set to `off` before the reports or while they ran ends the pass as `mode_changed`.
 8. In `assist` mode, and when every section was counted, runs [the model step](#the-model-step).
 9. In `assist` mode, and when the model step left the outcome `ok`, runs [the question walk](#the-question-walk).
 10. In `assist` mode, and when the walk left the outcome `ok`, runs [the draft step](#the-draft-step).
@@ -597,22 +597,23 @@ A pass that ends `error` is the namespace's pass of that cadence: the next one r
 
 ### The finding counts
 
-`namespace.audit`, `namespace.validate` and `namespace.worklist` say what is wrong in a namespace when someone asks. A pass runs the three and keeps how many each rule counted, so that one day's answer can be compared with another's. It keeps the counts in `loom.namespace_finding_counts`, one row a namespace and UTC day.
+`namespace.audit`, `namespace.validate`, `namespace.worklist` and the document check of `knowledge.inspect` say what is wrong in a namespace when someone asks. A pass runs the four and keeps how many each rule counted, so that one day's answer can be compared with another's. It keeps the counts in `loom.namespace_finding_counts`, one row a namespace and UTC day.
 
 The reports run in process, side by side, each with 10 s and each inside its own read barrier:
 
 - the usage report, as `namespace.audit` computes it at its default inputs;
 - the integrity report, as `namespace.validate` computes it at its default inputs, over the whole namespace;
-- the worklist, as `namespace.worklist` reads it for an admin at its default window, with every kind counted and no row listed.
+- the worklist, as `namespace.worklist` reads it for an admin at its default window, with every kind counted and no row listed;
+- the document check, as `knowledge.inspect` runs its eight codes at the default size budgets, with the near-duplicate rule's bound of `finding: near_duplicate_sections` and no place listed. A pass runs only on a shared memory namespace, so these counts never cover repository documents, collections or knowledge namespaces.
 
-No transport runs, so a report writes no usage row, no audit row and no read receipt. A pass has no caller, so each report reads the whole namespace. A report that raises or runs out of its time is skipped by its name, the other two are kept, and the worker notes a failed leg. Under the Postgres memory authority a worklist that cannot be read at the authority's barrier is skipped the same way, and the two reports name the projection among the rules they skipped.
+No transport runs, so a report writes no usage row, no audit row and no read receipt. A pass has no caller, so each report reads the whole namespace. A report that raises or runs out of its time is skipped by its name, the others are kept, and the worker notes a failed leg. Under the Postgres memory authority a worklist that cannot be read at the authority's barrier is skipped the same way, and the two reports name the projection among the rules they skipped.
 
-The row holds, for a key `<source>.<code>` whose source is `audit`, `validate` or `worklist`:
+The row holds, for a key `<source>.<code>` whose source is `audit`, `validate`, `worklist` or `knowledge`:
 
 | Column          | Value                                                                                                                                                                                         |
 | --------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `counts`        | The count of every finding code and check that ran, 0 for a clean one, and the total of every worklist kind that was counted. A kind whose read stopped at a scan cap stores its floor.       |
-| `severity`      | The severity the report gave each `audit` and `validate` key. A worklist kind has none.                                                                                                       |
+| `severity`      | The severity the report gave each `audit`, `validate` and `knowledge` key. A worklist kind has none.                                                                                          |
 | `rule_versions` | The version of the rule behind each key of `counts`.                                                                                                                                          |
 | `rules_run`     | Every rule a report ran, and every worklist kind that was counted.                                                                                                                            |
 | `rules_skipped` | Every rule a report skipped, every worklist kind whose read failed, and the bare source name of a report that did not answer. A skipped rule has no key in `counts`: it is never stored as 0. |

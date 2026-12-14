@@ -28,6 +28,14 @@ export const NOTHING_IN_WHAT_WAS_READ = "Nothing waits in what was read.";
 /** The end of the card's live line for an answer that carries a note. */
 export const PART_MISSING = "part of the answer is missing";
 
+/** The state of a draft an admin has not decided: a drafted answer, a suite's draft cases. */
+export const WAITING_FOR_REVIEW = "Waiting for review";
+
+/** The kind of the regression suites whose draft cases wait: its heading, and the
+ *  accessible name of a row's link to its suite. */
+export const SUITE_DRAFTS = "Draft suite cases";
+export const openSuiteName = (suite: string) => `Open the suite ${suite} on Regression suites`;
+
 /** The audit card's second select: its label, its accessible name and an option. */
 export const OVER_TIME = "Over time";
 export const OVER_TIME_WINDOW = "Over time window";

@@ -490,7 +490,7 @@ async def _store_counts(org: str, namespace: str, started_s: int, found: _Found 
     """Write the pass's finding counts and answer whether the row was stored. A pass
     that ran no report stores every report as skipped, so its day reads as incomplete
     and not as missing."""
-    computed_at, counted = found or (naive_utc_now(), finding_counts.fold(None, None, None))
+    computed_at, counted = found or (naive_utc_now(), finding_counts.fold(None, None, None, None))
     try:
         await counts_store.store(org, namespace, started_s, computed_at, counted)
     except Exception as e:  # noqa: BLE001 — a failed insert of the counts must not lose the pass row

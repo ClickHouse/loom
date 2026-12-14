@@ -43,7 +43,10 @@ def shadowing(
     of the new name, which the star import would then supply; for a member target, a
     member of that name in the owner's class family or in another base of one of its
     subclasses; and for a fixture target, each fixture of that name in the repository
-    (`_fixtures`). `modules` is the module set `bind` read."""
+    (`_fixtures`). `modules` is the module set `bind` read, and `facts` must hold every
+    file that star-imports a file of it, those that never name the old name included,
+    parsed for the new name: the handler adds them from the index's include edges into
+    the set's files."""
     out: set[tuple[str, int]] = set()
     for path, targets in sites.targets.items():
         ff = facts[path]

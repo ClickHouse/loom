@@ -1,7 +1,10 @@
 """Instance transfers over the API against a real ClickHouse, the handlers and the worker
 in this process: a platform admin's export is stored in parts and downloads byte for byte,
 uploads as another transfer named by its manifest's orgs, and imports into a new org under
-a map, a plan first. An erasure of the org drops every stored bundle that carries it."""
+a map, a plan first. An erasure of the org drops every stored bundle that carries it.
+
+The round trip runs under the Postgres authority too (the `integration-postgres` job names
+it), where each transfer is a job and only its parts and org rows are in ClickHouse."""
 
 from __future__ import annotations
 
@@ -20,6 +23,7 @@ import yaml
 
 from server.auth import machines
 from server.cli import instance_jobs
+from server.core import pg
 from server.core.ch import get_client
 from server.core.errors import OverloadedError, PreconditionFailedError
 from server.erasure.store.census import table_residue
@@ -36,6 +40,7 @@ from server.identity.api.models_instance import (
 )
 from server.identity.app import instance_transfers as h
 from server.identity.store import instance_transfers as store
+from server.identity.store import pg_transfers
 from server.operations.base import Role
 from server.settings import settings
 from tests.integration._resources import unique_org
@@ -67,6 +72,9 @@ async def ch(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Any]:
     with acting_as(ADMIN):
         yield client
     await client.disconnect()
+    if pg.enabled():
+        # A later test opens its own pool: on another loop, or on a database of its own.
+        await pg.close_pool()
 
 
 async def _account(ch: Any, org: str, name: str, active: bool = True) -> dict[str, Any]:
@@ -166,7 +174,9 @@ async def _versions(ch: Any, ids: list[str]) -> dict[str, list[int]]:
     return {r["id"]: sorted(r["v"]) for r in rows}
 
 
-async def test_an_org_exports_downloads_uploads_and_imports_through_the_ledger(ch: Any) -> None:
+async def test_an_org_exports_downloads_uploads_and_imports(
+    ch: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
     src, dst = unique_org("xsrc"), unique_org("xdst")
     alice = await _account(ch, src, "alice")
 
@@ -224,20 +234,39 @@ async def test_an_org_exports_downloads_uploads_and_imports_through_the_ledger(c
         "updated_at": landed[0]["updated_at"],
     }
 
-    # A list reads no map or result; a delete leaves only its own version.
+    # A list reads no map or result; a delete keeps no map, in a ledger transfer no older
+    # version either.
     listed = {t.id: t for t in (await h.handle_list(TransferListInput(limit=200))).transfers}
     assert (listed[applied.id].map_yaml, listed[applied.id].result) == ("", {})
     assert (await h.handle_get(TransferGetInput(transfer_id=applied.id))).map_yaml == mapping
     await h.handle_delete(TransferDeleteInput(transfer_id=applied.id))
-    assert await _versions(ch, [applied.id]) == {applied.id: [2**64 - 1]}
+    if pg.enabled():
+        job = await pg_transfers.get(applied.id)
+        assert job is not None and (job["status"], job["map_yaml"]) == ("deleted", "")
+        assert await store.get(applied.id) is None  # a job only
+    else:
+        assert await _versions(ch, [applied.id]) == {applied.id: [2**64 - 1]}
 
     # The bundle the import applied holds what landed in the target: the saga's step for
     # the target org drops it.
     assert dst in {r["org"] for r in await _named(ch, uploaded.id)}
+    leases: list[float] = []
+
+    async def wait_out(left: list[float]) -> None:
+        leases.extend(left)
+
+    if pg.enabled():
+        # The runs the step fences have all ended: the real wait would sleep out the send
+        # bound for nothing.
+        monkeypatch.setattr(pg, "wait_out", wait_out)
     await drop_instance_transfers(dst, dst, ch=ch)
     assert await store.held_parts(uploaded.id) == []
-    gone = await store.get(uploaded.id)
-    assert gone is not None and gone["status"] == "deleted"
+    gone = await h.read(uploaded.id)
+    if pg.enabled():
+        assert gone is None  # the job is deleted
+        assert len(leases) == 3 and max(leases) <= 0  # the upload's and both imports'
+    else:
+        assert gone is not None and gone["status"] == "deleted"
 
 
 async def test_an_erasure_of_the_org_drops_every_transfer_that_names_it(ch: Any) -> None:

@@ -508,6 +508,8 @@ function hitEntry(ts, match, st, originAt) {
           git_head: st.git_head || "",
           clone_fetched_at: st.clone_fetched_at || "",
           fetch_overdue: st.fetch_overdue === true,
+          // The repository groups holding the namespace; an older server names none.
+          groups: Array.isArray(st.groups) ? st.groups.filter((g) => typeof g === "string") : [],
         }
       : null,
   };
