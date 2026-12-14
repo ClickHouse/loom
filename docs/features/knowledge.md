@@ -3724,7 +3724,10 @@ default 20) bounds the listed documents and every finding's samples.
   and ingestion. For `mixed_live_versions` on an ingested document, a job of the source
   still processing at its publish stage settles the state on its next run, so it is
   re-ingested only when no ingest of the source is open. Each finding's text says this
-  in plain words, and its `refs` lists the exact names it means.
+  in plain words, and its `refs` lists the exact names it means. After them come the
+  [document check](./living-documents.md#the-document-check)'s findings on anchors,
+  links and built-from sources, each naming its documents and sections in `sections`;
+  `finding` with `sample_cursor` pages every place of one of them.
 - **`ingestions`**: the namespace's `knowledge.ingest` jobs (their rows are kept 30
   days) by state, `stalled` for a processing job no worker has updated within its lease,
   when the oldest open job was queued, and the sources with a job and no live document (a

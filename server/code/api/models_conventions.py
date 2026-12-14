@@ -10,6 +10,9 @@ from pydantic import BaseModel, Field, field_validator
 
 from server.code.api.models_common import _CodeIdentity
 
+# not a setting: the request schema publishes it as `files`' limit
+CONVENTIONS_FILES_MAX = 400
+
 
 class CodeSettingFactsInput(_CodeIdentity):
     """One ClickHouse setting, the four places that define it: its
@@ -74,7 +77,7 @@ class CodeConventionsInput(_CodeIdentity):
     # change merged after the indexed head.
     head_sha: str = Field(default="", max_length=40)
     # An open PR's changed paths; with `diff` they replace any ledger file list.
-    files: list[str] = Field(default_factory=list, max_length=400)
+    files: list[str] = Field(default_factory=list, max_length=CONVENTIONS_FILES_MAX)
     # An open PR's unified diff; its hunks are what the rules check (with `files`).
     diff: str = Field(default="", max_length=1_500_000)
     # The rules to run (names from the conventions rule table); empty = every rule.

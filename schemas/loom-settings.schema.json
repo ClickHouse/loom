@@ -6849,7 +6849,7 @@
           "default": 3000,
           "minimum": 100,
           "type": "integer",
-          "description": "Milliseconds a memory.set or memory.bulk_set keeps re-reaching its verdict while writes commit in its namespace (each round adds only those writes) before answering 503 ADMISSION_CONTENDED: the bound on how far a namespace's admissions may queue. Its wait to measure the gap on ClickHouse's copy ends there too (503 PROJECTION_BEHIND)."
+          "description": "Milliseconds a memory.set or memory.bulk_set keeps re-reaching its verdict while writes commit in its namespace (each round adds only those writes) before answering 503 ADMISSION_CONTENDED: the bound on how far a namespace's admissions may queue. Its wait to measure the gap on ClickHouse's copy ends there too (503 PROJECTION_BEHIND). Every Postgres memory commit (a write, update, delete, pin, merge or background writer) also judges and writes again within it while other commits land in its namespaces, then answers 503 ADMISSION_CONTENDED."
         },
         "pg_admission_gap_rows": {
           "default": 200,

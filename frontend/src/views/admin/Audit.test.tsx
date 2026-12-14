@@ -959,6 +959,44 @@ describe("Audit: a row's namespace and request", () => {
     expect(screen.getByText("req-7f3a").parentElement).toHaveTextContent("Request req-7f3a");
     expect(screen.getByRole("button", { name: "Copy the request id" })).toHaveTextContent("Copy");
   });
+
+  /** The link beside a request id in an open Details, as the page it opens and its query. */
+  const requestLinks = () =>
+    screen.queryAllByRole("link", { name: "What this request served" }).map((link) => {
+      const to = new URL(link.getAttribute("href") ?? "", window.location.origin);
+      return [to.pathname, Object.fromEntries(to.searchParams)];
+    });
+
+  // Fails when the id of a row of the page's namespace is text alone, or its link opens
+  // another page, another namespace or another request.
+  it("the request id links to what the request served", async () => {
+    vi.mocked(api.listAuditLog).mockResolvedValueOnce({
+      rows: [{ ...row("alice", '{"namespace":"team"}'), namespace: "ns1", request_id: "req-7f3a" }],
+    });
+    render(<Audit />);
+    await screen.findByText("Created namespace team (private)");
+    fireEvent.click(screen.getByRole("button", { name: /Details/ }));
+    expect(requestLinks()).toEqual([["/runs", { namespace: "ns1", request: "req-7f3a" }]]);
+  });
+
+  // Fails when a request of another namespace gets a link: the Runs page would read it in
+  // the page's namespace and say it served nothing.
+  it("a row of another namespace, and a row with none, show the request id and no link", async () => {
+    signIn({ roles: ["org_admin"] });
+    vi.mocked(api.listAuditLog).mockResolvedValueOnce({
+      rows: [
+        { ...row("alice", '{"namespace":"team"}'), namespace: "team-alerts", request_id: "req-other" },
+        { ...row("bob", '{"namespace":"ops"}'), namespace: "", request_id: "req-none" },
+        { ...row("carol", '{"namespace":"docs"}'), request_id: "req-absent" },
+      ],
+    });
+    render(<Audit />);
+    await screen.findByText("Created namespace team (private)");
+    for (const details of screen.getAllByRole("button", { name: /Details/ })) fireEvent.click(details);
+    for (const id of ["req-other", "req-none", "req-absent"]) expect(screen.getByText(id)).toHaveClass("font-mono");
+    expect(screen.getAllByRole("button", { name: "Copy the request id" })).toHaveLength(3);
+    expect(requestLinks()).toEqual([]);
+  });
 });
 
 // The server counts the audit rows a process could not write and lists the problem on

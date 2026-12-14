@@ -1705,10 +1705,11 @@ A merged PR's review brief: the point read of what the ingest built at merge —
 | `merge_sha` | `str` | `''` | The PR's merge commit (hex, up to 40 chars); '' = find it by `pr_number`. |
 | `sections` | `list[Literal['paths', 'symbols', 'tests', 'settings', 'history', 'blame', 'qa', 'risk', 'do_not_flag', 'rationale']]` | *(computed)* | Serve only these of the tier's sections; empty = every section the tier carries. |
 | `tier` | `Literal['trivial', 'standard', 'full']` | `'standard'` | Which sections: trivial (paths, symbols), standard (+ tests, settings, history, risk, rationale) or full (+ blame, qa). |
-| `token_budget` | `int` | `0` | Estimated-token cap on served sections; 0 (default) is unlimited. |
+| `token_budget` | `int` | `0` | Estimated-token cap on served sections, the reading order's steps included; 0 (default) is unlimited. |
 | `store` | `bool` | `True` | Whether a brief this call builds on a miss is stored for the next reader (the default), and whether a stored brief of an older payload version is rebuilt: a read that does not store serves it as stored. |
 | `open` | `bool` | `False` | The PR is OPEN — brief its head (`refs/pull/N/head` on the mirror) diffed against its merge-base with the indexed branch, with the post-image overlay on the impact read (added functions are seeds). |
 | `history_at_merge` | `bool` | `False` | Build an unstored brief whose `history` reads the record as it stood at the PR's merge in the PR ledger, refusing with NOT_IN_LEDGER a PR the ledger does not hold inside the indexed head; false by default, not with `open`. |
+| `order` | `Literal['stored', 'reading']` | `'stored'` | `stored` (default) serves the symbols section as built; `reading` adds its rows as `sections.symbols.steps` in call order, then the PR's test files, each file's first step with up to 3 decisions and 3 conventions. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -1734,6 +1735,7 @@ A merged PR's review brief: the point read of what the ingest built at merge —
 | `decisions` | `dict[str, bool]` | one-bit answers read off the section verdicts: test_only, symbol_with_regressions, uncovered_symbol, randomized_setting, deleted_lines_blamed |
 | `sections` | `dict[str, dict[str, Any]]` | name -> {status, verdict, epistemic, causes, rows, rows_total, tokens, truncated}; `rows_total` counts every row, of which `paths` stores the first 200; `failed` names the reads of a section that raised, or the PR's diff when the brief… |
 | `trace_run_id` | `str` | Id of this call's trace row; pass it to `code.outcome`. |
+| `order` | `Literal['stored', 'reading']` | The order the symbols section was served in: `reading` when the request asked for it and the section was served (its `steps`), else `stored`, which is left off the wire. |
 
 ## `code.scip_ingest`
 

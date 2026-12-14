@@ -280,6 +280,20 @@ describe("the object a page shows is in its URL", () => {
     expect(window.location.pathname + window.location.search).toBe("/runs?namespace=team&run=run-7");
   });
 
+  // Fails when Runs does not own the keys (boot would drop a link's request, or read a
+  // document's key as a memory's), or a switch leaves them: a request id and a served key
+  // are one namespace's.
+  it("Runs owns ?request= and ?served_kind=: boot keeps them, no other view carries them, and a namespace switch drops them", () => {
+    setLocation("/runs?request=req-7&served_key=docs%3A%2F%2Fa&served_kind=document");
+    expect(navigationHref("memories")).toBe("/memories?namespace=team");
+    useStore.getState().bootView("runs");
+    expect(window.location.pathname + window.location.search).toBe(
+      "/runs?namespace=team&served_key=docs%3A%2F%2Fa&served_kind=document&request=req-7",
+    );
+    useStore.getState().setIdentity({ ...identity, namespace: "other" });
+    expect(window.location.pathname + window.location.search).toBe("/runs?namespace=other");
+  });
+
   // Fails when the Audit log does not own the keys: boot would drop the filters a reload or
   // a copied link names, and the page would open on seven days of every actor.
   it("the Audit log owns ?period=, ?actor= and ?event=: boot keeps them, and no other view carries them", () => {

@@ -212,6 +212,10 @@ class PostImage:
         h.update(self.diff.encode())
         return h.hexdigest()
 
+    def changed_paths(self) -> list[str]:
+        """The paths the diff names, in its order; the posted files' when it names none."""
+        return diff_paths(self.diff) or list(self.files)
+
 
 _POSTED: ContextVar[PostImage | None] = ContextVar("loom_pr_post_image", default=None)
 
