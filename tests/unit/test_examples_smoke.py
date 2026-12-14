@@ -15,8 +15,10 @@ import functools
 import importlib.util
 import json
 import sys
+import time
 import types
 from collections.abc import Callable
+from datetime import UTC, datetime
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -28,10 +30,14 @@ ROOT = Path(__file__).resolve().parents[2]
 EXAMPLES = ROOT / "examples"
 
 
-def load(name: str) -> ModuleType:
+def load(name: str, monkeypatch: pytest.MonkeyPatch | None = None) -> ModuleType:
+    """The example as a module; with `monkeypatch`, registered under its name while the
+    test runs, which a module that defines a dataclass needs."""
     spec = importlib.util.spec_from_file_location(f"example_{name}", EXAMPLES / f"{name}.py")
     assert spec and spec.loader
     module = importlib.util.module_from_spec(spec)
+    if monkeypatch is not None:
+        monkeypatch.setitem(sys.modules, spec.name, module)
     spec.loader.exec_module(module)
     return module
 
@@ -205,3 +211,121 @@ def test_claude_agent_loop_names_its_missing_prerequisite(
     with pytest.raises(SystemExit) as ei:
         load("claude_agent_loop")
     assert "pip install anthropic" in str(ei.value.code)
+
+
+# ---- task_result_receiver ---------------------------------------------------
+
+
+async def test_task_result_receiver_posts_each_finished_task_once(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    example = load("task_result_receiver", monkeypatch)
+    store = example.Store(tmp_path / "receiver.sqlite")
+    after = datetime.fromtimestamp(store.started + 1, UTC).isoformat()
+    before = datetime.fromtimestamp(store.started - 86_400, UTC).isoformat()
+    github = "https://github.com/acme/api/issues/812"
+
+    def task(task_id: str, status: str, **fields: Any) -> dict[str, Any]:
+        return {
+            "task_id": task_id,
+            "title": f"Task {task_id}",
+            "status": status,
+            "disclosure": "public_ok",
+            "origin": github,
+            "outcome": {"summary": f"{task_id} is fixed."},
+            "reason": "",
+            "brief": {"objective": "stays in Loom"},
+            "updated_at": after,
+            **fields,
+        }
+
+    tasks = {
+        "t-github": task("t-github", "done"),
+        "t-linear": task(
+            "t-linear",
+            "failed",
+            origin="https://linear.app/acme/issue/ENG-123/flaky-upload",
+            reason="the bucket is gone",
+        ),
+        "t-confidential": task("t-confidential", "done", disclosure="confidential"),
+        "t-free-text": task("t-free-text", "done", origin="the standup on Monday"),
+        "t-reopened": task("t-reopened", "in_progress"),
+        "t-history": task("t-history", "done", updated_at=before),
+        "t-outage": task("t-outage", "done", origin="https://github.com/acme/api/issues/813"),
+    }
+
+    def handler(op: str, body: dict[str, Any]) -> dict[str, Any] | None:
+        if op == "task.get":
+            found = tasks.get(body["task_id"])
+            return {"found": found is not None, "task": found}
+        return None
+
+    calls = serve(monkeypatch, handler)
+    posts: list[httpx.Request] = []
+
+    def trackers(request: httpx.Request) -> httpx.Response:
+        posts.append(request)
+        if request.url.path.endswith("/813/comments"):
+            return httpx.Response(502)
+        if request.url.host == "api.github.com":
+            return httpx.Response(201, json={"id": 1})
+        query = json.loads(request.content)["query"]
+        if "issue(id:" in query:
+            return httpx.Response(200, json={"data": {"issue": {"id": "issue-uuid"}}})
+        return httpx.Response(200, json={"data": {"commentCreate": {"success": True}}})
+
+    events = [
+        {"seq": seq, "task_id": t, "event": s, "from_status": "in_progress", "to_status": s}
+        for seq, (t, s) in enumerate(
+            [
+                ("t-github", "done"),
+                ("t-linear", "failed"),
+                ("t-confidential", "done"),
+                ("t-free-text", "done"),
+                ("t-reopened", "done"),
+                ("t-history", "done"),
+                ("t-unknown", "done"),
+                ("t-outage", "done"),
+            ],
+            start=1,
+        )
+    ]
+    store.queue("ci-bot", events)
+    env = {"GITHUB_TOKEN": "<github token>", "LINEAR_API_KEY": "<linear api key>"}
+    async with (
+        example.Agent("acme", "my-team", "task-result-receiver") as agent,
+        httpx.AsyncClient(transport=httpx.MockTransport(trackers)) as http,
+    ):
+        assert await example.drain(agent, http, store, max_disclosure="public_ok", env=env) == 2
+        # Loom delivers the batch again: nothing is read or posted twice.
+        store.queue("ci-bot", events)
+        assert await example.drain(agent, http, store, max_disclosure="public_ok", env=env) == 0
+    # The refused post is due again after the first wait.
+    retry_at = time.time() + example.RETRY_SECONDS + 1
+    assert [(r.task_id, r.seq) for r in store.due(now=retry_at)] == [("t-outage", 8)]
+    store.close()
+
+    assert sorted(b["task_id"] for op, b in calls if op == "task.get") == sorted(
+        [*tasks, "t-unknown"]
+    )
+    to_github = [r for r in posts if r.url.host == "api.github.com"]
+    assert [str(r.url) for r in to_github] == [
+        "https://api.github.com/repos/acme/api/issues/812/comments",
+        "https://api.github.com/repos/acme/api/issues/813/comments",
+    ]
+    assert to_github[0].headers["authorization"] == "Bearer <github token>"
+    comment = json.loads(to_github[0].content)["body"]
+    assert (
+        comment
+        == 'Loom task "Task t-github" is done.\n\nt-github is fixed.\n\nloom-task: t-github event 1'
+    )
+    to_linear = [json.loads(r.content) for r in posts if r.url.host == "api.linear.app"]
+    assert [r.headers["authorization"] for r in posts if r.url.host == "api.linear.app"] == [
+        "<linear api key>"
+    ] * 2
+    assert to_linear[0]["variables"] == {"id": "ENG-123"}
+    created = to_linear[1]["variables"]["input"]
+    assert created["issueId"] == "issue-uuid"
+    assert created["body"].splitlines()[-1] == "loom-task: t-linear event 2"
+    assert "Reason: the bucket is gone" in created["body"]
+    assert all("stays in Loom" not in r.content.decode() for r in posts)

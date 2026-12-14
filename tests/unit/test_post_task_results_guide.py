@@ -1,0 +1,251 @@
+"""docs/guides/post-task-results.md and its receiver, examples/task_result_receiver.py.
+
+The guide embeds the receiver whole and prints the notice Loom sends; the receiver
+verifies what Loom signs, posts only for the issue addresses the guide lists, and
+queues an event Loom announces twice once (`test_examples_smoke.py` drives its posts).
+"""
+
+from __future__ import annotations
+
+import base64
+import importlib.util
+import json
+import re
+import sys
+import threading
+import time
+from contextlib import closing
+from pathlib import Path
+from types import ModuleType
+from typing import Any, cast
+
+import httpx
+import pytest
+
+from server.core.webhooks import secret_bytes, signed_headers
+from server.tasks.api.models_task import InboxPayload, InboxRegisterInput
+from server.tasks.store.rows import TaskEventRow
+from server.tasks.workers.webhook_deliver import NOTICE_TYPE, notice_body
+
+ROOT = Path(__file__).resolve().parents[2]
+GUIDE = ROOT / "docs" / "guides" / "post-task-results.md"
+EXAMPLE = ROOT / "examples" / "task_result_receiver.py"
+NOW = 1_800_000_000  # `verify` takes the time as an argument: no wall clock here
+
+
+@pytest.fixture
+def receiver(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
+    spec = importlib.util.spec_from_file_location("task_result_receiver", EXAMPLE)
+    assert spec and spec.loader
+    module = importlib.util.module_from_spec(spec)
+    # A dataclass looks its module up by name while the class is built.
+    monkeypatch.setitem(sys.modules, spec.name, module)
+    spec.loader.exec_module(module)
+    return module
+
+
+def _section(heading: str) -> str:
+    text = GUIDE.read_text(encoding="utf-8")
+    start = text.index(f"\n{heading}\n")
+    end = text.find("\n## ", start + len(heading) + 2)
+    return text[start : end if end != -1 else None]
+
+
+def _blocks(section: str, lang: str) -> list[str]:
+    return re.findall(rf"^```{lang}\n(.*?)^```$", section, re.S | re.M)
+
+
+def _event(seq: int, task_id: str, event: str, from_status: str, to_status: str) -> TaskEventRow:
+    """One event as `notice_body` reads it and as the notice carries it."""
+    row = {"seq": seq, "task_id": task_id, "event": event}
+    return cast(TaskEventRow, {**row, "from_status": from_status, "to_status": to_status})
+
+
+def test_the_guide_embeds_the_example() -> None:
+    assert _blocks(_section("## The receiver"), "python") == [EXAMPLE.read_text(encoding="utf-8")]
+
+
+def test_the_printed_notice_parses() -> None:
+    (printed,) = _blocks(_section("## Have Loom announce finished tasks"), "json")
+    notice = json.loads(printed)
+    built = json.loads(
+        notice_body("acme", "ci-bot", 0, [_event(7, "t-1", "done", "in_progress", "done")])
+    )
+    assert notice.keys() == built.keys()
+    assert all(event.keys() == built["events"][0].keys() for event in notice["events"])
+    assert notice["type"] == NOTICE_TYPE and notice["pull"] == "task.pull"
+    assert notice["count"] == len(notice["events"])
+    assert notice["last_seq"] == notice["events"][-1]["seq"] > notice["since_seq"]
+
+
+def test_the_register_call_sends_back_every_setting() -> None:
+    """A setting the call leaves out is reset to its default, so the guide's KEEP
+    names every setting `inbox.list` returns and `inbox.register` takes."""
+    (code,) = _blocks(_section("## Have Loom announce finished tasks"), "python")
+    keep = set(re.findall(r'"(\w+)"', code[code.index("KEEP = (") : code.index(")")]))
+    settings = set(InboxRegisterInput.model_fields) & set(InboxPayload.model_fields)
+    assert keep == settings - {"org", "inbox", "webhook_url"}
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "whsec_" + base64.b64encode(b"a key of twenty-four b").decode(),
+        # A wrapped value: Loom drops the whitespace inside a `whsec_` secret too.
+        "whsec_"
+        + base64.b64encode(b"a key of twenty-four b").decode()[:12]
+        + "\n  "
+        + base64.b64encode(b"a key of twenty-four b").decode()[12:],
+        "a plain secret",
+    ],
+)
+def test_the_receiver_verifies_what_loom_signs(receiver: ModuleType, raw: str) -> None:
+    body = notice_body("acme", "ci-bot", 3, [_event(7, "t-1", "done", "in_progress", "done")])
+    headers = signed_headers(
+        secret_bytes(raw), msg_id="7", timestamp=NOW, body=body, user_agent="loom-task-webhook/1"
+    )
+    assert receiver.verify(raw, headers, body, now=NOW)
+    assert receiver.verify(raw, headers, body, now=NOW + 300)
+    rotated = {**headers, "webhook-signature": "v1,AAAA " + headers["webhook-signature"]}
+    assert receiver.verify(raw, rotated, body, now=NOW)
+
+    assert not receiver.verify(raw, headers, body.replace(b"ci-bot", b"ci-bat"), now=NOW)
+    assert not receiver.verify("another secret", headers, body, now=NOW)
+    assert not receiver.verify(raw, headers, body, now=NOW + 301)
+    assert not receiver.verify(raw, headers, body, now=NOW - 301)
+    for name in ("webhook-id", "webhook-timestamp", "webhook-signature"):
+        missing = {k: v for k, v in headers.items() if k != name}
+        assert not receiver.verify(raw, missing, body, now=NOW), name
+    unsigned = {**headers, "webhook-signature": headers["webhook-signature"].replace("v1,", "v2,")}
+    assert not receiver.verify(raw, unsigned, body, now=NOW)
+
+
+@pytest.mark.parametrize(
+    ("origin", "expected"),
+    [
+        ("https://github.com/acme/api/issues/812", ("github", "acme/api", 812)),
+        ("https://github.com/acme/api/pull/815#issuecomment-1", ("github", "acme/api", 815)),
+        ("https://github.com/acme/api/issues/812/", ("github", "acme/api", 812)),
+        ("https://linear.app/acme/issue/ENG-123/fix-the-flaky-test", ("linear", "ENG-123", 0)),
+        ("https://linear.app/acme/issue/ENG-123", ("linear", "ENG-123", 0)),
+        ("http://github.com/acme/api/issues/812", None),
+        ("https://github.com/acme/api/issues/812abc", None),
+        ("https://github.com/acme/api/issues/", None),
+        ("https://github.com/acme/issues/812", None),
+        ("https://example.com/acme/api/issues/812", None),
+        ("https://linear.app/acme/issue/eng-123", None),
+        ("see https://github.com/acme/api/issues/812", None),
+        ("the standup on Monday", None),
+        ("", None),
+    ],
+)
+def test_targets(receiver: ModuleType, origin: str, expected: tuple[str, str, int] | None) -> None:
+    got = receiver.target(origin)
+    assert (got and (got.host, got.ref, got.number)) == expected
+
+
+def test_a_redelivered_event_is_queued_once(receiver: ModuleType, tmp_path: Path) -> None:
+    first = [
+        _event(1, "t-1", "claimed", "todo", "in_progress"),
+        _event(2, "t-1", "done", "in_progress", "done"),
+    ]
+    # Loom retried the batch after a failure, and it grew meanwhile under a new webhook-id.
+    grown = [
+        *first,
+        _event(3, "t-2", "wont_do", "triage", "wont_do"),
+        _event(4, "t-3", "progress", "in_progress", "in_progress"),
+    ]
+    with closing(receiver.Store(tmp_path / "receiver.sqlite")) as store:
+        assert store.queue("ci-bot", first) == 1
+        assert store.queue("ci-bot", grown) == 1
+        assert store.queue("ci-bot", grown) == 0
+        # The same seq in another inbox is another event.
+        assert store.queue("other", first) == 1
+        assert [(r.inbox, r.seq, r.task_id, r.status) for r in store.due()] == [
+            ("ci-bot", 2, "t-1", "done"),
+            ("other", 2, "t-1", "done"),
+            ("ci-bot", 3, "t-2", "wont_do"),
+        ]
+        store.mark("ci-bot", 2, "posted")
+    # A restart reads the same file: a posted event stays posted.
+    with closing(receiver.Store(tmp_path / "receiver.sqlite")) as store:
+        assert store.queue("ci-bot", grown) == 0
+        assert [(r.inbox, r.seq) for r in store.due()] == [("other", 2), ("ci-bot", 3)]
+
+
+def test_a_failed_post_waits_longer_each_time_then_stops(
+    receiver: ModuleType, tmp_path: Path
+) -> None:
+    with closing(receiver.Store(tmp_path / "receiver.sqlite")) as store:
+        store.queue("ci-bot", [_event(5, "t-1", "failed", "in_progress", "failed")])
+        now = 1_000.0
+        waits = []
+        for _ in range(receiver.MAX_TRIES - 1):
+            store.failed("ci-bot", 5, now=now)
+            wait = next(s for s in range(1, 10**6) if store.due(now=now + s))
+            waits.append(wait)
+            now += wait
+        assert waits == [receiver.RETRY_SECONDS * 2**n for n in range(receiver.MAX_TRIES - 1)]
+        store.failed("ci-bot", 5, now=now)
+        assert store.due(now=now + 10**9) == []
+
+
+def test_the_poll_cursor_survives_a_restart(receiver: ModuleType, tmp_path: Path) -> None:
+    with closing(receiver.Store(tmp_path / "receiver.sqlite")) as store:
+        assert store.cursor("ci-bot") == 0
+        store.advance("ci-bot", 42)
+        started = store.started
+    with closing(receiver.Store(tmp_path / "receiver.sqlite")) as store:
+        assert (store.cursor("ci-bot"), store.cursor("other")) == (42, 0)
+        assert store.started == started
+
+
+def _task(**fields: Any) -> dict[str, Any]:
+    return {"task_id": "t-1", "title": "Fix the flaky upload test", "reason": "", **fields}
+
+
+def test_the_comment_quotes_the_result_and_never_the_brief(receiver: ModuleType) -> None:
+    brief = {"objective": "a brief stays in Loom"}
+    done = receiver.comment(_task(outcome={"summary": " Fixed in #815. "}, brief=brief), "done", 9)
+    assert (
+        done
+        == 'Loom task "Fix the flaky upload test" is done.\n\nFixed in #815.\n\nloom-task: t-1 event 9'
+    )
+    as_json = receiver.comment(_task(outcome={"pr": 815, "summary": 3}, brief=brief), "done", 9)
+    assert '{"pr":815,"summary":3}' in as_json
+    declined = receiver.comment(_task(outcome={}, reason="a duplicate of 790"), "wont_do", 10)
+    assert declined.splitlines()[0] == 'Loom task "Fix the flaky upload test" is won\'t do.'
+    assert "Reason: a duplicate of 790" in declined
+    long = receiver.comment(_task(outcome={"summary": "x" * 5000}), "failed", 11)
+    assert "x" * receiver.TEXT_LIMIT in long and "x" * (receiver.TEXT_LIMIT + 1) not in long
+    for text in (done, as_json, declined, long):
+        assert "objective" not in text and "a brief" not in text
+
+
+def test_the_handler_queues_a_verified_notice_and_refuses_the_rest(
+    receiver: ModuleType, tmp_path: Path
+) -> None:
+    path = tmp_path / "receiver.sqlite"
+    wake = threading.Event()
+    server = receiver.serve(0, "a plain secret", path, wake)
+    thread = threading.Thread(target=server.serve_forever)
+    thread.start()
+    try:
+        url = f"http://127.0.0.1:{server.server_address[1]}/"
+        body = notice_body("acme", "ci-bot", 0, [_event(7, "t-1", "done", "in_progress", "done")])
+        # The receiver checks the timestamp against its own clock: sign with that clock.
+        signed = signed_headers(
+            b"a plain secret", msg_id="7", timestamp=int(time.time()), body=body, user_agent="t"
+        )
+        with httpx.Client(trust_env=False) as client:
+            refused = client.post(url, content=body, headers={**signed, "webhook-id": "8"})
+            assert refused.status_code == 401 and not wake.is_set()
+            assert client.post(url, content=body, headers=signed).status_code == 204
+            assert client.get(url).status_code == 501
+        assert wake.is_set()
+    finally:
+        server.shutdown()
+        server.server_close()
+        thread.join()
+    with closing(receiver.Store(path)) as store:
+        assert [(r.inbox, r.seq) for r in store.due()] == [("ci-bot", 7)]
