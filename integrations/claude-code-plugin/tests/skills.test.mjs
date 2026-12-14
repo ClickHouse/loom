@@ -130,6 +130,13 @@ test("loom-memory names the report op and the fields of the memory a report is a
   }
 });
 
+test("loom-memory saves a stated fact without waiting for the word remember", () => {
+  // A size trim once dropped this sentence with every check green; without it the
+  // pasted-transcript and off-record cues read as if a save needs "remember".
+  const memory = fs.readFileSync(path.join(here, "..", "skills", "loom-memory", "SKILL.md"), "utf8");
+  assert.match(memory.replace(/\s+/g, " "), /without waiting for "remember"/);
+});
+
 test("the skill listing stays within its bytes: four listed skills, one short line each", () => {
   // The client puts every listed skill's description in the first request of
   // every session, in every mode, whether or not the skill is used. So a
