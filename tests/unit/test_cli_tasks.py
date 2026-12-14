@@ -4,8 +4,8 @@ ones the caller posted, `show` prints one task with a weekly reminder's counts a
 
 These tests fail when a flag is sent under another field or a default hides a filter
 the person gave, when a token overrides a flag or names another scope, when a filter the
-op ignores beside `posted_by_me` is sent with it, when `complete`
-is sent without a fence read or answered in the same run, sent again after the fence
+op ignores beside `posted_by_me` is sent with it, when `complete` is sent without a
+fence read or answered in the same run, sent again after the fence
 was lost, or leaves a claim behind without saying so, when `dismiss` claims first, when
 a missing id is told apart from one the caller may not read, when `show` drops a part of
 the task or prints a stored control character, when a reminder's malformed brief raises,
@@ -417,16 +417,20 @@ def test_a_filter_the_op_ignores_beside_posted_by_me_is_a_usage_error(
     """With `posted_by_me` the operation lists the caller's posts and ignores the inbox,
     the poster and the owner, so a token cannot add one of them beside it."""
     server = _wired(monkeypatch, tmp_path, _Server())
-    for args, name in (
-        (("--inbox", INBOX, "posted_by_me=true"), "inbox"),
-        (("--inbox", INBOX, "posted_by_me:=true"), "inbox"),
-        (("--posted-by-me", f"inbox={INBOX}"), "inbox"),
-        (("--posted-by-me", "posted_by=alice"), "posted_by"),
-        (("--posted-by-me", "owner=reporter"), "owner"),
+    both = "inbox and posted_by_me are both set; give one"
+    ignored = (
+        "{0} filters the tasks of an inbox and posted_by_me ignores it; drop {0} or name an inbox"
+    )
+    for args, text in (
+        (("--inbox", INBOX, "posted_by_me=true"), both),
+        (("--inbox", INBOX, "posted_by_me:=true"), both),
+        (("--posted-by-me", f"inbox={INBOX}"), both),
+        (("--posted-by-me", "posted_by=alice"), ignored.format("posted_by")),
+        (("--posted-by-me", "owner=reporter"), ignored.format("owner")),
     ):
         code, out, err = _run(capsys, "list", *args)
         assert (code, out) == (2, "")
-        assert err == f"loom tasks list: {name} and posted_by_me are both set; give one\n"
+        assert err == f"loom tasks list: {text}\n"
     assert server.calls == []
     # Beside an inbox the poster and the owner are filters the op reads.
     code, _, _ = _run(capsys, "list", "--inbox", INBOX, "posted_by=alice", "owner=reporter")

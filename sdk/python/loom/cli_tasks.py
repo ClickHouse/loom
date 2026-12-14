@@ -563,9 +563,15 @@ def _list(args: argparse.Namespace, base_url: str | None) -> int:
     }
     body = cli_fields.with_flags(_given(flags), args.token_fields)
     # With posted_by_me the op lists the caller's posts and ignores these three.
-    for name in ("inbox", "posted_by", "owner"):
-        if body.get("posted_by_me") and body.get(name):
-            raise cli_fields.FieldError(f"{name} and posted_by_me are both set; give one")
+    if body.get("posted_by_me"):
+        if body.get("inbox"):
+            raise cli_fields.FieldError("inbox and posted_by_me are both set; give one")
+        for name in ("posted_by", "owner"):
+            if body.get(name):
+                raise cli_fields.FieldError(
+                    f"{name} filters the tasks of an inbox and posted_by_me ignores it; "
+                    f"drop {name} or name an inbox"
+                )
     # The op orders by priority, then oldest first: with every status an inbox with
     # history would list its oldest finished tasks first.
     unfinished = "statuses" not in body and not args.all
