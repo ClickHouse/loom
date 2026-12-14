@@ -180,19 +180,32 @@ def test_the_allow_list_names_where_the_token_writes(
 
 
 @pytest.mark.parametrize(
-    "where", [[], ["--repo", "acme"], ["--repo", "https://github.com/acme/api"]]
+    ("where", "error"),
+    [
+        ([], "name where it may comment"),
+        (["--repo", "acme"], "--repo takes OWNER/NAME"),
+        (["--repo", "https://github.com/acme/api"], "--repo takes OWNER/NAME"),
+        # Each tracker it may comment on needs its token before anything is queued.
+        (["--repo", "acme/api", "--linear-team", "ENG"], "--linear-team needs LINEAR_API_KEY"),
+    ],
 )
 def test_the_receiver_starts_only_when_told_where_it_may_comment(
-    receiver: ModuleType, monkeypatch: pytest.MonkeyPatch, where: list[str]
+    receiver: ModuleType,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    where: list[str],
+    error: str,
 ) -> None:
     monkeypatch.setenv("GITHUB_TOKEN", "<github token>")
+    monkeypatch.delenv("LINEAR_API_KEY", raising=False)
     with pytest.raises(SystemExit) as refused:
         receiver.main(["--poll", "--inbox", "ci-bot", *where])
     assert refused.value.code == 2
+    assert error in capsys.readouterr().err
 
 
 def test_the_receiver_strips_the_line_break_a_secret_file_leaves(
-    receiver: ModuleType, monkeypatch: pytest.MonkeyPatch
+    receiver: ModuleType, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     given: dict[str, str] = {}
 
@@ -209,6 +222,7 @@ def test_the_receiver_strips_the_line_break_a_secret_file_leaves(
     with pytest.raises(SystemExit) as refused:
         receiver.main(["--poll", "--inbox", "ci-bot", "--repo", "acme/api"])
     assert refused.value.code == 2
+    assert "--repo needs GITHUB_TOKEN" in capsys.readouterr().err
 
 
 def test_a_redelivered_event_is_queued_once(receiver: ModuleType, tmp_path: Path) -> None:

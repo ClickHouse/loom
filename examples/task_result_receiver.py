@@ -247,7 +247,8 @@ class Store:
 
     def failed(self, inbox: str, seq: int, *, now: float | None = None) -> bool:
         """Count a failed post: the event is due again after a wait that doubles with
-        each try, and is left as `failed` after MAX_TRIES. Returns whether it is."""
+        each try, and is left as `failed` after MAX_TRIES. Returns True when the event is
+        now `failed`."""
         with self.db:
             self.db.execute(
                 "UPDATE pending SET tries = tries + 1, next_try = ? + ? * (1 << tries),"
@@ -329,14 +330,13 @@ def _epoch(at: str) -> float:
 def _destination(
     task: Mapping[str, Any],
     row: Pending,
-    env: Mapping[str, str],
     *,
     allow: Allow,
     max_disclosure: str,
     first_seen: float,
-) -> tuple[Target, str]:
-    """The issue to post the event on and the token to post with. Raises Skip, with the
-    reason, for an event it does not post."""
+) -> Target:
+    """The issue to post the event on. Raises Skip, with the reason, for an event it
+    does not post."""
     if not task:
         raise Skip("the task is not readable with this token")
     to = target(str(task.get("origin") or ""))
@@ -355,9 +355,7 @@ def _destination(
         raise Skip(f"its disclosure {task['disclosure']} is above {max_disclosure}")
     if _epoch(task["updated_at"]) < first_seen - HISTORY_GRACE_SECONDS:
         raise Skip("it finished before the receiver first saw its inbox")
-    if not (token := env.get(TOKENS[to.host], "")):
-        raise Skip(f"{TOKENS[to.host]} is not set")
-    return to, token
+    return to
 
 
 def _failure(e: Exception) -> str:
@@ -381,18 +379,18 @@ async def drain(
     max_disclosure: str,
     env: Mapping[str, str],
 ) -> int:
-    """Post every queued event that is due; returns how many comments were posted. A
-    post that failed, for whatever reason, is due again later. A Loom call that fails
-    raises, and the event stays queued."""
+    """Post every queued event that is due; returns how many comments were posted.
+    `env` holds the token of each host `allow` names. A post that failed, for whatever
+    reason, is due again later. A Loom call that fails raises, and the event stays
+    queued."""
     posted = 0
     while rows := store.due():
         for row in rows:
             task = await agent.tasks.get(row.task_id) or {}
             try:
-                to, token = _destination(
+                to = _destination(
                     task,
                     row,
-                    env,
                     allow=allow,
                     max_disclosure=max_disclosure,
                     first_seen=store.first_seen(row.inbox),
@@ -401,6 +399,7 @@ async def drain(
                 store.mark(row.inbox, row.seq, "skipped")
                 log.info("task %s event %d skipped: %s", row.task_id, row.seq, why)
                 continue
+            token = env[TOKENS[to.host]]
             try:
                 await POSTERS[to.host](http, to, comment(task, row.status, row.seq), token)
             except Exception as e:  # noqa: BLE001 — one row's bad address or answer must not stop the queue
@@ -552,8 +551,11 @@ def main(argv: list[str] | None = None) -> int:
                 ap.error("--listen needs RECEIVER_WEBHOOK_SECRET")
         except ValueError:  # binascii.Error
             ap.error("RECEIVER_WEBHOOK_SECRET starts with whsec_ and is not base64")
-    if not any(tokens.values()):
-        ap.error(f"set {' or '.join(tokens)}")
+    # Refused at start: each post without its token would fail until the receiver gave up.
+    if args.repo and not tokens["GITHUB_TOKEN"]:
+        ap.error("--repo needs GITHUB_TOKEN")
+    if args.linear_team and not tokens["LINEAR_API_KEY"]:
+        ap.error("--linear-team needs LINEAR_API_KEY")
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
     try:
         asyncio.run(_run(args, secret, tokens))

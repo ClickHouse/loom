@@ -258,7 +258,7 @@ async def test_task_result_receiver_posts_each_finished_task_once(
         "t-not-json": task("t-not-json", "done", origin="https://linear.app/acme/issue/ENG-124"),
         "t-confidential": task("t-confidential", "done", disclosure="confidential"),
         "t-free-text": task("t-free-text", "done", origin="the standup on Monday"),
-        # A control character httpx refuses in a URL, under the `acme/*` entry.
+        # `target` refuses a repository with a control character, even under `acme/*`.
         "t-control": task("t-control", "done", origin="https://github.com/acme/a\x01b/issues/1"),
         "t-reopened": task("t-reopened", "in_progress"),
         "t-history": task("t-history", "done", updated_at=before),
