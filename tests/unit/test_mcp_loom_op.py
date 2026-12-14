@@ -572,3 +572,108 @@ def test_loom_op_text_is_built_for_its_listing(
     # both examples are reads that `all` and `readonly` list as tools
     expected = {"all": set(), "readonly": set()}.get(toolset, {"memory.evidence", "memory.digests"})
     assert named - {"memory.related"} == expected, toolset
+
+
+def _hold_answer(op_name: str, inp: Any) -> Any:
+    """What a patched hold op answers: one active hold H-1 in the call's namespace."""
+    from server.knowledge.api import models_legal_holds as m
+
+    hold = m.Hold(
+        hold_id="H-1",
+        namespace=inp.namespace,
+        state="active",
+        reason="Matter 2026-14",
+        targets=[m.HoldTargetOut(kind="source", value="weekly", source_state="live", title="")],
+        placed_by="human:ana@acme.com",
+        placed_at=None,
+        coverage=[m.TargetCoverage(target="source:weekly", documents=3)],
+        documents=3,
+    )
+    if op_name == "knowledge.legal_hold.place":
+        return m.KnowledgeLegalHoldPlaceOutput(hold=hold, placed=False)
+    if op_name == "knowledge.legal_hold.list":
+        return m.KnowledgeLegalHoldListOutput(holds=[hold], placement="not_in_release")
+    return m.KnowledgeLegalHoldGetOutput(hold=hold)
+
+
+def test_a_namespace_admin_places_lists_and_reads_holds_and_never_changes_one_over_mcp(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Placing, listing and reading a legal hold run through loom_op as a listed call does;
+    changing and releasing one are a person's, refused before any handler runs."""
+    from server.core import grant_cache
+    from server.operations.base import grant_rank
+
+    async def grant_map(org: str, subject: str) -> grant_cache.GrantMap:
+        return grant_cache.GrantMap(ranks={"legal": grant_rank("admin")})
+
+    monkeypatch.setattr(grant_cache, "grant_map", grant_map)
+    ran: list[str] = []
+    for name in (
+        "knowledge.legal_hold.place",
+        "knowledge.legal_hold.list",
+        "knowledge.legal_hold.get",
+        "knowledge.legal_hold.update",
+        "knowledge.legal_hold.release",
+    ):
+        op = OPERATIONS_BY_NAME[name]
+
+        async def _handler(inp: Any, name: str = name) -> Any:
+            ran.append(name)
+            return _hold_answer(name, inp)
+
+        monkeypatch.setitem(
+            mcp_call.TOOLS_BY_NAME, op.mcp_tool_name, dataclasses.replace(op, handler=_handler)
+        )
+
+    async def _defaults(auth: Any, client_name: str | None = None) -> dict[str, str]:
+        return {"org": "acme", "namespace": "legal", "agent": "a"}
+
+    monkeypatch.setattr(mcp_call, "_caller_defaults", _defaults)
+    tok = mint_token(
+        subject="human:ana@acme.com",
+        org="acme",
+        namespaces=["legal"],
+        roles=[],
+        ns_roles={"legal": "admin"},
+        ttl_seconds=300,
+    )
+    client = _client(monkeypatch, authed=True)
+
+    def post(op_name: str, arguments: dict[str, Any]) -> dict[str, Any]:
+        r = client.post(
+            "/mcp", json=_call(op_name, arguments), headers={"Authorization": f"Bearer {tok}"}
+        )
+        return r.json()["result"]
+
+    place = {"reason": "Matter 2026-14", "targets": [{"kind": "source", "value": "weekly"}]}
+    for name, arguments in (
+        ("knowledge.legal_hold.place", {**place, "dry_run": True}),
+        ("knowledge.legal_hold.list", {}),
+        ("knowledge.legal_hold.get", {"hold_id": "H-1"}),
+    ):
+        body = post(name, arguments)
+        assert not body.get("isError"), (name, body)
+        answered = body["structuredContent"]
+        hold = answered["hold"] if "hold" in answered else answered["holds"][0]
+        assert (hold["hold_id"], hold["namespace"]) == ("H-1", "legal"), name
+    assert ran == [
+        "knowledge.legal_hold.place",
+        "knowledge.legal_hold.list",
+        "knowledge.legal_hold.get",
+    ]
+    for name, arguments in (
+        ("knowledge.legal_hold.update", {"hold_id": "H-1", "reason": "Matter 2026-15"}),
+        ("knowledge.legal_hold.release", {"hold_id": "H-1"}),
+    ):
+        refused = post(name, arguments)
+        assert refused["isError"], name
+        assert refused["structuredContent"]["code"] == "OP_NOT_ON_MCP", name
+        # the listing marks an unlisted op it routes with "(via loom_op)"
+        instead = refused["structuredContent"]["instead"].replace(" (via loom_op)", "")
+        assert instead == mcp_op._INSTEAD[name]
+        assert instead.startswith("only a namespace admin changes or releases a legal hold")
+    assert len(ran) == 3  # neither refused op's handler ran
+    listed = {r["op"] for r in mcp_op.catalog("legal hold", limit=1000)["ops"]}
+    assert {"knowledge.legal_hold.place", "knowledge.legal_hold.list"} <= listed
+    assert not listed & {"knowledge.legal_hold.update", "knowledge.legal_hold.release"}

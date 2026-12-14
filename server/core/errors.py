@@ -376,9 +376,15 @@ class PreconditionFailedError(LoomServerError):
     gathers, which no retry changes.
     `knowledge.draft_decide` answers it with `reason: "draft_decided"` and the `state` of
     a draft already decided the other way, and with `reason: "draft_live"` for a draft
-    whose text the live revision already holds: reject it with a note. Any other op that
-    answers it names the precondition in its own description, and the message says which
-    one failed."""
+    whose text the live revision already holds: reject it with a note.
+    `knowledge.legal_hold.place`, and `update` with `add_targets`, answer it on a build
+    that cannot place holds (`reason: "holds_not_in_release"`): this release reads and
+    releases holds; a later one places them. `knowledge.legal_hold.update` and `release`
+    answer it with `confirm` and a `preview_sha256` that no longer matches what the change
+    lets run (`reason: "preview_stale"`, a fresh `would_run`, no hash): show the new counts
+    and preview again.
+    Any other op that answers it names the precondition in its own description, and the
+    message says which one failed."""
 
     code = "PRECONDITION_FAILED"
     status_code = 409
@@ -896,6 +902,30 @@ class ErasureRunningError(LoomServerError):
 
     code = "ERASURE_RUNNING"
     status_code = 409
+
+
+class LegalHoldError(LoomServerError):
+    """423 — a legal hold preserves a document the call would delete, move or strip of its
+    source:* tags (knowledge.delete, knowledge.bulk_delete, knowledge.move,
+    knowledge.source.exclude, knowledge.add/upsert/bulk_add/update_metadata). Nothing was
+    written, for any document of the call. A call over several documents names every
+    held one (`held`, `held_count`); a namespace admin's answer also names the holds
+    (`hold_ids`), anyone else's none. Leave the documents out and call again; a namespace
+    admin releases a hold when its matter closes."""
+
+    code = "LEGAL_HOLD"
+    status_code = 423
+
+
+class HoldsUnreadableError(LoomServerError):
+    """503 — the namespace's legal holds could not be read, so every document of it is held:
+    nothing was changed. Retry after `retry_after_s`."""
+
+    code = "HOLDS_UNREADABLE"
+    status_code = 503
+
+    def __init__(self, message: str = "", *, retry_after_s: int = 5, **extra: Any) -> None:
+        super().__init__(message, retry_after_s=retry_after_s, **extra)
 
 
 class ReadsLlmFreeError(LoomServerError):

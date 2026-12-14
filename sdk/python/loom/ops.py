@@ -233,6 +233,11 @@ OpName = Literal[
     "knowledge.ingest_cancel",
     "knowledge.ingest_status",
     "knowledge.inspect",
+    "knowledge.legal_hold.get",
+    "knowledge.legal_hold.list",
+    "knowledge.legal_hold.place",
+    "knowledge.legal_hold.release",
+    "knowledge.legal_hold.update",
     "knowledge.list",
     "knowledge.move",
     "knowledge.outline",
@@ -752,6 +757,11 @@ OP_NAMES: tuple[str, ...] = (
     "knowledge.ingest_cancel",
     "knowledge.ingest_status",
     "knowledge.inspect",
+    "knowledge.legal_hold.get",
+    "knowledge.legal_hold.list",
+    "knowledge.legal_hold.place",
+    "knowledge.legal_hold.release",
+    "knowledge.legal_hold.update",
     "knowledge.list",
     "knowledge.move",
     "knowledge.outline",
@@ -3353,6 +3363,66 @@ OPS: dict[str, OpSpec] = {
         4000,
         False,
         True,
+    ),
+    "knowledge.legal_hold.get": OpSpec(
+        "knowledge.legal_hold.get",
+        "KnowledgeLegalHoldGetInput",
+        "KnowledgeLegalHoldGetBody",
+        "KnowledgeLegalHoldGetOutput",
+        True,
+        "admin",
+        "experimental",
+        2000,
+        False,
+        False,
+    ),
+    "knowledge.legal_hold.list": OpSpec(
+        "knowledge.legal_hold.list",
+        "KnowledgeLegalHoldListInput",
+        "KnowledgeLegalHoldListBody",
+        "KnowledgeLegalHoldListOutput",
+        True,
+        "admin",
+        "experimental",
+        1500,
+        False,
+        False,
+    ),
+    "knowledge.legal_hold.place": OpSpec(
+        "knowledge.legal_hold.place",
+        "KnowledgeLegalHoldPlaceInput",
+        "KnowledgeLegalHoldPlaceBody",
+        "KnowledgeLegalHoldPlaceOutput",
+        False,
+        "admin",
+        "experimental",
+        3000,
+        True,
+        False,
+    ),
+    "knowledge.legal_hold.release": OpSpec(
+        "knowledge.legal_hold.release",
+        "KnowledgeLegalHoldReleaseInput",
+        "KnowledgeLegalHoldReleaseBody",
+        "KnowledgeLegalHoldReleaseOutput",
+        False,
+        "admin",
+        "experimental",
+        3000,
+        True,
+        False,
+    ),
+    "knowledge.legal_hold.update": OpSpec(
+        "knowledge.legal_hold.update",
+        "KnowledgeLegalHoldUpdateInput",
+        "KnowledgeLegalHoldUpdateBody",
+        "KnowledgeLegalHoldUpdateOutput",
+        False,
+        "admin",
+        "experimental",
+        3000,
+        True,
+        False,
     ),
     "knowledge.list": OpSpec(
         "knowledge.list",
@@ -16539,6 +16609,8 @@ class KnowledgeGetOutput(TypedDict, total=False):
     hidden_omitted: NotRequired[int]
     hidden_note: NotRequired[str]
     hidden_passages: NotRequired[list["HiddenPassageOut"]]
+    on_hold: NotRequired[Optional[bool]]
+    hold_ids: NotRequired[Optional[list[str]]]
 
 
 class ReplacesOut(TypedDict, total=False):
@@ -17272,6 +17344,215 @@ class CheckTextLink(TypedDict, total=False):
     target_path: NotRequired[str]
 
 
+class KnowledgeLegalHoldGetInput(TypedDict, total=False):
+    "One legal hold, released ones too, and with `documents` a page of the documents it"
+
+    org: Required[str]
+    namespace: Required[str]
+    hold_id: Required[str]
+    documents: NotRequired[bool]
+    limit: NotRequired[int]
+    cursor: NotRequired[Optional[str]]
+
+
+class KnowledgeLegalHoldGetBody(TypedDict, total=False):
+    "One legal hold, released ones too, and with `documents` a page of the documents it"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    hold_id: Required[str]
+    documents: NotRequired[bool]
+    limit: NotRequired[int]
+    cursor: NotRequired[Optional[str]]
+
+
+class KnowledgeLegalHoldGetOutput(TypedDict, total=False):
+    hold: Required["Hold"]
+    documents: NotRequired[list["HeldDocument"]]
+    next_cursor: NotRequired[Optional[str]]
+
+
+class Hold(TypedDict, total=False):
+    hold_id: Required[str]
+    namespace: Required[str]
+    state: Required[Literal["active", "released"]]
+    reason: Required[str]
+    targets: Required[list["HoldTargetOut"]]
+    placed_by: Required[str]
+    placed_at: Required[Optional[str]]
+    updated_by: NotRequired[str]
+    updated_at: NotRequired[Optional[str]]
+    released_by: NotRequired[str]
+    released_at: NotRequired[Optional[str]]
+    coverage: Required[list["TargetCoverage"]]
+    documents: Required[int]
+
+
+class HoldTargetOut(TypedDict, total=False):
+    kind: Required[Literal["source", "document"]]
+    value: Required[str]
+    source_state: NotRequired[Optional[Literal["live", "retired"]]]
+    title: NotRequired[Optional[str]]
+
+
+class TargetCoverage(TypedDict, total=False):
+    target: Required[str]
+    documents: Required[int]
+
+
+class HeldDocument(TypedDict, total=False):
+    source_uri: Required[str]
+    title: Required[str]
+    item_time: NotRequired[Optional[str]]
+    target: Required[str]
+    deferred_cause: NotRequired[Optional[str]]
+
+
+class KnowledgeLegalHoldListInput(TypedDict, total=False):
+    "A namespace's legal holds, newest first, with what each covers."
+
+    org: Required[str]
+    namespace: Required[str]
+    namespaces: NotRequired[list[str]]
+    include_released: NotRequired[bool]
+    limit: NotRequired[int]
+    cursor: NotRequired[Optional[str]]
+
+
+class KnowledgeLegalHoldListBody(TypedDict, total=False):
+    "A namespace's legal holds, newest first, with what each covers."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    namespaces: NotRequired[list[str]]
+    include_released: NotRequired[bool]
+    limit: NotRequired[int]
+    cursor: NotRequired[Optional[str]]
+
+
+class KnowledgeLegalHoldListOutput(TypedDict, total=False):
+    holds: Required[list["Hold"]]
+    next_cursor: NotRequired[Optional[str]]
+    partial: NotRequired[bool]
+    placement: Required[Literal["open", "not_in_release", "rolling_out"]]
+
+
+class KnowledgeLegalHoldPlaceInput(TypedDict, total=False):
+    "Preserve a namespace's documents for a legal matter: the documents of each source"
+
+    org: Required[str]
+    namespace: Required[str]
+    reason: Required[str]
+    targets: Required[list["HoldTargetInput"]]
+    dry_run: NotRequired[bool]
+
+
+class HoldTargetInput(TypedDict, total=False):
+    kind: Required[Literal["source", "document"]]
+    value: Required[str]
+
+
+class KnowledgeLegalHoldPlaceBody(TypedDict, total=False):
+    "Preserve a namespace's documents for a legal matter: the documents of each source"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    reason: Required[str]
+    targets: Required[list["HoldTargetInput"]]
+    dry_run: NotRequired[bool]
+
+
+class KnowledgeLegalHoldPlaceOutput(TypedDict, total=False):
+    hold: Required["Hold"]
+    placed: Required[bool]
+
+
+class KnowledgeLegalHoldReleaseInput(TypedDict, total=False):
+    "Release a legal hold: its documents can be deleted and moved again. When anything"
+
+    org: Required[str]
+    namespace: Required[str]
+    hold_id: Required[str]
+    dry_run: NotRequired[bool]
+    confirm: NotRequired[str]
+    preview_sha256: NotRequired[str]
+
+
+class KnowledgeLegalHoldReleaseBody(TypedDict, total=False):
+    "Release a legal hold: its documents can be deleted and moved again. When anything"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    hold_id: Required[str]
+    dry_run: NotRequired[bool]
+    confirm: NotRequired[str]
+    preview_sha256: NotRequired[str]
+
+
+class KnowledgeLegalHoldReleaseOutput(TypedDict, total=False):
+    released: Required[bool]
+    would_run: Required["WouldRun"]
+    hold: Required["Hold"]
+
+
+class WouldRun(TypedDict, total=False):
+    deferred_deletions: NotRequired[dict[str, int]]
+    decisions_deleted: NotRequired[int]
+    decisions_retired: NotRequired[int]
+    decisions_kept: NotRequired[int]
+    erasures: NotRequired[list["WouldRunErasure"]]
+    still_held: NotRequired[list["StillHeld"]]
+    truncated: NotRequired[bool]
+    documents_let_go: NotRequired[int]
+    let_go_kept: NotRequired[list["StillHeld"]]
+    preview_sha256: NotRequired[str]
+
+
+class WouldRunErasure(TypedDict, total=False):
+    erasure_id: Required[str]
+    reference: Required[str]
+    documents: Required[int]
+
+
+class StillHeld(TypedDict, total=False):
+    hold_id: Required[str]
+    documents: Required[int]
+
+
+class KnowledgeLegalHoldUpdateInput(TypedDict, total=False):
+    "Add or remove a hold's targets, or change its matter. When a removal lets"
+
+    org: Required[str]
+    namespace: Required[str]
+    hold_id: Required[str]
+    add_targets: NotRequired[list["HoldTargetInput"]]
+    remove_targets: NotRequired[list["HoldTargetInput"]]
+    reason: NotRequired[Optional[str]]
+    dry_run: NotRequired[bool]
+    confirm: NotRequired[str]
+    preview_sha256: NotRequired[str]
+
+
+class KnowledgeLegalHoldUpdateBody(TypedDict, total=False):
+    "Add or remove a hold's targets, or change its matter. When a removal lets"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    hold_id: Required[str]
+    add_targets: NotRequired[list["HoldTargetInput"]]
+    remove_targets: NotRequired[list["HoldTargetInput"]]
+    reason: NotRequired[Optional[str]]
+    dry_run: NotRequired[bool]
+    confirm: NotRequired[str]
+    preview_sha256: NotRequired[str]
+
+
+class KnowledgeLegalHoldUpdateOutput(TypedDict, total=False):
+    hold: Required["Hold"]
+    would_run: Required["WouldRun"]
+    changed: Required[bool]
+
+
 class KnowledgeListInput(TypedDict, total=False):
     "Paginated listing of the documents of one namespace or several, for curation tools."
 
@@ -17373,6 +17654,8 @@ class KnowledgeListEntry(TypedDict, total=False):
     hidden_new_since_review: NotRequired[bool]
     hidden_reviewed_by: NotRequired[str]
     replaced_by: NotRequired[Optional["ReplacedByOut"]]
+    on_hold: NotRequired[Optional[bool]]
+    hold_ids: NotRequired[Optional[list[str]]]
 
 
 class DirectoryPrefix(TypedDict, total=False):
@@ -18656,6 +18939,9 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     channels: NotRequired[list["KnowledgeSourceChannel"]]
     backfill_days: NotRequired[Optional[int]]
     notice: NotRequired[str]
+    on_hold: NotRequired[Optional[bool]]
+    hold_ids: NotRequired[Optional[list[str]]]
+    documents_on_hold: NotRequired[Optional[int]]
 
 
 class KnowledgeSourceSync(TypedDict, total=False):
@@ -18701,6 +18987,8 @@ class KnowledgeSourceDocument(TypedDict, total=False):
     source_revision: NotRequired[str]
     ingested_at: NotRequired[str]
     document_id: NotRequired[str]
+    on_hold: NotRequired[Optional[bool]]
+    hold_ids: NotRequired[Optional[list[str]]]
 
 
 class KnowledgeSourceWorker(TypedDict, total=False):
@@ -18791,6 +19079,9 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     channels: NotRequired[list["KnowledgeSourceChannel"]]
     backfill_days: NotRequired[Optional[int]]
     notice: NotRequired[str]
+    on_hold: NotRequired[Optional[bool]]
+    hold_ids: NotRequired[Optional[list[str]]]
+    documents_on_hold: NotRequired[Optional[int]]
 
 
 class KnowledgeSourceCopyCounts(TypedDict, total=False):

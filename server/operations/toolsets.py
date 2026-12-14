@@ -43,6 +43,9 @@ _MCP_HIDDEN_OPS: frozenset[str] = frozenset(
         "knowledge.draft_decide",
         # A collection's document rules hold agents' writes: a person sets them.
         "collection.document_rules_set",
+        # A person lets held documents go: a release runs deferred deletions.
+        "knowledge.legal_hold.update",
+        "knowledge.legal_hold.release",
         # ---- Operator / admin surface ----
         # Memory housekeeping.
         "memory.dedup_list",

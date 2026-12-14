@@ -1,0 +1,251 @@
+// Legal holds in words and links: the one link to a hold, the cause words every surface
+// prints for why a document was or will be deleted, what a release or a removal lets go,
+// and the copy of a delete or move a hold refused.
+import { useCallback, useRef, useState } from "react";
+import { listLegalHolds, type LegalHold, type Placement, type WouldRun } from "../api/legalHolds";
+import { ApiError } from "./errors";
+import { useAbortableEffect, useMounted } from "./hooks";
+import type { NavOptions } from "./state";
+
+/** The link to a hold: by its namespace and id, since hold numbers restart in each
+ *  namespace. `?namespace=` stays the page's. */
+export function holdLink(hold: { hold_id: string; namespace: string }, opts: { all?: boolean } = {}): NavOptions {
+  return { query: { hold: hold.hold_id, hold_ns: hold.namespace, ...(opts.all ? { all: "1" } : {}) } };
+}
+
+// Whether a hold can be placed, per namespace, for the session: "open" and
+// "not_in_release" change only with an upgrade, so they are kept; "rolling_out" is read
+// again by the next menu that asks.
+const placements = new Map<string, Placement>();
+const placementKey = (org: string, namespace: string) => `${org}\u0000${namespace}`;
+
+/** Keep the `placement` of a `listLegalHolds` answer for the namespaces it read. */
+export function rememberPlacement(org: string, namespaces: readonly string[], placement: Placement): void {
+  for (const ns of namespaces) placements.set(placementKey(org, ns), placement);
+}
+
+/** Forget every kept placement (tests). */
+export function forgetPlacements(): void {
+  placements.clear();
+}
+
+/**
+ * Whether a namespace admin can place a hold here, and `ask`, which reads it: the
+ * session's first `listLegalHolds` answer for the namespace (the Legal holds page's, the
+ * Library's read of its held rows' holds, or one read the first time an admin opens a
+ * document or source menu). Read again by the next `ask` while "rolling_out". Null until
+ * known, for anyone else, and when the read fails, so a menu never offers what it cannot
+ * check.
+ */
+export function usePlacement(
+  scope: { org: string; namespace: string },
+  enabled: boolean,
+): { placement: Placement | null; ask: () => void } {
+  const { org, namespace } = scope;
+  const key = placementKey(org, namespace);
+  const [read, setRead] = useState<{ key: string; placement: Placement } | null>(null);
+  const asking = useRef(false);
+  const mounted = useMounted();
+  const ask = useCallback(() => {
+    if (!enabled || asking.current) return;
+    const kept = placements.get(key);
+    if (kept && kept !== "rolling_out") {
+      setRead({ key, placement: kept });
+      return;
+    }
+    asking.current = true;
+    listLegalHolds({ org, namespace }, { limit: 1 })
+      .then((r) => {
+        rememberPlacement(org, [namespace], r.placement);
+        if (mounted.current) setRead({ key, placement: r.placement });
+      })
+      .catch(() => {
+        /* unknown: the menus offer no placement */
+      })
+      .finally(() => {
+        asking.current = false;
+      });
+  }, [enabled, key, org, namespace, mounted]);
+  const placement = read?.key === key ? read.placement : (placements.get(key) ?? null);
+  return { placement: enabled ? placement : null, ask };
+}
+
+/** Whether the menus offer **Place legal hold…**: not before the placement is known, and
+ *  never on a release that places none. */
+export function canPlace(placement: Placement | null): boolean {
+  return placement === "open" || placement === "rolling_out";
+}
+
+/** A row menu's **Place legal hold…**, for a namespace admin once placement is known to be
+ *  possible; none otherwise. */
+export function placeHoldItems(
+  admin: boolean,
+  placement: Placement | null,
+  onSelect: () => void,
+): { label: string; icon: "lock"; onSelect: () => void }[] {
+  return admin && canPlace(placement) ? [{ label: "Place legal hold…", icon: "lock", onSelect }] : [];
+}
+
+/** Each held row's holds, by `<namespace>/<hold id>`: one `listLegalHolds` over the
+ *  distinct namespaces of the rows that are on hold (at most 50), read once per set. */
+export function useHoldFacts(org: string, namespaces: readonly string[]): ReadonlyMap<string, LegalHold> {
+  const wanted = [...new Set(namespaces)].sort().slice(0, 50);
+  const key = wanted.join("\u0000");
+  const [facts, setFacts] = useState<ReadonlyMap<string, LegalHold>>(new Map());
+  useAbortableEffect(
+    (signal, live) => {
+      if (!wanted.length) return;
+      // The holds of the namespace a request names: the first one carries the scope.
+      listLegalHolds({ org, namespace: wanted[0] }, { namespaces: wanted, limit: 200 }, { signal })
+        .then((r) => {
+          rememberPlacement(org, wanted, r.placement);
+          if (live()) setFacts(new Map(r.holds.map((h) => [`${h.namespace}/${h.hold_id}`, h])));
+        })
+        .catch(() => {
+          /* the badges keep their ids; only the tooltip's facts are missing */
+        });
+    },
+    [org, key],
+  );
+  return facts;
+}
+
+// The server's `hold_causes` literals and the SDK's, kept equal by
+// tests/unit/test_hold_cause_words.py, which parses these literals.
+export const CAUSE_WORDS: Record<string, string> = {
+  retention: "retention passed",
+  store_deleted: "deleted at {store}",
+  rule: "matched an exclusion rule",
+  channel_change: "channel changed",
+  optout: "opted out",
+  erasure: "erased",
+  source_retired: "source retired",
+  store_retired: "gone from {store}",
+  copy_expired: "copy expired",
+};
+export const STORE_NAMES: Record<string, string> = {
+  recording: "Zoom",
+  slack: "Slack",
+  gdrive: "Google Drive",
+  notion: "Notion",
+  linear: "Linear",
+};
+export const CAUSE_BY: Record<string, string> = {
+  retention: "by the source's retention",
+  store_deleted: "after deletion at {store}",
+  rule: "by an exclusion rule",
+  channel_change: "after a Slack channel change",
+  optout: "by the opt-out reaction",
+  erasure: "by an erasure",
+};
+/** The causes whose released documents stay restorable for 89 days. */
+export const RESTORE_WINDOW_CAUSES: readonly string[] = ["source_retired", "store_retired"];
+
+const store = (kind: string) => STORE_NAMES[kind] ?? "the source";
+
+/** The words for `cause`: an unknown cause reads as itself. */
+export function causeWords(cause: string, kind = ""): string {
+  return (CAUSE_WORDS[cause] ?? cause).replace("{store}", store(kind));
+}
+
+/** What follows "deleted for good": an unknown cause reads "for privacy". */
+export function causeBy(cause: string, kind = ""): string {
+  return (CAUSE_BY[cause] ?? "for privacy").replace("{store}", store(kind));
+}
+
+const plural = (n: number, noun: string) => `${n.toLocaleString()} ${noun}${n === 1 ? "" : "s"}`;
+
+/** Nothing waits on the change: it needs no confirmation. */
+export function nothingRuns(w: WouldRun): boolean {
+  return Object.keys(w.deferred_deletions ?? {}).length === 0 && (w.erasures ?? []).length === 0;
+}
+
+/** "H-9 still preserves 2 of them" (several: "H-9 still preserves 2 and H-12 1"); '' with
+ *  no other hold. */
+function keptClause(w: WouldRun): string {
+  const kept = w.let_go_kept ?? [];
+  if (!kept.length) return "";
+  const [first, ...rest] = kept;
+  const more = rest.map((k) => ` and ${k.hold_id} ${k.documents.toLocaleString()}`).join("");
+  return `; ${first.hold_id} still preserves ${first.documents.toLocaleString()}${rest.length ? more : " of them"}`;
+}
+
+/** The first sentence of a release or a removal: what it stops preserving. */
+export function letGoSentence(w: WouldRun, holdId: string): string {
+  return `Its ${plural(w.documents_let_go ?? 0, "document")} are no longer preserved by ${holdId}${keptClause(w)}.`;
+}
+
+/** What a change lets run, one sentence each; with nothing waiting, the one sentence that
+ *  says so. */
+export function runSentences(w: WouldRun, removal: boolean): string[] {
+  if (nothingRuns(w)) {
+    return [
+      removal
+        ? "Nothing waits on them; they can be deleted and moved again."
+        : "Nothing waits on it; its documents can be deleted and moved again.",
+    ];
+  }
+  const out: string[] = [];
+  const counts = w.deferred_deletions ?? {};
+  const total = Object.values(counts).reduce((a, b) => a + b, 0);
+  if (total) {
+    const causes = Object.entries(counts)
+      .map(([cause, n]) => `${causeWords(cause)}: ${n.toLocaleString()}`)
+      .join("; ");
+    out.push(`${plural(total, "document")} wait to be deleted (${causes}).`);
+    const restorable = RESTORE_WINDOW_CAUSES.reduce((a, c) => a + (counts[c] ?? 0), 0);
+    if (restorable)
+      out.push(
+        `${restorable.toLocaleString()} of them can be restored for 89 days; the other ${(total - restorable).toLocaleString()} are deleted for good.`,
+      );
+  }
+  const still = (w.still_held ?? []).reduce((a, s) => a + s.documents, 0);
+  if (still)
+    out.push(`${still.toLocaleString()} more stay under ${(w.still_held ?? []).map((s) => s.hold_id).join(", ")}.`);
+  if (w.decisions_deleted || w.decisions_retired || w.decisions_kept) {
+    out.push(
+      `Of the decisions mined only from them, ${w.decisions_deleted} will be deleted, ${w.decisions_retired} retired (a restore within 14 days brings those back) and ${w.decisions_kept} kept${w.truncated ? " (counted over the first 1,000 documents)" : ""}.`,
+    );
+  }
+  for (const e of w.erasures ?? []) {
+    out.push(`Release also finishes erasure ${e.reference || e.erasure_id} for ${plural(e.documents, "document")}.`);
+  }
+  out.push("This takes effect at once; the deletions start within 15 minutes and can't be undone.");
+  return out;
+}
+
+export type HoldAction = "delete" | "move" | "edit";
+
+/** What the page says of a call a legal hold refused, or that could not check the holds;
+ *  null for any other failure. */
+export interface HoldRefusal {
+  text: string;
+  /** The lowest hold the refusal names, for **Open the hold** (admins only). */
+  holdId: string | null;
+  /** Every held address of the call. */
+  held: string[];
+}
+
+const DONE: Record<HoldAction, string> = { delete: "deleted", move: "moved", edit: "saved" };
+
+export function holdErrorCopy(err: unknown, action: HoldAction, total = 1): HoldRefusal | null {
+  if (!(err instanceof ApiError)) return null;
+  if (err.code === "HOLDS_UNREADABLE") {
+    return {
+      text: `Loom couldn't check legal holds, so nothing was ${DONE[action]}. Try again in a minute.`,
+      holdId: null,
+      held: [],
+    };
+  }
+  if (err.code !== "LEGAL_HOLD") return null;
+  const ids = Array.isArray(err.detail.hold_ids) ? err.detail.hold_ids.map(String) : [];
+  const held = Array.isArray(err.detail.held) ? err.detail.held.map(String) : [];
+  const count = typeof err.detail.held_count === "number" ? err.detail.held_count : held.length;
+  if (total <= 1) return { text: err.serverMessage, holdId: ids[0] ?? null, held };
+  const verb = action === "move" ? "moved" : "deleted";
+  const all = count >= total;
+  const lead = all
+    ? `All ${plural(total, "document")} are preserved by a namespace admin`
+    : `Nothing was ${verb}: ${count.toLocaleString()} of ${total.toLocaleString()} documents ${count === 1 ? "is" : "are"} preserved by a namespace admin`;
+  return { text: `${lead}${ids.length ? ` (${ids.join(", ")})` : ""}.`, holdId: ids[0] ?? null, held };
+}

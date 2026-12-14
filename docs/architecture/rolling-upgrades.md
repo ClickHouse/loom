@@ -5720,6 +5720,22 @@ full stop covers it.
      checks the answer of a run with no live-state row; the mixed-version gate does not
      check this rule.
 
+295. **Legal holds** (`loom.legal_holds`, migration `244_legal_holds.sql`): N reads,
+     changes and releases holds and places none. `knowledge.legal_hold.place`, and
+     `knowledge.legal_hold.update` with `add_targets`, answer 409 `PRECONDITION_FAILED`
+     `detail.reason` `holds_not_in_release` (a dry run is answered), and
+     `knowledge.legal_hold.list` answers `placement` `not_in_release`. `update` without
+     `add_targets` and `release` answer 503 `OVERLOADED` until every server is at
+     `LEGAL_HOLDS_MIGRATION` (`machines.fleet_at`). N-1 never reads the table and has no
+     hold ops; with no hold placed, its deletes lose nothing. N's erasure step
+     `legal_holds.release_erased` has no N-1 counterpart, and a namespace with no hold
+     needs none. A rollback below the migration leaves rows nothing reads and held
+     documents deletable, so release holds before rolling back. The numbers rule: the file takes
+     the number one above the highest on `origin/main` when it merges, never a lower
+     unused one, since a lower number would read as reached on an N-1 replica whose
+     build carries a higher migration merged earlier. `tests/unit/test_legal_hold_ops.py`
+     checks the gates; the mixed-version gate does not check this rule.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

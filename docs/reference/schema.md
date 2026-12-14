@@ -288,6 +288,7 @@ the `loom` tables each view reads, and, for each materialized view, its target, 
 | `knowledge_uploads` | `MergeTree` | `(org, namespace, upload_id)` |  | `toDateTime(expires_at) + toIntervalDay(7)` |  |
 | `learnings_queue` | `ReplacingMergeTree(version)` | `(org, namespace, candidate_id)` | `toYYYYMM(proposed_at)` |  |  |
 | `learnings_supporters` | `MergeTree` | `(org, namespace, candidate_id, user_id, session_id)` |  |  |  |
+| `legal_holds` | `ReplacingMergeTree(version)` | `(org, namespace, hold_no)` |  |  |  |
 | `llm_response_cache` | `ReplacingMergeTree(created_at)` | `(model, key)` |  | `created_at + toIntervalDay(7)` |  |
 | `machine_identities` | `ReplacingMergeTree(version)` | `name` |  |  |  |
 | `memory` | `ReplacingMergeTree(version)` | `(org, namespace, agent, user_id, session_id, memory_key)` | `toYYYYMM(created_at)` |  | 11 skip index (bloom_filter, minmax, ngrambf_v1, set) |

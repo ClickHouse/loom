@@ -1856,6 +1856,51 @@ class KnowledgeOps:
             await self._agent.call("knowledge.inspect", body, **options),
         )
 
+    async def legal_hold_get(
+        self, body: _ops.KnowledgeLegalHoldGetBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeLegalHoldGetOutput:
+        """`knowledge.legal_hold.get`."""
+        return cast(
+            "_ops.KnowledgeLegalHoldGetOutput",
+            await self._agent.call("knowledge.legal_hold.get", body, **options),
+        )
+
+    async def legal_hold_list(
+        self, body: _ops.KnowledgeLegalHoldListBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeLegalHoldListOutput:
+        """`knowledge.legal_hold.list`."""
+        return cast(
+            "_ops.KnowledgeLegalHoldListOutput",
+            await self._agent.call("knowledge.legal_hold.list", body, **options),
+        )
+
+    async def legal_hold_place(
+        self, body: _ops.KnowledgeLegalHoldPlaceBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeLegalHoldPlaceOutput:
+        """`knowledge.legal_hold.place`."""
+        return cast(
+            "_ops.KnowledgeLegalHoldPlaceOutput",
+            await self._agent.call("knowledge.legal_hold.place", body, **options),
+        )
+
+    async def legal_hold_release(
+        self, body: _ops.KnowledgeLegalHoldReleaseBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeLegalHoldReleaseOutput:
+        """`knowledge.legal_hold.release`."""
+        return cast(
+            "_ops.KnowledgeLegalHoldReleaseOutput",
+            await self._agent.call("knowledge.legal_hold.release", body, **options),
+        )
+
+    async def legal_hold_update(
+        self, body: _ops.KnowledgeLegalHoldUpdateBody | None = None, /, **options: Any
+    ) -> _ops.KnowledgeLegalHoldUpdateOutput:
+        """`knowledge.legal_hold.update`."""
+        return cast(
+            "_ops.KnowledgeLegalHoldUpdateOutput",
+            await self._agent.call("knowledge.legal_hold.update", body, **options),
+        )
+
     async def list(
         self, body: _ops.KnowledgeListBody | None = None, /, **options: Any
     ) -> _ops.KnowledgeListOutput:

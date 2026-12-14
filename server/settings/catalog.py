@@ -7514,6 +7514,12 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # tables' cleanup), its original copied inside ClickHouse or read and stored again. 50
     # documents took 3.7-3.9 s on a development ClickHouse.
     "knowledge.move": 8000,
+    # Each answers a hold's coverage: a few reads of the namespace's documents.
+    "knowledge.legal_hold.place": 3000,
+    "knowledge.legal_hold.update": 3000,
+    "knowledge.legal_hold.release": 3000,
+    "knowledge.legal_hold.list": 1500,
+    "knowledge.legal_hold.get": 2000,
     # The reads and writes in server/knowledge/app/restore.py: the document's rows by (org,
     # namespace, source_uri) (the chunk and supersession reads range over the namespace's key
     # prefix), the erasure ledger twice (every namespace list of the org's last 90 days is

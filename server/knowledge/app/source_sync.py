@@ -129,6 +129,8 @@ from server.core import leases, org_quota, org_registry
 from server.core.ch import sequential_reads
 from server.core.errors import (
     ChecksRequiredError,
+    HoldsUnreadableError,
+    LegalHoldError,
     OverloadedError,
     QuotaExceededError,
     ValidationError,
@@ -136,12 +138,20 @@ from server.core.errors import (
 from server.core.hashing import sha256_text
 from server.core.pg_lease import PublicationPending
 from server.knowledge.api.models_knowledge import KnowledgeDeleteInput, KnowledgeUpsertInput
-from server.knowledge.app import extractors, private_sync, source_retag, suite_checks, writes
+from server.knowledge.app import (
+    extractors,
+    legal_holds,
+    private_sync,
+    source_retag,
+    suite_checks,
+    writes,
+)
 from server.knowledge.app import source_gdrive_items as gdrive_items
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.in_flight import InFlight
 from server.knowledge.domain import access_list, convert, hidden_text, source_fields, transcripts
 from server.knowledge.domain.document_gate import SATISFIED, held_record
+from server.knowledge.domain.legal_holds import HeldSet, HoldsUnreadable, source_names_of
 from server.knowledge.domain.mcp_worker_source import HINTED_AT, worker_copied
 from server.knowledge.domain.source_exclusions import UNREADABLE as EXCLUSIONS_UNREADABLE
 from server.knowledge.domain.source_exclusions import ExclusionsUnreadable
@@ -1275,11 +1285,15 @@ async def retire_absent(
     item's id to its address. An item missing from the listing is looked up first
     with `gone(id)`: a listing paged while items changed can miss one, so only an
     item the store reports gone counts. `gone` answers False when the lookup fails
-    (nothing is retired) and None when the turn must stop (it records why)."""
+    (nothing is retired) and None when the turn must stop (it records why). A document
+    under legal hold is kept, and looked up for nothing; unread holds retire nothing."""
+    held = await _held_or_none(src)
+    if held is None:
+        return
     docs = await store.source_revisions(src.org, *home(src), searchable_only=False)
     for doc in docs:
         address = listed.get(doc["file_id"])
-        if address == doc["source_uri"]:
+        if address == doc["source_uri"] or held.covers(src.name, doc["source_uri"]):
             continue
         if bound := run.cut_by():
             turn.mark(TurnMark.PASS_BOUND, bound=bound)
@@ -1965,6 +1979,16 @@ async def write_document(
     return True
 
 
+async def _held_or_none(src: KnowledgeSource) -> HeldSet | None:
+    """What legal holds cover where the source's documents live; None when the holds
+    cannot be read, which retires nothing."""
+    try:
+        return await legal_holds.held_set(src.org, home(src)[0])
+    except HoldsUnreadable as e:
+        log.warning("source %s: legal holds unread, nothing retired: %s", src.source_id, e)
+        return None
+
+
 async def retire(src: KnowledgeSource, uri: str) -> bool:
     """Retire one of the source's documents, with the audit row the transport would
     have written for `knowledge.delete` (none in a mirror: the audit log outlives an
@@ -1983,6 +2007,8 @@ async def retire(src: KnowledgeSource, uri: str) -> bool:
         deleted = out.deleted
     except PublicationPending:  # the delete is committed; the worker publishes it
         deleted = True
+    except (LegalHoldError, HoldsUnreadableError):  # kept while a legal hold covers it
+        return False
     if deleted and served(src):
         await audit.emit(
             "knowledge.delete",
@@ -2170,13 +2196,19 @@ async def _retire_all(src: KnowledgeSource, run: Pass, result: PassResult) -> No
         latest = await store.latest_source(src.org, src.namespace, src.name)
     if latest is not None and latest.source_id == src.source_id and is_worker_source(latest):
         return
+    held = await _held_or_none(src)
+    if held is None:
+        return
     docs = await store.source_documents(src.org, *home(src))
     for doc in docs:
+        uri = str(doc["source_uri"])
+        if not held.empty() and held.covers(source_names_of(doc["tags"]), uri):
+            continue  # kept: the source stays pending_delete while a hold keeps a document
         if bound := run.cut_by():
             result.cut_on(bound)
             return
         run.left -= 1
-        if await retire(src, str(doc["source_uri"])):
+        if await retire(src, uri):
             result.retired += 1
     with sequential_reads():
         if await store.count_documents(src.org, *home(src)):

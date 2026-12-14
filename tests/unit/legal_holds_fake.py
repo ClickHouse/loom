@@ -1,0 +1,338 @@
+"""An in-memory loom.legal_holds and loom.documents for the legal-hold unit tests.
+
+`HoldsWorld` stands in for every statement of `server.knowledge.store.legal_holds` the
+app calls, the source list, the holds lease, the namespace's directory row, the fleet
+check and the writing principal. Coverage is computed in Python from the documents'
+head tags, as the SQL computes it from `loom.documents FINAL`.
+"""
+
+from __future__ import annotations
+
+from collections.abc import AsyncIterator, Sequence
+from contextlib import asynccontextmanager
+from dataclasses import dataclass, field
+from datetime import UTC, datetime
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+from server.auth import authz, machines
+from server.core import leases
+from server.knowledge.app import legal_holds
+from server.knowledge.domain.legal_holds import source_names_of
+from server.knowledge.store import legal_holds as store
+from server.knowledge.store import sources as sources_store
+
+ORG, NS = "acme", "legal"
+ADMIN = "human:ana@acme.com"
+PLACED = datetime(2026, 12, 3, 9, 30, tzinfo=UTC).replace(tzinfo=None)
+
+
+@dataclass
+class Doc:
+    tags: list[str]
+    title: str = ""
+    deleted: bool = False
+
+
+@dataclass
+class HoldsWorld:
+    rows: list[dict[str, Any]] = field(default_factory=list)  # every version written
+    docs: dict[tuple[str, str], dict[str, Doc]] = field(default_factory=dict)
+    sources: dict[tuple[str, str], list[SimpleNamespace]] = field(default_factory=dict)
+    retention: dict[tuple[str, str], int] = field(default_factory=dict)
+    writes: list[dict[str, Any]] = field(default_factory=list)
+    leases_taken: list[str] = field(default_factory=list)
+    directory_rows: list[tuple[str, str]] = field(default_factory=list)
+    lease_busy: bool = False
+    fleet: bool = True
+    fleet_reads: list[int] = field(default_factory=list)  # the migration each read asked for
+    admin: bool = True
+    unreadable: bool = False
+    hidden: set[str] = field(default_factory=set)  # what the org-wide view may not read
+    pages: list[tuple[Any, Any]] = field(default_factory=list)  # rows_page calls
+
+    # ---- seeding ----
+
+    def doc(self, uri: str, *sources: str, title: str = "", ns: str = NS, **kw: Any) -> None:
+        tags = [f"source:{s}" for s in sources]
+        self.docs.setdefault((ORG, ns), {})[uri] = Doc(tags, title, **kw)
+
+    def source(
+        self, name: str, *, ns: str = NS, mode: str = "shared", access: str = "namespace"
+    ) -> None:
+        self.sources.setdefault((ORG, ns), []).append(
+            SimpleNamespace(
+                org=ORG,
+                namespace=ns,
+                name=name,
+                source_id=f"id-{name}",
+                credential_mode=mode,
+                access=access,
+                worker_subject="",
+                worker_history=None,
+                kind="slack" if mode != "worker" else "mcp",
+            )
+        )
+
+    def seed(
+        self,
+        no: int,
+        *targets: tuple[str, str],
+        ns: str = NS,
+        state: str = "active",
+        reason: str = "Matter 2026-14",
+        erased_at: datetime | None = None,
+        version: int = 1,
+    ) -> None:
+        self.rows.append(
+            {
+                "org": ORG,
+                "namespace": ns,
+                "hold_no": no,
+                "agent": "-",
+                "user_id": "-",
+                "session_id": "-",
+                "state": state,
+                "reason": reason,
+                "targets": [(k, v, f"id-{v}" if k == "source" else "") for k, v in targets],
+                "placed_by": ADMIN,
+                "placed_at": PLACED,
+                "updated_by": ADMIN,
+                "updated_at": PLACED,
+                "released_by": "",
+                "released_at": None,
+                "erased_at": erased_at,
+                "version": version,
+            }
+        )
+
+    # ---- reads as FINAL answers them ----
+
+    def heads(self, ns: str = NS) -> dict[int, dict[str, Any]]:
+        out: dict[int, dict[str, Any]] = {}
+        for r in self.rows:
+            if r["org"] == ORG and r["namespace"] == ns:
+                if r["hold_no"] not in out or r["version"] >= out[r["hold_no"]]["version"]:
+                    out[r["hold_no"]] = r
+        return out
+
+    def head(self, no: int, ns: str = NS) -> dict[str, Any]:
+        return self.heads(ns)[no]
+
+    def _covered_by(self, row: dict[str, Any], ns: str, keys: set[str] | None = None) -> set[str]:
+        """The addresses `row`'s targets (or those of `keys`) cover."""
+        out: set[str] = set()
+        for kind, value, _ in row["targets"]:
+            if keys is not None and f"{kind}:{value}" not in keys:
+                continue
+            for uri, d in self.docs.get((ORG, ns), {}).items():
+                if (kind == "source" and value in source_names_of(d.tags)) or (
+                    kind == "document" and uri == value
+                ):
+                    out.add(uri)
+        return out
+
+    # ---- the store ----
+
+    def _check(self) -> None:
+        if self.unreadable:
+            raise ConnectionError("clickhouse is down")
+
+    async def active_rows(self, org: str, ns: str) -> list[dict[str, Any]]:
+        self._check()
+        return [dict(r) for r in self.heads(ns).values() if r["state"] == "active"]
+
+    async def active_count(self, org: str, ns: str) -> int:
+        return len(await self.active_rows(org, ns))
+
+    async def active_namespaces(self, org: str, namespaces: Sequence[str] | None) -> set[str]:
+        self._check()
+        names = {r["namespace"] for r in self.rows}
+        return {n for n in names if any(r["state"] == "active" for r in self.heads(n).values())} & (
+            set(namespaces) if namespaces is not None else names
+        )
+
+    async def row(self, org: str, ns: str, no: int) -> dict[str, Any] | None:
+        self._check()
+        got = self.heads(ns).get(no)
+        return dict(got) if got else None
+
+    async def last_number(self, org: str, ns: str) -> int:
+        return max((r["hold_no"] for r in self.rows if r["namespace"] == ns), default=0)
+
+    async def write(self, row: dict[str, Any]) -> None:
+        self.rows.append(dict(row))
+        self.writes.append(dict(row))
+
+    async def marked_candidates(self, org: str, ns: str, cut: datetime) -> list[dict[str, Any]]:
+        return [
+            dict(r)
+            for r in self.heads(ns).values()
+            if r["state"] == "active" and r["erased_at"] is None and r["placed_at"] <= cut
+        ]
+
+    async def source_tags_of(self, org: str, ns: str, uris: list[str]) -> dict[str, Any]:
+        self._check()
+        docs = self.docs.get((ORG, ns), {})
+        return {u: (source_names_of(docs[u].tags), docs[u].title) for u in uris if u in docs}
+
+    async def source_combos(self, org: str, ns: str, names: list[str]) -> dict[frozenset[str], int]:
+        out: dict[frozenset[str], int] = {}
+        for d in self.docs.get((ORG, ns), {}).values():
+            combo = frozenset(source_names_of(d.tags) & set(names))
+            if combo:
+                out[combo] = out.get(combo, 0) + 1
+        return out
+
+    async def let_go(
+        self, org: str, ns: str, no: int, gone: list[str]
+    ) -> tuple[int, dict[int, int]]:
+        from server.knowledge.domain.legal_holds import Target, target_key
+
+        row = self.head(no, ns)
+        keys = {f"{k}:{v}" for k, v, _ in row["targets"] if target_key(Target(k, v)) in gone}
+        kept = {f"{k}:{v}" for k, v, _ in row["targets"]} - keys
+        released = self._covered_by(row, ns, keys) - self._covered_by(row, ns, kept)
+        others: dict[int, int] = {}
+        for other_no, other in self.heads(ns).items():
+            if other_no != no and other["state"] == "active":
+                n = len(released & self._covered_by(other, ns))
+                if n:
+                    others[other_no] = n
+        return len(released), others
+
+    async def documents_page(
+        self, org: str, ns: str, no: int, *, after: str, limit: int
+    ) -> list[dict[str, Any]]:
+        covered = sorted(u for u in self._covered_by(self.head(no, ns), ns) if u > after)
+        docs = self.docs[(ORG, ns)]
+        return [
+            {
+                "source_uri": u,
+                "title": docs[u].title,
+                "tags": docs[u].tags,
+                "superseded_at": None,
+                "item_time": None,
+            }
+            for u in covered[:limit]
+        ]
+
+    async def namespace_retention_days(self, org: str, ns: str) -> int:
+        return self.retention.get((org, ns), 0)
+
+    async def rows_page(
+        self,
+        org: str,
+        namespaces: list[str] | None,
+        *,
+        include_released: bool,
+        after: tuple[str, int] | None,
+        limit: int,
+        visible: Any = None,
+    ) -> list[dict[str, Any]]:
+        if namespaces is None and visible is None:
+            raise ValueError("an org-wide read needs the visible scope")
+        self._check()
+        self.pages.append((namespaces, visible))
+        a_ns, a_no = after or ("", 4294967295)
+        out = []
+        for ns in sorted({r["namespace"] for r in self.rows}):
+            if (namespaces and ns not in namespaces) or (namespaces is None and ns in self.hidden):
+                continue
+            for no, r in sorted(self.heads(ns).items(), reverse=True):
+                if (include_released or r["state"] == "active") and (
+                    ns > a_ns or (ns == a_ns and no < a_no)
+                ):
+                    out.append(dict(r))
+        return out[: limit + 1]
+
+    async def document_rows(self, org: str, namespaces: list[str]) -> dict[str, int]:
+        return {ns: len(self.docs.get((ORG, ns), {})) for ns in namespaces}
+
+    async def page_source_combos(
+        self, org: str, holds: Sequence[tuple[str, int]]
+    ) -> dict[str, dict[frozenset[str], int]]:
+        out: dict[str, dict[frozenset[str], int]] = {}
+        for ns in {n for n, _ in holds}:
+            names = [
+                v
+                for n, no in holds
+                if n == ns
+                for k, v, _ in self.head(no, ns)["targets"]
+                if k == "source"
+            ]
+            if combos := await self.source_combos(org, ns, names):
+                out[ns] = combos
+        return out
+
+    async def page_document_presence(
+        self, org: str, holds: Sequence[tuple[str, int]]
+    ) -> dict[tuple[str, str], tuple[frozenset[str], str]]:
+        out = {}
+        for ns, no in holds:
+            uris = [v for k, v, _ in self.head(no, ns)["targets"] if k == "document"]
+            for uri, got in (await self.source_tags_of(org, ns, uris)).items():
+                out[(ns, uri)] = got
+        return out
+
+    async def active_sources_in(self, org: str, namespaces: list[str]) -> list[SimpleNamespace]:
+        return [s for ns in namespaces for s in self.sources.get((org, ns), [])]
+
+    async def list_sources(self, org: str, ns: str) -> list[SimpleNamespace]:
+        return list(self.sources.get((org, ns), []))
+
+    # ---- the locks and the principal ----
+
+    @asynccontextmanager
+    async def cluster_lease(self, name: str, *, ttl_s: float, **_: Any) -> AsyncIterator[None]:
+        if self.lease_busy:
+            raise leases.LeaseBusy(name)
+        self.leases_taken.append(name)
+        yield
+
+    @asynccontextmanager
+    async def account_change(self, org: str, ns: str, **_: Any) -> AsyncIterator[None]:
+        self.directory_rows.append((org, ns))
+        yield
+
+    async def fleet_at(self, ch: Any, migration: int) -> bool:
+        self.fleet_reads.append(migration)
+        return self.fleet
+
+    async def row_reach(self, org: str, ns: str, role: Any = None) -> bool:
+        return self.admin
+
+
+@pytest.fixture
+def world(monkeypatch: pytest.MonkeyPatch) -> HoldsWorld:
+    w = HoldsWorld()
+    for name in (
+        "active_rows",
+        "active_count",
+        "active_namespaces",
+        "row",
+        "last_number",
+        "write",
+        "marked_candidates",
+        "source_tags_of",
+        "source_combos",
+        "let_go",
+        "documents_page",
+        "namespace_retention_days",
+        "rows_page",
+        "document_rows",
+        "page_source_combos",
+        "page_document_presence",
+    ):
+        monkeypatch.setattr(store, name, getattr(w, name))
+    monkeypatch.setattr(sources_store, "list_sources", w.list_sources)
+    monkeypatch.setattr(sources_store, "active_sources_in", w.active_sources_in)
+    monkeypatch.setattr(leases, "cluster_lease", w.cluster_lease)
+    monkeypatch.setattr(legal_holds, "account_change", w.account_change)
+    monkeypatch.setattr(machines, "fleet_at", w.fleet_at)
+    monkeypatch.setattr(legal_holds.ch, "get_client", lambda: object())
+    monkeypatch.setattr(authz, "row_reach", w.row_reach)
+    monkeypatch.setattr(legal_holds, "writer_actor", lambda fallback="": ADMIN)
+    return w

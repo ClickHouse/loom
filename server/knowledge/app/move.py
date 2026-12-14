@@ -19,7 +19,7 @@ from server.auth.gateway import personal_namespace
 from server.core import org_quota
 from server.core.ch import own_write_reads
 from server.core.datetimes import naive_utc_now, naive_utc_now_ms
-from server.core.errors import ValidationError
+from server.core.errors import HoldsUnreadableError, LegalHoldError, ValidationError
 from server.core.hashing import sha256_document_text
 from server.core.leases import LeaseUnavailable
 from server.core.logging_config import request_id_var
@@ -43,6 +43,7 @@ from server.knowledge.app import (
     document_gate,
     document_rules,
     ingest_jobs,
+    legal_holds,
     link_effects,
     protection,
     source_claims,
@@ -122,6 +123,8 @@ async def handle_knowledge_move(input: KnowledgeMoveInput) -> KnowledgeMoveOutpu
         raise ValidationError("to_namespace is the namespace the documents are in")
     if not await row_in_scope(input.org, to, Role.WRITER):
         return KnowledgeMoveOutput(found=False)
+    # One held document refuses the call, and nothing moves.
+    await legal_holds.assert_not_held(input.org, input.namespace, input.source_uris, verb="move")
     # The transport registers the request's namespace; the one written to is this call's,
     # under the transport's own rule (`should_autoregister`).
     from server.knowledge.api.ops_knowledge import knowledge_move
@@ -567,7 +570,9 @@ async def _delete_and_record(
     went (`arrival`) and of its tombstone, once the move stands."""
     try:
         deleted = await _delete_source(doc)
-    except (HeadMoved, DocumentErased):  # refused under the Postgres authority: not deleted
+    # Refused under the Postgres authority, or a legal hold placed since the call's check
+    # (the store refuses its tombstone): not deleted, and its copy is taken back.
+    except (HeadMoved, DocumentErased, LegalHoldError, HoldsUnreadableError):
         if copy is not None:
             await _remove_copy(copy)
         raise

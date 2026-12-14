@@ -39,7 +39,7 @@ from server.erasure.store import steps_living_documents as living_steps
 from server.erasure.store import steps_memory as memory_steps
 from server.erasure.store import steps_pg as pg_steps
 from server.erasure.store import steps_principals as principal_steps
-from server.erasure.store.mutations import current_saga, namespaces_of, recorded
+from server.erasure.store.mutations import current_saga, namespaces_of, recorded, recorded_at
 from server.knowledge.app import mirrors as knowledge_mirrors
 from server.knowledge.app.mcp_worker_credentials import REVOKE_WAIT_S, revoke_for_namespaces
 from server.knowledge.app.sources import retire_sources_of
@@ -236,6 +236,19 @@ async def _step_delete_document_drafts_by_user(org: str, user_id: str) -> int:
 async def _step_delete_document_drafts_by_ns(org: str, namespace: _NS) -> int:
     """The namespace's document drafts."""
     return await living_steps.delete_drafts_by_namespace(org, namespace)
+
+
+async def _step_release_erased(org: str, namespace: _NS) -> int:
+    """The namespace's legal holds placed by the second the erasure was recorded in:
+    active ones marked `erased_at` (they keep enforcing, and a release writes them
+    scrubbed), released ones scrubbed to their numbers. A hold placed later is neither."""
+    from server.knowledge.app import legal_holds
+
+    cut = recorded_at()
+    marked = await legal_holds.mark_erased(org, namespaces_of(namespace), placed_before=cut)
+    return marked + await ledger_steps.scrub_released_holds_by_namespace(
+        org, namespace, placed_before=cut
+    )
 
 
 async def _step_delete_documents_by_ns(org: str, namespace: _NS) -> int:
@@ -887,6 +900,7 @@ NAMESPACE_STEPS: tuple[NamespaceStep, ...] = (
     ("documents.tombstone", _step_delete_documents_by_ns),
     ("document_drafts.delete", _step_delete_document_drafts_by_ns),
     ("living_documents.delete", _step_delete_living_documents_by_ns),
+    ("legal_holds.release_erased", _step_release_erased),
     *_LATE_STEPS_NS,
     # After every step that removes memory content: the pre-copy's next pass copies the
     # namespace again from what they left.

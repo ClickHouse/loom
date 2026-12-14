@@ -4430,6 +4430,27 @@ document that moved the first time answers `not_found`. Under the Postgres autho
 the two writes is its own commit. The ordering and what a cut-off move leaves are in
 [failure and recovery](../architecture/failure-and-recovery.md#knowledge-move).
 
+### Documents under legal hold
+
+A namespace admin can keep documents from being deleted or moved while a matter is open
+([legal holds](./memory/retention-and-erasure.md#legal-holds)). While a hold covers a
+document:
+
+- `knowledge.delete`, `knowledge.bulk_delete`, `knowledge.move` and
+  `knowledge.source.exclude` answer 423 `LEGAL_HOLD`. A bulk delete or a move with any
+  held document writes nothing, and `detail.held` names every held address of the call,
+  so the caller can leave them out and send the rest again.
+- `knowledge.add`, `knowledge.upsert`, `knowledge.bulk_add` and
+  `knowledge.update_metadata` answer 423 when they would drop the document's
+  `source:<name>` tag, which the hold covers it by. Keep the tag in the write.
+- A sync leaves a held document that is gone from its source as it is, and a removed
+  source's retirement skips held documents.
+- An interrupted `knowledge.restore` of a held document stays restored.
+
+When the holds can't be read, these calls answer 503 `HOLDS_UNREADABLE` and change
+nothing. A namespace admin's refusal names the holds; anyone else's says a namespace admin
+preserves the document.
+
 ## Collection document counts
 
 The Library's collection tree shows how many live documents each collection holds

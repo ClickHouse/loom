@@ -464,7 +464,7 @@ Raised in `server/knowledge/app/dedup.py`.
 
 #### `CONFIRM_REQUIRED`
 
-Raised in `server/code/app/repo_admin.py`, `server/knowledge/app/sources.py`, `server/tracker/app/sources.py`.
+Raised in `server/code/app/repo_admin.py`, `server/knowledge/app/legal_holds.py`, `server/knowledge/app/sources.py`, `server/tracker/app/sources.py`.
 
 #### `CONFIRM_SUBJECT_MISMATCH`
 
@@ -638,6 +638,10 @@ Raised in `server/transport/http.py`.
 
 Raised in `server/memory/app/promote.py`.
 
+#### `HOLDS_UNREADABLE`
+
+HTTP 503, raised as `server.core.errors.HoldsUnreadableError`. 503 — the namespace's legal holds could not be read, so every document of it is held: nothing was changed. Category `dependency`, retryable: yes for an idempotent op, no for another op once it ran unless the error says the call stored nothing.
+
 #### `HOST_REFUSED`
 
 Raised in `server/tracker/app/sources.py`.
@@ -701,6 +705,10 @@ Raised in `server/memory/app/write.py`.
 #### `KNOWN_AS_OF_IN_FUTURE`
 
 HTTP 422, raised as `server.core.errors.KnownAsOfInFutureError`. 422 — a read of the past names a record time later than now by more than the clock tolerance; the message names the field. Category `input`, retryable: no.
+
+#### `LEGAL_HOLD`
+
+HTTP 423, raised as `server.core.errors.LegalHoldError`. 423 — a legal hold preserves a document the call would delete, move or strip of its source:* tags (knowledge.delete, knowledge.bulk_delete, knowledge.move, knowledge.source.exclude… Category `input`, retryable: no.
 
 #### `LOCKED`
 

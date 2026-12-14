@@ -159,6 +159,8 @@ export const ADMIN_GROUPS: NavGroup[] = [
       // Policies: history rules over what an agent may do next — forbid /
       // require an action based on the caller's own recent trace.
       { id: "admin:policies", label: "Policies", icon: "secure", scope: "namespace" },
+      // Legal holds: the documents a namespace admin preserves for a matter.
+      { id: "admin:legal_holds", label: "Legal holds", icon: "lock", scope: "namespace" },
       // Regression suites: the cases a change to the namespace's memory keys and document
       // addresses must not break. The entry opens the picked namespace's suites, and
       // `adminItems` lists it for a memory namespace alone. A shared collection's suites

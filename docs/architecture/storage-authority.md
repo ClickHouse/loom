@@ -2056,7 +2056,9 @@ chunk versions), its own copy of the row, a lease and its token
 
 Every document write reaches Postgres through one funnel,
 `documents.insert_one` / `insert_many` (`server/knowledge/store/documents.py`), which
-takes the version its writer read (`over`, 0 for none):
+takes the version its writer read (`over`, 0 for none). It first refuses a tombstone of a
+document a [legal hold](legal-holds.md#three-layers) covers, reading the holds from
+ClickHouse under either authority; then:
 
 1. The writer refuses a row whose source URI or writer's id holds text Postgres cannot
    store (422 `VALIDATION_FAILED`; other text is kept exactly, in base64 inside the

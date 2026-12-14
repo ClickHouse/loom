@@ -39,6 +39,7 @@ class _TraceCH:
         # (step, table): a step's INSERT ... SELECT rewrite makes its rows stop matching.
         self.rewritten: set[tuple[str, str]] = set()
         self.executed: list[str] = []  # every statement sent to execute, in order
+        self.inserted: list[str] = []  # the table of each row insert, in order
 
     async def query_one(self, sql: str, params: Any = None, **kw: Any) -> Any:
         if "system.tables" in sql:
@@ -64,6 +65,21 @@ class _TraceCH:
             if "is_done = 0" in sql:
                 return []
             return [{"mutation_id": "m", "is_done": 1, "parts_to_do": 0, "latest_fail_reason": ""}]
+        if "FROM loom.legal_holds" in sql:
+            # One released hold to scrub; an active one to mark is left to the step's own
+            # tests (test_legal_hold_erasure), as its row is a whole hold.
+            if "state = 'active'" in sql:
+                return []
+            return [
+                {
+                    "namespace": "a",
+                    "hold_no": 1,
+                    "placed_at": "2026-01-01 00:00:00.000",
+                    "released_at": "2026-01-02 00:00:00.000",
+                    "erased_at": None,
+                    "version": 1,
+                }
+            ]
         if sql.startswith("SELECT group_id FROM loom.principal_groups"):
             return [{"group_id": "g"}]
         if sql.startswith(("SELECT DISTINCT", "SELECT namespace,", "SELECT cityHash64")):
@@ -73,6 +89,10 @@ class _TraceCH:
         if "blob_path" in sql and "loom.documents" in sql:
             return [{"source_uri": "doc://a", "blob_path": "o/a/blob"}]
         return []
+
+    async def insert(self, table: str, rows: list[dict[str, Any]], **kw: Any) -> None:
+        """A row insert rewrites no row a count matches: recorded, not traced."""
+        self.inserted.append(table)
 
     async def execute(self, sql: str, params: Any = None, **kw: Any) -> None:
         if m := _ALTER.search(sql):

@@ -2179,6 +2179,42 @@ async def _report_corrections(ch: RecordingCH, c: dict[str, Any]) -> None:
     await store.newest_by_reports(ORG, NS, ["7f3c2a9e5b1d4c60", "2b8e6d1f0a4c7359"], ch=ch)
 
 
+async def _legal_holds(ch: RecordingCH, c: dict[str, Any]) -> None:
+    """Every statement of `server.knowledge.store.legal_holds`: a namespace's active holds,
+    their count and the namespaces holding one, a page of holds (named namespaces, then
+    every namespace the org-wide view reads), one hold and the highest number, the holds an
+    erasure marks; the head reads coverage makes (in memory and for a stored page), the
+    let-go set of a release, a hold's documents, the held documents per source tag and the
+    namespace's own retention."""
+    from server.knowledge.store import legal_holds as store
+
+    other = "n2"
+    pairs = [(NS, 7), (other, 9)]
+    await store.active_rows(ORG, NS, ch=ch)
+    await store.active_count(ORG, NS, ch=ch)
+    await store.active_namespaces(ORG, None, ch=ch)
+    await store.active_namespaces(ORG, [NS, other], ch=ch)
+    page = {"include_released": True, "after": (NS, 7), "limit": 50, "ch": ch}
+    await store.rows_page(ORG, [NS, other], **page)
+    visible = (
+        " AND namespace NOT IN {ns_hidden:Array(String)}",
+        {"ns_hidden": ["restricted"]},
+    )
+    await store.rows_page(ORG, None, visible=visible, **page)
+    await store.row(ORG, NS, 7, ch=ch)
+    await store.last_number(ORG, NS, ch=ch)
+    await store.marked_candidates(ORG, NS, _DT, ch=ch)
+    await store.source_tags_of(ORG, NS, ["kb://a.md", "kb://b.md"], ch=ch)
+    await store.source_combos(ORG, NS, ["weekly", "standup"], ch=ch)
+    await store.document_rows(ORG, [NS, other], ch=ch)
+    await store.page_source_combos(ORG, pairs, ch=ch)
+    await store.page_document_presence(ORG, pairs, ch=ch)
+    await store.let_go(ORG, NS, 7, ["0" * 64], ch=ch)
+    await store.documents_page(ORG, NS, 7, after="kb://a.md", limit=101, ch=ch)
+    await store.on_hold_by_source(ORG, [NS, other], ch=ch)
+    await store.namespace_retention_days(ORG, NS, ch=ch)
+
+
 async def _copy_rules(ch: RecordingCH, c: dict[str, Any]) -> None:
     """The reads of `server.memory.store.copy_rules`: a rule by its id, the live count the
     cap reads and the list; the schedule worker's read of the rules that are due; then an
@@ -2993,6 +3029,7 @@ def cases() -> list[Case]:
         )
     )
     out.append(Case("copy_rules", "server.memory.store.copy_rules", _copy_rules, {}))
+    out.append(Case("legal_holds", "server.knowledge.store.legal_holds", _legal_holds, {}))
     out.append(Case("copy_rule_runs", "server.memory.store.copy_rule_runs", _copy_rule_runs, {}))
     out.append(
         Case(

@@ -27910,6 +27910,30 @@
      "mutually_exclusive": [],
      "arguments": []
     },
+    "holds": {
+     "prog": "loom holds",
+     "usage": null,
+     "description": null,
+     "epilog": null,
+     "formatter_class": "argparse:HelpFormatter",
+     "add_help": false,
+     "allow_abbrev": true,
+     "defaults": {},
+     "groups": [
+      {
+       "title": "positional arguments",
+       "description": null,
+       "dests": []
+      },
+      {
+       "title": "options",
+       "description": null,
+       "dests": []
+      }
+     ],
+     "mutually_exclusive": [],
+     "arguments": []
+    },
     "memory": {
      "prog": "loom memory",
      "usage": null,
@@ -28362,6 +28386,7 @@
     "corrections": "loom corrections",
     "reports": "loom reports",
     "worklist": "loom worklist",
+    "holds": "loom holds",
     "memory": "loom memory",
     "namespace": "loom namespace",
     "instructions": "loom instructions",
@@ -28828,6 +28853,11 @@
      "dest": "worklist",
      "help": "Print what waits for a person's decision in a namespace, by kind, and one kind's rows (`loom worklist --help`).",
      "metavar": "worklist"
+    },
+    {
+     "dest": "holds",
+     "help": "Place, change, list, read and release a namespace's legal holds, with what each covers and what a release lets run (`loom holds --help`).",
+     "metavar": "holds"
     },
     {
      "dest": "memory",

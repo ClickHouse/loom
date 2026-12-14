@@ -866,6 +866,10 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     # A namespace's document rules: a repository id, switches and the setters' names; no
     # document text. Deleted with the namespace; a user erasure blanks the user's names.
     "living_documents.delete": ("loom.document_rules",),
+    # A matter name and admin subjects; a hold released before its namespace's erasure is
+    # scrubbed to its number and its older versions deleted; an active hold outlives the
+    # erasure by design, is marked erased_at and is written scrubbed when it is released.
+    "legal_holds.release_erased": ("loom.legal_holds",),
     # The org's other cache: its cached query vectors (never their text), deleted
     # org-wide beside the replay bodies at both scopes but not counted, since any
     # search in the org refills them between the step and the census.

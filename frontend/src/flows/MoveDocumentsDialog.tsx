@@ -2,6 +2,7 @@ import { type CSSProperties, useEffect, useRef, useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import { Select } from "@clickhouse/click-ui/Select";
 import { moveKnowledge, type KnowledgeMoveResult, type MoveRefusal } from "../api";
+import { holdErrorCopy } from "../lib/legalHolds";
 import { toast } from "../components/Toast";
 import { Alert } from "../components/ui";
 import { CollectionsListNote } from "../components/ui/CollectionsListNote";
@@ -121,8 +122,12 @@ export function MoveDocumentsDialog({
     setLeft(left.filter((u) => !gone.has(u)));
     // A selection sent in several calls may have moved some before the stop.
     const before = moved.length ? ` ${documents(moved.length)} moved before that.` : "";
+    const held = holdErrorCopy(r.error, "move", left.length);
     if (!r.found) {
       setError(`You can no longer add documents to ${target.label}.${before}`);
+    } else if (held) {
+      // A legal hold refuses a call before it moves any of its documents.
+      setError(`${held.text}${before}`);
     } else {
       // The failed call may have moved some of its own before it failed. The error
       // words end the line: they may close with a retry tail.
