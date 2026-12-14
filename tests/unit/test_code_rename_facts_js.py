@@ -175,8 +175,9 @@ def test_member_key_and_shorthand() -> None:
 @pytest.mark.parametrize("path", ["src/Head.tsx", "src/Head.jsx"])
 def test_a_lowercase_jsx_tag_names_an_element_and_reads_no_variable(path: str) -> None:
     """`<title>` is `createElement("title")`, and `<svg:title>` and `xlink:title` pass
-    strings too: those tags are mentions, and only the call reads the import. A tag that
-    starts with a capital reads its variable, flagged as a tag."""
+    strings too, as a hyphenated tag (`<my-title>`) does: those tags are mentions, and
+    only the call reads the import. A tag that starts with a capital reads its variable,
+    flagged as a tag, unless a hyphen makes it one token (`<Foo-bar />`)."""
     title = Def("src.strings::title", "title", "function", "src/strings.ts", 1, 1, ("t",))
     files = {
         "src/strings.ts": "export function title(s: string) {}\n",
@@ -184,21 +185,25 @@ def test_a_lowercase_jsx_tag_names_an_element_and_reads_no_variable(path: str) -
             'import { title } from "./strings";\n'
             'export const Head = () => <title>{title("Home")}</title>;\n'
             'export const Icon = () => <svg:title xlink:title="x" />;\n'
+            'export const Card = () => <my-title>{title("x")}</my-title>;\n'
         ),
     }
     sites = _sites(files, title, "pageTitle")
     assert sites.edits == {
         "src/strings.ts": [(1, 16, 21, "pageTitle")],
-        path: [(1, 9, 14, "pageTitle"), (2, 34, 39, "pageTitle")],
+        path: [(1, 9, 14, "pageTitle"), (2, 34, 39, "pageTitle"), (4, 37, 42, "pageTitle")],
     }
     assert sites.unresolved == []
-    assert sorted(sites.mentions) == [(path, 2), (path, 3)]
-    ff = _facts("<Foo />;\n<Foo>{Foo}</Foo>;\n", "Foo", path=path)
+    assert sorted(sites.mentions) == [(path, 2), (path, 3), (path, 4)]
+    tags = [(o.col, o.role) for o in _facts(files[path], "title", path=path).occs if o.line == 4]
+    assert tags == [(30, "text"), (37, "ref"), (53, "text")]
+    ff = _facts("<Foo />;\n<Foo>{Foo}</Foo>;\n<Foo-bar />;\n", "Foo", path=path)
     assert [(o.line, o.role, o.var, o.tag) for o in ff.occs] == [
         (1, "ref", -1, True),
         (2, "ref", -1, True),
         (2, "ref", -1, False),
         (2, "ref", -1, True),
+        (3, "text", -1, False),
     ]
 
 
@@ -636,18 +641,35 @@ def test_an_enum_body_read_of_a_member_of_the_enum_is_the_agents() -> None:
     assert _plan(files, nested, "Grant") == {("src/a.ts", 2): "edit", ("src/a.ts", 3): "edit"}
 
 
-@pytest.mark.parametrize("ns", ["N", "A.B"])
-def test_a_namespace_body_read_of_a_name_another_body_binds_is_the_agents(ns: str) -> None:
-    """TypeScript merges the bodies of `namespace N`, so `Foo` in the second reads the
-    first's `N.Foo`, not the import its own scopes resolve it to: that read is
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        ("namespace N { export const Foo = 1; }", "namespace N { export const handlers = [Foo]; }"),
+        (
+            "namespace A.B { export const Foo = 1; }",
+            "namespace A.B { export const handlers = [Foo]; }",
+        ),
+        (
+            "namespace A { export const Foo = 1; }",
+            "namespace A.B { export const handlers = [Foo]; }",
+        ),
+        (
+            "namespace A.B { export const Foo = 1; }",
+            "namespace A { export namespace B { export const handlers = [Foo]; } }",
+        ),
+    ],
+)
+def test_a_namespace_body_read_of_a_name_another_body_binds_is_the_agents(
+    first: str, second: str
+) -> None:
+    """TypeScript merges the bodies of one namespace, however its path is spelled, and
+    reads an outer namespace's members inside an inner one, so `Foo` in the second body
+    may read the first's, not the import its own scopes resolve it to: that read is
     `rebound_name`, and its file keeps none of its edits."""
     foo = Def("src.models::Foo", "Foo", "function", "src/models.ts", 1, 1, ("f",))
     files = {
         "src/models.ts": "export function Foo() {}\n",
-        "src/use.ts": (
-            f'import {{ Foo }} from "./models";\nnamespace {ns} {{ export const Foo = 1; }}\n'
-            f"namespace {ns} {{ export const handlers = [Foo]; }}\nFoo();\n"
-        ),
+        "src/use.ts": f'import {{ Foo }} from "./models";\n{first}\n{second}\nFoo();\n',
     }
     assert _plan(files, foo) == {
         ("src/models.ts", 1): "edit",

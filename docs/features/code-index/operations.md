@@ -1000,22 +1000,35 @@ changed locally, not yet read by the index at `as_of`, not parsed cleanly or in 
 outside the index, not UTF-8 or too large. A file with one such site keeps none of its
 edits, and its other sites are listed as `file_not_edited`: a partly renamed file neither
 parses nor resolves. A component file (`.vue`, `.svelte`, `.astro`, `.mdx`) that names
-the definition is listed as an unresolved site and never edited. In TypeScript and
-JavaScript, a name the plan cannot prove is another binding is a site too: a free name, a
-member read through a value whose type it does not read or through a namespace import of
-another repository module, a property an object literal names, `{ name }` in an
-assignment's pattern, a read in an enum's or a namespace's body of a name that a body of
-the same name declares (TypeScript merges those bodies), an import of the name from the
-definition's file when that module does not export the definition under it (no `export`
-names it, or `export default` does), a name in a declaration file or JavaScript file
-beside the definition's file that does not declare the definition, or any name in a file
-with a `declare module "name"` or `declare global` block, whose declarations merge into
-bindings outside the file. A JSX tag that starts with a lowercase letter (`<title>`)
-names an element by a string, so it is a mention; for the same reason, a new name that
+the definition is listed as an unresolved site and never edited.
+
+In TypeScript and JavaScript, a name the plan cannot prove is another binding is a site
+too:
+
+- a free name;
+- a member read through a value whose type the plan does not read, or through a
+  namespace import of another repository module;
+- a property an object literal names, or `{ name }` in an assignment's pattern;
+- a read inside an enum's body of a name that a body of that enum declares, or inside a
+  namespace's body of a name that any namespace's body in the file declares: TypeScript
+  merges those bodies, a namespace's under any spelling of its path (`namespace A.B`,
+  `namespace A { namespace B }`);
+- an import of the name from the definition's file when that module does not export the
+  definition under it (no `export` names it, or `export default` does);
+- a name in a declaration file or JavaScript file beside the definition's file that does
+  not declare the definition;
+- any name in a file with a `declare module "name"` or `declare global` block, whose
+  declarations merge into bindings outside the file.
+
+A JSX tag that starts with a lowercase letter (`<title>`) or contains `-` (`<my-title>`),
+and a namespaced JSX name (`<svg:title>`, `xlink:href`), is a string that JSX passes to
+`createElement`, so it is a mention. Any other tag reads its variable, so a new name that
 starts with a lowercase letter is a `shadowing` conflict at each JSX tag of the
-definition (`<Card />` would become `<card />`, an element). Scope rules bind a
-TypeScript or JavaScript plan, not a type checker, so it is never `complete`: its causes
-hold `scope_only`, and after applying it you run the project's type check and tests.
+definition (`<Card />` would become `<card />`, an element).
+
+Scope rules bind a TypeScript or JavaScript plan, not a type checker, so it is never
+`complete`: its causes hold `scope_only`. After applying it, run the project's type check
+and tests.
 
 Pages hold whole files. Pass `next_offset` as `offset` for the next page; every page
 applies alone, and `plan_id` is the same on each page of one plan. Apply the whole plan

@@ -1222,12 +1222,15 @@ nothing but its cache rows; the agent applies the diff.
     that JSX passes to `createElement`: a mention, never a variable read. Any other tag
     reads its variable, so a new name that starts with a lowercase letter is a shadowing
     conflict at each tag of the target: `<card />` would name an element. Inside an
-    enum's or a namespace's body (`namespace N`, `namespace A.B`), a read of a name that
-    a body of the same name in the file binds is a `rebound_name` site, since TypeScript
-    merges those bodies and reads the merged member there (`enum E { A = 1 }`, then
-    `enum E { B = A }`; `namespace N { export const A = 1 }`, then
-    `namespace N { [A] }`), while the walker binds it only in the body that declares
-    it. A class member binds through `this` in the class's methods, field initializers
+    enum's body, a read of a name that a body of that enum in the file binds is a
+    `rebound_name` site: TypeScript merges the bodies of one enum and reads the merged
+    member there (`enum E { A = 1 }`, then `enum E { B = A }`), while the walker binds
+    it only in the body that declares it. Namespaces merge further: the bodies of one
+    namespace merge whatever spelling its path takes (`namespace A.B`,
+    `namespace A { namespace B }`), and an inner namespace reads its outer one's members.
+    So inside any named namespace's body, a read of a name that any named namespace's
+    body in the file binds is a `rebound_name` site (`namespace A { export const B = 1 }`,
+    then `namespace A.C { [B] }`). A class member binds through `this` in the class's methods, field initializers
     and static blocks, and through a receiver whose annotation is the class, or a
     `const` constructed from it: a `let` or `var` may be assigned another object later.
     `require`, `exports`, `module.exports` and a dynamic `import()`, the parameter of its
