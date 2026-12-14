@@ -5582,24 +5582,27 @@ full stop covers it.
 286. **Decision provenance is stored by N only** (no migration; three optional fields of
      the built-in `decision` record schema): N-1 names `answered_via` on
      `decision.record` in `ignored_args` and stores the decision without it, so an
-     in-session decision a client sends to N-1 is a plain decision. It names `namespaces`
-     on `decision.precedents` in `ignored_args` and searches `namespace` alone;
-     `APPLIED_FIELDS` names the field, so the SDKs raise `NotAppliedError`, and the
-     Python SDK sends it only when it names a namespace. N adds `answered_via`,
+     in-session decision a client sends to N-1 is a plain decision. It names
+     `namespaces` on `decision.precedents` in `ignored_args` and searches `namespace`
+     alone; `APPLIED_FIELDS` names the field, so the SDKs raise `NotAppliedError`, and
+     the Python SDK sends it only when it names a namespace. N adds `answered_via`,
      `addressed_to` and `question_id` to a namespace's active `decision` schema on its
      next `decision.record` or `decision.outcome` there. N-1's `ensure_schema` leaves an
-     active schema alone, and N-1's record writes, which leave the three fields out, pass
-     its validation against the stored field list. A record N-1 writes in a namespace N
-     has not evolved holds the ten fields N-1 knows, and N's next write there evolves the
-     schema. N-1 answers none of the new fields (`answered_via`, `addressed_to` and
-     `ignored_args` of `decision.record`; `namespace`, `answered_via`, `addressed_to`,
-     `question_id` and `record_id` of a decision row), which a client reads as no value.
-     N declares `decision.record` session content: on a deployment that mirrors sources,
-     N refuses a call without session protection, which N-1 admits. Nothing is erased
-     differently. A rollback leaves the evolved schema and the records that hold the
-     fields; N-1 validates against the stored field list and reads the fields as record
-     fields it does not serve. The mixed-version gate checks that a schema the base build
-     registered gains the fields and that the base build still records into it.
+     active schema alone, and N-1's record writes, which leave the three fields out,
+     pass its validation against the stored field list. A record N-1 writes in a
+     namespace N has not evolved holds the ten fields N-1 knows, and N's next write
+     there evolves the schema. An outcome N-1 records rewrites the record with the ten
+     fields it knows, so a decision N recorded loses its provenance and reads as
+     unaddressed with no `answered_via`. N-1 answers none of the new fields
+     (`answered_via`, `addressed_to` and `ignored_args` of `decision.record`;
+     `namespace`, `answered_via`, `addressed_to`, `question_id` and `record_id` of a
+     decision row), which a client reads as no value. N declares `decision.record`
+     session content: on a deployment that mirrors sources, N refuses a call without
+     session protection, which N-1 admits. Nothing is erased differently. A rollback
+     leaves the evolved schema and the records that hold the fields; N-1 validates
+     against the stored field list and reads the fields as record fields it does not
+     serve. The mixed-version gate checks that a schema the base build registered gains
+     the fields and that the base build still records into it.
 
 ## What checks them
 
@@ -5676,8 +5679,10 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   judge them: a base build without the bound serves it;
 - in a namespace whose `decision` schema the base build registered, this build's
   `decision.record` and `decision.outcome` leave one schema of the name that holds the
-  provenance fields, and the base build records a decision into it after them
-  (`decision_schema_across`, rule 286);
+  provenance fields, and the base build records a decision into it after them. What N
+  reads of its decision after the base build records an outcome on it is printed and not
+  judged: a base build that knows the fields keeps them (`decision_schema_across`,
+  rule 286);
 - a build on a ledger newer than itself logs the WARNING;
 - every asset each dashboard page names loads from a replica of the other build
   (rule 9);

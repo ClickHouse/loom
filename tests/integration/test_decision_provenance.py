@@ -2,11 +2,11 @@
 end to end over HTTP and MCP.
 
 Pins: `in_session` is stored only for a run of the caller's own person, with the decision
-addressed to that person and made by the token's principal; any other run, and a body's
-`addressed_to`, is named in `ignored_args`; an MCP call stores `mcp`; a namespace whose
-`decision` schema was registered with the fields of an older build gains the provenance
-fields on its next decision or outcome; precedents read every named namespace and say
-which one each row is from.
+addressed to that person and made by the token's principal, and an outcome keeps it; any
+other run, and a body's `addressed_to`, is named in `ignored_args`; an MCP call stores
+`mcp`; a namespace whose `decision` schema was registered with the fields of an older
+build gains the provenance fields on its next decision or outcome; precedents read every
+named namespace and say which one each row is from.
 
 The cases that compare a run's person with the caller need a server that enforces auth
 (LOOM_AUTH_REQUIRED=true): without it every caller is the same `-`, which is no one's
@@ -157,6 +157,20 @@ async def test_an_in_session_answer_on_the_persons_own_run_is_stored_for_them(
         "record_id": out["record_id"],
         "namespace": NS,
     }
+    # An outcome rewrites the record from the stored one, provenance included.
+    done = await _call(
+        control_plane_url,
+        people["maya"],
+        "decision.outcome",
+        {"org": org, "namespace": NS, "memory_key": out["memory_key"], "realized_outcome": "held"},
+    )
+    assert done["updated"] is True
+    after = await _precedent(control_plane_url, people["maya"], org, scenario)
+    assert {f: after[f] for f in (*PROVENANCE, "decision_maker")} == {
+        **{f: row[f] for f in PROVENANCE},
+        "decision_maker": "human:maya@loom.test",
+    }
+    assert after["realized_outcome"] == "held" and after["record_id"] != out["record_id"]
 
 
 async def test_a_teammates_run_does_not_vouch_for_the_caller(

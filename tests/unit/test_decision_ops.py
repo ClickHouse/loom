@@ -573,6 +573,40 @@ def test_an_in_session_decision_on_the_persons_own_run_records_whom_it_was_for(e
 
 
 @pytest.mark.usefixtures("maya_runs")
+def test_an_outcome_keeps_the_provenance_the_record_stored(env) -> None:
+    from server.memory.api.models_decision import DecisionOutcomeInput, DecisionPrecedentsInput
+
+    ch, calls, h = env
+    d = asyncio.run(
+        h.handle_decision_record(
+            record_input(run_id="r-maya", answered_via="in_session", decision_maker="claude")
+        )
+    )
+    out = asyncio.run(
+        h.handle_decision_outcome(
+            DecisionOutcomeInput(
+                org="o", namespace="n", memory_key=d.memory_key, realized_outcome="held"
+            )
+        )
+    )
+    assert out.updated
+    fields = calls["record"][-1].fields
+    assert fields["realized_outcome"].value == "held"
+    assert fields["answered_via"].value == "in_session"
+    assert fields["addressed_to"].value == "human:maya@example.com"
+    assert fields["question_id"].state == "absent"
+    assert fields["decision_maker"].value == "human:Maya@example.com"
+    (row,) = asyncio.run(
+        h.handle_decision_precedents(DecisionPrecedentsInput(org="o", namespace="n", query="q"))
+    ).precedents
+    assert (row.answered_via, row.addressed_to, row.realized_outcome) == (
+        "in_session",
+        "human:maya@example.com",
+        "held",
+    )
+
+
+@pytest.mark.usefixtures("maya_runs")
 def test_an_in_session_decision_on_a_teammates_run_is_a_plain_decision(env) -> None:
     ch, calls, h = env
     out = asyncio.run(

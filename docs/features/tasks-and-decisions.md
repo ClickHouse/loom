@@ -424,7 +424,7 @@ A decision record holds how its answer reached Loom and whom it was for, in thre
 | -------------------------- | ------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ |
 | `in_session`               | The run's person answered in the agent's session                                                  | a `decision.record` call over HTTP with `answered_via: "in_session"` and a `run_id` that names a run of the caller in the call's namespace |
 | `mcp`                      | An agent recorded it over MCP                                                                     | every `decision.record` call over MCP, whatever the body says                                                                              |
-| `agent_http`               | An agent recorded it with `loom` in its shell                                                     | every `decision.record` call whose consumer is `loom-cli-agent`, whatever the body says                                                    |
+| `agent_http`               | A client recorded it as consumer `loom-cli-agent`, which speaks for an agent                      | every `decision.record` call whose consumer is `loom-cli-agent`, whatever the body says                                                    |
 | `dashboard`, `cli`, `http` | A person answered a question from the dashboard or a terminal, or another HTTP client answered it | never from a `decision.record` body                                                                                                        |
 | `''`                       | Not known                                                                                         | every other call                                                                                                                           |
 
@@ -438,6 +438,7 @@ program did. A reader reads a stored value it does not know as `''`.
 - **Not stored as sent**: a call whose `answered_via` is not stored finds it in `ignored_args`. `addressed_to` and
   `question_id` are never read from a body; a body that sends `addressed_to` finds it in `ignored_args` too.
 - **Question**: `question_id` names the question task a decision answers. `decision.record` stores none.
+- **Outcome**: `decision.outcome` keeps the three fields as the record holds them.
 - **Not authorization**: `answered_via` is provenance. No access check reads it.
 
 A namespace whose `decision` schema was registered before these fields existed gains them, as optional fields of the

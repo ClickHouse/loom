@@ -1528,7 +1528,8 @@ class Scenario:
         """A namespace whose `decision` schema N-1 registered with the fields it knows:
         N's `decision.record` and `decision.outcome` add the optional provenance fields to
         that schema, never a second schema of the name, and N-1 records into it after
-        them (rule 286)."""
+        them. What N reads of its decision after N-1 records an outcome on it is printed,
+        not checked: a base build that knows the fields keeps them (rule 286)."""
         scope = {"org": self.org, "namespace": "mixed-decisions"}
         token = mint(self.org, scope["namespace"])
         decision = {
@@ -1549,11 +1550,18 @@ class Scenario:
             return out
 
         answered("N-1", "decision.record", {**decision, "scenario": "which image N-1 pins"})
-        recorded = answered("N", "decision.record", {**decision, "scenario": "which image N pins"})
+        # The consumer an agent's command line names, which N stores as how the answer came.
+        mine = {**decision, "scenario": "which image N pins", "consumer": "loom-cli-agent"}
+        recorded = answered("N", "decision.record", mine)
+        self.check(recorded.get("answered_via") == "agent_http", "N stores how a decision came")
         key = recorded.get("memory_key", "")
         outcome = {**scope, "memory_key": key, "realized_outcome": "held"}
         answered("N", "decision.outcome", outcome)
         answered("N-1", "decision.record", {**decision, "scenario": "which image N-1 pins next"})
+        answered("N-1", "decision.outcome", {**outcome, "realized_outcome": "held again"})
+        chain = answered("N", "decision.chain", {**scope, "memory_key": key})
+        seed = chain.get("seed_decision") or {}
+        print(f"  after an N-1 outcome N reads answered_via {seed.get('answered_via', '')!r}")
         listed = answered("N", "memory_schema.list", scope)
         schemas = [s for s in listed.get("schemas") or [] if s.get("name") == "decision"]
         names = {f.get("name") for s in schemas for f in s.get("fields") or []}

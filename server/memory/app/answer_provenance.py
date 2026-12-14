@@ -2,8 +2,8 @@
 for, decided by the server from the transport, the consumer and the run's person.
 
 `answered_via` is declared provenance, never authorization: a body may claim
-`in_session` only for a run of its own person, and the MCP transport and the command
-line in an agent's shell override whatever the body says.
+`in_session` only for a run of its own person, and the MCP transport and the
+`loom-cli-agent` consumer override whatever the body says.
 """
 
 from __future__ import annotations
@@ -23,8 +23,9 @@ FIELD = "answered_via"
 
 
 def transport_override() -> str:
-    """'mcp' on the MCP transport, 'agent_http' for the CLI in an agent's shell, else ''."""
-    if invocation.declared("transport") == "mcp":
+    """'mcp' on the MCP transport, 'agent_http' for a call whose consumer is
+    `loom-cli-agent`, else ''."""
+    if invocation.call_transport() == "mcp":
         return "mcp"
     return "agent_http" if current_consumer() == CLI_AGENT_CONSUMER else ""
 
@@ -39,9 +40,9 @@ async def record_provenance(
     a service's run and a caller with no sign-in vouch for no one."""
     forced = transport_override()
     if forced:
-        return DecisionProvenance(answered_via=forced), [FIELD] if body and body != forced else []
+        return DecisionProvenance(answered_via=forced), ([FIELD] if body and body != forced else [])
     if body != IN_SESSION:
-        return DecisionProvenance(), [FIELD] if body else []
+        return DecisionProvenance(), ([FIELD] if body else [])
     rid = named(run_id)
     person = await run_person(org, namespace, rid) if rid else ""
     if not person.startswith(HUMAN_PREFIX) or person != label_actor():

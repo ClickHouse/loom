@@ -237,8 +237,7 @@ optional fields of the built-in `decision` schema (`SCHEMA_FIELDS` in
 `server/memory/app/answer_provenance.py` decides them for `decision.record`:
 
 - The transport comes first (`transport_override`): an MCP call stores `mcp`, and a call
-  whose consumer is `loom-cli-agent`, the command line in an agent's shell, stores
-  `agent_http`, whatever the body says.
+  whose consumer is `loom-cli-agent` stores `agent_http`, whatever the body says.
 - A body may claim `in_session` only, and only for a run of the caller's own person.
   `run_person` in `server/tasks/app/run_resolve.py` reads the run's live-state `actor`
   with sequential consistency, so a run begun a moment ago on another replica is found.
@@ -258,7 +257,14 @@ optional fields of the built-in `decision` schema (`SCHEMA_FIELDS` in
 `answered_via` is declared provenance and never authorization: no access check reads it.
 `PERSON_ANSWERED` names the values that mean a person answered, and a reader maps a value
 it does not know to `''` (`known_answered_via`), so a value a later build writes reads
-as unknown here.
+as unknown here. `decision.outcome` rewrites the record from the stored one, so it keeps
+the provenance the record holds and sets none of its own.
+
+The fields live in the decision's record, so a namespace erasure removes them with it. A
+user erasure matches records by `user_id`, and a decision recorded with the default
+`user_id` `-` is a team decision: after its person's user erasure it keeps
+`addressed_to` and `decision_maker` naming them, as `decision_maker` does on every team
+decision.
 
 The record plane refuses a field its schema does not declare
 (`server/memory/domain/record_values.py`), and `record_fields` writes every
@@ -268,8 +274,9 @@ record writer behind `decision.record` and `decision.outcome`, therefore calls
 active schema gains the fields it lacks through `add_schema_fields`
 (`server/memory/app/records.py`), which inserts optional field rows under the same
 `schema_id` and refuses a required or identity field, since a build that predates a
-field writes records without it. A second schema of the name is never registered,
-because `_schema_by_name` reads one row in no order. Two writes that evolve one schema
+field writes records without it. The schema is never registered again to add them: a
+re-registration mints a new `schema_id` that replaces the old one, and until its field
+rows land a record write reads a schema with no fields. Two writes that evolve one schema
 at once insert the same `(org, namespace, schema_id, field_name)` keys, which the table's
 merge folds into one. A schema found complete is not read again for ten minutes in that
 process (`memory.decision_schema_fields`). The evolution's reads and the record write's
@@ -280,7 +287,8 @@ another process inserted a moment before.
 `readable_namespaces` admits, refusing with 403 at the first it does not. It runs the
 per-namespace search for each at once, merges the rows by similarity and cuts them to
 `top_k` in all, and a call that reads more than one namespace is priced by the
-`namespaces` budget shape. Each row carries its `namespace` and the `record_id` of the
+`namespaces` budget shape. Under the Postgres authority the searches count on one scan
+slot claim (`scan_slots.counting`), as one search does. Each row carries its `namespace` and the `record_id` of the
 record version it reads.
 
 ## Erasure
@@ -304,7 +312,8 @@ The deletes are lightweight (`LIGHTWEIGHT_PURGE_TABLES` in
 ## Rolling upgrades
 
 - [A run's live state is written by N only](rolling-upgrades.md#the-rules)
-- [Decision provenance is stored by N only](rolling-upgrades.md#the-rules)
+- [Decision provenance is stored by N only](rolling-upgrades.md#the-rules): an outcome
+  the previous build records rewrites the record without the provenance fields.
 
 ## Invariants
 

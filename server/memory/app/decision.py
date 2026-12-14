@@ -17,6 +17,7 @@ from typing import Any
 
 from fastapi import HTTPException
 
+from server.core import scan_slots
 from server.core.ch import get_client, own_write_reads
 from server.core.ch_errors import is_connection_failure
 from server.core.datetimes import naive_utc_now as _now
@@ -96,8 +97,9 @@ log = logging.getLogger(__name__)
 # ------------------------------------------------------------------ schema
 
 
-# The active `decision` schemas found holding every SCHEMA_FIELDS name, by (org,
-# namespace, schema_id): their fields are not read again for ten minutes.
+# The active `decision` schemas that hold every optional SCHEMA_FIELDS name, after any
+# missing ones were added, by (org, namespace, schema_id): their fields are not read again
+# for ten minutes.
 _COMPLETE: TtlCache[tuple[str, str, str], bool] = TtlCache(
     600.0, name="memory.decision_schema_fields", maxsize=10_000
 )
@@ -106,9 +108,11 @@ _COMPLETE: TtlCache[tuple[str, str, str], bool] = TtlCache(
 async def ensure_schema(org: str, namespace: str) -> None:
     """Register the built-in `decision` schema the first time a namespace records one, or
     add to its active schema the optional SCHEMA_FIELDS it lacks (a build that predates
-    them registered it). Never a second schema of the name: `_schema_by_name` reads one
-    row, in no order. A caller that writes a record next reads under `own_write_reads()`,
-    so the record write's schema read sees the rows this call inserted."""
+    them registered it). Never by registering the schema again: a re-registration mints a
+    new schema_id that replaces the old one, and until its field rows land a record write
+    reads a schema with no fields. A caller that writes a record next reads under
+    `own_write_reads()`, so the record write's schema read sees the rows this call
+    inserted."""
     from server.memory.app.records import (
         _schema_by_name,
         _schema_fields,
@@ -612,7 +616,9 @@ async def handle_decision_precedents(input: DecisionPrecedentsInput) -> Decision
     names = await readable_namespaces(input.org, input.namespace, input.namespaces)
     if len(names) > 1:
         note_budget_shape("namespaces")
-    found = await asyncio.gather(*(_precedents_in(input, ns) for ns in names))
+    # Under the Postgres authority every namespace's search counts on one scan slot claim.
+    with scan_slots.counting(input.org):
+        found = await asyncio.gather(*(_precedents_in(input, ns) for ns in names))
     rows = sorted((r for rs, _ in found for r in rs), key=lambda r: -r.similarity)
     return DecisionPrecedentsOutput(precedents=rows[: input.top_k], embedding_model=found[0][1])
 

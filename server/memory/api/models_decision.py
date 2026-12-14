@@ -88,9 +88,8 @@ class DecisionRecordInput(BaseModel):
     # The file path, document id or URL this decision was taken from, cited on its hits.
     source_resource_id: str = ""
     # How the person answered, `in_session` for a question your person answered in this
-    # session (needs your own run in `run_id`); any other value, and this one over MCP, is
-    # not stored as given.
-    answered_via: str = Field(default="", max_length=32)
+    # session (needs your own run in `run_id`); any other value is not stored as given.
+    answered_via: str = Field(default="", max_length=32, json_schema_extra=MCP_HIDDEN)
 
 
 class DecisionRecordOutput(BaseModel):
@@ -121,7 +120,8 @@ class DecisionRecordOutput(BaseModel):
     # next few seconds may still show a note listed here.
     notes_settled: list[SettledNote] = Field(default_factory=list)
     # How the answer came, as stored: `in_session` when the call's run is the caller's own,
-    # `mcp` over MCP, `agent_http` from the command line in an agent's shell; '' otherwise.
+    # `mcp` over MCP, `agent_http` for a call whose consumer is `loom-cli-agent`; ''
+    # otherwise.
     answered_via: str = ""
     # The person the decision is for, set by the server (the run's person for an
     # `in_session` decision); '' for anyone.

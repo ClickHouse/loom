@@ -108,6 +108,29 @@ async def test_an_unreadable_named_namespace_is_refused_before_any_search(
 
 
 @pytest.mark.asyncio
+async def test_every_namespace_searched_counts_on_one_scan_slot_claim(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import server.memory.app.search as msearch
+    from server.core import scan_slots
+    from server.settings import settings
+
+    monkeypatch.setattr(settings, "storage_authority", "postgres")
+    accounts: list[Any] = []
+
+    async def search(inp: Any) -> Any:
+        # As the search handler does: a claim opened here would be the namespace's own.
+        with scan_slots.counting(inp.org):
+            accounts.append(scan_slots.ACCOUNT.get())
+        return SimpleNamespace(results=[], embedding_model="fake")
+
+    monkeypatch.setattr(msearch, "handle_memory_search", search)
+    await _precedents(namespaces=["team", "ops"])
+    assert len(accounts) == 3 and accounts[0] is not None
+    assert all(a is accounts[0] for a in accounts)
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(("names", "shape"), [([], ""), (["n"], ""), (["team"], "namespaces")])
 async def test_the_budget_shape_is_noted_only_for_more_than_one_namespace(
     searched: list[str], names: list[str], shape: str
