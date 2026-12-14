@@ -263,11 +263,13 @@ The client keeps the promise through a store the application supplies.
   error for a missing, damaged or unreadable state and never reports such a
   state as clean.
 - `mark` returns only after the protected state is durably stored. The client
-  calls it for every flagged answer, so it succeeds on a state that is already
-  protected.
+  calls it for every flagged answer and for every answer it cannot check, so it
+  succeeds on a state that is already protected.
 - The state only moves from clean to protected. The trait has no reset.
 - The client calls both methods on Tokio's blocking thread pool, possibly from
-  several threads at once, so a store may read a file or a database.
+  several threads at once, so a store may read a file or a database. The
+  client's timeouts bound the HTTP exchange and not the store: a store call that
+  does not return holds the client's call that waits for it.
 
 ```rust
 use clickhouse_loom::{
@@ -316,7 +318,21 @@ built with both:
 - marks the store before it returns an answer the server flagged, and before it
   yields the `AssistantEvent::Mirrored` of an assistant stream;
 - withholds an answer or a stream event it cannot check, marks the store and
-  does not retry.
+  does not retry: a body that is not one JSON object, a body that did not arrive
+  whole and a flagged answer whose mark the store did not confirm. On the
+  assistant's route these are also an answer that is not an event stream, a
+  stream whose body fails while it is read (a read timeout, a transport failure,
+  the body limit, a byte that is not UTF-8), a body that ends inside an event
+  and an event with empty data;
+- marks the store for an answer that ends before it was checked to its end: a
+  call or a stream the caller drops once the answer began, a stream past its
+  total deadline, and a stream the client stops reading at an event it checked
+  (the text limit, an event of a known kind it cannot read). The caller does not
+  wait for this mark: the client holds back its own automatic sends at once and
+  hands `mark` to the blocking pool;
+- marks nothing for a stream that ends between events: at `[DONE]`, at the
+  server's error event, or where the body ends before `[DONE]`, which returns
+  `AssistantStreamError::Incomplete`.
 
 `client.with_automatic_capture()` returns a client for what the application
 sends on its own: a hook, a callback, a background flush. Once the store reads
@@ -329,7 +345,8 @@ Match the two failures as `Error` variants, not as `Error::Api`:
 `Error::SessionProtectionUnavailable` (category `Dependency`) for a withheld
 answer and for an automatic call on a client without a store, and
 `Error::AutomaticCaptureSuppressed` (category `Input`) for an automatic call,
-or a resend of one, that the client refused to send. Neither is retryable.
+or a resend of one, that the client refused to send. Neither is retryable. The
+file ingest helpers return them inside `Error::Ingest`; read its `source`.
 
 Use one store for one conversation and give it to every client of that
 conversation. Clones share it: `with_retry`, `with_automatic_capture` and a run

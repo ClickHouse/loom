@@ -204,9 +204,11 @@ private source reaches nothing the application sends later on its own.
 
 A store has two methods and two states. `read` returns `Clean` or `Protected`, and
 an error for a missing, damaged or unreadable state. `mark` returns only after the
-protected state is durably stored; the client calls it for every flagged answer.
-The state only moves from clean to protected. The client calls both methods on
-Tokio's blocking thread pool, so a store may read a file or a database.
+protected state is durably stored; the client calls it for every flagged answer and
+for every answer it cannot check. The state only moves from clean to protected. The
+client calls both methods on Tokio's blocking thread pool, so a store may read a
+file or a database. The client's timeouts bound the HTTP exchange and not the
+store: a store call that does not return holds the client's call that waits for it.
 
 ```rust
 use clickhouse_loom::{
@@ -251,14 +253,27 @@ With a store, the client:
 - marks the store before it returns an answer the server flagged with
   `mirrored: true`, and before it yields the `AssistantEvent::Mirrored` of an
   assistant stream;
-- withholds an answer or a stream event it cannot check (a body that is not one
-  JSON object, a body that did not arrive whole, a flagged answer whose mark the
-  store did not confirm), marks the store and does not retry;
+- withholds an answer or a stream event it cannot check, marks the store and does
+  not retry: a body that is not one JSON object, a body that did not arrive whole
+  and a flagged answer whose mark the store did not confirm. On the assistant's
+  route these are also an answer that is not an event stream, a stream whose body
+  fails while it is read (a read timeout, a transport failure, the body limit, a
+  byte that is not UTF-8), a body that ends inside an event and an event with
+  empty data;
+- marks the store for an answer that ends before it was checked to its end: a
+  call or a stream the caller drops once the answer began, a stream past its
+  total deadline, and a stream the client stops reading at an event it checked
+  (the text limit, an event of a known kind it cannot read). The caller does not
+  wait for this mark: the client holds back its own automatic sends at once and
+  hands `mark` to the blocking pool;
+- marks nothing for a stream that ends between events: at `[DONE]`, at the
+  server's error event, or where the body ends before `[DONE]`, which returns
+  `AssistantStreamError::Incomplete`;
 - checks every operation answer, every refusal and every body `request_json`
   decodes; on `request`, it checks a body whose media type names JSON and refuses
   an event stream read whole (read the assistant's stream through `assistant()`).
-  A document `knowledge_download` served is the stored file's bytes and is
-  returned as they are.
+  A document `knowledge_download` served with status 200 is the stored file's
+  bytes and is returned as they are.
 
 `client.with_automatic_capture()` returns a client for what the application sends
 on its own: a hook, a callback, a background flush. Its calls of a session-content
@@ -268,7 +283,8 @@ without a store. Calls an agent chose go through the client it was made from,
 which the store's state never refuses. Clones share the store: `with_retry`,
 `with_automatic_capture`, a run handle and the blocking client's calls.
 
-Both failures are `Error` variants, not `Error::Api`, and neither is retryable:
+Both failures are `Error` variants, not `Error::Api`, and neither is retryable.
+The file ingest helpers return them inside `Error::Ingest`; read its `source`.
 
 | Variant                               | Category     | Meaning                                                    |
 | ------------------------------------- | ------------ | ---------------------------------------------------------- |
