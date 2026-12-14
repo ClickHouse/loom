@@ -515,20 +515,20 @@ export const PRIMER_BUNDLE_MAX = 2_500;
 
 /** The primer bundle's token budget: LOOM_CODE_PRIMER_BUNDLE, or, unset or
  *  not a number, the plugin's `code_primer_bundle` (`defaults`, the Codex
- *  plugin's plugin-defaults.json); a value that rounds to 0 or less, or
- *  neither, turns the bundle off, and any other value is held to
- *  PRIMER_BUNDLE_MIN..PRIMER_BUNDLE_MAX. */
+ *  plugin's plugin-defaults.json); a value that is 0 or less once rounded,
+ *  or no number in either place, turns the bundle off, and any other value
+ *  is held to PRIMER_BUNDLE_MIN..PRIMER_BUNDLE_MAX. */
 export function primerBundleBudget(env = process.env, defaults = pluginDefaults()) {
   const n = Math.round(envNumber("LOOM_CODE_PRIMER_BUNDLE", Number(defaults.code_primer_bundle) || 0, { env }));
   return n > 0 ? Math.min(PRIMER_BUNDLE_MAX, Math.max(PRIMER_BUNDLE_MIN, n)) : 0;
 }
 
 /** The primer's sentence for a repository whose `code.read` count does not
- *  fit (`counts`, its `fits` false): over the bundle's budget by the count's
- *  `total_tokens`, or else a bundle that cannot hold every file whole (a file
- *  it does not read whole, such as a notebook, or no room left for the
- *  bundle's own fields). No longer than BUNDLE_PAST_TEXT_LINE, so
- *  renderPrimer keeps it. */
+ *  fit (`counts`, its `fits` false): the over-budget sentence when its
+ *  `total_tokens` is over its `budget`, else that a bundle cannot hold every
+ *  file whole (a file it does not read whole, such as a notebook, or no room
+ *  left for the bundle's own fields). No longer than BUNDLE_PAST_TEXT_LINE,
+ *  so renderPrimer keeps it. */
 export function unfitBundleLine(counts) {
   const total = Number(counts.total_tokens) || 0;
   return total > Number(counts.budget)
