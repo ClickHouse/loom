@@ -77,9 +77,10 @@ _GATED = "a deletion in this scope holds its writes"
 # What a deletion answers when a fence another write left to expire frees later than its
 # wait allows. Nothing the deletion sent is in doubt, so it never says "outcome". It names
 # no field: a forget's caller retries after `retry_after_s`, and an erasure's saga runs the
-# step again with this text in its `failure_reason`.
+# step again with this text in its `failure_reason`. It says "stopped", not "did not run":
+# a `memory.clear` admits each block of keys on its own and keeps the blocks before this one.
 _LEFT_TO_EXPIRE = (
-    "another write in this scope may still land, so the deletion did not run this time;"
+    "another write in this scope may still land, so the deletion stopped this time;"
     " it is safe to retry once that write's hold expires"
 )
 

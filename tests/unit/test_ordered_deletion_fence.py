@@ -33,7 +33,7 @@ CAP = 0.2 * TTL
 OTHER = ClockedLockTable.OTHER
 KEY = "memory_insert/" + hashlib.sha256(b"k").hexdigest()
 LEFT_TO_EXPIRE = (
-    "another write in this scope may still land, so the deletion did not run this time;"
+    "another write in this scope may still land, so the deletion stopped this time;"
     " it is safe to retry once that write's hold expires"
 )
 
