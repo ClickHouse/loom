@@ -920,7 +920,6 @@ async def test_a_gate_that_shuts_mid_pass_holds_the_cursor_at_the_namespace(
     monkeypatch.setattr(store, "unlinked_page", unlinked_page)
     monkeypatch.setattr(settings, "cell", "eu-1")
     monkeypatch.setattr(org_registry, "_holds", True)
-    monkeypatch.setattr(org_registry, "_required", False)
     monkeypatch.setattr(org_registry, "_orgs", dict.fromkeys(["acme", "beta", "zeta"], "active"))
     monkeypatch.setattr(org_registry, "_cursor", 9)
     monkeypatch.setattr(cell, "gate_reason", lambda: reason["now"])

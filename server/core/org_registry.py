@@ -321,8 +321,6 @@ def org_host_org(org: str) -> bool:
 async def work_refused() -> list[str] | None:
     """The sorted orgs a pass's picks leave out: suspended or deleting, never deleted
     (`takes_work` refuses those); None while this process may pick nothing."""
-    from server.core import cell
-
     if not settings.cell:
         if not gates_locally():
             return []
@@ -332,7 +330,7 @@ async def work_refused() -> list[str] | None:
             return None
         return sorted(org for org, state in states.items() if state != org_names.DELETED)
     if _holds:
-        if cell.gate_reason():
+        if gate_shut():
             return None
         return sorted(org for org, state in _orgs.items() if state != "active")
     try:
@@ -358,7 +356,6 @@ def retired(org: str) -> bool:
 
 def takes_work(org: str, refused: Collection[str] | None) -> bool:
     """Whether a pass may act on an item of `org` now; never while `refused` is None."""
-    from server.core import cell
     from server.core.cell import ORG_FREE
 
     if refused is None:
@@ -369,7 +366,7 @@ def takes_work(org: str, refused: Collection[str] | None) -> bool:
         return org not in refused and not retired(org)  # the list leaves out a deleted org
     if not _holds:
         return org not in refused
-    if cell.gate_reason():
+    if gate_shut():
         return False
     answer = RegistryAnswer(_orgs.get(org), _required)
     if answer.missing:
