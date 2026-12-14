@@ -93,7 +93,7 @@ class World:
         self.audits: list[tuple[str, str, Any]] = []
         self.owed = False
         monkeypatch.setattr(leg, "repo_members", lambda org, repo: self.members)
-        for name in ("ls_tree_blobs", "show_file", "last_commit_time"):
+        for name in ("ls_tree_blobs", "show_file", "last_commit"):
             monkeypatch.setattr(gitrepo, name, self._counted(name, getattr(gitrepo, name)))
         monkeypatch.setattr(address_copies, "page", self._page)
         monkeypatch.setattr(address_copies, "held", self._held)
@@ -280,6 +280,11 @@ async def test_an_unchanged_head_reads_nothing(world: World) -> None:
     await world.run()
     assert not world.calls and not world.written and not world.retired
 
+    # The leg reads none of the anchor switches: changing them repeats nothing.
+    world.option(auto_anchors=False, auto_anchor_exclude=("docs/**",), body_marks="label")
+    await world.run()
+    assert not world.calls and not world.written and not world.retired
+
     # A repository whose option was never set costs the one state read and no more.
     world.state.clear()
     world.docs.clear()
@@ -310,6 +315,9 @@ async def test_only_files_whose_blob_changed_are_written(world: World) -> None:
         "source_revision": world.blob("docs/runbook.md"),
         "repo_path": "docs/runbook.md",
         "repo_commit": head,
+        # the commit that last changed the file, and its author
+        "repo_commit_changed": head,
+        "repo_commit_author": "t",
         "media_type": "text/markdown",
         "source_modified_at": datetime.fromtimestamp(_FIRST_DAY + 86_400, UTC).isoformat(),
     }
@@ -472,11 +480,15 @@ async def test_the_date_is_the_paths_last_commit(world: World) -> None:
     assert world.metadata("README.md")["source_modified_at"] == first
     assert world.metadata("docs/new.md")["source_modified_at"] == second
     git_dir = world.cfg.git_dir
-    assert await gitrepo.last_commit_time(git_dir, head, "README.md") == _FIRST_DAY
-    assert await gitrepo.last_commit_time(git_dir, head, "docs/new.md") == _FIRST_DAY + 86_400
-    assert await gitrepo.last_commit_time(git_dir, head, "absent.md") is None
+    readme = await gitrepo.last_commit(git_dir, head, "README.md")
+    added = await gitrepo.last_commit(git_dir, head, "docs/new.md")
+    assert readme is not None and readme.time == _FIRST_DAY
+    assert added is not None and added.time == _FIRST_DAY + 86_400 and added.sha == head
+    assert world.metadata("docs/new.md")["repo_commit_changed"] == head
+    assert world.metadata("docs/new.md")["repo_commit_author"] == added.author
+    assert await gitrepo.last_commit(git_dir, head, "absent.md") is None
     # A path is a name, never a pattern: `*.md` names no file here.
-    assert await gitrepo.last_commit_time(git_dir, head, "*.md") is None
+    assert await gitrepo.last_commit(git_dir, head, "*.md") is None
 
 
 async def test_a_callers_document_at_the_address_is_not_overwritten(world: World) -> None:
@@ -638,14 +650,9 @@ async def test_the_op_is_audited_and_needs_the_admin_role(
     out = await ask(enabled=True)
     assert (out.enabled, out.paths, out.link_template) == (True, ["**/*.md"], "")
     assert (out.previous_enabled, out.previous_paths) == (False, ["**/*.md"])
-    assert world.state == {
-        docs.STATE_KEY: {
-            "value": "on",
-            "detail": json.dumps(
-                {"enabled": True, "link_template": "", "paths": ["**/*.md"]}, sort_keys=True
-            ),
-        }
-    }
+    assert list(world.state) == [docs.STATE_KEY]
+    assert world.state[docs.STATE_KEY]["value"] == "on"
+    assert docs.parse(world.state[docs.STATE_KEY]["detail"]) == docs.Options(enabled=True)
     out = await ask(enabled=False, paths=[" docs/**/*.md "], link_template=TEMPLATE)
     assert (out.enabled, out.paths, out.link_template) == (False, ["docs/**/*.md"], TEMPLATE)
     assert out.previous_enabled is True
@@ -691,6 +698,9 @@ async def test_the_listing_row_carries_the_option_and_what_the_pass_left(world: 
         "count": 3,
         "head": world.head,
         "left_out": 0,
+        "auto_anchors": True,
+        "auto_anchor_exclude": list(docs.DEFAULT_AUTO_ANCHOR_EXCLUDE),
+        "body_marks": "demote",
     }
     never_set = _documents(NS, {})
     assert never_set is not None and never_set.model_dump() == {
@@ -701,6 +711,9 @@ async def test_the_listing_row_carries_the_option_and_what_the_pass_left(world: 
         "count": 0,
         "head": "",
         "left_out": 0,
+        "auto_anchors": True,
+        "auto_anchor_exclude": list(docs.DEFAULT_AUTO_ANCHOR_EXCLUDE),
+        "body_marks": "demote",
     }
     assert _documents(NS, None) is None
 

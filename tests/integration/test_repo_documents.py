@@ -454,6 +454,7 @@ async def test_the_attached_documents_list_is_unchanged_by_a_thousand_file_docum
     assert brought is not None and brought.tags == [docs.KIND_TAG, f"repo:{rid}"]
     files = [
         documents_repo.build_document_row(
+            prior=None,
             org=ORG,
             namespace=env.trunk,
             source_uri=docs.address(rid, f"guides/page-{i:04d}.md"),

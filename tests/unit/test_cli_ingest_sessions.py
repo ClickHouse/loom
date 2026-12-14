@@ -22,7 +22,7 @@ from typing import Any
 
 import pytest
 
-from server.cli import shell
+from server.cli import _client, _ingest_http, shell
 from server.cli._apply import APPLY_HINT
 from server.cli._ingest_http import ledger_mark, ledger_reader
 from server.cli._ingest_off_record import (
@@ -36,6 +36,7 @@ from server.cli._ingest_sessions import BATCH_RE, StatusLine
 from server.cli._transcripts.model import format_bytes
 from server.cli.client_state import offhold_path, rest_key
 from server.cli.dispatch import dry_run_hint
+from tests.unit.login_session import bearer_server, empty_home, refreshes, sign_in
 from tests.unit.transcript_fakes import Server
 from tests.unit.transcript_source_fixtures import (
     clean_client_env,
@@ -614,6 +615,30 @@ def test_second_import_is_all_duplicate(
     assert f"[1/1] {client_id} s1: 0 new, 3 already stored, 0 skipped" in out
     assert "✓ imported 0 session(s) (0 new turns) into n" in out
     assert len(srv.rows) == 3
+
+
+# What an import prints for the turns it stored whose embed failed.
+REIMPORT_EMBEDS = (
+    "1 turn(s) not searchable by meaning (embed failed), only by words: "
+    "run the same command again, within the namespace's retention, to embed them"
+)
+
+
+def test_an_import_names_the_turns_whose_embed_failed_and_the_rerun_that_embeds_them(
+    home: Path, srv: Server, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a session import hides the turns it stored without a search vector,
+    counts a turn that is never embedded (a high-sensitivity one), leaves out a duplicate
+    whose embed failed again, or does not say that the same command embeds them."""
+    srv.not_indexed = {"assistant": "embed_failed", "user": "high_sensitivity"}
+    _claude(home, THREE, datetime.now(UTC) - timedelta(days=1))
+    for stored in ("3 new, 0 already stored", "0 new, 3 already stored"):
+        assert _run("--discover", *APPLY) == 0
+        out = _out(capsys)
+        line = f"[1/1] claude-code s1: {stored}, 0 skipped, 1 not searchable by meaning"
+        assert f"{line} (embed failed)" in out
+        done = next(i for i, x in enumerate(out) if x.startswith("✓ imported"))
+        assert out[done + 1] == REIMPORT_EMBEDS
 
 
 def test_jsonl_file_import_sends_source_timestamps(
@@ -1392,3 +1417,53 @@ def test_nothing_in_a_tool_directory_changes(home: Path, srv: Server) -> None:
     assert _run("--discover", *APPLY) == 0
     assert len(srv.posted("conversation.import")) == 10 * 4
     assert _state(home) == before
+
+
+def _session_send(sender: str, base: str, headers: dict[str, str]) -> tuple[int, dict[str, Any]]:
+    """Send one call through `post_op` or `post_turn`: (its exit code, the answer)."""
+    if sender == "post_op":
+        reply = _ingest_http.post_op(base, headers, "run.list", {}, timeout=1)
+        return reply.rc, reply.body
+    return _ingest_http.post_turn(
+        base, headers, {"content": "hi"}, use_import=True, thread_id="t", index=0, written=0
+    )
+
+
+@pytest.mark.parametrize("sender", ["post_op", "post_turn"])
+def test_a_sessions_401_is_refreshed_once_and_the_headers_keep_the_new_token(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, sender: str
+) -> None:
+    """Fails when an import signed by a `loom login` session stops at the first call
+    after its access token expired, or leaves the expired token for the calls after it."""
+    sign_in(empty_home(monkeypatch, tmp_path), default=("https://loom.example", "T1"))
+    args = argparse.Namespace()
+    token, _source = _client.connect(args)
+    asked = refreshes(monkeypatch)
+    seen = bearer_server(monkeypatch, {"T2"}, b'{"stored": 1}')
+    headers = {"Content-Type": "application/json", "Authorization": f"Bearer {token}"}
+    assert _session_send(sender, args.server_url, headers) == (0, {"stored": 1})
+    assert headers["Authorization"] == "Bearer T2"
+    assert _session_send(sender, args.server_url, headers) == (0, {"stored": 1})
+    assert [bearer for _url, bearer in seen] == ["T1", "T2", "T2"] and len(asked) == 1
+
+
+@pytest.mark.parametrize("sender", ["post_op", "post_turn"])
+def test_a_second_401_after_the_refresh_is_exit_code_six(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    sender: str,
+) -> None:
+    sign_in(empty_home(monkeypatch, tmp_path), default=("https://loom.example", "T1"))
+    args = argparse.Namespace()
+    token, _source = _client.connect(args)
+    asked = refreshes(monkeypatch)
+    seen = bearer_server(monkeypatch, set())
+    headers = {"Content-Type": "application/json", "Authorization": f"Bearer {token}"}
+    assert _session_send(sender, args.server_url, headers) == (6, {})
+    assert [bearer for _url, bearer in seen] == ["T1", "T2"] and len(asked) == 1
+    # A token that is no session's is sent once, as it was.
+    minted = {"Content-Type": "application/json", "Authorization": "Bearer minted"}
+    assert _session_send(sender, args.server_url, minted) == (6, {})
+    assert minted["Authorization"] == "Bearer minted" and len(seen) == 3 and len(asked) == 1
+    capsys.readouterr()

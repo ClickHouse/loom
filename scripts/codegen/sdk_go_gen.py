@@ -28,7 +28,11 @@ ROOT = Path(__file__).resolve().parents[2]
 if str(ROOT) not in sys.path:  # run as a file
     sys.path.insert(0, str(ROOT))
 
-from scripts.codegen.common import GeneratedFile, past_time_ops  # noqa: E402
+from scripts.codegen.common import (  # noqa: E402
+    GeneratedFile,
+    past_time_ops,
+    session_content_ops,
+)
 from server.operations.read_projection import ProjectedRow  # noqa: E402
 
 COMMAND = "python scripts/codegen/sdk_go_gen.py"
@@ -418,6 +422,12 @@ def build_sources() -> tuple[str, str]:
     client += (
         "\n// Read-only operations bypass the server replay cache.\n"
         "var operationPolicies = map[string]operationPolicy{\n" + policies + "\n}\n"
+    )
+    session_content = "\n".join(f"{json.dumps(name)}: true," for name in session_content_ops())
+    client += (
+        "\n// Session-content operations: the client refuses to send one on its own once the\n"
+        "// session protection store reads anything but clean.\n"
+        "var sessionContentOperations = map[string]bool{\n" + session_content + "\n}\n"
     )
     asked = "\n".join(
         f'"{name}": {{fields: []string{{{", ".join(json.dumps(f) for f in fields)}}}, '

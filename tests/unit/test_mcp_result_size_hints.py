@@ -7,12 +7,15 @@ from __future__ import annotations
 import asyncio
 import io
 import itertools
+import json
+import re
 import shutil
 import subprocess
 import tomllib
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
@@ -23,6 +26,7 @@ from server.identity.app import token_clients
 from server.settings import settings
 from server.transport import mcp_tools as mt
 
+ROOT = Path(__file__).resolve().parents[2]
 HINT = "anthropic/maxResultSizeChars"
 LIMIT = {"output_token_limit": 25_000}
 TABLES = {tool: LIMIT for tool in LARGE_REPLY_TOOLS}
@@ -59,9 +63,59 @@ def test_only_the_long_reply_tools_carry_the_size_hint(
     assert all(t["_meta"][HINT] == RESULT_SIZE_HINT_CHARS for t in tools if t["name"] in hinted)
 
 
-def test_the_coding_listings_hint_code_read_and_loom_op():
+# A run of backticked tool names in prose: "`a`", "`a` or `b`", "`a`, `b` and `c`".
+_NAMES = r"((?:`loom_\w+`(?:,? (?:or|and) |, )?)+)"
+
+
+@pytest.mark.parametrize(
+    ("page", "sentence"),
+    [
+        ("docs/features/integrations/codex.md", "Codex cuts a long " + _NAMES + " reply"),
+        ("docs/guides/headless-bots.md", "Codex cuts a long " + _NAMES + " reply"),
+        ("docs/reference/mcp.md", "The entries of " + _NAMES + " set"),
+    ],
+)
+def test_the_pages_name_the_long_reply_tools(page: str, sentence: str):
+    text = " ".join((ROOT / page).read_text().split())
+    found = re.search(sentence, text)
+    assert found, f"{page} no longer has the sentence naming the long-reply tools"
+    assert set(re.findall(r"`(loom_\w+)`", found.group(1))) == set(LARGE_REPLY_TOOLS)
+
+
+def test_the_coding_listing_hints_every_long_reply_tool():
     names = {t["name"] for t in _listing("coding") if HINT in t.get("_meta", {})}
-    assert {"loom_code_read", "loom_op"} <= names
+    assert set(LARGE_REPLY_TOOLS) <= names
+
+
+# Listed code tools left at the client's default output limit: their replies are not paged
+# to MCP_REPLY_MAX_CHARS.
+DEFAULT_LIMIT_CODE_TOOLS = {
+    "loom_code_ask",
+    "loom_code_bisect_candidates",
+    "loom_code_callers",
+    "loom_code_context_pack",
+    "loom_code_edit_context",
+    "loom_code_enclosing",
+    "loom_code_grep",
+    "loom_code_impact",
+    "loom_code_outline",
+    "loom_code_pr_check",
+    "loom_code_search",
+    "loom_code_symbol",
+}
+
+
+def test_each_listed_code_tool_is_a_long_reply_tool_or_left_at_the_default_limit():
+    mcp = ROOT / "integrations/codex-plugin/.mcp.json"
+    url = json.loads(mcp.read_text())["mcpServers"]["loom"]["url"]
+    plugin_toolset = parse_qs(urlsplit(url).query)["toolset"][0]
+    listed = _listing("coding") + _listing(plugin_toolset)
+    code = {t["name"] for t in listed if t["name"].startswith("loom_code_")}
+    assert code - set(LARGE_REPLY_TOOLS) == DEFAULT_LIMIT_CODE_TOOLS, (
+        "a tool whose reply pages to MCP_REPLY_MAX_CHARS goes on the coding roster and joins "
+        "LARGE_REPLY_TOOLS; any other joins DEFAULT_LIMIT_CODE_TOOLS; a tool that leaves the "
+        "listings leaves the set too"
+    )
 
 
 def test_the_listing_of_code_tools_alone_hints_code_read():
@@ -179,8 +233,7 @@ def test_the_append_keeps_a_users_own_table(tmp_path: Path):
     _add(path)
     parsed = tomllib.loads(path.read_text())
     tools = parsed["mcp_servers"]["loom"]["tools"]
-    assert tools["loom_op"] == {"output_token_limit": 9000, "enabled": True}
-    assert tools["loom_code_read"] == LIMIT and tools["loom_code_rename_plan"] == LIMIT
+    assert tools == TABLES | {"loom_op": {"output_token_limit": 9000, "enabled": True}}
     assert path.read_text().count("[mcp_servers.loom.tools.loom_op]") == 1
 
 

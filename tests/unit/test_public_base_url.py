@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from types import SimpleNamespace
 
 import pytest
@@ -60,11 +61,11 @@ def test_the_oauth_issuer_follows_the_public_address(monkeypatch: pytest.MonkeyP
     r = _req({"x-forwarded-host": "evil.example", "host": "localhost:7777"})
     monkeypatch.setattr(settings, "oauth_issuer", "")
     monkeypatch.setattr(settings, "public_base_url", "")
-    assert oauth.issuer(r) == "http://localhost:7777"
+    assert asyncio.run(oauth.issuer(r)) == "http://localhost:7777"
     monkeypatch.setattr(settings, "public_base_url", "https://public.example/")
-    assert oauth.issuer(r) == "https://public.example"
+    assert asyncio.run(oauth.issuer(r)) == "https://public.example"
     monkeypatch.setattr(settings, "oauth_issuer", "https://issuer.example/")
-    assert oauth.issuer(r) == "https://issuer.example"
+    assert asyncio.run(oauth.issuer(r)) == "https://issuer.example"
 
 
 @pytest.mark.parametrize(

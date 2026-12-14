@@ -114,8 +114,8 @@ is checked, on every boot, for `CREATE TABLE`, `CREATE VIEW`, `ALTER TABLE`,
 `SYSTEM REFRESH VIEW` on `loom.*`, with boot migrations on or off: besides the migrations,
 it sets retention TTLs, compacts, rebuilds provider tables, refreshes the code views after
 a purge and waits on the spend rollup's refresh in a user erasure
-([cost budgets](../architecture/cost-budgets.md#erasure)), and refreshes the spelling
-roll-up in every erasure.
+([cost budgets](../architecture/cost-budgets.md#erasure)), and waits on the spelling
+roll-up's refresh in every erasure.
 `GRANT CURRENT GRANTS ON loom.*` from an admin covers all of them. The process that
 migrates also needs `CREATE DATABASE`, `CREATE TABLE`, `CREATE VIEW`, `INSERT` and
 `SELECT` on `loom_telemetry.*` (`GRANT CURRENT GRANTS ON loom_telemetry.*`), the database
@@ -539,7 +539,7 @@ A `<table>_pre_rebuild` copy left by an earlier run blocks that table's rebuild.
 from the current window is removed with that table's line and
 `mode="--drop-pre-rebuild --yes"`, as in step 3. Once writers have run since the copy
 was made, `--drop-pre-rebuild` refuses it: the live table holds changes the copy lacks
-(new rows, erasure tombstones, a re-embed delete). Remove such a copy
+(new rows, an erasure's deletes, a re-embed delete). Remove such a copy
 with the read in
 [what the checks after a swap find](./maintenance.md#what-the-checks-after-a-swap-find),
 then `DROP TABLE loom.<table>_pre_rebuild SYNC` by hand. A mutation on

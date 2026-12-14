@@ -12,17 +12,19 @@ from http import HTTPStatus
 from typing import Any
 
 from server.cli._client import (
-    DEFAULT_BASE_URL,
-    default_base_url,
+    NOT_SIGNED_IN,
+    add_client_options,
+    connect,
     detail_line,
     get_json,
     refused_for_agent,
-    resolve_token,
 )
 
 ROUTE = "/v1/admin/workers.status"
 # The worker whose entry carries `counts` and `counts_28d`.
 RETIRE_WORKER = "knowledge_source_retire"
+# The worker whose entry carries one row per repository it follows.
+ANCHOR_WORKER = "code_doc_anchors"
 
 
 def register_workers_cli(sub: Any) -> None:
@@ -35,19 +37,12 @@ def register_workers_cli(sub: Any) -> None:
     )
     p_status.add_argument("--worker", default=None, help="Print this worker alone")
     p_status.add_argument("--json", action="store_true", help="Print the route's answer as JSON")
-    p_status.add_argument(
-        "--server-url",
-        default=default_base_url(),
-        help=f"Server URL (default: $LOOM_BASE_URL, ~/.loom/config.json url, {DEFAULT_BASE_URL})",
-    )
-    p_status.add_argument(
-        "--token", default=None, help="JWT (default: $LOOM_API_KEY, ~/.loom/token)"
-    )
+    add_client_options(p_status)
     p_status.set_defaults(func=_cmd_status)
 
 
 def _cmd_status(args: argparse.Namespace) -> int:
-    token, source = resolve_token(args.token)
+    token, source = connect(args)
     if refused_for_agent(source):
         return 2
     status, out = get_json(f"{args.server_url.rstrip('/')}{ROUTE}", token)
@@ -63,6 +58,8 @@ def _cmd_status(args: argparse.Namespace) -> int:
         # A string detail here is another server's page (a proxy's), never printed.
         line = detail_line(status, phrase, None if isinstance(detail, str) else detail)
         print(f"workers.status → {line}", file=sys.stderr)
+        if status == HTTPStatus.UNAUTHORIZED and not token:
+            print(NOT_SIGNED_IN, file=sys.stderr)
         return 1
     found = out.get("workers")
     workers: dict[str, Any] = found if isinstance(found, dict) else {}
@@ -93,7 +90,31 @@ def worker_lines(name: str, row: dict[str, Any]) -> list[str]:
     line = f"{name}: {state}"
     if row.get("last_run_at"):
         line += f", last run {row['last_run_at']}"
-    return [line, *(f"  {text}" for text in count_lines(row))] if name == RETIRE_WORKER else [line]
+    if name == RETIRE_WORKER:
+        return [line, *(f"  {text}" for text in count_lines(row))]
+    if name == ANCHOR_WORKER:
+        return [line, *(f"  {repository_line(r)}" for r in row.get("repositories") or [])]
+    return [line]
+
+
+def repository_line(r: dict[str, Any]) -> str:
+    """One repository under the document anchor worker: its last pass and its lag."""
+    state = str(r.get("state") or "never ran")
+    line = f"{r.get('org')}/{r.get('code_namespace')}: {state}"
+    if r.get("gate"):
+        line += f", gate {r['gate']}"
+    if r.get("lag_s"):
+        line += f", {r['lag_s']} s behind"
+    if r.get("baselined_at_head"):
+        line += f", {r['baselined_at_head']} baselines taken at the head"
+    if r.get("skipped_reason"):
+        line += f" ({r['skipped_reason']})"
+    if r.get("error"):
+        line += f": {r['error']}"
+    return (
+        line
+        + f"; {r.get('raised_24h', 0)} marks raised, {r.get('cleared_24h', 0)} cleared in a day"
+    )
 
 
 def count_lines(row: dict[str, Any]) -> list[str]:

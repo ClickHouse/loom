@@ -16,10 +16,12 @@ const ROWS = 100;
 // The count is of the elements under `<body>`: `<head>` holds one `<link>` for each chunk
 // the page preloads, which no row costs. The Memories count varies by a node between runs
 // and the Library count by none, so each budget sits close to what this spec measures (its
-// `dom_nodes` annotation: 3,180 or 3,181 for Memories, 3,533 for Library): about one and a
+// `dom_nodes` annotation: 3,180 or 3,181 for Memories, 3,542 for Library): about one and a
 // half more nodes per row trip the Memories budget, and one more node trips the Library
 // budget. A Library row's More button is always drawn, since its menu shows without a hover.
-const NODE_BUDGET = { memories: 3334, library: 3533 };
+// The Library's Dates button is drawn in both places the page puts its controls, 15 elements
+// each; the row of 21 it opens is not in the count, since it mounts when opened.
+const NODE_BUDGET = { memories: 3334, library: 3542 };
 // Long tasks vary with the runner, so their budget is about four times what the pages cost
 // at 4x CPU.
 const LONG_TASK_BUDGET_MS = 2500;
@@ -375,12 +377,12 @@ test("an idle Memories tab issues only its watermark poll and runs no long task"
   expect(idleLong, `no long task over 50 ms while idle (saw ${idleLong.map(Math.round).join(", ")})`).toEqual([]);
 });
 
-// The Audit log page asks for the four fields its rows read.
+// The Audit log page asks for the six fields its rows read.
 test("the Audit log list asks for the fields its rows read", async ({ page }) => {
   const calls = await installApi(page);
   await page.goto("/admin/activity", { waitUntil: "domcontentloaded" });
   await expect.poll(() => calls.audit.length).toBeGreaterThanOrEqual(1);
-  expect(calls.audit[0].fields).toEqual(["ts", "event_type", "actor", "subject"]);
+  expect(calls.audit[0].fields).toEqual(["ts", "event_type", "actor", "subject", "namespace", "request_id"]);
 });
 
 // Interactions are counted. On the 100-row fixture at 4x, the longest event-timing entry

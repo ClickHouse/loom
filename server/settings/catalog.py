@@ -335,8 +335,19 @@ class AuthSettings(BaseModel):
     oidc_platform_admin_group: str = ""
     # Seconds one call to an identity provider may take: OIDC discovery, the token, revocation
     # and UserInfo endpoints, its signing keys, a machine issuer's discovery, and an end-user
-    # issuer's JWKS fetch.
+    # issuer's JWKS fetch, for the deployment's own sign-in and issuers and an org's own.
     identity_provider_timeout_s: Annotated[float, LIVE] = Field(default=10.0, gt=0)
+    # Seconds an issuer's signing keys keep verifying after their last successful fetch
+    # while its JWKS cannot be fetched; past it that issuer's tokens answer 503.
+    identity_provider_keys_stale_s: Annotated[float, LIVE] = Field(default=86400.0, ge=60)
+    # Seconds a process keeps an org's sign-in connection rows and token issuer rows, and the
+    # sets of orgs that have an enabled one, before it reads them again (Postgres authority
+    # only); a change made anywhere takes effect everywhere within it.
+    org_identity_cache_s: Annotated[float, LIVE] = Field(default=30.0, ge=1, le=120)
+    # Orgs whose sign-in connection rows, and orgs whose token issuer rows, a process keeps
+    # at once, none included; also how many identity providers' discovery documents and
+    # signing key sets it keeps.
+    org_identity_cache_orgs: int = Field(default=10000, ge=1)
     # Bearer tokens (comma-separated, any one accepted) an identity provider presents to
     # deactivate and reactivate people over SCIM 2.0 (/scim/v2). Empty = off; needs auth on, oidc.
     # With LOOM_CELL set, at most two entries, named for that cell; only the observed first
@@ -618,16 +629,18 @@ class AuthSettings(BaseModel):
     # front of Loom): JSON (or base64 JSON) {issuer: {"orgs": [...], "jwks_url":
     # "https://…", "keys": {kid: RS256 public PEM}}}. `orgs` lists the orgs its
     # tokens may name (exact names, or `prefix*`); its keys come from `jwks_url`
-    # (fetched every `jwt_end_user_jwks_refresh_seconds`) and/or `keys`. A key
-    # here verifies only its own issuer's tokens, and only as an end user
+    # (fetched on first use, again past `jwt_end_user_jwks_refresh_seconds`) and/or
+    # `keys`. A key here verifies only its own issuer's tokens, and only as an end user
     # (`sub: user:<id>`, one listed `org`, an optional `agent: agent:<id>`),
-    # never any other token. Empty: no end-user tokens. A non-loopback bind refuses
-    # an inline RSA key under 2048 bits (a key fetched from `jwks_url` is not checked).
+    # never any other token. Under the Postgres authority an org's admin also registers the
+    # org's own issuers with org.issuers.set. Empty: no end-user tokens of the deployment's
+    # issuers. A non-loopback bind refuses an inline RSA key under 2048 bits; a fetched
+    # symmetric key, or RSA key under 2048 bits, is dropped.
     jwt_end_user_issuers_json: str = ""
     # The longest an end-user token may live, from its `iat` to its `exp`.
     jwt_end_user_max_ttl_seconds: int = Field(default=300, ge=60, le=3600)
-    # Seconds between fetches of each end-user issuer's `jwks_url`; a key it
-    # rotates in is honoured from the next fetch.
+    # Seconds after which a process fetches an issuer's JWKS again at its next use: the
+    # deployment's sign-in, an org's connection, a machine trust and an end-user issuer.
     jwt_end_user_jwks_refresh_seconds: float = Field(default=300.0, ge=10.0)
 
     def end_user_issuers(self) -> dict[str, EndUserIssuer]:
@@ -1758,6 +1771,26 @@ class CodeSettings(BaseModel):
     # interpreter, so raising this barely shortens a heal (32 at once healed at
     # about the rate 4 does) and adds that much concurrent load on the cluster.
     code_extractor_rechunk_concurrency: int = 4
+    # --- document anchors (the code_doc_anchors worker) -----------------------
+    # Follow the code that documents' anchors name and mark the sections it changed. Off
+    # stops both anchor passes; document writes still close and open the marks they cause.
+    code_doc_anchors_enabled: bool = True
+    # Seconds between anchor passes (the follow pass and, separately, the reconcile pass).
+    code_doc_anchors_interval_seconds: int = 60
+    # Seconds a follow pass may run: following every repository with a new commit or new
+    # anchors, then their owed baselines and catch-up.
+    code_doc_anchors_max_pass_seconds: float = Field(default=120.0, gt=0)
+    # Repositories the follow pass checks at once, in the deployment's one worker process;
+    # raise it when workers.status shows repositories trailing for lack of time.
+    code_doc_anchors_follow_concurrency: int = Field(default=4, ge=1, le=32)
+    # Documents the reconcile pass re-parses at once (index reads overlap; parsing shares
+    # one core with the follow pass).
+    code_doc_anchors_reconcile_concurrency: int = Field(default=8, ge=1, le=32)
+    # Documents one reconcile page reads (re-parsing only those whose parse is behind).
+    code_doc_anchors_reconcile_batch: int = Field(default=2000, ge=100, le=20000)
+    # Seconds an org's reconcile rests after a full cycle that re-parsed nothing; a
+    # crash-repair probe still runs every 10 minutes while it rests.
+    code_doc_anchors_reconcile_cycle_seconds: int = Field(default=21600, ge=600, le=604800)
     # --- dependents, closure repair and call guards ---------------------------
     # After a commit, re-extract edges only on untouched files whose call
     # sites or edges reference symbols it added, removed or tombstoned (or,
@@ -3442,12 +3475,13 @@ class MemorySettings(BaseModel):
     projection_repair_max_failures_per_pass: int = Field(default=25, ge=1)
 
     # Fold loom.memory_usage_totals onto the search reinforcement boost and, under
-    # the Postgres authority, the usage counter rows, which memory.get and
-    # memory.bulk_get serve; off, those freeze at their last fold. Other reads of
-    # the usage counters take the totals.
+    # the Postgres authority, the usage counter rows, which memory.get,
+    # memory.bulk_get and memory.list by score serve; off, those freeze at their last
+    # fold. Other reads of the usage counters take the totals.
     usage_fold_enabled: bool = True
-    # Seconds between usage-fold passes; under the Postgres authority, how far
-    # memory.get's and memory.bulk_get's usage counters can lag the totals.
+    # Seconds between usage-fold passes; under the Postgres authority, how far the
+    # usage counters of memory.get, memory.bulk_get and memory.list by score can lag
+    # the totals.
     usage_fold_interval_seconds: int = Field(default=300, ge=1)
     # Seconds between usage-fold passes while the last one stopped at its time budget
     # with rows left, instead of `usage_fold_interval_seconds`.
@@ -6454,8 +6488,8 @@ class StorageSettings(BaseModel):
     # session when every one is in use, before it answers 503 OVERLOADED.
     pg_acquire_wait_ms: Annotated[int, LIVE] = Field(default=250, ge=1)
     # Postgres sessions a process opens outside the pool for request-bounded work (a
-    # document source write's lock, the capacity read) and a CLI command's work at once;
-    # more wait.
+    # document source write's lock, on a session kept idle up to 5 minutes; a regression
+    # suite write; the capacity read) and a CLI command's work at once; more wait.
     pg_dedicated_max_sessions: int = Field(default=4, ge=1)
     # Postgres sessions a process opens outside the pool for work with no statement
     # timeout (an erasure's steps, an erasure's or redaction's removal from a pre-copy
@@ -7801,6 +7835,10 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     "org.create": 300,
     "org.delete": 300,
     "org.get": 100,
+    # A Postgres read or one-row write; a set with a jwks_url resolves its host once to vet it.
+    "org.issuers.delete": 200,
+    "org.issuers.get": 100,
+    "org.issuers.set": 1000,
     "org.list": 200,
     "org.update": 300,
     "org.model_calls": 50,
@@ -7809,6 +7847,10 @@ OP_BUDGETS_P99_MS: dict[str, int] = {
     # The backfill markers, the live builds, a claim on the org's row, its read and
     # insert, and on a change the hold lists and the restamp estimate's reads.
     "org.set_retention": 400,
+    # A Postgres read or one-row write; a set resolves the issuer's host once to vet it.
+    "org.sso.delete": 200,
+    "org.sso.get": 100,
+    "org.sso.set": 1000,
     "policy.check": 500,
     "policy.decisions": 300,
     "policy.delete": 400,
@@ -8126,9 +8168,12 @@ OP_SHAPE_BUDGETS_P99_MS: dict[str, dict[str, int]] = {
     # "mail": the request read its admins' mail limits and sent any email they allowed, a
     # mail server's round trip. grants.invite's figure, not a measured p99.
     "namespace.join": {"mail": 3000},
-    # "review_policy": a call that changes the namespace's review rule, which reads the
-    # fleet's schema versions and waits for its insert to be committed. Not measured.
-    "namespace.register": {"review_policy": 150},
+    # "document_rules": a call that sets the namespace's document rules, which takes the
+    # rules lease, reads the stored rules, waits for its insert to be committed and
+    # queues a reconcile focus item. "review_policy": a call that changes the namespace's
+    # review rule, which reads the fleet's schema versions and waits for its insert to be
+    # committed. Neither is measured.
+    "namespace.register": {"document_rules": 150, "review_policy": 150},
     # "model": `draft_entity_types` waited for the model, up to
     # `namespace_tune_types_timeout_s` (default 20 s), on top of the op's 8 s.
     "namespace.tune": {"model": 28000},

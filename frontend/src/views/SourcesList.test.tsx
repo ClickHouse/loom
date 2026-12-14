@@ -1,6 +1,7 @@
 import { act, cleanup, render, screen, waitFor, within } from "../test/rtl";
 import userEvent from "@testing-library/user-event";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { ConfirmViewport } from "../components/ConfirmDialog";
 import { toast, toastError } from "../components/Toast";
 import { ApiError } from "../lib/errors";
 import { listTimeTitle } from "../lib/format";
@@ -15,6 +16,7 @@ import { SourcesList } from "./SourcesList";
 const sources = vi.hoisted(() => ({
   addKnowledgeSource: vi.fn(),
   inspectKnowledgeSource: vi.fn(),
+  excludeFromSource: vi.fn(),
   listKnowledgeSources: vi.fn(),
   updateKnowledgeSource: vi.fn(),
   checkKnowledgeSource: vi.fn(),
@@ -1607,6 +1609,263 @@ describe("SourcesList", () => {
     }
   });
 
+  describe("a held retirement", () => {
+    // An assigned source whose last full listing no longer named 12 of its 40 copies.
+    const HELD = {
+      ...ASSIGNED_NOTES.sync,
+      status: "ok",
+      absent_held: 12,
+      copies: 40,
+      last_full_at: "2026-03-01T12:30:00+00:00",
+    };
+    const HELD_LINE =
+      "12 of 40 documents are no longer listed at the source. Loom kept them, because a listing that drops this many at once is not trusted. They stay searchable until a full sync lists them again or someone accepts the loss.";
+    const ONLY = "Only sa:host-control, who assigned this source, or a platform administrator can accept the loss.";
+    const labels = (menu: HTMLElement) =>
+      within(menu)
+        .getAllByRole("menuitem")
+        .map((item) => item.textContent);
+
+    /** The subject that assigned `notes` opens the dialog from its row. */
+    async function openDialog() {
+      writer();
+      render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} connectedManageable />);
+      await userEvent.click(await screen.findByRole("button", { name: "Actions for notes" }));
+      const menu = await screen.findByRole("menu", { name: "Actions for notes" });
+      await userEvent.click(within(menu).getByRole("menuitem", { name: "Accept the loss…" }));
+      return screen.findByRole("dialog", { name: "Accept the loss of 12 documents?" });
+    }
+
+    // Fails when a source that holds a retirement reads "Synced", says nothing of the
+    // copies it keeps or says it twice, when a failed turn's reason or badge hides the held
+    // line, or when a source that holds nothing says a retirement is held.
+    it("a held source's row names what is held under its badge", async () => {
+      sources.listKnowledgeSources.mockResolvedValue({
+        enabled: true,
+        sources: [
+          { ...ASSIGNED_NOTES, name: "held-notes", sync: HELD },
+          { ...ASSIGNED_NOTES, name: "failed-notes", sync: { ...HELD, status: "failed", reason: "timeout" } },
+          { ...ASSIGNED_NOTES, name: "settled-notes", sync: { ...HELD, absent_held: 0, copies: 0 } },
+          { ...ASSIGNED_NOTES, name: "older-server-notes" },
+        ],
+      });
+      render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} />);
+      const row = (await screen.findByRole("button", { name: "held-notes" })).closest("li")!;
+      expect(within(row).getByText("Retirement held")).toBeInTheDocument();
+      expect(within(row).queryByText("Synced")).toBeNull();
+      expect(within(row).getAllByText(HELD_LINE)).toHaveLength(1);
+      const failed = screen.getByRole("button", { name: "failed-notes" }).closest("li")!;
+      expect(within(failed).getByText("Sync failed")).toBeInTheDocument();
+      const reason = within(failed).getByText("The source took too long to answer. Retried by itself.");
+      const held = within(failed).getByText(HELD_LINE);
+      expect(reason.compareDocumentPosition(held) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+      for (const name of ["settled-notes", "older-server-notes"]) {
+        const other = screen.getByRole("button", { name }).closest("li")!;
+        expect(within(other).getByText("Synced")).toBeInTheDocument();
+        expect(other).not.toHaveTextContent(/no longer listed|Retirement held/);
+      }
+    });
+
+    // Fails when the Library's Sources button says nothing while a source holds a
+    // retirement, counts a source whose row draws no held line, or drops the withheld
+    // mark beside it.
+    it("the toggle counts the sources that hold a retirement", async () => {
+      sources.listKnowledgeSources.mockResolvedValue({
+        enabled: true,
+        sources: [ASSIGNED_NOTES, ASSIGNED_HANDBOOK, { ...ASSIGNED_NOTES, name: "wiki" }],
+        copy_counts: NO_COUNTS,
+      });
+      let panel = section();
+      const plain = await screen.findByRole("button", { name: "Sources (3)" });
+      const icons = plain.querySelectorAll("svg").length;
+      panel.remove();
+      cleanup();
+
+      sources.listKnowledgeSources.mockResolvedValue({
+        enabled: true,
+        sources: [
+          { ...ASSIGNED_NOTES, sync: HELD },
+          { ...ASSIGNED_HANDBOOK, sync: HELD },
+          // A source worker's registration draws no held line, whatever its entry carries.
+          { ...REGISTERED, sync: HELD },
+        ],
+        copy_counts: NO_COUNTS,
+      });
+      panel = section();
+      const marked = await screen.findByRole("button", { name: "Sources (3): 2 hold a retirement" });
+      expect(marked).toHaveTextContent("Sources (3)");
+      expect(marked.querySelectorAll("svg")).toHaveLength(icons + 1);
+      await userEvent.hover(marked);
+      expect(await screen.findByRole("tooltip")).toHaveTextContent("Sources (3): 2 hold a retirement");
+      panel.remove();
+      cleanup();
+
+      sources.listKnowledgeSources.mockResolvedValue({
+        enabled: true,
+        sources: [
+          { ...ASSIGNED_NOTES, sync: HELD },
+          { ...ASSIGNED_HANDBOOK, sync: WITHHELD },
+        ],
+        copy_counts: { ...NO_COUNTS, withheld_sources: 1 },
+      });
+      panel = section();
+      expect(
+        await screen.findByRole("button", {
+          name: "Sources (2): 1 source has withheld copies, 1 holds a retirement",
+        }),
+      ).toBeInTheDocument();
+      panel.remove();
+    });
+
+    // Fails when a source that holds nothing offers the item, when a caller the server
+    // refuses can choose it, or when the menu does not say who can.
+    it("Accept the loss is listed only while a retirement is held, with its reason for a caller who cannot use it", async () => {
+      writer();
+      sources.listKnowledgeSources.mockResolvedValue({
+        enabled: true,
+        sources: [{ ...ASSIGNED_NOTES, sync: HELD }, ASSIGNED_HANDBOOK],
+      });
+      render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} connectedManageable />);
+      await userEvent.click(await screen.findByRole("button", { name: "Actions for handbook" }));
+      expect(labels(await screen.findByRole("menu", { name: "Actions for handbook" }))).toEqual(["Sync now"]);
+      await userEvent.keyboard("{Escape}");
+      await waitFor(() => expect(screen.queryByRole("menu")).toBeNull());
+      await userEvent.click(screen.getByRole("button", { name: "Actions for notes" }));
+      const menu = await screen.findByRole("menu", { name: "Actions for notes" });
+      expect(labels(menu)).toEqual(["Sync now", "Accept the loss…"]);
+      const item = within(menu).getByRole("menuitem", { name: "Accept the loss…" });
+      expect(item).toHaveAttribute("aria-disabled", "true");
+      expect(within(menu).getByRole("menuitem", { name: "Sync now" })).not.toHaveAttribute("aria-disabled");
+      expect(within(menu).getByText(ONLY)).toBeInTheDocument();
+      await userEvent.click(item);
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(sources.syncKnowledgeSourceNow).not.toHaveBeenCalled();
+    });
+
+    // Fails when a reader, who is offered nothing else on the row, cannot learn from it
+    // who accepts the loss.
+    it("a reader's row lists the item alone, with its reason", async () => {
+      useStore.setState({ whoami: { authenticated: true, subject: "rae", org: "acme", roles: ["viewer"] } });
+      sources.listKnowledgeSources.mockResolvedValue({
+        enabled: true,
+        sources: [{ ...ASSIGNED_NOTES, sync: HELD }, ASSIGNED_HANDBOOK],
+      });
+      render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} />);
+      await userEvent.click(await screen.findByRole("button", { name: "Actions for notes" }));
+      const menu = await screen.findByRole("menu", { name: "Actions for notes" });
+      expect(labels(menu)).toEqual(["Accept the loss…"]);
+      expect(within(menu).getByRole("menuitem", { name: "Accept the loss…" })).toHaveAttribute("aria-disabled", "true");
+      expect(within(menu).getByText(ONLY)).toBeInTheDocument();
+      expect(screen.queryByRole("button", { name: "Actions for handbook" })).toBeNull();
+    });
+
+    // Fails when the acceptance is sent without the full listing or the flag, names other
+    // counts than the row's, words the answer's `kept`, or leaves the row unread.
+    it("the subject that assigned a source accepts the loss", async () => {
+      const held = { ...MY_NOTES, sync: HELD };
+      sources.listKnowledgeSources.mockResolvedValueOnce({ enabled: true, sources: [held] }).mockResolvedValue({
+        enabled: true,
+        sources: [{ ...held, sync: { ...HELD, requested_at: "2026-03-02T09:00:00Z" } }],
+      });
+      sources.syncKnowledgeSourceNow.mockResolvedValue({ name: "notes", enabled: true, copies: "kept" });
+      writer();
+      render(<SourcesList org="acme" namespace="docs" place={place} manageable={false} connectedManageable />);
+      await userEvent.click(await screen.findByRole("button", { name: "Actions for notes" }));
+      const menu = await screen.findByRole("menu", { name: "Actions for notes" });
+      expect(labels(menu)).toEqual(["Pause", "Sync now", "Accept the loss…", "Retire"]);
+      const item = within(menu).getByRole("menuitem", { name: "Accept the loss…" });
+      expect(item).not.toHaveAttribute("aria-disabled");
+      await userEvent.click(item);
+      const dialog = await screen.findByRole("dialog", { name: "Accept the loss of 12 documents?" });
+      expect(
+        within(dialog).getByText(
+          "The last full listing of notes no longer names 12 of its 40 documents. Accepting requests a full sync that retires every copy the source no longer lists. Retired copies leave search. If the source lists a document again, a later sync imports it again.",
+        ),
+      ).toBeInTheDocument();
+      expect(sources.syncKnowledgeSourceNow).not.toHaveBeenCalled();
+      await userEvent.click(within(dialog).getByRole("button", { name: "Accept and sync" }));
+      await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+      expect(sources.syncKnowledgeSourceNow).toHaveBeenCalledTimes(1);
+      expect(sources.syncKnowledgeSourceNow).toHaveBeenCalledWith(
+        { org: "acme", namespace: "docs" },
+        "notes",
+        true,
+        true,
+      );
+      expect(toast).toHaveBeenCalledTimes(1);
+      // The answer's `kept` is true only until the turn runs: the toast does not word it.
+      expect(toast).toHaveBeenCalledWith(
+        "Full sync requested for notes. Copies the source no longer lists are retired when it runs.",
+        "ok",
+      );
+      // The focus returns to the row's menu button in a browser (the connected-source
+      // Playwright spec): jsdom gives the dialog no opener to return it to.
+      await waitFor(() => expect(sources.listKnowledgeSources).toHaveBeenCalledTimes(2));
+    });
+
+    // Fails when a refusal closes the dialog, is reported as a request, or does not say
+    // who the server takes the acceptance from.
+    it("a refusal keeps the dialog open and says who can accept", async () => {
+      sources.listKnowledgeSources.mockResolvedValue({ enabled: true, sources: [{ ...MY_NOTES, sync: HELD }] });
+      sources.syncKnowledgeSourceNow.mockRejectedValue(
+        new ApiError({ status: 403, code: "SOURCE_MANAGED_BY_REGISTRANT", message: "managed by its registrant" }),
+      );
+      const dialog = await openDialog();
+      await userEvent.click(within(dialog).getByRole("button", { name: "Accept and sync" }));
+      expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+        "Only alice, who assigned this source, or a platform administrator can accept the loss. Nothing was changed.",
+      );
+      expect(screen.getByRole("dialog", { name: "Accept the loss of 12 documents?" })).toBeInTheDocument();
+      expect(toast).not.toHaveBeenCalled();
+      expect(sources.listKnowledgeSources).toHaveBeenCalledTimes(1);
+    });
+
+    // Fails when a refusal that recorded nothing leaves the person unsure, or when a
+    // failure that may have recorded the request claims that nothing changed.
+    it("a refusal says nothing was changed, and a failure that may have landed does not", async () => {
+      sources.listKnowledgeSources.mockResolvedValue({ enabled: true, sources: [{ ...MY_NOTES, sync: HELD }] });
+      sources.syncKnowledgeSourceNow
+        .mockRejectedValueOnce(new ApiError({ status: 409, code: "SOURCE_PAUSED" }))
+        .mockRejectedValueOnce(failure());
+      const dialog = await openDialog();
+      const accept = within(dialog).getByRole("button", { name: "Accept and sync" });
+      await userEvent.click(accept);
+      expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+        /^Paused: resume it first\. Nothing was changed\.$/,
+      );
+      await userEvent.click(accept);
+      await waitFor(() => expect(within(dialog).getByRole("alert")).toHaveTextContent("the store did not answer"));
+      expect(within(dialog).getByRole("alert")).toHaveTextContent("It may have been saved; check before trying again.");
+      expect(within(dialog).getByRole("alert")).not.toHaveTextContent("Nothing was changed.");
+      expect(screen.getByRole("dialog", { name: "Accept the loss of 12 documents?" })).toBeInTheDocument();
+      expect(sources.syncKnowledgeSourceNow).toHaveBeenCalledTimes(2);
+      expect(toast).not.toHaveBeenCalled();
+      expect(sources.listKnowledgeSources).toHaveBeenCalledTimes(1);
+    });
+
+    // Fails when a server that did not read the flag is reported as having accepted the
+    // loss, or when the row does not show the full request that server recorded.
+    it("an answer that ignored accept_absent says the server is a release behind", async () => {
+      sources.listKnowledgeSources.mockResolvedValue({ enabled: true, sources: [{ ...MY_NOTES, sync: HELD }] });
+      sources.syncKnowledgeSourceNow.mockResolvedValue({
+        name: "notes",
+        enabled: true,
+        copies: "kept",
+        ignored_args: ["accept_absent"],
+      });
+      const dialog = await openDialog();
+      await userEvent.click(within(dialog).getByRole("button", { name: "Accept and sync" }));
+      expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+        "This server is a release behind: it requested a full sync and did not accept the loss. Try again after the upgrade.",
+      );
+      expect(toast).not.toHaveBeenCalled();
+      await waitFor(() => expect(sources.listKnowledgeSources).toHaveBeenCalledTimes(2));
+      expect(screen.getByRole("dialog", { name: "Accept the loss of 12 documents?" })).toBeInTheDocument();
+      // The buttons stay: a press after the upgrade sends the acceptance again.
+      expect(within(dialog).getByRole("button", { name: "Accept and sync" })).toBeEnabled();
+    });
+  });
+
   it("offers a reader no action on an assigned source", async () => {
     useStore.setState({ whoami: { authenticated: true, subject: "rae", org: "acme", roles: ["viewer"] } });
     sources.listKnowledgeSources.mockResolvedValue({
@@ -2312,5 +2571,82 @@ describe("SourcesList", () => {
     const { addTo, added } = library({ enabled: false, policy: "collection_wide" });
     await addTo("Team library");
     expect(added()).toEqual({ message: "Added design-docs", action: undefined });
+  });
+});
+
+describe("a source's excluded documents", () => {
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+    useStore.setState({ whoami: null, sessionExpired: false });
+  });
+  const listed = (excluded?: number): KnowledgeSourceList => ({
+    ...LISTED,
+    sources: [{ ...LISTED.sources[0]!, ...(excluded === undefined ? {} : { excluded }) }],
+  });
+
+  // Fails when a source that excludes documents says nothing of them on its row, or one
+  // that excludes none, or that a server a release behind lists, prints a count.
+  it("a row counts its excluded documents", async () => {
+    sources.listKnowledgeSources.mockResolvedValue(listed(3));
+    render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+    const row = (await screen.findByRole("button", { name: "design-docs" })).closest("li")!;
+    expect(within(row).getByText("3 excluded")).toBeInTheDocument();
+    for (const count of [0, undefined]) {
+      cleanup();
+      sources.listKnowledgeSources.mockResolvedValue(listed(count));
+      render(<SourcesList org="acme" namespace="docs" place={place} manageable />);
+      await screen.findByRole("button", { name: "design-docs" });
+      expect(screen.queryByText(/excluded/)).toBeNull();
+    }
+  });
+
+  // Fails when an exclusion made in a source's details leaves the row's count as it was
+  // or the page that lists the documents untold, or when a refused one reads the list
+  // again or tells the page.
+  it("a change in the details reads the list again and tells the page", async () => {
+    useStore.setState({ whoami: { authenticated: true, subject: "alice", org: "acme", roles: ["admin"] } });
+    sources.listKnowledgeSources.mockResolvedValue(listed(0));
+    sources.inspectKnowledgeSource.mockResolvedValue({
+      ...LISTED.sources[0]!,
+      documents: [
+        { source_uri: "drive/a.md", title: "Runbook", source_revision: "1", ingested_at: "", document_id: "a" },
+        { source_uri: "drive/b.md", title: "Pricing", source_revision: "1", ingested_at: "", document_id: "b" },
+      ],
+      exclusions: [],
+    });
+    const onExclusionsChanged = vi.fn();
+    render(
+      <>
+        <SourcesList org="acme" namespace="docs" place={place} manageable onExclusionsChanged={onExclusionsChanged} />
+        <ConfirmViewport />
+      </>,
+    );
+    const user = userEvent.setup();
+    const exclude = async (title: string) => {
+      await user.click(await screen.findByRole("button", { name: `Exclude ${title}` }));
+      const confirm = await screen.findByRole("dialog", { name: "Exclude this document from design-docs?" });
+      await user.click(within(confirm).getByRole("button", { name: "Exclude" }));
+    };
+    await user.click(await screen.findByRole("button", { name: "design-docs" }));
+    // A refusal changes nothing: the list is not read again and the page is not told.
+    sources.excludeFromSource.mockRejectedValueOnce(failure());
+    await exclude("Runbook");
+    await waitFor(() => expect(sources.excludeFromSource).toHaveBeenCalledTimes(1));
+    await waitFor(() =>
+      expect(screen.getByRole("button", { name: "Exclude Runbook" })).not.toHaveAttribute("aria-busy"),
+    );
+    expect(sources.listKnowledgeSources).toHaveBeenCalledTimes(1);
+    expect(onExclusionsChanged).not.toHaveBeenCalled();
+
+    sources.excludeFromSource.mockResolvedValueOnce({ name: "design-docs", excluded: 1, retired: ["drive/a.md"] });
+    await exclude("Runbook");
+    await waitFor(() => expect(sources.listKnowledgeSources).toHaveBeenCalledTimes(2));
+    expect(sources.excludeFromSource).toHaveBeenLastCalledWith({ org: "acme", namespace: "docs" }, "design-docs", {
+      add: ["drive/a.md"],
+    });
+    expect(onExclusionsChanged).toHaveBeenCalledTimes(1);
+    // The details stay open on the list they hold.
+    expect(screen.getByRole("dialog", { name: "design-docs" })).toBeInTheDocument();
   });
 });

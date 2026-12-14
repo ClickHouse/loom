@@ -222,6 +222,9 @@ class _ConversationEntry(BaseModel):
     msg_id: str
     # The agent that wrote this turn; a thread read with agent "*" holds several.
     agent: str = ""
+    # Who wrote the turn: empty when it is the caller (or a token the caller made), else
+    # the writer's name, `<person>(token)` for a token that acts as its maker, or `unknown`.
+    by: str = ""
     role: ConversationRole
     content: str
     reasoning: str

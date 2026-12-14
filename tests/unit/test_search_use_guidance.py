@@ -218,7 +218,11 @@ async def test_postgres_guidance_projection_decodes_sparse_defaults(
         return [
             {
                 **dict(zip(IDENTITY_COLUMNS, _KEY, strict=True)),
-                "evidence": {"version": 42, "source_class": "asserted", "requires_review": 0},
+                "memory_id": "m",
+                "version": 42,
+                "content_sha256": "c" * 64,
+                # the head's own fields the read asked for, beside its typed columns
+                "row": {"source_class": "asserted", "requires_review": 0},
                 "procedure_fields": procedure_fields,
             }
         ]
@@ -226,6 +230,7 @@ async def test_postgres_guidance_projection_decodes_sparse_defaults(
     monkeypatch.setattr(pg_memory.pg, "enabled", lambda: True)
     monkeypatch.setattr(pg_memory.pg, "fetch", fetch)
     heads = await reads.guidance_heads([_KEY])
+    assert (heads[_KEY]["memory_id"], heads[_KEY]["version"]) == ("m", 42)
     assert heads[_KEY]["status"] == "active"
     assert heads[_KEY]["verified_by"] == ""
     assert heads[_KEY]["source_trace"] == ""

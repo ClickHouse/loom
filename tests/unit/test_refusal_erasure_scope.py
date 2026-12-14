@@ -26,7 +26,7 @@ _ROW = refusals.content_policy_row(
 
 class _Ledger:
     """A Postgres connection whose policy read lists the given unfinished erasures and
-    whose refusal table matches nothing."""
+    no refusal scope that holds a row, so a check sends no other statement."""
 
     def __init__(self, *erasures: tuple[str, str]) -> None:
         self.erasures = erasures
@@ -34,11 +34,8 @@ class _Ledger:
     async def fetch(self, sql: str, *args: Any) -> list[dict[str, Any]]:
         assert "loom.erasure_ledger" in sql and "LIMIT $6" in sql
         assert "CASE scope_type WHEN 'namespace' THEN scope_value = $2" in sql
-        assert args[:3] == ("o", "n", "u") and args[5] == refusals._ERASURE_ROWS
+        assert args[:3] == ("o", "n", ["u"]) and args[5] == refusals._ERASURE_ROWS
         return [{"units": -1, "erasure_type": t, "erasure_value": v} for t, v in self.erasures]
-
-    async def fetchval(self, sql: str, *args: Any) -> None:
-        return None
 
 
 @pytest.mark.parametrize(
@@ -160,38 +157,56 @@ def _stripes(kind: str, value: str) -> set[str]:
     return {refusals._name(refusals._scope(kind, "o", value), n) for n in range(refusals._STRIPES)}
 
 
+def _gate(kind: str, value: str) -> str:
+    return refusals._gate(refusals._scope(kind, "o", value))
+
+
 def test_an_erasure_takes_every_stripe_of_its_scope_and_a_user_erasure_the_organizations() -> None:
-    assert set(refusals.erasure_fence_names("o", "namespace", "n")) == _stripes("namespace", "n")
-    assert set(refusals.erasure_fence_names("o", "user_id", "u")) == _stripes(
-        "user_id", "u"
-    ) | _stripes("org", "")
+    namespace = refusals.erasure_fence("o", "namespace", "n")
+    assert set(namespace.names) == _stripes("namespace", "n")
+    assert namespace.gates == (_gate("namespace", "n"),) and namespace.slots == ()
+    user = refusals.erasure_fence("o", "user_id", "u")
+    assert set(user.names) == _stripes("user_id", "u") | _stripes("org", "")
+    assert set(user.gates) == {_gate("user_id", "u"), _gate("org", "")}
     # A writer takes one stripe of its namespace, its user and the organization: each
     # erasure that may reach it holds that stripe.
     writer = set(refusals.fence_names([_ROW]))
     assert writer & _stripes("namespace", "n") and writer & _stripes("org", "")
-    assert not writer & set(refusals.erasure_fence_names("o", "namespace", "other"))
+    assert not writer & set(refusals.erasure_fence("o", "namespace", "other").names)
 
 
 @pytest.mark.parametrize(("user", "whole"), [("u", "user_id"), ("-", "namespace")])
 def test_a_forget_takes_every_stripe_of_one_scope_its_writers_share(user: str, whole: str) -> None:
-    """A forget's refusal binds the writes of its namespace and user id. It takes every
-    stripe of its user scope, or of its namespace for user id '-', and one stripe of the
-    others, so every writer it binds waits for it, and so does an erasure of its user or
-    namespace."""
+    """A forget's refusal binds the writes of its namespace and user id. It takes the gate
+    and every stripe of its user scope, or of its namespace for user id '-', and one free
+    stripe of each other scope, so every writer it binds waits for it, and so does an
+    erasure of its user or namespace."""
     row = {**_ROW, "user_id": user}
-    forget = set(refusals.fence_names([row], forgetting=True))
+    forget = refusals.forget_fence([row])
     scopes = {"org": "", "namespace": "n", "user_id": user}
-    assert _stripes(whole, scopes[whole]) <= forget
-    for kind, value in scopes.items():
-        if kind != whole:
-            assert len(forget & _stripes(kind, value)) == 1
-    assert len(forget) == refusals._STRIPES + 2
+    assert set(forget.names) == _stripes(whole, scopes[whole])
+    assert forget.gates == (_gate(whole, scopes[whole]),)
+    others = {kind: value for kind, value in scopes.items() if kind != whole}
+    assert {group.gate for group in forget.slots} == {_gate(k, v) for k, v in others.items()}
+    assert all(
+        set(group.slots) == _stripes(k, v)
+        for group, (k, v) in zip(
+            forget.slots,
+            sorted(others.items(), key=lambda kv: refusals._scope(kv[0], "o", kv[1])),
+            strict=True,
+        )
+    )
     for other_key in ("k1", "k2", "k3"):
         writer = set(refusals.fence_names([{**row, "memory_key": other_key}]))
-        assert writer & forget & _stripes(whole, scopes[whole])
-    assert forget & set(refusals.erasure_fence_names("o", "user_id", user))
-    assert forget & set(refusals.erasure_fence_names("o", "namespace", "n"))
-    assert not forget & _stripes("namespace", "m")
+        assert writer & set(forget.names)
+    # Every stripe of the user's or namespace's erasure meets the forget's whole scope, or
+    # a group of which the forget takes one stripe.
+    for kind in ("user_id", "namespace"):
+        erasure = set(refusals.erasure_fence("o", kind, scopes[kind]).names)
+        assert erasure & set(forget.names) or any(
+            erasure >= set(group.slots) for group in forget.slots
+        )
+    assert not set(forget.names) & _stripes("namespace", "m")
 
 
 @pytest.mark.skipif(CLICKHOUSE is None, reason="clickhouse binary not installed")

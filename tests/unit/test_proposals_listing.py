@@ -1338,3 +1338,68 @@ async def test_each_proposal_says_who_said_it_and_the_page_explains_its_labels(
     alone = await listing(_pending(rows[3]), graded={})
     assert alone.legend == served_label.legend(["(undecided)"])
     assert "said=assistant" not in alone.legend
+
+
+async def test_a_capture_whose_keep_only_replaces_its_writers_row_records_no_conflict(
+    listing: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when a session memory whose keep replaces its writer's older row and flags
+    nothing beside it carries `contradicts_fact`, or when one whose keep also flags
+    another writer's row, or a proposal that is not a session memory, loses it."""
+    from types import SimpleNamespace
+
+    writer, other = "process:sa:agent", "process:sa:other"
+
+    def live(mid: str, actor: str) -> SimpleNamespace:
+        """A live row under the base key `deploy_day`, as `peer_heads` reads it."""
+        return SimpleNamespace(
+            memory_id=mid,
+            memory_key="deploy_day",
+            actor=actor,
+            status="active",
+            superseded_by="",
+            pinned=False,
+            lock_mode="",
+            memory_type="semantic",
+            agent="a",
+            user_id="-",
+            session_id="s1",
+            sensitivity="",
+            value=f"text of {mid}",
+            content_sha256=_sha(mid),
+            tags=[],
+        )
+
+    heads = {_MINE: live(_MINE, writer), _THEIRS: live(_THEIRS, other)}
+
+    async def peer_heads(*_a: Any, **_k: Any) -> dict[str, Any]:
+        return heads
+
+    monkeypatch.setattr(capture_review, "peer_heads", peer_heads)
+
+    def located(mid: str, key: str, *peers: str, capture: bool = True) -> dict[str, Any]:
+        """The writer's proposal under `key` that contradicted `peers` on trial: a
+        session memory captured in session `s2`, or a proposal of no session."""
+        session = {"source_class": "extracted", "session_id": "s2"} if capture else {}
+        return {**_located(mid, key, 1), "actor": writer, "conflict_with": list(peers), **session}
+
+    rows = [
+        located(_DEPLOY, "deploy_day_r0a1b2c", _MINE),
+        located(_TEA, "deploy_day_r3d4e5f", _MINE, _THEIRS),
+        located(_LONG, "deploy_day_plain", _MINE, capture=False),
+    ]
+    out = await listing(_pending(*rows), graded={})
+
+    served = {
+        p.memory_key: (
+            [r.memory_id for r in p.replaces],
+            p.flagged_total,
+            [r.code for r in p.advice_reasons],
+        )
+        for p in out.proposals
+    }
+    assert served == {
+        "deploy_day_r0a1b2c": ([_MINE], 0, ["untested", "stale"]),
+        "deploy_day_r3d4e5f": ([_MINE], 1, ["contradicts_fact", "untested", "stale"]),
+        "deploy_day_plain": ([], 1, ["contradicts_fact", "untested", "stale"]),
+    }

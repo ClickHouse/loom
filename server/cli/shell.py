@@ -13,12 +13,13 @@ from pathlib import Path
 from typing import Any
 
 from server.cli._client import (
-    DEFAULT_BASE_URL,
-    default_base_url,
+    NOT_SIGNED_IN,
+    add_client_options,
+    connect,
     error_line,
     jwt_claims,
     refused_for_agent,
-    resolve_token,
+    renewed,
 )
 from server.cli._ingest_http import check_op
 from server.cli._ingest_sessions import (
@@ -54,7 +55,7 @@ def _cmd_memory_search(args: argparse.Namespace) -> int:
 
     import httpx
 
-    token, source = resolve_token(args.token)
+    token, source = connect(args)
     if refused_for_agent(source):
         return 2
     headers = {"Content-Type": "application/json"}
@@ -81,11 +82,7 @@ def _cmd_memory_search(args: argparse.Namespace) -> int:
     async def _go() -> int:
         async with httpx.AsyncClient(timeout=30.0) as client:
             try:
-                r = await client.post(
-                    f"{args.server_url}/v1/memory.search",
-                    json=body,
-                    headers=headers,
-                )
+                r = await _search_post(client, args.server_url, body, headers, token)
             except httpx.HTTPError as e:  # refused, timed out, dropped
                 print(
                     f"  ✗ memory.search: no answer from {args.server_url} ({type(e).__name__})",
@@ -95,6 +92,8 @@ def _cmd_memory_search(args: argparse.Namespace) -> int:
             if r.status_code != 200:
                 line = error_line(r.status_code, r.reason_phrase, r.content)
                 print(f"  ✗ memory.search returned {line}", file=sys.stderr)
+                if r.status_code == 401 and not token:
+                    print(NOT_SIGNED_IN, file=sys.stderr)
                 return 1
             try:
                 data = r.json()
@@ -132,6 +131,21 @@ def _cmd_memory_search(args: argparse.Namespace) -> int:
     return asyncio.run(_go())
 
 
+async def _search_post(
+    client: Any, server_url: str, body: dict[str, Any], headers: dict[str, str], token: str
+) -> Any:
+    """POST memory.search. A 401 to a `loom login` session's token is answered by one
+    refresh and one resend; the second answer stands."""
+    import asyncio
+
+    url = f"{server_url}/v1/memory.search"
+    r = await client.post(url, json=body, headers=headers)
+    if r.status_code == 401 and (newer := await asyncio.to_thread(renewed, token, url)):
+        headers["Authorization"] = f"Bearer {newer}"
+        r = await client.post(url, json=body, headers=headers)
+    return r
+
+
 def _filter_not_applied(args: argparse.Namespace, data: dict[str, Any]) -> bool:
     """Whether the server ignored `--reviewed-only`, and so answered unfiltered hits:
     says so on stderr, and in the `--json-agent` envelope, so that none is printed."""
@@ -156,13 +170,15 @@ def _filter_not_applied(args: argparse.Namespace, data: dict[str, Any]) -> bool:
 
 
 def _print_home(results: list[dict[str, Any]], args: argparse.Namespace) -> None:
-    """The hits of the addressed namespace, numbered, each with its excerpt. Under a
-    definition whose guidance carries a dispute object, one item per other claim: data
+    """The hits of the addressed namespace, numbered, each with its excerpt, which opens
+    with the hit's label (`_hit_label`) under one legend line naming the labels printed.
+    Under a definition whose guidance carries a dispute object, one item per other claim: data
     with its own writer, under a lead that prefers no claim, its body on one line. A
     claim that is itself a hit is printed once: its excerpt starts with the lead. A
     disputed definition whose dispute object is incomplete says so: once for the
     definitions that share a key with it, after the last of them printed, and after the
     read that lists every claim when no line named it yet."""
+    from server.memory.domain import served_label
     from server.memory.domain.context_layout import (
         dispute_item_line,
         place_dispute_items,
@@ -174,6 +190,9 @@ def _print_home(results: list[dict[str, Any]], args: argparse.Namespace) -> None
         print(f"  {len(results)} hit(s) for {args.query!r}:")
     else:
         print(f"  (no hits in {_one_line(args.namespace)})")
+    labels = [_hit_label(h) for h in results]
+    if legend := served_label.legend(labels):
+        print(f"  {legend}")
     disputes = [
         (
             str(h.get("memory_key") or "")
@@ -185,15 +204,16 @@ def _print_home(results: list[dict[str, Any]], args: argparse.Namespace) -> None
     ]
     leads, under = place_dispute_items(disputes)
     read_named = False
-    rows = zip(results, leads, under, unshown_notes(disputes), strict=True)
-    for i, (h, lead, claims, noted) in enumerate(rows, 1):
+    rows = zip(results, labels, leads, under, unshown_notes(disputes), strict=True)
+    for i, (h, label, lead, claims, noted) in enumerate(rows, 1):
         src = h.get("source", "fact")
         src_tag = "" if src == "fact" else f"[{src}] "
         key = h.get("memory_key", "")
         excerpt = (h.get("content_excerpt") or "").replace("\n", " ")[:160]
         sim = h.get("similarity", 0.0)
         print(f"  {i:2d}. {src_tag}{key}  (sim={sim:.3f})")
-        lines = [f"{lead + ' ' if lead else ''}{excerpt}"]
+        # The label opens the excerpt's line, so the cut at 160 characters never drops it.
+        lines = [f"{served_label.lead(label)}{lead + ' ' if lead else ''}{excerpt}"]
         for claim in claims:
             lines.append(_one_line(dispute_item_line(claim, body_chars=160, read=not read_named)))
             read_named = True
@@ -204,8 +224,26 @@ def _print_home(results: list[dict[str, Any]], args: argparse.Namespace) -> None
             print(f"      {line}")
 
 
+def _hit_label(h: dict[str, Any]) -> str:
+    """The one parenthetical a hit's line carries, as `loom_search` prints it
+    (`served_label.line_label`): out of date, contradicted by a user, undecided, or the
+    hit's scope; "" for none."""
+    from server.memory.domain import served_label
+
+    label = served_label.line_label(
+        str(h.get("stage") or ""),
+        str(h.get("said_by") or ""),
+        h.get("event"),
+        contradicted_on=str(h.get("contradicted_by_user") or ""),
+        scope=str(h.get("fact_scope_label") or ""),
+    )
+    return _one_line(label)
+
+
 def _agent_hit(h: dict[str, Any]) -> dict[str, Any]:
-    """One hit of the `--json-agent` envelope, with its use guidance as served."""
+    """One hit of the `--json-agent` envelope, with its use guidance as served. An
+    undecided hit keeps its `stage` and `said_by`, as an MCP result does, and an out-of-date
+    one its `event`: the PR or issue, the day and, on a server with sign-in, the writer."""
     hit = {
         "memory_key": h.get("memory_key"),
         "content": h.get("content_excerpt"),
@@ -216,6 +254,11 @@ def _agent_hit(h: dict[str, Any]) -> dict[str, Any]:
     }
     if h.get("use_guidance") is not None:
         hit["use_guidance"] = h["use_guidance"]
+    if h.get("stage") == "undecided":
+        hit["stage"] = "undecided"
+        hit["said_by"] = h.get("said_by") or ""
+    if h.get("event"):
+        hit["event"] = h["event"]
     return hit
 
 
@@ -227,18 +270,27 @@ def _one_line(text: object) -> str:
 
 def _print_taken_up(hits: list[dict[str, Any]]) -> None:
     """The taken-up hits of a search, in the order answered, each namespace's under one
-    heading line."""
-    groups: dict[str, list[dict[str, Any]]] = {}
-    for h in hits:
-        groups.setdefault(str(h.get("namespace") or ""), []).append(h)
+    heading line, each excerpt opening with the hit's label (`_hit_label`), under one
+    legend line naming the labels printed."""
+    from server.memory.domain import served_label
+
+    labels = [_hit_label(h) for h in hits]
+    # A line names its writer ("by dana"): the legend says that is whose session saved it.
+    writer_shown = any(h.get("author") for h in hits)
+    if legend := served_label.legend(labels, writer_shown=writer_shown):
+        print(f"  {legend}")
+    groups: dict[str, list[tuple[dict[str, Any], str]]] = {}
+    for h, label in zip(hits, labels, strict=True):
+        groups.setdefault(str(h.get("namespace") or ""), []).append((h, label))
     for namespace, group in groups.items():
         print(f"  From {_one_line(namespace)} (taken up):")
-        for i, h in enumerate(group, 1):
+        for i, (h, label) in enumerate(group, 1):
             author = _one_line(h.get("author"))
             by = f"  by {author}" if author else ""
             sim = float(h.get("similarity") or 0.0)
             print(f"  {i:2d}. {_one_line(h.get('memory_key'))}  (sim={sim:.3f}){by}")
-            print(f"      {_one_line(h.get('content_excerpt'))[:160]}")
+            excerpt = _one_line(h.get("content_excerpt"))[:160]
+            print(f"      {served_label.lead(label)}{excerpt}")
 
 
 def _default_thread_id(src: Path) -> str:
@@ -373,7 +425,7 @@ def _ingest_export_zip(args: argparse.Namespace, src: Path, token: str) -> int:
         f"✓ ingested {tally.written} turns across {len(picked)} {fmt} conversation(s) "
         f"on {target.namespace} ({tally.duplicate + tally.deleted} skipped)"
     )
-    return finish_import(target, tally, done)
+    return finish_import(target, tally, done, use_import=True)
 
 
 def _parse_file_turns(src: Path) -> tuple[list[dict[str, str]], int]:
@@ -450,7 +502,7 @@ def _ingest_file(args: argparse.Namespace) -> int:
 
     token = ""
     if not args.dry_run:
-        token, source = resolve_token(getattr(args, "token", None))
+        token, source = connect(args)
         if refused_for_agent(source):
             return 2
         if not token:
@@ -498,7 +550,7 @@ def _ingest_file(args: argparse.Namespace) -> int:
     except KeyboardInterrupt:
         return interrupted(target, tally)
     done = f"✓ ingested {tally.written} turns into thread {thread_id} on {target.namespace}"
-    return finish_import(target, tally, done)
+    return finish_import(target, tally, done, use_import=False)
 
 
 def _cmd_ingest_transcript(args: argparse.Namespace) -> int:
@@ -659,19 +711,7 @@ def _add_memory_search_parser(sub: Any) -> None:
             "through (a `{command, results}` JSON shape)."
         ),
     )
-    p_msearch.add_argument(
-        "--server-url",
-        default=default_base_url(),
-        help=f"Loom server URL (default: LOOM_BASE_URL, then ~/.loom/config.json url, else "
-        f"{DEFAULT_BASE_URL}).",
-    )
-    p_msearch.add_argument(
-        "--token",
-        default=None,
-        help="JWT (default: LOOM_API_KEY, then the LOOM_API_KEY_FILE file, then "
-        "~/.loom/config.json token, else ~/.loom/token; for an agent, LOOM_CLIENT_ID with "
-        "a workload token, only this flag or LOOM_API_KEY).",
-    )
+    add_client_options(p_msearch)
     p_msearch.add_argument("--org", default="", help="default: the token's org, else dev")
     p_msearch.add_argument("--namespace", required=True, help="Namespace to search.")
     p_msearch.add_argument(
@@ -728,16 +768,7 @@ def _add_shell_client_parsers(sub: Any) -> None:
             "earlier run wrote."
         ),
     )
-    p_ingest.add_argument(
-        "--server-url",
-        default=default_base_url(),
-        help=f"Loom server URL (default LOOM_BASE_URL, else {DEFAULT_BASE_URL}).",
-    )
-    p_ingest.add_argument(
-        "--token",
-        default=None,
-        help="JWT to authenticate with. Defaults to LOOM_API_KEY, then ~/.loom/token.",
-    )
+    add_client_options(p_ingest)
     p_ingest.add_argument("--org", default="", help="default: the token's org, else dev")
     p_ingest.add_argument(
         "--namespace",

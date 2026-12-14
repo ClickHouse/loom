@@ -417,6 +417,14 @@ bench-raw-vs-extracted` runs the stages ([running](./running.md#raw-sessions-vs-
 and `python -m bench.raw_sessions decide` reads their records against the
 [decision rows](#raw-sessions-vs-extracted-memory-decision-rows).
 
+The study is an internal decision tool, not a published comparison. One agent loop serves
+every arm, and one model (`--model`) is the agent, the judge and every server LLM role, so
+the judge grades its own model's answers; on LongMemEval the gate reads them through
+[judge calibration](#judge-calibration-on-longmemeval). That instrument chooses between
+Loom's own defaults; it does not rank Loom against other systems. Its numbers go to the
+pull request that acts on the decision rows and not to [results](./results.md), and its
+[coverage](./coverage.md) row stays Harness only.
+
 ### Fractional scores
 
 BEAM grades an answer by its rubric: each rubric item scores 1, 0.5 or 0, and the answer
@@ -513,7 +521,8 @@ change once the results are known.
 
 The Harbor corrections study (`corrections report`) reads these. Its verdicts come from
 `bench.session_ab.metric_verdicts` against `no-loom`. With one repository profile it
-prints `single repository: descriptive only` in place of any row.
+prints `single repository: descriptive only` in place of any row. Its numbers stay
+internal too and do not go to [results](./results.md).
 
 | Row                                                           | Condition                                                                                                                                            | What changes in Loom                                                                                                                      |
 | ------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------- |
@@ -594,20 +603,18 @@ Harnesses that seed data create throwaway namespaces (`lme-…`, `locomo-…`, `
 - registers each before its first write with `traffic_class = "bench"`, `kind = "bench"`
   and `capture_generation_io = True` (default);
 - runs the work inside `erase_on_exit`, which erases the minted names, at most 50 per
-  purging `erasure.request`, when the run ends, fails or is interrupted, so no request
-  waits on more than 50 namespaces. The body sets `external: false`, so no external
-  backend is touched;
+  `erasure.request`, when the run ends, fails or is interrupted, so no request waits on
+  more than 50 namespaces. The body sets `external: false`, so no external backend is
+  touched;
 - with `--keep-namespaces`, keeps them for a later re-score (`--namespaces-json`) and
   registers them `kind = "memory"` so the idle collector leaves them.
 
 Erasure needs an org-admin token. `bench/raw_sessions.py` instead erases each namespace
-with an erasure of its own (scope `namespace`), which admin on that namespace may request
-and which tombstones the rows instead of purging them. On a refusal the harness logs the
-`loom namespaces-gc` command. The `namespace_gc` worker purges idle `kind = bench` namespaces after
-`LOOM_NAMESPACE_GC_IDLE_HOURS`, and minted names start with a prefix in
-`LOOM_NAMESPACE_BENCH_PREFIXES`, so aborted runs are found too. The worker reads live rows
-only, so it does not reach the namespaces `bench/raw_sessions.py` tombstones: that run
-prints the `loom namespaces-gc` command that purges them by name.
+with an erasure of its own (scope `namespace`), which admin on that namespace may request.
+On a refusal the harness logs the `loom namespaces-gc` command. The `namespace_gc` worker
+purges idle `kind = bench` namespaces after `LOOM_NAMESPACE_GC_IDLE_HOURS`, and minted
+names start with a prefix in `LOOM_NAMESPACE_BENCH_PREFIXES`, so aborted runs are found
+too.
 
 ### HTTP policy
 

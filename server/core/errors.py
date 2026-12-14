@@ -297,7 +297,13 @@ class PreconditionFailedError(LoomServerError):
     open, with its `request_id` and `state` (`queued` or `running`): ask again once
     `curator.status` reports it closed. `code.repo_group.set` answers it with
     `current_version` when `if_version` is stale, 0 where no live group has the name: list
-    the group again and send that version, or 0 to create it."""
+    the group again and send that version, or 0 to create it. `org.sso.set`, `org.sso.get`
+    and `org.sso.delete` answer it on a ClickHouse-only deployment, and `org.sso.set` where
+    an org's connection would not serve (no org hosts, or a cell that requires SCIM), for
+    an issuer that is the deployment's own or not a public https host, and for a second
+    connection with an issuer the org has or a second enabled one: the message says which.
+    Any other op that answers it names the precondition in its own description, and the
+    message says which one failed."""
 
     code = "PRECONDITION_FAILED"
     status_code = 409
@@ -913,13 +919,15 @@ class BackendUnavailableError(LoomServerError):
     session-protection proof was not read. The router's lookup and operator API send the
     code for their directory. `retry_after_s` is the wait: 1 s, unless the router named
     one, the mirror read asks for half of `LOOM_CODE_BOOTSTRAP_MIRROR_RETRY_S` (at most
-    60 s either way), or a credit retraction's mutation check or a session-protection
-    proof that was not read asks for 5 s. A knowledge report or a correction answers it
-    when the directory that names the token's person could not be read, or when its
-    write fence stayed contended: resend the same call. A list at another time answers
-    it when each of its three readings of a page met an erasure the reading before it
-    lacked: resend once the erasures have landed. `cost.summary` answers it when the
-    cost rollup refreshed between its two reads three times running: resend the call.
+    60 s either way), a credit retraction's mutation check or a session-protection proof
+    that was not read asks for 5 s, or a memory deletion met a write fence left to
+    expire, when it is the seconds until that fence expires (1 to 60). A knowledge report
+    or a correction answers it when the directory that names the token's person could not
+    be read, or when its write fence stayed contended: resend the same call. A list at
+    another time answers it when each of its three readings of a page met an erasure the
+    reading before it lacked: resend once the erasures have landed. `cost.summary` answers
+    it when the cost rollup refreshed between its two reads three times running: resend
+    the call.
     A read of several memory keys answers it when each of its four fetches lacked the
     version its locate had just named for a key, because the key was written again and
     that version merged away, or the fetch's replica trails the locate's: resend the

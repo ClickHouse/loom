@@ -231,7 +231,8 @@ The first adds a text index on `loom.conversations` (`content_text`, on
 `lowerUTF8(content)`) and one on `loom.memory_evidence` (`content_lc_text`), and creates
 `loom.session_term_freq` with the two views that fill it on insert. It changes metadata
 only. Parts written before it stay without the indexes until they are built, out of band,
-a partition at a time; until then the search reads those parts by scan:
+a partition at a time; until then the search reads those parts by scan, and `loom doctor`
+and `ops.health` print a `partial: session word search` line with the count of those parts:
 
 ```bash
 python -P -m scripts.ops.materialize_partitions --table conversations --index content_text --yes
@@ -258,8 +259,8 @@ nothing and is recorded.
 ## The refresh grant at boot
 
 Every Loom process refuses to boot when its ClickHouse user lacks `SYSTEM REFRESH VIEW` on
-the Loom database ([deployment](./deployment.md)): an erasure waits on the spend rollup's
-refresh and refreshes the spelling roll-up with it. Before the upgrade, check the grant as
+the Loom database ([deployment](./deployment.md)): an erasure waits on the refresh of the
+spend rollup and of the spelling roll-up. Before the upgrade, check the grant as
 that user: `CHECK GRANT SYSTEM REFRESH VIEW ON loom.*` must answer 1 (name the database
 `LOOM_CH_DATABASE` sets), or run `loom doctor` from the new image with the deployment's
 settings, whose `clickhouse_preflight` line fails with the `GRANT` to run. A
@@ -426,8 +427,8 @@ Upgrading to the first release after 1.4 does not roll: it is
    ([rolling upgrades](../architecture/rolling-upgrades.md), rule 158), and the parse
    records and anchors of documents written before it, which an old replica's erasure
    left (rule 247). Without `--resume` it counts them and exits 1 if any are left. Data
-   written after the erasure stays. A run that stops on a store error has not checked the
-   erasures after it ([maintenance](./maintenance.md#erasure)).
+   written after the erasure stays. A run that stops on a store error has not checked
+   the erasures after it ([maintenance](./maintenance.md#erasure)).
 8. Turn on a feature the previous build cannot honour only once every replica runs
    the new build: `memory_extract_agent_learnings`, since the previous build does not
    erase `loom.learnings_supporters`
@@ -717,6 +718,28 @@ Upgrading to the first release after 1.4 does not roll: it is
     build serves: a row an older build stores after it has no hint
     ([rolling upgrades](../architecture/rolling-upgrades.md), rule 185). From v1.4.1 or
     older, upgrade to v1.4.2 first, except by [the full stop](#the-full-stop-from-14).
+23. Moving to a build whose every erasure deletes its scope's rows: once the newer build
+    serves alone, a roll forward after a rollback included, run
+    `loom erasure-re-verify --purge` and then `loom erasure-re-verify --purge --resume`
+    ([rolling upgrades](../architecture/rolling-upgrades.md), rule 249). An older build
+    tombstoned the rows of an erasure that did not ask for `purge`, and of every
+    single-namespace erasure, so the rows' content stayed in the tables. The run counts
+    the rows each such saga stamped and deletes them, and nothing written since
+    ([maintenance](./maintenance.md#erasure)).
+24. Moving to a build with the document anchor worker (`code_doc_anchors` and
+    `code_doc_anchors_reconcile`, on by default with `LOOM_CODE_DOC_ANCHORS_ENABLED`;
+    migration `222_document_marks.sql`): once it serves, its reconcile parses again every
+    document that has no parse record or an older one, one page of each org at a time,
+    and raises no mark while doing so. Plan on about 2 hours at 500,000 documents and 35
+    hours at 10 million; a large org's anchor baselines finish some hours after. Each
+    org's first cycle pages on its own, its trunks' namespaces first, so a large org's
+    backfill holds no other org back.
+    The `document_anchors_behind` health problem and the
+    `loom.knowledge.anchor_repos_behind`, `anchor_repos_failing` and
+    `anchor_mark_lag_p95_seconds` gauges start with it. The previous build has no erasure
+    step for the three mark tables: step 7's re-verify deletes their rows in each
+    erasure's scope with the parse records and anchors
+    ([rolling upgrades](../architecture/rolling-upgrades.md), rule 253).
 
 While a migration applies, the old build keeps serving: every migration is additive.
 The rules that let the two builds serve side by side are in
@@ -814,9 +837,19 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    ([backup and recovery](./backup-and-recovery.md)). A rollback restores them.
 6. Start the new build. Under the Postgres authority, first run the lock check of step 3 of
    the upgrade procedure until it lists no holder. A router runs `loom router migrate` and
-   starts on the new build before the cells ([the org registry](#the-org-registry)). If the
-   first boot fails or stalls, never start the old build to take the new one out, as step 3
-   of the upgrade procedure does on a rolling upgrade: the old build would serve on a partly
+   starts on the new build before the cells ([the org registry](#the-org-registry)). Then,
+   before any process of a cell with `LOOM_JWT_END_USER_ISSUERS_JSON` set starts, stage the
+   new build's fingerprint of its unchanged configuration, which no longer lists its
+   end-user issuers: run the new build's `loom cell update --cell <cell> --config <file>`
+   with the cell's settings and a file of `version: 1` alone
+   ([rolling upgrades](../architecture/rolling-upgrades.md#the-rules), rule 254). Without it
+   the cell's processes stay unready, their reason naming that command. A platform end-user
+   issuer's token for an org placed nowhere now goes to the first cell, which places the org
+   on itself, where a later cell that alone listed the issuer placed it before: set every
+   platform end-user issuer on the first cell too, with the value the other cells have,
+   before its processes start, or such an org's first sign-in answers 401. If the first boot
+   fails or stalls, never start the old build to take the new one out, as step 3 of the
+   upgrade procedure does on a rolling upgrade: the old build would serve on a partly
    migrated schema. Stop the new build as rollback step 2 does, then start it again once the
    cause is fixed, or roll back (below).
    - **Helm**: `helm upgrade` with the new `image.tag`, `--wait` and a `--timeout` above the
@@ -839,7 +872,9 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
      old colour.
 7. Wait for `/v1/health` to report `status: ok` and an empty `schema.pending`, resume what
    step 2 paused, and run the steps after step 4 of the upgrade procedure that apply. A step
-   that waits for the newer build to serve alone runs now.
+   that waits for the newer build to serve alone runs now. On each cell step 6 staged, run
+   `loom cell update --cell <cell> --finish --wait 600`
+   ([finish or revert](./cell-update.md#finish-or-revert)).
 
 A rollback returns the stores to step 5's backups. Every write the new build accepted is
 lost, and every removal it made comes back: a `memory.delete` or `memory.clear`, a

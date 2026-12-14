@@ -1,5 +1,10 @@
 import { describe, expect, it } from "vitest";
 import {
+  absentHeldLine,
+  absentHeldSourcesWords,
+  acceptAbsentDescription,
+  acceptAbsentOnly,
+  acceptAbsentTitle,
   accessRuleWords,
   CAPABILITY_ROWS,
   capabilityWord,
@@ -13,7 +18,11 @@ import {
   cutLine,
   emptySourceForm,
   evidenceWords,
+  excludedWords,
+  exclusionRefusal,
+  exclusionsUnreadable,
   folderIds,
+  hasExclusionList,
   kindLabel,
   databaseIds,
   meetingIds,
@@ -25,6 +34,7 @@ import {
   sourceFormFingerprint,
   sourceFormProblems,
   sourceNameProblem,
+  sourceOfTags,
   notImported,
   sourceActions,
   syncBadge,
@@ -159,14 +169,14 @@ describe("syncBadge", () => {
       cut_reason: "rate_limited",
       next_due_at: "2026-03-01T12:30:00+00:00",
     });
+    // A failed turn says why it failed and when it is retried, whatever cut it carries.
     expect(syncBadge(limited, "worker")).toEqual({
       text: "Sync failed",
       tone: "danger",
-      tip: "Stopped by the source's rate limit; continues at Mar 1, 2026, 12:30 UTC.",
+      tip: "The source limited how often Loom may ask. Retried by itself, next at Mar 1, 2026, 12:30 UTC.",
     });
-    // A turn that failed for another cause keeps its tip, whatever the server sends.
     const failed = sync({ status: "failed", reason: "timeout", cut_reason: "reader_bound" });
-    expect(syncBadge(failed, "worker").tip).toBe("Retried by itself.");
+    expect(syncBadge(failed, "worker").tip).toBe("The source took too long to answer. Retried by itself.");
   });
 
   // An assigned source's statuses: each says who acts next, and calls an MCP server
@@ -195,23 +205,65 @@ describe("syncBadge", () => {
     expect(syncBadge(failed, "worker")).toEqual({
       text: "Sync failed",
       tone: "danger",
-      tip: "Retried by itself, next at Mar 1, 2026, 12:30 UTC.",
+      tip: "The source did not answer. Retried by itself, next at Mar 1, 2026, 12:30 UTC.",
     });
-    expect(syncBadge(sync({ status: "failed", reason: "timeout" }), "worker").tip).toBe("Retried by itself.");
+    expect(syncBadge(sync({ status: "failed", reason: "timeout" }), "worker").tip).toBe(
+      "The source took too long to answer. Retried by itself.",
+    );
+  });
+
+  // Fails when a failed turn's row says only that it is retried, when a reason reads as
+  // another's sentence, or when a reason of a later server (or one that names an object
+  // member) is dropped or worded as a known one.
+  it("each failed reason has its sentence, and an unknown one is shown as sent", () => {
+    const sentences = [
+      ["rate_limited", "The source limited how often Loom may ask."],
+      ["upstream_unavailable", "The source did not answer."],
+      ["timeout", "The source took too long to answer."],
+      ["protocol", "The source answered in a form Loom could not read."],
+      ["internal", "Loom failed while it synced."],
+      ["quota_gone", "The sync failed (quota_gone)."],
+      ["toString", "The sync failed (toString)."],
+    ] as const;
+    for (const [reason, sentence] of sentences) {
+      const failed = sync({ status: "failed", reason });
+      expect(syncBadge(failed, "worker")).toEqual({
+        text: "Sync failed",
+        tone: "danger",
+        tip: `${sentence} Retried by itself.`,
+      });
+      expect(syncBadge({ ...failed, next_due_at: "2026-03-01T12:30:00+00:00" }, "worker").tip).toBe(
+        `${sentence} Retried by itself, next at Mar 1, 2026, 12:30 UTC.`,
+      );
+    }
+    // A failed turn of any other kind of source carries no reason and keeps its tip.
+    expect(syncBadge(sync({ status: "failed" })).tip).toBe("The last sync failed.");
   });
 
   it("keeps a source at one of Loom's limits synced, and counts what was not imported", () => {
     const capped = sync({ status: "ok", unconverted: 3, unconverted_reasons: { over_cap: 2, over_budget: 1 } });
     expect(notImported(capped, 2000)).toEqual([
       "2 documents not imported: the source is at its limit of 2000.",
-      "1 document not imported: the namespace's document budget is spent.",
+      "1 document not imported: the model gateway refused its embedding call for this namespace.",
     ]);
     expect(syncBadge(capped, "worker", 2000)).toEqual({
       text: "Synced with a note",
       tone: "warn",
-      tip: "2 documents not imported: the source is at its limit of 2000. 1 document not imported: the namespace's document budget is spent.",
+      tip: "2 documents not imported: the source is at its limit of 2000. 1 document not imported: the model gateway refused its embedding call for this namespace.",
     });
     expect(notImported(sync({ status: "ok", unconverted_reasons: { too_large: 4 } }), 2000)).toEqual([]);
+  });
+
+  // Fails when the line names a budget as the cause of a refusal of the model gateway,
+  // which also refuses an identity it does not allow, or counts one document in the plural.
+  it("documents the model gateway refused are counted in the singular and the plural", () => {
+    const refused = (over_budget: number) => notImported(sync({ status: "ok", unconverted_reasons: { over_budget } }));
+    expect(refused(1)).toEqual([
+      "1 document not imported: the model gateway refused its embedding call for this namespace.",
+    ]);
+    expect(refused(7)).toEqual([
+      "7 documents not imported: the model gateway refused their embedding call for this namespace.",
+    ]);
   });
 
   it("says an assigned source's copies were removed until a turn ends after it", () => {
@@ -304,6 +356,88 @@ describe("syncBadge", () => {
     expect(withheldSourcesWords({ ...counts, withheld_sources: 3 })).toBe("3 sources have withheld copies");
     for (const none of [{ ...counts, withheld_sources: 0 }, counts, null, undefined])
       expect(withheldSourcesWords(none)).toBe("");
+  });
+});
+
+describe("a held retirement", () => {
+  const KEPT =
+    "Loom kept them, because a listing that drops this many at once is not trusted. They stay searchable until a full sync lists them again or someone accepts the loss.";
+  const HELD = sync({ status: "ok", absent_held: 12, copies: 40, last_full_at: "2026-03-01T12:30:00+00:00" });
+
+  // Fails when a held source's line leaves out how many copies are held, of how many,
+  // that they stay searchable, or what releases them.
+  it("a held retirement's line counts the held of the copies", () => {
+    expect(absentHeldLine(HELD)).toBe(`12 of 40 documents are no longer listed at the source. ${KEPT}`);
+  });
+
+  // Fails when a line without the source's size reads "12 of 0" or "12 of undefined".
+  it("without copies it names the held alone", () => {
+    for (const copies of [0, undefined])
+      expect(absentHeldLine({ ...HELD, copies })).toBe(`12 documents are no longer listed at the source. ${KEPT}`);
+  });
+
+  it("one held document is singular", () => {
+    const kept =
+      "Loom kept it, because a listing that drops this many at once is not trusted. It stays searchable until a full sync lists it again or someone accepts the loss.";
+    expect(absentHeldLine({ ...HELD, absent_held: 1 })).toBe(
+      `1 of 40 documents is no longer listed at the source. ${kept}`,
+    );
+    expect(absentHeldLine({ ...HELD, absent_held: 1, copies: 0 })).toBe(
+      `1 document is no longer listed at the source. ${kept}`,
+    );
+  });
+
+  // Fails when a source that holds nothing, or one a server a release behind lists, says
+  // a retirement is held.
+  it("nothing held gives no line", () => {
+    expect(absentHeldLine({ ...HELD, absent_held: 0 })).toBe("");
+    expect(absentHeldLine(sync({ status: "ok", copies: 40 }))).toBe("");
+    expect(absentHeldLine({ ...HELD, absent_held: -1 })).toBe("");
+  });
+
+  // Fails when a held source whose turn ended ok reads "Synced", or when the held badge
+  // hides a state that names its own remedy.
+  it("a held retirement takes the place of Synced and of no other badge", () => {
+    const line = absentHeldLine(HELD);
+    expect(syncBadge(HELD, "worker")).toEqual({ text: "Retirement held", tone: "warn", tip: line });
+    expect(syncBadge({ ...HELD, status: "failed", reason: "timeout" }, "worker").text).toBe("Sync failed");
+    const capped = { ...HELD, unconverted_reasons: { over_cap: 2 } };
+    expect(syncBadge(capped, "worker", 2000).text).toBe("Synced with a note");
+    expect(syncBadge({ ...HELD, error: "item 2: http_404" }, "worker").text).toBe("Synced with a note");
+    expect(syncBadge({ ...HELD, cut_reason: "documents" }, "worker").text).toBe("Incomplete");
+    expect(syncBadge(HELD, "worker", 0, "42 copies withheld").text).toBe("Copies withheld");
+    expect(syncBadge({ ...HELD, status: "importing" }, "worker").text).toBe("Importing");
+    // A source that holds nothing keeps its badge.
+    expect(syncBadge({ ...HELD, absent_held: 0 }, "worker").text).toBe("Synced");
+  });
+
+  // Fails when the Sources toggle counts an entry whose row draws no held line (a source
+  // worker's registration, a shared source), or misses one that does.
+  it("the toggle's words count the sources that hold a retirement", () => {
+    const assigned = { kind: "mcp", worker_subject: "sa:fleet:scout", managed_by: "sa:host-control", sync: HELD };
+    const registration = { ...assigned, worker_subject: "", managed_by: "" };
+    const shared = { ...assigned, kind: "gdrive" };
+    const settled = { ...assigned, sync: { ...HELD, absent_held: 0 } };
+    const older = { ...assigned, sync: sync({ status: "ok" }) };
+    expect(absentHeldSourcesWords([])).toBe("");
+    expect(absentHeldSourcesWords([settled, older, registration, shared])).toBe("");
+    expect(absentHeldSourcesWords([assigned, settled, registration, shared])).toBe("1 holds a retirement");
+    expect(absentHeldSourcesWords([assigned, older, assigned])).toBe("2 hold a retirement");
+  });
+
+  // Fails when the confirm counts one document in the plural, or reads "of its 0 documents"
+  // for a server that sent no size.
+  it("the dialog counts one document, and names the held alone without copies", () => {
+    const does =
+      "Accepting requests a full sync that retires every copy the source no longer lists. Retired copies leave search. If the source lists a document again, a later sync imports it again.";
+    expect(acceptAbsentTitle(HELD)).toBe("Accept the loss of 12 documents?");
+    expect(acceptAbsentTitle({ absent_held: 1 })).toBe("Accept the loss of 1 document?");
+    expect(acceptAbsentDescription("notes", { absent_held: 12 })).toBe(
+      `The last full listing of notes no longer names 12 documents. ${does}`,
+    );
+    expect(acceptAbsentDescription("notes", { absent_held: 1, copies: 0 })).toBe(
+      `The last full listing of notes no longer names 1 document. ${does}`,
+    );
   });
 });
 
@@ -886,6 +1020,40 @@ describe("outsideBound", () => {
     expect(outsideBound({})).toBe("");
     expect(outsideBound({ outside_bound: "archive" })).toBe("");
   });
+
+  // Fails when the row says turns are too rare and not by how much, prints an uneven
+  // figure or a unit past its size ("60 minutes", "48 hours"), or names a gap the server
+  // did not measure.
+  it("the sentence names the measured gap when the server sends one", () => {
+    const withheld = (verified_gap_seconds?: number) =>
+      outsideBound({ outside_bound: "withhold", verified_gap_seconds });
+    const every = (duration: string) =>
+      `Turns arrive about every ${duration}, less often than the bound: its copies will be withheld between turns.`;
+    expect(withheld(129_600)).toBe(every("36 hours"));
+    expect(withheld(259_200)).toBe(every("3 days"));
+    expect(withheld(3600)).toBe(every("1 hour"));
+    expect(withheld(90)).toBe(every("2 minutes"));
+    expect(withheld(20)).toBe(every("1 minute"));
+    // The unit follows the rounded figure.
+    expect(withheld(3570)).toBe(every("1 hour"));
+    expect(withheld(172_799)).toBe(every("2 days"));
+    expect(withheld(3569)).toBe(every("59 minutes"));
+    expect(withheld(169_199)).toBe(every("47 hours"));
+    expect(outsideBound({ outside_bound: "delete", verified_gap_seconds: 259_200 })).toBe(
+      "Turns arrive about every 3 days, less often than the bound: its copies will be deleted between turns.",
+    );
+    // No figure, or zero: the sentence without one, for both flags.
+    for (const verified_gap_seconds of [0, undefined]) {
+      expect(withheld(verified_gap_seconds)).toBe(
+        "Turns arrive less often than the bound: its copies will be withheld between turns.",
+      );
+      expect(outsideBound({ outside_bound: "delete", verified_gap_seconds })).toBe(
+        "Turns arrive less often than the bound: its copies will be deleted between turns.",
+      );
+    }
+    // A gap alone flags nothing.
+    expect(outsideBound({ outside_bound: "", verified_gap_seconds: 259_200 })).toBe("");
+  });
 });
 
 describe("sourceActions", () => {
@@ -1040,6 +1208,50 @@ describe("sourceActions", () => {
     expect(syncItem(assigned, writer)).toEqual({ action: "sync" });
     expect(syncItem(registered, admin)).toEqual({ action: "sync" });
   });
+
+  // Fails when a held source offers no way to accept the loss, offers it usable to a caller
+  // the server refuses, hides it from a reader, or lists it for a source that holds nothing.
+  it("accept the loss is listed only while a retirement is held, with a reason for everyone but the registrant and a platform admin", () => {
+    const held = { ...assigned, sync: sync({ status: "ok", absent_held: 12, copies: 40 }) };
+    const only = "Only sa:host-control, who assigned this source, or a platform administrator can accept the loss.";
+    expect(acceptAbsentOnly("sa:host-control")).toBe(only);
+    expect(sourceActions(held, registrant)).toEqual([
+      { action: "pause" },
+      { action: "sync" },
+      { action: "accept-absent" },
+      { action: "retire" },
+    ]);
+    expect(sourceActions(held, platformAdmin)).toEqual([{ action: "accept-absent" }, { action: "retire" }]);
+    expect(sourceActions(held, writer)).toEqual([{ action: "sync" }, { action: "accept-absent", reason: only }]);
+    expect(sourceActions(held, admin)).toEqual([{ action: "sync" }, { action: "accept-absent", reason: only }]);
+    expect(sourceActions(held, reader)).toEqual([{ action: "accept-absent", reason: only }]);
+    // Not held, and a server that sends no field: no item for any of them.
+    const settled = { ...assigned, sync: sync({ status: "ok", absent_held: 0, copies: 0 }) };
+    for (const source of [settled, assigned])
+      for (const caller of [registrant, platformAdmin, writer, reader])
+        expect(names(source, caller)).not.toContain("accept-absent");
+    // A source worker's registration holds no retirement, whatever its entry carries.
+    const registration = { ...registered, owned_by_caller: true, sync: held.sync };
+    expect(names(registration, writer)).toEqual(["pause", "sync", "retire"]);
+    expect(names({ ...registered, sync: held.sync }, reader)).toEqual([]);
+    expect(names({ ...held, kind: "gdrive" }, registrant)).toEqual([]);
+    // A closed place keeps Retire alone.
+    expect(names(held, { ...registrant, closed: true })).toEqual(["retire"]);
+    expect(names(held, { ...reader, closed: true })).toEqual([]);
+    // The registrant's own reasons: a pause, and before it a withdrawn access.
+    const accept = (...args: Parameters<typeof sourceActions>) =>
+      sourceActions(...args).find((item) => item.action === "accept-absent");
+    expect(accept({ ...held, paused: true }, registrant)).toEqual({
+      action: "accept-absent",
+      reason: "Paused by sa:host-control",
+    });
+    expect(accept({ ...held, paused: true }, platformAdmin)?.reason).toBe("Paused by sa:host-control");
+    expect(accept({ ...held, sync: { ...held.sync, status: "revoked" } }, registrant)?.reason).toBe(
+      "Access was withdrawn at the provider. Assign the source again to sync it.",
+    );
+    // A caller the server refuses keeps the one reason, paused or not.
+    expect(accept({ ...held, paused: true }, writer)?.reason).toBe(only);
+  });
 });
 
 describe("copiesWords", () => {
@@ -1105,5 +1317,80 @@ describe("capabilityWord", () => {
       expect(row.label).not.toBe("");
       expect(row.sentence.endsWith(".")).toBe(true);
     }
+  });
+});
+
+describe("a source's exclusion list", () => {
+  const shared = { kind: "gdrive", credential_mode: "shared", access: "namespace" };
+  const assigned = {
+    kind: "mcp",
+    credential_mode: "worker",
+    access: "namespace",
+    worker_subject: "sa:docs-sync",
+    managed_by: "sa:host-control",
+  };
+  const reader: SourceCaller = { subject: "rae", admin: false, writer: false, platformAdmin: false, closed: false };
+
+  // Fails when a source the server refuses the op for is offered a list (a mirrored
+  // source, another person's connected one, a source worker's registration), or when one
+  // of the two kinds that keep a list is offered none.
+  it("only a source whose copies live in the namespace has an exclusion list", () => {
+    expect(hasExclusionList(assigned)).toBe(true);
+    expect(hasExclusionList(shared)).toBe(true);
+    expect(hasExclusionList({ ...shared, access: "mirrored" })).toBe(false);
+    expect(hasExclusionList({ ...shared, credential_mode: "connected", access: "mirrored" })).toBe(false);
+    expect(hasExclusionList({ ...shared, credential_mode: "connected" })).toBe(false);
+    // A source worker's registration, whichever marker the row carries.
+    expect(hasExclusionList({ kind: "mcp", credential_mode: "worker", access: "namespace" })).toBe(false);
+    expect(hasExclusionList({ ...shared, kind: "mcp" })).toBe(false);
+  });
+
+  // Fails when a caller the server refuses is offered the buttons with no reason, when
+  // the subject that assigned the source or a platform admin is told they cannot, or when
+  // a namespace's administrator is taken for an assigned source's manager.
+  it("only the source's manager changes its list, and everyone else is told who can", () => {
+    const only =
+      "Only sa:host-control, who assigned this source, or a platform administrator can change what it excludes.";
+    expect(exclusionRefusal(assigned, { ...reader, subject: "sa:host-control" }, "namespace")).toBeNull();
+    expect(exclusionRefusal(assigned, { ...reader, platformAdmin: true }, "namespace")).toBeNull();
+    expect(exclusionRefusal(assigned, { ...reader, admin: true, writer: true }, "namespace")).toBe(only);
+    expect(exclusionRefusal(assigned, reader, "namespace")).toBe(only);
+    // A caller with no subject is never the one an empty `managed_by` would name.
+    expect(exclusionRefusal(assigned, { ...reader, subject: undefined }, "namespace")).toBe(only);
+    expect(exclusionRefusal(shared, { ...reader, admin: true, writer: true }, "namespace")).toBeNull();
+    for (const noun of ["namespace", "collection", "repository"] as const)
+      expect(exclusionRefusal(shared, { ...reader, writer: true }, noun)).toBe(
+        `Only an administrator of this ${noun} can change what its sources exclude.`,
+      );
+  });
+
+  // Fails when a source that excludes nothing, or one a server a release behind answers,
+  // prints a count.
+  it("the row counts its exclusions only above zero", () => {
+    expect(excludedWords(3)).toBe("3 excluded");
+    expect(excludedWords(1)).toBe("1 excluded");
+    expect(excludedWords(0)).toBe("");
+    expect(excludedWords(undefined)).toBe("");
+  });
+
+  // Fails when a document a person tagged `source:` by hand is offered an exclusion, or
+  // when a copy names the wrong source.
+  it("a document names its source only with both tags", () => {
+    expect(sourceOfTags(["team", "source:notes", "source-kind:design_doc"])).toBe("notes");
+    expect(sourceOfTags(["source:notes"])).toBe("");
+    expect(sourceOfTags(["source-kind:design_doc", "team"])).toBe("");
+    expect(sourceOfTags(["source:notes", "source:decks", "source-kind:design_doc"])).toBe("notes");
+    expect(sourceOfTags([])).toBe("");
+    expect(sourceOfTags(undefined)).toBe("");
+  });
+
+  // Fails when a list the server cannot read is taken for an empty one: an assigned source
+  // says so by its reason, a source Loom reads itself by its last turn's error.
+  it("an unreadable list is read from the reason or the error", () => {
+    expect(exclusionsUnreadable(sync({ status: "blocked", reason: "exclusions_unreadable" }))).toBe(true);
+    expect(exclusionsUnreadable(sync({ status: "failed", error: "exclusions_unreadable" }))).toBe(true);
+    expect(exclusionsUnreadable(sync({ status: "failed", error: "exclusions_unreadable: row 3" }))).toBe(false);
+    expect(exclusionsUnreadable(sync({ status: "blocked", reason: "server_off" }))).toBe(false);
+    expect(exclusionsUnreadable(sync())).toBe(false);
   });
 });

@@ -1211,6 +1211,115 @@ async def test_a_group_that_lost_a_key_to_the_fence_is_probed_whole(
     assert probed == [["v"]]
 
 
+# Six served keys under three users: (key, user, whether a delete followed the version
+# served, which probes it with the erasure-only scope).
+_SERVED = [
+    ("a", "u1", False),
+    ("b", "u1", True),
+    ("c", "u2", False),
+    ("d", "u2", False),
+    ("e", "u2", True),
+    ("f", "u3", False),
+]
+
+
+def _served_by_three_users() -> dict[str, past_time.KeyAnswer]:
+    version = INSTANTS.record_ns - 1
+    deleted = _bounds(version + 4, last_delete=version + 2)
+    answers = {}
+    for key, user, gone in _SERVED:
+        bounds, head = (deleted, _head(version + 4)) if gone else (_bounds(version), _head(version))
+        row = _row(version, memory_key=key, user_id=user, value=f"text of {key}")
+        answers[key] = _judge(bounds, head, rows=[row])
+        assert answers[key].since == ("deleted" if gone else "current")
+    return answers
+
+
+async def test_under_the_postgres_authority_the_probe_of_many_users_is_one_batch(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Under the Postgres authority every served key is probed in one call, each with
+    its own text in its own user's scope and erasure-only as its group is, so a page
+    takes one pooled connection however many users its keys lie under, and no group
+    or key is probed apart."""
+    from server.memory.domain.refusals import inspect
+
+    answers = _served_by_three_users()
+    calls: list[list[Any]] = []
+
+    async def _no_group_probe(*_a: Any, **_k: Any) -> bool:
+        raise AssertionError("no per-group probe under the Postgres authority")
+
+    def _no_clickhouse() -> Any:
+        raise AssertionError("no ClickHouse client under the Postgres authority")
+
+    async def _many(probes: list[Any]) -> list[bool]:
+        calls.append(list(probes))
+        return [probe.inspected == (inspect("text of d"),) for probe in probes]
+
+    monkeypatch.setattr(past_time.pg, "enabled", lambda: True)
+    monkeypatch.setattr(past_time.refusal_store, "refused_values", _no_group_probe)
+    monkeypatch.setattr(past_time, "get_client", _no_clickhouse)
+    monkeypatch.setattr(past_time.refusal_store, "refused_values_many", _many)
+    assert await past_time._refused("o", "ns", answers, {}) == {"d"}
+    # One call, one probe for each served key, with that key's own text.
+    assert len(calls) == 1
+    assert [(probe.key, probe.erasure_only, probe.inspected) for probe in calls[0]] == [
+        (("o", "ns", user), gone, (inspect(f"text of {key}"),)) for key, user, gone in _SERVED
+    ]
+
+
+async def test_on_clickhouse_alone_the_probe_never_reaches_postgres(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With ClickHouse alone (and on chDB) the groups whose sizes were read are matched
+    in one statement, a group the fence took a key from is probed whole, and each key of
+    a group that matched is probed alone, as before the Postgres batch: no probe goes to
+    Postgres."""
+    from server.memory.store.refusals import read_probe
+
+    answers = _served_by_three_users()
+
+    async def _no_batch(*_a: Any, **_k: Any) -> list[bool]:
+        raise AssertionError("no Postgres batch with ClickHouse alone")
+
+    sized_calls: list[list[Any]] = []
+
+    async def _sized(_ch: Any, reads: list[Any]) -> list[bool]:
+        sized_calls.append([probe.key[2] for probe, _ in reads])
+        return [probe.key[2] == "u2" and not probe.erasure_only for probe, _ in reads]
+
+    whole: list[tuple[str, bool, list[Any]]] = []
+
+    async def _values(_ch: Any, key: Any, values: list[Any], *, erasure_only: bool) -> bool:
+        whole.append((key[2], erasure_only, list(values)))
+        return values == ["text of d"] or values == ["text of f"]
+
+    def _probe(user: str, keys: list[str], erasure_only: bool) -> Any:
+        values = [f"text of {key}" for key in keys]
+        probe = read_probe(("o", "ns", user), values, erasure_only=erasure_only)
+        return past_time._Sized(tuple(keys), probe, (1,))
+
+    monkeypatch.setattr(past_time.refusal_store, "refused_values_many", _no_batch)
+    monkeypatch.setattr(past_time.refusal_store, "refused_sized", _sized)
+    monkeypatch.setattr(past_time.refusal_store, "refused_values", _values)
+    sized = {
+        ("u1", False): _probe("u1", ["a"], False),
+        ("u1", True): _probe("u1", ["b"], True),
+        ("u2", False): _probe("u2", ["c", "d"], False),
+        ("u2", True): _probe("u2", ["e"], True),
+        # The fence took a key from u3's group: its sizes were read for another text.
+        ("u3", False): _probe("u3", ["f", "gone"], False),
+    }
+    assert await past_time._refused("o", "ns", answers, sized) == {"d", "f"}
+    assert sized_calls == [["u1", "u1", "u2", "u2"]]
+    assert whole == [
+        ("u2", False, ["text of c"]),
+        ("u2", False, ["text of d"]),
+        ("u3", False, ["text of f"]),
+    ]
+
+
 async def test_the_folded_statement_splits_the_ledger_from_each_probes_sizes() -> None:
     """One statement answers the erasure ledger and the sizes of each refusal probe: a
     row with no kind is an erasure, and any other names what one refusal scope holds,

@@ -1,17 +1,27 @@
-"""Every `loom` command resolves the server URL and the token in the plugin
-hooks' order: flag, environment (the token file it names included),
-`~/.loom/config.json`, then `~/.loom/token` or the default URL."""
+"""Where a `loom` command finds its server and its token.
+
+`init`, `install`, `doctor` and `demo` resolve both in the plugin hooks' order: flag,
+environment (the token file it names included), `~/.loom/config.json`, then
+`~/.loom/token` or the default URL. The commands a person runs against a server
+resolve through `connect`, which puts the `loom login` session into both orders, takes
+`--profile`, sends a session's token only to the server it signed in to, and refreshes
+it once on a 401."""
 
 from __future__ import annotations
 
+import argparse
+import ast
 import asyncio
 import json
+import sys
+import threading
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from server.cli import _client
+from tests.unit.login_session import bearer_server, empty_home, refreshes, sign_in
 
 
 def _home(tmp_path: Path, *, config: dict[str, str] | None = None, token: str = "") -> Path:
@@ -229,3 +239,495 @@ def test_every_command_that_needs_a_token_refuses_an_agent_without_one(
     with pytest.raises(SystemExit) as err:
         asyncio.run(import_recall._make_writer(ns, dict, timeout_s=1))
     assert err.value.code == 2 and "agent mode" in capsys.readouterr().err
+
+
+# ---- `connect`: the `loom login` session in both orders ------------------------------
+
+SESSION = "https://session.example"
+
+
+@pytest.fixture
+def home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    return empty_home(monkeypatch, tmp_path)
+
+
+def _saved(home: Path, *, config: dict[str, str] | None = None, token: str = "") -> None:
+    if config is not None:
+        (home / ".loom" / "config.json").write_text(json.dumps(config))
+    if token:
+        (home / ".loom" / "token").write_text(token + "\n")
+
+
+def _ns(**flags: str | None) -> argparse.Namespace:
+    return argparse.Namespace(**{"server_url": None, "token": None, "profile": None} | flags)
+
+
+@pytest.mark.parametrize(
+    ("have", "want"),
+    [
+        ({"flag", "env", "session", "config"}, "https://flag.example"),
+        ({"env", "session", "config"}, "https://env.example"),
+        ({"session", "config"}, SESSION),
+        ({"profile", "session", "config"}, "https://work.example"),
+        ({"config"}, "https://cfg.example"),
+        (set(), _client.DEFAULT_BASE_URL),
+    ],
+    ids=["flag", "LOOM_BASE_URL", "default profile", "LOOM_PROFILE", "config url", "default"],
+)
+def test_connect_resolves_the_server_in_order(
+    home: Path, monkeypatch: pytest.MonkeyPatch, have: set[str], want: str
+) -> None:
+    if "env" in have:
+        monkeypatch.setenv("LOOM_BASE_URL", "https://env.example/")
+    if "session" in have:
+        sign_in(home, default=(SESSION, "T1"), work=("https://work.example", "W1"))
+    if "profile" in have:
+        monkeypatch.setenv("LOOM_PROFILE", "work")
+    if "config" in have:
+        _saved(home, config={"url": "https://cfg.example/"})
+    args = _ns(server_url="https://flag.example/" if "flag" in have else None)
+    _client.connect(args)
+    assert args.server_url == want
+
+
+@pytest.mark.parametrize(
+    ("have", "want"),
+    [
+        ({"flag", "env", "named", "session", "config", "file"}, ("flag.tok", "--token")),
+        ({"env", "named", "session", "config", "file"}, ("env.tok", "LOOM_API_KEY")),
+        ({"named", "session", "config", "file"}, ("named.tok", "<named>")),
+        ({"session", "config", "file"}, ("T1", _client.SESSION_SOURCE)),
+        ({"config", "file"}, ("cfg.tok", _client.CONFIG_SOURCE)),
+        ({"file"}, ("file.tok", "<file>")),
+        (set(), ("", "none")),
+    ],
+    ids=["flag", "LOOM_API_KEY", "LOOM_API_KEY_FILE", "session", "config", "token file", "none"],
+)
+def test_connect_resolves_the_token_in_order(
+    home: Path, monkeypatch: pytest.MonkeyPatch, have: set[str], want: tuple[str, str]
+) -> None:
+    named = home / "named.tok"
+    if "env" in have:
+        monkeypatch.setenv("LOOM_API_KEY", "env.tok")
+    if "named" in have:
+        named.write_text("named.tok\n")
+        monkeypatch.setenv("LOOM_API_KEY_FILE", str(named))
+    if "session" in have:
+        sign_in(home, default=(SESSION, "T1"))
+    _saved(
+        home,
+        config={"token": "cfg.tok"} if "config" in have else None,
+        token="file.tok" if "file" in have else "",
+    )
+    source = {"<named>": str(named), "<file>": str(home / ".loom" / "token")}.get(want[1], want[1])
+    assert _client.connect(_ns(token="flag.tok" if "flag" in have else None)) == (want[0], source)
+
+
+def test_connect_sets_the_resolved_server_on_args(home: Path) -> None:
+    args = _ns(server_url="https://flag.example//")
+    _client.connect(args)
+    assert args.server_url == "https://flag.example"
+    # A namespace that carries none of the three flags resolves too.
+    bare = argparse.Namespace()
+    assert _client.connect(bare) == ("", "none")
+    assert bare.server_url == _client.DEFAULT_BASE_URL
+
+
+@pytest.mark.parametrize("case", ["session", "profile", "saved"])
+def test_a_second_connect_on_one_namespace_answers_the_same(
+    home: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    """Fails when the server the first call set on the namespace, read back as the flag,
+    resolves another server or another token."""
+    sign_in(home, default=(SESSION, "T1"), staging=("https://staging.example", "S1"))
+    args = _ns(profile="staging") if case == "profile" else _ns()
+    if case == "saved":
+        monkeypatch.setenv("LOOM_BASE_URL", "https://env.example/")
+        _saved(home, token="file.tok")
+    first, server = _client.connect(args), args.server_url
+    assert first[0] == {"session": "T1", "profile": "S1", "saved": "file.tok"}[case]
+    assert (_client.connect(args), args.server_url) == (first, server)
+
+
+def test_a_session_for_another_server_is_not_sent(home: Path) -> None:
+    sign_in(home, default=(SESSION, "T1"))
+    _saved(home, config={"token": "cfg.tok"})
+    args = _ns(server_url="https://other.example")
+    assert _client.connect(args) == ("cfg.tok", _client.CONFIG_SOURCE)
+    assert args.server_url == "https://other.example" and _client._session is None
+
+
+def test_a_server_spelled_another_way_is_the_same_server(home: Path) -> None:
+    sign_in(home, default=(SESSION, "T1"))
+    args = _ns(server_url="HTTPS://Session.Example:443/")
+    assert _client.connect(args) == ("T1", _client.SESSION_SOURCE)
+    assert args.server_url == "HTTPS://Session.Example:443"
+
+
+def test_a_server_that_cannot_be_parsed_matches_no_session(home: Path) -> None:
+    sign_in(home, default=(SESSION, "T1"), staging=(SESSION, "S1"))
+    _saved(home, token="file.tok")
+    args = _ns(server_url="http://[::1")
+    assert _client.connect(args)[0] == "file.tok" and _client._session is None
+    with pytest.raises(SystemExit) as refused:
+        _client.connect(_ns(server_url="http://[::1", profile="staging"))
+    assert refused.value.code == 2
+
+
+def test_an_agent_takes_no_session(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    sign_in(home, default=(SESSION, "T1"))
+    _saved(home, config={"url": "https://cfg.example", "token": "cfg.tok"})
+    monkeypatch.setenv("LOOM_CLIENT_ID", "ci")
+    monkeypatch.setenv("LOOM_WORKLOAD_TOKEN", "proof")
+    args = _ns()
+    assert _client.connect(args) == ("", _client.AGENT_SOURCE)
+    assert args.server_url == "https://cfg.example"
+    monkeypatch.setenv("LOOM_API_KEY", "env.tok")
+    keyed = _ns()
+    assert _client.connect(keyed) == ("env.tok", "LOOM_API_KEY")
+    assert keyed.server_url == "https://cfg.example" and _client._session is None
+
+
+@pytest.mark.parametrize("given", ["LOOM_API_KEY", "--token"])
+def test_the_session_names_the_server_for_a_key_given_without_one(
+    home: Path, monkeypatch: pytest.MonkeyPatch, given: str
+) -> None:
+    """A key with no server flag and no `LOOM_BASE_URL` goes where the SDK's commands
+    send it: to the server the session signed in to, signed by the key."""
+    sign_in(home, default=(SESSION, "T1"))
+    _saved(home, config={"url": "https://cfg.example"})
+    if given == "LOOM_API_KEY":
+        monkeypatch.setenv("LOOM_API_KEY", "key.tok")
+    args = _ns(token="key.tok" if given == "--token" else None)
+    assert _client.connect(args) == ("key.tok", given)
+    assert args.server_url == SESSION and _client._session is None
+
+
+def test_profile_flag_takes_that_session_and_its_server(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    sign_in(home, default=(SESSION, "T1"), staging=("https://staging.example", "S1"))
+    _saved(home, config={"url": "https://cfg.example", "token": "cfg.tok"}, token="file.tok")
+    monkeypatch.setenv("LOOM_BASE_URL", "https://env.example")
+    monkeypatch.setenv("LOOM_API_KEY", "env.tok")
+    args = _ns(profile="staging")
+    assert _client.connect(args) == ("S1", _client.SESSION_SOURCE)
+    assert args.server_url == "https://staging.example"
+
+
+@pytest.mark.parametrize(
+    ("case", "line"),
+    [
+        ("no_sdk", "--profile needs the Python SDK: pip install clickhouse-loom"),
+        ("with_token", "pass --profile or --token, not both"),
+        ("agent", f"ERROR: {_client.AGENT_NO_TOKEN}"),
+        ("not_signed_in", "not signed in (profile 'staging'); run `loom login --profile staging`"),
+        (
+            "other_server",
+            "profile 'staging' is a session for https://staging.example; "
+            "pass --profile or --server-url, not both",
+        ),
+    ],
+)
+def test_profile_flag_refusals(
+    home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    case: str,
+    line: str,
+) -> None:
+    if case != "not_signed_in":
+        sign_in(home, staging=("https://staging.example", "S1"))
+    args = _ns(profile="staging")
+    if case == "no_sdk":
+        monkeypatch.setitem(sys.modules, "loom", None)
+        monkeypatch.setitem(sys.modules, "loom.credentials", None)
+    if case == "with_token":
+        args.token = "flag.tok"
+    if case == "agent":
+        monkeypatch.setenv("LOOM_CLIENT_ID", "ci")
+        monkeypatch.setenv("LOOM_WORKLOAD_TOKEN", "proof")
+    if case == "other_server":
+        args.server_url = "https://user:secret@other.example"
+    with pytest.raises(SystemExit) as refused:
+        _client.connect(args)
+    assert refused.value.code == 2
+    out = capsys.readouterr()
+    assert out.err == line + "\n" and out.out == ""
+    assert _client._session is None
+
+
+@pytest.mark.parametrize("error", ["AuthInvalid", "BackendUnavailable"])
+def test_a_session_that_cannot_give_a_token_exits_one_and_takes_no_other_token(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], error: str
+) -> None:
+    """Fails when a session that ended, or whose server cannot be reached for a refresh,
+    lets the command go on with a saved token."""
+    from loom import credentials, errors
+
+    sign_in(home, default=(SESSION, "T1"))
+    _saved(home, config={"token": "cfg.tok"}, token="file.tok")
+    why = {
+        "AuthInvalid": "the session for profile 'default' ended (expired); run `loom login`",
+        "BackendUnavailable": f"cannot reach {SESSION}: ConnectError",
+    }[error]
+
+    def access_token(profile: str | None = None, **_how: Any) -> str:
+        raise getattr(errors, error)(why)
+
+    monkeypatch.setattr(credentials, "access_token", access_token)
+    with pytest.raises(SystemExit) as ended:
+        _client.connect(_ns())
+    assert ended.value.code == 1
+    assert capsys.readouterr().err == why + "\n"
+    assert _client._session is None
+
+
+def test_without_the_sdk_the_order_is_todays(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    sign_in(home, default=(SESSION, "T1"))
+    _saved(home, config={"url": "https://cfg.example", "token": "cfg.tok"})
+    # Both names: with only `loom` gone the import still finds the loaded submodule.
+    monkeypatch.setitem(sys.modules, "loom", None)
+    monkeypatch.setitem(sys.modules, "loom.credentials", None)
+    args = _ns()
+    assert (
+        _client.connect(args) == _client.resolve_token(None) == ("cfg.tok", "~/.loom/config.json")
+    )
+    assert args.server_url == _client.default_base_url() == "https://cfg.example"
+    with pytest.raises(SystemExit) as refused:
+        _client.connect(_ns(profile="default"))
+    assert refused.value.code == 2 and "needs the Python SDK" in capsys.readouterr().err
+
+
+# ---- one refresh and one resend on a 401 ----------------------------------------------
+
+
+def _connected(home: Path) -> tuple[argparse.Namespace, str]:
+    sign_in(home, default=(SESSION, "T1"))
+    args = _ns()
+    token, source = _client.connect(args)
+    assert (token, source, args.server_url) == ("T1", _client.SESSION_SOURCE, SESSION)
+    return args, token
+
+
+def test_a_401_refreshes_once_and_resends_once(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    args, token = _connected(home)
+    asked, seen = refreshes(monkeypatch), bearer_server(monkeypatch, {"T2"})
+    assert _client.post_op(args.server_url, "memory.get", {}, token) == (200, {"ok": True})
+    assert seen == [(f"{SESSION}/v1/memory.get", "T1"), (f"{SESSION}/v1/memory.get", "T2")]
+    assert asked == [{"profile": "default", "refused": "T1", "server": SESSION}]
+
+
+def test_a_second_401_stands(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    args, token = _connected(home)
+    asked, seen = refreshes(monkeypatch), bearer_server(monkeypatch, set())
+    status, _out = _client.post_op(args.server_url, "memory.get", {}, token)
+    assert status == 401
+    assert [bearer for _url, bearer in seen] == ["T1", "T2"] and len(asked) == 1
+
+
+def test_a_401_for_a_token_that_is_no_session_is_not_resent(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    args, _token = _connected(home)
+    asked, seen = refreshes(monkeypatch), bearer_server(monkeypatch, {"T2"})
+    assert _client.post_op(args.server_url, "memory.get", {}, "minted.tok")[0] == 401
+    assert _client.get_json(f"{args.server_url}/v1/health", "")[0] == 401
+    assert [bearer for _url, bearer in seen] == ["minted.tok", ""] and asked == []
+
+
+def test_a_failed_refresh_fails_closed_and_says_why_once(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a session that cannot refresh is asked again on a later 401, or the
+    call goes on with another credential."""
+    from loom.errors import AuthInvalid
+
+    args, token = _connected(home)
+    _saved(home, config={"token": "cfg.tok"}, token="file.tok")
+    why = "the session for profile 'default' ended (expired); run `loom login`"
+    asked = refreshes(monkeypatch, AuthInvalid(why))
+    seen = bearer_server(monkeypatch, {"T2", "cfg.tok", "file.tok"})
+    assert _client.post_op(args.server_url, "memory.get", {}, token)[0] == 401
+    assert _client.post_op(args.server_url, "memory.get", {}, token)[0] == 401
+    assert [bearer for _url, bearer in seen] == ["T1", "T1"] and len(asked) == 1
+    assert capsys.readouterr().err == why + "\n"
+    assert _client._session is None
+
+
+def test_a_refresh_is_not_asked_for_another_server(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _args, token = _connected(home)
+    asked = refreshes(monkeypatch)
+    for url in (
+        "https://other.example/v1/memory.get",
+        f"{SESSION}.evil.example/v1/memory.get",
+        f"{SESSION}:8443/v1/memory.get",
+        SESSION,
+    ):
+        assert _client.renewed(token, url) == ""
+    assert asked == []
+
+
+def test_an_earlier_token_is_sent_at_its_current_value(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A command that keeps the token `connect` gave it pays no 401 per call after a
+    refresh, and the newer token still goes nowhere but the session's server."""
+    args, token = _connected(home)
+    asked, seen = refreshes(monkeypatch), bearer_server(monkeypatch, {"T2"})
+    assert _client.renewed(token, f"{SESSION}/v1/memory.get") == "T2"
+    assert _client.post_op(args.server_url, "memory.get", {}, token)[0] == 200
+    assert _client.post_op("https://other.example", "memory.get", {}, token)[0] == 401
+    assert [bearer for _url, bearer in seen] == ["T2", "T1"] and len(asked) == 1
+
+
+def test_a_later_connect_keeps_the_tokens_given_out(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    args, first = _connected(home)
+    sign_in(home, default=(SESSION, "T2"))  # another process refreshed the session
+    assert _client.connect(args) == ("T2", _client.SESSION_SOURCE)
+    asked = refreshes(monkeypatch, "T3")
+    # The first call's token is still known: its 401 gets the current one, with no refresh.
+    assert _client.renewed(first, f"{SESSION}/v1/memory.get") == "T2" and asked == []
+
+
+def test_two_threads_refused_with_one_token_refresh_once(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Fails when two calls refused with one token each refresh: the second refresh
+    would present a token the first already spent."""
+    from loom import credentials
+
+    _args, token = _connected(home)
+    refreshing, second_asked, calls = threading.Event(), threading.Event(), []
+
+    def access_token(profile: str | None = None, *, refused: str = "", server: str | None = None):
+        calls.append(refused)
+        refreshing.set()
+        # Held until the other thread is asking too, so both are in `renewed` at once.
+        assert second_asked.wait(timeout=30)
+        return "T2"
+
+    monkeypatch.setattr(credentials, "access_token", access_token)
+    url, got = f"{SESSION}/v1/memory.set", []
+
+    def refused(announce: bool) -> None:
+        if announce:
+            second_asked.set()
+        got.append(_client.renewed(token, url))
+
+    first = threading.Thread(target=refused, args=(False,))
+    first.start()
+    assert refreshing.wait(timeout=30)  # the first thread holds the refresh
+    second = threading.Thread(target=refused, args=(True,))
+    second.start()
+    first.join(timeout=30)
+    second.join(timeout=30)
+    assert got == ["T2", "T2"] and calls == ["T1"]
+
+
+# ---- the three flags, on every client command -----------------------------------------
+
+
+def test_server_and_server_url_are_one_flag_and_default_to_none() -> None:
+    parser = argparse.ArgumentParser()
+    _client.add_client_options(parser)
+    assert vars(parser.parse_args([])) == {"server_url": None, "token": None, "profile": None}
+    by_dest = {a.dest: a.option_strings for a in parser._actions}
+    assert by_dest["server_url"] == ["--server-url", "--server"]
+    for spelling in ("--server", "--server-url"):
+        assert parser.parse_args([spelling, "https://a.example"]).server_url == "https://a.example"
+    assert parser.parse_args(["--profile", "staging"]).profile == "staging"
+
+
+def _parsers(node: dict[str, Any]) -> Any:
+    yield node
+    for argument in node["arguments"]:
+        for child in (argument.get("subcommands") or {}).values():
+            yield from _parsers(child)
+
+
+def test_every_client_command_declares_the_three_flags() -> None:
+    """Fails when a command of the server package that calls a server declares its own
+    `--server-url` or `--token` rather than `add_client_options`."""
+    tree = json.loads(
+        (Path(__file__).parent / "snapshots" / "cli_tree.json").read_text(encoding="utf-8")
+    )
+    token_only = {"install", "doctor", "demo", "reextract", "import-recall", "import-brain"}
+    url_only = {"init", "install", "doctor"}
+    declared = 0
+    for parser in _parsers(tree):
+        command = parser["prog"].removeprefix("loom ")
+        options = {o: a for a in parser["arguments"] for o in a["option_strings"]}
+        if "--token" in options and "--profile" not in options:
+            assert command in token_only, f"{command} takes --token and no --profile"
+        if "--server-url" in options and "--server" not in options:
+            assert command in url_only, f"{command} takes --server-url and no --server"
+        if command in token_only | url_only or not {"--token", "--server-url"} & set(options):
+            continue
+        for spelling in ("--server-url", "--server", "--token", "--profile"):
+            assert spelling in options, f"{command} lacks {spelling}"
+            assert options[spelling]["default"] is None, f"{command} computes {spelling}"
+        declared += 1
+    assert declared, "the snapshot holds no client command"
+
+
+_CLIENT_COMMAND_MODULES = (
+    "knowledge_source.py",
+    "knowledge_source_inspect.py",
+    "knowledge_schema_checks.py",
+    "knowledge_query_history.py",
+    "knowledge_vector_search.py",
+    "workers_cmd.py",
+    "shell.py",
+    "okf.py",
+    "import_native_memory.py",
+    "_ingest_sessions.py",
+)
+
+
+@pytest.mark.parametrize("module", _CLIENT_COMMAND_MODULES)
+def test_no_client_command_module_resolves_on_its_own(module: str) -> None:
+    """Fails when a client command finds its server or its token past `connect`."""
+    source = (Path(_client.__file__).parent / module).read_text(encoding="utf-8")
+    names = set()
+    for node in ast.walk(ast.parse(source)):
+        if isinstance(node, ast.Name):
+            names.add(node.id)
+        elif isinstance(node, ast.Attribute):
+            names.add(node.attr)
+        elif isinstance(node, ast.alias):
+            names.add(node.name)
+    assert not names & {"resolve_token", "resolve_server_url", "default_base_url"}
+
+
+def test_no_refusal_prints_a_token(
+    home: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from loom.errors import AuthInvalid
+
+    secrets = ("ACCESS.S1", "refresh-staging", "FLAG.TOK", "ENV.TOK", "CFG.TOK", "FILE.TOK")
+    sign_in(home, staging=("https://staging.example", "ACCESS.S1"))
+    _saved(home, config={"token": "CFG.TOK"}, token="FILE.TOK")
+    monkeypatch.setenv("LOOM_API_KEY", "ENV.TOK")
+    for args in (
+        _ns(profile="staging", token="FLAG.TOK"),
+        _ns(profile="staging", server_url="https://other.example"),
+        _ns(profile="work"),
+    ):
+        with pytest.raises(SystemExit):
+            _client.connect(args)
+    # A refresh that fails says why, and nothing of what it held.
+    args = _ns(profile="staging")
+    token, _source = _client.connect(args)
+    refreshes(monkeypatch, AuthInvalid("the session for profile 'staging' ended (expired)"))
+    bearer_server(monkeypatch, set())
+    assert _client.post_op(args.server_url, "memory.get", {}, token)[0] == 401
+    out = capsys.readouterr()
+    assert out.err.count("\n") == 4
+    assert not [secret for secret in secrets if secret in out.err + out.out]

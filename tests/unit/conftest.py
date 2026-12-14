@@ -1012,14 +1012,15 @@ def _no_overtaken_check(request: pytest.FixtureRequest) -> Iterator[None]:
 @pytest.fixture(autouse=True)
 def _no_document_anchors(request: pytest.FixtureRequest) -> Iterator[None]:
     """A document write records its sections and anchors once its row is in
-    (`document_effects.after_publish_many`), and `knowledge.outline` and `knowledge.list`
-    read them back (`anchor_views.read`, `document_parses.warning_counts`). Unit fakes of
-    the document store hold none of them, so writes record nothing and reads find none
-    unless a test is marked `document_anchors`."""
+    (`document_effects.after_publish_many`; a move and a restore first carry them,
+    `anchoring.carry_code_state`, `anchoring.revive`), and `knowledge.outline` and
+    `knowledge.list` read them back (`anchor_views.read`, `document_parses.page_parses`).
+    Unit fakes of the document store hold none of them, so writes record nothing and reads
+    find none unless a test is marked `document_anchors`."""
     if request.node.get_closest_marker("document_anchors"):
         yield
         return
-    from server.knowledge.app import anchor_views, document_effects
+    from server.knowledge.app import anchor_views, anchoring, document_effects
     from server.knowledge.app.anchoring import AnchorOutcome
     from server.knowledge.store import document_parses
 
@@ -1029,22 +1030,31 @@ def _no_document_anchors(request: pytest.FixtureRequest) -> Iterator[None]:
     async def _none(*_a: object, **_k: object) -> anchor_views.DocumentAnchors:
         return anchor_views.DocumentAnchors()
 
-    async def _counted(*_a: object, **_k: object) -> dict[tuple[str, str], int]:
-        return {}
+    async def _no_parses(*_a: object, **_k: object) -> document_parses.PageParses:
+        return document_parses.PageParses()
+
+    async def _carried(*_a: object, **_k: object) -> None:
+        return None
 
     original = (
         document_effects.after_publish_many,
         anchor_views.read,
-        document_parses.warning_counts,
+        document_parses.page_parses,
+        anchoring.carry_code_state,
+        anchoring.revive,
     )
     document_effects.after_publish_many = _recorded  # type: ignore[assignment]
     anchor_views.read = _none  # type: ignore[assignment]
-    document_parses.warning_counts = _counted  # type: ignore[assignment]
+    document_parses.page_parses = _no_parses  # type: ignore[assignment]
+    anchoring.carry_code_state = _carried  # type: ignore[assignment]
+    anchoring.revive = _carried  # type: ignore[assignment]
     yield
     (
         document_effects.after_publish_many,
         anchor_views.read,
-        document_parses.warning_counts,
+        document_parses.page_parses,
+        anchoring.carry_code_state,
+        anchoring.revive,
     ) = original  # type: ignore[assignment]
 
 
@@ -1952,4 +1962,6 @@ def memory_insert_keeper(monkeypatch):
     monkeypatch.setattr(working_memory, "_admission_wait_s", lambda: 0.0)
     # Domain tests fail fast on deliberate contention; waiting has explicit coverage.
     monkeypatch.setattr(write_fence, "_admission_wait_s", lambda: 0.0)
+    # A forget's ordered take refuses a zero wait; uncontended it never waits.
+    monkeypatch.setattr(write_fence, "_deletion_wait_s", lambda: 1.0)
     return keeper

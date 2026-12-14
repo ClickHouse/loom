@@ -5634,6 +5634,114 @@ impl crate::Client {
     ) -> Result<crate::CallResult<crate::OrgRetentionOutput>, crate::CallFailure> {
         self.call("org.retention", &request, options).await
     }
+    /// Call `org.sso.set`.
+    pub async fn org_sso_set(
+        &self,
+        request: crate::OrgSsoSetInput,
+    ) -> Result<crate::OrgSsoSetOutput, crate::Error> {
+        self.org_sso_set_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `org.sso.set` with per-request options and metadata.
+    pub async fn org_sso_set_with_options(
+        &self,
+        request: crate::OrgSsoSetInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::OrgSsoSetOutput>, crate::CallFailure> {
+        self.call("org.sso.set", &request, options).await
+    }
+    /// Call `org.sso.get`.
+    pub async fn org_sso_get(
+        &self,
+        request: crate::OrgSsoGetInput,
+    ) -> Result<crate::OrgSsoOutput, crate::Error> {
+        self.org_sso_get_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `org.sso.get` with per-request options and metadata.
+    pub async fn org_sso_get_with_options(
+        &self,
+        request: crate::OrgSsoGetInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::OrgSsoOutput>, crate::CallFailure> {
+        self.call("org.sso.get", &request, options).await
+    }
+    /// Call `org.sso.delete`.
+    pub async fn org_sso_delete(
+        &self,
+        request: crate::OrgSsoDeleteInput,
+    ) -> Result<crate::OrgSsoDeleteOutput, crate::Error> {
+        self.org_sso_delete_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `org.sso.delete` with per-request options and metadata.
+    pub async fn org_sso_delete_with_options(
+        &self,
+        request: crate::OrgSsoDeleteInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::OrgSsoDeleteOutput>, crate::CallFailure> {
+        self.call("org.sso.delete", &request, options).await
+    }
+    /// Call `org.issuers.set`.
+    pub async fn org_issuers_set(
+        &self,
+        request: crate::OrgIssuersSetInput,
+    ) -> Result<crate::OrgIssuersOutput, crate::Error> {
+        self.org_issuers_set_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `org.issuers.set` with per-request options and metadata.
+    pub async fn org_issuers_set_with_options(
+        &self,
+        request: crate::OrgIssuersSetInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::OrgIssuersOutput>, crate::CallFailure> {
+        self.call("org.issuers.set", &request, options).await
+    }
+    /// Call `org.issuers.get`.
+    pub async fn org_issuers_get(
+        &self,
+        request: crate::OrgIssuersGetInput,
+    ) -> Result<crate::OrgIssuersOutput, crate::Error> {
+        self.org_issuers_get_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `org.issuers.get` with per-request options and metadata.
+    pub async fn org_issuers_get_with_options(
+        &self,
+        request: crate::OrgIssuersGetInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::OrgIssuersOutput>, crate::CallFailure> {
+        self.call("org.issuers.get", &request, options).await
+    }
+    /// Call `org.issuers.delete`.
+    pub async fn org_issuers_delete(
+        &self,
+        request: crate::OrgIssuersDeleteInput,
+    ) -> Result<crate::OrgIssuersDeleteOutput, crate::Error> {
+        self.org_issuers_delete_with_options(request, crate::CallOptions::default())
+            .await
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `org.issuers.delete` with per-request options and metadata.
+    pub async fn org_issuers_delete_with_options(
+        &self,
+        request: crate::OrgIssuersDeleteInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::OrgIssuersDeleteOutput>, crate::CallFailure> {
+        self.call("org.issuers.delete", &request, options).await
+    }
     /// Call `facts.list`.
     pub async fn facts_list(
         &self,

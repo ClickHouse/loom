@@ -78,9 +78,9 @@ async def handle_memory_search_trace(input: MemorySearchTraceInput) -> Any:
 
     entity_filter_lower = [t.lower() for t in (input.entity_filter or [])]
 
-    # At the barrier a search waits at, read sequentially when the barrier says so, as a
-    # search does.
-    sequential = await pg_validation.admit(input.org, [input.namespace])
+    # At the barrier a search waits at, read sequentially when the barrier says so, and
+    # name a parked write, as a search does.
+    sequential = await pg_validation.admit(input.org, [input.namespace], parked="heads")
     with (
         traced("ch.query.memory_embeddings", op="search_trace"),
         sequential_reads() if sequential else nullcontext(),

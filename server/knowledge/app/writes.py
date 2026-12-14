@@ -84,8 +84,7 @@ if TYPE_CHECKING:
     from server.knowledge.store.chunks import ChunkInsertRow
     from server.knowledge.store.documents import DocumentInsertRow, DocumentRow
 
-# The routes of a text write: an upsert retires the earlier versions' chunks, an add
-# keeps them under the ClickHouse authority.
+# The routes of a text write, which its effects name (`document_effects`).
 TextRoute = Literal["knowledge.add", "knowledge.upsert"]
 # A write's original: (blob_path, blob_size, blob_content_type, original_filename).
 _Original = tuple[str, int, str, str]
@@ -542,6 +541,7 @@ def _version_rows(
     body: KnowledgeAddInput | _KnowledgeBulkEntry,
     text: _Embedded,
     *,
+    prior: DocumentRow | None,
     plan: _Plan,
     version: int,
     original: _Original,
@@ -549,14 +549,15 @@ def _version_rows(
     now: datetime,
     access_json: str = "",
 ) -> tuple[DocumentInsertRow, list[ChunkInsertRow]]:
-    """One document version's row and its chunk rows, which all record the version, the
-    plan's revision and its author."""
+    """One document version's row over `prior` (None for a new address) and its chunk
+    rows, which all record the version, the plan's revision and its author."""
     metadata = json.dumps(body.metadata, sort_keys=True)
     blob_path, blob_size, blob_content_type, original_filename = original
     # The builder sets every loom.documents column, content_sha256 included so
     # cross-URI dedup can match.
     doc_row = documents_repo.build_document_row(
         **plan.author,
+        prior=prior,
         org=org,
         namespace=namespace,
         source_uri=body.source_uri,
@@ -723,6 +724,7 @@ async def commit_text(
         ns,
         body,
         p.text,
+        prior=head,
         plan=plan,
         # Stamped under the claim, once embedded: a version is the clock when its chunks
         # are written, which a delete's orphan age measures (`_retire_orphans`).
@@ -775,10 +777,9 @@ async def _store_text(
                     # Under the Postgres authority a write of the source that committed
                     # since the head was read refuses this one (`HeadMoved`).
                     over=documents_repo.version_of(head),
-                    # An upsert replaces the document. Under the Postgres authority search
-                    # serves the head's chunks alone, so an add retires the older ones
-                    # too, rather than keep chunks nothing serves.
-                    retire_older=p.route == "knowledge.upsert" or pg.enabled(),
+                    # An address serves one document: an add replaces the one it
+                    # holds, as an upsert does.
+                    retire_older=True,
                     built_from=_live_id(head),
                     chunked=True,
                 )
@@ -918,14 +919,15 @@ async def handle_knowledge_upsert(
         revision=r.revision,
         written=True,
         anchor_warnings=document_effects.warnings_out(r.anchors),
+        properties_skipped=r.anchors.properties_skipped,
     )
 
 
 async def handle_knowledge_add(input: KnowledgeAddInput) -> KnowledgeAddOutput:
     """Store a document's text: chunked and embedded first (`prepare_text`), then stored
     under the source's claim over the head read there (`commit_text`); with
-    `expected_revision`, only over that live revision. Under the ClickHouse authority an
-    earlier version at the address stays searched beside it."""
+    `expected_revision`, only over that live revision. An earlier version at the
+    address is retired, as an upsert retires it."""
     input = input.model_copy(update={"metadata": folded_metadata(input)})
     org, ns, uri = input.org, input.namespace, input.source_uri
     p = await prepare_text(input, route="knowledge.add", stamp=authorship(input))
@@ -947,6 +949,7 @@ async def handle_knowledge_add(input: KnowledgeAddInput) -> KnowledgeAddOutput:
         revision=r.revision,
         written=True,
         anchor_warnings=document_effects.warnings_out(r.anchors),
+        properties_skipped=r.anchors.properties_skipped,
     )
 
 
@@ -969,8 +972,10 @@ async def handle_knowledge_delete(
     an already-deleted source with leftover chunks has them retired up to its tombstone
     and answers deleted=True when any were.
     The delete holds the source's claim from its first read to its last retirement, and
-    every read is sequentially consistent, as a restore's are: a delete right after a
-    write sees it on any replica. With `expected_revision` a live document at another
+    every read is sequentially consistent, as a restore's are, so a delete right after a
+    write sees it on any replica. Under the Postgres authority the document read is not:
+    the source's head answers for the caller's own write (`own_write` of
+    `documents.get_many_by_uris`). With `expected_revision` a live document at another
     revision is kept and answered as a `conflict`.
     """
     with own_write_reads():
@@ -1022,6 +1027,7 @@ async def _delete(input: KnowledgeDeleteInput) -> KnowledgeDeleteOutput:
         input.namespace,
         input.source_uri,
         include_superseded=True,
+        own_write=True,
     )
     live = write_outcome.live_of(doc)
     if live.exists and (current := write_outcome.guard(input.expected_revision, live)):
@@ -1075,7 +1081,9 @@ async def _delete(input: KnowledgeDeleteInput) -> KnowledgeDeleteOutput:
         # Counted by what went: a newer write's chunks, still to commit, stay.
         left = await _retire_leftovers(input.org, input.namespace, input.source_uri)
         if left is None:  # written again meanwhile: nothing of it is deleted
-            again = await documents_repo.get_one(input.org, input.namespace, input.source_uri)
+            again = await documents_repo.get_one(
+                input.org, input.namespace, input.source_uri, own_write=True
+            )
             return _delete_answer(again, deleted=False, chunks=0)
         active = left
     # Unserved once the document is gone; deleted without waiting.
@@ -1129,16 +1137,23 @@ def _not_found(input: KnowledgeUpdateMetadataInput) -> Exception:
 
 
 def _edits(input: KnowledgeUpdateMetadataInput, row: DocumentRow) -> tuple[dict[str, Any], bool]:
-    """The title, description and tags the edit leaves on `row` (None keeps the stored
-    one), and whether any changed. A change of a sync-written document's `source:*` tags
-    is refused (`_require_source_tags_kept`)."""
+    """The title, description, tags and automatic-anchor switch the edit leaves on `row`
+    (None keeps the stored one), and whether any changed. A change of a sync-written
+    document's `source:*` tags is refused (`_require_source_tags_kept`)."""
+    off = row.auto_anchors_off if input.auto_anchors is None else int(not input.auto_anchors)
     edited: dict[str, Any] = {
         "title": row.title if input.title is None else input.title,
         "description": row.description if input.description is None else input.description,
         "tags": list(row.tags if input.tags is None else input.tags),
+        "auto_anchors_off": off,
     }
     _require_source_tags_kept(row, writer_actor(), row.actor, edited["tags"])
-    stored = {"title": row.title, "description": row.description, "tags": list(row.tags)}
+    stored = {
+        "title": row.title,
+        "description": row.description,
+        "tags": list(row.tags),
+        "auto_anchors_off": row.auto_anchors_off,
+    }
     return edited, edited != stored
 
 
@@ -1265,6 +1280,7 @@ def _metadata_settled(
         title=live.title,
         description=live.description,
         tags=list(live.tags),
+        auto_anchors=not live.auto_anchors_off,
         chunks_reindexed=0,
         outcome=settled.outcome,
         revision=settled.live.revision,
@@ -1308,6 +1324,7 @@ async def handle_knowledge_update_metadata(
         title=edit.edited["title"],
         description=edit.edited["description"],
         tags=edit.edited["tags"],
+        auto_anchors=not edit.edited["auto_anchors_off"],
         chunks_reindexed=0 if reindexed is None else reindexed.chunks_superseded,
         outcome="updated",
         revision=edit.live.revision if reindexed is None else reindexed.revision,
@@ -1471,13 +1488,15 @@ def _entry_outcome(
     refused: _KnowledgeEntryRefusal | None = None,
     anchors: AnchorOutcome | None = None,
 ) -> _KnowledgeBulkEntryOutcome:
+    anchored = anchors if anchors is not None else AnchorOutcome()
     return _KnowledgeBulkEntryOutcome(
         source_uri=uri,
         outcome=outcome,
         revision=revision,
         written=write_outcome.written(outcome),
         refused=refused,
-        anchor_warnings=document_effects.warnings_out(anchors) if anchors is not None else [],
+        anchor_warnings=document_effects.warnings_out(anchored),
+        properties_skipped=anchored.properties_skipped,
     )
 
 
@@ -1594,6 +1613,7 @@ def _bulk_version(
         b.input.namespace,
         entry,
         text,
+        prior=head,
         plan=plan,
         # Stamped under the claims, once embedded, as a single write's.
         version=documents_repo.version_past(over),
@@ -1692,8 +1712,7 @@ async def _commit_bulk_rows(b: _Bulk, pending: list[_BulkStored]) -> None:
                 admission=b.admission,
                 over={s.entry.source_uri: s.over for s in pending},
                 built_from=[s.built_from for s in pending if s.built_from],
-                # Without `replace`, as an add's.
-                retire_older=uris if b.input.replace or pg.enabled() else frozenset(),
+                retire_older=uris,  # with `replace` or without, as an add's
                 chunked=True,
             )
             return
@@ -1715,8 +1734,8 @@ async def handle_knowledge_bulk_add(
     input: KnowledgeBulkAddInput,
 ) -> KnowledgeBulkAddOutput:
     """One CH insert for documents, one for all chunks (across all entries).
-    Chunking + embedding still per-doc per the configured policy. With `replace` each
-    entry replaces the document at its source, as an upsert does, and an entry its live
+    Chunking + embedding still per-doc per the configured policy. Each entry replaces
+    the document at its source, as an add does; with `replace` an entry its live
     document already matches (`_unchanged`) is neither embedded nor written; so is an
     entry with `expected_revision` the document already holds or whose revision is not
     live. The entries written are stored under their sources' claims, held together

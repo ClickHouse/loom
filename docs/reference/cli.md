@@ -27,18 +27,36 @@ Commands fall into two kinds:
   (`migrate`, `reembed`, `code backfill`, `revoke-token`, the backfills and
   repairs). They run with the deployment's credentials, so run them where those
   credentials live.
-- **Client commands** talk to a running server over HTTP with a URL and a token (`install`,
-  `init`, `demo`, `memory-search`, `ingest-transcript`, `import-native-memory`, `export-okf`,
-  `import-okf`). They take `--server-url` (`--base-url` on `demo`) and, except `init`,
-  `--token`, resolved in the plugin
-  hooks' order: the URL from `LOOM_BASE_URL`, then `~/.loom/config.json` `url`, else
-  `http://localhost:7777`; the token from `LOOM_API_KEY`, then the file `LOOM_API_KEY_FILE`
-  names, then `~/.loom/config.json` `token`, then, with that variable unset, `~/.loom/token`.
-  `LOOM_CONFIG_FILE` moves the config file.
+- **Client commands** talk to a running server over HTTP with a URL and a token.
+  `LOOM_CONFIG_FILE` moves `~/.loom/config.json` for all of them.
+  - `install`, `init` and `demo` take `--server-url` (`--base-url` on `demo`) and, except
+    `init`, `--token`, resolved in the plugin hooks' order: the URL from `LOOM_BASE_URL`, then
+    `~/.loom/config.json` `url`, else `http://localhost:7777`; the token from `LOOM_API_KEY`,
+    then the file `LOOM_API_KEY_FILE` names, then `~/.loom/config.json` `token`, then, with
+    that variable unset, `~/.loom/token`.
+  - `memory-search`, `ingest-transcript`, `import-native-memory`, `export-okf`, `import-okf`,
+    `workers status` and the `knowledge source`, `knowledge vector-search`,
+    `knowledge schema-checks` and `knowledge query-history` commands take `--server-url` (also
+    spelled `--server`), `--token` and `--profile`, and put the session `loom login` stored into
+    both orders. The URL: the
+    flag, then `LOOM_BASE_URL`, then the server the profile `LOOM_PROFILE` (else `default`)
+    signed in to, then `~/.loom/config.json` `url`, else `http://localhost:7777`. The token: the
+    flag, then `LOOM_API_KEY`, then the file `LOOM_API_KEY_FILE` names, then that profile's
+    session when it signed in to the resolved server, then `~/.loom/config.json` `token`,
+    then, with `LOOM_API_KEY_FILE` unset, `~/.loom/token`. `--profile NAME` signs the call with
+    that profile's session on the server it signed in to, ahead of the environment and of
+    saved tokens; the command refuses (exit 2) a profile that is not signed in, `--profile`
+    with `--token`, and `--profile` with a `--server-url` that names another server. A
+    session's token is sent only to the server it signed in to, and is refreshed once when
+    that server answers 401. A stored session that cannot give a token ends the command
+    (exit 1): no saved token stands in for it. The session is read through the Python SDK
+    (`pip install clickhouse-loom`); without it these commands resolve in the hooks' order
+    and refuse `--profile`.
+
   For an agent (`LOOM_CLIENT_ID` with a workload token) they use only `--token` or
-  `LOOM_API_KEY`, never a saved token, and refuse (exit 2) without one; `loom install` refuses
-  whatever `--token` says, `loom init` refuses before it signs anything up, and `loom call`
-  exchanges the workload token itself.
+  `LOOM_API_KEY`, never a saved token or a `loom login` session, and refuse (exit 2) without
+  one; `loom install` refuses whatever `--token` says, `loom init` refuses before it signs
+  anything up, and `loom call` exchanges the workload token itself.
 
 `loom mint-token` signs locally with `LOOM_JWT_SECRET` after verifying its paired
 stores and enrolling as a participant. It refuses when those stores cannot be verified
@@ -145,14 +163,18 @@ supported client it finds. See [MCP clients](../features/integrations/mcp-client
 `loom init` saves the token to `~/.loom/token` and the server, org and namespace
 to `~/.loom/config.json`, the file the client commands and the plugin hooks read.
 
-`loom memory-search` prints each hit's key and excerpt. Under a definition whose name
+`loom memory-search` prints each hit's key and excerpt. The excerpt opens with the
+label `loom_search` prints for the hit, such as `(undecided, said=assistant)` for an idea
+nobody decided or `(out of date: PR #4127 merged 2026-12-09)`, and a section with a label
+opens with one legend line that explains it. Under a definition whose name
 another live definition of the namespace holds with different text it prints each
 other definition as an item with its own writer, `- [<other key> by=<writer>] <lead> <text>`,
 the text on one line cut at 160 characters. When a disputed definition's dispute object
 reads `incomplete`, the last printed of the definitions that share a key with it ends
 with `(disputed: the definitions of this name may not all be shown in full)`
 ([reading the memory section](../features/unified-search.md#reading-the-memory-section));
-`--json-agent` carries each hit's `use_guidance` as served.
+`--json-agent` carries each hit's `use_guidance` as served, `stage` and `said_by` on an
+undecided hit, and `event` on an out-of-date one.
 
 ### Re-embed after changing the embedder
 
@@ -274,36 +296,42 @@ python scripts/codegen/docs_reference.py
 | `loom knowledge` | Knowledge documents, their sources and their schema checks (`loom docs` reaches a server from any terminal with your stored session). |  |
 | `loom knowledge sync` | Run one sync pass over a repository namespace's document sources now: list each source's changed files (every file with --full), write the changed ones as documents and retire those a full listing no… | `--org`, `--namespace`, `--source`, `--full` |
 | `loom knowledge source` | A namespace's document sources, over a running server. |  |
-| `loom knowledge source list` | List the namespace's sources, items and sync state. | `--namespace`, `--org`, `--server-url`, `--token` |
-| `loom knowledge source add` | Register a source from links or items, probed with the credential before anything is stored; a source added with a credential file is read by every reader of the namespace (knowledge.source.add). | `--namespace`, `--org`, `--server-url`, `--token`, `--name`, `--kind`, `--link`, `--item-json`, `--include`, `--credential-file`, `--dry-run`, `--no-mining` |
-| `loom knowledge source update` | Add and remove a source's items, change its file kinds or turn its decision mining on or off, the added items probed with the stored credential; or pause or resume a worker source… | `--namespace`, `--org`, `--server-url`, `--token`, `--name`, `--link`, `--item-json`, `--include`, `--remove-link`, `--remove-item-json`, `--mining`, `--no-mining`, `--pause`, `--resume` |
-| `loom knowledge source sync-now` | Record a request to sync a source and print when its turn starts; nothing is fetched on the request (knowledge.source.sync_now). | `--namespace`, `--org`, `--server-url`, `--token`, `--name`, `--full`, `--accept-absent` |
-| `loom knowledge source assign` | Assign a source to a worker subject, or change that assignment; every reader of the namespace reads the copies (knowledge.source.worker_assign, experimental). | `--namespace`, `--org`, `--server-url`, `--token`, `--name`, `--worker-subject`, `--reader`, `--ref`, `--generation`, `--profile-digest`, `--selection`, `--item`, `--changed-since`, `--max-documents`, `--paused`, `--dry-run` |
-| `loom knowledge source remove` | Retire a source: its row goes inactive and its credential is cleared. | `--namespace`, `--org`, `--server-url`, `--token`, `--name`, `--confirm`, `--delete-documents` |
-| `loom knowledge source exclude` | Keep documents of this source out of search: each copy is retired, and the source's turns store the document no more. --id is a document's address, its source_uri as knowledge.source.inspect and a… | `--namespace`, `--org`, `--server-url`, `--token`, `--name`, `--id`, `--remove` |
-| `loom knowledge source worker-profiles` | List the provisioned source worker profiles and the collection's approval of each (knowledge.source.worker_profiles; experimental; answered only to a call that declares session protection). | `--namespace`, `--org`, `--server-url`, `--token`, `--limit`, `--after-json` |
-| `loom knowledge source worker-approve` | Set or revoke the collection's approval of one worker profile (knowledge.source.worker_approve; experimental; answered only to a call that declares session protection). | `--namespace`, `--org`, `--server-url`, `--token`, `--worker-id`, `--profile-digest`, `--mode`, `--revoke`, `--team-access`, `--expected-generation` |
-| `loom knowledge source worker-accounts` | List the worker profiles the collection approves, with your own account on each (knowledge.source.worker_accounts; experimental; answered only to a call that declares session protection). | `--namespace`, `--org`, `--server-url`, `--token`, `--limit`, `--after-json` |
-| `loom knowledge source worker-enroll` | Link your own worker account to an approved profile (knowledge.source.worker_enroll; experimental; answered only to a call that declares session protection). | `--namespace`, `--org`, `--server-url`, `--token`, `--worker-id`, `--profile-digest`, `--connection-id`, `--connection-generation` |
-| `loom knowledge source worker-preview` | Check a worker source's selection through your linked account; nothing is written (knowledge.source.worker_preview; experimental; answered only to a call that declares session protection). | `--namespace`, `--org`, `--server-url`, `--token`, `--name`, `--worker-id`, `--profile-digest`, `--connection-id`, `--mode`, `--interval-seconds`, `--team-access`, `--resource`, `--selection-file`, `--replaces`, `--save` |
-| `loom knowledge source worker-register` | Register the worker source a preview showed (knowledge.source.worker_register; experimental; answered only to a call that declares session protection). | `--namespace`, `--org`, `--server-url`, `--token`, `--name`, `--worker-id`, `--profile-digest`, `--connection-id`, `--mode`, `--interval-seconds`, `--team-access`, `--resource`, `--selection-file`, `--replaces`, `--preview-file` |
-| `loom knowledge source worker-resources` | List or search the resources of your own worker account; nothing is imported (knowledge.source.worker_resources; experimental; answered only to a call that declares session protection). | `--namespace`, `--org`, `--server-url`, `--token`, `--worker-id`, `--profile-digest`, `--connection-id`, `--query`, `--cursor`, `--json` |
-| `loom knowledge source worker-capabilities` | Show what the server behind your own worker account supports (knowledge.source.worker_capabilities; experimental; answered only to a call that declares session protection). | `--namespace`, `--org`, `--server-url`, `--token`, `--worker-id`, `--profile-digest`, `--connection-id`, `--json` |
-| `loom knowledge source worker-link` | Link your own enrolled worker account to a team worker source, to read it live (knowledge.source.worker_link; experimental; answered only to a call that declares session protection). | `--namespace`, `--org`, `--server-url`, `--token`, `--name`, `--connection-id` |
-| `loom knowledge source worker-unlink` | Unlink your own worker account from a worker source, or, as an administrator, a reader's (knowledge.source.worker_unlink; experimental; answered only to a call that declares session protection). | `--namespace`, `--org`, `--server-url`, `--token`, `--name`, `--reader` |
-| `loom knowledge source worker-disconnect` | Disconnect your own worker accounts on a profile; stored copies are kept (knowledge.source.worker_disconnect; experimental; answered only to a call that declares session protection). | `--namespace`, `--org`, `--server-url`, `--token`, `--worker-id`, `--profile-digest` |
-| `loom knowledge source worker-connect` | Print where to connect your own account, for each profile a person authorizes (knowledge.source.worker_accounts; experimental; answered only to a call that declares session protection). | `--namespace`, `--org`, `--server-url`, `--token`, `--limit`, `--after-json` |
-| `loom knowledge source live` | Read one selected resource of a worker source now, through your linked account; nothing is stored (knowledge.source.live; experimental; answered only to a call that declares session protection). | `--namespace`, `--org`, `--server-url`, `--token`, `--name`, `--resource`, `--json` |
-| `loom knowledge source search` | Search up to three connected sources now, beside the namespace's documents, and print each source's hits and what happened to it; nothing is stored (knowledge.search). | `<query>`, `--namespace`, `--org`, `--server-url`, `--token`, `--source`, `--top-k`, `--json` |
+| `loom knowledge source list` | List the namespace's sources, items and sync state. | `--namespace`, `--org`, `--server`, `--token`, `--profile` |
+| `loom knowledge source inspect` | Print one source: its settings, who reads its copies, its sync state, its assignment, its items, its documents and its exclusion list (knowledge.source.inspect). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--json` |
+| `loom knowledge source check` | Probe a stored source now with its own credential or its owner's connection and print what the probe found; nothing is written (knowledge.source.check). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--json` |
+| `loom knowledge source add` | Register a source from links or items, probed with the credential before anything is stored; a source added with a credential file is read by every reader of the namespace (knowledge.source.add). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--kind`, `--link`, `--item-json`, `--include`, `--credential-file`, `--dry-run`, `--no-mining` |
+| `loom knowledge source update` | Add and remove a source's items, change its file kinds or turn its decision mining on or off, the added items probed with the stored credential; or pause or resume a worker source… | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--link`, `--item-json`, `--include`, `--remove-link`, `--remove-item-json`, `--mining`, `--no-mining`, `--pause`, `--resume` |
+| `loom knowledge source sync-now` | Record a request to sync a source and print when its turn starts; nothing is fetched on the request (knowledge.source.sync_now). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--full`, `--accept-absent` |
+| `loom knowledge source assign` | Assign a source to a worker subject, or change that assignment; every reader of the namespace reads the copies (knowledge.source.worker_assign, experimental). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--worker-subject`, `--reader`, `--ref`, `--generation`, `--profile-digest`, `--selection`, `--item`, `--changed-since`, `--max-documents`, `--paused`, `--dry-run` |
+| `loom knowledge source remove` | Retire a source: its row goes inactive and its credential is cleared. | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--confirm`, `--delete-documents` |
+| `loom knowledge source exclude` | Keep documents of this source out of search: each copy is retired, and the source's turns store the document no more. --id is a document's address, its source_uri as `loom knowledge source inspect`… | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--id`, `--remove` |
+| `loom knowledge source worker-profiles` | List the provisioned source worker profiles and the collection's approval of each (knowledge.source.worker_profiles; experimental; answered only to a call that declares session protection). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--limit`, `--after-json` |
+| `loom knowledge source worker-approve` | Set or revoke the collection's approval of one worker profile (knowledge.source.worker_approve; experimental; answered only to a call that declares session protection). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--worker-id`, `--profile-digest`, `--mode`, `--revoke`, `--team-access`, `--expected-generation` |
+| `loom knowledge source worker-accounts` | List the worker profiles the collection approves, with your own account on each (knowledge.source.worker_accounts; experimental; answered only to a call that declares session protection). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--limit`, `--after-json` |
+| `loom knowledge source worker-enroll` | Link your own worker account to an approved profile (knowledge.source.worker_enroll; experimental; answered only to a call that declares session protection). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--worker-id`, `--profile-digest`, `--connection-id`, `--connection-generation` |
+| `loom knowledge source worker-preview` | Check a worker source's selection through your linked account; nothing is written (knowledge.source.worker_preview; experimental; answered only to a call that declares session protection). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--worker-id`, `--profile-digest`, `--connection-id`, `--mode`, `--interval-seconds`, `--team-access`, `--resource`, `--selection-file`, `--replaces`, `--save` |
+| `loom knowledge source worker-register` | Register the worker source a preview showed (knowledge.source.worker_register; experimental; answered only to a call that declares session protection). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--worker-id`, `--profile-digest`, `--connection-id`, `--mode`, `--interval-seconds`, `--team-access`, `--resource`, `--selection-file`, `--replaces`, `--preview-file` |
+| `loom knowledge source worker-resources` | List or search the resources of your own worker account; nothing is imported (knowledge.source.worker_resources; experimental; answered only to a call that declares session protection). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--worker-id`, `--profile-digest`, `--connection-id`, `--query`, `--cursor`, `--json` |
+| `loom knowledge source worker-capabilities` | Show what the server behind your own worker account supports (knowledge.source.worker_capabilities; experimental; answered only to a call that declares session protection). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--worker-id`, `--profile-digest`, `--connection-id`, `--json` |
+| `loom knowledge source worker-link` | Link your own enrolled worker account to a team worker source, to read it live (knowledge.source.worker_link; experimental; answered only to a call that declares session protection). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--connection-id` |
+| `loom knowledge source worker-unlink` | Unlink your own worker account from a worker source, or, as an administrator, a reader's (knowledge.source.worker_unlink; experimental; answered only to a call that declares session protection). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--reader` |
+| `loom knowledge source worker-disconnect` | Disconnect your own worker accounts on a profile; stored copies are kept (knowledge.source.worker_disconnect; experimental; answered only to a call that declares session protection). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--worker-id`, `--profile-digest` |
+| `loom knowledge source worker-connect` | Print where to connect your own account, for each profile a person authorizes (knowledge.source.worker_accounts; experimental; answered only to a call that declares session protection). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--limit`, `--after-json` |
+| `loom knowledge source live` | Read one selected resource of a worker source now, through your linked account; nothing is stored (knowledge.source.live; experimental; answered only to a call that declares session protection). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--name`, `--resource`, `--json` |
+| `loom knowledge source search` | Search up to three connected sources now, beside the namespace's documents, and print each source's hits and what happened to it; nothing is stored (knowledge.search). | `<query>`, `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--source`, `--top-k`, `--json` |
 | `loom knowledge vector-search` | A namespace's document vector search method, over a running server. |  |
-| `loom knowledge vector-search status` | Print the namespace's method, the state of its index and the measured trade between the two methods (knowledge.vector_search_status). | `--namespace`, `--org`, `--server-url`, `--token`, `--json` |
-| `loom knowledge vector-search set` | Set the namespace's method. | `--namespace`, `--org`, `--server-url`, `--token`, `<method>`, `--apply` |
+| `loom knowledge vector-search status` | Print the namespace's method, the state of its index and the measured trade between the two methods (knowledge.vector_search_status). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--json` |
+| `loom knowledge vector-search set` | Set the namespace's method. | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `<method>`, `--apply` |
 | `loom knowledge schema-checks` | A namespace's schema checks, over a running server. |  |
-| `loom knowledge schema-checks list` | Print every schema check attached in the namespace with its state, then the count of each state (knowledge.schema_checks.list). | `--namespace`, `--org`, `--server-url`, `--token`, `--state` |
-| `loom knowledge schema-checks run` | Run one target's schema check against its source, or with --all every check the namespace lists, one at a time (knowledge.schema_checks.run). | `--namespace`, `--org`, `--server-url`, `--token`, `<target_key>`, `--kind`, `--agent`, `--all` |
+| `loom knowledge schema-checks list` | Print every schema check attached in the namespace with its state, then the count of each state (knowledge.schema_checks.list). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--state` |
+| `loom knowledge schema-checks run` | Run one target's schema check against its source, or with --all every check the namespace lists, one at a time (knowledge.schema_checks.run). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `<target_key>`, `--kind`, `--agent`, `--all` |
+| `loom knowledge query-history` | A namespace's ClickHouse sources for schema checks and definition drafts, over a running server. |  |
+| `loom knowledge query-history add` | Register a read-only ClickHouse source in the namespace; the server probes it with the account and stores nothing when the probe fails (knowledge.query_history.add, namespace admin). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `<name>`, `--host`, `--port`, `--insecure`, `--user`, `--database`, `--cluster`, `--no-query-log`, `--password-env` |
+| `loom knowledge query-history list` | List the namespace's registered ClickHouse sources, one line each: name, host and port, databases, and whether the query log is read (knowledge.query_history.list, namespace admin). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `--json` |
+| `loom knowledge query-history remove` | Remove a source's registration and clear its stored password (knowledge.query_history.remove, namespace admin). | `--namespace`, `--org`, `--server`, `--token`, `--profile`, `<name>`, `--apply`, `--dry-run` |
 | `loom knowledge migrate-originals` | Move the document originals still held in ClickHouse, that a document, upload or ingestion needs, to LOOM_DOCUMENT_S3_BUCKET: each is copied to its own object, hash-verified and switched, fenced by… | `--org`, `--namespace`, `--dry-run` |
-| `loom export-okf` | Render a namespace as an OKF v0.2 bundle (Markdown + frontmatter) — the git-reviewable projection of Loom memory. | `--server-url`, `--token`, `--org`, `--namespace`, `--out`, `--title`, `--include-tombstoned`, `--limit`, `--dry-run`, `--no-evidence`, `--no-links`, `--include-high` |
-| `loom import-okf` | Write the concepts of an OKF v0.2 bundle into a namespace via memory.set. | `<path>`, `--server-url`, `--token`, `--org`, `--namespace`, `--agent`, `--user-id`, `--session-id`, `--keep-sessions`, `--verify`, `--dry-run`, `--no-evidence`, `--no-lint`, `--force-import`, `--no-links`, `--prune` |
+| `loom export-okf` | Render a namespace as an OKF v0.2 bundle (Markdown + frontmatter) — the git-reviewable projection of Loom memory. | `--server`, `--token`, `--profile`, `--org`, `--namespace`, `--out`, `--title`, `--include-tombstoned`, `--limit`, `--dry-run`, `--no-evidence`, `--no-links`, `--include-high` |
+| `loom import-okf` | Write the concepts of an OKF v0.2 bundle into a namespace via memory.set. | `<path>`, `--server`, `--token`, `--profile`, `--org`, `--namespace`, `--agent`, `--user-id`, `--session-id`, `--keep-sessions`, `--verify`, `--dry-run`, `--no-evidence`, `--no-lint`, `--force-import`, `--no-links`, `--prune` |
 | `loom okf-lint` | Lint an OKF bundle directory offline — the compile gate a mirror repository's CI runs. | `<path>`, `--json`, `--strict` |
 | `loom up` | Boot the local stack (Loom, its document extractor and ClickHouse) and print how to connect: creates .env and the ClickHouse config from their templates, runs docker compose up --build, waits for… | `--root`, `--file`, `--env-file`, `--no-build`, `--rebuild`, `--port`, `--timeout`, `--subject`, `--org`, `--namespace`, `--open` |
 | `loom down` | Stop the local stack while preserving data; --delete-data performs a confirmed reset. | `--root`, `--file`, `--env-file`, `--delete-data`, `-y` |
@@ -335,7 +363,7 @@ python scripts/codegen/docs_reference.py
 | `loom instance export` | Write the selected orgs' namespaces, accounts, grants, memories and documents into a new bundle directory. | `--org`, `--namespace`, `--out` |
 | `loom instance import` | Plan a bundle's import against this deployment and print it; with --apply and the plan's digest, write it. | `--bundle`, `--map`, `--expect-plan`, `--apply`, `--dry-run` |
 | `loom workers` | The background workers of a running server. |  |
-| `loom workers status` | Print each worker's last pass, and what the retirement of source copies counted in its newest pass and over 28 days (GET /v1/admin/workers.status; platform administrator). | `--worker`, `--json`, `--server-url`, `--token` |
+| `loom workers status` | Print each worker's last pass, and what the retirement of source copies counted in its newest pass and over 28 days (GET /v1/admin/workers.status; platform administrator). | `--worker`, `--json`, `--server`, `--token`, `--profile` |
 | `loom org` | An org's deletion on this cell or deployment. |  |
 | `loom org erase` | Run a deleted org's deletion again at the next org_delete pass: it erases and counts the org's rows again, then posts the deletion again. | `--org` |
 | `loom reembed` | Re-embed vectors whose embedding_model != the configured embedder (run after changing LOOM_EMBEDDING_MODEL — Loom does not auto-re-embed). | `--org`, `--namespace`, `--batch-size`, `--in-database`, `--dry-run`, `--delete-old`, `--key-only`, `--resume` |
@@ -354,7 +382,7 @@ python scripts/codegen/docs_reference.py
 | `loom import-clickgap` | Import a ClickGap (Detector→Validator→Reviewer) SQLite export into Loom (lessons + typed entities + categories). | `--sqlite`, `--org`, `--namespace`, `--agent`, `--dry-run`, `--batch-size`, `--seed-recall-events` |
 | `loom import-recall` | Import an external vector-recall agent-memory SQLite export into Loom. | `--sqlite`, `--org`, `--namespace`, `--agent`, `--base-url`, `--token`, `--dry-run` |
 | `loom import-brain` | Import a markdown agent 'brain' directory into Loom: MEMORY.md (always-injected HOT layer) → profile.set sections; memory/contexts/*.md (read-on-demand WARM layer) → knowledge.add docs. | `--dir`, `--org`, `--namespace`, `--agent`, `--base-url`, `--token`, `--dry-run` |
-| `loom import-native-memory` | Import Claude Code auto memory notes or Codex memories into Loom: listed unless --apply; a re-import writes what changed; --undo removes one import. | `--client`, `--project`, `--include-personal`, `--include-off-record`, `--include-deleted`, `--undo`, `--org`, `--namespace`, `--agent`, `--server-url`, `--token`, `--apply`, `--dry-run` |
+| `loom import-native-memory` | Import Claude Code auto memory notes or Codex memories into Loom: listed unless --apply; a re-import writes what changed; --undo removes one import. | `--client`, `--project`, `--include-personal`, `--include-off-record`, `--include-deleted`, `--undo`, `--org`, `--namespace`, `--agent`, `--server`, `--token`, `--profile`, `--apply`, `--dry-run` |
 | `loom claim-release` | Release a self-signup claim: revoke its grants, clear the owner, deactivate it. | `--org`, `--namespace`, `-y` |
 | `loom mint-token` | Mint a JWT locally (requires LOOM_JWT_SECRET and verified stores). | `--subject`, `--org`, `--namespaces`, `--roles`, `--platform-admin`, `--namespace-role`, `--saves-to`, `--ttl-days`, `--save`, `--read-scope`, `--read-user-id`, `--traffic-class`, `--consumer`, `--service-account`, `--user-token`, `--json` |
 | `loom revoke-token` | Revoke one token by jti or subject (writes loom.revoked_tokens through the revocation module; needs the configured ClickHouse). | `--jti`, `--subject`, `--list`, `--issued-before`, `--scim`, `--reason`, `--expires-at`, `--json` |
@@ -370,8 +398,8 @@ python scripts/codegen/docs_reference.py
 | `loom doctor` | Diagnose pre-boot misconfig (Python version, settings, JWT, CH reachability) and print the problem list /v1/health carries, each with its fix. | `--json`, `--client`, `--server-url`, `--pg-allow-role`, `--stray-orgs`, `--stray-orgs-budget`, `--capacity`, `--capacity-org`, `--capacity-namespace`, `--token` |
 | `loom report` | Print the bug form's Environment field: versions and the `loom doctor` checks. | `--open` |
 | `loom drops` | Print the memory ingest drop ledger (loom.memory_drops) for a namespace, by stage/reason — what the pipeline discarded, truncated or gave up on. | `--namespace`, `--org`, `--hours` |
-| `loom namespaces-gc` | List (default) or erase throwaway namespaces — finished bench runs under the bench prefixes that nobody registered and nobody has written to for --idle-hours — in one list-scoped erasure saga per… | `--org`, `--prefix`, `--namespace`, `--exclude-prefix`, `--idle-hours`, `--include-registered`, `--erase`, `--no-purge`, `--skip-external`, `--batch`, `--show`, `--requester`, `--worker-pass` |
-| `loom erasure-re-verify` | Re-verify failed erasure sagas: print each one's last step-named reason and a fresh residue census (default, read-only); --resume re-runs them from their checkpoint past the recovery worker's… | `--org`, `--id`, `--resume`, `--skip-external`, `--completed-since`, `--orphan-graph`, `--erase`, `--batch`, `--show`, `--requester` |
+| `loom namespaces-gc` | List (default) or erase throwaway namespaces — finished bench runs under the bench prefixes that nobody registered and nobody has written to for --idle-hours — in one list-scoped erasure saga per… | `--org`, `--prefix`, `--namespace`, `--exclude-prefix`, `--idle-hours`, `--include-registered`, `--erase`, `--skip-external`, `--batch`, `--show`, `--requester`, `--worker-pass` |
+| `loom erasure-re-verify` | Re-verify failed erasure sagas: print each one's last step-named reason and a fresh residue census (default, read-only); --resume re-runs them from their checkpoint past the recovery worker's… | `--org`, `--id`, `--resume`, `--skip-external`, `--completed-since`, `--purge`, `--orphan-graph`, `--erase`, `--batch`, `--show`, `--requester` |
 | `loom reconcile` | After a restore of ClickHouse or Postgres, run again in the restored store the erasures and redactions the other records past the restore point, and (after a ClickHouse restore) publish again every… | `--restored`, `--point`, `--allow-live`, `--json`, `--apply`, `--dry-run` |
 | `loom restore-cleanup` | After a restore of a ClickHouse-only deployment or a Loom Lite directory, end the connected-account and crawl-source authority the restored copy brought back. | `--apply`, `--dry-run` |
 | `loom authority` | The deployment's memory authority. |  |
@@ -414,11 +442,11 @@ python scripts/codegen/docs_reference.py
 | `loom lexical-postings-status` | Print the state of the postings (each chunk's stored term counts) of every namespace of an org, the largest first: none, filling or complete, the chunks with postings, the last check and a reset… | `--org`, `--namespace` |
 | `loom lexical-postings-reset` | Ask the postings worker to delete one namespace's postings and write them again from its chunks, after a suspected fault. | `--org`, `--namespace` |
 | `loom version` | Print installed Loom version. |  |
-| `loom install` | Wire Loom into a local AI client's config. | `--client`, `--server-url`, `--token`, `--name`, `--toolset`, `--dry-run`, `--force`, `--record-sessions` |
+| `loom install` | Wire Loom into a local AI client's config. | `--client`, `--hook`, `--remove`, `--server-url`, `--token`, `--name`, `--toolset`, `--dry-run`, `--force`, `--record-sessions` |
 | `loom demo` | The first five minutes: ingest this repo's AGENTS.md (or --file) into the knowledge plane the way `make ingest` does, ask it a question, and print the answer with its evidence rows. | `--file`, `--question`, `--tags`, `--base-url`, `--token`, `--org`, `--namespace`, `--root`, `--search-only` |
 | `loom init` | Create an identity on a Loom server. | `--agent`, `--server-url`, `--org`, `--purpose`, `--ttl-days`, `--token-path`, `--config-path`, `--no-files`, `--json` |
-| `loom ingest-transcript` | Import into Loom's conversation record the sessions coding tools keep on this machine, a transcript file, or a Claude or ChatGPT export .zip. | `--server-url`, `--token`, `--org`, `--namespace`, `--agent`, `--thread-id`, `--file`, `--discover`, `--project`, `--client`, `--undo`, `--newest`, `--retention-days`, `--list`, `--title`, `--since`, `--until`, `--select`, `--apply`, `--dry-run` |
-| `loom memory-search` | Run a memory.search from the shell. | `--server-url`, `--token`, `--org`, `--namespace`, `--agent`, `--user-id`, `--query`, `--top-k`, `--search-mode`, `--namespace-scope`, `--reviewed-only`, `--json-agent` |
+| `loom ingest-transcript` | Import into Loom's conversation record the sessions coding tools keep on this machine, a transcript file, or a Claude or ChatGPT export .zip. | `--server`, `--token`, `--profile`, `--org`, `--namespace`, `--agent`, `--thread-id`, `--file`, `--discover`, `--project`, `--client`, `--undo`, `--newest`, `--retention-days`, `--list`, `--title`, `--since`, `--until`, `--select`, `--apply`, `--dry-run` |
+| `loom memory-search` | Run a memory.search from the shell. | `--server`, `--token`, `--profile`, `--org`, `--namespace`, `--agent`, `--user-id`, `--query`, `--top-k`, `--search-mode`, `--namespace-scope`, `--reviewed-only`, `--json-agent` |
 | `loom set-host` | Designate the Loom host(s) for this deployment. | `<emails>`, `--env-file`, `--append`, `--dry-run` |
 | `loom login` | Sign in to a Loom server on any browser with a one-time code. |  |
 | `loom logout` | End the stored session on the server and forget it here. |  |

@@ -241,13 +241,106 @@ def test_a_batch_gap_clears_only_rows_out_of_every_entrys_reach() -> None:
     near, far, other_type = _row("near"), _row("far"), _row("doc", mt="procedural")
     pg_admission.remember(identity_key(near), 1, [1.0, 0.1])
     pg_admission.remember(identity_key(far), 1, [0.0, 1.0])
-    entry = ("semantic", "mine", [1.0, 0.0], 0.3)
-    check = pg_admission.batch_gap_check([entry])
+    entry = pg_admission.BatchEntry("semantic", "mine", [1.0, 0.0], 0.3, EVERYWHERE_KEY)
+    check = pg_admission.batch_gap_check([entry], peer_ids=set(), user_id="-")
     assert check([far, other_type])
     assert not check([near])
     unknown = _row("unknown")  # no vector here: never ruled out
     assert not check([unknown])
     assert check([_row("mine")])  # the entry's own key is rechecked under its lock
+
+
+def test_a_batch_gap_clears_a_delete_of_no_verdicts_peer_and_not_a_change_to_one() -> None:
+    """A gap row no verdict of the batch read is judged as `memory.set` judges it: a
+    delete or a retirement of it can be no entry's peer and clears, with no vector to
+    measure; any change to a row a verdict read sends the batch back to its verdicts."""
+    deleted = _row("deleted", version=2, tombstoned_at=datetime(2026, 1, 1))
+    retired = _row("retired", version=2, status="superseded")
+    peer = _row("peer", version=2)
+    pg_admission.remember(identity_key(peer), 2, [0.0, 1.0])  # far: no possible peer
+    entry = pg_admission.BatchEntry("semantic", "mine", [1.0, 0.0], 0.3, EVERYWHERE_KEY)
+    assert pg_admission.batch_gap_check([entry], peer_ids=set(), user_id="-")(
+        [deleted, retired, peer]
+    )
+    for row in (deleted, retired, peer):
+        check = pg_admission.batch_gap_check([entry], peer_ids={str(row["memory_id"])}, user_id="-")
+        assert not check([row])
+
+
+def test_a_batch_gap_measures_a_row_only_for_the_entries_it_could_be_a_peer_of() -> None:
+    """Each entry counts its own peers: a session's row near an entry that holds
+    everywhere is none of its peers, and another user's unpinned row near an entry is
+    none of a named writer's; a pinned one is."""
+    session = _row("session", tags=["scope:session"])
+    alices = _row("alices", user_id="alice")
+    pinned = _row("pinned", user_id="alice", pinned=1)
+    for row in (session, alices, pinned):
+        pg_admission.remember(identity_key(row), 1, [1.0, 0.1])
+    everywhere = pg_admission.BatchEntry("semantic", "mine", [1.0, 0.0], 0.3, EVERYWHERE_KEY)
+    in_session = pg_admission.BatchEntry("semantic", "ours", [1.0, 0.0], 0.3, ("session", "s"))
+
+    def clears(entries: list[pg_admission.BatchEntry], writer: str, row: dict[str, Any]) -> bool:
+        return pg_admission.batch_gap_check(entries, peer_ids=set(), user_id=writer)([row])
+
+    assert clears([everywhere], "-", session)
+    assert not clears([everywhere, in_session], "-", session)
+    assert clears([everywhere], "bob", alices)
+    assert not clears([everywhere], "-", alices)
+    assert not clears([everywhere], "bob", pinned)
+
+
+@pytest.mark.asyncio
+async def test_a_batch_gap_measures_only_its_possible_peers_on_clickhouses_copy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A gap the local vectors do not clear is measured on ClickHouse's copy for the rows
+    that could be an entry's peer alone: a delete of no verdict's peer is never measured,
+    and a gap of only such a delete clears without waiting for ClickHouse; a change to a
+    verdict's peer starts the batch over unmeasured."""
+    from server.memory.store import embeddings
+
+    deleted = _row("deleted", version=2, tombstoned_at=datetime(2026, 1, 1))
+    new = _row("new")  # committed by another process: no vector on this one
+    measured: list[list[str]] = []
+    waited: list[int] = []
+
+    async def _since(org: str, ns: str, after: int, through: int) -> list[dict[str, Any]]:
+        return gap
+
+    async def _searchable(org: str, ns: str, through: int) -> None:
+        waited.append(through)
+
+    async def _vectors(org: str, ns: str, idents: Any, *, model: str) -> dict[Any, Any]:
+        measured.append(sorted(key for *_, key in idents))
+        return {ident: vector for ident in idents}
+
+    monkeypatch.setattr(pg_memory, "revisions_since", _since)
+    monkeypatch.setattr(pg_admission, "wait_searchable", _searchable)
+    monkeypatch.setattr(embeddings, "live_vectors", _vectors)
+    monkeypatch.setattr("server.embedding.get_embedder", lambda: SimpleNamespace(model_name="m"))
+    entry = pg_admission.BatchEntry("semantic", "mine", [1.0, 0.0], 0.3, EVERYWHERE_KEY)
+    captured = {("o", "*"): 0, ("o", "n"): 10}
+
+    async def clear(peer_ids: set[str]) -> dict[tuple[str, str], int] | None:
+        return await pg_admission.gap_is_clear(
+            captured=captured,
+            moved={("o", "n"): 12},
+            org="o",
+            namespace="n",
+            entries=[entry],
+            peer_ids=peer_ids,
+            user_id="-",
+        )
+
+    gap, vector = [deleted], [1.0, 0.0]
+    assert await clear(set()) == {("o", "*"): 0, ("o", "n"): 12}
+    assert await clear({str(deleted["memory_id"])}) is None
+    assert measured == [] and waited == []
+    gap = [deleted, new]
+    assert await clear(set()) is None  # near on ClickHouse's copy
+    vector = [0.0, 1.0]
+    assert await clear(set()) == {("o", "*"): 0, ("o", "n"): 12}
+    assert measured == [["new"], ["new"]]
 
 
 def test_a_set_gap_never_clears_a_change_to_one_of_its_peers() -> None:
@@ -333,7 +426,9 @@ def test_a_named_users_peers_keep_only_its_rows_and_every_pinned_one() -> None:
 def test_every_postgres_table_is_classified_for_erasure() -> None:
     tables: set[str] = set()
     for f in PG_MIGRATIONS_DIR.glob("*.sql"):
-        tables |= set(re.findall(r"CREATE TABLE IF NOT EXISTS (loom\.\w+)", f.read_text()))
+        tables |= set(
+            re.findall(r"CREATE (?:UNLOGGED )?TABLE IF NOT EXISTS (loom\.\w+)", f.read_text())
+        )
     tables.add("loom.pg_migrations")  # the runner's ledger
     census = {t.removeprefix("pg:") for t in PG_CENSUS}
     assert tables == census | set(PG_NO_MEMORY_CONTENT)
@@ -2177,17 +2272,21 @@ async def test_a_guard_reads_the_blacklist_again_when_another_replica_changed_it
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """The write captured a policy generation the cache was not loaded at: the guard
-    reloads before it checks, whatever the cache's own refresh interval says."""
+    reloads before it checks, whatever the cache's own staleness says, and neither the
+    check nor the reload reads the watermark."""
     from server.memory.app import blacklist_guard
 
-    loads: list[int] = []
+    loads: list[bool] = []
+    checks: list[bool] = []
 
-    async def _refresh() -> None:
-        loads.append(1)
+    async def _refresh(*, watermark: bool = True) -> None:
+        loads.append(watermark)
 
-    async def _fresh() -> bool:
+    async def _fresh(*, watermark: bool = True) -> bool:
+        checks.append(watermark)
         return False
 
+    monkeypatch.setattr(pg, "enabled", lambda: True)
     monkeypatch.setattr(blacklist_guard, "_refresh_cache", _refresh)
     monkeypatch.setattr(blacklist_guard, "_is_stale", _fresh)
     monkeypatch.setattr(blacklist_guard, "_covered", {})
@@ -2195,7 +2294,8 @@ async def test_a_guard_reads_the_blacklist_again_when_another_replica_changed_it
     await blacklist_guard._ensure_loaded({("o", "*"): 3})
     await blacklist_guard._ensure_loaded({("o", "*"): 4})
     await blacklist_guard._ensure_loaded(None)
-    assert len(loads) == 2
+    assert loads == [False, False]
+    assert checks == [False, True]  # a write without generations keeps the watermark
 
 
 def _hit(key: str, *, user: str | None = "u", version: int = 5, source: str = "fact") -> Any:
@@ -3999,7 +4099,7 @@ async def test_a_search_caps_its_barrier_wait_on_a_reentrant_pass_only(
 
     seen: list[tuple[str, list[str], float | None]] = []
 
-    async def _admit(org: str, namespaces: Any, cap_s: float | None) -> bool:
+    async def _admit(org: str, namespaces: Any, cap_s: float | None, **_: Any) -> bool:
         seen.append((org, list(namespaces), cap_s))
         return False
 
@@ -4026,7 +4126,7 @@ async def test_only_a_reentrant_pass_waits_at_the_barrier_less_than_its_bound(
 
     waits: list[float] = []
 
-    async def _behind(org: str, namespaces: Any, owed: int, window_s: float) -> Any:
+    async def _behind(org: str, namespaces: Any, owed: int, window_s: float, **_: Any) -> Any:
         return pg_memory.Barrier({"n": 3}, False)
 
     async def _wait(org: str, namespace: str, through: int, *, deadline: float, owed: int) -> None:
@@ -5252,29 +5352,36 @@ async def test_a_redaction_keeps_the_chunks_a_searchable_head_writes_on_its_key(
 def test_a_gap_row_no_entry_pairs_with_may_hold_a_stubs_empty_vector() -> None:
     """A row of another type is measured against no entry: its stub's empty vector does
     not stop the gap from clearing the batch."""
-    entries = [("semantic", "k1", [1.0, 0.0], 0.2)]
-    rows = [
-        {"memory_type": "semantic", "memory_key": "k2"},
-        {"memory_type": "episodic", "memory_key": "k3"},
-    ]
-    assert pg_admission._clear([[0.0, 1.0], []], rows, entries) is True
+    entry = pg_admission.BatchEntry("semantic", "k1", [1.0, 0.0], 0.2, EVERYWHERE_KEY)
+    far, stub = _row("k2"), _row("k3", mt="episodic")
+    pg_admission.remember(identity_key(far), 1, [0.0, 1.0])
+    pg_admission.remember(identity_key(stub), 1, [])
+    assert pg_admission.batch_gap_check([entry], peer_ids=set(), user_id="-")([far, stub])
 
 
 @pytest.mark.parametrize(
     ("vector", "entries"),
     [
-        ([1.0, 0.0, 0.0], [("semantic", "k1", [0.0, 1.0], 0.2)]),
-        ([0.0, 1.0], [("semantic", "k1", [1.0, 0.0], 0.2), ("episodic", "k9", [1.0], 0.2)]),
+        (
+            [1.0, 0.0, 0.0],
+            [pg_admission.BatchEntry("semantic", "k1", [0.0, 1.0], 0.2, EVERYWHERE_KEY)],
+        ),
+        (
+            [0.0, 1.0],
+            [
+                pg_admission.BatchEntry("semantic", "k1", [1.0, 0.0], 0.2, EVERYWHERE_KEY),
+                pg_admission.BatchEntry("episodic", "k9", [1.0], 0.2, EVERYWHERE_KEY),
+            ],
+        ),
     ],
     ids=["row-of-another-width", "entries-of-two-widths"],
 )
 def test_a_gap_of_mixed_widths_is_not_cleared(
-    vector: list[float], entries: list[tuple[str, str, list[float], float]]
+    vector: list[float], entries: list[pg_admission.BatchEntry]
 ) -> None:
     """A width the batch's entries do not share cannot be measured: the gap is not clear
     and the batch starts again."""
-    rows = [{"memory_type": "semantic", "memory_key": "k2"}]
-    assert pg_admission._clear([vector], rows, entries) is False
+    assert pg_admission._clear([vector], [(0, 0)], entries) is False
 
 
 @pytest.mark.asyncio
@@ -7043,7 +7150,7 @@ async def test_a_commit_owes_the_retirement_from_the_head_it_locks(
             if "loom.memory_refusals" in sql:
                 return []
             if "loom.memory_current c" in sql:
-                return [{**row, "row": pg_memory.encode_row(head)}]
+                return [{**head, "content_sha256": "", "row": pg_memory.encode_row(head)}]
             return [{"org": "o", "scope": "n", "generation": 5}]
 
         async def fetchval(self, sql: str, *args: Any) -> bool:
@@ -8347,6 +8454,78 @@ async def test_a_bulk_batch_writing_a_key_twice_owes_a_document_only_for_its_emb
     row = pg_memory.MEMORY_ROW | pg_memory.AUDIT_ROW
     doc = row | pg_memory.SEARCH_DOC
     assert seen == [[doc if both_embedded else row, doc]]
+
+
+async def test_a_batch_keeps_the_ids_of_every_row_its_verdicts_read(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The verdict phase gathers each check's `read_ids` for the commit's gap rule, not
+    only the last one's: a change to a row only the first entry read refuses the commit."""
+    from server.memory.app import bulk_set
+    from server.memory.app.bulk_rows import _BulkWriteState
+    from server.memory.app.search.clock import StageClock
+    from server.memory.domain.conflicts import ConflictResult
+
+    async def _verdicts(*_a: Any, **_k: Any) -> dict[int, ConflictResult]:
+        return {
+            0: ConflictResult(verdict="clear", peers=[], read_ids=frozenset({"p1"})),
+            1: ConflictResult(verdict="clear", peers=[], read_ids=frozenset({"p2"})),
+        }
+
+    monkeypatch.setattr(bulk_set, "_bulk_conflict_verdicts", _verdicts)
+    state = _BulkWriteState()
+    await bulk_set._bulk_verdicts(None, state, [], [], StageClock({}))
+    assert state.peer_ids == {"p1", "p2"}
+
+
+async def test_a_bulk_commit_judges_its_gap_against_its_verdicts_peers_and_writer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The batch's commit hands the gap rule the ids its verdicts read and the writer
+    they were judged for, in the transaction's check and in the measured one after it:
+    a change to a peer is refused there, a delete of another memory clears."""
+    from server.memory.app import bulk_set
+    from server.memory.store import pg_publish
+
+    peer = _row("peer", user_id="bob")
+    gone = _row("gone", user_id="bob", version=2, tombstoned_at=datetime(2026, 1, 1))
+    # Near the entry, but another user's and unpinned: no peer of bob's verdicts, while a
+    # writer for the whole namespace would count it.
+    alices = _row("alice_near", user_id="alice")
+    pg_admission.remember(identity_key(alices), 1, [1.0, 0.1])
+    judged: list[bool] = []
+    asked: list[tuple[set[str], str]] = []
+
+    async def _commit(rows: Any, *, admission: Any, **_k: Any) -> Any:
+        judged.extend(admission.gap_check([row]) for row in (peer, gone, alices))
+        if len(judged) == 3:
+            raise pg_memory.AdmissionMoved({("o", "n"): 12})
+        return SimpleNamespace()
+
+    async def _gap_is_clear(**kw: Any) -> dict[tuple[str, str], int]:
+        asked.append((kw["peer_ids"], kw["user_id"]))
+        return {("o", "n"): 12}
+
+    async def _reach(_state: Any) -> list[Any]:
+        return [pg_admission.BatchEntry("semantic", "mine", [1.0, 0.0], 0.3, EVERYWHERE_KEY)]
+
+    monkeypatch.setattr(pg_publish, "commit", _commit)
+    monkeypatch.setattr(pg_admission, "gap_is_clear", _gap_is_clear)
+    monkeypatch.setattr(bulk_set, "_reach_of", _reach)
+    state = SimpleNamespace(
+        strict_append=False,
+        memory_rows=[_row("mine", user_id="bob", content_sha256="a")],
+        embedding_rows=[],
+        existing_rows={},
+        existing_sha={},
+        deleted_heads={},
+        generations={("o", "n"): 10},
+        peer_ids={str(peer["memory_id"])},
+        retry=SimpleNamespace(start=lambda: None, passed=lambda: False),
+    )
+    await bulk_set._commit_batch(state, {})
+    assert judged == [False, True, True] * 2
+    assert asked == [({str(peer["memory_id"])}, "bob")]
 
 
 @pytest.mark.asyncio

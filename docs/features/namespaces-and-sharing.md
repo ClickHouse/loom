@@ -85,6 +85,19 @@ async with Agent(org="acme", namespace="eng-tooling", agent="setup") as agent:
     )
 ```
 
+### The documents' repository
+
+Two settings decide how the namespace's documents anchor code. `document_repo` names the
+repository its documents describe when they name none themselves (no `repo:` tag, no
+`loom-repo:` frontmatter): a repository id, `owner/name` or a remote URL the
+administrator reads; one they cannot read is refused as an unknown one is, and `''`
+clears it. `document_auto_anchors: false` turns off the
+[automatic anchors](knowledge.md#automatic-anchors) of every document here; the anchors
+it removes close their open marks in the administrator's name. Each is kept when left
+out, and the answer carries the stored rules in `document_rules`, which `namespace.get`
+serves too: the repository's name only to a caller who reads it, and the reference as
+the administrator wrote it to every member.
+
 `namespace.delete` (admin) marks the row inactive; it does not touch the data. To remove
 the data, run an erasure first
 (`erasure.request(scope_type="namespace")`, see
@@ -658,9 +671,10 @@ member's own namespace starts with the team's standing rules without asking for 
   serves none after the ninth. The rest, which are the ones after the third that have a
   guide or a pinned row and the ones not read, are named on a last line, the first five
   by name: `(2 more: team-data, team-web; ask with namespace=team-data)`.
-- **What of each.** Its guide as one item, `- [guide:<namespace>/<revision> by=<writer>]
-  <summary>` with the text indented under it, then its pinned rows, newest first, at most
-  five: `- [memory:<namespace>/<key> by=<writer> date=<day>] <text>`.
+- **What of each.** Its guide as one item,
+  `- [guide:<namespace>/<revision> by=<writer>] <summary>` with the text indented under
+  it, then its pinned rows, newest first, at most five:
+  `- [memory:<namespace>/<key> by=<writer> date=<day>] <text>`.
 - **What is never served.** A row that is not pinned, a duplicate, superseded or proposed
   row, a row past its `expires_at` or its `valid_to`, the placeholder an `anonymize`
   expiry leaves, a high-sensitivity row, a transcript row, a row of a type an unfiltered
@@ -1303,7 +1317,8 @@ loom call namespace.findings_history namespace=<ns> days:=30
 | `not_shown`      | The worklist kinds the caller is not shown, by key: those above the caller's role, and `correction` below admin. Their counts are in no other field, and a day that skipped only such kinds is `complete`.       |
 | `scheduled`      | Whether a count is stored from now on. The days already stored are answered either way; `cadence_seconds` is the time between two passes.                                                                        |
 
-The dashboard's audit card shows the same 30 days as a table, **Over time**
+The dashboard's audit card shows the stored days of the last 30 days as a table,
+**Over time**, or of the last 90 when its **Over time** select says so
 ([Ask AI](dashboard.md#ask-ai)).
 
 A day with no stored row is absent from `days`: a gap, never a zero. Each count was

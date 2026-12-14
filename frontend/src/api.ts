@@ -1120,11 +1120,12 @@ export interface LoginResponse {
   expires_at: string | null;
 }
 
-export async function loginWithPassword(identifier: string, password: string): Promise<LoginResponse> {
+/** `org`: the org whose account signs in; empty for the org host's, else the default org. */
+export async function loginWithPassword(identifier: string, password: string, org = ""): Promise<LoginResponse> {
   const r = await fetch("/v1/auth/login", {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ identifier, password }),
+    body: JSON.stringify(org ? { identifier, password, org } : { identifier, password }),
     signal: boundedSignal(),
   });
   if (!r.ok) throw await apiErrorFromResponse(r);
@@ -1407,8 +1408,9 @@ export interface JoinResponse {
 export type CodeId = { org: string; namespace: string };
 // Every reader of the shared repository list — the Repositories page, its cards, the
 // bell, Setup — reads these; two keys (scip_py_lag, has_maintainer) nothing reads stay on
-// the server. `tier_health` is not named: the server always sends it, and a replica of
-// the build before it, during a rolling upgrade, refuses a field it does not have.
+// the server. `tier_health` and `documents` are not named: the server always sends them,
+// and a replica of the build before either, during a rolling upgrade, refuses a field it
+// does not have.
 const CODE_REPOS_FIELDS = [
   "org",
   "namespace",

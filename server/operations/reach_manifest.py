@@ -708,7 +708,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
-    "knowledge.source.exclude": ("sdk_method",),
+    "knowledge.source.exclude": (
+        "sdk_method",
+        "dashboard",
+    ),
     "knowledge.source.inspect": (
         "sdk_method",
         "dashboard",
@@ -1339,10 +1342,25 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
-    "org.create": ("sdk_method",),
-    "org.delete": ("sdk_method",),
-    "org.get": ("sdk_method",),
-    "org.list": ("sdk_method",),
+    "org.create": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "org.delete": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "org.get": (
+        "sdk_method",
+        "dashboard",
+    ),
+    "org.issuers.delete": ("sdk_method",),
+    "org.issuers.get": ("sdk_method",),
+    "org.issuers.set": ("sdk_method",),
+    "org.list": (
+        "sdk_method",
+        "dashboard",
+    ),
     "org.model_calls": (
         "sdk_method",
         "dashboard",
@@ -1353,7 +1371,13 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "dashboard",
     ),
     "org.set_retention": ("sdk_method",),
-    "org.update": ("sdk_method",),
+    "org.sso.delete": ("sdk_method",),
+    "org.sso.get": ("sdk_method",),
+    "org.sso.set": ("sdk_method",),
+    "org.update": (
+        "sdk_method",
+        "dashboard",
+    ),
     "policy.check": (
         "sdk_method",
         "dashboard",

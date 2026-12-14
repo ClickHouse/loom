@@ -428,7 +428,6 @@ server/memory/domain/session_echoes.py::_ROW_TEXTS_MAX
 server/memory/domain/value_encoding.py::_MAX_JSON_PARSE
 server/memory/domain/value_shape.py::_MAX_JSON_PARSE
 server/memory/store/code_links.py::QUEUE_TTL_DAYS
-server/memory/store/code_links.py::TOMBSTONE_DAYS
 server/memory/store/conflict_candidates.py::PEER_LIMIT
 server/memory/store/embeddings.py::_HEAD_READ_BATCH
 server/memory/store/entities.py::ENTITY_MIRROR_RETRY_DELAY_S

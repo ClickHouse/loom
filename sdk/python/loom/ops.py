@@ -435,11 +435,17 @@ OpName = Literal[
     "org.create",
     "org.delete",
     "org.get",
+    "org.issuers.delete",
+    "org.issuers.get",
+    "org.issuers.set",
     "org.list",
     "org.model_calls",
     "org.retention",
     "org.set_model_calls",
     "org.set_retention",
+    "org.sso.delete",
+    "org.sso.get",
+    "org.sso.set",
     "org.update",
     "policy.check",
     "policy.decisions",
@@ -934,11 +940,17 @@ OP_NAMES: tuple[str, ...] = (
     "org.create",
     "org.delete",
     "org.get",
+    "org.issuers.delete",
+    "org.issuers.get",
+    "org.issuers.set",
     "org.list",
     "org.model_calls",
     "org.retention",
     "org.set_model_calls",
     "org.set_retention",
+    "org.sso.delete",
+    "org.sso.get",
+    "org.sso.set",
     "org.update",
     "policy.check",
     "policy.decisions",
@@ -5742,6 +5754,42 @@ OPS: dict[str, OpSpec] = {
         False,
         False,
     ),
+    "org.issuers.delete": OpSpec(
+        "org.issuers.delete",
+        "OrgIssuersDeleteInput",
+        "OrgIssuersDeleteBody",
+        "OrgIssuersDeleteOutput",
+        True,
+        "org_admin",
+        "experimental",
+        200,
+        True,
+        False,
+    ),
+    "org.issuers.get": OpSpec(
+        "org.issuers.get",
+        "OrgIssuersGetInput",
+        "OrgIssuersGetBody",
+        "OrgIssuersOutput",
+        True,
+        "org_admin",
+        "experimental",
+        100,
+        False,
+        False,
+    ),
+    "org.issuers.set": OpSpec(
+        "org.issuers.set",
+        "OrgIssuersSetInput",
+        "OrgIssuersSetBody",
+        "OrgIssuersOutput",
+        True,
+        "org_admin",
+        "experimental",
+        1000,
+        True,
+        False,
+    ),
     "org.list": OpSpec(
         "org.list",
         "OrgListInput",
@@ -5799,6 +5847,42 @@ OPS: dict[str, OpSpec] = {
         "org_admin",
         "experimental",
         400,
+        True,
+        False,
+    ),
+    "org.sso.delete": OpSpec(
+        "org.sso.delete",
+        "OrgSsoDeleteInput",
+        "OrgSsoDeleteBody",
+        "OrgSsoDeleteOutput",
+        True,
+        "org_admin",
+        "experimental",
+        200,
+        True,
+        False,
+    ),
+    "org.sso.get": OpSpec(
+        "org.sso.get",
+        "OrgSsoGetInput",
+        "OrgSsoGetBody",
+        "OrgSsoGetOutput",
+        True,
+        "org_admin",
+        "experimental",
+        100,
+        False,
+        False,
+    ),
+    "org.sso.set": OpSpec(
+        "org.sso.set",
+        "OrgSsoSetInput",
+        "OrgSsoSetBody",
+        "OrgSsoSetOutput",
+        True,
+        "org_admin",
+        "experimental",
+        1000,
         True,
         False,
     ),
@@ -7095,12 +7179,19 @@ PAST_TIME_OPS: dict[str, tuple[tuple[str, ...], str]] = {
 # field only a server that applied it sends ('': only `ignored_args` tells). A field
 # of each `entries` item is written `entries[].<name>`.
 APPLIED_FIELDS: dict[str, dict[str, str]] = {
+    "code.repo.set_documents": {"auto_anchor_exclude": "", "auto_anchors": "", "body_marks": ""},
+    "namespace.register": {
+        "document_auto_anchors": "document_rules",
+        "document_repo": "document_rules",
+    },
+    "knowledge.source.add": {"repo": ""},
+    "knowledge.source.update": {"repo": ""},
     "knowledge.add": {"expected_revision": "outcome"},
     "knowledge.bulk_add": {"entries[].expected_revision": "outcomes"},
     "knowledge.delete": {"expected_revision": "outcome"},
     "knowledge.get": {"lines": ""},
-    "knowledge.list": {"delimiter": ""},
-    "knowledge.update_metadata": {"expected_revision": "outcome"},
+    "knowledge.list": {"delimiter": "", "property_equals": ""},
+    "knowledge.update_metadata": {"auto_anchors": "", "expected_revision": "outcome"},
     "knowledge.upsert": {"expected_revision": "outcome"},
 }
 
@@ -9909,6 +10000,9 @@ class CodeRepoSetDocumentsInput(TypedDict, total=False):
     enabled: Required[bool]
     paths: NotRequired[list[str]]
     link_template: NotRequired[str]
+    auto_anchors: NotRequired[Optional[bool]]
+    auto_anchor_exclude: NotRequired[Optional[list[str]]]
+    body_marks: NotRequired[Optional[Literal["demote", "label"]]]
 
 
 class CodeRepoSetDocumentsBody(TypedDict, total=False):
@@ -9919,6 +10013,9 @@ class CodeRepoSetDocumentsBody(TypedDict, total=False):
     enabled: Required[bool]
     paths: NotRequired[list[str]]
     link_template: NotRequired[str]
+    auto_anchors: NotRequired[Optional[bool]]
+    auto_anchor_exclude: NotRequired[Optional[list[str]]]
+    body_marks: NotRequired[Optional[Literal["demote", "label"]]]
 
 
 class CodeRepoSetDocumentsOutput(TypedDict, total=False):
@@ -9930,6 +10027,12 @@ class CodeRepoSetDocumentsOutput(TypedDict, total=False):
     previous_enabled: NotRequired[bool]
     previous_paths: NotRequired[list[str]]
     previous_link_template: NotRequired[str]
+    auto_anchors: NotRequired[bool]
+    previous_auto_anchors: NotRequired[bool]
+    auto_anchor_exclude: NotRequired[list[str]]
+    previous_auto_anchor_exclude: NotRequired[list[str]]
+    body_marks: NotRequired[Literal["demote", "label"]]
+    previous_body_marks: NotRequired[Literal["demote", "label"]]
 
 
 class CodeRepoSetSourceInput(TypedDict, total=False):
@@ -10119,6 +10222,9 @@ class CodeRepoDocuments(TypedDict, total=False):
     count: NotRequired[int]
     head: NotRequired[str]
     left_out: NotRequired[int]
+    auto_anchors: NotRequired[bool]
+    auto_anchor_exclude: NotRequired[list[str]]
+    body_marks: NotRequired[Literal["demote", "label"]]
 
 
 class CodeReviewBriefInput(TypedDict, total=False):
@@ -11814,6 +11920,7 @@ class ConversationGetOutput(TypedDict, total=False):
 class ConversationEntry(TypedDict, total=False):
     msg_id: Required[str]
     agent: NotRequired[str]
+    by: NotRequired[str]
     role: Required[Literal["user", "assistant", "system", "tool"]]
     content: Required[str]
     reasoning: Required[str]
@@ -13129,6 +13236,7 @@ class ErasureRequestOutput(TypedDict, total=False):
     purge: NotRequired[bool]
     failure_reason: NotRequired[str]
     steps_completed: NotRequired[list[str]]
+    ignored_args: NotRequired[list[str]]
 
 
 class ErasureStepResult(TypedDict, total=False):
@@ -14346,6 +14454,7 @@ class KnowledgeAddOutput(TypedDict, total=False):
     namespace: NotRequired[str]
     source_uri: NotRequired[str]
     anchor_warnings: NotRequired[list["AnchorWarningOut"]]
+    properties_skipped: NotRequired[list[str]]
 
 
 class DocumentCurrent(TypedDict, total=False):
@@ -14447,6 +14556,7 @@ class KnowledgeBulkEntryOutcome(TypedDict, total=False):
     current: NotRequired[Optional["DocumentCurrent"]]
     refused: NotRequired[Optional["KnowledgeEntryRefusal"]]
     anchor_warnings: NotRequired[list["AnchorWarningOut"]]
+    properties_skipped: NotRequired[list[str]]
 
 
 class KnowledgeEntryRefusal(TypedDict, total=False):
@@ -15291,6 +15401,7 @@ class KnowledgeGetOutput(TypedDict, total=False):
     found: Required[bool]
     source_uri: Required[str]
     title: NotRequired[Optional[str]]
+    description: NotRequired[Optional[str]]
     content: NotRequired[Optional[str]]
     line_count: NotRequired[Optional[int]]
     tags: NotRequired[Optional[list[str]]]
@@ -15305,6 +15416,7 @@ class KnowledgeGetOutput(TypedDict, total=False):
     content_sha256: NotRequired[Optional[str]]
     source_link: NotRequired[Optional[str]]
     source_modified_at: NotRequired[Optional[str]]
+    properties: NotRequired[Optional[dict[str, str]]]
     as_recorded: NotRequired[Literal["", "exact", "identified"]]
     passages: NotRequired[Optional[list["DocumentPassage"]]]
     doc_version: NotRequired[Optional[int]]
@@ -15813,6 +15925,7 @@ class KnowledgeListInput(TypedDict, total=False):
     until: NotRequired[Optional[str]]
     uri_prefix: NotRequired[list[str]]
     include_superseded: NotRequired[bool]
+    property_equals: NotRequired[dict[str, str]]
     order: NotRequired[Literal["ingested", "recent"]]
     limit: NotRequired[int]
     cursor: NotRequired[Optional[str]]
@@ -15833,6 +15946,7 @@ class KnowledgeListBody(TypedDict, total=False):
     until: NotRequired[Optional[str]]
     uri_prefix: NotRequired[list[str]]
     include_superseded: NotRequired[bool]
+    property_equals: NotRequired[dict[str, str]]
     order: NotRequired[Literal["ingested", "recent"]]
     limit: NotRequired[int]
     cursor: NotRequired[Optional[str]]
@@ -15863,6 +15977,7 @@ class KnowledgeListEntry(TypedDict, total=False):
     source_link: NotRequired[Optional[str]]
     source_modified_at: NotRequired[Optional[str]]
     anchor_warnings: NotRequired[int]
+    properties: NotRequired[Optional[dict[str, str]]]
 
 
 class DirectoryPrefix(TypedDict, total=False):
@@ -15937,6 +16052,7 @@ class KnowledgeOutlineOutput(TypedDict, total=False):
     scope_via: NotRequired[Literal["none", "trunk", "tag", "frontmatter", "default"]]
     repositories: NotRequired[list[str]]
     anchors_current: NotRequired[bool]
+    automatic: NotRequired[Optional["AutomaticOut"]]
 
 
 class OutlineEntry(TypedDict, total=False):
@@ -15972,6 +16088,20 @@ class AnchorOut(TypedDict, total=False):
     end_line: NotRequired[int]
     anchored_commit: NotRequired[str]
     checked_commit: NotRequired[str]
+
+
+class AutomaticOut(TypedDict, total=False):
+    "Whether the names a document writes as code become anchors, and what turned them"
+
+    allowed: Required[bool]
+    off_by: NotRequired[
+        Union[
+            Literal["repository", "excluded_path", "namespace", "document", "frontmatter"],
+            Literal[""],
+        ]
+    ]
+    excluded_by: NotRequired[str]
+    off_sections: NotRequired[list[str]]
 
 
 class KnowledgeQueryInput(TypedDict, total=False):
@@ -16916,6 +17046,7 @@ class KnowledgeSourceAddInput(TypedDict, total=False):
     crawl_options: NotRequired[Optional["KnowledgeSourceCrawlOptions"]]
     credential: NotRequired[str]
     mine_decisions: NotRequired[bool]
+    repo: NotRequired[str]
     dry_run: NotRequired[bool]
 
 
@@ -16948,6 +17079,7 @@ class KnowledgeSourceAddBody(TypedDict, total=False):
     crawl_options: NotRequired[Optional["KnowledgeSourceCrawlOptions"]]
     credential: NotRequired[str]
     mine_decisions: NotRequired[bool]
+    repo: NotRequired[str]
     dry_run: NotRequired[bool]
 
 
@@ -16962,6 +17094,7 @@ class KnowledgeSourceAddOutput(TypedDict, total=False):
     probe: NotRequired["KnowledgeSourceProbe"]
     dry_run: NotRequired[bool]
     access_rule: NotRequired[Optional["KnowledgeSourceAccessRule"]]
+    repo: NotRequired[str]
 
 
 class KnowledgeSourceCrawlProof(TypedDict, total=False):
@@ -17087,6 +17220,7 @@ class KnowledgeSourceInspectOutput(TypedDict, total=False):
     max_documents: NotRequired[int]
     uri_prefix: NotRequired[str]
     mine_decisions: NotRequired[bool]
+    repo: NotRequired[str]
     worker: NotRequired[Optional["KnowledgeSourceWorker"]]
     assignment: NotRequired[Optional["KnowledgeSourceAssignment"]]
     exclusions: NotRequired[list["KnowledgeSourceExclusion"]]
@@ -17219,6 +17353,7 @@ class KnowledgeSourceEntry(TypedDict, total=False):
     max_documents: NotRequired[int]
     uri_prefix: NotRequired[str]
     mine_decisions: NotRequired[bool]
+    repo: NotRequired[str]
     worker: NotRequired[Optional["KnowledgeSourceWorker"]]
     excluded: NotRequired[int]
 
@@ -17466,6 +17601,7 @@ class KnowledgeSourceUpdateInput(TypedDict, total=False):
     include: NotRequired[Optional[list[str]]]
     mine_decisions: NotRequired[Optional[bool]]
     paused: NotRequired[Optional[bool]]
+    repo: NotRequired[Optional[str]]
 
 
 class KnowledgeSourceUpdateBody(TypedDict, total=False):
@@ -17482,6 +17618,7 @@ class KnowledgeSourceUpdateBody(TypedDict, total=False):
     include: NotRequired[Optional[list[str]]]
     mine_decisions: NotRequired[Optional[bool]]
     paused: NotRequired[Optional[bool]]
+    repo: NotRequired[Optional[str]]
 
 
 class KnowledgeSourceUpdateOutput(TypedDict, total=False):
@@ -17492,6 +17629,7 @@ class KnowledgeSourceUpdateOutput(TypedDict, total=False):
     config: NotRequired[dict[str, Any]]
     added: NotRequired[list[dict[str, Any]]]
     removed: NotRequired[list[dict[str, Any]]]
+    repo: NotRequired[str]
     probe: NotRequired["KnowledgeSourceProbe"]
     copies: NotRequired[str]
     copies_withheld_at: NotRequired[str]
@@ -18485,7 +18623,7 @@ class SynthesizeCalculation(TypedDict, total=False):
 
 
 class KnowledgeUpdateMetadataInput(TypedDict, total=False):
-    "Edit doc-level metadata (title, description, tags). Leaves chunk"
+    "Edit doc-level metadata (title, description, tags, automatic anchors). Leaves chunk"
 
     org: Required[str]
     namespace: Required[str]
@@ -18493,12 +18631,13 @@ class KnowledgeUpdateMetadataInput(TypedDict, total=False):
     title: NotRequired[Optional[str]]
     description: NotRequired[Optional[str]]
     tags: NotRequired[Optional[list[str]]]
+    auto_anchors: NotRequired[Optional[bool]]
     reindex: NotRequired[bool]
     expected_revision: NotRequired[Optional[int]]
 
 
 class KnowledgeUpdateMetadataBody(TypedDict, total=False):
-    "Edit doc-level metadata (title, description, tags). Leaves chunk"
+    "Edit doc-level metadata (title, description, tags, automatic anchors). Leaves chunk"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -18506,6 +18645,7 @@ class KnowledgeUpdateMetadataBody(TypedDict, total=False):
     title: NotRequired[Optional[str]]
     description: NotRequired[Optional[str]]
     tags: NotRequired[Optional[list[str]]]
+    auto_anchors: NotRequired[Optional[bool]]
     reindex: NotRequired[bool]
     expected_revision: NotRequired[Optional[int]]
 
@@ -18522,6 +18662,7 @@ class KnowledgeUpdateMetadataOutput(TypedDict, total=False):
     title: NotRequired[str]
     description: NotRequired[str]
     tags: NotRequired[list[str]]
+    auto_anchors: NotRequired[bool]
     chunks_reindexed: NotRequired[int]
 
 
@@ -18588,6 +18729,7 @@ class KnowledgeUpsertOutput(TypedDict, total=False):
     namespace: NotRequired[str]
     source_uri: NotRequired[str]
     anchor_warnings: NotRequired[list["AnchorWarningOut"]]
+    properties_skipped: NotRequired[list[str]]
 
 
 class KnowledgeVectorSearchSetInput(TypedDict, total=False):
@@ -19153,6 +19295,8 @@ class ApplyRow(TypedDict, total=False):
     pinned: NotRequired[bool]
     verified: NotRequired[bool]
     has_files: NotRequired[bool]
+    confidence: NotRequired[Optional[float]]
+    confidence_after: NotRequired[Optional[float]]
 
 
 class MemoryApplyEverywhereInput(TypedDict, total=False):
@@ -24893,7 +25037,22 @@ class NamespaceGetOutput(TypedDict, total=False):
     classification: NotRequired[Optional[Literal["standard", "restricted"]]]
     guide_revision: NotRequired[Optional[int]]
     guide_summary: NotRequired[Optional[str]]
+    document_rules: NotRequired[Optional["DocumentRulesOut"]]
     created_at: NotRequired[Optional[str]]
+    updated_at: NotRequired[Optional[str]]
+
+
+class DocumentRulesOut(TypedDict, total=False):
+    "A namespace's rules for its documents' anchors."
+
+    namespace: Required[str]
+    document_repo: NotRequired[str]
+    document_repo_name: NotRequired[str]
+    document_repo_ref: NotRequired[str]
+    document_auto_anchors: NotRequired[bool]
+    auto_anchors_set_by: NotRequired[str]
+    auto_anchors_set_at: NotRequired[Optional[str]]
+    updated_by: NotRequired[str]
     updated_at: NotRequired[Optional[str]]
 
 
@@ -25291,6 +25450,8 @@ class NamespaceRegisterInput(TypedDict, total=False):
     ]
     captured_conflict_policy: NotRequired[Literal["manual_review", "resolver_update"]]
     captured_conflict_confidence: NotRequired[float]
+    document_repo: NotRequired[Optional[str]]
+    document_auto_anchors: NotRequired[Optional[bool]]
     proposal_policy: NotRequired[Optional["ProposalPolicy"]]
     code_change_policy: NotRequired[Optional[Literal["retire_removed", "flag", "revise"]]]
     curator_mode: NotRequired[Optional[Literal["off", "findings", "assist"]]]
@@ -25372,6 +25533,8 @@ class NamespaceRegisterBody(TypedDict, total=False):
     ]
     captured_conflict_policy: NotRequired[Literal["manual_review", "resolver_update"]]
     captured_conflict_confidence: NotRequired[float]
+    document_repo: NotRequired[Optional[str]]
+    document_auto_anchors: NotRequired[Optional[bool]]
     proposal_policy: NotRequired[Optional["ProposalPolicy"]]
     code_change_policy: NotRequired[Optional[Literal["retire_removed", "flag", "revise"]]]
     curator_mode: NotRequired[Optional[Literal["off", "findings", "assist"]]]
@@ -25385,6 +25548,7 @@ class NamespaceRegisterOutput(TypedDict, total=False):
     visibility: NotRequired[Literal["private", "public"]]
     retention_applies_by: NotRequired[Optional[str]]
     review_policy: NotRequired[str]
+    document_rules: NotRequired[Optional["DocumentRulesOut"]]
 
 
 class NamespaceRegisterCategoryInput(TypedDict, total=False):
@@ -26445,6 +26609,71 @@ class OrgGetBody(TypedDict, total=False):
     name: Required[str]
 
 
+class OrgIssuersDeleteInput(TypedDict, total=False):
+    "Remove one of the org's own end-user token issuers."
+
+    org: Required[str]
+    issuer: Required[str]
+
+
+class OrgIssuersDeleteBody(TypedDict, total=False):
+    "Remove one of the org's own end-user token issuers."
+
+    org: NotRequired[str]
+    issuer: Required[str]
+
+
+class OrgIssuersDeleteOutput(TypedDict, total=False):
+    deleted: Required[bool]
+    takes_effect_within_s: Required[float]
+
+
+class OrgIssuersGetInput(TypedDict, total=False):
+    "List the org's own end-user token issuers, enabled or not."
+
+    org: Required[str]
+
+
+class OrgIssuersGetBody(TypedDict, total=False):
+    "List the org's own end-user token issuers, enabled or not."
+
+    org: NotRequired[str]
+
+
+class OrgIssuersOutput(TypedDict, total=False):
+    org: Required[str]
+    issuers: Required[list["OrgIssuer"]]
+    takes_effect_within_s: Required[float]
+
+
+class OrgIssuer(TypedDict, total=False):
+    issuer: Required[str]
+    jwks_url: Required[str]
+    audiences: Required[list[str]]
+    enabled: Required[bool]
+    version: Required[int]
+
+
+class OrgIssuersSetInput(TypedDict, total=False):
+    "Register or change one of the org's own end-user token issuers."
+
+    org: Required[str]
+    issuer: Required[str]
+    jwks_url: NotRequired[Optional[str]]
+    audiences: NotRequired[Optional[list[str]]]
+    enabled: NotRequired[Optional[bool]]
+
+
+class OrgIssuersSetBody(TypedDict, total=False):
+    "Register or change one of the org's own end-user token issuers."
+
+    org: NotRequired[str]
+    issuer: Required[str]
+    jwks_url: NotRequired[Optional[str]]
+    audiences: NotRequired[Optional[list[str]]]
+    enabled: NotRequired[Optional[bool]]
+
+
 class OrgListInput(TypedDict, total=False):
     cursor: NotRequired[str]
     limit: NotRequired[int]
@@ -26524,6 +26753,83 @@ class OrgSetRetentionInput(TypedDict, total=False):
 class OrgSetRetentionBody(TypedDict, total=False):
     org: NotRequired[str]
     retention_days: Required[int]
+
+
+class OrgSsoDeleteInput(TypedDict, total=False):
+    org: Required[str]
+    connection_id: Required[str]
+
+
+class OrgSsoDeleteBody(TypedDict, total=False):
+    org: NotRequired[str]
+    connection_id: Required[str]
+
+
+class OrgSsoDeleteOutput(TypedDict, total=False):
+    deleted: Required[bool]
+    takes_effect_within_s: Required[float]
+
+
+class OrgSsoGetInput(TypedDict, total=False):
+    org: Required[str]
+
+
+class OrgSsoGetBody(TypedDict, total=False):
+    org: NotRequired[str]
+
+
+class OrgSsoGetOutput(TypedDict, total=False):
+    org: Required[str]
+    connections: Required[list["OrgSsoConnection"]]
+    takes_effect_within_s: Required[float]
+
+
+class OrgSsoConnection(TypedDict, total=False):
+    connection_id: Required[str]
+    issuer: Required[str]
+    client_id: Required[str]
+    email_domains: Required[list[str]]
+    jit_role: Required[str]
+    admin_group: Required[str]
+    enabled: Required[bool]
+    version: Required[int]
+    serving: Required[bool]
+    not_serving_reason: Required[str]
+
+
+class OrgSsoSetInput(TypedDict, total=False):
+    "A field left out keeps its stored value on a change, or takes its default on a create."
+
+    org: Required[str]
+    connection_id: NotRequired[str]
+    issuer: NotRequired[Optional[str]]
+    client_id: NotRequired[Optional[str]]
+    client_secret: NotRequired[str]
+    email_domains: NotRequired[Optional[list[str]]]
+    jit_role: NotRequired[Optional[Literal["viewer", "writer"]]]
+    admin_group: NotRequired[Optional[str]]
+    enabled: NotRequired[Optional[bool]]
+
+
+class OrgSsoSetBody(TypedDict, total=False):
+    "A field left out keeps its stored value on a change, or takes its default on a create."
+
+    org: NotRequired[str]
+    connection_id: NotRequired[str]
+    issuer: NotRequired[Optional[str]]
+    client_id: NotRequired[Optional[str]]
+    client_secret: NotRequired[str]
+    email_domains: NotRequired[Optional[list[str]]]
+    jit_role: NotRequired[Optional[Literal["viewer", "writer"]]]
+    admin_group: NotRequired[Optional[str]]
+    enabled: NotRequired[Optional[bool]]
+
+
+class OrgSsoSetOutput(TypedDict, total=False):
+    org: Required[str]
+    connections: Required[list["OrgSsoConnection"]]
+    takes_effect_within_s: Required[float]
+    connection_id: Required[str]
 
 
 class OrgUpdateInput(TypedDict, total=False):

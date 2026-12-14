@@ -557,6 +557,13 @@ def _register_pg_pool_gauges(meter: Any) -> None:
         description="Most Postgres sessions this process opens outside the pool, by class",
         unit="1",
     )
+    meter.create_observable_gauge(
+        name="loom.pg.dedicated.idle_locks",
+        callbacks=[_dedicated_cb("idle_locks")],
+        description="Idle source lock sessions this process keeps for the next source "
+        "write, counted in loom.pg.dedicated.in_use, by class",
+        unit="1",
+    )
 
     def _overloaded_cb(_options: Any) -> Any:
         from opentelemetry.metrics import Observation
@@ -1018,6 +1025,45 @@ def _register_code_tier_gauges(meter: Any) -> None:
             "repositories holding a live link"
         ),
         unit="{repository}",
+    )
+
+    def _anchors(which: int) -> Callable[[Any], Any]:
+        def _cb(_options: Any) -> Any:
+            from opentelemetry.metrics import Observation
+
+            try:
+                from server.observability.state_inputs import state_inputs
+
+                value = state_inputs().doc_anchor_counts()[which]
+            except Exception:  # noqa: BLE001 — a gauge reading must not fail export
+                return []
+            return [Observation(value)] if value is not None else []
+
+        return _cb
+
+    meter.create_observable_gauge(
+        name="loom.knowledge.anchor_repos_behind",
+        callbacks=[_anchors(0)],
+        description=(
+            "Repositories whose document anchors have trailed their indexed head for longer "
+            "than an anchor pass may take (the `document_anchors_behind` health problem's count)"
+        ),
+        unit="{repository}",
+    )
+    meter.create_observable_gauge(
+        name="loom.knowledge.anchor_repos_failing",
+        callbacks=[_anchors(1)],
+        description="Repositories whose last document anchor pass failed",
+        unit="{repository}",
+    )
+    meter.create_observable_gauge(
+        name="loom.knowledge.anchor_mark_lag_p95_seconds",
+        callbacks=[_anchors(2)],
+        description=(
+            "95th percentile of the seconds from the index reaching a commit to the marks "
+            "it raised, over this process's last 512"
+        ),
+        unit="s",
     )
 
 

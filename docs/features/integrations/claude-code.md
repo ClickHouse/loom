@@ -379,7 +379,7 @@ claude plugin install clickhouse-loom@loom \
 ```
 
 The plugin name is `clickhouse-loom`. An install listed as `loom@loom` gets no updates; replace it with
-`claude plugin marketplace update loom && claude plugin uninstall loom@loom && claude plugin install clickhouse-loom@loom --config "server_url=<endpoint>"`, adding `--config token=…` if one was set: options are stored per plugin id. If your organization's managed settings keep `clickhouse-loom@loom` off, ask whoever sets them to turn it on first: the move would leave no plugin.
+`claude plugin marketplace update loom && claude plugin uninstall loom@loom && claude plugin install clickhouse-loom@loom --config "server_url=<endpoint>"`, with a `--config` for each other option that was set, `token=…` too if one was set: the uninstall deletes the plugin's options. If your organization's managed settings keep `clickhouse-loom@loom` off, ask whoever sets them to turn it on first: the move would leave no plugin.
 
 Install either this plugin or `loom-code-skill`, not both; the plugin already ships the
 `loom-code` skill. Update with `claude plugin update clickhouse-loom@loom`: hooks ship with the
@@ -399,6 +399,7 @@ plugin, not the server.
 | `capture_review`   | `false`                                                                                                                          | `true` holds the memories Loom learns from your sessions until you keep them, in a namespace that is yours alone ([capture review](#capture-review))                                                                                                                                           |
 | `user_corrections` | `true`                                                                                                                           | `false` stops counting [user corrections](../memory/user-corrections.md) on this machine: the session start asks for no offer and shows no counting notice, and the session capture declares none (same as `LOOM_USER_CORRECTIONS=off`)                                                        |
 | `test_report`      | `true`                                                                                                                           | `false` stops the result-file option in `PYTEST_ADDOPTS`, the failure digest, the test cost note, command conventions, command cost and the timeout given to a whole run's shell call (as `LOOM_TEST_REPORT=off`; [the test report](#the-test-report))                                         |
+| `code_repo`        | empty                                                                                                                            | the repository whose code index a session uses outside any git checkout, or in a checkout with no index (same as `LOOM_CODE_REPO`, which outranks the option; [the MCP entry and its header helper](#the-mcp-entry-and-its-header-helper))                                                     |
 
 The endpoint query chooses the listing, for example `?toolset=coding+tracker`, and
 [mode](#modes). Without a recognized toolset the server chooses its configured default.
@@ -1401,6 +1402,9 @@ serves the other namespaces' section on top of it, loses only the section's size
 The rules line is the [offer at session start](../memory/repo-instructions.md#the-offer-at-session-start)
 of the repository's rules.
 
+`loom-status` shows every session search gap the server reports, each on its own
+`session search` row, every time it runs; the section prints only the first, once a week.
+
 After an offer's line the section adds one line that names the ops the agent answers an
 offer with (`memory.user_corrections.accept` on yes, `.decline` on no) and asks it to check
 with you before pinning a correction for everyone in the namespace. The offers share the
@@ -1435,6 +1439,11 @@ The notice is the first of these that is due:
   the session → Delete my session. Older sessions may need an admin of _namespace_ to
   delete them." Where recording was on before its change time was stored, it reads
   "records" for "now records".
+- **What the code hook records.** In a checkout of an indexed repository, once per
+  repository and namespace on this machine, unless `LOOM_SHUNT_REPORT=off`: "Loom records
+  this session's code lookups and the paths and line ranges of the local reads and
+  searches its code hook checks, never file contents. The maintainers of _repo_ can see
+  them.", then what `LOOM_SHUNT_REPORT=off` and `LOOM_CODE_SHUNT=off` each stop.
 - **A token that writes as itself.** A Standard dashboard token, or a token from
   `loom mint-token` without `--user-token`, in the namespace its creator owns finds only
   the sessions it wrote there while recording is off. Once on this machine you see:
@@ -1450,6 +1459,12 @@ The notice is the first of these that is due:
   corrections in _namespace_: it notes each turn where you correct the agent and offers to
   pin one you repeat. …", with who sees the notes and how to stop it. Until you have seen
   it, the session capture declares no user correction.
+- **The code hook answers nothing in this checkout.** At most once a day per checkout,
+  sooner when the cause changes: "The Loom code hook answers nothing in this checkout: the
+  server does not hold its base commit _sha_. Push or pull, then the index can answer." The
+  same notice names the other two causes: the server is older than the plugin, or more
+  files differ between the checkout and the indexed commit than the hook compares
+  ([only files unchanged since the indexed commit](#only-files-unchanged-since-the-indexed-commit)).
 - **A correction you repeated.** For the first offer due, whether its line is printed or
   counted in `Also waiting`: "Loom: you corrected the agent on "_instruction_" in _n_
   sessions (_date_ _goal_; …). Your agent will ask whether to pin it." and a link to the
@@ -1470,7 +1485,8 @@ The notice is the first of these that is due:
   newly turned on or written while off. `loom-status` and `loom doctor --client` show the
   same state on a `native memory` row.
 
-A server that does not answer `own` shows none of the first three.
+A server that does not answer `own` shows none of the notices on a shared namespace, a
+token that writes as itself and `record_sessions`.
 
 **`record_sessions`.** With the option on (or `LOOM_RECORD_SESSIONS=true`, which
 `loom install --client claude-code --record-sessions` writes into `~/.claude/settings.json`,
@@ -1520,7 +1536,8 @@ an older one replaces the older one. The agent relays one line of what was kept,
 and dropped, which quotes each kept memory that the assistant alone said or nobody
 decided as now recorded as your decision; say "undo" to bring the dropped ones back. Ask
 for another round whenever you like. A sensitive memory is never listed in the session:
-the line names its key for `loom proposals show` or the dashboard.
+the line names the command that shows it, `loom proposals show <key> --namespace <namespace>`,
+or the dashboard.
 
 **Waiting and dropping.** A memory that was offered to you and has waited 14 days is
 dropped, with one last offer 3 days before. The session start counts what waits with one
@@ -3020,6 +3037,11 @@ without the op (404) gets nothing for an hour, a chunk that got no answer, a 408
 issue search records no event. `LOOM_SHUNT_GREP=off` and `LOOM_SHUNT_BASH=off` exempt
 the Grep tool and the Bash tool respectively.
 
+The repository's **Agent use** tab on the dashboard's **Repositories** page shows these
+events: what the index answered, what ran locally and why, what the agent did after an
+answer, and each session's timeline. `loom agent-use --client claude-code` prints their
+counts per repository ([agent use and session timelines](../code-index/agent-use.md)).
+
 `claude --bare` skips hooks, so none of this runs there; the
 [grep shim](grep-shim.md) covers that case. The operations are described in
 [code index operations](../code-index/operations.md).
@@ -3049,11 +3071,14 @@ the Grep tool and the Bash tool respectively.
   would call, which lookup supplied the token and whether the MCP tools send that token
   to that server, whether the token is accepted and can write the namespace, capture
   batches that never reached the server, whether the checkout's instruction file
-  holds [the instruction block](#the-instruction-block) where it needs one, and why a prompt in this checkout
-  does or does not get code pointers ([the `pointers` check](#what-a-prompt-gets)). It
+  holds [the instruction block](#the-instruction-block) where it needs one, why a prompt in this checkout
+  does or does not get code pointers ([the `pointers` check](#what-a-prompt-gets)), and
+  the `code hook: …` lines: the index the code hook matched for the checkout, whether it
+  can tell which files are unchanged since the indexed commit, and the events waiting to
+  be posted ([a wrong answer from the index](../../guides/code-hook-wrong-answer.md)). It
   needs nothing but the plugin.
 - `loom doctor --client` (the operator CLI, from a source checkout or the server image)
-  adds the Claude Code and Codex wiring checks.
+  adds the Claude Code and Codex wiring checks and the same code hook lines.
 
 ## Troubleshooting
 

@@ -769,10 +769,10 @@ another org grants nothing there.
 ## Act for a service's end users
 
 A service in front of Loom, whose users have no Loom account, signs a short-lived RS256
-token per request for the user it serves. Register it in
-`LOOM_JWT_END_USER_ISSUERS_JSON`, under its issuer: the orgs it may sign for (exact names
-or `prefix*`, never `*`) and where its keys come from, a `jwks_url` (https, fetched at
-boot and every `LOOM_JWT_END_USER_JWKS_REFRESH_SECONDS`) or `keys` by `kid`:
+token per request for the user it serves. Register it in `LOOM_JWT_END_USER_ISSUERS_JSON`,
+under its issuer: the orgs it may sign for (exact names or `prefix*`, never `*`) and where
+its keys come from, a `jwks_url` (https, fetched at first use and again past
+`LOOM_JWT_END_USER_JWKS_REFRESH_SECONDS`) or `keys` by `kid`:
 
 ```bash
 LOOM_JWT_END_USER_ISSUERS_JSON='{"chat-app": {"orgs": ["acme", "team-*"], "jwks_url": "https://chat.example.com/.well-known/jwks.json"}}'
@@ -816,14 +816,37 @@ curl -s "$LOOM_BASE_URL/v1/knowledge.search" -H "Authorization: Bearer $END_USER
   every collection the user reaches. A document's `agent`, `session_id` and
   `source_class` come back on each hit.
 - To cut off one user, revoke their tokens and grants and take them out of their groups,
-  or erase them (`erasure.request` with `scope_type: user_id`, and `purge: true` to take
-  the rows off disk). An end user's tokens are revoked by subject under their org,
+  or erase them (`erasure.request` with `scope_type: user_id`, which deletes their
+  rows). An end user's tokens are revoked by subject under their org,
   `loom revoke-token --subject <org>/user:<id>`, since `user:<id>` names one person per
   org. Collections, their tree and the read cost are in
   [Sharing knowledge](../architecture/sharing.md).
 - An end-user token reads everything its user reads. When a reply goes to more people
   than the user, name the collections each search may read:
   [Choose retrieval scope from the audience](audience-scoped-retrieval.md).
+
+### An org's own issuer
+
+Under the Postgres memory authority an org's admin registers the org's own end-user issuer
+with `org.issuers.set`, with no deployment setting: its `issuer`, the https `jwks_url` its
+keys are fetched from, the `audiences` its tokens may carry (`LOOM_JWT_AUDIENCE` when it
+names none) and whether it is `enabled`. Its tokens are the end-user tokens above, for that
+org alone, and every replica takes a change within `LOOM_ORG_IDENTITY_CACHE_S`. A later
+`org.issuers.set` of the same issuer changes only the fields it names; `org.issuers.get`
+lists the org's issuers and `org.issuers.delete` removes one.
+
+```bash
+loom call org.issuers.set org=acme issuer=https://chat.acme.example \
+  jwks_url=https://chat.acme.example/.well-known/jwks.json audiences:='["chat"]'
+```
+
+An issuer the deployment already accepts (`LOOM_JWT_ISSUER`, `LOOM_JWT_TRUSTED_ISSUERS` or
+an entry of `LOOM_JWT_END_USER_ISSUERS_JSON`) is refused, and so is a `jwks_url` that is not
+https at a public address; each key fetch is vetted again. With ClickHouse alone the ops
+answer 409, and end-user issuers are the deployment's alone. Behind a router, an end user's
+token goes to the cell of the org it names, so one issuer serves orgs on every cell
+([cells](../architecture/cells.md#the-router)). The rules are in
+[security](../architecture/security.md#an-orgs-own-end-user-issuers).
 
 ## Revoke and rotate
 

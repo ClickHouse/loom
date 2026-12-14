@@ -99,6 +99,7 @@ WRITES = [
     "memory.amend",
     "memory.delete",
     "memory.delete_version",
+    "memory.apply.delete",
     "memory.bulk_set",
     "memory.promote",
     "memory.demote",
@@ -111,6 +112,7 @@ WRITES = [
 ]
 # A snapshot named for one case of an op, and the op it sends.
 _WIRE_OP = {
+    "memory.apply.delete": "memory.apply",
     "memory.redact.promoted": "memory.redact",
     "memory.set.if_match": "memory.set",
     "memory.set.proposed": "memory.set",
@@ -267,6 +269,18 @@ async def _delete_version(call: Call, ident: dict[str, str]) -> list[dict[str, A
     ]
 
 
+async def _apply_delete(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
+    """A delete of one stored key, then of three: each named at the version its set
+    answered, so a line a row sends shows three times."""
+    keys = ["warm", *_KEYS, "third"]
+    rows = await _stored(call, ident, keys)
+    named = [
+        {"memory_key": key, "version": str(r["version"])} for key, r in zip(keys, rows, strict=True)
+    ]
+    body = {**ident, "action": "delete", "reason": "shapes", "dry_run": False}
+    return [{**body, "target": {"rows": part}} for part in (named[:1], named[1:])]
+
+
 async def _erase_user(call: Call, ident: dict[str, str]) -> list[dict[str, Any]]:
     """Two users who hold the same keys: each body erases one."""
     for user in _ERASED_USERS:
@@ -415,6 +429,7 @@ _BODIES: dict[str, Bodies] = {
     "memory.amend": _amend,
     "memory.delete": _by_key,
     "memory.delete_version": _delete_version,
+    "memory.apply.delete": _apply_delete,
     "memory.bulk_set": _bulk_set,
     "memory.promote": _by_key,
     "memory.demote": _demote,
@@ -450,8 +465,9 @@ _REFRESH_READS = frozenset(
 )
 # The blacklist's version watermark, read at most once a check interval
 # (`blacklist_version_check_interval_seconds`, 2 s), is a ClickHouse-only step under the
-# Postgres authority, so it is flagged: the test waits out the interval before the
-# request it reads, so every write that checks the blacklist sends it.
+# Postgres authority, so it is flagged: a write there learns of a change from its policy
+# generations, and the test waits out the interval before the request it reads, so a
+# write that read the watermark again would send it.
 _WATERMARK = statement_shape(
     "SELECT count() AS n, sum(version) AS s FROM loom.blacklist_version FORMAT Native"
 )

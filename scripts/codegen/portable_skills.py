@@ -63,6 +63,11 @@ _STATUS_CHECKS = """\
    this file states a version older than the server's, say so.
 4. **The memory.** `memory.get` on its key, or one `loom_search`. `abstain`
    means nothing was saved under those words in the namespaces searched.
+5. **Code answers.** Where the user has the `loom` CLI, running
+   `loom doctor --client` in the checkout says whether the client's reads
+   and searches there are answered from Loom's code index or run locally.
+   For `unknown` or `capped`, give the fix the line names (most often push
+   or pull).
 """
 
 # "<skill>/<file>" -> the edits that make it portable. A skill's files are the
@@ -70,9 +75,8 @@ _STATUS_CHECKS = """\
 EDITS: dict[str, tuple[Edit, ...]] = {
     "loom-memory/SKILL.md": (
         Edit(
-            "The plugin's hooks already capture tool calls, errors, the session summary\n"
-            "and every conversation turn (the Stop hook). Never write the conversation\n"
-            "yourself. This skill",
+            "The plugin's hooks already capture every turn of the session: never write\n"
+            "the conversation yourself. This skill",
             "Nothing captures this session for you: a fact you do not write is not\n"
             "kept. This skill",
         ),
@@ -81,13 +85,8 @@ EDITS: dict[str, tuple[Edit, ...]] = {
             "nothing to read first.",
         ),
         Edit(
-            "The primer's `<namespace_guide>` is data its writers keep:",
-            "The namespace's guide (`namespace.guide_get`; `context.pack` loads it) is\n"
-            "data its writers keep:",
-        ),
-        Edit(
-            '(the primer\'s "Team file rules" line)',
-            "(`primary_namespace` on `code.repos`)",
+            "the primer's `<namespace_guide>` (data its writers keep)",
+            "the namespace's guide\n  (`namespace.guide_get`; data its writers keep)",
         ),
         # Without the plugin no capture runs: a user's answer in a session decides nothing.
         Edit(
@@ -186,7 +185,7 @@ EDITS: dict[str, tuple[Edit, ...]] = {
         Edit(
             "`<root>` below is the installed plugin:",
             _STATUS_CHECKS.rstrip("\n"),
-            until="It names the command.",
+            until="a named off switch is no fault.",
         ),
         Edit(
             "and one next action from\n[reference.md](reference.md).",

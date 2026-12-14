@@ -193,8 +193,13 @@ async def test_shared_only_reads_no_user_document(monkeypatch: pytest.MonkeyPatc
     ]
 
     class Pools:
-        def ranked(self) -> list[ChunkHit]:
+        async def ranked(self) -> list[ChunkHit]:
             return ranked
+
+        async def read(self, served: list[ChunkHit], keep: Any) -> tuple[list[ChunkHit], int]:
+            # The rule that judges a hit taking a place keeps one hit per chunk too.
+            assert keep.func is pg_serving.keep_served_chunks
+            return served, 0
 
     async def collect(query: HybridSearchQuery, mode: str, **kw: Any) -> Pools:
         assert mode == "hybrid"
@@ -431,7 +436,7 @@ async def test_a_deeper_page_replaces_the_page_fetched_before_it(
     once = await _answer(["n"], top_k=2)
     assert once.tie_shortlisted_legs == ["lexical"]
 
-    async def twice(org: str, fetch: Any, k: int) -> tuple[list[ChunkHit], int]:
+    async def twice(org: str, fetch: Any, k: int, **_: Any) -> tuple[list[ChunkHit], int]:
         await fetch(k)
         return await fetch(2 * k), 0
 

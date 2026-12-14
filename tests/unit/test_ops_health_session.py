@@ -38,7 +38,7 @@ def served(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 async def test_a_deployment_with_no_gap_has_one_ok_check(served: None) -> None:
-    [check] = await ops_mod._session_search_checks(_CH())
+    [check] = await ops_mod.session_search_checks(_CH())
     assert (check.name, check.status) == ("session_search", "ok")
 
 
@@ -47,7 +47,7 @@ async def test_each_gap_is_a_warn_naming_who_acts(
 ) -> None:
     monkeypatch.setattr(settings, "extraction_queue_enabled", False)
     monkeypatch.setattr(embedder, "embedder_is_fake", lambda: True)
-    worker, meaning, parts = await ops_mod._session_search_checks(
+    worker, meaning, parts = await ops_mod.session_search_checks(
         _CH({"content_text": 2, "content_lc_text": 1})
     )
     assert (worker.status, worker.detail) == ("warn", GAP_EXTRACTION_OFF)
@@ -64,6 +64,6 @@ async def test_a_probe_that_fails_is_a_fail_check(
     served: None, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(settings, "extraction_queue_enabled", False)
-    worker, probe = await ops_mod._session_search_checks(_CH(fails=True))
+    worker, probe = await ops_mod.session_search_checks(_CH(fails=True))
     assert worker.detail == GAP_EXTRACTION_OFF
     assert (probe.name, probe.status) == ("session_search", "fail")

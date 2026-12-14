@@ -3652,6 +3652,31 @@ class OrgOps:
         """`org.get`."""
         return cast("_ops.Org", await self._agent.call("org.get", body, **options))
 
+    async def issuers_delete(
+        self, body: _ops.OrgIssuersDeleteBody | None = None, /, **options: Any
+    ) -> _ops.OrgIssuersDeleteOutput:
+        """`org.issuers.delete`."""
+        return cast(
+            "_ops.OrgIssuersDeleteOutput",
+            await self._agent.call("org.issuers.delete", body, **options),
+        )
+
+    async def issuers_get(
+        self, body: _ops.OrgIssuersGetBody | None = None, /, **options: Any
+    ) -> _ops.OrgIssuersOutput:
+        """`org.issuers.get`."""
+        return cast(
+            "_ops.OrgIssuersOutput", await self._agent.call("org.issuers.get", body, **options)
+        )
+
+    async def issuers_set(
+        self, body: _ops.OrgIssuersSetBody | None = None, /, **options: Any
+    ) -> _ops.OrgIssuersOutput:
+        """`org.issuers.set`."""
+        return cast(
+            "_ops.OrgIssuersOutput", await self._agent.call("org.issuers.set", body, **options)
+        )
+
     async def list(
         self, body: _ops.OrgListBody | None = None, /, **options: Any
     ) -> _ops.OrgListOutput:
@@ -3690,6 +3715,26 @@ class OrgOps:
         return cast(
             "_ops.OrgRetentionOutput", await self._agent.call("org.set_retention", body, **options)
         )
+
+    async def sso_delete(
+        self, body: _ops.OrgSsoDeleteBody | None = None, /, **options: Any
+    ) -> _ops.OrgSsoDeleteOutput:
+        """`org.sso.delete`."""
+        return cast(
+            "_ops.OrgSsoDeleteOutput", await self._agent.call("org.sso.delete", body, **options)
+        )
+
+    async def sso_get(
+        self, body: _ops.OrgSsoGetBody | None = None, /, **options: Any
+    ) -> _ops.OrgSsoGetOutput:
+        """`org.sso.get`."""
+        return cast("_ops.OrgSsoGetOutput", await self._agent.call("org.sso.get", body, **options))
+
+    async def sso_set(
+        self, body: _ops.OrgSsoSetBody | None = None, /, **options: Any
+    ) -> _ops.OrgSsoSetOutput:
+        """`org.sso.set`."""
+        return cast("_ops.OrgSsoSetOutput", await self._agent.call("org.sso.set", body, **options))
 
     async def update(
         self, body: _ops.OrgUpdateBody | None = None, /, **options: Any

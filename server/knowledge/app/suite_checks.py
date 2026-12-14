@@ -18,9 +18,8 @@ from collections.abc import Collection
 from dataclasses import dataclass, field
 
 from server.core.repo_base import _CHClient
+from server.knowledge.app import suite_stores
 from server.knowledge.domain import suite_state, suites
-from server.knowledge.store import suite_results
-from server.knowledge.store import suites as suites_repo
 
 _NO_SET = suite_state.Counts(0, 0, 0)
 
@@ -85,7 +84,7 @@ async def _checks(
     for that kind are counted."""
     if not contents:
         return {}
-    heads = await suites_repo.selections(org, namespace, ch=ch)
+    heads = await suite_stores.selections(org, namespace, ch=ch)
     covered = suites.coverage_of(heads, kind)
     revisions = {str(h["suite"]): int(h["revision"]) for h in heads}
     required = {str(h["suite"]) for h in heads if h["required"]}
@@ -100,8 +99,8 @@ async def _checks(
     # Each covered key's groups under its suite, by content hash and revision. A set
     # recorded under a suite that no longer covers the key says nothing about it.
     groups: dict[str, dict[tuple[str, int], suite_state.Counts]] = {}
-    for row in await suite_results.newest_counts(
-        org, namespace, suite_of.keys(), target_kind=kind, ch=ch
+    for row in await suite_stores.newest_counts(
+        org, namespace, list(suite_of), target_kind=kind, ch=ch
     ):
         key = str(row["memory_key"])
         if str(row["suite"]) != suite_of[key]:
@@ -150,7 +149,7 @@ async def required_cover(org: str, namespace: str, *, ch: _CHClient | None = Non
     """Which memory keys of the namespace a required suite covers, from the one
     selections statement `for_keys` reads. No counts are read: the answer says a key is
     covered, never whether a content of it is checked."""
-    heads = await suites_repo.selections(org, namespace, ch=ch)
+    heads = await suite_stores.selections(org, namespace, ch=ch)
     return Cover(
         suites.coverage((h["suite"], h["memory_keys"], h["memory_key_prefixes"]) for h in heads),
         frozenset(str(h["suite"]) for h in heads if h["required"]),

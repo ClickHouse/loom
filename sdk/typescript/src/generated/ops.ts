@@ -1815,8 +1815,11 @@ export interface CodeReadInput {
   path?: string | null;
   start_line?: number | null;
   end_line?: number | null;
+  /** Path prefix to read as one bundle ('' = whole repository); not with path or ranges. */
   prefix?: string | null;
+  /** Bundle cap in estimated tokens: default 16000; over MCP at most 20000, filled to 85% and never over 12000. */
   token_budget?: number | null;
+  /** With prefix: token counts per child directory and whether the bundle fits, no source. */
   count_only?: boolean;
 }
 
@@ -2057,6 +2060,9 @@ export interface CodeRepoSetDocumentsInput {
   enabled: boolean;
   paths?: string[];
   link_template?: string;
+  auto_anchors?: boolean | null;
+  auto_anchor_exclude?: string[] | null;
+  body_marks?: "demote" | "label" | null;
 }
 
 export interface CodeRepoSetDocumentsOutput {
@@ -2068,6 +2074,12 @@ export interface CodeRepoSetDocumentsOutput {
   previous_enabled?: boolean;
   previous_paths?: string[];
   previous_link_template?: string;
+  auto_anchors?: boolean;
+  previous_auto_anchors?: boolean;
+  auto_anchor_exclude?: string[];
+  previous_auto_anchor_exclude?: string[];
+  body_marks?: "demote" | "label";
+  previous_body_marks?: "demote" | "label";
 }
 
 export interface CodeRepoSetSourceInput {
@@ -2196,6 +2208,9 @@ export interface CodeRepoDocuments {
   count?: number;
   head?: string;
   left_out?: number;
+  auto_anchors?: boolean;
+  auto_anchor_exclude?: string[];
+  body_marks?: "demote" | "label";
 }
 
 export interface CodeReposOutput {
@@ -3326,6 +3341,7 @@ export interface ConversationGetInput {
 export interface ConversationEntry {
   msg_id: string;
   agent?: string;
+  by?: string;
   role: "user" | "assistant" | "system" | "tool";
   content: string;
   reasoning: string;
@@ -4206,6 +4222,7 @@ export interface ErasureRequestOutput {
   purge?: boolean;
   failure_reason?: string;
   steps_completed?: string[];
+  ignored_args?: string[];
 }
 
 export interface ErasureStatusInput {
@@ -5041,6 +5058,7 @@ export interface KnowledgeAddOutput {
   namespace?: string;
   source_uri?: string;
   anchor_warnings?: AnchorWarningOut[];
+  properties_skipped?: string[];
 }
 
 export interface KnowledgeBulkEntry {
@@ -5091,6 +5109,7 @@ export interface KnowledgeBulkEntryOutcome {
   current?: DocumentCurrent | null;
   refused?: KnowledgeEntryRefusal | null;
   anchor_warnings?: AnchorWarningOut[];
+  properties_skipped?: string[];
 }
 
 export interface KnowledgeEntryRefusal {
@@ -5824,6 +5843,7 @@ export interface KnowledgeGetOutput {
   found: boolean;
   source_uri: string;
   title?: string | null;
+  description?: string | null;
   content?: string | null;
   line_count?: number | null;
   tags?: string[] | null;
@@ -5838,6 +5858,7 @@ export interface KnowledgeGetOutput {
   content_sha256?: string | null;
   source_link?: string | null;
   source_modified_at?: string | null;
+  properties?: Record<string, string> | null;
   as_recorded?: "" | "exact" | "identified";
   passages?: DocumentPassage[] | null;
   doc_version?: number | null;
@@ -6217,6 +6238,7 @@ export interface KnowledgeListInput {
   until?: string | null;
   uri_prefix?: string[];
   include_superseded?: boolean;
+  property_equals?: Record<string, string>;
   order?: "ingested" | "recent";
   limit?: number;
   cursor?: string | null;
@@ -6241,6 +6263,7 @@ export interface KnowledgeListEntry {
   source_link?: string | null;
   source_modified_at?: string | null;
   anchor_warnings?: number;
+  properties?: Record<string, string> | null;
 }
 
 export interface DirectoryPrefix {
@@ -6315,6 +6338,13 @@ export interface AnchorOut {
   checked_commit?: string;
 }
 
+export interface AutomaticOut {
+  allowed: boolean;
+  off_by?: "repository" | "excluded_path" | "namespace" | "document" | "frontmatter" | "";
+  excluded_by?: string;
+  off_sections?: string[];
+}
+
 export interface KnowledgeOutlineOutput {
   found: boolean;
   source_uri: string;
@@ -6329,6 +6359,7 @@ export interface KnowledgeOutlineOutput {
   scope_via?: "none" | "trunk" | "tag" | "frontmatter" | "default";
   repositories?: string[];
   anchors_current?: boolean;
+  automatic?: AutomaticOut | null;
 }
 
 export interface QueryDataset {
@@ -7034,6 +7065,8 @@ export interface KnowledgeSourceAddInput {
   credential?: string;
   /** Shared credential only: whether the sync worker mines the source's documents for decisions; false writes the documents and mines none. Default true. A connected */
   mine_decisions?: boolean;
+  /** Shared credential only: the repository the source's documents describe (a repository id, `owner/name` or a remote URL you read); each document is tagged with it */
+  repo?: string;
   /** Probe and write nothing. */
   dry_run?: boolean;
 }
@@ -7072,6 +7105,7 @@ export interface KnowledgeSourceAddOutput {
   probe?: KnowledgeSourceProbe;
   dry_run?: boolean;
   access_rule?: KnowledgeSourceAccessRule | null;
+  repo?: string;
 }
 
 export interface KnowledgeSourceCheckInput {
@@ -7236,6 +7270,7 @@ export interface KnowledgeSourceInspectOutput {
   max_documents?: number;
   uri_prefix?: string;
   mine_decisions?: boolean;
+  repo?: string;
   worker?: KnowledgeSourceWorker | null;
   assignment?: KnowledgeSourceAssignment | null;
   exclusions?: KnowledgeSourceExclusion[];
@@ -7270,6 +7305,7 @@ export interface KnowledgeSourceEntry {
   max_documents?: number;
   uri_prefix?: string;
   mine_decisions?: boolean;
+  repo?: string;
   worker?: KnowledgeSourceWorker | null;
   excluded?: number;
 }
@@ -7490,6 +7526,8 @@ export interface KnowledgeSourceUpdateInput {
   mine_decisions?: boolean | null;
   /** Worker source only: true pauses it and false resumes it; default unchanged. Sent with no other change; refused (BAD_CONFIG) for any other source. */
   paused?: boolean | null;
+  /** Shared source only: the repository its documents describe, as add takes it; '' clears it and None keeps it. Its live documents are tagged again over the next sy */
+  repo?: string | null;
 }
 
 export interface KnowledgeSourceUpdateOutput {
@@ -7500,6 +7538,7 @@ export interface KnowledgeSourceUpdateOutput {
   config?: Record<string, unknown>;
   added?: Array<Record<string, unknown>>;
   removed?: Array<Record<string, unknown>>;
+  repo?: string;
   probe?: KnowledgeSourceProbe;
   /** What the call does to a worker source's stored copies: `kept`, `retiring`, `expiring` or `none`; '' for any other source. */
   copies?: string;
@@ -8354,6 +8393,7 @@ export interface KnowledgeUpdateMetadataInput {
   title?: string | null;
   description?: string | null;
   tags?: string[] | null;
+  auto_anchors?: boolean | null;
   reindex?: boolean;
   expected_revision?: number | null;
 }
@@ -8368,6 +8408,7 @@ export interface KnowledgeUpdateMetadataOutput {
   title?: string;
   description?: string;
   tags?: string[];
+  auto_anchors?: boolean;
   chunks_reindexed?: number;
 }
 
@@ -8408,6 +8449,7 @@ export interface KnowledgeUpsertOutput {
   namespace?: string;
   source_uri?: string;
   anchor_warnings?: AnchorWarningOut[];
+  properties_skipped?: string[];
 }
 
 export interface KnowledgeVectorSearchSetInput {
@@ -8783,6 +8825,8 @@ export interface ApplyRow {
   pinned?: boolean;
   verified?: boolean;
   has_files?: boolean;
+  confidence?: number | null;
+  confidence_after?: number | null;
 }
 
 export interface MemoryApplyOutput {
@@ -12680,6 +12724,18 @@ export interface NamespaceGetInput {
   namespace: string;
 }
 
+export interface DocumentRulesOut {
+  namespace: string;
+  document_repo?: string;
+  document_repo_name?: string;
+  document_repo_ref?: string;
+  document_auto_anchors?: boolean;
+  auto_anchors_set_by?: string;
+  auto_anchors_set_at?: string | null;
+  updated_by?: string;
+  updated_at?: string | null;
+}
+
 export interface NamespaceGetOutput {
   found: boolean;
   namespace: string;
@@ -12723,6 +12779,7 @@ export interface NamespaceGetOutput {
   classification?: "standard" | "restricted" | null;
   guide_revision?: number | null;
   guide_summary?: string | null;
+  document_rules?: DocumentRulesOut | null;
   created_at?: string | null;
   updated_at?: string | null;
 }
@@ -13047,6 +13104,8 @@ export interface NamespaceRegisterInput {
   default_conflict_policy?: "auto_reinforce" | "manual_review" | "newest_wins" | "append_only" | null;
   captured_conflict_policy?: "manual_review" | "resolver_update";
   captured_conflict_confidence?: number;
+  document_repo?: string | null;
+  document_auto_anchors?: boolean | null;
   proposal_policy?: ProposalPolicy | null;
   code_change_policy?: "retire_removed" | "flag" | "revise" | null;
   /** `off`, `findings` or `assist`, which calls a model: In this mode the curator sends content of this namespace to the deployment's model provider: the namespace's */
@@ -13062,6 +13121,7 @@ export interface NamespaceRegisterOutput {
   visibility?: "private" | "public";
   retention_applies_by?: string | null;
   review_policy?: string;
+  document_rules?: DocumentRulesOut | null;
 }
 
 export interface NamespaceRegisterCategoryInput {
@@ -13870,6 +13930,60 @@ export interface OrgGetInput {
   name: string;
 }
 
+export interface OrgIssuersDeleteInput {
+  /** The org whose issuers these are: the caller's own. */
+  org: string;
+  /** The `iss` its tokens carry (printable ASCII, no spaces), compared exactly. */
+  issuer: string;
+}
+
+export interface OrgIssuersDeleteOutput {
+  /** Whether the issuer was there. */
+  deleted: boolean;
+  /** Seconds within which every process stops accepting its tokens. */
+  takes_effect_within_s: number;
+}
+
+export interface OrgIssuersGetInput {
+  /** The org whose issuers these are: the caller's own. */
+  org: string;
+}
+
+export interface OrgIssuer {
+  /** The `iss` its tokens carry, compared exactly. */
+  issuer: string;
+  /** Where its signing keys are published. */
+  jwks_url: string;
+  /** The `aud` values its tokens may carry; empty takes the deployment's. */
+  audiences: string[];
+  /** Whether its tokens are accepted. */
+  enabled: boolean;
+  /** Raised by every change. */
+  version: number;
+}
+
+export interface OrgIssuersOutput {
+  /** The org the issuers belong to. */
+  org: string;
+  /** The org's issuers. */
+  issuers: OrgIssuer[];
+  /** Seconds within which a change reaches every process. */
+  takes_effect_within_s: number;
+}
+
+export interface OrgIssuersSetInput {
+  /** The org whose issuers these are: the caller's own. */
+  org: string;
+  /** The `iss` its tokens carry (printable ASCII, no spaces), compared exactly. */
+  issuer: string;
+  /** Where its signing keys are published (an https JWKS URL at a public host); required to create. */
+  jwks_url?: string | null;
+  /** The `aud` values its tokens may carry; empty takes the deployment's audience, the default. */
+  audiences?: string[] | null;
+  /** Whether its tokens are accepted; default true. */
+  enabled?: boolean | null;
+}
+
 export interface OrgListInput {
   /** `next_cursor` of the previous page. */
   cursor?: string;
@@ -13928,6 +14042,89 @@ export interface OrgSetModelCallsInput {
 export interface OrgSetRetentionInput {
   org: string;
   retention_days: number;
+}
+
+export interface OrgSsoDeleteInput {
+  /** The org whose connections these are: the caller's own. */
+  org: string;
+  /** The connection's id, as org.sso.set answered it. */
+  connection_id: string;
+}
+
+export interface OrgSsoDeleteOutput {
+  /** Whether the connection was there. */
+  deleted: boolean;
+  /** Seconds within which every process stops using it. */
+  takes_effect_within_s: number;
+}
+
+export interface OrgSsoGetInput {
+  /** The org whose connections these are: the caller's own. */
+  org: string;
+}
+
+export interface OrgSsoConnection {
+  /** The connection's id, as org.sso.set answered it. */
+  connection_id: string;
+  /** The identity provider's issuer URL. */
+  issuer: string;
+  /** The client id registered at the provider. */
+  client_id: string;
+  /** Domains a first sign-in must be at. */
+  email_domains: string[];
+  /** The role a sign-in carries without the admin group. */
+  jit_role: string;
+  /** The group whose members sign in as org admin. */
+  admin_group: string;
+  /** Whether the connection is enabled. */
+  enabled: boolean;
+  /** Raised by every change. */
+  version: number;
+  /** Whether it signs people in now: enabled, and connections serve here. */
+  serving: boolean;
+  /** Why an enabled connection does not sign people in here; empty when it does. */
+  not_serving_reason: string;
+}
+
+export interface OrgSsoGetOutput {
+  /** The org the connections belong to. */
+  org: string;
+  /** The org's connections. */
+  connections: OrgSsoConnection[];
+  /** Seconds within which a change reaches every process. */
+  takes_effect_within_s: number;
+}
+
+export interface OrgSsoSetInput {
+  /** The org whose connections these are: the caller's own. */
+  org: string;
+  /** The connection to change; empty creates one. */
+  connection_id?: string;
+  /** The identity provider's issuer URL (https, at a public host), whose /.well-known/openid-configuration must name the same issuer; required to create. */
+  issuer?: string | null;
+  /** The client id registered at the provider; required to create. */
+  client_id?: string | null;
+  /** The client's secret; required to create, empty keeps the stored one. */
+  client_secret?: string;
+  /** Domains a first sign-in's verified email must be at to get an account; empty admits every domain, the default. */
+  email_domains?: string[] | null;
+  /** The role a sign-in through the connection carries; default writer. */
+  jit_role?: "viewer" | "writer" | null;
+  /** The provider group (an exact `groups` entry) whose members sign in as the org's admin; an enabled connection needs one. */
+  admin_group?: string | null;
+  /** Whether the connection signs the org's people in; default true, at most one is enabled. */
+  enabled?: boolean | null;
+}
+
+export interface OrgSsoSetOutput {
+  /** The org the connections belong to. */
+  org: string;
+  /** The org's connections. */
+  connections: OrgSsoConnection[];
+  /** Seconds within which a change reaches every process. */
+  takes_effect_within_s: number;
+  /** The connection this call created or changed. */
+  connection_id: string;
 }
 
 export interface OrgUpdateInput {
@@ -16864,11 +17061,17 @@ export type OpName =
   | "org.create"
   | "org.delete"
   | "org.get"
+  | "org.issuers.delete"
+  | "org.issuers.get"
+  | "org.issuers.set"
   | "org.list"
   | "org.model_calls"
   | "org.retention"
   | "org.set_model_calls"
   | "org.set_retention"
+  | "org.sso.delete"
+  | "org.sso.get"
+  | "org.sso.set"
   | "org.update"
   | "policy.check"
   | "policy.decisions"
@@ -17363,11 +17566,17 @@ export interface OpMap {
   "org.create": { input: OrgCreateInput; output: OrgClaimed };
   "org.delete": { input: OrgDeleteInput; output: Org };
   "org.get": { input: OrgGetInput; output: Org };
+  "org.issuers.delete": { input: OrgIssuersDeleteInput; output: OrgIssuersDeleteOutput };
+  "org.issuers.get": { input: OrgIssuersGetInput; output: OrgIssuersOutput };
+  "org.issuers.set": { input: OrgIssuersSetInput; output: OrgIssuersOutput };
   "org.list": { input: OrgListInput; output: OrgListOutput };
   "org.model_calls": { input: OrgModelCallsInput; output: OrgModelCallsOutput };
   "org.retention": { input: OrgRetentionInput; output: OrgRetentionOutput };
   "org.set_model_calls": { input: OrgSetModelCallsInput; output: OrgModelCallsOutput };
   "org.set_retention": { input: OrgSetRetentionInput; output: OrgRetentionOutput };
+  "org.sso.delete": { input: OrgSsoDeleteInput; output: OrgSsoDeleteOutput };
+  "org.sso.get": { input: OrgSsoGetInput; output: OrgSsoGetOutput };
+  "org.sso.set": { input: OrgSsoSetInput; output: OrgSsoSetOutput };
   "org.update": { input: OrgUpdateInput; output: OrgClaimed };
   "policy.check": { input: PolicyCheckInput; output: PolicyCheckOutput };
   "policy.decisions": { input: PolicyDecisionsInput; output: PolicyDecisionsOutput };
@@ -17524,7 +17733,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "code.repo.remote_branches", group: "code", method: "repoRemoteBranches", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30000, audit: false, readOnly: true },
   { name: "code.repo.remove", group: "code", method: "repoRemove", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 30000, audit: true, readOnly: false },
   { name: "code.repo.set_access", group: "code", method: "repoSetAccess", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
-  { name: "code.repo.set_documents", group: "code", method: "repoSetDocuments", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },
+  { name: "code.repo.set_documents", group: "code", method: "repoSetDocuments", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false, appliedFields: {"auto_anchor_exclude": "", "auto_anchors": "", "body_marks": ""} },
   { name: "code.repo.set_source", group: "code", method: "repoSetSource", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },
   { name: "code.repo_group.delete", group: "code", method: "repoGroupDelete", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "code.repo_group.list", group: "code", method: "repoGroupList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true },
@@ -17653,7 +17862,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.ingest_cancel", group: "knowledge", method: "ingestCancel", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: false },
   { name: "knowledge.ingest_status", group: "knowledge", method: "ingestStatus", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 40, audit: false, readOnly: true },
   { name: "knowledge.inspect", group: "knowledge", method: "inspect", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 4000, audit: false, readOnly: true },
-  { name: "knowledge.list", group: "knowledge", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"delimiter": ""} },
+  { name: "knowledge.list", group: "knowledge", method: "list", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 150, audit: false, readOnly: true, appliedFields: {"delimiter": "", "property_equals": ""} },
   { name: "knowledge.move", group: "knowledge", method: "move", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 8000, audit: true, readOnly: false, clientTimeoutMs: 300000 },
   { name: "knowledge.outline", group: "knowledge", method: "outline", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 80, audit: false, readOnly: true },
   { name: "knowledge.query", group: "knowledge", method: "query", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true },
@@ -17672,7 +17881,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.schema_checks.run", group: "knowledge", method: "schemaChecksRun", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 32000, audit: false, readOnly: false, clientTimeoutMs: 135000 },
   { name: "knowledge.schema_checks.set", group: "knowledge", method: "schemaChecksSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "knowledge.search", group: "knowledge", method: "search", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 250, audit: false, readOnly: true, timeFields: ["known_as_of"], coverageField: "coverage" },
-  { name: "knowledge.source.add", group: "knowledge", method: "sourceAdd", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false },
+  { name: "knowledge.source.add", group: "knowledge", method: "sourceAdd", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": ""} },
   { name: "knowledge.source.check", group: "knowledge", method: "sourceCheck", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 30000, audit: false, readOnly: false },
   { name: "knowledge.source.exclude", group: "knowledge", method: "sourceExclude", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "knowledge.source.inspect", group: "knowledge", method: "sourceInspect", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: true },
@@ -17685,7 +17894,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.source.remove", group: "knowledge", method: "sourceRemove", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "knowledge.source.rotate", group: "knowledge", method: "sourceRotate", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 30000, audit: true, readOnly: false },
   { name: "knowledge.source.sync_now", group: "knowledge", method: "sourceSyncNow", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
-  { name: "knowledge.source.update", group: "knowledge", method: "sourceUpdate", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false },
+  { name: "knowledge.source.update", group: "knowledge", method: "sourceUpdate", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false, appliedFields: {"repo": ""} },
   { name: "knowledge.source.worker.claim", group: "knowledge", method: "sourceWorkerClaim", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 800, audit: false, readOnly: false },
   { name: "knowledge.source.worker.commit", group: "knowledge", method: "sourceWorkerCommit", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "knowledge.source.worker.put", group: "knowledge", method: "sourceWorkerPut", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 3000, audit: false, readOnly: false },
@@ -17711,7 +17920,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.suites.results", group: "knowledge", method: "suitesResults", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
   { name: "knowledge.suites.submit_results", group: "knowledge", method: "suitesSubmitResults", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 800, audit: true, readOnly: false },
   { name: "knowledge.synthesize", group: "knowledge", method: "synthesize", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60000, audit: true, readOnly: false },
-  { name: "knowledge.update_metadata", group: "knowledge", method: "updateMetadata", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false, appliedFields: {"expected_revision": "outcome"} },
+  { name: "knowledge.update_metadata", group: "knowledge", method: "updateMetadata", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false, appliedFields: {"auto_anchors": "", "expected_revision": "outcome"} },
   { name: "knowledge.upsert", group: "knowledge", method: "upsert", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 165, audit: false, readOnly: false, appliedFields: {"expected_revision": "outcome"} },
   { name: "knowledge.vector_search_set", group: "knowledge", method: "vectorSearchSet", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 3500, audit: true, readOnly: false },
   { name: "knowledge.vector_search_status", group: "knowledge", method: "vectorSearchStatus", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 1500, audit: false, readOnly: true },
@@ -17838,7 +18047,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "namespace.list_mine", group: "namespace", method: "listMine", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 120, audit: false, readOnly: true },
   { name: "namespace.list_ontology", group: "namespace", method: "listOntology", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 60, audit: false, readOnly: true },
   { name: "namespace.mark_seen", group: "namespace", method: "markSeen", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
-  { name: "namespace.register", group: "namespace", method: "register", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: true, readOnly: false },
+  { name: "namespace.register", group: "namespace", method: "register", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30, audit: true, readOnly: false, appliedFields: {"document_auto_anchors": "document_rules", "document_repo": "document_rules"} },
   { name: "namespace.register_category", group: "namespace", method: "registerCategory", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
   { name: "namespace.register_ontology", group: "namespace", method: "registerOntology", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 80, audit: true, readOnly: false },
   { name: "namespace.restore", group: "namespace", method: "restore", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },
@@ -17862,11 +18071,17 @@ export const OPS: readonly OpSpec[] = [
   { name: "org.create", group: "org", method: "create", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
   { name: "org.delete", group: "org", method: "delete", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
   { name: "org.get", group: "org", method: "get", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 100, audit: false, readOnly: false },
+  { name: "org.issuers.delete", group: "org", method: "issuersDelete", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 200, audit: true, readOnly: false },
+  { name: "org.issuers.get", group: "org", method: "issuersGet", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 100, audit: false, readOnly: false },
+  { name: "org.issuers.set", group: "org", method: "issuersSet", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "org.list", group: "org", method: "list", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: false },
   { name: "org.model_calls", group: "org", method: "modelCalls", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
   { name: "org.retention", group: "org", method: "retention", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 50, audit: false, readOnly: false },
   { name: "org.set_model_calls", group: "org", method: "setModelCalls", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 100, audit: true, readOnly: false },
   { name: "org.set_retention", group: "org", method: "setRetention", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 400, audit: true, readOnly: false },
+  { name: "org.sso.delete", group: "org", method: "ssoDelete", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 200, audit: true, readOnly: false },
+  { name: "org.sso.get", group: "org", method: "ssoGet", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 100, audit: false, readOnly: false },
+  { name: "org.sso.set", group: "org", method: "ssoSet", idempotent: true, role: "org_admin", maturity: "experimental", budgetP99Ms: 1000, audit: true, readOnly: false },
   { name: "org.update", group: "org", method: "update", idempotent: true, role: "platform_admin", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
   { name: "policy.check", group: "policy", method: "check", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 500, audit: false, readOnly: true },
   { name: "policy.decisions", group: "policy", method: "decisions", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: true },

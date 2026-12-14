@@ -7,7 +7,10 @@ that from the draft's rows and the `case_ids` of `loom.knowledge_suites`, so a p
 that takes a draft writes no row here. No stamp decides the state: a draft and its
 dismissal may be written through replicas whose clocks differ. Only `pending` selects
 `content`, the column that holds the draft's text; `pending_counts` and `pending_ids`
-test whether it is empty, which reads the column's sizes and not its text."""
+test whether it is empty, which reads the column's sizes and not its text.
+
+Under the Postgres authority the drafts live in Postgres alone
+(`server/knowledge/app/suite_stores.py`)."""
 
 from __future__ import annotations
 
@@ -21,7 +24,7 @@ _SCOPE = "org = {org:String} AND namespace = {ns:String}"
 _ONE_SUITE = _SCOPE + " AND suite = {suite:String}"
 # Pending drafts one read serves: the ceiling, and the drafts filed at once that passed
 # it. A suite never holds more pending drafts than a few above the ceiling.
-_MAX_SERVED = 2 * MAX_PENDING_DRAFTS  # not a setting: follows the ceiling
+MAX_SERVED = 2 * MAX_PENDING_DRAFTS  # not a setting: follows the ceiling
 
 
 def _pending(where: str, *, columns: str = "", text: str = "", narrowed: str = "") -> str:
@@ -60,7 +63,7 @@ async def pending(
     """The suite's pending drafts, oldest first, or those of them `case_ids` names: each
     with its id, its case as stored (`content`), who filed it and when."""
     ch = ch or _default_client()
-    params: dict[str, Any] = {"org": org, "ns": namespace, "suite": suite, "lim": _MAX_SERVED}
+    params: dict[str, Any] = {"org": org, "ns": namespace, "suite": suite, "lim": MAX_SERVED}
     narrowed = ""
     if case_ids is not None:
         narrowed = " AND case_id IN {ids:Array(String)}"

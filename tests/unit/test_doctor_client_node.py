@@ -194,6 +194,13 @@ def test_loom_node_reaches_codex_hooks_but_not_its_header_helper(home: Path) -> 
     assert "the MCP header helper, which Codex runs without LOOM_NODE" in line
 
 
+def test_a_codex_config_tomllib_cannot_read_names_no_codex_node(home: Path) -> None:
+    """codex_checks reports the file; the node check reads it as no plugin on."""
+    _install(home, ".codex", "1.3.0")
+    (home / ".codex" / "config.toml").write_text('[plugins."loom@loom"]\nenabled = true\n[x\n')
+    assert "client:codex:node" not in _checks(home)
+
+
 def test_an_old_node_on_the_path_fails(home: Path) -> None:
     _install(home, ".claude", "1.3.0")
     old = _node(home / "old", "v16.20.2")
@@ -287,7 +294,8 @@ def test_a_renamed_install_is_told_its_own_commands(home: Path) -> None:
     assert _checks(home)["client:claude-code:node"][1].endswith(
         "Fix: `claude plugin marketplace update loom && claude plugin uninstall "
         "clickhouse-loom@loom && claude plugin install clickhouse-loom@loom "
-        '--config "server_url=<endpoint>"`.'
+        '--config "server_url=<endpoint>"`, with a `--config` for each other option that '
+        "was set, `token=…` too if one was set."
     )
 
 
@@ -375,7 +383,8 @@ def test_a_plugin_with_the_launcher_wiring_is_named(home: Path) -> None:
         f"the installed plugin at {install} starts its hooks through an older wiring this "
         "check does not judge. Fix: `claude plugin marketplace update loom && "
         "claude plugin uninstall loom@loom && claude plugin install clickhouse-loom@loom "
-        '--config "server_url=<endpoint>"`.',
+        '--config "server_url=<endpoint>"`, with a `--config` for each other option that '
+        "was set, `token=…` too if one was set.",
     )
     # The managed settings keep clickhouse-loom@loom off: moving first would
     # leave no plugin, so whoever sets them comes first.
@@ -394,7 +403,8 @@ def test_an_install_that_is_not_on_disk_is_named(home: Path) -> None:
         f"the installed plugin at {launcher.parent.parent} is not on disk. Fix: "
         "`claude plugin marketplace update loom && claude plugin uninstall loom@loom && "
         "claude plugin install clickhouse-loom@loom "
-        '--config "server_url=<endpoint>"`.',
+        '--config "server_url=<endpoint>"`, with a `--config` for each other option that '
+        "was set, `token=…` too if one was set.",
     )
     # The managed settings keep clickhouse-loom@loom off: whoever sets them first.
     remote = home / ".claude" / "remote-settings.json"

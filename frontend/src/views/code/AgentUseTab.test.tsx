@@ -166,6 +166,18 @@ describe("the Agent use tab", () => {
     expect(await axeViolations(container)).toEqual([]);
   });
 
+  it("underlines each link set in its muted text, so it is told from the words around it without colour", async () => {
+    // The link colour on muted text is under 3:1 against that text (WCAG 1.4.1): a link there
+    // with no underline reads as more of the sentence.
+    show();
+    await screen.findByText("By client");
+    for (const name of [/How to run the benchmark/, /About these numbers/]) {
+      const link = screen.getByRole("link", { name });
+      expect(must(link.parentElement, "the link's text block")).toHaveClass("text-text-muted");
+      expect(link).toHaveClass("underline");
+    }
+  });
+
   it("names the day data starts only when the server places it inside the window", async () => {
     // Events before the window: the first one inside it is not where the data starts.
     vi.mocked(codeAgentUse).mockResolvedValue({ ...ANSWER, notes: CURSOR_NOTES });
@@ -499,7 +511,7 @@ describe("the Agent use tab", () => {
 
   it("says there were no hook events once when the report holds code tool calls alone", async () => {
     const hookless =
-      "No code hook events in this window. Claude Code and Codex: install or enable the Loom plugin; Cursor (Grok Build), GitHub Copilot CLI, Gemini CLI and OpenCode: loom install --client cursor|copilot|gemini|opencode.";
+      "No code hook events in this window. Claude Code and Codex: install or enable the Loom plugin; GitHub Copilot CLI, Gemini CLI and OpenCode: loom install --client copilot|gemini|opencode; Cursor (Grok Build): the code hook is not installed until a recorded session confirms the output the hook prints for a call it lets run.";
     const codex = reportRow({
       client: "codex",
       mcp: { calls: 3, sessions: 0, abstained: 0, followed: 1, fell_back: 0, unattributed_calls: 3 },

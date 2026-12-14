@@ -1928,7 +1928,7 @@ slowed send holding its fence 172 to 183 ms at p50 and 834 ms at most, the slowe
 namespace-wide lock and reach no verdict again at commit: same-key writes wait on the key's
 fence, and a write takes one stripe of each refusal scope, so the slowed send holds back the
 writes that share a stripe with it. A forget takes every stripe of its user's scope, or of
-its namespace's at user id `'-'` (`refusals.fence_names`), and so waits for every write in
+its namespace's at user id `'-'` (`refusals.forget_fence`), and so waits for every write in
 flight there. Two `'-'` runs under `excluded_runs` ran while a `'-'` forget took every
 stripe of the user scope and so waited for every `'-'` write of its org: `memory.delete`
 reached 4,191 and 3,187 ms at p99 there, against 2,417 and 1,717 ms in the table and 2,195

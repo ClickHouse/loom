@@ -1,5 +1,6 @@
 """`loom install`: wire Loom into a local AI client's config (Claude Desktop,
-Cursor, VS Code, Claude Code, Codex), plus the capture hooks.
+Cursor, VS Code, Claude Code, Codex), plus the capture hooks, and the code hook of the
+clients whose hook does not ship with a plugin (`server.cli.install_hooks`).
 """
 
 from __future__ import annotations
@@ -9,17 +10,26 @@ import os
 import shutil
 import sys
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
+from server.cli import install_hooks
 from server.cli._client import DEFAULT_BASE_URL, agent_mode, default_base_url, resolve_token
+from server.cli._install_common import (
+    INSTALL_CLIENTS,
+    RecordSessions,
+    has_json_comments,
+    print_dry_run,
+    resolve_install_path,
+    write_loom_config,
+)
 from server.cli._paths import write_private
 from server.cli.jsonc_edit import JsoncEditError, upsert_nested_key
+from server.code.domain.clients import HOOK_CLIENTS, HOOK_INSTALL_CLIENTS
 from server.code.domain.units import LARGE_REPLY_TOOLS
 from server.identity.app.token_clients import (
     CODEX_TOKEN_ENV,
     CODING_CLIENTS,
     CODING_TOOLSET,
-    CONFIG_PATHS,
     codex_config_toml,
     codex_tool_tables,
     config_key,
@@ -31,79 +41,8 @@ from server.identity.app.token_clients import (
 # `loom install` — wire Loom into a local AI client's config
 # ============================================================
 
-# Claude Code keeps its MCP servers in ~/.claude.json through `claude mcp add`
-# (_install_claude_code_mcp), so for it the path is only a probe: ~/.claude exists once
-# it has run.
-_CLAUDE_CODE_PROBE = {
-    "darwin": "~/.claude/settings.json",
-    "linux": "~/.claude/settings.json",
-    "win32": "%USERPROFILE%\\.claude\\settings.json",
-}
-# Kiro's IDE and CLI read one user-level file; its entry is the default `mcpServers`
-# shape (`url` + `headers`). The token mint's table has no row for it.
-_KIRO_CONFIG = {
-    "darwin": "~/.kiro/settings/mcp.json",
-    "linux": "~/.kiro/settings/mcp.json",
-    "win32": "%USERPROFILE%\\.kiro\\settings\\mcp.json",
-}
-# Per-client config file: the token mint's table, so its `clients` and `loom install`
-# name the same files, plus the `kiro` row, which only `loom install` has.
-_INSTALL_CLIENTS: dict[str, dict[str, str]] = {
-    **CONFIG_PATHS,
-    "claude-code": _CLAUDE_CODE_PROBE,
-    "kiro": _KIRO_CONFIG,
-}
-
-# The one install question, `record_sessions`: the Claude Code plugin's option shows the
-# same words (`test_cli_install.py` holds them equal).
-RECORD_SESSIONS_COPY = (
-    "Off: Loom still keeps the prompts and replies it learns memories from (secrets removed, "
-    "no tool output), and you and your agent can search them by words. On: Loom also keeps "
-    "every turn as it happens, with titles, on the Conversations page, searchable by meaning. "
-    "Applies only to a namespace that is yours alone; a shared namespace's recording is its "
-    "admin's switch. Turn it off any time on the Conversations page, or ask your agent to "
-    "stop recording."
-)
-
-
-def _resolve_install_path(client: str) -> Path:
-    """Map (client, current OS) → expanded config file path."""
-    if client == "opencode":
-        return _opencode_config_path()
-    spec = _INSTALL_CLIENTS[client]
-    osname = sys.platform
-    # Unknown platforms fall back to the linux convention.
-    key = "darwin" if osname == "darwin" else "win32" if osname == "win32" else "linux"
-    raw = spec[key]
-    # Expand both ~ (home) and %ENV% (Windows) forms regardless of host OS.
-    raw = os.path.expanduser(raw)
-    raw = os.path.expandvars(raw)
-    return Path(raw)
-
-
-# The files OpenCode's `mcp add --global` looks for in its config directory, in its
-# order; with none there it creates the first.
-_OPENCODE_CONFIG_NAMES = (
-    "opencode.json",
-    "opencode.jsonc",
-    os.path.join(".opencode", "opencode.json"),
-    os.path.join(".opencode", "opencode.jsonc"),
-)
-
-
-def _opencode_config_path() -> Path:
-    """OpenCode's global config file: in $OPENCODE_CONFIG_DIR, else
-    $XDG_CONFIG_HOME/opencode, else ~/.config/opencode (Windows too), the first of
-    `_OPENCODE_CONFIG_NAMES` that exists, or opencode.json when none does."""
-    directory = os.environ.get("OPENCODE_CONFIG_DIR") or os.path.join(
-        os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config"),
-        "opencode",
-    )
-    for name in _OPENCODE_CONFIG_NAMES:
-        candidate = Path(directory) / name
-        if candidate.is_file():
-            return candidate
-    return Path(directory) / _OPENCODE_CONFIG_NAMES[0]
+# The coding agents, which mount the `coding` toolset: the token mint's, and Copilot CLI.
+_CODING_INSTALL_CLIENTS = CODING_CLIENTS | {"copilot"}
 
 
 def _detect_installed_clients() -> list[str]:
@@ -112,14 +51,14 @@ def _detect_installed_clients() -> list[str]:
     user actually has, in one pass, instead of one-at-a-time. Conservative — a
     missing dir just means "skip", never an error."""
     found: list[str] = []
-    for client in _INSTALL_CLIENTS:
+    for client in INSTALL_CLIENTS:
         try:
             if client == "gemini":
                 # Google Antigravity also creates ~/.gemini/, so the directory alone does
                 # not mean Gemini CLI is installed: ask for its settings file or its binary.
-                if _resolve_install_path(client).exists() or shutil.which("gemini"):
+                if resolve_install_path(client).exists() or shutil.which("gemini"):
                     found.append(client)
-            elif _resolve_install_path(client).parent.exists():
+            elif resolve_install_path(client).parent.exists():
                 found.append(client)
         except Exception:  # noqa: BLE001 — detection must never crash install
             continue
@@ -380,93 +319,42 @@ def _install_codex_mcp(*, server_url: str, name: str, dry_run: bool, toolset: st
     return ok
 
 
-def _codex_record_sessions(
-    flag: bool | None, *, dry_run: bool, stored: object = None
-) -> bool | None:
-    """Codex's `record_sessions` answer: the flag, else the person's answer on a terminal;
-    None (nothing written) with neither, or when ~/.loom/config.json already holds an
-    answer (`stored`), which a re-run to refresh the token keeps without asking. Codex has
-    no plugin options, so this is where the question is asked, once."""
-    if flag is not None:
-        return flag
-    if isinstance(stored, bool) or dry_run or not sys.stdin.isatty():
-        return None
-    print(
-        f"\nKeep full session transcripts (record_sessions, off by default)\n{RECORD_SESSIONS_COPY}"
-    )
-    try:
-        reply = input("Keep full session transcripts? [y/N] ")
-    except EOFError:
-        return None
-    return reply.strip().lower() in {"y", "yes"}
-
-
 def _install_codex_capture(
-    server_url: str, token: str, *, dry_run: bool, record_sessions: bool | None = None
+    server_url: str, token: str, *, dry_run: bool, record_sessions: RecordSessions
 ) -> bool:
-    """The Codex capture plugin (hooks + skills) reads its server URL and token
-    from ~/.loom/config.json — the one file the hooks of both coding-agent
-    plugins fall back to when LOOM_BASE_URL / LOOM_API_KEY are not exported. Write
-    url + token there (0600, merging what exists), and `record_sessions` when the flag
-    or the person answered it (`_codex_record_sessions`), and print the two plugin
-    commands; this CLI cannot run `codex plugin add` itself."""
-    import json as _json
-
-    path = Path(os.path.expanduser("~/.loom/config.json"))
-    existing: dict[str, Any] = {}
-    if path.exists():
-        try:
-            with path.open("r", encoding="utf-8") as f:
-                existing = _json.load(f)
-            if not isinstance(existing, dict):
-                print(
-                    f"ERROR (codex capture): {path} top level is not a JSON object; "
-                    "skipping the plugin config.",
-                    file=sys.stderr,
-                )
-                return False
-        except _json.JSONDecodeError as e:
-            print(
-                f"ERROR (codex capture): {path} is not valid JSON ({e}); "
-                "skipping the plugin config.",
-                file=sys.stderr,
-            )
-            return False
-    existing["url"] = server_url.rstrip("/")
-    existing["token"] = token
-    changes: dict[str, Any] = {"url": existing["url"], "token": "<token>"}
-    answer = _codex_record_sessions(
-        record_sessions, dry_run=dry_run, stored=existing.get("record_sessions")
-    )
-    if answer is not None:
-        existing["record_sessions"] = changes["record_sessions"] = answer
-    rendered = _json.dumps(existing, indent=2) + "\n"
-    if dry_run:
-        _print_dry_run(path, changes)
-    else:
-        write_private(path, rendered)
-        try:
-            os.chmod(path, 0o600)
-        except OSError:
-            pass
-        print(f"✓ codex capture: wrote {' + '.join(changes)} → {path} (0600)")
+    """The Codex capture plugin (hooks + skills) reads its server URL and token from
+    ~/.loom/config.json (`write_loom_config`), with `record_sessions` when the flag or the
+    person answered it; then print the two plugin commands, since this CLI cannot run
+    `codex plugin add` itself. False, after its ERROR line, when config.json cannot be read
+    as a JSON object."""
+    if not write_loom_config(
+        server_url, token, label="codex capture", dry_run=dry_run, record_sessions=record_sessions
+    ):
+        return False
     print("  then install the capture plugin (hooks + skills):")
     print("    codex plugin marketplace add ClickHouse/loom")
     print("    codex plugin add loom@loom")
     return True
 
 
-def _print_dry_run(path: Path, changes: dict[str, Any]) -> None:
-    """The preview of a config write: the keys this command sets, the token
-    shown as `<token>`, never the whole merged file — it holds this token and
-    whatever other credentials the file already carries (other servers'
-    headers, provider keys in an `env` block), and this lands in terminals and
-    logs."""
-    import json as _json
-
-    print(f"would write to: {path}")
-    print(_json.dumps(changes, indent=2))
-    print("  (every other key in the file is kept as it is)")
+def _install_entry(client: str, url: str, token: str) -> dict[str, Any]:
+    """The MCP entry `loom install` writes for `client`: the token mint's, Copilot CLI's
+    own, and, for a client whose code hook it installs, an `X-Loom-Client` header naming
+    the client, so the server attributes the client's MCP calls. No other writer adds
+    that header, so `--remove` takes out only an entry that carries it."""
+    if client == "copilot":
+        entry: dict[str, Any] = {
+            "type": "http",
+            "url": url,
+            "headers": {"Authorization": f"Bearer {token}"},
+            "tools": ["*"],
+        }
+    else:
+        entry = mcp_entry(client, url, token)
+    if client in HOOK_INSTALL_CLIENTS:
+        headers = cast(dict[str, str], entry["headers"])
+        entry["headers"] = {**headers, "X-Loom-Client": client}
+    return entry
 
 
 def _print_jsonc_manual(
@@ -480,7 +368,7 @@ def _print_jsonc_manual(
     """The file stays as it was. The entry is what the user pastes by hand."""
     import json as _json
 
-    preview = mcp_entry(client, str(entry["url"]), "<token>")
+    preview = _install_entry(client, str(entry["url"]), "<token>")
     rendered = _json.dumps({name: preview}, indent=2)
     print(
         f"ERROR ({client}): {path} could not be merged ({reason}). The file was not changed.\n"
@@ -504,7 +392,7 @@ def _install_jsonc(
     commas stay."""
     import json as _json
 
-    preview = mcp_entry(client, str(entry["url"]), "<token>") if dry_run else entry
+    preview = _install_entry(client, str(entry["url"]), "<token>") if dry_run else entry
     changes: dict[str, Any] = {name: preview}
     for key in reversed(sections):
         changes = {key: changes}
@@ -512,7 +400,7 @@ def _install_jsonc(
     if not cfg_path.exists():
         rendered = _json.dumps(changes, indent=2) + "\n"
         if dry_run:
-            _print_dry_run(cfg_path, changes)
+            print_dry_run(cfg_path, changes)
             return True
         write_private(cfg_path, rendered, newline="")
         print(f"✓ {client}: wrote {name} → {cfg_path}")
@@ -529,7 +417,7 @@ def _install_jsonc(
         return False
     if dry_run:
         if changed:
-            _print_dry_run(cfg_path, changes)
+            print_dry_run(cfg_path, changes)
         else:
             print(f"unchanged: {cfg_path}")
         return True
@@ -539,25 +427,6 @@ def _install_jsonc(
     write_private(cfg_path, rendered, newline="")
     print(f"✓ {client}: wrote {name} → {cfg_path}")
     return True
-
-
-def _has_json_comments(text: str) -> bool:
-    """True when `text` holds a `//` or `/* */` comment outside a string: JSON with
-    comments, which some clients (Gemini CLI) read and `json` refuses."""
-    in_string = escaped = False
-    for i, ch in enumerate(text):
-        if in_string:
-            if escaped:
-                escaped = False
-            elif ch == "\\":
-                escaped = True
-            elif ch == '"':
-                in_string = False
-        elif ch == '"':
-            in_string = True
-        elif ch == "/" and text[i + 1 : i + 2] in ("/", "*"):
-            return True
-    return False
 
 
 def _install_one(
@@ -578,7 +447,7 @@ def _install_one(
     import json as _json
 
     # Coding agents default to the coding toolset, as the dashboard and the token setup give it.
-    toolset = toolset or (CODING_TOOLSET if client in CODING_CLIENTS else "")
+    toolset = toolset or (CODING_TOOLSET if client in _CODING_INSTALL_CLIENTS else "")
     if client == "claude-code":
         return _install_claude_code_mcp(
             server_url=server_url,
@@ -592,9 +461,9 @@ def _install_one(
             server_url=server_url, name=name, dry_run=dry_run, toolset=toolset
         )
     section = config_key(client)
-    cfg_path = _resolve_install_path(client)
+    cfg_path = resolve_install_path(client)
     mcp_url = _install_mcp_url(server_url, toolset)
-    entry = mcp_entry(client, mcp_url, token)
+    entry = _install_entry(client, mcp_url, token)
     if client in ("zed", "opencode"):
         return _install_jsonc(
             client, cfg_path, config_path_keys(client), name, entry, dry_run=dry_run
@@ -613,7 +482,7 @@ def _install_one(
                 )
                 return False
         except _json.JSONDecodeError as e:
-            if _has_json_comments(text):
+            if has_json_comments(text):
                 # Rewriting would drop the comments, so write nothing and hand the entry over.
                 print(
                     f"ERROR ({client}): {cfg_path} holds comments, which `loom install` "
@@ -621,7 +490,7 @@ def _install_one(
                     f"under {section!r} yourself (replace <token> with your Loom token):",
                     file=sys.stderr,
                 )
-                snippet = _json.dumps({name: mcp_entry(client, mcp_url, "<token>")}, indent=2)
+                snippet = _json.dumps({name: _install_entry(client, mcp_url, "<token>")}, indent=2)
                 print(snippet, file=sys.stderr)
                 return False
             print(
@@ -639,7 +508,7 @@ def _install_one(
     rendered = _json.dumps(existing, indent=2) + "\n"
 
     if dry_run:
-        _print_dry_run(cfg_path, {section: {name: mcp_entry(client, mcp_url, "<token>")}})
+        print_dry_run(cfg_path, {section: {name: _install_entry(client, mcp_url, "<token>")}})
         return True
 
     write_private(cfg_path, rendered)
@@ -704,7 +573,7 @@ def _install_claude_code_capture(
     rendered = _json.dumps(existing, indent=2) + "\n"
 
     if dry_run:
-        _print_dry_run(path, {"env": shown})
+        print_dry_run(path, {"env": shown})
     else:
         write_private(path, rendered)
         print(f"✓ claude-code capture: wrote {' + '.join(shown)} → {path} (env)")
@@ -718,10 +587,22 @@ def _install_claude_code_capture(
 
 _INSTALL_HELP = (
     "Wire Loom into a local AI client's config. Writes the MCP server block "
-    "into Claude Desktop / Cursor / VS Code's config file, atomically, merging "
-    "with anything already there; for Claude Code it runs (or prints) "
-    "`claude mcp add` and for Codex `codex mcp add`. Restart the client afterwards."
+    "into the client's config file (Claude Desktop, Cursor (Grok Build), VS Code, Gemini CLI, "
+    "GitHub Copilot CLI, OpenCode and others), atomically, merging with anything already "
+    "there; for Claude Code it runs (or prints) `claude mcp add` and for Codex `codex mcp "
+    "add`. For GitHub Copilot CLI, Gemini CLI and OpenCode it also installs the code hook "
+    "(macOS and Linux; Node 18 or newer for GitHub Copilot CLI and Gemini CLI), which answers "
+    "whole-file reads and one-file symbol searches from the code index; for Cursor (Grok "
+    "Build) it installs none until a recorded session confirms the output the hook prints for "
+    "a call it lets run. `--remove` takes out what it added. Restart the client afterwards."
 )
+
+# How to remove Loom from a client `loom install --remove` does not cover.
+_REMOVE_BY_HAND = {
+    "claude-code": "claude plugin uninstall clickhouse-loom@loom (the MCP entry: claude mcp "
+    "remove {name} -s user)",
+    "codex": "codex plugin remove loom@loom (the MCP entry: codex mcp remove {name})",
+}
 
 
 def _add_install_flags(p_install: argparse.ArgumentParser) -> None:
@@ -731,9 +612,27 @@ def _add_install_flags(p_install: argparse.ArgumentParser) -> None:
         "--client",
         nargs="+",
         default=None,
-        choices=list(_INSTALL_CLIENTS),
-        help="Which client(s) to wire. Omit to auto-detect and wire every "
-        "supported client found on this machine.",
+        choices=list(INSTALL_CLIENTS),
+        help="Which client(s) to wire (cursor is Cursor (Grok Build)). Omit to auto-detect "
+        "and wire every supported client found on this machine.",
+    )
+    p_install.add_argument(
+        "--hook",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="The code hook of copilot, gemini and opencode; cursor gets none until a "
+        "recorded session confirms the output the hook prints for a call it lets run, so "
+        "--hook --client cursor exits 2. A client named with "
+        "--client gets it unless --no-hook; auto-detect asks on a terminal, and --hook "
+        "installs it for every detected client without asking.",
+    )
+    p_install.add_argument(
+        "--remove",
+        action="store_true",
+        help="Remove what `loom install --client <client>` added for cursor, copilot, gemini "
+        "or opencode: the code hook entries, the MCP entry it wrote, the Cursor capture "
+        "wrapper, and the code hook bundles no client uses. ~/.loom/config.json and "
+        "~/.loom/token stay.",
     )
     p_install.add_argument(
         "--server-url",
@@ -760,7 +659,7 @@ def _add_install_flags(p_install: argparse.ArgumentParser) -> None:
         type=_toolset_arg,
         help=(
             "MCP toolset the client lists, as `?toolset=` on the URL; when omitted, "
-            f"`{CODING_TOOLSET}` for {', '.join(sorted(CODING_CLIENTS))}, else the "
+            f"`{CODING_TOOLSET}` for {', '.join(sorted(_CODING_INSTALL_CLIENTS))}, else the "
             "server default (LOOM_MCP_TOOLSET)."
         ),
     )
@@ -781,8 +680,10 @@ def _add_install_flags(p_install: argparse.ArgumentParser) -> None:
         default=None,
         help="Keep full session transcripts in a namespace that is yours alone "
         "(record_sessions). claude-code: set in the plugin's option and its settings env; "
-        "codex: set in ~/.loom/config.json. Unset, Codex asks on a terminal and Claude "
-        "Code asks at `claude plugin install`.",
+        "codex: set in ~/.loom/config.json; cursor, named with --client and without "
+        "--no-hook: installs the transcript capture hook. "
+        "Unset, Codex and Cursor ask on a terminal and Claude Code asks at `claude plugin "
+        "install`.",
     )
 
 
@@ -791,6 +692,8 @@ def _cmd_install(args: argparse.Namespace) -> int:
     --client, auto-detects every supported editor present and wires them in a
     single pass; a per-client failure is reported and does not abort the rest.
     """
+    if getattr(args, "remove", False):
+        return _cmd_remove(args)
     if agent_mode():
         # Any token installed here would become the hooks' LOOM_API_KEY and stand
         # in for the agent's own; its exchanged token lives minutes.
@@ -800,6 +703,16 @@ def _cmd_install(args: argparse.Namespace) -> int:
             "a person's token, unset LOOM_CLIENT_ID first.",
             file=sys.stderr,
         )
+        return 2
+    hook = getattr(args, "hook", None)
+    waiting = [
+        c
+        for c in args.client or ()
+        if c in HOOK_INSTALL_CLIENTS and not HOOK_CLIENTS[c].allow_verified
+    ]
+    if hook and waiting:
+        for client in waiting:
+            print(f"ERROR: {install_hooks.not_verified_line(client)}", file=sys.stderr)
         return 2
     token, _ = resolve_token(args.token)
     if not token:
@@ -815,7 +728,7 @@ def _cmd_install(args: argparse.Namespace) -> int:
     if not clients:
         print(
             "No supported AI clients detected (looked for: "
-            + ", ".join(_INSTALL_CLIENTS)
+            + ", ".join(INSTALL_CLIENTS)
             + "). Pass --client <name> to wire one explicitly.",
             file=sys.stderr,
         )
@@ -823,7 +736,7 @@ def _cmd_install(args: argparse.Namespace) -> int:
     if not args.client:
         print("Auto-detected client(s): " + ", ".join(clients))
 
-    failed = [
+    mcp_failed = {
         c
         for c in clients
         if not _install_one(
@@ -835,7 +748,7 @@ def _cmd_install(args: argparse.Namespace) -> int:
             toolset=args.toolset,
             force=bool(getattr(args, "force", False)),
         )
-    ]
+    }
     # Claude Code also has a capture *plugin* (conversation hooks); wire its env
     # (LOOM_BASE_URL + LOOM_API_KEY) so background recording works, not just the tools.
     record_sessions = getattr(args, "record_sessions", None)
@@ -843,17 +756,97 @@ def _cmd_install(args: argparse.Namespace) -> int:
         _install_claude_code_capture(
             args.server_url, token, dry_run=args.dry_run, record_sessions=record_sessions
         )
-    # Codex's capture plugin reads ~/.loom/config.json.
-    if "codex" in clients:
-        _install_codex_capture(
-            args.server_url, token, dry_run=args.dry_run, record_sessions=record_sessions
-        )
-    if not args.dry_run and len(failed) < len(clients):
-        print(f"\nRestart the affected client(s) to load Loom (server: {args.server_url}/mcp).")
-    if failed:
+    chosen = install_hooks.chosen_clients(
+        clients, named=bool(args.client), hook=hook, dry_run=args.dry_run
+    )
+    # Cursor's capture is an entry in its hooks.json, which only a run that installs its
+    # hook writes or removes; on Windows neither installs.
+    if (
+        record_sessions is not None
+        and "cursor" in clients
+        and "cursor" not in chosen
+        and sys.platform != "win32"
+        and record_sessions != install_hooks.cursor_capture_installed()
+    ):
         print(
-            f"\n{len(failed)} of {len(clients)} client(s) failed: " + ", ".join(failed),
+            "cursor: transcript capture installs with "
+            "loom install --client cursor --record-sessions"
+            if record_sessions
+            else "cursor: transcript capture stays on; "
+            "loom install --client cursor --no-record-sessions takes it out"
+        )
+    # Codex's capture, and Cursor's when its hooks are installed, take one answer a run.
+    sessions = RecordSessions(record_sessions, [c for c in clients if c != "cursor" or c in chosen])
+    # Codex's capture plugin reads ~/.loom/config.json, as the code hook does: a run writes
+    # the file once.
+    config = (
+        _install_codex_capture(
+            args.server_url, token, dry_run=args.dry_run, record_sessions=sessions
+        )
+        if "codex" in clients
+        else None
+    )
+    hook_failed = set(
+        install_hooks.install_hooks(
+            clients,
+            chosen,
+            server_url=args.server_url,
+            token=token,
+            dry_run=args.dry_run,
+            record_sessions=sessions,
+            config=config,
+        )
+    )
+    return _install_summary(
+        clients, mcp_failed, hook_failed, server_url=args.server_url, dry_run=args.dry_run
+    )
+
+
+def _install_summary(
+    clients: list[str],
+    mcp_failed: set[str],
+    hook_failed: set[str],
+    *,
+    server_url: str,
+    dry_run: bool,
+) -> int:
+    """The closing lines: the restart reminder when a client's MCP entry was written, even
+    with its code hook failed, and `installed: …; failed: …` with exit 1 when a client's
+    MCP entry or code hook failed."""
+    if not dry_run and len(mcp_failed) < len(clients):
+        print(f"\nRestart the affected client(s) to load Loom (server: {server_url}/mcp).")
+    failed = mcp_failed | hook_failed
+    if not failed:
+        return 0
+    installed = [c for c in clients if c not in failed]
+    print(
+        f"\ninstalled: {', '.join(installed) or 'none'}; "
+        f"failed: {', '.join(c for c in clients if c in failed)}",
+        file=sys.stderr,
+    )
+    return 1
+
+
+def _cmd_remove(args: argparse.Namespace) -> int:
+    """`loom install --remove --client <client>…`: only for the clients whose code hook
+    `loom install` installs; every other client is removed with its own command."""
+    if not args.client:
+        print(
+            "ERROR: --remove needs --client with one or more of: "
+            + ", ".join(HOOK_INSTALL_CLIENTS),
             file=sys.stderr,
         )
-        return 1
-    return 0
+        return 2
+    others = [c for c in args.client if c not in HOOK_INSTALL_CLIENTS]
+    for client in others:
+        how = _REMOVE_BY_HAND.get(client, "").format(name=args.name) or (
+            f"delete '{args.name}' from {resolve_install_path(client)} by hand"
+        )
+        print(
+            f"ERROR: {client}: `loom install --remove` removes only what it installs for "
+            f"{', '.join(HOOK_INSTALL_CLIENTS)}; remove Loom from {client} with: {how}",
+            file=sys.stderr,
+        )
+    if others:
+        return 2
+    return install_hooks.remove_hooks(args.client, name=args.name, dry_run=args.dry_run)

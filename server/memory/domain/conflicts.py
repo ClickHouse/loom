@@ -85,6 +85,10 @@ class ConflictResult:
     # The conflict resolver owes this write a judgement: a `conflict`, or a `clear`
     # with a peer between the resolver floor and the conflict threshold.
     review: bool = False
+    # The memory ids of the rows of the write's scope the verdict was reached on: a
+    # batch's commit sends a gap that changed one back to its verdicts
+    # (`pg_admission.batch_gap_check`).
+    read_ids: frozenset[str] = frozenset()
 
 
 # The namespace conflict policy under which the gate never reaches a verdict against a

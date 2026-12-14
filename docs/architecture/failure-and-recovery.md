@@ -101,12 +101,12 @@ started with `background.detached_task` belongs to no request and carries none.
 Cross-table writes are not transactional. The fact and its vector land together; derived
 data catches up:
 
-| Derived data                              | Catches up                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| ----------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| BM25 statistics                           | Refreshable views every minute; search reads a live tail, so ranking stays exact (`LOOM_MEMORY_SEARCH_BM25_LIVE_TAIL`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
-| Usage counters, reinforcement             | One `usage_fold` pass (every 300 s).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| Entity-graph projection                   | Shortly after the response. A `facts.traverse` of the same namespace that starts after the response waits for it (at most 3 s) on every process of the deployment: each projection in flight is recorded in `loom.graph_projections` (Keeper keys where the server has a Keeper), and under the Postgres authority in `loom.graph_inflight` beside it, and its end records the namespace's graph write before clearing it, each store on its own clock. A process that dies mid-projection leaves its record for at most 15 s: each process waits it out once (3 s), and until the record goes stale, walks of that namespace there are read fresh, never served from or kept in the memo. Past 32 projections of one namespace at once, the extra ones are not waited on through the KeeperMap; each counts as a graph write before its `memory.set` answers and again at its end. |
-| Single-valued relation after a retirement | Shortly after the response. A delete or a rejection ends none of the row's facts; a task of the process that wrote the row to ClickHouse then states again the newest value a live row still holds for each single-valued relation the row links. A write that makes a row `high` through `memory.set`, `memory.update`, `memory.bulk_set` or the sensitivity sweep ends the facts no other live row holds and keeps one value current itself. The task has no record. A process that dies between the tombstone and the task leaves the relation empty: no read serves the retired value, and none serves the older one, until the next write that touches the relation (a retirement of a row that links a value of it, a revision that drops a value of it, or a new value).                                                                                                     |
+| Derived data                              | Catches up                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| ----------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| BM25 statistics                           | Refreshable views every minute; search reads a live tail, so ranking stays exact (`LOOM_MEMORY_SEARCH_BM25_LIVE_TAIL`).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
+| Usage counters, reinforcement             | One `usage_fold` pass (every 300 s).                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| Entity-graph projection                   | Shortly after the response. A `facts.traverse` of the same namespace that starts after the response waits for it (at most 3 s) on every process of the deployment: each projection in flight is recorded in `loom.graph_projections` (Keeper keys where the server has a Keeper), or under the Postgres authority in `loom.graph_inflight` instead, and its end records the namespace's graph write before clearing it, on that store's clock. A process that dies mid-projection leaves its record for at most 15 s: each process waits it out once (3 s), and until the record goes stale, walks of that namespace there are read fresh, never served from or kept in the memo. Past 32 projections of one namespace at once in the KeeperMap, the extra ones are not waited on; each counts as a graph write before its `memory.set` answers and again at its end. |
+| Single-valued relation after a retirement | Shortly after the response. A delete or a rejection ends none of the row's facts; a task of the process that wrote the row to ClickHouse then states again the newest value a live row still holds for each single-valued relation the row links. A write that makes a row `high` through `memory.set`, `memory.update`, `memory.bulk_set` or the sensitivity sweep ends the facts no other live row holds and keeps one value current itself. The task has no record. A process that dies between the tombstone and the task leaves the relation empty: no read serves the retired value, and none serves the older one, until the next write that touches the relation (a retirement of a row that links a value of it, a revision that drops a value of it, or a new value).                                                                                       |
 
 A graph read serves a fact only while a live row links it at the value the row holds
 now ([what a graph read serves](../features/entity-graph.md#what-a-graph-read-serves)),
@@ -332,10 +332,10 @@ replicas; past one ClickHouse service and one worker supervisor its next step is
 to the Postgres authority, which lands with `loom authority migrate --apply`, not available
 in this build ([authority migration](authority-migration.md#status)). Under the Postgres
 authority with a router, a deployment also grows by cells: each cell is a whole deployment
-with its own Postgres and ClickHouse, and a later cell places its own configured, JIT and
-end-user orgs ([cells](cells.md#a-later-cells-attach)). Created orgs go to the open cell
-with the most room among the first cell and the later cells that, like it, sign in with
-passwords, and stay on the first cell when it signs in through an IdP
+with its own Postgres and ClickHouse, and a later cell places its own configured and JIT
+orgs ([cells](cells.md#a-later-cells-attach)). Created orgs go to the open cell with the
+most room among the first cell and the later cells that, like it, sign in with passwords,
+and stay on the first cell when it signs in through an IdP
 ([where new orgs go](cells.md#where-new-orgs-go)).
 
 ### Web tier
@@ -694,9 +694,8 @@ the vector scans every other org waits on. Three bounds keep that cost per tenan
   counts the most the fact leg's scan of the namespace reads: every row of
   `memory_embeddings`, both scopes, tombstones, unmerged versions and another model's rows
   included. Chunk vectors, which the chunk leg scans beside it, are not counted. A delete
-  keeps its tombstone row, so it does not shrink the count; an org admin's `erasure.request`
-  over a `namespace_list` with `purge: true` removes every row of the namespaces it names,
-  for ones being retired (one namespace's erasure only tombstones). It is a flag, not a
+  keeps its tombstone row, so it does not shrink the count; an `erasure.request` of the
+  namespace removes every row of it, for one being retired. It is a flag, not a
   bound: the write is stored, and one that stores nothing (a merge) is not flagged. The
   write never waits for the count: each process counts in the background and judges a write
   by its last count, so a write before the namespace's first count in the process, or after
@@ -713,8 +712,8 @@ the vector scans every other org waits on. Three bounds keep that cost per tenan
   only writer, or `session_ids: ["-"]` over rows written with no session, scans as much as
   the refused search. It is judged on the flag's count, so a process's first such search,
   or one after a failed count, serves. Deletes keep tombstone rows and do not bring a
-  namespace back under the line; an org admin's `erasure.request` over a `namespace_list`
-  with `purge: true` does, and a narrowed read serves either way. A search with
+  namespace back under the line; an erasure of the namespace does, and a narrowed read
+  serves either way. A search with
   `namespace_scope: taken_up` that reads its namespaces whole does not read a taken-up
   namespace past the ceiling, on the same count, and names it in `namespaces_skipped`. Ops that search inside,
   such as `memory.ask` and `context.pack`, are not refused. The dashboard's header search
@@ -794,15 +793,16 @@ a cut-off restore, which no signature ties to a writer).
 
 It reads the ledger before writing the row and again after: when the second read finds an
 erasure, it takes back what it wrote, and it does the same when anything fails once it
-starts writing. Under a purge it deletes its own row, so no copy of the content is left.
-When a merge has folded the delete's row into it, that leaves the source with no row: a
-purge that covers the document would leave none either, and one that only may cover it
-(an unreadable list, or any user's purge for a cut-off restore's leftovers) costs the
-document's retired row, which is the fail-closed choice.
-Otherwise, and when the ledger cannot be read, it writes the row back retired, keeping any
-mark an erasure put on it meanwhile: deleting it could leave the source with no row, since
-a merge may fold the delete's row into it at any moment. When no row of the source is left
-(a purge took them all), it writes nothing back.
+starts writing. When an erasure may cover the document it deletes its own row, as the
+erasure deletes every row it reaches, so no copy of the content is left. When a merge has
+folded the delete's row into it, that leaves the source with no row: an erasure that
+covers the document would leave none either, and one that only may cover it (an unreadable
+list, or any user's erasure for a cut-off restore's leftovers) costs the document's
+retired row, which is the fail-closed choice. Otherwise, and when the ledger cannot be
+read, it writes the row back retired, keeping any mark an erasure put on it meanwhile:
+deleting it could leave the source with no row, since a merge may fold the delete's row
+into it at any moment. When no row of the source is left (an erasure took them all), it
+writes nothing back.
 
 Under the Postgres authority restore writes through the document heads ([storage
 authority](storage-authority.md#knowledge-documents)). It refuses, retryably, while a
@@ -810,9 +810,9 @@ publication of the source may still land in ClickHouse (one owed, or one the del
 worker took over and settled within the insert bound of its lease), since a delete's
 retirement of the chunks could otherwise land after it brought them back. Its write-back
 commits over the version it read, so a text write that took the source meanwhile refuses
-it (409). One that commits and cannot publish is undone and answers 503. A purge undo
-also takes back the restored head and its delivery, and waits out that delivery's lease
-before it deletes the ClickHouse row.
+it (409). One that commits and cannot publish is undone and answers 503. An undo that
+deletes its row also takes back the restored head and its delivery, and waits out that
+delivery's lease before it deletes the ClickHouse row.
 
 Restore writes its own audit row, and waits for it, before its first write. The delete's
 retirement rows are the only other record of when the document was deleted, and the
@@ -837,8 +837,8 @@ What it cannot take back:
 - An erasure that registers and completes between its two ledger reads, followed by a
   failure of the undo (or of the second read and the undo, or the process ending between
   them): the row stays live, and a later call answers `live`.
-- A purge the undo cannot read the ledger for leaves the row retired: the purge's residue
-  census, which counts every row, reports it only if it runs after the undo.
+- An erasure the undo cannot read the ledger for leaves the row retired: the erasure's
+  residue census, which counts every row, reports it only if it runs after the undo.
 - The original sweep deletes an original no live row names once it is old enough, and
   checks only its age at the delete. A sweep pass that read the namespace while the
   document was deleted can delete the original after restore found it, so the restored

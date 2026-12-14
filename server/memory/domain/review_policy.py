@@ -271,7 +271,6 @@ ROUTES: tuple[Route, ...] = (
             "memory.import_curated",
             "memory.pin",
             "memory.set",
-            "memory.user_corrections.accept",
             "procedure.add",
             "procedure.evolve",
             "procedure.fork",
@@ -283,6 +282,14 @@ ROUTES: tuple[Route, ...] = (
         ),
         "writes through memory.set: a new key is stored as a proposal, and a key that "
         "holds a fact answers 409 KEY_HOLDS_FACT",
+    ),
+    Route(
+        PROPOSAL,
+        ("memory.user_corrections.accept",),
+        "writes through memory.set or memory.pin and answers 200: a new key is stored as a "
+        "proposal and answered `proposed`, a team key that holds other text answers "
+        "`reason: team_key_held`, and a refused write, 409 KEY_HOLDS_FACT included, "
+        "answers its code in `reason` and leaves the offer open",
     ),
     Route(
         PER_ENTRY,
@@ -444,9 +451,11 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "ops.health",
             "ops.projection_failures.list",
             "org.get",
+            "org.issuers.get",
             "org.list",
             "org.model_calls",
             "org.retention",
+            "org.sso.get",
             "webhook.deliveries",
             "webhook.list",
         ),
@@ -599,8 +608,12 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "ops.projection_failures.retry",
             "org.create",
             "org.delete",
+            "org.issuers.delete",
+            "org.issuers.set",
             "org.set_model_calls",
             "org.set_retention",
+            "org.sso.delete",
+            "org.sso.set",
             "org.update",
             "policy.delete",
             "policy.set",

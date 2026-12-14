@@ -7,6 +7,7 @@ erasure keeps what was written since its census."""
 
 from __future__ import annotations
 
+import dataclasses
 import hashlib
 import json
 from collections.abc import Sequence
@@ -22,10 +23,10 @@ from server.code.domain.anchor_globs import buckets, compile_glob, matches
 from server.code.domain.index import repo_documents
 from server.code.store.index import CodeRepo
 from server.erasure.store import steps_living_documents as living_steps
-from server.knowledge.app import anchoring
+from server.knowledge.app import anchor_reconcile, anchoring
 from server.knowledge.domain import anchor_grammar
-from server.knowledge.domain.anchor_grammar import AnchorRules, AnchorWarning
-from server.knowledge.domain.anchor_plan import plan
+from server.knowledge.domain.anchor_grammar import AnchorRules, AnchorWarning, RepoAnchorOptions
+from server.knowledge.domain.anchor_plan import plan, to_resolve
 from server.knowledge.domain.anchor_rows import AnchorRow, anchor_row, version_ns
 from server.knowledge.domain.frontmatter import read_frontmatter
 from server.knowledge.store import document_anchors, document_parses
@@ -87,7 +88,12 @@ class _TypedCH(KeptCH):
 
 @pytest.fixture
 def ch(tmp_path: Path) -> KeptCH:
-    return _TypedCH(tmp_path, ddl("document_parses"), ddl("document_anchors"), ddl("code_files"))
+    return _TypedCH(
+        tmp_path,
+        *(ddl(t) for t in ("document_parses", "document_anchors", "code_files")),
+        *(ddl(t) for t in ("document_open_marks", "document_marks", "document_mark_events")),
+        *(ddl(t) for t in ("code_index_state", "document_rules")),
+    )
 
 
 def _record(source_uri: str = "doc://guide.md", user_id: str = "ada") -> ParseRow:
@@ -112,6 +118,9 @@ def _record(source_uri: str = "doc://guide.md", user_id: str = "ada") -> ParseRo
         tags=[],
         trunk_repo="0123456789",
         frontmatter_repo_id="",
+        repo_path="",
+        rules=AnchorRules(),
+        document_flag_off=False,
         previous_sections=[],
     )
     warnings = [
@@ -120,11 +129,12 @@ def _record(source_uri: str = "doc://guide.md", user_id: str = "ada") -> ParseRo
     return anchoring.record_of(
         doc,
         parsed,
-        AnchorRules(frozenset({"0123456789"})),
+        AnchorRules(repos={"0123456789": RepoAnchorOptions()}),
         warnings,
         writer=doc.actor,
         at=AT,
         rec=None,
+        auto_anchors=True,
     )
 
 
@@ -250,15 +260,31 @@ async def test_the_read_bound_drops_tombstones_before_live_rows(
     assert [r["anchor_key"] for r in rows if r["tombstoned_at"] is None] == ["live"]
 
 
-async def test_warning_counts_are_of_live_records(ch: KeptCH) -> None:
+async def test_page_warning_counts_are_of_live_records(ch: KeptCH) -> None:
+    """Fails when a tombstoned record counts, a page that does not read the counts gets
+    any, or a bound among the warnings is not handed over with the record's scope."""
+    bound = AnchorWarning("limit_exceeded", "", "automatic", "Billing", "automatic:16/17")
+    live = _record()
+    live["anchor_warnings"] = json.dumps([*json.loads(live["anchor_warnings"]), bound.as_json()])
     gone = {**_record("doc://gone.md"), "tombstoned_at": AT, "version": 10**18}
-    await document_parses.insert([_record(), gone], ch=ch)  # type: ignore[arg-type,list-item]
-    counts = await document_parses.warning_counts(
-        "acme",
-        [("docs", "doc://guide.md"), ("docs", "doc://gone.md")],
-        ch=ch,  # type: ignore[arg-type]
-    )
-    assert counts == {("docs", "doc://guide.md"): 1}
+    await document_parses.insert([live, gone], ch=ch)  # type: ignore[arg-type,list-item]
+    heads = {
+        ("docs", uri): (live["content_sha256"], 7) for uri in ("doc://guide.md", "doc://gone.md")
+    }
+    key = ("docs", "doc://guide.md")
+    for warnings, counts in ((True, {key: 2}), (False, {})):
+        page = await document_parses.page_parses(
+            "acme",
+            heads,
+            warnings=warnings,
+            ch=ch,  # type: ignore[arg-type]
+        )
+        assert page.anchor_warnings == counts
+        assert page.properties == {key: live["properties"]}
+        held = {
+            k: ([json.loads(w) for w in b.warnings], b.repo_ids) for k, b in page.bounds.items()
+        }
+        assert held == ({key: ([bound.as_json()], live["repo_ids"])} if warnings else {})
 
 
 async def test_glob_hits_match_each_glob_against_the_paths_under_its_prefix(ch: KeptCH) -> None:
@@ -309,9 +335,16 @@ async def _glob_rows(globs: Sequence[str]) -> list[AnchorRow]:
         tags=[],
         trunk_repo=BILLING.repo_id,
         frontmatter_repo_id="",
+        repo_path="",
+        rules=AnchorRules(),
+        document_flag_off=False,
         previous_sections=[],
     )
     target = AnchorTarget(BILLING, "", "", repo_documents.Options())
+    inp = anchoring._plan_input(
+        doc, parsed, [], None, AnchorRules(), {}, doc.actor, frozenset(), prior=None
+    )
+    need = to_resolve(inp)
     resolved = await anchoring.resolve_anchors(
         "acme",
         parsed,
@@ -319,9 +352,9 @@ async def _glob_rows(globs: Sequence[str]) -> list[AnchorRow]:
         heads={},
         readable={BILLING.repo_id},
         targets={BILLING.repo_id: target},
+        need=need,
     )
-    inp = anchoring._plan_input(doc, parsed, [], None, AnchorRules(), {}, doc.actor, frozenset())
-    return list(plan(inp, resolved, at=AT).rows)
+    return list(plan(inp, need, resolved.rows, at=AT).rows)
 
 
 async def test_the_globs_a_write_stores_are_found_from_a_path_by_their_buckets(
@@ -467,11 +500,19 @@ async def test_re_verify_keeps_what_a_namespace_wrote_since_the_census(ch: KeptC
     assert parses == [{"source_uri": "doc://since.md"}]
 
 
-async def test_re_verify_keeps_what_was_written_since_a_users_census(ch: KeptCH) -> None:
+async def test_re_verify_keeps_what_was_written_since_a_users_census(
+    ch: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """A user erased by a build that missed these tables: each key holding a version of
     theirs from before the census loses every version from before it, another writer's
     older one included, and keeps what anyone wrote since; a key only someone else wrote
-    stays."""
+    stays. The documents touched are handed to the reconcile to parse again."""
+    focused: list[Any] = []
+
+    async def focus(org: str, *, documents: Any, live_only: bool = False) -> None:
+        focused.append((org, list(documents), live_only))
+
+    monkeypatch.setattr(anchor_reconcile, "focus", focus)
     cut = datetime(2026, 1, 5, 12, 0)
     before = version_ns(cut - timedelta(hours=1))
     after = version_ns(cut + timedelta(hours=1))
@@ -507,3 +548,116 @@ async def test_re_verify_keeps_what_was_written_since_a_users_census(ch: KeptCH)
     ]
     parses = await ch.query_all("SELECT source_uri FROM loom.document_parses")
     assert parses == [{"source_uri": "doc://since.md"}]
+    assert focused == [("acme", [("docs", "doc://erased.md"), ("docs", "doc://guide.md")], True)]
+
+
+async def test_a_users_erasure_blanks_each_of_their_names_in_the_anchor_rules(
+    ch: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Each rewritten column reads the stored row, not a column the same rewrite blanks:
+    the agent and session go with the user's id, the client with the setter's name.
+    Another user's row loses only the user's name as its setter. The setters are stamped
+    as a write stamps them, from a token whose subject keeps its case."""
+    from server.memory.app import provenance
+
+    def stamped(actor: str) -> str:
+        monkeypatch.setattr(provenance, "writer_actor", lambda: actor)
+        return provenance.setter_actor()
+
+    person, account = stamped("human:Alice"), stamped("process:ALICE")
+    rows = [
+        {
+            "org": "acme",
+            "namespace": namespace,
+            "agent": "agent:bot",
+            "user_id": user,
+            "session_id": "s1",
+            "auto_anchors_set_by": account,
+            "auto_anchors_channel": "cli",
+            "updated_by": updated_by,
+            "version": 1,
+        }
+        for namespace, user, updated_by in (("docs", "Alice", person), ("ops", "bob", "human:bob"))
+    ]
+    await ch.insert("loom.document_rules", rows)
+    options = repo_documents.Options(
+        auto_anchors=False, auto_anchors_set_by=person, auto_anchors_channel="cli"
+    )
+    await ch.insert(
+        "loom.code_index_state",
+        [
+            {
+                "org": "acme",
+                "namespace": "acme-billing",
+                "state_key": repo_documents.STATE_KEY,
+                "state_value": "on",
+                "detail": options.detail(),
+                "version": 1,
+            }
+        ],
+    )
+    await living_steps.delete_by_user("acme", ["alice"], ch=ch)  # type: ignore[arg-type]
+    names = "agent, user_id, session_id, auto_anchors_set_by, auto_anchors_channel, updated_by"
+    left = await ch.query_all(
+        f"SELECT namespace, {names} FROM loom.document_rules FINAL ORDER BY namespace"
+    )
+    assert left == [
+        {
+            "namespace": "docs",
+            "agent": "-",
+            "user_id": "-",
+            "session_id": "-",
+            "auto_anchors_set_by": "",
+            "auto_anchors_channel": "",
+            "updated_by": "",
+        },
+        {
+            "namespace": "ops",
+            "agent": "agent:bot",
+            "user_id": "bob",
+            "session_id": "s1",
+            "auto_anchors_set_by": "",
+            "auto_anchors_channel": "",
+            "updated_by": "human:bob",
+        },
+    ]
+    (repo,) = await ch.query_all("SELECT detail FROM loom.code_index_state FINAL")
+    scrubbed = repo_documents.parse(repo["detail"])
+    assert scrubbed == dataclasses.replace(options, auto_anchors_set_by="", auto_anchors_channel="")
+
+
+async def test_a_repositorys_open_marks_are_read_page_after_page(
+    ch: KeptCH, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from server.knowledge.store import document_marks
+
+    monkeypatch.setattr(document_marks, "_REPO_OPEN_PAGE", 2)
+
+    def mark(namespace: str, uri: str, repo_id: str, **fields: Any) -> dict[str, Any]:
+        return {
+            "org": "acme",
+            "namespace": namespace,
+            "source_uri": uri,
+            "section_key": "s1",
+            "cause": "code",
+            "mark_id": "6f1c3a4e-1b2c-4d5e-8f90-123456789abc",
+            "repo_ids": [repo_id],
+            "worst_state": "changed",
+            "opened_at": AT,
+            "changed_at": AT,
+            "version": 1,
+            **fields,
+        }
+
+    await ch.insert(
+        document_marks.OPEN,
+        [
+            mark("docs", "doc://a.md", "r1"),
+            mark("docs", "doc://b.md", "r1"),
+            mark("ops", "doc://c.md", "r1"),
+            mark("ops", "doc://d.md", "r2"),
+            mark("ops", "doc://e.md", "r1", tombstoned_at=AT),
+        ],
+    )
+    pages = [p async for p in document_marks.open_key_pages("acme", "r1", ch=ch)]  # type: ignore[arg-type]
+    assert pages == [[("docs", "doc://a.md"), ("docs", "doc://b.md")], [("ops", "doc://c.md")]]

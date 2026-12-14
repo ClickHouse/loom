@@ -63,12 +63,16 @@ from server.identity.store import grants as grants_repo
 from server.identity.store import namespace_guides
 from server.identity.store import namespaces as namespaces_repo
 from server.identity.store import retention as retention_repo
+from server.knowledge.api.models_anchors import DocumentRulesOut
+from server.knowledge.app import document_rules
 from server.knowledge.app.sources import (
     deactivate_namespace_sources,
     is_personal_namespace,
     sources_lease,
 )
+from server.knowledge.domain.marks import write_channel
 from server.memory.app import namespace_retrieval_defaults as _rd
+from server.memory.app.provenance import setter_actor
 from server.memory.domain import code_change, curator, review_policy
 from server.observability import audit, budget
 from server.observability.budget_shape import note_budget_shape
@@ -738,6 +742,12 @@ async def handle_namespace_register(
             if row["review_policy"] != rule_was
             else ""
         )
+        # resolved first: a repository the caller cannot read refuses the whole call
+        change = await document_rules.rules_change(
+            input.org,
+            document_repo=input.document_repo,
+            document_auto_anchors=input.document_auto_anchors,
+        )
         async with retention_admitted(row, existing, lengthens, ch):
             with identity_write(input.org):
                 # A changed rule is in the table before the call answers: the next
@@ -810,6 +820,21 @@ async def handle_namespace_register(
         visibility=row["visibility"],
         retention_applies_by=await _applies_by(ch, input.org, lowers, lengthens),
         review_policy=review_policy.served(row["review_policy"]),
+        document_rules=await _document_rules_set(input, change),
+    )
+
+
+async def _document_rules_set(
+    input: NamespaceRegisterInput, change: document_rules.RulesChange | None
+) -> DocumentRulesOut | None:
+    """Store the document rules the call names, as the caller, once its namespace is
+    registered; None when it names none."""
+    if change is None:
+        return None
+    note_budget_shape("document_rules")
+    actor = setter_actor()
+    return await document_rules.set_anchor_rules(
+        input.org, input.namespace, change, actor=actor, channel=write_channel(actor)
     )
 
 
@@ -943,10 +968,11 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
         or max(0, settings.retention_conversations_days)
     )
 
-    tag_registry, guides, ownership = await asyncio.gather(
+    tag_registry, guides, ownership, rules = await asyncio.gather(
         list_type_configs(input.org, input.namespace),
         namespace_guides.summaries(input.org, [input.namespace]),
         _ownership(input.org, input.namespace, row),
+        document_rules.served_of(input.org, input.namespace),
     )
     guide = guides.get(input.namespace) or {"revision": 0, "summary": ""}
     return NamespaceGetOutput(
@@ -1004,6 +1030,7 @@ async def handle_namespace_get(input: NamespaceGetInput) -> NamespaceGetOutput:
         classification=("restricted" if row.get("classification") == "restricted" else "standard"),
         guide_revision=int(guide["revision"]),
         guide_summary=str(guide["summary"]),
+        document_rules=rules,
         created_at=row["created_at"],
         updated_at=max(row["updated_at"], row["created_at"]),
     )
