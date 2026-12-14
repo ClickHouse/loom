@@ -1007,6 +1007,8 @@ rather than retyping `diff`: a typed diff loses the carriage returns of a CRLF f
 edits no file answers an empty `patch_command`: fix its `unresolved` sites. Over HTTP,
 `format: "patch"` answers every page's diff in one reply. After applying, run
 `local_check`: it lists the old name in the files your checkout changed since `as_of`.
+[Rename a symbol with a plan from the code index](../../guides/rename-a-symbol.md) walks
+through it with `loom rename-plan`.
 
 A plan is cached per indexed commit, so a second call for the same rename, and each later
 page, runs no search and no parse: it reads only the blobs of its page's files. A call

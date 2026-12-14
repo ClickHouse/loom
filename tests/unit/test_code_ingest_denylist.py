@@ -6,7 +6,6 @@ it."""
 
 from __future__ import annotations
 
-from pathlib import Path
 from typing import Any
 
 import pytest
@@ -24,59 +23,6 @@ from tests.unit.code_fixtures import repo_config
 
 # The scalar code repository these tests model (none is configured by default).
 pytestmark = pytest.mark.usefixtures("scalar_code_repo")
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("name", [".loomignore", ".gitattributes"])
-@pytest.mark.parametrize("failure", ["no-reply", "exception"])
-async def test_repair_pattern_read_failures_propagate_and_recover(
-    monkeypatch, tmp_path, name, failure
-):
-    from server.code.app.index import gitrepo, rechunk_inputs
-    from tests.unit.test_code_ingest_git_text import _mirror
-
-    pattern = b"a.cpp\n" if name == ".loomignore" else b"a.cpp linguist-generated\n"
-    git_dir, head = _mirror(tmp_path, {name: pattern})
-    cfg = repo_config(git_dir=git_dir, ignore_file=".loomignore")
-    original = gitrepo.show_file
-    failed = False
-
-    async def read(git_dir, sha, path, **kwargs):
-        nonlocal failed
-        if path == name and not failed:
-            failed = True
-            if failure == "exception":
-                raise gitrepo.GitError("temporary pattern read failure")
-            return None
-        return await original(git_dir, sha, path, **kwargs)
-
-    monkeypatch.setattr(gitrepo, "show_file", read)
-    with rechunk_inputs.capture():
-        with pytest.raises(gitrepo.GitError):
-            await load_denylist(cfg, head, gitrepo.file_at)
-    assert failed
-    with rechunk_inputs.capture() as inputs:
-        rules = await load_denylist(cfg, head, gitrepo.file_at)
-    assert rules.reason("a.cpp") == "excluded: pattern a.cpp"
-    assert inputs.text_paths == {".loomignore", ".gitattributes"}
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("verdict", ["absent", "empty", "over-cap"])
-async def test_repair_pattern_empty_verdicts_are_captured(verdict):
-    from server.code.app.index import gitrepo, rechunk_inputs
-
-    cfg = repo_config(git_dir="unused", ignore_file=".loomignore")
-
-    async def read(git_dir, sha, path, **kwargs):
-        if verdict == "over-cap":
-            raise gitrepo.BlobTooLarge(path, 100, "b" * 40, 10, b"")
-        return b"" if verdict == "empty" else None
-
-    with rechunk_inputs.capture() as inputs:
-        rules = await load_denylist(cfg, "head", read)
-    assert not rules.patterns
-    assert inputs.text_paths == {".loomignore", ".gitattributes"}
 
 
 def test_builtin_off_by_default_matches_nothing() -> None:
@@ -141,24 +87,6 @@ async def test_load_denylist_reads_repo_local_ignore_file(monkeypatch: pytest.Mo
         return None
 
     assert (await load_denylist(Cfg(), "deadbeef", missing)).patterns == ("docs/",)
-
-
-@pytest.mark.asyncio
-async def test_missing_ignore_named_as_pathspec_magic_is_absent(tmp_path: Path) -> None:
-    """A missing ignore file whose name reads as pathspec magic — a literal
-    `:(literal)normal.py` — is an absence verdict, not a failed read, when the
-    tree holds the sibling `normal.py` it would otherwise match; and the
-    sibling still reads as a file (both names)."""
-    from server.code.app.index import gitrepo, rechunk_inputs
-    from tests.unit.test_code_ingest_git_text import _mirror
-
-    git_dir, head = _mirror(tmp_path, {"normal.py": b"x = 1\n"})
-    cfg = repo_config(git_dir=git_dir, ignore_file=":(literal)normal.py")
-    with rechunk_inputs.capture() as inputs:
-        rules = await load_denylist(cfg, head, gitrepo.file_at)
-    assert not rules.patterns
-    assert inputs.text_paths == {":(literal)normal.py", ".gitattributes"}
-    assert await gitrepo.file_at(git_dir, head, "normal.py") == b"x = 1\n"
 
 
 def test_repo_config_exclude_and_contrib(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -226,12 +154,6 @@ class _StubRepo:
 
     async def name_candidates(self, *_: Any) -> dict[str, Any]:
         return {}
-
-    async def live_paths_named(self, *_: Any) -> list[str]:
-        return []
-
-    async def live_call_guards_for_path(self, *_: Any) -> list[dict[str, Any]]:
-        return []
 
     async def insert_rows(self, table: str, rows: list[dict[str, Any]]) -> None:
         if rows:

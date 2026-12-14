@@ -65,7 +65,6 @@ def _wire(
 
         def __init__(self, *a: Any, **k: Any) -> None:
             self.parsed: dict[str, Any] = {}
-            self.unwritten: dict[str, int] = {}
 
         async def prefetch(self, *a: Any, **k: Any) -> None:
             return None

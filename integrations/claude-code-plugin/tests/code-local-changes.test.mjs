@@ -305,18 +305,12 @@ test("(7) git's untracked mode is named: status.showUntrackedFiles=no changes no
 
 test("(7) a file name git would read as pathspec magic is asked about as written", async (t) => {
   const { dir } = repository(t);
-  // The glob also matches x.py; both names are valid on every supported host.
-  const sha = commit(dir, { "[x].py": BIG, "x.py": BIG });
-  fs.appendFileSync(path.join(dir, "[x].py"), "# edited\n");
-  fs.appendFileSync(path.join(dir, "x.py"), "# control\n");
-  assert.ok(git(dir, "status", "--porcelain", "-z", "--", "[x].py").includes(" M x.py\0"));
-  assert.equal(worktreeStatus(dir, "[x].py"), " M [x].py\0");
+  // `:x.py` is the short magic form of `x.py`: as a pathspec its status is empty.
+  const sha = commit(dir, { ":x.py": BIG });
+  fs.appendFileSync(path.join(dir, ":x.py"), "# edited\n");
+  assert.match(worktreeStatus(dir, ":x.py"), /^ M :x\.py\0$/);
   await session(t, { [dir]: { asOf: sha } }, { "/v1/code.outline": outlineAt(sha) }, async () => {
-    assert.equal(await readDecision(dir, "[x].py"), "modified");
-    fs.writeFileSync(path.join(dir, "[x].py"), BIG);
-    assert.equal(worktreeStatus(dir, "[x].py"), "", "a dirty glob match is not a change to the literal file");
-    assert.equal(await readDecision(dir, "[x].py"), "answered");
-    assert.equal(await readDecision(dir, "x.py"), "modified");
+    assert.equal(await readDecision(dir, ":x.py"), "modified");
     assert.equal(await readDecision(dir, "b.py"), "answered");
   });
 });

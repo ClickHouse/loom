@@ -385,6 +385,20 @@ class FilesMixin(CodeRepoBase):
                 out.setdefault(str(r["path"]), []).append(r)
         return out
 
+    async def live_paths_page(self, org: str, ns: str, after: str, limit: int) -> list[str]:
+        """The next `limit` live indexed paths past `after`, in order of `path` ('' reads from
+        the first): one bounded page of the namespace, for a scan that keeps its place."""
+        rows = await self._ch.query_all(
+            """
+            SELECT path FROM loom.code_files FINAL
+            WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL
+              AND path > {after:String}
+            ORDER BY path LIMIT {limit:UInt32}
+            """,
+            {"org": org, "ns": ns, "after": after, "limit": limit},
+        )
+        return [str(r["path"]) for r in rows]
+
     async def file_identities(self, org: str, ns: str) -> list[tuple[str, str, str]]:
         """(path, indexed_commit, blob_sha) for every live indexed path — the
         reconcile's input. `indexed_commit` is the commit the file was last
@@ -1012,18 +1026,6 @@ class FilesMixin(CodeRepoBase):
         )
         return [str(r["path"]) for r in rows]
 
-    async def file_corpus_revision(self, org: str, ns: str) -> int:
-        """Count file publications without reading the live corpus."""
-        row = await self._ch.query_one(
-            """
-            SELECT countMerge(revision) AS revision
-            FROM loom.code_file_corpus_revision
-            WHERE org = {org:String} AND namespace = {ns:String}
-            """,
-            {"org": org, "ns": ns},
-        )
-        return int(row["revision"]) if row else 0
-
     async def live_file_hashes(self, org: str, ns: str) -> dict[str, str]:
         """path -> content_hash for every live indexed file."""
         rows = await self._ch.query_all(
@@ -1038,18 +1040,6 @@ class FilesMixin(CodeRepoBase):
         for r in rows:
             out[str(r["path"])] = _hex(r["content_hash"])
         return out
-
-    async def live_file_publications(self, org: str, ns: str) -> dict[str, int]:
-        """The winning file versions, including same-content reingests."""
-        rows = await self._ch.query_all(
-            """
-            SELECT path, version FROM loom.code_files FINAL
-            WHERE org = {org:String} AND namespace = {ns:String}
-              AND tombstoned_at IS NULL
-            """,
-            {"org": org, "ns": ns},
-        )
-        return {str(row["path"]): int(row["version"]) for row in rows}
 
     async def chunk_units_for_paths(
         self, org: str, ns: str, model: str, paths: list[str], *, per_statement: int = 50

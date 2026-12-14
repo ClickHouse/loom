@@ -280,40 +280,6 @@ class SymbolsMixin(CodeRepoBase):
                     out.setdefault(str(r["path"]), []).append(r)
         return out
 
-    async def live_definition_outputs(
-        self, org: str, ns: str, paths: list[str], expected: list[str]
-    ) -> dict[str, list[str]]:
-        """Parser outputs by global symbol key, including winners moved to another path."""
-        import json
-
-        from server.code.domain.index.definition_revision import definition_outputs
-
-        keys = {tuple(json.loads(key)) for key in expected}
-        for batch in _batched(paths, 100):
-            rows = await self._ch.query_all(
-                """
-                SELECT DISTINCT qualified_name, symbol_id FROM loom.code_symbols
-                WHERE org = {org:String} AND namespace = {ns:String}
-                  AND tier = 'treesitter' AND path IN {paths:Array(String)}
-                """,
-                {"org": org, "ns": ns, "paths": batch},
-            )
-            keys.update((str(row["qualified_name"]), str(row["symbol_id"])) for row in rows)
-        outputs: dict[str, list[str]] = {}
-        for batch in _batched(sorted(keys), 1000):
-            match, params = _reconcile_key_match(batch)
-            rows = await self._ch.query_all(
-                f"""
-                SELECT qualified_name, symbol_id, name, kind, signature, return_type, path, version
-                FROM loom.code_symbols FINAL
-                WHERE org = {{org:String}} AND namespace = {{ns:String}}
-                  AND tier = 'treesitter' AND {match} AND tombstoned_at IS NULL
-                """,
-                {"org": org, "ns": ns, **params},
-            )
-            outputs.update(definition_outputs(rows))
-        return outputs
-
     async def scip_kinds_for_keys(
         self, org: str, ns: str, keys: list[tuple[str, str]]
     ) -> dict[tuple[str, str], str]:
@@ -339,67 +305,6 @@ class SymbolsMixin(CodeRepoBase):
         """Live name candidates across both tiers, including kind for fixture resolution."""
         merged, _ = await self.name_candidate_views(org, ns, names)
         return merged
-
-    async def symbol_corpus_revision(self, org: str, ns: str) -> int:
-        """Count publications across both symbol tiers without scanning definitions."""
-        row = await self._ch.query_one(
-            """
-            SELECT countMerge(revision) AS revision
-            FROM loom.code_symbol_corpus_revision
-            WHERE org = {org:String} AND namespace = {ns:String}
-            """,
-            {"org": org, "ns": ns},
-        )
-        if row is None or row.get("revision") is None:
-            raise RuntimeError("symbol publication revision unavailable")
-        return int(row["revision"])
-
-    async def symbol_resolution_revision(self, org: str, ns: str) -> str:
-        """Live definition inputs plus the effective per-name return-type winner, each
-        folded into a bounded digest: republishing a variant with the same fields must
-        still move the digest when it flips what `return_types_for_qualified` answers
-        for a shared qualified name. Aggregation ignores row order; the effective
-        winner depends on publication versions."""
-        row = await self._ch.query_one(
-            """
-            SELECT concat(rows_digest, ':', winners_digest) AS revision
-            FROM (
-                SELECT concat(toString(count()), ':',
-                    toString(sumWithOverflow(reinterpretAsUInt128(substring(fingerprint, 1, 16)))),
-                    ':',
-                    toString(sumWithOverflow(reinterpretAsUInt128(substring(fingerprint, 17, 16))))
-                ) AS rows_digest
-                FROM (
-                    SELECT SHA256(toString(tuple(
-                        tier, qualified_name, symbol_id, name, kind, signature, return_type, path
-                    ))) AS fingerprint
-                    FROM loom.code_symbols FINAL
-                    WHERE org = {org:String} AND namespace = {ns:String} AND tombstoned_at IS NULL
-                )
-            ) AS row_digests,
-            (
-                SELECT concat(toString(count()), ':',
-                    toString(sumWithOverflow(reinterpretAsUInt128(substring(winner, 1, 16)))),
-                    ':',
-                    toString(sumWithOverflow(reinterpretAsUInt128(substring(winner, 17, 16))))
-                ) AS winners_digest
-                FROM (
-                    SELECT SHA256(toString(tuple(
-                        qualified_name,
-                        argMax(return_type, version),
-                        argMax(signature, version)
-                    ))) AS winner
-                    FROM loom.code_symbols
-                    WHERE org = {org:String} AND namespace = {ns:String} AND tier = 'treesitter'
-                    GROUP BY qualified_name
-                    HAVING argMax(tombstoned_at IS NULL, version) = 1
-                )
-            ) AS winner_digests
-            """,
-            {"org": org, "ns": ns},
-        )
-        assert row is not None  # an aggregate with no GROUP BY answers one row
-        return str(row["revision"])
 
     async def name_candidate_views(
         self, org: str, ns: str, names: list[str]

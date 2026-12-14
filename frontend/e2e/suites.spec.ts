@@ -402,3 +402,103 @@ for (const width of [1400, 375]) {
     expect(await violations(page)).toEqual([]);
   });
 }
+
+// The cases of a held text, under the notice of the write a required suite refused, and a
+// shared collection's suites, which open from the collection's menu in the Library.
+const HELD_SHA = "51".repeat(32);
+for (const width of [1400, 375]) {
+  test(`A held document's notice opens its cases at ${width}px, axe clean and no sideways scroll`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await installApi(page);
+    // Registered after installApi, so these answer first: the suite refuses the pasted text.
+    await page.route("**/v1/knowledge.upsert", (route) =>
+      route.fulfill({
+        status: 409,
+        json: {
+          detail: {
+            code: "CHECKS_REQUIRED",
+            message: `'docs/refunds.md' is held by required regression suite '${CHECKS.suite}' (revision ${CHECKS.revision}, failed).`,
+            held: [
+              {
+                source_uri: "docs/refunds.md",
+                suite: CHECKS.suite,
+                revision: CHECKS.revision,
+                state: "failed",
+                passed: 1,
+                failed: 1,
+                unavailable: 1,
+                content_sha256: HELD_SHA,
+              },
+            ],
+            held_total: 1,
+          },
+        },
+      }),
+    );
+    const asked: Record<string, unknown>[] = [];
+    await page.route("**/v1/knowledge.suites.results", (route) => {
+      asked.push(route.request().postDataJSON() as Record<string, unknown>);
+      return route.fulfill({ json: CHECKS });
+    });
+
+    await page.goto("/library");
+    await page.getByRole("main").getByRole("button", { name: "Add document", exact: true }).first().click();
+    const dialog = page.getByRole("dialog", { name: "Add document", exact: true });
+    await dialog.getByRole("tab", { name: "Paste text", exact: true }).click();
+    await dialog.getByLabel("Content", { exact: true }).fill("Refunds go to the lead.");
+    await dialog.getByRole("textbox", { name: /^Source URI/ }).fill("docs/refunds.md");
+    await dialog.getByRole("button", { name: "Add", exact: true }).click();
+    await expect(dialog.getByRole("alert").getByText("Held by a required regression suite")).toBeVisible();
+    // The fixture's reader administers the picked namespace: the cases are offered, and
+    // nothing is read before they are opened.
+    const show = dialog.getByRole("button", { name: `Show the cases of ${CHECKS.suite}`, exact: true });
+    await expect(show).toHaveAttribute("aria-expanded", "false");
+    expect(asked).toEqual([]);
+    expect(await dialog.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
+    expect(await violations(page)).toEqual([]);
+
+    await show.click();
+    const cases = dialog.getByRole("table", { name: "Case results", exact: true });
+    await expect(cases.locator("tbody tr")).toHaveCount(3);
+    await expect(cases.locator("tbody tr").first()).toContainText("refund-window");
+    await expect(cases.locator("tbody tr").first().getByText("Regressed", { exact: true })).toBeVisible();
+    await expect(show).toHaveAttribute("aria-expanded", "true");
+    // One read, for the document's address and the hash the refusal named.
+    expect(asked).toEqual([expect.objectContaining({ source_uri: "docs/refunds.md", content_sha256: HELD_SHA })]);
+    expect(asked[0]).not.toHaveProperty("memory_key");
+    // The dialog holds the table: neither it nor the page scrolls sideways.
+    expect(await dialog.evaluate((el) => el.scrollWidth - el.clientWidth)).toBeLessThanOrEqual(0);
+    expect(await sideways(page)).toBeLessThanOrEqual(0);
+    expect(await violations(page)).toEqual([]);
+  });
+
+  test(`A collection's suites open from the Library at ${width}px, axe clean and no sideways scroll`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width, height: 900 });
+    await installApi(page);
+    // The list is installApi's answer: only the request is kept here.
+    const listed: Record<string, unknown>[] = [];
+    await page.route("**/v1/knowledge.suites.list", (route) => {
+      listed.push(route.request().postDataJSON() as Record<string, unknown>);
+      return route.fallback();
+    });
+
+    await page.goto("/library?collection=col-handbook");
+    await page.getByRole("button", { name: "Actions for col-handbook", exact: true }).click();
+    await page.getByRole("menuitem", { name: "Regression suites", exact: true }).click();
+    await expect(page).toHaveURL(/\/admin\/suites\?.*suites_of=col-handbook(&|$)/);
+    expect(new URL(page.url()).searchParams.get("collection")).toBeNull();
+    await expect(page.getByRole("heading", { level: 1, name: "Regression suites", exact: true })).toBeVisible();
+    // The page says whose suites it shows: the fixture's collection has no title, so its address.
+    await expect(page.getByRole("status").filter({ hasText: "Regression suites of col-handbook." })).toBeVisible();
+    const table = page.getByRole("table", { name: "Regression suites", exact: true });
+    await expect(table.locator("tbody tr")).toHaveCount(SUITES.length);
+    await expect(page.locator('main [aria-busy="true"]')).toHaveCount(0);
+    expect(listed).toEqual([expect.objectContaining({ namespace: "col-handbook" })]);
+    // The picked namespace is not what the page reads: no badge names it.
+    await expect(page.getByRole("main").getByText(NAMESPACE, { exact: true })).toHaveCount(0);
+    expect(await sideways(page)).toBeLessThanOrEqual(0);
+    expect(await violations(page)).toEqual([]);
+  });
+}

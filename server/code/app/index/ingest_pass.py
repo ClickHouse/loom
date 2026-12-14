@@ -20,7 +20,6 @@ import bisect
 import logging
 import time
 from collections.abc import Mapping
-from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from server.auth.context import current_caller
@@ -510,10 +509,18 @@ async def _steady_state(
     *,
     budget: PassBudget | None = None,
 ) -> None:
-    """The walk every pass owes an entry whose first index exists: the
-    reconcile heal, then the extractor re-chunk, each in rounds that stop
-    starting at the pass budget. The `embedding` → `ready` flip runs after the
-    cursors, in `_post_steps`."""
+    """The walk every pass owes an entry whose first index exists: retiring the
+    paths its rules refuse, the reconcile heal, then the extractor re-chunk, each
+    in rounds that stop starting at the pass budget. The `embedding` → `ready` flip
+    runs after the cursors, in `_post_steps`."""
+    await _retire_refused(repo, cfg, head, result, budget=budget)
+    if budget is not None and budget.exhausted():
+        result.cut(f"{cfg.namespace}:rechunk", cfg=cfg)
+        return
+    await _drain_pending_unscheduled(repo, cfg, head, result, budget=budget)
+    if budget is not None and budget.exhausted():
+        result.cut(f"{cfg.namespace}:rechunk", cfg=cfg)
+        return
     await _maybe_reconcile(repo, cfg, head, result, budget=budget)
     if budget is not None and budget.exhausted():
         result.cut(f"{cfg.namespace}:rechunk", cfg=cfg)
@@ -528,12 +535,13 @@ _UNINDEXABLE_KEPT = 2000
 
 async def _scope_of(cfg: Any, head: str) -> Any:
     """The entry's scope as a path predicate: under a configured prefix and not
-    refused by the path layers of its denylist (content rules need the bytes)."""
+    refused by the path layers of its denylist (content rules need the bytes). A path
+    refused only as generated is in scope, as ingest keeps its declarations."""
     from server.code.app.index import gitrepo
     from server.code.app.index.denylist import load_denylist, takes_path
 
     denylist = await load_denylist(cfg, head, gitrepo.show_file)
-    return lambda path: takes_path(cfg.path_prefixes, denylist, path, declared=False)
+    return lambda path: takes_path(cfg.path_prefixes, denylist, path, declared=True)
 
 
 async def _tombstone_gone(repo: Any, cfg: Any, paths: list[str]) -> list[FileIngestStats]:
@@ -547,19 +555,231 @@ async def _tombstone_gone(repo: Any, cfg: Any, paths: list[str]) -> list[FileIng
     done: list[FileIngestStats] = []
     for path in paths:
         try:
-            stats = await tombstone_file(
-                repo,
-                cfg.org,
-                cfg.namespace,
-                path=path,
-                embedding_model=get_embedder().model_name,
+            done.append(
+                await tombstone_file(
+                    repo,
+                    cfg.org,
+                    cfg.namespace,
+                    path=path,
+                    embedding_model=get_embedder().model_name,
+                )
             )
-            if stats.error:
-                raise RuntimeError(stats.error)
-            done.append(stats)
         except Exception as e:  # noqa: BLE001 — one bad path must not stop the pass
             logger.warning("code_ingest: reconcile tombstone %s failed: %s", path, e)
     return done
+
+
+# The state key holding the last path the retirement scan read ('' starts a scan).
+_RETIRE_SCAN_KEY = "retire_scan_after"
+# The state key holding when the last scan reached the last path (epoch seconds).
+_RETIRE_DONE_KEY = "retire_scan_done_at"
+
+
+async def _settle_retired_dependents(
+    repo: Any,
+    cfg: Any,
+    head: str,
+    owed: dict[str, Any],
+    result: CodeIngestResult,
+    budget: PassBudget | None,
+    keep: Any,
+    after: str,
+) -> bool:
+    """The dependents step of the retirement scan; False when it failed and the scan
+    stops for this pass. A held model call stops it: the owed record stays in storage,
+    `keep` saves `after`, the position of the page the scan was on, and the hold is
+    raised so the repository waits. Any other failure, including the read of the
+    current symbol keys, is recorded here in `result.errors`, leaves the record in
+    storage for the next pass, and saves `after` as a hold does."""
+    from server.code.app.index.reconcile import resolve_owed_dependents
+
+    try:
+        await resolve_owed_dependents(
+            repo,
+            cfg,
+            head,
+            owed,
+            result=result,
+            stop_after=budget.stop_after if budget is not None else None,
+            reraise=True,
+        )
+    except customer.HOLDS:
+        await keep(after)
+        raise
+    except Exception as e:  # noqa: BLE001 — recorded here; the record stays
+        result.errors.append(f"retire: dependents: {type(e).__name__}: {caller_text(e)}")
+        logger.warning("code_ingest: retirement dependents failed for %s: %s", cfg.label, e)
+        await keep(after)
+        return False
+    return True
+
+
+async def _retire_scan_due(repo: Any, cfg: Any, after: str) -> bool:
+    """A scan in progress resumes on the next pass; a new one starts once per
+    `code_reconcile_interval_seconds`, so a settled namespace is read once an hour."""
+    if after:
+        return True
+    done_at = await repo.get_state(cfg.org, cfg.namespace, _RETIRE_DONE_KEY)
+    return time.time() - float(done_at or 0) >= settings.code_reconcile_interval_seconds
+
+
+async def _retire_spent(
+    budget: PassBudget | None,
+    keep: Any,
+    position: str,
+    result: CodeIngestResult,
+    cfg: Any,
+    where: str,
+) -> bool:
+    """True when the pass budget is spent: the scan saves `position` and cuts the walk."""
+    if budget is None or not budget.exhausted():
+        return False
+    await keep(position)
+    result.cut(f"{cfg.namespace}:{where}", cfg=cfg)
+    return True
+
+
+async def _end_retire_scan(repo: Any, cfg: Any, keep: Any, held: str | None) -> None:
+    """The scan read the last path. A failed tombstone holds its page for the next pass;
+    otherwise the next scan starts from the first path, once the interval has passed."""
+    if held is not None:
+        await keep(held)
+        return
+    await keep("")
+    await repo.set_state(cfg.org, cfg.namespace, _RETIRE_DONE_KEY, str(int(time.time())))
+
+
+async def _retire_refused(
+    repo: Any,
+    cfg: Any,
+    head: str,
+    result: CodeIngestResult,
+    *,
+    budget: PassBudget | None = None,
+) -> None:
+    """Tombstone the live paths the entry's rules refuse, on every pass and whatever
+    `code_reconcile_enabled` says: a worker of an earlier build indexes under the rules
+    it can read, and no later commit need touch what it wrote. It reads the rules at
+    `head` and the file rows in ordered pages of `path` (`code_reconcile_heal_per_pass`
+    rows, the size of a batch it retires), and walks no commits. A pass retires at most
+    one such batch. The budget is checked before each page and each batch; when it or the
+    batch ends the scan, the position is saved in the namespace's state
+    (`_RETIRE_SCAN_KEY`) and the next pass resumes there. A scan that reaches the last
+    path starts again from the first once `code_reconcile_interval_seconds` has passed
+    (`_RETIRE_DONE_KEY`). A tombstone that fails keeps its page eligible: the saved
+    position stays at the start of the first page holding a failure, however far the
+    scan reads on, so the next pass reads that page again and retries the path.
+    Dependents are recorded before each batch is written, as the reconcile records
+    them. A pass that stopped after the last
+    tombstone and before the dependents step left that record with no refused path to
+    find, so the record is settled first, ahead of the scan."""
+    try:
+        in_scope = await _scope_of(cfg, head)
+        from server.code.app.index.dependents import read_owed
+        from server.code.app.index.reconcile import owe_dependents
+
+        size = max(1, int(settings.code_reconcile_heal_per_pass))
+        owed = await read_owed(repo, cfg.org, cfg.namespace)
+        saved = after = await repo.get_state(cfg.org, cfg.namespace, _RETIRE_SCAN_KEY)
+        due = await _retire_scan_due(repo, cfg, after)
+        held: str | None = None  # the start of the first page with a failed tombstone
+        retired = 0
+
+        async def keep(position: str) -> None:
+            nonlocal saved
+            if position != saved:
+                await repo.set_state(cfg.org, cfg.namespace, _RETIRE_SCAN_KEY, position)
+                saved = position
+
+        if not due and not owed:
+            return
+        while True:
+            resume = after if held is None else held
+            where = f"retire@0/{len(owed)}" if owed else "retire@scan"
+            if await _retire_spent(budget, keep, resume, result, cfg, where):
+                return
+            if owed:
+                if not await _settle_retired_dependents(
+                    repo, cfg, head, owed, result, budget, keep, resume
+                ):
+                    return
+                owed = {}
+                if await _retire_spent(budget, keep, resume, result, cfg, "retire@scan"):
+                    return
+            if not due:
+                return
+            page = await repo.live_paths_page(cfg.org, cfg.namespace, after, size)
+            batch = [str(p) for p in page if not in_scope(str(p))][: size - retired]
+            if batch:
+                if await _retire_spent(budget, keep, resume, result, cfg, f"retire@0/{len(batch)}"):
+                    return
+                await owe_dependents(repo, cfg, owed, batch)
+                done = await _tombstone_gone(repo, cfg, batch)
+                if len(done) < len(batch) and held is None:
+                    held = after  # `resume` already reads `after`: the page's start
+                if not await _settle_retired_dependents(
+                    repo, cfg, head, owed, result, budget, keep, resume
+                ):
+                    return
+                owed = {}
+                logger.info(
+                    "code_ingest: %s: retired %d of %d paths the entry's rules refuse",
+                    cfg.label,
+                    len(done),
+                    len(batch),
+                )
+                retired += len(batch)
+                if retired >= size:
+                    # One heal batch a pass at most. The next pass reads this page again;
+                    # the paths retired here have left it.
+                    await keep(after if held is None else held)
+                    return
+            if len(page) < size:
+                await _end_retire_scan(repo, cfg, keep, held)
+                return
+            after = str(page[-1])
+    except customer.HOLDS:
+        raise  # the dependents step re-ingests: the repository waits
+    except Exception as e:
+        result.errors.append(f"retire: {type(e).__name__}: {caller_text(e)}")
+        logger.exception("code_ingest: retiring refused paths failed for %s", cfg.label)
+        result.tier_failed(cfg, "ingest", f"retire: {caller_text(e)}")
+
+
+async def _drain_pending_unscheduled(
+    repo: Any,
+    cfg: Any,
+    head: str,
+    result: CodeIngestResult,
+    *,
+    budget: PassBudget | None = None,
+) -> None:
+    """Drain the queued dependents (`dependents_pending`) when scheduled reconciliation
+    is off, as `_drain_dependents` does inside the reconcile: with it off the reconcile
+    never runs, and the retirement's overflow and what a stopped pass left would wait
+    for ever. With it on, the reconcile drains the queue and this step leaves it. A spent
+    budget leaves the queue and cuts the walk at the retirement."""
+    if settings.code_reconcile_enabled or not settings.code_ingest_dependents_enabled:
+        return
+    try:
+        from types import SimpleNamespace
+
+        from server.code.app.index.dependents import read_pending
+
+        queued, _detail = await read_pending(repo, cfg.org, cfg.namespace)
+        if not queued:
+            return
+        if budget is not None and budget.exhausted():
+            result.cut(f"{cfg.namespace}:retire@pending/{len(queued)}", cfg=cfg)
+            return
+        idle = SimpleNamespace(stale_count=0, missing={}, gone=[])
+        await _drain_dependents(repo, cfg, head, idle, result, budget)
+    except customer.HOLDS:
+        raise  # the drain re-ingests: the repository waits
+    except Exception as e:
+        result.errors.append(f"pending: {type(e).__name__}: {caller_text(e)}")
+        logger.exception("code_ingest: draining dependents failed for %s", cfg.label)
+        result.tier_failed(cfg, "ingest", f"pending: {caller_text(e)}")
 
 
 async def _drain_dependents(
@@ -771,6 +991,7 @@ async def _maybe_reconcile(
                     "took_ms": found.took_ms,
                     "by_tree": getattr(found, "by_tree", 0),
                     "gone": len(gone_paths),
+                    "dropped": len(getattr(found, "dropped", ()) or ()),
                     "gone_tombstoned": len(gone_stats),
                     "tree_ms": getattr(found, "tree_ms", 0),
                     "healed": healed.files if healed else 0,
@@ -857,14 +1078,16 @@ async def _record_stage_stamps(
     current_stages: dict[str, str],
     recorded: dict[str, str],
     reason: str,
+    only: frozenset[str] | None = None,
 ) -> None:
-    """Write every stage key at the running stamps, `detail[reason] = True`."""
+    """Write every stage key (or those in `only`) at the running stamps,
+    `detail[reason] = True`."""
     import json
 
     from server.code.domain.extract.extractor_stamp import STAGES
 
     now = int(time.time())
-    for s in STAGES:
+    for s in STAGES if only is None else sorted(only):
         await repo.set_state(
             cfg.org,
             cfg.namespace,
@@ -933,6 +1156,56 @@ async def _record_language_stamps(
         )
 
 
+# The stages a re-chunk that re-derived symbols walks again, over the same paths from the
+# first: each file's edges and guards resolved against the name table as its batch found
+# it, so a caller that sorts before a definition the walk added or removed missed it.
+_EDGE_WALK = frozenset({"edge", "guard"})
+
+
+async def _end_walk(
+    repo: Any,
+    cfg: Any,
+    value: str,
+    current: str,
+    current_stages: dict[str, str],
+    recorded: dict[str, str],
+    current_langs: Mapping[str, str],
+    recorded_langs: Mapping[str, str],
+    progress: dict[str, Any],
+    total: int,
+) -> None:
+    """A re-chunk walk reached its last path. A walk that re-derived symbols starts the
+    edge walk: the stage keys it finished record the running stamps, so `code.impact`
+    reads the symbols as current, and the edge and guard keys and the combined value
+    move when the edge walk completes, so edge coverage reads incomplete until then.
+    Any other walk completes the stamp."""
+    import json
+
+    stages = frozenset(progress["stages"])
+    if "symbol" in stages and stages & _EDGE_WALK:
+        done = stages - _EDGE_WALK
+        await _record_stage_stamps(repo, cfg, current_stages, recorded, "completed", only=done)
+        walk = {**progress, "stages": sorted(_EDGE_WALK), "identical": 0}
+        walk.update(target=current, cursor=0, total=total, through="")
+        await repo.set_state(cfg.org, cfg.namespace, "extractor_stamp", value, json.dumps(walk))
+        logger.info("code_ingest: %s re-derived symbols; walking edges again", cfg.label)
+        return
+    record = {**progress, "from": value, "files": total, "completed": True}
+    await repo.set_state(cfg.org, cfg.namespace, "extractor_stamp", current, json.dumps(record))
+    await _record_stage_stamps(repo, cfg, current_stages, recorded, "completed")
+    await _record_language_stamps(repo, cfg, current_langs, recorded_langs, "completed")
+    logger.info(
+        "code_ingest: %s re-chunked onto extractor stamp %s (%d files, "
+        "stages %s, languages %s, %d identical)",
+        cfg.label,
+        current,
+        total,
+        ",".join(progress["stages"]),
+        ",".join(progress["languages"]),
+        progress["identical"],
+    )
+
+
 async def _rechunk_batch(
     repo: Any,
     cfg: Any,
@@ -945,9 +1218,6 @@ async def _rechunk_batch(
     *,
     cursor: int,
     total: int,
-    publications: dict[str, int] | None = None,
-    definitions: dict[str, list[str]] | None = None,
-    origins: dict[str, str] | None = None,
 ) -> tuple[int, int]:
     """Heal one re-chunk batch under the pass budget; returns (paths
     attempted, files identical). A heal the budget cut
@@ -955,50 +1225,22 @@ async def _rechunk_batch(
     at the next path."""
     if not batch:
         return 0, 0
-    from server.code.app.index.gitrepo import file_at
-    from server.code.app.index.rechunk_inputs import capture
     from server.code.app.index.reconcile import heal
     from server.embedding.embedder import get_embedder
 
     result.files_planned += len(batch)
-    with capture():
-        healed = await heal(
-            repo,
-            cfg,
-            head,
-            batch,
-            embedder=get_embedder(),
-            stages=stages,
-            live_hashes=hashes,
-            show_file=file_at,
-            stop_after=budget.stop_after if budget is not None else None,
-            concurrency=settings.code_extractor_rechunk_concurrency,
-        )
+    healed = await heal(
+        repo,
+        cfg,
+        head,
+        batch,
+        embedder=get_embedder(),
+        stages=stages,
+        live_hashes=hashes,
+        stop_after=budget.stop_after if budget is not None else None,
+        concurrency=settings.code_extractor_rechunk_concurrency,
+    )
     identical = int(getattr(healed, "identical", 0) or 0)
-    if healed.errors:
-        raise RuntimeError(f"re-chunk failed for {healed.errors} files")
-    if definitions is not None:
-        replaced = {
-            stats.path
-            for stats in getattr(healed, "file_stats", ())
-            if getattr(stats, "definition_outputs", None) is not None
-        }
-        retained = {key: value for key, value in definitions.items() if value[0] not in replaced}
-        definitions.clear()
-        definitions.update(retained)
-    if publications is not None:
-        for stats in getattr(healed, "file_stats", ()):
-            version = getattr(stats, "file_version", None)
-            if version is not None:
-                publications[stats.path] = version
-            outputs = getattr(stats, "definition_outputs", None)
-            if definitions is not None and outputs is not None:
-                for key, output in outputs.items():
-                    if origins is not None:
-                        origins[key] = min(origins.get(key, stats.path), stats.path)
-                    previous = definitions.get(key)
-                    if previous is None or int(output[2]) >= int(previous[2]):
-                        definitions[key] = output
     result.rechunked += healed.files
     result.rechunk_identical += identical
     attempted = int(getattr(healed, "attempted", len(batch)) or 0)
@@ -1008,202 +1250,6 @@ async def _rechunk_batch(
     if getattr(healed, "partial", False):
         result.cut(f"{cfg.namespace}:rechunk@{cursor + attempted}/{total}", cfg=cfg)
     return attempted, identical
-
-
-@dataclass
-class _ExtractorState:
-    current: str
-    current_stages: dict[str, str]
-    current_langs: dict[str, str]
-    value: str
-    detail: dict[str, Any]
-    recorded: dict[str, str]
-    recorded_langs: dict[str, str]
-    previous: Any
-
-
-async def _extractor_state(repo: Any, cfg: Any) -> _ExtractorState:
-    import json
-
-    from server.code.domain.extract.extractor_stamp import (
-        LANGUAGE_FAMILIES,
-        STAGES,
-        extractor_stamp,
-        language_stamps,
-        stage_stamps,
-    )
-
-    prev = await repo.all_state_for_repair(cfg.org, cfg.namespace)
-    row = prev.get("extractor_stamp") or {}
-    try:
-        detail = json.loads(str(row.get("detail") or "{}"))
-    except ValueError:
-        detail = {}
-    return _ExtractorState(
-        extractor_stamp(),
-        stage_stamps(),
-        language_stamps(),
-        str(row.get("value") or row.get("state_value") or ""),
-        detail,
-        {s: str((prev.get(f"extractor_stamp_{s}") or {}).get("value") or "") for s in STAGES},
-        {
-            lang: str((prev.get(f"extractor_stamp_lang_{lang}") or {}).get("value") or "")
-            for lang in LANGUAGE_FAMILIES
-        },
-        prev,
-    )
-
-
-async def _publish_extractor(
-    repo: Any, cfg: Any, state: _ExtractorState, detail: dict[str, Any], reason: str
-) -> None:
-    import json
-
-    await repo.set_state(
-        cfg.org, cfg.namespace, "extractor_stamp", state.current, detail=json.dumps(detail)
-    )
-    await _record_stage_stamps(repo, cfg, state.current_stages, state.recorded, reason)
-    await _record_language_stamps(repo, cfg, state.current_langs, state.recorded_langs, reason)
-
-
-def _rechunk_position(
-    paths: list[str], detail: dict[str, Any], repairing: bool
-) -> tuple[int, str, list[str], int]:
-    """The definition frontier stays complete throughout dependency repair."""
-    through = str(detail.get("through") or "")
-    cursor = bisect.bisect_right(paths, through) if through else 0
-    if repairing:
-        cursor = len(paths)
-        through = paths[-1] if paths else ""
-    batch = paths[cursor : cursor + settings.code_extractor_rechunk_per_pass]
-    identical = int(detail.get("identical") or 0) if through else 0
-    return cursor, through, batch, identical
-
-
-async def _definition_page(
-    repo: Any,
-    cfg: Any,
-    repair: dict[str, Any],
-    detail: dict[str, Any],
-    stages: frozenset[str],
-    langs: frozenset[str],
-    hashes: dict[str, str],
-    repairing: Any,
-) -> tuple[list[str], dict[str, Any], frozenset[str], frozenset[str], dict[str, int] | None, Any]:
-    from server.code.app.index import rechunk_dependents
-
-    if "definition_languages" in repair:
-        langs = frozenset(repair["definition_languages"])
-    paths = _scope_paths(sorted(hashes), langs)
-    publications = None
-    if repair:
-        publications = await repo.live_file_publications(cfg.org, cfg.namespace)
-        if "definition_versions" not in repair:
-            repair.update(
-                definition_versions={},
-                definition_through="",
-                definition_stages=sorted(stages),
-                definition_languages=sorted(langs),
-            )
-            if "symbol" in stages:
-                repair["definition_outputs"] = {}
-                repair["definition_origins"] = {}
-        if rechunk_dependents.rewind_definitions(repair, paths, publications):
-            repairing = False
-        if repair.get("phase") == "definitions":
-            repairing = False
-            stages = frozenset(repair["definition_stages"])
-            detail = {**detail, "through": repair["definition_through"]}
-    return paths, detail, stages, langs, publications, repairing
-
-
-async def _checkpoint_definitions(
-    repo: Any,
-    cfg: Any,
-    repair: dict[str, Any],
-    publications: dict[str, int] | None,
-    batch: list[str],
-    attempted: int,
-    through: str,
-) -> bool:
-    from server.code.app.index import rechunk_dependents
-
-    if repair and publications is not None:
-        repair["definition_versions"].update(
-            {p: publications[p] for p in batch[:attempted] if p in publications}
-        )
-        repair["definition_through"] = through
-        repair.pop("definition_symbol_checked_at", None)
-        if await rechunk_dependents.validate_definitions(
-            repo, cfg, repair, symbol_paths=batch[:attempted]
-        ):
-            await rechunk_dependents.write(repo, cfg, repair)
-            return False
-    return True
-
-
-def _resume_definitions(repair: dict[str, Any]) -> bool:
-    from server.code.app.index import rechunk_dependents
-
-    if not repair or repair.get("phase") != "edges" or "definition_versions" in repair:
-        return False
-    # A receipt without an inventory cannot certify an older writer's rows.
-    rechunk_dependents.clear_inputs(repair)
-    repair.update(phase="definitions", completed=False, definition_through="")
-    return True
-
-
-async def _complete_rechunk(
-    repo: Any,
-    cfg: Any,
-    head: str,
-    state: _ExtractorState,
-    repair: dict[str, Any],
-    progress: dict[str, Any],
-    through: str,
-    total: int,
-    result: CodeIngestResult,
-    budget: PassBudget | None,
-) -> None:
-    import json
-
-    from server.code.app.index import rechunk_dependents
-
-    if repair and not repair.get("completed"):
-        repair["phase"] = "edges"
-        await rechunk_dependents.write(repo, cfg, repair)
-        # Keep the definition frontier's meaning for code.impact readers.
-        await repo.set_state(
-            cfg.org,
-            cfg.namespace,
-            "extractor_stamp",
-            state.value,
-            detail=json.dumps(
-                {**progress, "target": state.current, "through": through, "total": total}
-            ),
-        )
-        if not await rechunk_dependents.repair(repo, cfg, head, repair, result, budget):
-            return
-    await _publish_extractor(
-        repo,
-        cfg,
-        state,
-        {**progress, "from": state.value, "files": total, "completed": True},
-        "completed",
-    )
-    if repair and not repair.get("completed"):
-        repair["completed"] = True
-        await rechunk_dependents.write(repo, cfg, repair)
-    logger.info(
-        "code_ingest: %s re-chunked onto extractor stamp %s (%d files, "
-        "stages %s, languages %s, %d identical)",
-        cfg.label,
-        state.current,
-        total,
-        ",".join(progress["stages"]),
-        ",".join(progress["languages"]),
-        progress["identical"],
-    )
 
 
 async def _maybe_rechunk(
@@ -1228,7 +1274,10 @@ async def _maybe_rechunk(
     repair, and it never touches the git_head watermark — scoped to the
     stages whose stamp moved, so an unchanged file skips the blocks whose
     extractor did not. When the cursor reaches the end the value becomes the
-    target and the stage keys are rewritten. A new stamp appearing
+    target and the stage keys are rewritten, except after a walk that re-derived
+    symbols: that walk restarts the cursor over the edge and guard stages alone
+    (`_end_walk`), so every caller resolves against the finished name
+    table before the stamp says it does. A new stamp appearing
     mid-migration restarts the cursor at 0 against the new target with the
     stages re-derived from the recorded (pre-migration) stage stamps, so the
     scope is the union of everything that moved since the namespace last
@@ -1239,86 +1288,78 @@ async def _maybe_rechunk(
     if not settings.code_extractor_rechunk_enabled:
         return
     try:
-        from server.code.app.index import rechunk_dependents
+        from server.code.domain.extract.extractor_stamp import (
+            LANGUAGE_FAMILIES,
+            STAGES,
+            extractor_stamp,
+            language_stamps,
+            stage_stamps,
+        )
 
-        state = await _extractor_state(repo, cfg)
-        current, value, detail = state.current, state.value, state.detail
-        legacy = detail
-        action, stages, detail = _stage_plan(
-            value, detail, state.recorded, current, state.current_stages
-        )
-        repair = await rechunk_dependents.prepare(
-            repo,
-            cfg,
-            state.previous,
-            current=current,
-            action=action,
-            stages=stages,
-            legacy=legacy,
-            head=head,
-        )
+        current, current_stages = extractor_stamp(), stage_stamps()
+        current_langs = language_stamps()
+        prev = await repo.all_state(cfg.org, cfg.namespace)
+        row = prev.get("extractor_stamp") or {}
+        value = str(row.get("value") or row.get("state_value") or "")
+        try:
+            detail = json.loads(str(row.get("detail") or "{}"))
+        except ValueError:
+            detail = {}
+        recorded = {
+            s: str((prev.get(f"extractor_stamp_{s}") or {}).get("value") or "") for s in STAGES
+        }
+        recorded_langs = {
+            lang: str((prev.get(f"extractor_stamp_lang_{lang}") or {}).get("value") or "")
+            for lang in LANGUAGE_FAMILIES
+        }
+        action, stages, detail = _stage_plan(value, detail, recorded, current, current_stages)
         if action == "first":
-            await _publish_extractor(
+            await repo.set_state(
+                cfg.org,
+                cfg.namespace,
+                "extractor_stamp",
+                current,
+                detail=json.dumps({"at": int(time.time()), "first_observation": True}),
+            )
+            await _record_stage_stamps(repo, cfg, current_stages, recorded, "first_observation")
+            await _record_language_stamps(
                 repo,
                 cfg,
-                state,
-                {"at": int(time.time()), "first_observation": True},
+                current_langs,
+                recorded_langs,
                 "first_observation",
             )
             return
-        repairing = (
-            repair
-            and not repair.get("completed")
-            and (repair.get("phase") == "edges" or action == "converged")
-        )
-        if _resume_definitions(repair):
-            repairing = False
-            action = "heal"
-            detail = legacy
-            stages = stages or frozenset(legacy.get("stages") or ("symbol",))
-        if repairing and action == "converged":
-            detail = legacy
-            stages = frozenset(legacy.get("stages") or ())
-        if action != "heal" and not repairing:
+        if action != "heal":
             return  # converged
         # Only the files whose language family's modules moved
-        langs = _heal_languages(detail, state.recorded_langs, state.current_langs)
+        langs = _heal_languages(detail, recorded_langs, current_langs)
         hashes = await repo.live_file_hashes(cfg.org, cfg.namespace)
-        paths, detail, stages, langs, publications, repairing = await _definition_page(
-            repo, cfg, repair, detail, stages, langs, hashes, repairing
-        )
+        paths = _scope_paths(sorted(hashes), langs)
         # The heal goes on after the last path it healed, so a file added or deleted between
         # passes moves no path past it unhealed. A detail an older build wrote names no
         # path, and the index it names may have skipped one: the heal starts again at the
         # first path, so `through` never covers a file it did not heal.
-        cursor, through, batch, identical = _rechunk_position(paths, detail, bool(repairing))
-        attempted, identical_now = (0, 0)
-        if not repairing:
-            attempted, identical_now = await _rechunk_batch(
-                repo,
-                cfg,
-                head,
-                batch,
-                stages,
-                hashes,
-                result,
-                budget,
-                cursor=cursor,
-                total=len(paths),
-                publications=publications,
-                definitions=repair.get("definition_outputs") if repair else None,
-                origins=repair.get("definition_origins") if repair else None,
-            )
+        through = str(detail.get("through") or "")
+        cursor = bisect.bisect_right(paths, through) if through else 0
+        batch = paths[cursor : cursor + settings.code_extractor_rechunk_per_pass]
+        identical = int(detail.get("identical") or 0) if through else 0
+        attempted, identical_now = await _rechunk_batch(
+            repo,
+            cfg,
+            head,
+            batch,
+            stages,
+            hashes,
+            result,
+            budget,
+            cursor=cursor,
+            total=len(paths),
+        )
         identical += identical_now
         cursor += attempted
         if attempted:
             through = batch[attempted - 1]
-            if not await _checkpoint_definitions(
-                repo, cfg, repair, publications, batch, attempted, through
-            ):
-                return
-        if repair and not repairing:
-            await rechunk_dependents.write(repo, cfg, repair)
         progress = {
             "at": int(time.time()),
             "stages": sorted(stages),
@@ -1326,8 +1367,17 @@ async def _maybe_rechunk(
             "identical": identical,
         }
         if cursor >= len(paths):
-            await _complete_rechunk(
-                repo, cfg, head, state, repair, progress, through, len(paths), result, budget
+            await _end_walk(
+                repo,
+                cfg,
+                value,
+                current,
+                current_stages,
+                recorded,
+                current_langs,
+                recorded_langs,
+                progress,
+                len(paths),
             )
         else:
             await repo.set_state(

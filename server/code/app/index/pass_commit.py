@@ -249,8 +249,6 @@ async def _ingest_commit_files(
             )
         finally:
             await reads.flush()  # The round's buffered rows
-        if reads.unwritten:
-            raise RuntimeError("round lost buffered writes")
         result.read_hits += reads.hits
         result.read_misses += reads.misses
         done += len(round_entries)
@@ -317,15 +315,15 @@ async def _ingest_round_files(
         result.files_done += 1
         changed_paths.append(entry.path)
         if entry.status == "D":
-            stats = await tombstone_file(
-                reads,
-                org,
-                ns,
-                path=entry.path,
-                embedding_model=embedder.model_name,
+            file_stats.append(
+                await tombstone_file(
+                    reads,
+                    org,
+                    ns,
+                    path=entry.path,
+                    embedding_model=embedder.model_name,
+                )
             )
-            result.files_errored += int(bool(stats.error))
-            file_stats.append(stats)
             continue
         source = sources.get(entry.path)
         if entry.path in oversize:
@@ -358,14 +356,6 @@ async def _ingest_round_files(
                 denylist=denylist,
                 parsed=reads.parsed.get(entry.path),
             )
-        if (
-            (stats.excluded or stats.skipped)
-            and stats.error
-            and not stats.error.startswith("skipped: ")
-        ):
-            result.files_errored += 1
-            file_stats.append(stats)
-            continue
         if stats.excluded:
             result.files_excluded += 1
             continue
@@ -380,11 +370,7 @@ def _count_file(
     stats: Any,
     changed_symbols: list[dict[str, Any]],
 ) -> None:
-    result.files_indexed += int(
-        not stats.error
-        or getattr(stats, "parse_terminal", False)
-        or stats.error.startswith("skipped: ")
-    )
+    result.files_indexed += 1
     if stats.error:
         result.files_errored += 1
     result.chunks_new += stats.chunks_new

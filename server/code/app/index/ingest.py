@@ -34,16 +34,13 @@ from server.code.app.index.ingest_headers import forget_header
 from server.code.app.index.ingest_parse import (
     _facets_ride_symbols,
     _statement_records_on,
-    parse_with_outcome,
+    parse_for_ingest,
 )
 from server.code.app.index.ingest_reconcile import (
     _maybe_write_call_guards,
     _reconcile_edges_and_misses,
     _reconcile_facets,
     _reconcile_symbols,
-    write_edge_diff,
-    write_guard_diff,
-    write_miss_diff,
 )
 from server.code.app.index.ingest_resolve import _live_paths, _py_layout
 from server.code.app.index.ingest_stats import (
@@ -165,11 +162,11 @@ async def ingest_file(
     callee_stoplist: frozenset[str] = frozenset(),
     stages: frozenset[str] | None = None,
     live_content_hash: str = "",
-    parsed: tuple[ParsedFile | None, str, bool] | None = None,
+    parsed: tuple[ParsedFile | None, str] | None = None,
 ) -> FileIngestStats:
     """Ingest one file at one commit: chunks (+embeddings), treesitter symbols,
     name-resolved edges; tombstone rows that disappeared. `parsed` is the `(ParsedFile,
-    error, ran)` a round's `parse_for_round` already produced for this source, so a batched
+    error)` a round's `parse_for_round` already produced for this source, so a batched
     file is parsed once.
 
     `stages` is a heal's scope: the stages whose extractor stamp moved since the
@@ -212,12 +209,9 @@ async def ingest_file(
     if refused:
         return stats
 
-    pf, stats.error, ran = (
-        parsed if parsed is not None else await asyncio.to_thread(parse_with_outcome, path, source)
+    pf, stats.error = (
+        parsed if parsed is not None else await asyncio.to_thread(parse_for_ingest, path, source)
     )
-    if not ran:
-        return stats  # no source verdict: keep the stored rows for a later parse
-    stats.parse_terminal = bool(stats.error)
     if pf is None:
         stats.skipped = True
         return stats
@@ -226,7 +220,6 @@ async def ingest_file(
             stats.skipped = True
             return stats
         await _reconcile_edges_and_misses(repo, org, ns, pf, path, commit_sha, stats)
-        stats.skipped = stats.parse_terminal
         return stats
 
     scope = heal_scope(stages, source, live_content_hash)
@@ -244,10 +237,6 @@ async def ingest_file(
     run_symbol = (scope is None or "symbol" in scope) and not is_reference
     run_edge = (scope is None or "edge" in scope) and not is_reference
     run_guard = (scope is None or "guard" in scope) and not (is_reference or is_sql)
-    if stats.parse_terminal and run_symbol:
-        # Retired symbols cannot leave their parser graph live during a symbol heal.
-        run_edge = True
-        run_guard = not is_sql
 
     # chunking can parse again (a host file's shell, a TLA+ spec): off the event loop
     try:  # A declared-only file has no chunks (the reconcile retires any)
@@ -264,10 +253,15 @@ async def ingest_file(
             )
         )
     except Exception as chunk_exc:  # noqa: BLE001 — one bad file must not sink the commit
-        # Keep the stored file identity so reconciliation retries the failed chunk stage.
+        # E.g. a RecursionError on a 10K-line generated table: the file row
+        # records WHY it has no chunks and the rest of the commit indexes.
+        # Existing chunks/symbols for the path are left live until a
+        # successful re-ingest replaces them.
         logger.warning("code ingest: chunking failed for %s: %s", path, chunk_exc)
         stats.error = error_text("chunk", chunk_exc)
-        stats.parse_terminal = False
+        await _write_error_row(
+            repo, org, ns, path=path, pf=pf, source=source, commit_sha=commit_sha, error=stats.error
+        )
         return stats
 
     # ---- chunks ----------------------------------------------------------
@@ -322,69 +316,28 @@ async def ingest_file(
             repo, org, ns, pf, path, commit_sha, facets, contracts, is_sql=is_sql
         )
 
-    return await _publish_file_row(
-        repo,
-        org,
-        ns,
-        stats=stats,
-        pf=pf,
-        source=source,
-        commit_sha=commit_sha,
-        chunk_count=len(chunks),
-        scope=scope,
-        wrote=bool(wrote_chunks or wrote_symbols or wrote_edges),
-    )
-
-
-async def _publish_file_row(
-    repo: CodeRepo,
-    org: str,
-    ns: str,
-    *,
-    stats: FileIngestStats,
-    pf: ParsedFile,
-    source: bytes,
-    commit_sha: str,
-    chunk_count: int,
-    scope: frozenset[str] | None,
-    wrote: bool,
-) -> FileIngestStats:
-    """Publish completed work without losing a retry or a scoped parse diagnostic."""
-    path = stats.path
-    if stats.error and not stats.parse_terminal:
-        return stats  # incomplete graph work cannot publish a reconciled file identity
-    if getattr(repo, "unwritten", None):
-        raise RuntimeError("file publication lost buffered writes")
-    if scope is not None and stats.parse_terminal:
-        files = await repo.live_files_for_path(org, ns, path)
-        if files:
-            updates: dict[str, Any] = {"index_error": stats.error}
-            if "chunk" in scope:
-                updates["chunk_count"] = chunk_count
-            if "symbol" in scope:
-                updates["symbol_count"] = len(pf.symbols)
-            rows = [CodeRepo.moved_of("code_files", r, **updates) for r in files]
-            await repo.insert_rows("code_files", rows)
-            stats.file_version = max(int(row["version"]) for row in rows)
-            return stats
+    # ---- file row ----------------------------------------------------------
     # A scoped call that changed nothing leaves the file row alone too: its
     # `indexed_commit` still names a commit the file has not changed since,
     # which is all the reconcile reads from it.
-    if scope is not None and not wrote:
+    if scope is not None and not (wrote_chunks or wrote_symbols or wrote_edges):
         stats.identical = True
         return stats
-    row = _file_row(
-        org,
-        ns,
-        path=path,
-        pf=pf,
-        source=source,
-        commit_sha=commit_sha,
-        chunk_count=chunk_count,
-        error=stats.error,
+    await repo.insert_rows(
+        "code_files",
+        [
+            _file_row(
+                org,
+                ns,
+                path=path,
+                pf=pf,
+                source=source,
+                commit_sha=commit_sha,
+                chunk_count=len(chunks),
+                error=stats.error,
+            )
+        ],
     )
-    await repo.insert_rows("code_files", [row])
-    stats.file_version = int(row["version"])
     return stats
 
 
@@ -412,8 +365,7 @@ async def _refused(
     if reason and not declared_only:
         stats.skipped = True
         stats.excluded = reason
-        removed = await tombstone_file(repo, org, ns, path=path, embedding_model=embedding_model)
-        stats.error = removed.error
+        await tombstone_file(repo, org, ns, path=path, embedding_model=embedding_model)
         return True, declared_only
 
     cap = int(_settings.code_ingest_max_file_bytes)
@@ -426,7 +378,7 @@ async def _refused(
         # recovery worker. Record the file with the reason instead, so
         # code.coverage / code.index_errors show it, and index nothing else.
         stats.error = f"{SKIPPED}: {len(source)} bytes > code_ingest_max_file_bytes ({cap})"
-        stats.file_version = await _write_error_row(
+        await _write_error_row(
             repo,
             org,
             ns,
@@ -465,8 +417,7 @@ async def record_oversize(
     if reason and not _declared_not_searched(reason, stats):
         stats.skipped = True
         stats.excluded = reason
-        removed = await tombstone_file(repo, org, ns, path=path, embedding_model=embedding_model)
-        stats.error = removed.error
+        await tombstone_file(repo, org, ns, path=path, embedding_model=embedding_model)
         return stats
     cap = int(_settings.code_ingest_max_file_bytes)
     stats.error = f"{SKIPPED}: {too_large.size} bytes > code_ingest_max_file_bytes ({cap})"
@@ -483,7 +434,6 @@ async def record_oversize(
     # The file row of the unread bytes: no content hash, the blob id git reported.
     row.update(content_hash="", blob_sha=too_large.blob, size_bytes=too_large.size, loc=0)
     await repo.insert_rows("code_files", [row])
-    stats.file_version = int(row["version"])
     return stats
 
 
@@ -536,20 +486,23 @@ async def _write_error_row(
     source: bytes,
     commit_sha: str,
     error: str,
-) -> int:
+) -> None:
     """The file row of a file that indexes no chunk, with the reason."""
-    row = _file_row(
-        org,
-        ns,
-        path=path,
-        pf=pf,
-        source=source,
-        commit_sha=commit_sha,
-        chunk_count=0,
-        error=error,
+    await repo.insert_rows(
+        "code_files",
+        [
+            _file_row(
+                org,
+                ns,
+                path=path,
+                pf=pf,
+                source=source,
+                commit_sha=commit_sha,
+                chunk_count=0,
+                error=error,
+            )
+        ],
     )
-    await repo.insert_rows("code_files", [row])
-    return int(row["version"])
 
 
 async def _chunk_stage(
@@ -687,8 +640,6 @@ async def _chunk_stage(
     )
 
     await repo.insert_rows("code_chunks", chunk_rows + moved_rows + tombstones)
-    if chunk_rows or moved_rows or tombstones:
-        forget_header(org, ns, path)
     return bool(chunk_rows or moved_rows or tombstones)
 
 
@@ -745,10 +696,6 @@ async def _run_edge_and_guard_stages(
     guard heal costs one keyed read per path, not a name resolution."""
     edges: list[Edge] | None = None
     wrote = False
-    if stats.parse_terminal:
-        return await _retire_terminal_graph(
-            repo, org, ns, path, commit_sha, stats, run_edge, run_guard
-        )
     if run_edge:
         edges = await _reconcile_edges_and_misses(
             repo,
@@ -767,35 +714,12 @@ async def _run_edge_and_guard_stages(
             or stats.misses_refreshed
             or stats.misses_tombstoned
         )
-    if run_guard and not stats.error:
+    if run_guard:
         if edges is None:
             edges = await _live_edges_as_input(repo, org, ns, path)
         await _maybe_write_call_guards(repo, org, ns, pf, path, commit_sha, edges, stats)
         wrote = wrote or bool(stats.guards_new or stats.guards_tombstoned)
     return wrote
-
-
-async def _retire_terminal_graph(
-    repo: CodeRepo,
-    org: str,
-    ns: str,
-    path: str,
-    commit_sha: str,
-    stats: FileIngestStats,
-    run_edge: bool,
-    run_guard: bool,
-) -> bool:
-    """A chunk-only parse retires the selected graph stages without deriving replacements."""
-    try:
-        if run_edge:
-            await write_edge_diff(repo, org, ns, path, [], commit_sha, stats)
-            await write_miss_diff(repo, org, ns, path, [], commit_sha, stats)
-        if run_guard:
-            await write_guard_diff(repo, org, ns, path, [], commit_sha, stats)
-    except Exception as exc:  # noqa: BLE001 — failed graph cleanup must remain retryable
-        stats.error = "; ".join((stats.error, error_text("edges", exc)))
-        stats.parse_terminal = False
-    return bool(stats.edges_tombstoned or stats.misses_tombstoned or stats.guards_tombstoned)
 
 
 async def _live_edges_as_input(repo: CodeRepo, org: str, ns: str, path: str) -> list[Edge]:
@@ -933,7 +857,6 @@ async def tombstone_file(
     sites, contract facts and the file row. Returns the names and ids it retired, so the
     commit's dependents set can re-resolve the files that called into this one."""
     stats = FileIngestStats(path=path)
-    await _begin_file_cleanup(repo, org, ns, path)
     forget_header(org, ns, path)
     chunks = await repo.live_chunks_for_path(org, ns, path, embedding_model, with_embedding=True)
     await repo.insert_rows("code_chunks", [CodeRepo.tombstone_of("code_chunks", r) for r in chunks])
@@ -959,8 +882,7 @@ async def tombstone_file(
                 [CodeRepo.tombstone_of("code_caller_guards", r) for r in guards],
             )
             stats.guards_tombstoned = len(guards)
-    except Exception as guard_exc:  # noqa: BLE001 — retain the file row to retry failed cleanup
-        stats.error = error_text("edges", guard_exc)
+    except Exception as guard_exc:  # noqa: BLE001 — a disclosure table must never fail a delete
         logger.warning("code ingest: call-guard tombstones failed for %s: %s", path, guard_exc)
     try:
         misses = await repo.live_call_misses_for_path(org, ns, path)
@@ -969,8 +891,7 @@ async def tombstone_file(
             [CodeRepo.tombstone_of("code_call_sites_unresolved", r) for r in misses],
         )
         stats.misses_tombstoned = len(misses)
-    except Exception as miss_exc:  # noqa: BLE001 — retain the file row to retry failed cleanup
-        stats.error = "; ".join(x for x in (stats.error, error_text("edges", miss_exc)) if x)
+    except Exception as miss_exc:  # noqa: BLE001 — a disclosure table must never fail a delete
         logger.warning("code ingest: declined-call tombstones failed for %s: %s", path, miss_exc)
     # Contract rows go with the file: one left live names a cross-repository caller at a
     # path that no longer exists. Not best effort like the two steps above: a failed read
@@ -982,29 +903,6 @@ async def tombstone_file(
             [CodeRepo.tombstone_of("code_contract_facets", r) for r in contracts],
         )
     stats.contracts_tombstoned = len(contracts)
-    if stats.error:
-        return stats
-    # Cached reads do not flush a round: cleanup must be durable before its retry
-    # anchor is removed, even if another task caught an earlier flush failure.
-    await _flush_cleanup(repo)
     files = await repo.live_files_for_path(org, ns, path)
     await repo.insert_rows("code_files", [CodeRepo.tombstone_of("code_files", r) for r in files])
     return stats
-
-
-async def _begin_file_cleanup(repo: CodeRepo, org: str, ns: str, path: str) -> None:
-    files = await repo.live_files_for_path(org, ns, path)
-    # The null Git object keeps a present path stale and a deleted path discoverable.
-    await repo.insert_rows(
-        "code_files",
-        [CodeRepo.moved_of("code_files", row, content_hash="", blob_sha="0" * 40) for row in files],
-    )
-    await _flush_cleanup(repo)  # the retry identity precedes every destructive write
-
-
-async def _flush_cleanup(repo: CodeRepo) -> None:
-    flush = getattr(repo, "flush", None)
-    if flush is not None:
-        await flush()
-        if getattr(repo, "unwritten", None):
-            raise RuntimeError("file cleanup lost buffered writes")

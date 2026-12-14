@@ -71,9 +71,10 @@ import { confirmAction } from "../components/ConfirmDialog";
 import { WriteConflictDialog } from "../components/WriteConflictNotice";
 import { CREATE_ONLY, type WriteConflict, changedSinceListed, conflictOf, overRevision } from "../lib/guardedWrite";
 import { IconButton } from "../components/IconButton";
+import { LeaveOutOfChecks } from "../components/LeaveOutOfChecks";
 import { ListRow, Loading, LoadingSkeleton, PageHeader, TagList, Tip, Unavailable } from "../components/ui";
 import { needsRole, useNamespaceRoleRead } from "../lib/namespaceRole";
-import { ROLE_LOADING, needsLine } from "../lib/callReason";
+import { ROLE_LOADING, callReason, needsLine } from "../lib/callReason";
 import { BusyButton } from "../components/ui/BusyButton";
 import { ListState } from "../components/ui/ListState";
 import { DropZone } from "../components/ui/DropZone";
@@ -150,6 +151,8 @@ import { LibraryPropertyFilters, propertyFiltered, propertyValues } from "./Libr
 
 // The Dates button's row: the record time and the list's date range.
 const DATES_PANEL_ID = "library-dates";
+// The Checks button's panel: the namespace's document check.
+const CHECKS_PANEL_ID = "library-checks";
 
 // Loaded with the Library's place view; SourcesList decides whether its button shows.
 const SourcesList = lazy(() => import("./SourcesList").then((m) => ({ default: m.SourcesList })));
@@ -162,6 +165,8 @@ const AddSourceToDestination = lazy(() =>
 const StewardshipDialog = lazy(() =>
   import("../flows/StewardshipDialog").then((m) => ({ default: m.StewardshipDialog })),
 );
+// Loaded when the Checks button opens the namespace's document check.
+const LibraryChecks = lazy(() => import("./LibraryChecks").then((m) => ({ default: m.LibraryChecks })));
 // Loaded when a document's preview opens: the section reads only once it is unfolded.
 const ServedRevisionsSection = lazy(() =>
   import("../flows/ServedRevisions").then((m) => ({ default: m.ServedRevisionsSection })),
@@ -441,6 +446,17 @@ export function Documents() {
   const [sourcesPanel, setSourcesPanel] = useState<HTMLDivElement | null>(null);
   // The gaps tile lists other people's questions: an admin of the place shown sees it.
   const seesGaps = shown ? shown.role === "admin" : canCall("knowledge.gaps.list", roleRead.role, whoami);
+  // The document check reads one namespace: no collection, and not All documents.
+  const seesChecks = !shown && callReason("knowledge.inspect", roleRead, whoami, identity.namespace) === null;
+  const checksOpen = useUrlParam("checks") === "1";
+  // The documents the preview left out of the content checks, as "<namespace>/<source_uri>".
+  const [leftOutOfChecks, setLeftOutOfChecks] = useState<ReadonlySet<string>>(new Set());
+  const [, setChecksMoves] = useState(0);
+  const toggleChecks = () => {
+    setViewParam("checks", checksOpen ? null : "1");
+    // The address moved without a navigation: the page reads it again.
+    setChecksMoves((n) => n + 1);
+  };
   const phone = useMedia(PHONE_QUERY);
   // The places are a tree beside the documents where <main> has room for both; narrower, or
   // not measured yet, the select stands in.
@@ -1914,6 +1930,8 @@ export function Documents() {
       }}
       identity={{ org: identity.org, namespace: identity.namespace }}
       place={addsTo ? distinctTitle(addsTo, repeated) : identity.namespace}
+      // The collection's row as this page lists it, which holds the role there.
+      placeRole={addsTo ?? undefined}
       tree={folderTree}
       initialDrop={initialDrop}
       // Folders wait for a list still being read (or read again after it failed), or one too
@@ -2083,6 +2101,30 @@ export function Documents() {
                   Add a source
                 </Button>
               ))}
+            {/* A disclosure toggle; its icon alone on a phone, as Sources. */}
+            {seesChecks &&
+              !resolving &&
+              !all &&
+              (phone ? (
+                <IconButton
+                  icon="check-in-circle"
+                  label={docsText("ui.checks.button")}
+                  aria-expanded={checksOpen}
+                  aria-controls={checksOpen ? CHECKS_PANEL_ID : undefined}
+                  onClick={toggleChecks}
+                />
+              ) : (
+                <Button
+                  type="secondary"
+                  htmlType="button"
+                  aria-expanded={checksOpen}
+                  aria-controls={checksOpen ? CHECKS_PANEL_ID : undefined}
+                  iconRight={checksOpen ? "chevron-up" : "chevron-down"}
+                  onClick={toggleChecks}
+                >
+                  {docsText("ui.checks.button")}
+                </Button>
+              ))}
             {seesGaps && !resolving && !all && (
               <QueryHistorySources
                 key={`${identity.org}/${identity.namespace}`}
@@ -2121,6 +2163,19 @@ export function Documents() {
       </PageHeader>
       {picker}
       {seesGaps && !resolving && !all && <KnowledgeGaps org={identity.org} namespace={identity.namespace} />}
+      {seesChecks && checksOpen && !resolving && !all && (
+        <div id={CHECKS_PANEL_ID}>
+          <Suspense fallback={<Loading label="Loading the document checks" />}>
+            <LibraryChecks
+              key={`${identity.org}/${identity.namespace}`}
+              org={identity.org}
+              namespace={identity.namespace}
+              onOpenDocument={openPassage}
+              writeReason={writeReason}
+            />
+          </Suspense>
+        </div>
+      )}
       {/* One line: who can see the collection shown, the library's figures once they are read,
           what the library is behind the tip. A phone, with the place picker above the list, has
           room for who can see it only: the bar's count says how many are shown. */}
@@ -2307,6 +2362,7 @@ export function Documents() {
             if (!v) setReplacing(null);
           }}
           identity={placeOf(replacing.entry)}
+          placeRole={byName.get(placeOf(replacing.entry).namespace)}
           onAdded={reloadAfterWrite}
           replaceMode={{
             sourceUri: replacing.entry.source_uri,
@@ -2584,6 +2640,14 @@ export function Documents() {
                   </Button>
                 </Unavailable>
               )}
+              <LeaveOutOfChecks
+                org={identity.org}
+                namespace={previewNs}
+                sourceUri={previewEntry.source_uri}
+                reason={previewReason}
+                left={leftOutOfChecks.has(`${previewNs}/${previewEntry.source_uri}`)}
+                onLeft={(uri) => setLeftOutOfChecks((s) => new Set(s).add(`${previewNs}/${uri}`))}
+              />
               <AskAboutThis
                 what="document"
                 // A collection's document is not in the namespace the answer reads: said by title.

@@ -11,6 +11,7 @@
       --seen a1b2c3d4e5f6 --note "the change kept the token check"
   loom docs enable --repo widgets
   loom docs recheck-hidden --namespace team --apply
+  loom docs check --changed
 
 Every command acts in `--namespace` (default: the first namespace of your token, as
 `loom call` reads it). `--repo` names a repository by its code namespace, owner/name,
@@ -82,7 +83,7 @@ CLI_TEXT: Mapping[str, str] = {
     "cli.location_repository": "{repo_path} › {section}",
     "cli.location": "[{uri}] {section}",
     "cli.location_document": "(whole document)",
-    "cli.stale_scope_usage": "loom docs stale: name --repo or --namespace, not both",
+    "cli.scope_usage": "loom docs {cmd}: name --repo or --namespace, not both",
     "cli.stale_ahead": ", your {trunk} is {n} commits ahead",
     "cli.stale_refresh_hint": " (--refresh checks now)",
     "cli.stale_refresh_refused": (
@@ -203,6 +204,78 @@ CLI_TEXT: Mapping[str, str] = {
         "{namespace}: still not checked: {n} ({k} without a stored original, {t} whose text "
         "changed: ingest them again to publish the new text)"
     ),
+    "cli.check.usage": (
+        "loom docs check: name a document, --repo, --namespace, --changed or --local"
+    ),
+    "cli.check.checkout_usage": (
+        "loom docs check: --changed or --local checks this checkout: name one of them, with no "
+        "document or --namespace beside it"
+    ),
+    "cli.check.checkout_codes": (
+        "loom docs check: --changed and --local check only {checked}, not {codes}"
+    ),
+    "cli.check.code_missing": (
+        "this server does not run the document check {code}; nothing was checked"
+    ),
+    "cli.check.header": "{target}: document checks",
+    "cli.check.finding": "{code}  {severity}  documents: {count}{status}",
+    "cli.check.finding_repositories": "{code}  {severity}  repositories: {count}{status}",
+    "cli.check.counts": "counts",
+    "cli.check.not_counted": "not counted (--codes)",
+    "cli.check.place": "  {where}  {detail}",
+    "cli.check.place_group": "  group {group}  {where}  {detail}",
+    "cli.check.place_boilerplate": "  shared boilerplate  {where}  {detail}",
+    "cli.check.low": "  {repo}: {value} {share}",
+    "cli.check.remedy": "  remedy: {remedy}",
+    "cli.check.note": "  note: {note}",
+    "cli.check.not_checked": "{code}: not checked: {reason}",
+    "cli.check.precision": "  precision over {days} days: {buckets}",
+    "cli.check.confirms": (
+        "  confirms: {n}, by agents or unattended {share} · open longer than {days} days: {old}"
+    ),
+    "cli.check.anchor": "  {where}  `{declared}` ({channel} {kind}): {state}",
+    "cli.check.anchor_totals": "anchors of {n} documents by state and channel: {totals}",
+    "cli.check.state.missing": "missing — nothing at the indexed head",
+    "cli.check.state.unresolved": "unresolved — no definition by that name",
+    "cli.check.state.ambiguous": "unresolved — several definitions by that name",
+    "cli.check.state.repository_unknown": (
+        "not compared — the repository is unknown to this server, or you cannot read it"
+    ),
+    "cli.check.state.not_indexed": "not compared — the repository is not indexed yet",
+    "cli.check.state.no_repository_scope": "not compared — the document names no repository",
+    "cli.check.summary": "findings that count: {codes}",
+    "cli.check.summary_clean": "no finding counts",
+    "cli.check.no_checkout": (
+        "loom docs check: --changed and --local read a git checkout; run it inside one"
+    ),
+    "cli.check.no_base": (
+        "loom docs check: this checkout does not hold {base} or its history; fetch the base "
+        "branch (actions/checkout with fetch-depth: 0)"
+    ),
+    "cli.check.local_no_base": (
+        "loom docs check: this checkout does not hold {base}; a symbol anchor resolves after "
+        "merge only in an untracked file"
+    ),
+    "cli.check.git_failed": "loom docs check: git could not list this checkout's files",
+    "cli.check.no_files": "no Markdown file to check",
+    "cli.check.outside": "{path}: its real path is outside the checkout; not checked",
+    "cli.check.dangling": "{path}: a symbolic link to nothing; not checked",
+    "cli.check.too_large": "{path}: over 1 MiB, not checked",
+    "cli.check.checkout_header": (
+        "{repo}: {n} Markdown files of this checkout, against the code indexed at {commit}"
+    ),
+    "cli.check.not_indexed": "no commit yet",
+    "cli.check.file": "{path}",
+    "cli.check.file_not_selected": (
+        "{path}  (the repository's document paths do not select it: it is not a document)"
+    ),
+    "cli.check.text_anchor": "  {code}  {where}  `{declared}` ({channel} {kind}): {state}{status}",
+    "cli.check.text_resolves": (
+        "  anchor_broken  {where}  `{declared}` ({channel} {kind}): {state}; resolves after merge"
+    ),
+    "cli.check.text_warning": "  {code}  {where}  {text}{status}",
+    "cli.check.text_link": "  {code}  {where}  link to `{link}`: no Loom document there{status}",
+    "cli.check.text_note": "{code}: {note}",
 }
 # The address form that names a document's namespace: namespace names never hold '/'.
 KNOWLEDGE_ADDRESS = "knowledge:"
@@ -218,7 +291,7 @@ not run: no terminal, not an admin, an unknown repository, one whose remote name
 owner and name, or a server that does not support it."""
 
 Runner = Callable[[argparse.Namespace, "Agent"], Awaitable[int]]
-Done = Literal["listed", "printed", "searched", "changed"]
+Done = Literal["listed", "printed", "searched", "changed", "checked"]
 
 
 class Stop(Exception):
@@ -230,7 +303,13 @@ class Stop(Exception):
 
 
 def add_parser(sub: Any) -> None:
-    from loom import cli_docs_covering, cli_docs_files, cli_docs_hidden, cli_docs_marks
+    from loom import (
+        cli_docs_check,
+        cli_docs_covering,
+        cli_docs_files,
+        cli_docs_hidden,
+        cli_docs_marks,
+    )
 
     p = sub.add_parser(
         "docs",
@@ -259,6 +338,7 @@ def add_parser(sub: Any) -> None:
     cli_docs_marks.add_stale_parser(actions, common)
     cli_docs_marks.add_confirm_parser(actions, common)
     cli_docs_covering.add_covering_parser(actions, common)
+    cli_docs_check.add_check_parser(actions, common)
     _add_enable_parser(actions, common)
     cli_docs_hidden.add_parser(actions, common)
 
@@ -311,7 +391,13 @@ def positive(text: str) -> int:
 
 def run(args: argparse.Namespace, base_url: str | None) -> int:
     """Run one `loom docs` command; its exit code."""
-    from loom import cli_docs_covering, cli_docs_files, cli_docs_hidden, cli_docs_marks
+    from loom import (
+        cli_docs_check,
+        cli_docs_covering,
+        cli_docs_files,
+        cli_docs_hidden,
+        cli_docs_marks,
+    )
 
     commands: dict[str, tuple[Runner, Done]] = {
         "ls": (cli_docs_files.run_ls, "listed"),
@@ -320,6 +406,7 @@ def run(args: argparse.Namespace, base_url: str | None) -> int:
         "stale": (cli_docs_marks.run_stale, "listed"),
         "confirm": (cli_docs_marks.run_confirm, "changed"),
         "covering": (cli_docs_covering.run_covering, "listed"),
+        "check": (cli_docs_check.run_check, "checked"),
         "enable": (run_enable, "changed"),
         "recheck-hidden": (cli_docs_hidden.run_recheck, "changed"),
     }

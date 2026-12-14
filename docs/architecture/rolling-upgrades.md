@@ -155,15 +155,9 @@ full stop covers it.
    index N records; when they do not, each build restarts the heal onto its own stamp, and
    until N-1 records its restart (and for up to the five minutes N keeps a state read) N
    places lines on the rows N-1 rewrote in files N's record covers, the same gap as the rows
-   of the commits N-1 ingests.
-   The symbol walk's dependency repair has its own `extractor_dependents` state
-   row and path frontier. N-1 can finish the legacy extractor stamps without
-   erasing this row; N resumes the owed dependency walk even when those stamps
-   agree. N's edge and guard coverage readers consider the pending obligation.
-   A later name-table revision invalidates its completed receipt and reopens the
-   dependency walk.
-   N-1 retains its existing coverage behavior until it stops. N also repairs a
-   completed legacy walk with no dependency receipt, without re-embedding it.
+   of the commits N-1 ingests. The edge walk N starts after a walk that re-derived symbols
+   is a record of the same fields whose `stages` name `edge` and `guard`; N-1 on the same
+   stamp continues and completes it, and a symbol walk that N-1 completes has no edge walk.
 5. **Signing keys:** rotate with `--activate-in` of at least twice the slowest keyring
    refresh interval (the command refuses less), so no process signs with a kid an N-1
    replica cannot verify yet.
@@ -5513,6 +5507,26 @@ full stop covers it.
      ClickHouse authority nothing changes. A rollback is the full stop's restore: N-1
      ignores the column. `tests/integration/test_knowledge_job_leases_pg.py` checks N's
      leases; the mixed-version gate does not check this rule.
+
+282. **A checkout's texts and the curator's document-check counts**: nothing is gated and
+     nothing stored changes shape. N-1 does not know `knowledge.inspect`'s `check_texts`:
+     it names the field in `ignored_args` and answers the namespace's report with no
+     `check_results`, and `APPLIED_FIELDS` names it, so the SDKs raise `NotAppliedError`
+     and `loom docs check --changed` and `--local` exit 2. An N-1 curator pass stores no
+     `knowledge.<code>` key in `loom.namespace_finding_counts`: `namespace.findings_history`
+     on N reads that day's keys as not counted, never as zero, and on N-1 serves a
+     `knowledge.` key N stored with an empty meaning. The dashboard's Library Checks and
+     the repository card's Check documents call only fields of rules 272 and 279, and
+     read a code a report does not run as not checked. A rollback leaves the stored keys,
+     which N-1 serves as above.
+
+283. **Token subjects and role maps that N refuses** (no migration): N answers 401
+     `AUTH_INVALID` to a token whose `sub` is empty or blank or starts or ends with
+     whitespace, and to one whose `ns_roles` is present, is not null and holds no entry
+     (an empty object, or an empty, zero or false value of another type); N-1 admits
+     both. No product path mints such a token unless an operator types such a subject,
+     which `loom mint-token --subject` signs as typed on N-1, so no gate holds the
+     rollout. The refusal holds once no N-1 replica serves, and a rollback lifts it.
 
 ## What checks them
 

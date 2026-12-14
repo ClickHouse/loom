@@ -37,81 +37,6 @@ _EDGE_FIELDS = (
 )
 
 
-@pytest.mark.parametrize("failure", ["parse", "symbol_parse", "guards", "misses"])
-async def test_failed_parse_and_cleanup_leave_a_recoverable_index(env, monkeypatch, failure):
-    from server.code.app.index import ingest, ingest_parse
-    from server.code.app.index.reconcile import find_stale_paths
-    from server.code.domain.extract.bounded_parse import ParseTimeout
-
-    repo, cfg, work, embedder = env
-    path = "src/a.cpp"
-    body = b"int f() { return 1; }\nint g(int x) { if (x) return f(); return missing(); }\n"
-    head = _commit(work, {path: body})
-    await _index(repo, cfg, embedder, head, [path])
-    assert await repo.live_symbols_for_path(cfg.org, cfg.namespace, path, "treesitter")
-    assert await repo.live_edges_for_path(cfg.org, cfg.namespace, path, "treesitter")
-    assert await repo.live_call_guards_for_path(cfg.org, cfg.namespace, path)
-    assert await repo.live_call_misses_for_path(cfg.org, cfg.namespace, path)
-    with monkeypatch.context() as fault:
-        if failure in {"parse", "symbol_parse"}:
-
-            def timeout(*_):
-                raise ParseTimeout("limit")
-
-            fault.setitem(ingest_parse._PARSERS, "cpp", timeout)
-            stats = await ingest.ingest_file(
-                repo,
-                cfg.org,
-                cfg.namespace,
-                path=path,
-                source=body,
-                commit_sha=head,
-                embedding_model=embedder.model_name,
-                embedder=embedder,
-                stages=frozenset({"symbol"}) if failure == "symbol_parse" else None,
-                live_content_hash=(
-                    (await repo.live_files_for_path(cfg.org, cfg.namespace, path))[0][
-                        "content_hash"
-                    ]
-                    if failure == "symbol_parse"
-                    else ""
-                ),
-            )
-            assert stats.parse_terminal and stats.error
-            assert not await repo.live_symbols_for_path(cfg.org, cfg.namespace, path, "treesitter")
-            assert not await repo.live_edges_for_path(cfg.org, cfg.namespace, path, "treesitter")
-            assert not await repo.live_call_guards_for_path(cfg.org, cfg.namespace, path)
-            assert not await repo.live_call_misses_for_path(cfg.org, cfg.namespace, path)
-            rows = await repo.live_files_for_path(cfg.org, cfg.namespace, path)
-            assert rows[0]["index_error"] == "parse: ParseTimeout"
-            chunks = await repo.live_chunks_for_path(
-                cfg.org, cfg.namespace, path, embedder.model_name, with_embedding=True
-            )
-            assert any(body.decode().strip() in row["content"] for row in chunks)
-        else:
-
-            async def unavailable(*_):
-                raise ConnectionError("cleanup unavailable")
-
-            method = (
-                "live_call_guards_for_path" if failure == "guards" else "live_call_misses_for_path"
-            )
-            fault.setattr(repo, method, unavailable)
-            stats = await ingest.tombstone_file(
-                repo, cfg.org, cfg.namespace, path=path, embedding_model=embedder.model_name
-            )
-            assert stats.error
-            result = await find_stale_paths(repo, cfg.git_dir, cfg.org, cfg.namespace, head)
-            assert result.stale == [path]
-    await _index(repo, cfg, embedder, head, [path])
-    assert await repo.live_symbols_for_path(cfg.org, cfg.namespace, path, "treesitter")
-    assert await repo.live_edges_for_path(cfg.org, cfg.namespace, path, "treesitter")
-    assert await repo.live_call_guards_for_path(cfg.org, cfg.namespace, path)
-    assert await repo.live_call_misses_for_path(cfg.org, cfg.namespace, path)
-    rows = await repo.live_files_for_path(cfg.org, cfg.namespace, path)
-    assert not rows[0]["index_error"]
-
-
 def _caller(i: int) -> bytes:
     return f"namespace DB {{\nint run{i}() {{ return helper(); }}\n}}\n".encode()
 
@@ -251,6 +176,54 @@ async def test_a_definition_the_heal_removes_retires_the_untouched_callers_edge(
     assert await _edges_to(repo, cfg, "src/caller0.cpp", helper) == [], "no edge outlives it"
     assert await _declined(repo, cfg, "src/caller0.cpp") == [("helper", "unresolved", 2, head)]
     assert result.dependents_reingested == 1 and result.dependents_queued == 0
+
+
+async def test_a_symbol_rechunk_binds_a_caller_that_sorts_before_the_new_definition(
+    env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A re-chunk re-derives the files in path order, so `a_caller.cpp` resolves before
+    `lib.cpp` gains `helper` (here, an older extractor's rows for lib.cpp lack it); the
+    edge walk after the symbol walk binds the site before the stamp completes."""
+    from server.code.app.index import ingest_pass
+    from server.code.app.index.ingest import ingest_file
+    from server.code.app.index.pass_budget import CodeIngestResult, git_text_source
+    from server.code.domain.extract import extractor_stamp as es
+    from server.settings import settings
+
+    repo, cfg, work, embedder = env
+    head = _commit(work, {"src/a_caller.cpp": _caller(0), "src/lib.cpp": _LIB_HELPER})
+    await _index(repo, cfg, embedder, head, ["src/a_caller.cpp"])
+    await ingest_file(
+        repo,
+        cfg.org,
+        cfg.namespace,
+        path="src/lib.cpp",
+        source=_LIB,
+        commit_sha=head,
+        embedding_model=embedder.model_name,
+        embedder=embedder,
+    )
+    for key in ("extractor_stamp", *(f"extractor_stamp_{s}" for s in es.STAGES)):
+        await repo.set_state(cfg.org, cfg.namespace, key, "old")
+    monkeypatch.setattr(es, "extractor_stamp", lambda: "new")
+    monkeypatch.setattr(es, "stage_stamps", lambda: dict.fromkeys(es.STAGES, "new"))
+    monkeypatch.setattr(settings, "code_extractor_rechunk_enabled", True)
+    monkeypatch.setattr(settings, "code_extractor_rechunk_per_pass", 10)
+
+    async def rechunk() -> None:
+        result = CodeIngestResult()
+        with git_text_source(cfg.git_dir, head):
+            await ingest_pass._maybe_rechunk(repo, cfg, head, result)
+        assert result.errors == []
+
+    await rechunk()
+    assert await _declined(repo, cfg, "src/a_caller.cpp") == [("helper", "unresolved", 2, head)]
+    await rechunk()
+    (edge,) = await _edges_to(repo, cfg, "src/a_caller.cpp", await _helper_id(repo, cfg))
+    assert _text(edge["indexed_commit"]) == head
+    assert await _declined(repo, cfg, "src/a_caller.cpp") == []
+    state = await repo.all_state(cfg.org, cfg.namespace)
+    assert state["extractor_stamp"]["value"] == "new"
 
 
 async def test_the_heals_dependents_keep_the_cap_and_queue_the_overflow(

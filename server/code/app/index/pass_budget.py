@@ -130,8 +130,8 @@ _PHASE_OF_LEG = {
     "bootstrap": "bootstrap",
     "walk": "walk",
     "rechunk": "walk",
-    "rechunk-dependents": "walk",
     "heal": "walk",
+    "retire": "walk",
     "documents": "documents",
 }
 

@@ -242,3 +242,76 @@ def test_the_codes_and_defaults_are_the_prd_lists() -> None:
         CURSOR_CHARS_MAX
         == KnowledgeInspectInput.model_fields["sample_cursor"].metadata[0].max_length
     )
+
+
+def test_the_default_and_checkout_codes_are_codes_of_the_check() -> None:
+    from server.knowledge.domain import check_rules
+
+    assert check_rules.LINK_AND_ANCHOR_CODES == (
+        "anchor_broken",
+        "anchor_invalid",
+        "derived_from_gone",
+        "document_link_broken",
+    )
+    assert check_rules.CHECKOUT_CODES == ("anchor_invalid", "anchor_broken", "document_link_broken")
+    assert set(check_rules.CHECKOUT_CODES) < set(check_rules.LINK_AND_ANCHOR_CODES) < set(CODES)
+
+
+@pytest.mark.parametrize(
+    ("state", "reason", "muted", "is_broken"),
+    [
+        ("missing", "", False, True),
+        ("unresolved", "ambiguous", False, True),
+        ("missing", "", True, False),  # confirmed while missing
+        ("pending", "", False, False),  # a name that waits out its window
+        ("fresh", "", False, False),
+        ("missing", "not_indexed", False, False),
+        ("unresolved", "repository_unknown", False, False),  # anchor_invalid's
+        ("missing", "no_repository_scope", False, False),
+    ],
+)
+def test_broken_is_the_stored_checks_rule(
+    state: str, reason: str, muted: bool, is_broken: bool
+) -> None:
+    from server.knowledge.domain.check_rules import broken
+
+    row = {"state": state, "reason": reason, "muted_at": "2031-01-01" if muted else None}
+    assert broken(row) is is_broken
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "/docs/a.md",
+        "docs/../a.md",
+        "docs//a.md",
+        "./a.md",
+        "docs/.",
+        "a\\b.md",
+        "a\nb.md",
+        "a\x85b.md",
+        "a\u2028b.md",
+        "a\ud800b.md",
+    ],
+)
+def test_a_path_not_from_the_repository_root_has_a_problem(path: str) -> None:
+    from server.knowledge.domain.check_rules import repo_path_problem
+
+    assert repo_path_problem(path).startswith("repo_path ")
+
+
+@pytest.mark.parametrize(
+    "path",
+    [
+        "README.md",
+        "docs/a b/c.md",
+        "docs/..x.md",
+        "é/ü.md",
+        "docs/a\u00a0b.md",
+        "docs/\u0915\u094d\u200d\u0937.md",
+    ],
+)
+def test_a_path_from_the_repository_root_has_none(path: str) -> None:
+    from server.knowledge.domain.check_rules import repo_path_problem
+
+    assert repo_path_problem(path) == ""

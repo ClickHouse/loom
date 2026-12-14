@@ -716,7 +716,15 @@ The stamp is split two ways so a change re-derives as little as possible:
 Each pass compares the running stamps with those in `code_index_state`. A moved stage is
 re-derived for every file of that family in every indexed namespace, in paced batches
 (`LOOM_CODE_EXTRACTOR_RECHUNK_PER_PASS`, switch `LOOM_CODE_EXTRACTOR_RECHUNK_ENABLED`).
-An empty recorded stamp is recorded, never acted on. So:
+The walk goes in path order, and each file's edges resolve against the name table as its
+batch finds it, so when the `symbol` stage moved, a caller that sorts before a definition
+the walk adds or removes resolves without it. A walk that re-derived symbols is therefore
+followed by a second walk of the `edge` and `guard` stages over the same files, and the
+stamp completes only after it. The `chunk` and `symbol` keys record the running stamps
+when the first walk ends, so `code.impact` reads the symbols as current during the second;
+the `edge` and `guard` keys move when it completes. The second walk re-resolves call
+sites without re-chunking or embedding. An empty recorded stamp is recorded, never acted
+on. So:
 
 - a code change to a module in `EXTRACTOR_MODULES` re-indexes every repository in the
   affected families, which takes hours on a large deployment; comments and docstrings
@@ -726,130 +734,6 @@ An empty recorded stamp is recorded, never acted on. So:
   inventory in step: a module in `server/code/domain/extract/` in no stage must be
   listed in the test's `NON_EXTRACTOR_MODULES` with its reason;
 - change them only when the extraction changes, and expect the re-derive after deploy.
-
-A symbol-stage walk finishes with a paced dependency walk over every live indexed
-path, including other language families. It uses the ordinary edges-only ingest
-against the completed name table, preserving accepted paths' chunks, vectors,
-symbols and file rows. A policy refusal still removes its indexed rows. Failed
-cleanup keeps the file metadata discoverable until its cleanup writes are durable.
-Before retiring content, cleanup durably marks the file with an empty content hash
-and the null Git object identity. A successful tree read then selects a still-present
-path as stale or an absent path as gone, including at the same head.
-Full ingestion with a terminal chunk-only parse retires the selected graph stages;
-retiring symbols also retires their parser edges, declined sites and call guards;
-failed graph cleanup remains retryable without publishing a completed file identity.
-Failure to parse a required header preserves the source's graph. If every failed
-header parser ran to its limit, the path settles and the dependency frontier
-advances. A parser that did not run or a header lookup failure keeps the path retryable.
-A failed
-page is replayed before its frontier advances. Content edits beyond the completed
-prefix preserve progress when they leave its resolution inputs unchanged. A changed
-covered path, a new path before the frontier, or a changed definition restarts that
-dependency frontier.
-
-`code_index_state.extractor_dependents` holds this obligation separately from the
-definition walk's `extractor_stamp.detail.through`. The writer completes the
-extractor stamps only after both walks finish. A completed legacy walk without
-a dependency receipt replays definitions before its dependency walk. Receipts
-without a definition inventory also replay definitions. Builds that understand the
-obligation treat pending dependencies as unconverged edge and guard coverage.
-Constructor and guard coverage read their stage values, the legacy extractor
-completion, the name-table row and the receipt's completion fields. Repository listings and request freshness
-also read only completion fields from the receipt. The repair worker reads the
-full receipt, including accumulated paths and input blobs, to resume its walk;
-invalid completion fields leave coverage unconverged.
-A completed receipt is valid only for its recorded name-table revision; a later
-definition repair reopens the dependency walk even after stamp completion.
-Completed passes read `code_file_corpus_revision`, a namespace-scoped count of
-file publications maintained by a materialized view. An unchanged revision skips
-the full file-hash read until `code_reconcile_interval_seconds` elapses. A changed
-revision validates content and the healed files' winning publication versions.
-The receipt records each definition heal's exact published version, or the version
-read before a heal that writes no file row. A replaced or newly indexed file
-reopens the definition walk from the predecessor of the earliest affected path,
-then replays dependencies with the original stage and language scope. This also
-detects same-content overwrites by an older writer. Definition versions are checked
-after heal and dependency writes, and before completion. An overwrite after final
-validation is discovered by a later pass.
-The receipt also retains expected parser outputs by the store's global symbol key.
-Names, kinds, signatures, return types and paths must match after writes flush.
-The highest symbol row version supplies the expectation for a shared key, independently
-of file-ingest completion order. This detects an
-old symbol writer followed by the heal's own file publication without requiring
-colliding files to hold the same key simultaneously. Rewinding a winning path also
-replays each affected key's earliest contributing path, including collisions exposed
-by that rewind, so removing a winner can restore an earlier definition. Definition pages check their
-own paths; symbol publication hints bound reuse of the full inventory check during
-dependency repair. The last dependency page validates it again before completion.
-When a completed walk's captured head changes, its primary and consulted external Git paths
-are checked even when the publication count is unchanged.
-Active pages read live file hashes and the `code_symbol_corpus_revision` publication
-hint before work and after buffered writes flush. The receipt retains the
-validated symbol digest, publication hint and time of the full validation.
-An unchanged hint reuses that digest until `code_reconcile_interval_seconds`
-elapses. A changed hint, invalid receipt metadata or expired validation reads
-the live symbol identities, names, kinds, signatures, return types and paths.
-The symbol digest combines two folds: the live definition rows across both tiers,
-and the effective return type and signature winners for each parser-tier qualified
-name. Each fold retains a row count and two sums of disjoint SHA-256 halves, with
-fixed aggregate storage. Spans and comments do not change either fold. Publication
-versions choose the per-name winners, so republishing an unchanged variant can
-change the digest when it changes the effective winner. Each full validation scans
-the namespace's symbols.
-Validation samples the hint before and after the digest; differing samples leave
-the page pending. A hint that advances during page work also restarts the frontier,
-even if a deleted definition is restored and the final digest is unchanged.
-Completion always requires a full validation after the last
-page's work. A stable sweep within the validation interval needs two full scans;
-longer sweeps also validate periodically. Completed receipts check the symbol hint
-and its independent validation interval even when file publications are unchanged.
-The insert-triggered view observes direct writers and both symbol tiers without
-backfill. Symbol writes use synchronous dependent-view retry settings.
-The hint cannot fence a source insert whose view delivery failed, a mutation or a
-purge. Final and periodic scans detect persistent semantic changes visible to those
-reads, without supplying a transaction snapshot or fencing an unnotified transient
-change or a publication after final validation.
-Pages also retain the external text paths used by resolution, including barrels,
-headers and configuration, and compare their indexed hashes and pinned Git blob
-identities. The completed primary prefix contributes its pinned blob identities,
-including skipped paths; prefetched primaries beyond a retry hole do not.
-Line-break filenames use exact tree metadata without reading blob bodies.
-Retained input names and validation payloads grow with the completed prefix.
-A path-membership query makes the live path set a resolution input;
-a changed set then restarts the walk conservatively. Unconsulted suffix additions
-remain pending until visited. Resolver caches and shared reads are scoped to the
-repair page so cached answers contribute to its input record.
-Header writes invalidate ordinary and current-page cached text, including absence.
-During repair, an indexed header supplies declarations from the pinned Git bytes,
-even when its indexed chunks still hold an older body. Missing or oversized headers
-supply no declarations; a failed Git read keeps the page pending.
-Pages compare winning inheritance rows, including tombstones and publication
-versions, before and after writes. A hierarchy change
-marks the sweep for replay; it still visits every remaining base before restarting
-callers. A retired and restored edge invalidates the sweep even when its content
-returns unchanged. Idempotent ingestion retains inheritance rows and progress;
-an explicit row re-version can conservatively require a replay.
-Completed receipts check hierarchy changes when their content validation is due.
-Page and completed validation reads use sequential consistency, including ancestry
-reads in child tasks. This is an acknowledged-write read constraint, not a snapshot;
-self-managed replicas still require suitable quorum writes.
-The hierarchy aggregate hashes each winning inheritance key, including tombstones
-and publication versions, then folds those hashes into a row count and two sums of
-disjoint SHA-256 halves. Its retained state is fixed-size.
-Definition, primary file and pattern-file reads distinguish verified absence from a failed read;
-a failed read leaves the page pending. Each header walk keeps its sibling include
-lists until it consumes them, independently of shared text-cache eviction.
-The completed prefix is saved only when its file hashes, definition inputs and
-captured resolution inputs still match. The receipt records the
-full corpus digest and the revision and time captured before that validation.
-Periodic validation runs even when ordinary reconciliation is disabled and bounds
-discovery of a file write whose view notification failed to the interval plus the
-next successful pass. It also checks symbol-only publications that leave file
-metadata unchanged. Completed receipts without a resolution input record reopen
-at periodic validation to collect it. Repair then uses its ordinary page budget.
-These checks and completion publication are separate writes, so a concurrent
-change after validation is discovered by a later pass. Indexed file hashes do not
-certify independently rewritten chunk content.
 
 **Lane modules are outside the stamp.** The lane parsers (`lang_typescript.py`,
 `lang_rust.py`, `lang_go.py`, `lane_units.py`, …), their grammars and the file-selection
@@ -864,6 +748,20 @@ Watermarks say which commits were walked, not whether every row is current.
 and `indexed_commit`. One `git ls-tree -r <head>` marks a path stale when its blob
 differs and gone when it is absent. Rows without a blob fall back to one
 `git diff --name-only` per distinct commit, up to `LOOM_CODE_RECONCILE_MAX_COMMITS`.
+The entry's rules, not the row, say what its namespace holds: an indexed path the
+scope refuses — a branch a worker of an earlier build bootstrapped under `.loomignore`
+before the row's `ignore_file` was readable, a prefix list or ignore file narrowed
+since — is tombstoned. Every `code_ingest` pass does that for an entry whose first index
+exists, whether or not reconciliation is enabled, from the rules at head and the file rows,
+with no commit walk. The pass reads the rows in ordered pages of `path`, as many rows as
+`LOOM_CODE_RECONCILE_HEAL_PER_PASS` allows it to retire at once, and checks its budget before
+each page. When the budget ends the scan it saves the last path read in the namespace's state
+(`retire_scan_after`), the next pass resumes after that path, and a scan that reaches the last
+path starts again from the first, so a large namespace is covered across passes. A reconcile
+that still finds such a row reports it `dropped` and judges
+it gone with the paths head lacks, so the heal never re-indexes it. A file refused only as
+generated stays: ingest keeps its declarations. A worker of an earlier build that is still
+running can index a retired path again, and the next pass of a current worker retires it again.
 
 The hourly check in `code_ingest` (`LOOM_CODE_RECONCILE_ENABLED`,
 `LOOM_CODE_RECONCILE_INTERVAL_SECONDS`) re-ingests up to
@@ -1165,8 +1063,9 @@ so one spelling names the same scope in both ops.
   hand-written file of short declarations between blank lines can have no chunk at 40
   characters or more too, and comes back as its outline. Without a mirror, the bundle
   holds outlines only.
-- **Budget.** The default is 16,000 estimated tokens; HTTP, the SDK and the primer take up
-  to 64,000, filled whole. Over MCP the budget is capped at 20,000 and filled to 85 %, and
+- **Budget.** The default is 16,000 estimated tokens; HTTP and the SDK take up to 64,000,
+  filled whole, and the session primer's bundle at most 2,500, what session start can
+  carry. Over MCP the budget is capped at 20,000 and filled to 85 %, and
   the effective budget is at most 12,000, so the reply stays under the 48,000 characters
   past which an MCP client may save a result to a file.
 - **Cost model.** A whole file costs
@@ -1287,8 +1186,13 @@ nothing but its cache rows; the agent applies the diff.
   `conftest.py` files among them declare (`py_layouts`, the manifests read from the
   mirror at `as_of`). Re-exporting files join the set. The files they import from, and a
   module a receiver reads the name through (for that name and `__getattr__`), are read
-  in up to four rounds. An import whose module cannot be traced is unresolved, never
-  guessed.
+  in up to four rounds. For a module-level target, the rounds also read each file whose
+  include edges reach a file of the set and whose text at `as_of` holds a star import
+  (`git grep -E` over those files), whether or not it names the old name: the star import
+  would hand it the new name, so it is parsed for that name. One the plan cannot read, a
+  notebook included, is a `star_import` site, a grep that fails or runs out of time
+  answers the retryable 503, and an include-edge read cut at its bound makes the plan
+  `edges_capped`. An import whose module cannot be traced is unresolved, never guessed.
 - **Edges check; they do not drive.** For a module-level target, a binding comes from
   scope resolution and the module set; an index edge at the same line that names another
   definition makes the site `ambiguous_binding`. A member target, whose receiver a parse
@@ -1300,8 +1204,9 @@ nothing but its cache rows; the agent applies the diff.
   definition files count against the caps. Its other files give mentions at most: one
   outside the index is parsed for them as the rest are, and one left unread caps them
   (`mentions_capped`). A parse that places it in a class the index does not hold refuses
-  the plan. Shadowing is checked on the edited files: a new name
-  that would capture another binding, or be captured, refuses the plan.
+  the plan. Shadowing is checked on the edited files and on the files that star-import a
+  file of the module set: a new name that would capture another binding, or be captured,
+  refuses the plan.
 - **`complete`** means every edit is backed by a syntactic binding or a strong edge,
   every occurrence of the old name in a candidate file was classified, nothing is
   unresolved, and no plan cause says evidence was cut short. A repository without a
@@ -1861,15 +1766,32 @@ The hook is one policy and a thin adapter per client:
   policy prints the client's allow output and exits 0.
 - An adapter (`lib/adapters/<client>.mjs`) knows its client's shapes. `parse` turns the
   payload into a call: a read, a grep or a shell command, with the session, the tool
-  call and the directory. `reply` turns the verdict into the client's output. Its allow
-  output comes from `lib/allow-output.mjs`, the one place an allow literal is written.
+  call and the directory; under Claude Code and Codex also a call of the Loom
+  rename-plan tool (`rename_plan`). `reply` turns the verdict into the client's
+  output. Its allow output comes from `lib/allow-output.mjs`, the one place an allow
+  literal is written.
   The Claude Code adapter also holds the helpers the other adapters import (`field`,
-  `record`, `toolInput`, `sessionOf`, `loomTool`, `hookOutput`, `answerToolOp`).
+  `record`, `toolInput`, `sessionOf`, `loomTool`, `hookOutput`, `answerToolOp`,
+  `isRenamePlan`).
 - The policy (`lib/code-policy.mjs`) applies the rules of `lib/code-shunt.mjs` and returns
   a verdict: allow, deny with the refusal text, or rewrite with a new tool input. Each
   read or search it judged is one event of the server's `CodeHookEvent` shape:
   `answered`, `ran_locally` or `no_full_answer` with its reason, or `observed`. A
   GitHub issue search is judged apart (`lib/tracker-shunt.mjs`) and records no event.
+  So is a rename plan (`fillRenamePlan`): its `changed_paths` become the sorted union of
+  the caller's list and the files the checkout changed since the indexed commit (the
+  committed part the hook keeps, and `git status` with untracked files), so the plan
+  never edits a file that differs locally. A call that names no namespace also gets the
+  checkout's org and namespace: the server fills them from the connection's code scope,
+  which only the Claude Code plugin's entry sends, so without them the plan could be of
+  the default repository with this checkout's paths. The reply is
+  `permissionDecision: "allow"` with `updatedInput`, since `code.rename_plan` is a read
+  that edits nothing: Codex 0.177.3 was recorded applying the input to the MCP call with
+  that decision and ignoring it without one. A plan for another repository, a checkout
+  whose changes cannot be told, a hook turned off, a list over the op's 5,000 paths, a
+  caller's `changed_paths` that is not a list of strings (the input model refuses it)
+  and a list holding a path the op refuses (`changed_paths()` in
+  `server/code/app/rename/handler.py`, which refuses the whole call) run as sent.
 - The spool (`lib/code-events.mjs`) keeps the events before the verdict returns, and a
   detached flusher posts them to `code.hook_events` (below).
 
@@ -1978,7 +1900,9 @@ under another key or listed directly). OpenCode 2.5.1 serves no built-in tool to
 Mode program; a read, grep or shell call marked `codemode` would be only observed, as
 `observed` with `refusal_unverified`, and ask the index nothing, since a refusal would
 reach the program, not the model. The payloads in `tests/fixtures/hook-payloads/opencode/`
-and `tests/fixtures/hook-payloads/gemini/` were recorded from the clients' own sessions.
+and `tests/fixtures/hook-payloads/gemini/`, and Codex's Loom tool calls
+(`tests/fixtures/hook-payloads/codex/mcp-symbol.json` and `mcp-rename-plan.json`), were
+recorded from the clients' own sessions.
 
 ### Hook events
 

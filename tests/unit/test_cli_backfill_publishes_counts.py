@@ -54,11 +54,7 @@ class _Replica:
                 key = params.get("key", "table_counts")
                 return [dict(state[key])] if key in state else []
             keys = params.get("keys") or sorted(state)
-            rows = [{"state_key": k, **state[k]} for k in sorted(keys) if k in state]
-            if "AS retained_detail" in sql:
-                for row in rows:
-                    row["retained_detail"] = row["detail"]
-            return rows
+            return [{"state_key": k, **state[k]} for k in sorted(keys) if k in state]
         if "AS described" in sql:  # the coverage's chunks per language
             if self.fail_coverage is not None:
                 raise self.fail_coverage

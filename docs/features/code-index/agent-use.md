@@ -252,7 +252,7 @@ A client whose savings are not measured shows "not measured", and a week's total
 
 **Code tool calls** counts the calls the agent made to the code tools itself, not through the code hook: the calls and their sessions, the times the index abstained, the answers after which the agent read a returned file, the searches it ran after the index abstained, and the calls from a client whose connection does not say which session they belong to.
 
-**Newer tools** counts the agent's own calls of diagrams (`code.diagram`) and scope reads (`code.read` on a directory). Its **Rename plans** row reads 0: the server serves no rename-plan op.
+**Newer tools** counts the agent's own calls of rename plans (`code.rename_plan`; a call through `loom rename-plan`, which a plan's `patch_command` runs, counts under the **SDK or HTTP** client), diagrams (`code.diagram`) and scope reads (`code.read` on a directory).
 
 **Answers agents re-ran or worked around** lists the files whose answers agents re-ran or worked around most, with the branch and the counts: the replies to improve first. It leaves out a restricted namespace's files and a search that named no path; when it can list none of those answers, the section says why.
 

@@ -135,7 +135,7 @@ async def test_a_full_backfill_at_another_commit_retires_the_files_it_lacks(
     assert await repo.live_chunks_for_path(ORG, ns, "src/gone.py", model) == []
     assert await repo.live_symbols_for_path(ORG, ns, "src/gone.py", "treesitter") == []
     assert await repo.live_edges_for_path(ORG, ns, "src/gone.py", "treesitter") == []
-    # Cleanup clears source identities before retirement; other file metadata stays.
+    # the tombstone is the file's own row, as the first backfill wrote it
     [tombstone] = await get_client().query_all(
         """
         SELECT * FROM loom.code_files FINAL
@@ -144,9 +144,7 @@ async def test_a_full_backfill_at_another_commit_retires_the_files_it_lacks(
         {"org": ORG, "ns": ns, "path": "src/gone.py"},
     )
     assert tombstone["tombstoned_at"] is not None
-    assert tombstone["content_hash"] == b"\x00" * 64
-    assert tombstone["blob_sha"] == b"0" * 40
-    changed = {"tombstoned_at", "created_at", "version", "content_hash", "blob_sha"}
+    changed = {"tombstoned_at", "created_at", "version"}
     assert {k: v for k, v in tombstone.items() if k not in changed} == {
         k: v for k, v in live.items() if k not in changed
     }
@@ -156,3 +154,8 @@ async def test_a_full_backfill_at_another_commit_retires_the_files_it_lacks(
         "src/keep.py": second,
         "tools/tool.py": first,
     }
+    # the retirement's paged read sees the same live rows, in order of path, a page at a time
+    assert await repo.live_paths_page(ORG, ns, "", 1) == ["src/keep.py"]
+    assert await repo.live_paths_page(ORG, ns, "src/keep.py", 1) == ["tools/tool.py"]
+    assert await repo.live_paths_page(ORG, ns, "tools/tool.py", 1) == []
+    assert await repo.live_paths_page(ORG, ns, "", 10) == ["src/keep.py", "tools/tool.py"]

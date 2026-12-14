@@ -219,21 +219,17 @@ class RoundReads:
         await self.flush()
 
     async def flush(self) -> None:
-        """Write the buffered rows, one INSERT per table, file identities last;
+        """Write the buffered rows, one INSERT per table in first-write order;
         returns once every earlier flush is durable too. An INSERT that raises ends the
         flush: its rows and the tables behind it are dropped and counted in `unwritten`."""
         async with self._flush_lock:
             pending, self._pending = self._pending, {}
-            # File identities certify the preceding content writes in this batch.
-            pending = dict(sorted(pending.items(), key=lambda item: item[0] == "code_files"))
             self._inflight_paths, self._pending_paths = self._pending_paths, set()
             self._inflight_keys, self._pending_keys = self._pending_keys, _BufferedKeys()
             self._pending_rows = 0
             written = 0
             try:
                 for table, rows in pending.items():
-                    if table == "code_files" and self.unwritten:
-                        raise RuntimeError("file publication lost buffered writes")
                     await self._repo.insert_rows(table, rows)
                     written += 1
             finally:
@@ -391,7 +387,7 @@ class RoundReads:
             return
         contract_paths = [
             p
-            for p, (pf, _, _) in self.parsed.items()
+            for p, (pf, _) in self.parsed.items()
             if pf is not None and is_contract_path(p, pf.lang)
         ]
         if contract_paths:

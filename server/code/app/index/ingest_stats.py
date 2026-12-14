@@ -26,8 +26,6 @@ class FileIngestStats:
     embed_stubs: int = 0
     described: int = 0
     error: str = ""
-    # A source parse failed after running; no unfinished I/O remains to retry.
-    parse_terminal: bool = False
     skipped: bool = False
     edges_only: bool = False  # dependents re-extraction: chunks/symbols untouched
     # A generated file indexed for its declarations only (no chunks)
@@ -37,9 +35,6 @@ class FileIngestStats:
     # the same rows costs its reads only.
     stages_run: tuple[str, ...] = ("chunk", "symbol", "edge", "guard")
     identical: bool = False
-    # The file identity this ingest published, checked before a definition checkpoint.
-    file_version: int | None = None
-    definition_outputs: dict[str, list[str]] | None = None
     misses_new: int = 0
     misses_tombstoned: int = 0
     # Caller-guard rows (the guard stage)

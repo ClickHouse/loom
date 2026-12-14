@@ -190,16 +190,9 @@ async def test_a_file_deleted_in_a_round_reads_its_contract_rows_once_and_retire
         # a deleted path was never prefetched: one store read
         assert store.reads == [("code_contract_facets", path)]
         assert stats.contracts_tombstoned == 2
-    # Cleanup publishes a live retry anchor before the final file tombstone.
+    # the round wrote what it buffered when it closed, the contract rows before the file row
     tables = [t for t, _ in store.inserted]
-    file_writes = [
-        (i, rows) for i, (table, rows) in enumerate(store.inserted) if table == "code_files"
-    ]
-    (anchor_index, [anchor]), (final_index, [final]) = file_writes
-    assert anchor_index < tables.index("code_contract_facets") < final_index
-    assert anchor["tombstoned_at"] is None
-    assert anchor["content_hash"] == "" and anchor["blob_sha"] == "0" * 40
-    assert final["tombstoned_at"] is not None
+    assert tables.index("code_contract_facets") < tables.index("code_files")
     (rows,) = [r for t, r in store.inserted if t == "code_contract_facets"]
     assert len(rows) == 2 and all(r["tombstoned_at"] is not None for r in rows)
 

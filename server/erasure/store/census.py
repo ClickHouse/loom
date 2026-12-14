@@ -748,8 +748,6 @@ CODE_INDEX_STEP_ONLY_TABLES: tuple[str, ...] = (
     "loom.code_coverage_watches",
     "loom.code_doc_stats",
     "loom.code_edges",
-    "loom.code_file_corpus_revision",
-    "loom.code_symbol_corpus_revision",
     "loom.code_files",
     "loom.code_gh_items",
     "loom.code_index_state",
@@ -836,7 +834,8 @@ STEP_ONLY_TABLES: dict[str, tuple[str, ...]] = {
     "idempotency.delete": ("loom.embedding_cache",),
     # A stored bundle's bytes, deleted, and the ledger rows of the transfers naming the
     # org, left `deleted` with no map, plan or result: found through the counted rows that
-    # name its orgs, before those are deleted.
+    # name its orgs, before those are deleted. Under the Postgres authority the step also
+    # deletes the transfers kept as jobs (`pg:loom.jobs`, kind `instance_transfer`).
     "instance_transfers.drop": ("loom.instance_transfer_parts", "loom.instance_transfers"),
     # The state of a namespace's document vector index and of its postings: names, a
     # method or state word, counters, version ids and a cursor that is a copy of a

@@ -10,9 +10,10 @@ import { confirmAction } from "../../components/ConfirmDialog";
 import { PageLink } from "../../components/PageLink";
 import { ChoiceGroup, fieldError } from "../../components/ui";
 import { Modal, ModalFooter } from "../../components/ui/Modal";
-import { useIdentity, type View } from "../../lib/state";
+import type { View } from "../../lib/state";
 import { caseErrors, sameCase, type CaseErrors } from "../../lib/suiteChanges";
 import { KINDS } from "../../lib/suiteCaseWords";
+import { useSuitesScope } from "../../lib/suitesPlace";
 
 const KIND_HINTS: Record<SuiteCaseKind, string> = {
   expect: "The answer must show the expected behaviour.",
@@ -126,11 +127,11 @@ export function CaseFields({
 
 /** The runs and the reports a case was written from, the runs first: each id is the link
  *  to its run on the Runs page or to its report in the Review queue's Reports tab, in the
- *  entry's namespace, which is named beside an entry of another one. A kind with no entry
- *  has no list. The server serves an entry only to a caller who can read its run or its
- *  report, and the page sets no origin. */
+ *  entry's namespace, which is named beside an entry of another one than the page reads.
+ *  A kind with no entry has no list. The server serves an entry only to a caller who can
+ *  read its run or its report, and the page sets no origin. */
 export function Origins({ origin }: { origin: SuiteCase["origin"] }) {
-  const home = useIdentity().namespace;
+  const home = useSuitesScope().namespace;
   const runs: OriginEntry[] = origin.flatMap((o) =>
     o.run_id ? [{ id: o.run_id, namespace: o.namespace, view: "runs", query: { run: o.run_id } }] : [],
   );

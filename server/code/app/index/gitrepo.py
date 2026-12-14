@@ -451,10 +451,12 @@ async def grep_paths(
     timeout_s: float = 20.0,
     literal_paths: bool = False,
     word: bool = False,
+    extended: bool = False,
 ) -> list[str]:
     """Paths at `rev` whose content contains `literal`, or one of several (fixed strings,
-    case sensitive; as a whole word with `word`), under `pathspecs` (file paths taken as
-    written with `literal_paths`, else pathspecs with their magic) — `git grep -l -F`.
+    or extended regular expressions with `extended`; case sensitive; as a whole word with
+    `word`), under `pathspecs` (file paths taken as written with `literal_paths`, else
+    pathspecs with their magic) — `git grep -l -F` (`-E`).
     Exit 1 with nothing on stderr is git's "no match", not an error."""
     literals = [literal] if isinstance(literal, str) else list(literal)
     # several are lines of source, which may hold a literal: an error names their count
@@ -469,7 +471,7 @@ async def grep_paths(
             "grep",
             "-l",
             "-z",
-            "-F",
+            "-E" if extended else "-F",
             *(["-w"] if word else []),
             *(arg for one in literals for arg in ("-e", one)),
             _rev(rev),
@@ -1586,24 +1588,8 @@ async def file_at(git_dir: str, sha: str, path: str, max_bytes: int = 0) -> byte
     data = await show_file(git_dir, sha, path, max_bytes=max_bytes)
     if data is not None:
         return data
-    # A pathspec would parse `:(...)` magic inside a file name, so a missing
-    # `:(literal)normal.py` could confirm a sibling `normal.py` instead and be
-    # taken for a failed read. Probe the exact path with literal pathspecs and
-    # NUL-delimited output — one name per git call, the same metadata lookup
-    # `blob_ids_at` uses — so a missing sibling, header or ignore file never
-    # walks the whole tree.
-    out = await _git(
-        git_dir,
-        "--literal-pathspecs",
-        "ls-tree",
-        "-z",
-        "--end-of-options",
-        _rev(sha),
-        "--",
-        path,
-        timeout_s=settings.code_git_fetch_timeout_s,
-    )
-    if path in _tree_blobs(out):
+    listed = await _git(git_dir, "ls-tree", _rev(sha), "--", path)
+    if any(line.split(" ", 2)[1:2] == ["blob"] for line in listed.splitlines()):
         raise GitError(f"git cat-file {path} failed at {sha}")
     return None
 
@@ -1684,29 +1670,11 @@ async def blob_ids_at(
     """Revision -> {path: blob id} for the exact paths of `paths` that hold a blob at each
     of `shas`: one `cat-file --batch-check` for every pair, no blob read. A path that
     holds none at a revision (absent, a directory, a submodule) is left out of its map,
-    as is one git reads as relative to its working directory (`./`, `../`), which a
-    bare mirror refuses and which no tree holds. Line-break names use exact,
-    NUL-terminated tree metadata instead of the line-based batch."""
+    as is one the batch input cannot name (`_batch_paths`)."""
     wanted = _batch_paths(paths)
     revisions = [_rev(sha) for sha in dict.fromkeys(shas)]
     pairs = [(revision, path) for revision in revisions for path in wanted]
     found: dict[str, dict[str, str]] = {revision: {} for revision in revisions}
-    for revision in revisions:
-        for path in sorted(paths - set(wanted)):
-            if path.split("/", 1)[0] in (".", ".."):
-                continue
-            out = await _git(
-                git_dir,
-                "--literal-pathspecs",
-                "ls-tree",
-                "-z",
-                "--end-of-options",
-                revision,
-                "--",
-                path,
-            )
-            if blob := _tree_blobs(out).get(path):
-                found[revision][path] = blob[1]
     if not pairs:
         return found
     payload = "".join(f"{revision}:{path}\n" for revision, path in pairs).encode()

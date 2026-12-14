@@ -132,13 +132,9 @@ def test_a_refused_path_is_tombstoned_from_the_rounds_reads() -> None:
     # the refused path alone
     assert "live_contracts_for_paths:logo.png" in repo.calls
     assert "live_files_for_paths:logo.png" in repo.calls
-    per_path = ("live_chunks_for_path:", "live_contracts_for_path:")
+    per_path = ("live_chunks_for_path:", "live_contracts_for_path:", "live_files_for_path:")
     assert not [c for c in repo.calls if c.startswith(per_path)]
-    # The retry-anchor step consumes prefetched file rows; final retirement reads again.
-    assert [c for c in repo.calls if c.startswith("live_files_for_path:")] == [
-        "live_files_for_path:logo.png"
-    ]
-    assert reads.misses == 1
+    assert reads.misses == 0
 
 
 def test_the_refused_paths_contract_rows_join_those_the_round_holds() -> None:

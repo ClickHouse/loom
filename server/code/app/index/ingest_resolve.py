@@ -14,7 +14,6 @@ from contextlib import contextmanager
 from contextvars import ContextVar
 from typing import TYPE_CHECKING, Any, cast
 
-from server.code.app.index import rechunk_inputs
 from server.code.app.index.ingest_headers import forget_headers, include_candidates
 from server.code.app.index.ingest_parse import (
     _LANE_INCLUDE_LANGS,
@@ -118,10 +117,8 @@ async def _live_paths(repo: CodeRepo, org: str, ns: str, pf: ParsedFile) -> set[
     reader = getattr(repo, "live_path_set", None)
     if reader is None:
         return None
-    rechunk_inputs.record_membership()
-    cache = rechunk_inputs.live_paths_cache(_LIVE_PATHS_CACHE)
     key = (org, ns)
-    live = cache.get(key)
+    live = _LIVE_PATHS_CACHE.get(key)
     if live is None:
         # One reload for every caller that saw it expire — otherwise concurrent
         # dependents each reload it, and each reload replaces the set the others have
@@ -129,10 +126,7 @@ async def _live_paths(repo: CodeRepo, org: str, ns: str, pf: ParsedFile) -> set[
         async def _reload() -> set[str]:
             started = time.monotonic()
             fresh = set(await reader(org, ns))
-            if isinstance(cache, TtlCache):
-                cache.put(key, fresh, started=started)
-            else:
-                cache[key] = fresh
+            _LIVE_PATHS_CACHE.put(key, fresh, started=started)
             return fresh
 
         live = cast(set[str], await single_flight(("live_paths", *key), _reload))
@@ -145,7 +139,7 @@ def forget_index_reads() -> None:
     texts and, for import resolution, the live path sets, layouts, manifests, listings
     and barrels. A pass that must read the finished index (the edges-only second pass)
     starts here, whichever process wrote the rows."""
-    forget_headers(keep_timeouts=True)
+    forget_headers()
     _LIVE_PATHS_CACHE.clear()
     for cache in (
         _PY_LAYOUT_CACHE,
@@ -190,7 +184,7 @@ async def _resolve_lane_includes(repo: CodeRepo, org: str, ns: str, pf: ParsedFi
     """A TypeScript import specifier or a Rust `use` path names a repository file only
     through a probing ladder; the namespace's live paths are the oracle, read once per
     file. A specifier nothing indexed satisfies (a package, `std`) is not an edge."""
-    if (cached := rechunk_inputs.live_paths_cache(_LIVE_PATHS_CACHE).get((org, ns))) is not None:
+    if (cached := _LIVE_PATHS_CACHE.get((org, ns))) is not None:
         # Every file joins a set already read, also one whose own lane reads none: a
         # Kotlin import names a Java file
         cached.add(pf.path)
@@ -355,7 +349,7 @@ async def _resolve_go_imports(repo: CodeRepo, org: str, ns: str, pf: ParsedFile)
     pf.includes = [p for p in found if p != pf.path]
 
 
-_GO_LISTING_CACHE: TtlCache[tuple[str, ...], list[str]] = TtlCache(
+_GO_LISTING_CACHE: TtlCache[tuple[str, str, str], list[str]] = TtlCache(
     lambda: settings.code_ingest_sibling_text_ttl_s, name="code.go_listing", maxsize=50_000
 )
 
@@ -366,8 +360,7 @@ async def _go_package_listing(repo: CodeRepo, org: str, ns: str, pkg_dir: str) -
     times on a large monorepo (one read each, the backfill's critical path). A listing taken
     before the package was indexed is empty for the cache's lifetime; the edges-only
     second pass re-derives what the first pass missed."""
-    rechunk_inputs.record_membership()
-    key = (*_source_key(org, ns), pkg_dir)
+    key = (org, ns, pkg_dir)
     hit = _GO_LISTING_CACHE.get(key)
     if hit is not None:
         return hit
@@ -459,12 +452,10 @@ _GIT_TEXT_SOURCE: ContextVar[tuple[str, str] | None] = ContextVar("git_text_sour
 
 def _source_key(org: str, ns: str) -> tuple[str, ...]:
     """Keep indexed text and each pinned Git revision in separate cache entries."""
-    token = rechunk_inputs.capture_token()
-    return (org, ns, *(_GIT_TEXT_SOURCE.get() or ()), *((token,) if token else ()))
+    return (org, ns, *(_GIT_TEXT_SOURCE.get() or ()))
 
 
 async def _git_blob_paths(paths: set[str]) -> set[str]:
-    rechunk_inputs.record_git_paths(paths)
     source = _GIT_TEXT_SOURCE.get()
     if source is None or not paths:
         return set()
@@ -473,8 +464,6 @@ async def _git_blob_paths(paths: set[str]) -> set[str]:
     try:
         return await gitrepo.blob_paths_at(*source, paths)
     except gitrepo.GitError:
-        if rechunk_inputs.capture_token():
-            raise
         return set()
 
 
@@ -494,7 +483,7 @@ def git_text_source(git_dir: str, sha: str) -> Iterator[None]:
 # (org, namespace) for the indexed chunks' (over the cap), which a pass also reaches when
 # the mirror fails. The text cache keeps no empty read, so without this every import that
 # needs the file would read it again; a file over one cap may be within a larger one.
-_EMPTY_VERDICTS: TtlCache[tuple[Any, ...], bool] = TtlCache(
+_EMPTY_VERDICTS: TtlCache[tuple[str, str, str, int], bool] = TtlCache(
     lambda: settings.code_ingest_sibling_text_ttl_s,
     name="code.empty_verdicts",
     maxsize=65_536,  # a verdict is a few bytes; the barrels of one pass do not evict a manifest's
@@ -505,19 +494,12 @@ def _is_empty_verdict(org: str, ns: str, path: str, max_bytes: int) -> bool:
     """Whether `path` is known over `max_bytes` or empty, at the pass's commit or in the
     indexed chunks: its "" is a verdict."""
     src = _GIT_TEXT_SOURCE.get()
-    keys: list[tuple[Any, ...]] = [(*src, path, max_bytes)] if src else []
-    if src and rechunk_inputs.capture_token():
-        keys.append((*src, path, max_bytes, "absent"))
-    keys.append(_indexed_verdict_key(org, ns, path, max_bytes))
+    keys = [(*src, path, max_bytes)] if src else []
+    keys.append((org, ns, path, max_bytes))
     return any(_EMPTY_VERDICTS.get(k) is not None for k in keys)
 
 
-def _indexed_verdict_key(org: str, ns: str, path: str, max_bytes: int) -> tuple[Any, ...]:
-    token = rechunk_inputs.capture_token()
-    return (org, ns, path, max_bytes, *((token,) if token else ()))
-
-
-def _over_cap(key: tuple[Any, ...], org: str, ns: str, why: object) -> str:
+def _over_cap(key: tuple[str, str, str, int], org: str, ns: str, why: object) -> str:
     """ "" for a file over its cap, recorded under `key` and logged once."""
     _EMPTY_VERDICTS.put(key, True)
     logger.warning("code ingest: %s/%s: sibling file skipped: %s", org, ns, why)
@@ -526,7 +508,6 @@ def _over_cap(key: tuple[Any, ...], org: str, ns: str, why: object) -> str:
 
 async def _git_text(org: str, ns: str, path: str, max_bytes: int) -> str | None:
     """The exact sibling source at the indexing pass's commit, when available."""
-    rechunk_inputs.record_text(path)
     src = _GIT_TEXT_SOURCE.get()
     if src is None:
         return None
@@ -536,23 +517,11 @@ async def _git_text(org: str, ns: str, path: str, max_bytes: int) -> str | None:
     if _EMPTY_VERDICTS.get(at_commit) is not None:
         return ""
     try:
-        if rechunk_inputs.capture_token():
-            if _EMPTY_VERDICTS.get((*at_commit, "absent")) is not None:
-                return ""
-            blob = await gitrepo.file_at(src[0], src[1], path, max_bytes=max_bytes)
-            if blob is None:
-                # Ordinary ingest can still use indexed chunks for this missing sibling.
-                _EMPTY_VERDICTS.put((*at_commit, "absent"), True)
-                return ""
-        else:
-            try:
-                blob = await gitrepo.show_file(src[0], src[1], path, max_bytes=max_bytes)
-            except gitrepo.BlobTooLarge:
-                raise
-            except Exception:  # noqa: BLE001 — some sibling readers can use indexed chunks
-                return None
+        blob = await gitrepo.show_file(src[0], src[1], path, max_bytes=max_bytes)
     except gitrepo.BlobTooLarge as e:
         return _over_cap(at_commit, org, ns, e)
+    except Exception:  # noqa: BLE001 — some sibling readers can use indexed chunks
+        return None
     if not blob and blob is not None:
         _EMPTY_VERDICTS.put(at_commit, True)
     return blob.decode("utf-8", "replace") if blob is not None else None
@@ -567,7 +536,7 @@ async def _live_text(repo: CodeRepo, org: str, ns: str, path: str, max_bytes: in
     git_text = await _git_text(org, ns, path, max_bytes)
     if git_text is not None:
         return git_text
-    in_chunks = _indexed_verdict_key(org, ns, path, max_bytes)
+    in_chunks = (org, ns, path, max_bytes)
     if _EMPTY_VERDICTS.get(in_chunks) is not None:
         return ""
     text = await repo.live_text_for_path(org, ns, path)
@@ -751,9 +720,6 @@ async def single_flight(key: tuple[str, ...], read: Any) -> Any:
     Every caller, the first included, waits through `shield`: a cancelled caller (a
     `code.refresh` whose wait timed out) must not cancel the read the others share, or
     they raise CancelledError and a worker pass among them ends its supervised loop."""
-    token = rechunk_inputs.capture_token()
-    if token:
-        key = (*key, token)
     running = _IN_FLIGHT.get(key)
     if running is None or running.done() or running.get_loop() is not asyncio.get_running_loop():
         running = asyncio.ensure_future(read())
@@ -775,7 +741,6 @@ async def _package_json_text(
     """The live text of one manifest (a package.json, a go.mod), at most `max_bytes`
     from the mirror, cached ten minutes per namespace: a backfill reads it once per
     package, a worker pass a few times."""
-    rechunk_inputs.record_text(path)
     source = _source_key(org, ns)
     key = (source, path, max_bytes)
     hit = _PACKAGE_JSON_CACHE.get(key)

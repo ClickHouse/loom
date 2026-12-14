@@ -5,10 +5,9 @@ A `.cpp`'s constructor initializes fields its sibling header declares; the walke
 binds a member initializer only when it knows the field's type. The ingest resolves
 the headers a source file reaches — the sibling `<stem>.h` first, then the sibling's
 `#include` targets, then the file's own — reads each one's declarations from its
-indexed chunks for ordinary ingest and pinned Git bytes for dependency repair.
-A header that is not indexed is not consulted. The walk stops as soon as no declined
-site could still be helped or the cap is reached. Texts are cached per process
-(the pass cache: `IProcessor.h` is included by
+INDEXED chunks (the header as the index holds it; a header that is not indexed is not
+consulted), and stops as soon as no declined site could still be helped or the cap is
+reached. Texts are cached per process (the pass cache: `IProcessor.h` is included by
 every processor) and forgotten when the header itself is re-ingested.
 """
 
@@ -20,10 +19,8 @@ import math
 import posixpath
 import re
 import time
-from hashlib import sha256
 from typing import Any
 
-from server.code.app.index import rechunk_inputs
 from server.code.app.index.ingest_stats import FileIngestStats
 from server.code.domain.extract.bounded_parse import ParseTimeout
 from server.code.domain.extract.edges_treesitter import HeaderDecls, remainder_ctor_sites
@@ -38,21 +35,11 @@ logger = logging.getLogger("loom.code_index.ingest")
 HEADER_EXTS = (".h", ".hpp", ".hh", ".hxx")
 _SOURCE_EXTS = (".cpp", ".cc", ".cxx")
 _HEADER_CAP = 12  # headers read per source file, sibling included
-_header_cache: TtlCache[tuple[str, ...], str | None] = TtlCache(
+# (org, ns, path) -> the header's text, None when the index holds none (or parsing it ran
+# out of time); kept until a write to the path forgets it.
+_header_cache: TtlCache[tuple[str, str, str], str | None] = TtlCache(
     math.inf, name="code.header_texts", maxsize=4096
 )
-_header_timeouts: TtlCache[tuple[str, str, str, str, float, int], float] = TtlCache(
-    math.inf, name="code.header_timeouts", maxsize=4096
-)
-_timeout_epoch = 0
-
-
-def _header_key(org: str, ns: str, path: str) -> tuple[str, ...]:
-    if rechunk_inputs.capture_token():
-        from server.code.app.index.ingest_resolve import _source_key
-
-        return (org, ns, path, *_source_key(org, ns)[2:], str(settings.code_ingest_max_file_bytes))
-    return (org, ns, path)
 
 
 def headers_first(paths: list[str]) -> list[str]:
@@ -62,23 +49,13 @@ def headers_first(paths: list[str]) -> list[str]:
 
 
 def forget_header(org: str, ns: str, path: str) -> None:
-    global _timeout_epoch
-
-    _timeout_epoch += 1
-    _header_timeouts.pop_where(lambda key, _: key[:3] == (org, ns, path))
     _header_cache.pop((org, ns, path), None)
-    _header_cache.pop(_header_key(org, ns, path), None)
 
 
-def forget_headers(*, keep_timeouts: bool = False) -> None:
+def forget_headers() -> None:
     """Forget every header text this process read, for a process whose headers another
     one wrote (a `loom code backfill --workers` process moving to its next pass)."""
     _header_cache.clear()
-    if not keep_timeouts:
-        global _timeout_epoch
-
-        _timeout_epoch += 1
-        _header_timeouts.clear()
 
 
 def include_candidates(from_path: str, include: str) -> list[str]:
@@ -129,23 +106,12 @@ def header_text_of_chunks(rows: list[dict[str, Any]]) -> str:
 
 
 async def _header_text(repo: Any, org: str, ns: str, path: str) -> tuple[str | None, bool]:
-    """(text, read from the database?) — repair reads the pinned header;
-    ordinary readers use its indexed chunks."""
-    rechunk_inputs.record_text(path)
-    key = _header_key(org, ns, path)
+    """(text, read from the database?) — None when the index holds no live
+    chunk of the path."""
+    key = (org, ns, path)
     hit = _header_cache.get(key, MISS)
     if hit is not MISS:
         return hit, False
-    if rechunk_inputs.capture_token():
-        from server.code.app.index.ingest_resolve import _GIT_TEXT_SOURCE, _git_text, single_flight
-
-        if _GIT_TEXT_SOURCE.get() is not None:
-            text = await single_flight(
-                ("header", *key),
-                lambda: _git_text(org, ns, path, settings.code_ingest_max_file_bytes),
-            )
-            _header_cache.put(key, text or None)
-            return text or None, False
     rows = await repo.chunks_of_path(org, ns, path, limit=2000)
     text = header_text_of_chunks(rows) if rows else None
     _header_cache.put(key, text)
@@ -192,11 +158,6 @@ async def _present_includes(
     if not wanted:
         return []
     present = await repo.live_paths_present(org, ns, wanted)
-    if rechunk_inputs.capture_token():
-        from server.code.app.index.ingest_resolve import _GIT_TEXT_SOURCE, _git_blob_paths
-
-        if _GIT_TEXT_SOURCE.get() is not None:
-            present = present & await _git_blob_paths(set(present))
     out: list[str] = []
     for cands in forms:
         hit = next((p for p in cands if p in present), None)
@@ -256,11 +217,10 @@ async def header_context(
         stats.headers_read += int(from_db)
         if text is None:
             continue
-        cost, failure = await _add_header_cached(org, ns, hd, hp, text)
+        cost, timed_out = await asyncio.to_thread(_add_header, hd, hp, text)
         spent += cost
-        if failure is not None:
-            stats.parse_terminal = failure.ran and (not stats.error or stats.parse_terminal)
-            stats.error = "; ".join(x for x in (stats.error, "edges: ParseTimeout") if x)
+        if timed_out:
+            _header_cache.put((org, ns, hp), None)  # read as not indexed, not parsed again
             continue
         if hp in sibling_set:
             sibling_includes[hp] = tuple(_INCLUDE_RE.findall(text))
@@ -270,34 +230,14 @@ async def header_context(
     return hd if hd.paths else None
 
 
-async def _add_header_cached(
-    org: str, ns: str, hd: HeaderDecls, path: str, text: str
-) -> tuple[float, ParseTimeout | None]:
-    policy = (settings.code_parse_timeout_s, settings.code_parse_memory_mb)
-    key = (org, ns, path, sha256(text.encode("utf-8", "replace")).hexdigest(), *policy)
-    if (cached_cost := _header_timeouts.get(key)) is not None:
-        return cached_cost, ParseTimeout("cached header parse limit")
-    epoch = _timeout_epoch
-    cost, failure = await asyncio.to_thread(_add_header, hd, path, text)
-    if (
-        failure is not None
-        and failure.ran
-        and epoch == _timeout_epoch
-        and policy == (settings.code_parse_timeout_s, settings.code_parse_memory_mb)
-    ):
-        # The cost retains neither parser frames nor another caller's declarations.
-        _header_timeouts.put(key, cost)
-    return cost, failure
-
-
-def _add_header(hd: HeaderDecls, path: str, text: str) -> tuple[float, ParseTimeout | None]:
-    """`hd.add_source` of one header: CPU cost and its parse failure, retaining whether
-    the parser ran; a failure counts as a whole deadline. Its parse
+def _add_header(hd: HeaderDecls, path: str, text: str) -> tuple[float, bool]:
+    """`hd.add_source` of one header: (an estimate of the CPU seconds it took, whether
+    its parse ran past its limits; such a parse counts as a whole deadline). Its parse
     runs twice, in `bounded_parse`'s child and then here, and this thread's clock sees
     one of them, so the estimate counts that clock twice."""
     start = time.thread_time()
     try:
         hd.add_source(path, text.encode("utf-8", "replace"))
-    except ParseTimeout as failure:
-        return settings.code_parse_timeout_s, failure
-    return 2 * (time.thread_time() - start), None
+    except ParseTimeout:
+        return settings.code_parse_timeout_s, True
+    return 2 * (time.thread_time() - start), False
