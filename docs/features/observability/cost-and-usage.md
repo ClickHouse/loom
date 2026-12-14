@@ -303,11 +303,11 @@ serves back towards the row's own, as it lowers the search boost. See
 
 The fold also records `acted` events, which no ranking reads: a key a run was shown and then
 rewrote, tombstoned, superseded or named as a duplicate's canonical. Each pass looks up each
-org's keys once, and a failed lookup once more after the others, within a quarter of the
-pass's time budget (`LOOM_MEMORY_USAGE_FOLD_PASS_TIME_BUDGET_S`). An org whose lookup failed
-twice or was not reached in time is left uncredited and marks the pass partial; the other
-orgs are credited. The next pass re-reads only the last two minutes of writes, so it credits
-that org's writes inside that window and the older ones are lost.
+org's keys once and a failed lookup once more after the others, and starts no lookup once a
+quarter of the pass's time budget (`LOOM_MEMORY_USAGE_FOLD_PASS_TIME_BUDGET_S`) has passed. An
+org whose lookup failed twice or was not started in time is left uncredited and marks the pass
+partial; the other orgs are credited. The next pass re-reads only the last two minutes of
+writes, so it credits that org's writes inside that window and the older ones are lost.
 
 `recall_count` counts **recall credits** only: a `memory.search` from a reader that closes
 the loop (`server/memory/app/recall_credit.py`). How often agents were shown a memory is
