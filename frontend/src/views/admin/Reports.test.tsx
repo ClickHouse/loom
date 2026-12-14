@@ -15,6 +15,8 @@ vi.mock("../../api/reports", () => ({
   getReport: vi.fn(),
   submitReport: vi.fn(),
 }));
+// The opened report lists its corrections: none.
+vi.mock("../../api/corrections", () => ({ listCorrections: vi.fn(async () => ({ items: [] })) }));
 vi.mock("../../api", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../../api")>()),
   listMine: vi.fn(async () => []),
@@ -408,6 +410,8 @@ describe("the Reports tab", () => {
     await userEvent.click(screen.getByRole("button", { name: "key-of-rep-1" }));
     const dialog = await screen.findByRole("dialog", { name: "Problem report" });
     await within(dialog).findByText("The window is 14 days.");
+    // The audit is of the report with its corrections read.
+    await within(dialog).findByText("No correction was opened on this report.");
     expect(await axeViolations(dialog)).toEqual([]);
   });
 
