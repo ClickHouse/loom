@@ -954,6 +954,427 @@ describe("The skill editor", () => {
     expect(vi.mocked(saveSkill).mock.calls[1]).toEqual([TEAM, FILES, 3, { evidence: [named(MEMORY)] }]);
   });
 
+  const noteField = () => screen.getByRole("textbox", { name: "Note (optional)" }) as HTMLTextAreaElement;
+  const citeButton = () => screen.getByRole("button", { name: "Cite a run or a memory…" });
+  const idField = (label = "Run id") => screen.getByRole("textbox", { name: label }) as HTMLInputElement;
+  const addButton = () => screen.getByRole("button", { name: "Add" });
+  /** Opens the editor of the draft and waits for its text. */
+  const openEditor = async (closed: (saved: boolean) => void = vi.fn()) => {
+    render(
+      <>
+        <SkillEditor namespace="team" name="deploy-notes" onClose={closed} />
+        <ConfirmViewport />
+      </>,
+    );
+    const dialog = await screen.findByRole("dialog", { name: "Edit deploy-notes" });
+    await waitFor(() => expect(field().value).toBe(TEXT));
+    return dialog;
+  };
+  /** Types an id in the row's field and presses Add. */
+  const citeById = async (id: string, label = "Run id") => {
+    fireEvent.change(idField(label), { target: { value: id } });
+    await userEvent.click(addButton());
+  };
+  const added = (id: string, kind = "run") => ({ kind, namespace: "team", id });
+  const UNREADABLE = (n: number) => ({
+    code: "evidence_unreadable",
+    path: "",
+    line: 0,
+    message: `evidence entry ${n} names no row this token can read: it does not exist, or its namespace is not this token's to read`,
+  });
+
+  // Fails if a typed note is not sent, is sent with the spaces around it, or replaces the
+  // evidence a save names.
+  it("sends the note with the save, trimmed", async () => {
+    const closed = vi.fn();
+    const dialog = await openEditor(closed);
+    expect(noteField()).toHaveAccessibleDescription(
+      "What this revision changes and why. Reviewers read it in History.",
+    );
+    // Under the text and its check, where it is written after both are read.
+    expect(field().compareDocumentPosition(noteField()) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    fireEvent.change(noteField(), { target: { value: "  Adds the rollback step.\n" } });
+    expect(await axeViolations(dialog)).toEqual([]);
+    await live();
+    await userEvent.click(saveButton());
+    await waitFor(() => expect(closed).toHaveBeenCalledWith(true));
+    expect(vi.mocked(saveSkill).mock.calls[0]).toEqual([TEAM, FILES, 2, { note: "Adds the rollback step." }]);
+    cleanup();
+
+    vi.mocked(saveSkill).mockClear();
+    vi.mocked(getLatestSkill).mockResolvedValue(citing([RUN]));
+    await openEditor(closed);
+    fireEvent.change(noteField(), { target: { value: "Adds the rollback step." } });
+    await live();
+    await userEvent.click(saveButton());
+    await waitFor(() => expect(vi.mocked(saveSkill)).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(saveSkill).mock.calls[0]).toEqual([
+      TEAM,
+      FILES,
+      2,
+      { evidence: [named(RUN)], note: "Adds the rollback step." },
+    ]);
+  });
+
+  // Fails if a note the server would refuse for its length can be sent, or if the control
+  // does not say why it is off.
+  it("keeps Send for review off while the note is too long and sends nothing", async () => {
+    const dialog = await openEditor();
+    await live();
+    fireEvent.change(noteField(), { target: { value: "a".repeat(501) } });
+    expect(within(dialog).getByText("At most 500 characters.")).toBeInTheDocument();
+    expect(saveButton()).toHaveAttribute("aria-disabled", "true");
+    expect(saveButton()).toHaveAccessibleDescription("The note is over 500 characters.");
+    await userEvent.click(saveButton());
+    expect(vi.mocked(saveSkill)).not.toHaveBeenCalled();
+    fireEvent.change(noteField(), { target: { value: "a".repeat(500) } });
+    await live();
+  });
+
+  // Fails if an added entry is not sent, is sent before the entries kept, or is named in
+  // the header's namespace instead of the one that holds the skill.
+  it("cites a run by id after the kept entries", async () => {
+    vi.mocked(getLatestSkill).mockResolvedValue(citing([RUN]));
+    const closed = vi.fn();
+    const dialog = await openEditor(closed);
+    expect(citeButton()).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("textbox", { name: "Run id" })).toBeNull();
+    await userEvent.click(citeButton());
+    expect(citeButton()).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("radio", { name: "Run" })).toBeChecked();
+    expect(idField()).toHaveAccessibleDescription("The id of a run in team.");
+    expect(idField()).toHaveAttribute("maxlength", "128");
+    // Nothing to add yet.
+    expect(addButton()).toBeDisabled();
+    await citeById(" run-9 ");
+    expect(group(dialog)).toHaveTextContent("Run team run-9");
+    expect(within(group(dialog)).getByRole("button", { name: "Remove run run-9" })).toBeInTheDocument();
+    await live();
+    await userEvent.click(saveButton());
+    await waitFor(() => expect(closed).toHaveBeenCalledWith(true));
+    expect(vi.mocked(saveSkill).mock.calls[0]).toEqual([
+      TEAM,
+      FILES,
+      2,
+      { evidence: [named(RUN), { kind: "run", namespace: "team", id: "run-9" }] },
+    ]);
+  });
+
+  // Fails if a draft whose revision names no evidence, or a new skill, cannot cite an
+  // entry, or if the kind chosen is not the kind sent.
+  it("cites a memory on a revision that named none, and on a new skill", async () => {
+    const id = "0b0e7a52-3c1d-4f6e-9a57-2f4d8f0c6a11";
+    const closed = vi.fn();
+    const dialog = await openEditor(closed);
+    expect(within(dialog).queryByRole("group", { name: "Evidence this draft cites" })).toBeNull();
+    await userEvent.click(citeButton());
+    await userEvent.click(screen.getByRole("radio", { name: "Memory" }));
+    expect(idField("Memory id")).toHaveAccessibleDescription("The id of a memory in team.");
+    await citeById(id, "Memory id");
+    expect(group(dialog)).toHaveTextContent(`Memory team ${id}`);
+    await live();
+    await userEvent.click(saveButton());
+    await waitFor(() => expect(closed).toHaveBeenCalledWith(true));
+    expect(vi.mocked(saveSkill).mock.calls[0]).toEqual([TEAM, FILES, 2, { evidence: [added(id, "memory")] }]);
+    cleanup();
+
+    vi.mocked(saveSkill).mockClear();
+    render(<SkillEditor namespace="team" name={null} onClose={closed} />);
+    await screen.findByRole("dialog", { name: "New skill" });
+    type(TEXT);
+    await userEvent.click(citeButton());
+    await userEvent.click(screen.getByRole("radio", { name: "Memory" }));
+    await citeById(id, "Memory id");
+    await live();
+    await userEvent.click(saveButton());
+    await waitFor(() => expect(vi.mocked(saveSkill)).toHaveBeenCalledTimes(1));
+    expect(vi.mocked(saveSkill).mock.calls[0]).toEqual([
+      TEAM,
+      [{ path: "SKILL.md", text: TEXT }],
+      0,
+      { evidence: [added(id, "memory")] },
+    ]);
+  });
+
+  // Fails if Enter in the id field submits the editor's form, leaves the id in the field,
+  // moves the focus off the field, or says nothing to a reader who cannot see the list.
+  it("Enter in the id field adds the entry and saves nothing", async () => {
+    const dialog = await openEditor();
+    await live();
+    const user = userEvent.setup();
+    await user.click(citeButton());
+    // Nothing typed: Enter adds nothing and sends nothing.
+    await user.type(idField(), "{Enter}");
+    expect(within(dialog).queryByRole("group", { name: "Evidence this draft cites" })).toBeNull();
+    await user.type(idField(), "run-9{Enter}");
+    expect(vi.mocked(saveSkill)).not.toHaveBeenCalled();
+    expect(group(dialog)).toHaveTextContent("Run team run-9");
+    expect(idField().value).toBe("");
+    expect(idField()).toHaveFocus();
+    expect(
+      within(dialog)
+        .getAllByRole("status")
+        .map((s) => s.textContent),
+    ).toContain("Cited run run-9.");
+  });
+
+  // Fails if Remove leaves the entry in the save, or drops the focus with the button
+  // that held it.
+  it("removes an added entry before the save and puts the focus on the cite button", async () => {
+    const closed = vi.fn();
+    const dialog = await openEditor(closed);
+    await userEvent.click(citeButton());
+    await citeById("run-8");
+    await citeById("run-9");
+    await userEvent.click(within(dialog).getByRole("button", { name: "Remove run run-8" }));
+    expect(within(dialog).queryByRole("button", { name: "Remove run run-8" })).toBeNull();
+    expect(citeButton()).toHaveFocus();
+    await live();
+    await userEvent.click(saveButton());
+    await waitFor(() => expect(closed).toHaveBeenCalledWith(true));
+    expect(vi.mocked(saveSkill).mock.calls[0]).toEqual([TEAM, FILES, 2, { evidence: [added("run-9")] }]);
+  });
+
+  // Fails if an entry the draft cites or the person added can be added again, if the id
+  // typed is dropped with the refusal, if the refusal outlives the next keystroke or a
+  // change of kind, or if an entry of another namespace with that id blocks the Add.
+  it("refuses an id the draft already cites", async () => {
+    vi.mocked(getLatestSkill).mockResolvedValue(citing([RUN, MEMORY]));
+    const dialog = await openEditor();
+    await userEvent.click(citeButton());
+    await citeById(RUN.id);
+    expect(idField()).toHaveAttribute("aria-invalid", "true");
+    expect(idField()).toHaveAccessibleDescription("This draft already cites it. The id of a run in team.");
+    expect(idField().value).toBe(RUN.id);
+    expect(within(group(dialog)).queryByRole("button", { name: /^Remove / })).toBeNull();
+    // The next keystroke takes the refusal away.
+    fireEvent.change(idField(), { target: { value: `${RUN.id}0` } });
+    expect(idField()).not.toHaveAttribute("aria-invalid");
+
+    // An added entry is one the draft cites.
+    await citeById("run-9");
+    await citeById("run-9");
+    expect(idField()).toHaveAttribute("aria-invalid", "true");
+    expect(within(group(dialog)).getAllByRole("button", { name: /^Remove / })).toHaveLength(1);
+    // The same id names another row as a memory: the change of kind takes the refusal away.
+    await userEvent.click(screen.getByRole("radio", { name: "Memory" }));
+    expect(idField("Memory id")).not.toHaveAttribute("aria-invalid");
+
+    // The cited memory is in another namespace: its id in the skill's namespace is another row.
+    await citeById(MEMORY.id, "Memory id");
+    expect(within(group(dialog)).getByRole("button", { name: `Remove memory ${MEMORY.id}` })).toBeInTheDocument();
+  });
+
+  // Fails if a draft can be given more entries than a save takes, by Add or by Enter, or
+  // if a box checked again after an Add lets the save send more than the bound.
+  it("offers no Add at 50 entries", async () => {
+    const many = Array.from({ length: 50 }, (_, i) => ({ ...RUN, position: i + 1, id: `run-${i + 1}` }));
+    vi.mocked(getLatestSkill).mockResolvedValue(citing(many));
+    const dialog = await openEditor();
+    const user = userEvent.setup();
+    await user.click(citeButton());
+    fireEvent.change(idField(), { target: { value: "run-99" } });
+    expect(addButton()).toHaveAttribute("aria-disabled", "true");
+    expect(addButton()).toHaveAccessibleDescription("A draft cites at most 50 entries.");
+    await user.click(addButton());
+    await user.type(idField(), "{Enter}");
+    expect(within(group(dialog)).queryByRole("button", { name: /^Remove / })).toBeNull();
+    expect(idField().value).toBe("run-99");
+
+    // One taken out makes room for one; putting it back is one too many to send.
+    await user.click(box("run-50$"));
+    await user.click(addButton());
+    expect(within(group(dialog)).getByRole("button", { name: "Remove run run-99" })).toBeInTheDocument();
+    await live();
+    await user.click(box("run-50$"));
+    expect(saveButton()).toHaveAttribute("aria-disabled", "true");
+    expect(saveButton()).toHaveAccessibleDescription("A draft cites at most 50 entries.");
+    await user.click(saveButton());
+    expect(vi.mocked(saveSkill)).not.toHaveBeenCalled();
+  });
+
+  // Fails if a save can be sent while an id sits in the field: the draft would be saved
+  // without an entry the person believes they cited.
+  it("keeps Send for review off while an id is typed and not added", async () => {
+    await openEditor();
+    await live();
+    const user = userEvent.setup();
+    await user.click(citeButton());
+    fireEvent.change(idField(), { target: { value: "run-9" } });
+    expect(saveButton()).toHaveAttribute("aria-disabled", "true");
+    expect(saveButton()).toHaveAccessibleDescription("Add the id you typed, or clear it.");
+    await user.click(saveButton());
+    expect(vi.mocked(saveSkill)).not.toHaveBeenCalled();
+    // Closing the row empties the field.
+    await user.click(citeButton());
+    expect(screen.queryByRole("textbox", { name: "Run id" })).toBeNull();
+    await live();
+    await user.click(citeButton());
+    expect(idField().value).toBe("");
+  });
+
+  // Fails if the refusal of an added entry is drawn on another entry, closes the dialog,
+  // drops the text, the note or the entries, is also said in the alert above the footer,
+  // or outlives its entry or the next save.
+  it("marks the entry the server refuses and keeps the dialog", async () => {
+    vi.mocked(getLatestSkill).mockResolvedValue(citing([RUN]));
+    vi.mocked(saveSkill).mockResolvedValueOnce({ ...SAVED, written: false, revision: 2, refusals: [UNREADABLE(3)] });
+    const closed = vi.fn();
+    const dialog = await openEditor(closed);
+    const user = userEvent.setup();
+    type(`${TEXT}Kept.\n`);
+    fireEvent.change(noteField(), { target: { value: "Adds the rollback step." } });
+    await user.click(citeButton());
+    await citeById("run-8");
+    await citeById("run-9");
+    await live();
+    await user.click(saveButton());
+
+    const mark = await within(group(dialog)).findByRole("alert");
+    expect(mark).toHaveTextContent("No run with this id in this namespace. Nothing was saved.");
+    // Under the second added entry, and under no other.
+    expect(within(group(dialog)).getAllByRole("alert")).toHaveLength(1);
+    const second = within(group(dialog)).getByRole("button", { name: "Remove run run-9" });
+    expect(second.compareDocumentPosition(mark) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(within(dialog).queryByText(/The draft was not saved/)).toBeNull();
+    expect(field().value).toBe(`${TEXT}Kept.\n`);
+    expect(noteField().value).toBe("Adds the rollback step.");
+    expect(closed).not.toHaveBeenCalled();
+    expect(vi.mocked(saveSkill).mock.calls[0][3]).toEqual({
+      evidence: [named(RUN), added("run-8"), added("run-9")],
+      note: "Adds the rollback step.",
+    });
+    expect(await axeViolations(dialog)).toEqual([]);
+
+    // The mark leaves with its entry, and the next save names the rest.
+    await user.click(second);
+    expect(within(group(dialog)).queryByRole("alert")).toBeNull();
+    await live();
+    await user.click(saveButton());
+    await waitFor(() => expect(closed).toHaveBeenCalledWith(true));
+    expect(vi.mocked(saveSkill).mock.calls[1][3]).toEqual({
+      evidence: [named(RUN), added("run-8")],
+      note: "Adds the rollback step.",
+    });
+  });
+
+  // Fails if a mark outlives the save after it: the answer of that save decides anew.
+  it("clears a mark when the next save is sent", async () => {
+    vi.mocked(saveSkill).mockResolvedValueOnce({ ...SAVED, written: false, revision: 2, refusals: [UNREADABLE(1)] });
+    let answer: (saved: SkillSaveResponse) => void = () => {};
+    vi.mocked(saveSkill).mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+    const closed = vi.fn();
+    const dialog = await openEditor(closed);
+    const user = userEvent.setup();
+    await user.click(citeButton());
+    await citeById("run-9");
+    await live();
+    await user.click(saveButton());
+    await within(group(dialog)).findByRole("alert");
+    await user.click(saveButton());
+    await waitFor(() => expect(vi.mocked(saveSkill)).toHaveBeenCalledTimes(2));
+    expect(within(group(dialog)).queryByRole("alert")).toBeNull();
+    answer(SAVED);
+    await waitFor(() => expect(closed).toHaveBeenCalledWith(true));
+  });
+
+  // Fails if a refusal of a kept entry, which may be in another namespace, is worded as
+  // "in this namespace", or if a sentence that names no place marks an entry.
+  it("shows the server's words for a refusal it cannot place", async () => {
+    vi.mocked(getLatestSkill).mockResolvedValue(citing([RUN, MEMORY]));
+    const kept = UNREADABLE(2);
+    const reworded = { ...UNREADABLE(3), message: "an entry of the evidence names no row this token can read" };
+    vi.mocked(saveSkill).mockResolvedValueOnce({ ...SAVED, written: false, revision: 2, refusals: [kept, reworded] });
+    const closed = vi.fn();
+    const dialog = await openEditor(closed);
+    await userEvent.click(citeButton());
+    await citeById("run-9");
+    await live();
+    await userEvent.click(saveButton());
+    const alert = await within(dialog).findByRole("alert");
+    expect(alert).toHaveTextContent(`The draft was not saved. ${kept.message} ${reworded.message}`);
+    expect(within(group(dialog)).queryByRole("alert")).toBeNull();
+    expect(within(dialog).queryByText(/No run with this id in this namespace/)).toBeNull();
+    expect(closed).not.toHaveBeenCalled();
+  });
+
+  // Fails if closing an editor whose only change is an added entry or a typed note drops
+  // it without asking, or if leaving the page then raises no warning.
+  it("asks before discarding an added entry or a note", async () => {
+    const closed = vi.fn();
+    const dialog = await openEditor(closed);
+    const user = userEvent.setup();
+    const leaving = () => {
+      const event = new Event("beforeunload", { cancelable: true });
+      window.dispatchEvent(event);
+      return event.defaultPrevented;
+    };
+    expect(leaving()).toBe(false);
+    await user.click(citeButton());
+    await citeById("run-9");
+    expect(leaving()).toBe(true);
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await user.click(
+      within(await screen.findByRole("dialog", { name: "Discard changes?" })).getByRole("button", {
+        name: "Keep editing",
+      }),
+    );
+    expect(closed).not.toHaveBeenCalled();
+    // Removed: nothing is unsent. A note alone is unsent work too, and spaces are no note.
+    await user.click(within(dialog).getByRole("button", { name: "Remove run run-9" }));
+    expect(leaving()).toBe(false);
+    fireEvent.change(noteField(), { target: { value: "   " } });
+    expect(leaving()).toBe(false);
+    fireEvent.change(noteField(), { target: { value: "Why." } });
+    expect(leaving()).toBe(true);
+    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await user.click(
+      within(await screen.findByRole("dialog", { name: "Discard changes?" })).getByRole("button", { name: "Discard" }),
+    );
+    await waitFor(() => expect(closed).toHaveBeenCalledWith(false));
+  });
+
+  // Fails if a conflict drops what the person added or wrote: the next save is on the
+  // newer revision, with that revision's entries, then the person's own, and the note.
+  it("keeps the added entries and the note through a conflict", async () => {
+    vi.mocked(getLatestSkill).mockResolvedValue(citing([RUN]));
+    vi.mocked(saveSkill).mockResolvedValueOnce({
+      ...SAVED,
+      written: false,
+      conflict: true,
+      revision: 3,
+      current: { revision: 3, content_sha256: "c".repeat(64) },
+    });
+    vi.mocked(getSkill).mockResolvedValueOnce({
+      ...citing([{ ...MEMORY, position: 1 }]),
+      revision: 3,
+      history: [...HISTORY, act("save", 3)],
+    });
+    const closed = vi.fn();
+    const dialog = await openEditor(closed);
+    const user = userEvent.setup();
+    fireEvent.change(noteField(), { target: { value: "Adds the rollback step." } });
+    await user.click(citeButton());
+    await citeById("run-9");
+    await live();
+    await user.click(saveButton());
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(/The latest revision of deploy-notes is/);
+    expect(noteField().value).toBe("Adds the rollback step.");
+    expect(within(group(dialog)).getByRole("button", { name: "Remove run run-9" })).toBeInTheDocument();
+    expect(box(MEMORY.id)).toHaveAttribute("aria-checked", "true");
+    expect(within(dialog).queryByRole("checkbox", { name: new RegExp(RUN.id) })).toBeNull();
+
+    await live();
+    await user.click(saveButton());
+    await waitFor(() => expect(closed).toHaveBeenCalledWith(true));
+    expect(vi.mocked(saveSkill).mock.calls[1]).toEqual([
+      TEAM,
+      FILES,
+      3,
+      { evidence: [named(MEMORY), added("run-9")], note: "Adds the rollback step." },
+    ]);
+  });
+
   describe("started from memories", () => {
     const BUILT =
       "---\nname:\ndescription:\n---\n\n## deploy-steps\n\nRun the migration first.\n\n## rollback\n\nRevert, then tell the channel.\n";

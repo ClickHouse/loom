@@ -94,4 +94,42 @@ describe("The Checks tab", () => {
     // The stored operations do not come from the check, so they still show.
     expect(screen.getByRole("list", { name: "Operations it names" })).toBeVisible();
   });
+
+  // Fails if the tab draws a stored operation without the role and the MCP reach the
+  // server answered with the revision: a reviewer would not see what a session cannot call.
+  it("marks a stored operation that MCP does not serve", async () => {
+    const detail: SkillDetail = {
+      ...DETAIL,
+      operations: [
+        {
+          name: "memory.set",
+          kind: "op",
+          known: true,
+          path: "",
+          line: 0,
+          required_role: "WRITER",
+          mcp: "tool",
+          toolsets: ["all", "core"],
+        },
+        {
+          name: "admin/token.mint",
+          kind: "op",
+          known: true,
+          path: "",
+          line: 0,
+          required_role: "ORG_ADMIN",
+          mcp: "none",
+          toolsets: [],
+        },
+      ],
+    };
+    const { container } = render(<ChecksTab namespace="ns" detail={detail} />);
+    await screen.findByRole("list", { name: "Worth a look" });
+    const rows = within(screen.getByRole("list", { name: "Operations it names" })).getAllByRole("listitem");
+    expect(rows.map((row) => row.textContent)).toEqual([
+      "memory.setneeds writerin toolsets: all, core",
+      "admin/token.mintneeds org adminNot served over MCP",
+    ]);
+    expect(await axeViolations(container)).toEqual([]);
+  });
 });

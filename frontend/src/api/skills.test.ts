@@ -5,6 +5,7 @@ import {
   decideSkill,
   deleteSkill,
   draftSkillFromMemories,
+  evidencePosition,
   forkSkill,
   getLatestSkill,
   getSkill,
@@ -252,6 +253,38 @@ describe("saveSkill and deleteSkill", () => {
     expect(sent(empty).evidence).toEqual([]);
   });
 
+  // Fails if a save without a note sends the field (also as an empty text), or if a note
+  // given with evidence is dropped or replaces it.
+  it("saveSkill sends the note only when given", async () => {
+    const files = [{ path: "SKILL.md", text: "---\nname: deploy-notes\n---\n" }];
+    const answer = { written: true, conflict: false, revision: 3, refusals: [], current: null };
+    const none = stubFetch(answer);
+    await saveSkill({ org: "acme", namespace: "team" }, files, 2);
+    expect(sent(none)).not.toHaveProperty("note");
+    const empty = stubFetch(answer);
+    await saveSkill({ org: "acme", namespace: "team" }, files, 2, { note: "" });
+    expect(sent(empty)).not.toHaveProperty("note");
+
+    const evidence = [{ kind: "run", namespace: "team", id: "run-9" }];
+    const both = stubFetch(answer);
+    await saveSkill({ org: "acme", namespace: "team" }, files, 2, { evidence, note: "Adds the rollback step." });
+    expect(sent(both)).toMatchObject({ expected_revision: 2, evidence, note: "Adds the rollback step." });
+    expect(sent(both)).not.toHaveProperty("source");
+  });
+
+  // Fails if a reworded refusal is placed at an entry it does not name, or if a refusal of
+  // another rule that happens to start the same way marks an entry.
+  it("reads the place a refused evidence entry names", () => {
+    const sentence = (n: number) =>
+      `evidence entry ${n} names no row this token can read: it does not exist, or its namespace is not this token's to read`;
+    const note = (code: string, message: string) => ({ code, path: "", line: 0, message });
+    expect(evidencePosition(note("evidence_unreadable", sentence(3)))).toBe(3);
+    expect(evidencePosition(note("evidence_unreadable", sentence(50)))).toBe(50);
+    expect(evidencePosition(note("skills_max", sentence(3)))).toBe(0);
+    expect(evidencePosition(note("evidence_unreadable", "an entry of the evidence names no row"))).toBe(0);
+    expect(evidencePosition(note("frontmatter_name", "SKILL.md:2 the name is not a skill name"))).toBe(0);
+  });
+
   // Fails if the whole skill's delete leaves the revision out: the op reads a missing
   // number as 0 today, and the request says which delete it is.
   it("deletes a revision, or with 0 the whole skill", async () => {
@@ -301,6 +334,23 @@ describe("forkSkill", () => {
     });
     expect(sent(fetchMock)).not.toHaveProperty("files");
     expect(sent(fetchMock)).not.toHaveProperty("source");
+  });
+
+  // Fails if a fork without a note sends the field, or if a note given is dropped.
+  it("forkSkill sends the note only when given", async () => {
+    const answer = { written: true, conflict: false, revision: 1, refusals: [], current: null, forked_from: null };
+    const none = stubFetch(answer);
+    await forkSkill({ org: "acme", namespace: "apps" }, "platform", "deploy-notes", 0);
+    expect(sent(none)).not.toHaveProperty("note");
+    const given = stubFetch(answer);
+    await forkSkill({ org: "acme", namespace: "apps" }, "platform", "deploy-notes", 2, { note: "For the apps team." });
+    expect(sent(given)).toMatchObject({
+      namespace: "apps",
+      from_namespace: "platform",
+      name: "deploy-notes",
+      expected_revision: 2,
+      note: "For the apps team.",
+    });
   });
 });
 

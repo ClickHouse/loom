@@ -11,7 +11,9 @@ served key is one run.list takes, its Served revisions panel asks for no more re
 than run.revision_runs lists, a hit it names in a report's search reference has a key
 knowledge.reports.submit takes, its passage search's folder is one `uri_prefix` entry
 knowledge.search takes, its add dialog sends a document date only inside the range a write
-stores, and its confirms keep to the note and entry bounds of knowledge.update_metadata.
+stores, its confirms keep to the note and entry bounds of knowledge.update_metadata, a
+skill's note and cited entries are within what skill.save takes, and its Fetches windows
+are days skill.usage reports.
 Each constant in frontend/src/api, the session id pattern in frontend/src/lib/sessionId.ts,
 the folder's length in frontend/src/views/LibraryPassageFilters.tsx and the date range in
 frontend/src/flows/AddDocumentDialog.tsx must equal the server's bound, or the request is
@@ -33,7 +35,9 @@ from server.code.api.models_agent_use import (
 )
 from server.code.domain.clients import ID_RE
 from server.identity.api.models_findings_history import NamespaceFindingsHistoryInput
+from server.identity.api.models_skills import SkillEvidence, SkillSaveInput, SkillUsageInput
 from server.identity.api.models_worklist import NamespaceWorklistInput
+from server.identity.domain.skill_drafts import NOTE_CHARS_MAX
 from server.knowledge.api.models_citations import MAX_QUOTE_CHARS, MIN_QUOTE_CHARS
 from server.knowledge.api.models_conversations import ConversationThreadsInput
 from server.knowledge.api.models_corrections import KnowledgeCorrectionsListInput
@@ -115,6 +119,29 @@ def test_the_agent_use_windows_are_since_days_bounds() -> None:
     assert max(windows) == le
     default = CodeAgentUseInput.model_fields["since_days"].default
     assert _constant("agentUse.ts", "AGENT_USE_DEFAULT_DAYS") == default
+
+
+def test_a_skill_note_and_its_evidence_are_within_the_wire_bounds() -> None:
+    assert _constant("skills.ts", "SKILL_NOTE_MAX") == NOTE_CHARS_MAX
+    assert _constant("skills.ts", "SKILL_EVIDENCE_MAX") == _bound(
+        SkillSaveInput, "evidence", "max_length"
+    )
+    assert _constant("skills.ts", "SKILL_EVIDENCE_ID_MAX") == _bound(
+        SkillEvidence, "id", "max_length"
+    )
+
+
+def test_the_skill_usage_windows_are_days_bounds() -> None:
+    src = (FRONTEND_API / "skills.ts").read_text()
+    m = re.search(r"export const SKILL_USAGE_WINDOWS = \[([0-9, ]+)\] as const;", src)
+    assert m, "SKILL_USAGE_WINDOWS not found in frontend/src/api/skills.ts"
+    windows = [int(w) for w in m.group(1).split(",")]
+    ge, le = (_bound(SkillUsageInput, "days", b) for b in ("ge", "le"))
+    assert all(ge <= w <= le for w in windows)
+    assert max(windows) == le
+    default = SkillUsageInput.model_fields["days"].default
+    assert _constant("skills.ts", "SKILL_USAGE_DEFAULT_DAYS") == default
+    assert default in windows
 
 
 @pytest.mark.parametrize(
