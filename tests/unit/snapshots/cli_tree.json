@@ -14354,7 +14354,7 @@
            "nargs": null,
            "type": null,
            "required": true,
-           "help": "The holder the lock names (`holder` in loom._migration_lock, name = 'provider_configuration')",
+           "help": "The holder the lock names (lease `provider_configuration`, as the boot or `loom migrate` that waits on it prints)",
            "metavar": null
           }
          ]

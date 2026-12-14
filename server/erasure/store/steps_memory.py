@@ -1020,16 +1020,16 @@ async def _wait_out_rebuilds(ch: _CHClient, org: str, namespaces: list[str]) -> 
     claims = {spelling_rollup_sql.rebuild_claim(org, ns): ns for ns in namespaces}
     deadline = time.monotonic() + spelling_rollup_sql.CLAIM_WAIT_S
     while True:
-        row = await ch.query_one(leases.LOCK_ANY_HELD, params={"names": list(claims)})
-        if row is None or row["stale"]:
+        name = await leases.any_live(list(claims), ch=ch)
+        if name is None:
             return
         if time.monotonic() > deadline:
             # the holder, which the saga judges the failure by; one let go meanwhile is
             # read again
-            held = await ch.query_one(leases.LOCK_HOLDER, params={"name": row["name"]})
-            if held is not None and not held["stale"]:
-                namespace, saga = claims[str(row["name"])], current_saga()[0]
-                raise SpellingClaimBusy(namespace, holder=str(held["holder"]), saga=saga)
+            held = await leases.holder_row(name, ch=ch)
+            if held is not None and not held.stale:
+                namespace, saga = claims[name], current_saga()[0]
+                raise SpellingClaimBusy(namespace, holder=held.holder, saga=saga)
         await asyncio.sleep(1.0)
 
 

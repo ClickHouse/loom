@@ -840,6 +840,62 @@ async def test_each_check_is_a_finding_with_its_kind_and_clean_ones_are_info(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("code", "named_first"),
+    [
+        ("documents_without_chunks", []),
+        ("unembedded_chunks", []),
+        ("chunks_under_other_model", ["documents_without_chunks"]),
+    ],
+)
+async def test_a_chunk_findings_remedy_names_the_readers_reindex_before_the_operators_command(
+    stubs: Stubs, code: str, named_first: list[str]
+) -> None:
+    """The rechunk command reads and writes ClickHouse from the server host, and a
+    metadata update with `reindex` set cuts and embeds one text document's stored text
+    again, so a reader of the namespace has a step of their own. Fails when the remedy
+    sends the reader to a command of the server host, when it does not name the
+    deployment's operator as the one to ask, when it offers a write of the text, when it
+    names the command before the reader's step, when it spells a command line or an
+    exact name of `refs`, when `refs` loses, gains or reorders a name, and when the
+    wording alone raises the rule's version."""
+    from server.knowledge.api.models_knowledge import KnowledgeUpdateMetadataInput
+    from server.operations.base import Role
+
+    out = await ki.handle_knowledge_inspect(_inp())
+    [hit] = [f for f in out.findings if f.code == code]
+
+    assert hit.remedy.startswith(
+        "For a text document, a metadata update with the re-index flag set"
+    )
+    assert "its stored text" in hit.remedy and "takes the writer role" in hit.remedy
+    assert "write it again" not in hit.remedy
+    assert "ask the deployment's operator" in hit.remedy
+    commands = [s for s in hit.remedy.split(". ") if "rechunk command" in s]
+    assert commands and all("server host" in s for s in commands)
+    assert hit.remedy.index("re-index flag") < hit.remedy.index("rechunk command")
+    assert "loom " not in hit.remedy
+    # Stricter than the rule over every finding: no plain word of `refs` but `ingested`.
+    assert not [r for r in hit.refs if r != "ingested" and r in hit.remedy]
+    assert hit.remedy.endswith(ki._INGESTED)
+    assert hit.refs == [
+        "knowledge.search",
+        *named_first,
+        "knowledge.update_metadata",
+        "reindex",
+        "loom rechunk --org <org> --namespace <namespace> --source-uri <uri> --apply",
+        "ingested",
+        "GET /v1/knowledge.download",
+        "POST /v1/knowledge.upload",
+        "knowledge.ingest",
+    ]
+    assert hit.rule_version == 1
+    # The step the text names exists as named.
+    assert OPERATIONS_BY_NAME["knowledge.update_metadata"].required_role is Role.WRITER
+    assert "reindex" in KnowledgeUpdateMetadataInput.model_fields
+
+
+@pytest.mark.asyncio
 async def test_the_listed_documents_carry_chunks_versions_and_decisions(stubs: Stubs) -> None:
     out = await ki.handle_knowledge_inspect(_inp(sample_limit=5))
     b, v2 = out.listed
@@ -1385,7 +1441,8 @@ async def test_decisions_and_memory_findings_are_read_at_one_projection_wait(
 _PINNED_REFS = {
     "documents_without_chunks": [
         "knowledge.search",
-        "knowledge.upsert",
+        "knowledge.update_metadata",
+        "reindex",
         "loom rechunk --org <org> --namespace <namespace> --source-uri <uri> --apply",
         "ingested",
         "GET /v1/knowledge.download",
@@ -1394,6 +1451,8 @@ _PINNED_REFS = {
     ],
     "unembedded_chunks": [
         "knowledge.search",
+        "knowledge.update_metadata",
+        "reindex",
         "loom rechunk --org <org> --namespace <namespace> --source-uri <uri> --apply",
         "ingested",
         "GET /v1/knowledge.download",
@@ -1403,6 +1462,8 @@ _PINNED_REFS = {
     "chunks_under_other_model": [
         "knowledge.search",
         "documents_without_chunks",
+        "knowledge.update_metadata",
+        "reindex",
         "loom rechunk --org <org> --namespace <namespace> --source-uri <uri> --apply",
         "ingested",
         "GET /v1/knowledge.download",

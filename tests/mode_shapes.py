@@ -125,12 +125,9 @@ _DOCUMENT_READERS = (
 _USER_ERASURE = "erasure.request.user_id"
 
 # The changes that take statements off the path, with the release each lands in.
-_PUBLICATION_FENCES = ("deliveries sent without publication fences", "N+1")
 _WRITE_KEYS = ("search read-your-writes decided by the barrier alone", "N+1")
 _SETTINGS = ("namespace settings and identity rows read from Postgres", "N+1")
 _GRANTS = ("grants read from Postgres", "N+1")
-_SOURCE_CLAIMS = ("knowledge source claims as Postgres leases", "N+2")
-_FENCED_SENDS = ("sends without a delivery routed through deliveries", "N+2")
 _HEADS = ("document, shared-row and conflict-allowlist heads in Postgres", "N+2")
 _ENTITY_MAP = ("entity map counts and key reads in Postgres", "N+3")
 
@@ -144,19 +141,6 @@ _BARRIER = "the barrier's read: rows Postgres committed, on every replica"
 _ERASE = "an erasure's ClickHouse steps: the user's rows ClickHouse holds in both modes"
 
 P_ALLOWED: tuple[Allowed, ...] = (
-    # A publisher reads its scopes' gates with their stripes; a user erasure's drain takes
-    # the gates before the stripes.
-    *_allowed(_DELETE, ["keeper:memory_refusal/", "keeper:memory_gate/"], _PUBLICATION_FENCES),
-    *_allowed(
-        ("memory.promote", "memory.demote", _USER_ERASURE),
-        ["keeper:memory_refusal/", "keeper:memory_gate/"],
-        _FENCED_SENDS,
-    ),
-    *_allowed(
-        ("knowledge.add", "knowledge.delete", "knowledge.restore"),
-        ["keeper:knowledge-source:"],
-        _SOURCE_CLAIMS,
-    ),
     *_allowed(("memory.search",), ["keeper:namespace_write_keys"], _WRITE_KEYS),
     *_allowed(
         (*_SET, _PROPOSED, *_UPDATE, "memory.promote", "memory.search"),
@@ -193,12 +177,10 @@ P_ALLOWED: tuple[Allowed, ...] = (
     ),
     *_allowed((*_SET, _PROPOSED, *_UPDATE), ["final:entity_canonical_map"], _ENTITY_MAP),
     *_allowed(("knowledge.search",), ["final:namespace_grants"], _GRANTS),
-    # What a user erasure reads and claims of the user's grants, identity and documents.
+    # What a user erasure reads of the user's grants, identity and documents.
     *_allowed(
         (_USER_ERASURE,),
         [
-            "keeper:account:",
-            "keeper:collections:",
             *_seq("erasure.store.steps_principals.rewrite_live_rows", "collections", "namespaces"),
             *_seq("identity.store.grants.live_rows_of", "namespace_grants"),
             *_seq("identity.store.grants.rows_granted_by", "namespace_grants"),
@@ -444,8 +426,8 @@ P_KEPT: tuple[Kept, ...] = (
         _CH_ROWS,
         sent_by="some_request",
     ),
-    # The census, the refusal capture and the steps of a user erasure, and the leases
-    # that fence the writers of the ledgers it rewrites.
+    # The census, the refusal capture and the steps of a user erasure, the user's run
+    # claims, a KeeperMap table, among the rows it deletes.
     *_kept(
         (_USER_ERASURE,),
         [
@@ -462,19 +444,7 @@ P_KEPT: tuple[Kept, ...] = (
                     "memory_user_corrections",
                 )
             ],
-            *[
-                f"keeper:{name}"
-                for name in (
-                    "_migration_lock",
-                    "agent_run_claims",
-                    "budget.warning.writer/",
-                    "code_links/",
-                    "corrections.writer/",
-                    "knowledge_reports.writer/",
-                    "schema_checks.writer/",
-                    "spelling.rebuild/",
-                )
-            ],
+            "keeper:agent_run_claims",
             *_seq(
                 "core.vectors.index.state.fill_wait_seconds",
                 "chunk_vector_state",

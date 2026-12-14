@@ -3802,11 +3802,15 @@ default 20) bounds the listed documents and every finding's samples.
   before its namespace had heads excepted), where the finding counts an older one whose
   retirement is still owed. A search with `known_as_of` serves both under the ClickHouse
   authority. Each finding names the documents `knowledge.ingest` published apart
-  (`ingested`, `ingested_samples`). A text document
-  is repaired with `knowledge.upsert` or `loom rechunk --source-uri <uri>`; an ingested
-  one with `knowledge.ingest` of its original (`GET /v1/knowledge.download` serves it),
-  since a text write re-cuts its rendered text and clears its format, parser, coverage
-  and ingestion. For `mixed_live_versions` on an ingested document, a job of the source
+  (`ingested`, `ingested_samples`). A text document the three `system_state` findings
+  count is repaired with `knowledge.update_metadata` and `reindex=true`, a writer's call
+  that cuts and embeds the stored text again under the server's model;
+  `loom rechunk --source-uri <uri>` does the same on the server host, where the
+  deployment's operator runs it. A text document with two live versions is written again
+  with `knowledge.add` or `knowledge.upsert`. An ingested document is repaired with
+  `knowledge.ingest` of its original (`GET /v1/knowledge.download` serves it), since a
+  text write re-cuts its rendered text and clears its format, parser, coverage and
+  ingestion. For `mixed_live_versions` on an ingested document, a job of the source
   still processing at its publish stage settles the state on its next run, so it is
   re-ingested only when no ingest of the source is open. Each finding's text says this
   in plain words, and its `refs` lists the exact names it means. After them come the

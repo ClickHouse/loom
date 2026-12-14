@@ -92,7 +92,6 @@ _EXPECTED_MUTATIONS = Counter(
         ("server/auth/claims.py", "oauth_signin_state", "DELETE"): 2,
         # Conditional Keeper key recovery, only after a kernel death proof and
         # a server-side quiescence check; not a MergeTree data mutation.
-        ("server/insights/store/provider_lock.py", "_migration_lock", "DELETE"): 1,
         # memory.redact scrubs the named historical version and the profile
         # versions built from it in one statement per table, on loom.memory and
         # on the append-only mirror (ALTER UPDATE does not flow through

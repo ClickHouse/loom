@@ -17,6 +17,7 @@ async def _main() -> str:
     ch = ch_core.get_client()
     try:
         await ch.connect()
+        await boot.start_postgres(ch)
         await boot.require_storage_authority(ch)
         return cell.deployment_id()
     finally:

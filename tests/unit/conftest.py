@@ -2056,6 +2056,15 @@ def isolated_retirement_gate(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def lease_row_table(monkeypatch):
+    """Under Postgres a lease is a row of `loom.leases`: a test that switches to Postgres
+    mode takes its leases in this table, as `memory_insert_keeper` plays the KeeperMap."""
+    from tests.unit.claims_fake import install_lease_rows
+
+    return install_lease_rows(monkeypatch)
+
+
+@pytest.fixture(autouse=True)
 def memory_insert_keeper(monkeypatch):
     """Memory inserts use real lease logic against a private control-plane fake.
 

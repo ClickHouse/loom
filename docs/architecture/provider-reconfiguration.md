@@ -82,18 +82,19 @@ cannot disappear through an age-based prune. Old reapers fail closed on the nint
 field, but old manual/pruning binaries must be stopped before the
 [cells lifecycle baseline](cells.md#participant-lifecycle-baseline) is eligible.
 
-Each bounded rebuild step holds the shared configuration Keeper key, renewed every
-20 s (TTL 60 s). A contender takes over an expired key only when its holder's
-participant counts as stopped; an elapsed TTL alone is no proof. `loom
-provider-lock clear --holder <holder>` frees a key whose holder has no
-participant row, and refuses while the holder renews, heartbeats or has a query
-running. Boot migrations never run under this key: a boot holds it only to check
-that no rebuild is unfinished, after enrolling, so a reconfiguration started while it
-migrates waits for it. A boot checks once before it enrolls too, so a refused boot leaves
-no participant behind. `loom migrate` makes the same check and holds the key until its
-files end instead of enrolling. A boot or `loom migrate` waiting on the key names its
-holder. A participant frozen for over 60 s may count as stopped; it re-enrolls with its
-next heartbeat and closes its gate on its next refresh.
+Each bounded rebuild step holds the shared configuration Keeper key (a `loom.leases`
+row under the Postgres authority), renewed every 20 s (TTL 60 s). A contender takes
+over an expired key only when its holder's participant counts as stopped; an elapsed
+TTL alone is no proof. `loom provider-lock clear --holder <holder>` frees a key
+whose holder has no participant row, and refuses while the holder renews, heartbeats
+or has a query running. Boot migrations never run under this key: a boot holds it
+only to check that no rebuild is unfinished, after enrolling, so a reconfiguration
+started while it migrates waits for it. A boot checks once before it enrolls too, so
+a refused boot leaves no participant behind. `loom migrate` makes the same check and
+holds the key until its files end instead of enrolling. A boot or `loom migrate`
+waiting on the key names its holder. A participant frozen for over 60 s may count as
+stopped; it re-enrolls with its next heartbeat and closes its gate on its next
+refresh.
 
 The first coordinator checkpoint freezes endpoint/model identity and valid
 configured prefix widths. Restarting does not adopt changed prefix settings.

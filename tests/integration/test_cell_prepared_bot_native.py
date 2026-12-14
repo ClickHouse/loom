@@ -231,7 +231,11 @@ def _retired(births, nodes):
         identity, state, stale, transition, version = rows[0]
         assert state == "retired" and stale == 0 and str(transition) == str(UUID(int=0))
         assert version > 0 and provider_process.has_certificate(item["proof"])
-        assert provider_participants.running_queries_sync(node["ch"], identity) == 0
+        running = node["ch"].query(
+            provider_participants.RUNNING_LOCAL_SQL,
+            parameters={"tag": provider_process.participant_tag(identity)},
+        )
+        assert running.result_rows == [(0,)]
         participant_ids.append(str(identity))
     assert len(participant_ids) == len(set(participant_ids))
     for label, node in nodes.items():

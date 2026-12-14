@@ -170,6 +170,15 @@ _INGESTED_REFS = [
     "knowledge.ingest",
 ]
 _RECHUNK = "loom rechunk --org <org> --namespace <namespace> --source-uri <uri> --apply"
+# The re-index is the reader's step and the rechunk command the operator's, and the remedy says so.
+_REINDEX = (
+    "For a text document, a metadata update with the re-index flag set, which needs no "
+    "other change, cuts and embeds its stored text again under the server's model; the "
+    "call takes the writer role. The rechunk command does the same and runs on the "
+    "server host: ask the deployment's operator for it when the documents are too many "
+    "to update one at a time."
+)
+_REINDEX_REFS = ["knowledge.update_metadata", "reindex", _RECHUNK]
 
 
 # code: (contract, health column, detail, remedy, refs); a hit is a warning, a clean check
@@ -181,17 +190,16 @@ _CHECKS: dict[str, tuple[RuleContract, str, str, str, list[str]]] = {
         "without_chunks",
         "Live documents with no live chunk: search cannot return them. A write that stored "
         "the document and not its chunks leaves one.",
-        "For a text document, write it again, or cut it into chunks again with the rechunk "
-        "command." + _INGESTED,
-        ["knowledge.search", "knowledge.upsert", _RECHUNK, *_INGESTED_REFS],
+        _REINDEX + _INGESTED,
+        ["knowledge.search", *_REINDEX_REFS, *_INGESTED_REFS],
     ),
     "unembedded_chunks": (
         # No wire op writes a chunk without its vector, so a hit is never a write in flight.
         RuleContract("system_state", 1),
         "unembedded",
         "Live documents with a live chunk that has no vector: search does not return that chunk.",
-        "For a text document, the rechunk command embeds it again." + _INGESTED,
-        ["knowledge.search", _RECHUNK, *_INGESTED_REFS],
+        _REINDEX + _INGESTED,
+        ["knowledge.search", *_REINDEX_REFS, *_INGESTED_REFS],
     ),
     "chunks_under_other_model": (
         RuleContract(
@@ -204,9 +212,8 @@ _CHECKS: dict[str, tuple[RuleContract, str, str, str, list[str]]] = {
         "other_model",
         "Live documents whose live chunks were all embedded by a model other than this "
         "server's: search reads only the server's model, so it does not return them.",
-        "For a text document, the rechunk command cuts and embeds it again under the "
-        "current model." + _INGESTED,
-        ["knowledge.search", "documents_without_chunks", _RECHUNK, *_INGESTED_REFS],
+        _REINDEX + _INGESTED,
+        ["knowledge.search", "documents_without_chunks", *_REINDEX_REFS, *_INGESTED_REFS],
     ),
     "mixed_live_versions": (
         RuleContract(

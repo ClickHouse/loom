@@ -102,9 +102,12 @@ def _migrate_argv(args: argparse.Namespace) -> list[str]:
 
 
 def _cmd_migrate(args: argparse.Namespace) -> int:
-    """Pending files apply under the provider fence (`run_fenced_migrations`)."""
+    """Pending files apply under the provider fence (`run_fenced_migrations`); under
+    Postgres, Postgres's pending files apply first (`run_postgres_migrations`), after the
+    ClickHouse preflight."""
 
-    from server.cli._ch import run_fenced_migrations
+    from server.cli._ch import run_fenced_migrations, run_postgres_migrations
+    from server.core import pg
     from server.core.schema.migrate import main as migrate_main
     from server.settings import settings
 
@@ -130,7 +133,11 @@ def _cmd_migrate(args: argparse.Namespace) -> int:
             discard_failed=args.discard_failed_model_change,
         )
 
-    rc = migrate_main(_migrate_argv(args), fence=fence)
+    rc = migrate_main(
+        _migrate_argv(args),
+        fence=fence,
+        prepare=run_postgres_migrations if pg.enabled() else None,
+    )
     if rc == 0 and args.discard_failed_model_change and not fenced:
         # No file was pending: the flag still discards (a rerun after a cut-short discard).
         return fence(lambda: 0)

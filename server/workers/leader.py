@@ -55,7 +55,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any, Protocol
 
 from server.core import cell, deployment_config, instances, readiness
-from server.core.leases import has_live_holder
+from server.core.leases import keeper_has_live_holder
 from server.core.schema.migrate_lease import (
     KeeperLock,
     LeaseConfig,
@@ -387,7 +387,7 @@ async def read_holder(ch: Any) -> None:
     """Record whether some process holds the workers lease and its renewal has
     not lapsed, on the store's clock. Run on each instance beat."""
     global _holder_read
-    _holder_read = (time.monotonic(), await has_live_holder(LEASE_NAME, ch=ch))
+    _holder_read = (time.monotonic(), await keeper_has_live_holder(LEASE_NAME, ch=ch))
 
 
 def holder_live() -> bool | None:
