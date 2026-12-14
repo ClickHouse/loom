@@ -369,6 +369,15 @@ async def test_an_end_that_names_nobody_drops_the_steward(world: _World) -> None
     assert (back.item.steward, back.item.problem) == ("", "unassigned")
 
 
+async def test_a_steward_of_spaces_alone_names_nobody(world: _World) -> None:
+    """A steward is stored without the spaces around it, so one of spaces alone is ''."""
+    await _assign(steward=ANA, review_every_days=90)
+    blank = await _assign(steward="   ")
+    assert blank.changed and world.assigns()[-1] == ("glossary/sla", "", 90)
+    assert blank.item is not None
+    assert (blank.item.steward, blank.item.problem) == ("", "unassigned")
+
+
 async def test_a_reassignment_keeps_the_reviews(world: _World) -> None:
     """An assignment appends a row and updates none: the review recorded under the
     earlier steward is still the item's last review."""

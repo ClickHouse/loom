@@ -719,8 +719,13 @@ def test_assign_without_apply_prints_the_change(
         APPLY_HINT,
         "",
     ]
+    # The steward reads as the operation stores what `--apply` sends: without the spaces
+    # around it, and nobody when nothing is left.
+    for typed, stored in ((" bo@example.com ", "bo@example.com"), ("  ", "nobody")):
+        code, out, _ = _run(capsys, "assign", *MEMORY, "--steward", typed)
+        assert code == 0 and out.split("\n")[1] == f"  steward      ana@example.com -> {stored}"
     # A dry run reads the stored assignment and writes nothing.
-    assert server.ops() == [GET] * 4
+    assert server.ops() == [GET] * 6
 
 
 def test_assign_apply_sends_only_the_flags_given(
@@ -738,8 +743,9 @@ def test_assign_apply_sends_only_the_flags_given(
     assert out.split("\n") == [f"saved: {BLOCK[0]}", *BLOCK[1:], ""]
     code, _, _ = _run(capsys, "assign", *MEMORY, "--every", "120", "--apply")
     assert code == 0 and server.calls[-1] == (ASSIGN, {**target, "review_every_days": 120})
-    code, _, _ = _run(capsys, "assign", *MEMORY, "--steward", "", "--apply")
-    assert code == 0 and server.calls[-1] == (ASSIGN, {**target, "steward": ""})
+    for typed in ("", "  ", " bo@example.com "):
+        code, _, _ = _run(capsys, "assign", *MEMORY, "--steward", typed, "--apply")
+        assert code == 0 and server.calls[-1] == (ASSIGN, {**target, "steward": typed})
     code, out, _ = _run(capsys, "assign", *NAMESPACE, "--steward", "bo", "--apply")
     assert code == 0 and out.split("\n")[0] == "saved: namespace team  fallback steward"
     assert server.calls[-1] == (ASSIGN, {**CLI, "target_kind": "namespace", "steward": "bo"})
@@ -867,6 +873,38 @@ def test_the_printed_command_records_the_review(
             "  next review  2027-04-15T12:00:00Z",
             "",
         ]
+
+
+def test_a_printed_command_reads_back_a_key_and_an_agent_that_begin_with_a_dash(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    memory = {"target_kind": "memory", "target_key": "-draft", "agent": "-bot"}
+    document = {"target_kind": "document", "target_key": "-draft.md"}
+    server = _wired(monkeypatch, tmp_path, _Server(_item(**memory), _document_item(**document)))
+    server.memory, server.document = _memory(agent="-bot"), _document(source_uri="-draft.md")
+    # Each target as a person types it, as a call names it, and the report's first token.
+    for typed, sent, row in (
+        (("memory", "--agent=-bot", "--", "-draft"), {**SCOPE, **memory}, "agent=-bot"),
+        (("document", "--", "-draft.md"), {**CLI, **document}, "target_doc_id=doc-7"),
+    ):
+        typed = (*WHERE, "--kind", *typed)
+        # The command `show` prints, run as printed, records a review of the target shown.
+        assert cli.main(["stewardship", "show", *typed]) == 0
+        record = shlex.split(capsys.readouterr().out.split("\n")[-3])
+        server.calls.clear()
+        assert cli.main(record[3:]) == 0
+        assert server.calls == [(REVIEW, {**sent, "result": "confirmed", "if_match_sha256": SHA})]
+        capsys.readouterr()
+        # The report command names the same target to `loom reports file`.
+        assert cli.main(["stewardship", "review", "--result", "correction-requested", *typed]) == 0
+        report = shlex.split(capsys.readouterr().out.split("\n")[-4])
+        args, tokens = cli.build_parser().parse_known_args(report[3:])
+        assert (args.cmd, args.target_kind, args.target_key, tokens[0]) == (
+            "reports",
+            sent["target_kind"],
+            sent["target_key"],
+            row,
+        )
 
 
 def test_review_apply_without_a_hash_is_a_usage_error(

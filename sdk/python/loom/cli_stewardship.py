@@ -289,14 +289,24 @@ def _session_flags(args: argparse.Namespace) -> list[str]:
     return [word for flag, value in given if value for word in (flag, value)]
 
 
+def _option(flag: str, value: str) -> list[str]:
+    """An option and its value as a printed command carries them: one word when the
+    value begins with `-`, which as a word of its own a parser reads as an option."""
+    return [f"{flag}={value}"] if value.startswith("-") else [flag, value]
+
+
 def _command(args: argparse.Namespace, action: str, *flags: str) -> str:
-    """The command that runs `action` on this target, as one indented shell line."""
+    """The command that runs `action` on this target, as one indented shell line. A key
+    that begins with `-` goes last, after `--`: anywhere else it reads as an option."""
+    key = "" if args.kind == "namespace" else args.key
     words = [*args.command.split(), action, "--kind", args.kind]
-    if args.kind != "namespace":
-        words.append(args.key)
+    if key and not key.startswith("-"):
+        words.append(key)
     if args.kind == "memory":
-        words += ["--agent", args.agent]
+        words += _option("--agent", args.agent)
     words += ["--namespace", args.namespace, *_session_flags(args), *flags]
+    if key.startswith("-"):
+        words += ["--", key]
     return f"  {_line(shlex.join(words))}"
 
 
@@ -514,7 +524,7 @@ def _report_command(args: argparse.Namespace, read: Mapping[str, Any]) -> str:
         named = {"target_doc_id": read.get("doc_id"), "target_version": read.get("revision")}
     words = [*args.command.split()[:-1], "reports", "file", "--namespace", args.namespace]
     words += [*_session_flags(args), "--kind", "incorrect", "--target-kind", args.kind]
-    words += ["--target-key", args.key, "--problem", "@-"]
+    words += [*_option("--target-key", args.key), "--problem", "@-"]
     words += [f"{name}={value}" for name, value in named.items() if value not in (None, "")]
     return f"  {_line(shlex.join(words))}"
 
