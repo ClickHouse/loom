@@ -730,6 +730,19 @@ def test_pause_and_resume_send_the_stored_rule_with_the_state_alone(
     code, out, err = _copy_rule(capsys, "pause", "runbooks")
     assert (code, out) == (1, "") and words in err
 
+    # A rule this server cannot read goes back as stored, and the server decides: a
+    # replica that cannot read the conditions refuses the save and stores nothing,
+    # where a command that refused first would also stop one that can read them.
+    unread = {**scheduled, "conditions": {"verified": True, "newer": 1}, "readable": False}
+    errors = [{"loc": ["body", "conditions", "newer"], "msg": "Extra inputs are not permitted"}]
+    refusal = {"code": "VALIDATION_FAILED", "message": "request validation failed"}
+    wire.now([unread], {"detail": {**refusal, "errors": errors}}, status=422)
+    code, out, err = _copy_rule(capsys, "pause", "runbooks")
+    assert (code, out) == (1, "")
+    assert "body.conditions.newer: Extra inputs are not permitted" in err
+    assert wire.ops == ["memory.copy_rule.list", "memory.copy_rule.set"]
+    assert wire.sent[1][1]["conditions"] == unread["conditions"]
+
     # The op has no compare-and-swap: a save that stored a revision met a rule that
     # changed after the read, and the command fails after it says what was stored.
     anew = {**paused, "revision": 4, "schedule": None}
