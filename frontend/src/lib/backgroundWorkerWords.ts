@@ -30,6 +30,8 @@ export const SPEND = "Spend";
 export const PARTIAL_FAILURES = "Partial failures";
 /** A pass's detail that is no JSON object, shown as sent. */
 export const DETAIL = "Detail";
+/** Over a worker's counts on a row whose last pass is not read from the store. */
+export const NEWEST_STORED_PASS = "The newest stored pass:";
 
 /** How many items a pass finished, of how many it planned when it stated a plan. */
 export function itemsWords(done: number, planned: number | undefined): string {

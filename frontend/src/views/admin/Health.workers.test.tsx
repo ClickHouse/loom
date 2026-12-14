@@ -676,6 +676,16 @@ describe("WorkersPanel state, mode and details", () => {
       },
       // A row that names no source has no outcome to list.
       audit_verifier: { ...on, state: "healthy", last_outcome: { old: 1 }, detail: JSON.stringify({ old: 1 }) },
+      // After a failed pass the registry still holds the outcome of the last one that succeeded.
+      entity_extractor: {
+        ...on,
+        state: "degraded",
+        source: "registry",
+        last_pass_status: "failed",
+        consecutive_failures: 1,
+        last_error: "RuntimeError: down",
+        last_outcome: { old: 1 },
+      },
     });
     expect(listed(open("embedding_worker"))).toEqual([
       ["embedded", "12"],
@@ -686,6 +696,7 @@ describe("WorkersPanel state, mode and details", () => {
       ["Rows written", "0"],
     ]);
     expect(details("audit_verifier")).toBeNull();
+    expect(details("entity_extractor")).toBeNull();
     expect(screen.queryByText("old")).toBeNull();
     expect(screen.queryByText("stale")).toBeNull();
   });
@@ -707,23 +718,26 @@ describe("WorkersPanel state, mode and details", () => {
     expect(within(embedding).getByText("queue_depth")).toHaveClass("font-mono");
   });
 
-  it("a stored pass's counts are not drawn as the pass this process ran", async () => {
+  it("a pass this process ran lists its outcome whole, and the stored counts under their own name", async () => {
     // `counts` are the newest stored pass's. On a row whose pass this process ran, that
-    // stored pass is an older one.
+    // stored pass is the row's pass once it is written and the one before it until then.
     const counts = { lag_seconds: 7200, pending_windows: 2, windows_closed: 3 };
     const ran = { ...on, state: "healthy", source: "registry" };
     await show({
       audit_verifier: { ...ran, last_outcome: { rows_checked: 10, windows_closed: 5 }, counts },
-      // Nothing of its own pass to list: the stored counts alone open no panel.
+      // Nothing of its own pass to list: the stored counts open the panel.
       embedding_worker: { ...ran, last_outcome: {}, counts: { queue_depth: 7 } },
     });
     const panel = open("audit_verifier");
+    // A key the counts hold too stays an outcome row: the two can be of different passes.
     expect(listed(panel)).toEqual([
       ["rows_checked", "10"],
       ["windows_closed", "5"],
     ]);
-    expect(panel).toHaveTextContent(/^rows_checked10windows_closed5$/);
-    expect(details("embedding_worker")).toBeNull();
+    expect(panel).toHaveTextContent(
+      /^rows_checked10windows_closed5The newest stored pass:The tamper check trails by 2 hr; 2 windows wait\.3 windows closed in the last pass\.$/,
+    );
+    expect(open("embedding_worker")).toHaveTextContent(/^The newest stored pass:queue_depth: 7$/);
   });
 
   it("Details open and close, and say so", async () => {

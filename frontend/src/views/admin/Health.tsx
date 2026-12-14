@@ -99,7 +99,7 @@ interface WorkerRow {
   spent_usd?: number;
   partial_failures?: number;
   detail?: string;
-  // The outcome of the last pass the process that answers ran.
+  // The outcome of the last pass the process that answers ran to its end.
   last_outcome?: Record<string, unknown>;
   // What the newest stored pass counted, and the reading of the passes of 28 days; each
   // absent when the server sent none.
@@ -407,7 +407,9 @@ const WORKER_HEADERS = [
  *  the `last_outcome` of an older pass of that process, which is not its last pass.
  *  `asSent` is a stored detail that is no JSON object. */
 function passOutcome(w: WorkerRow): { outcome?: Record<string, unknown>; asSent?: string } {
-  if (w.source === "registry") return { outcome: w.last_outcome };
+  // The registry keeps the outcome of its last pass that succeeded: after a failed pass it
+  // is an older pass's.
+  if (w.source === "registry") return w.last_error ? {} : { outcome: w.last_outcome };
   if (w.source !== "store" || !w.detail) return {};
   try {
     const parsed: unknown = JSON.parse(w.detail);
@@ -439,26 +441,28 @@ function OffBadge({ w }: { w: WorkerRow }) {
 
 /**
  * Behind "Details", what the row's last pass counted: why the worker is off, for one that
- * is; the pass's counts and its outcome; on a stored pass, the counts the server answers
- * for the worker. It draws nothing for a row with no pass and for a pass with nothing to
- * list.
+ * is; the pass's counts and its outcome; the counts the server answers for the worker,
+ * named as the newest stored pass's on a row that is not that pass. It draws nothing for a
+ * row with no pass and for a pass with nothing to list.
  */
 function WorkerDetails({ w }: { w: WorkerRow }) {
   const [open, setOpen] = useState(false);
   if (!w.last_run_at) return null;
   const why = w.effective ? undefined : w.disabled_detail;
   const { outcome, asSent } = passOutcome(w);
-  // `counts` are the newest stored pass's, so they are this row's pass only on a stored
-  // row: a pass the answering process ran is listed by its own outcome alone.
-  const passCounts = w.source === "store" ? (w.counts ?? {}) : {};
-  // A count the list, a sentence or the row says is not an outcome row as well.
-  const skip = new Set(Object.keys(passCounts));
+  // `counts` are the newest stored pass's: the row's pass on a stored row; on a row whose pass
+  // the answering process ran, that pass once its row is stored, else the one before it.
+  const stored = w.source === "store";
+  // A count the list, a sentence or the row says of the same pass is not an outcome row as
+  // well.
+  const skip = new Set(stored ? Object.keys(w.counts ?? {}) : []);
   for (const key of ["items_planned", "items_done", "rows_written"] as const) {
     if (w[key] !== undefined) skip.add(key);
   }
   const outcomes = outcome ? workerWords.outcomeRows(w.name, outcome, skip) : [];
   // The retirement worker's counts are in its row.
-  const counts = workerWords.countLines(w.name, w.name === RETIRE_WORKER ? {} : passCounts);
+  const counts = workerWords.countLines(w.name, w.name === RETIRE_WORKER ? {} : (w.counts ?? {}));
+  const counted = counts.sentences.length > 0 || counts.pairs.length > 0;
   const calls = w.llm_calls ?? 0;
   const spent = w.spent_usd ?? 0;
   const failures = w.partial_failures ?? 0;
@@ -470,7 +474,7 @@ function WorkerDetails({ w }: { w: WorkerRow }) {
     failures > 0 ||
     outcomes.length > 0 ||
     asSent !== undefined;
-  if (!why && !listed && counts.sentences.length === 0 && counts.pairs.length === 0) return null;
+  if (!why && !listed && !counted) return null;
 
   return (
     <div className="mt-0.5">
@@ -514,6 +518,7 @@ function WorkerDetails({ w }: { w: WorkerRow }) {
               )}
             </MetaList>
           )}
+          {counted && !stored && <div className="mt-1">{workerWords.NEWEST_STORED_PASS}</div>}
           {counts.sentences.map((sentence) => (
             <div key={sentence} className="mt-1">
               {sentence}
