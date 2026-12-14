@@ -24411,11 +24411,23 @@
         "search_mode",
         "namespace_scope",
         "reviewed_only",
+        "tags",
+        "memory_type",
+        "explain",
+        "json",
         "json_agent"
        ]
       }
      ],
-     "mutually_exclusive": [],
+     "mutually_exclusive": [
+      {
+       "required": false,
+       "dests": [
+        "json",
+        "json_agent"
+       ]
+      }
+     ],
      "arguments": [
       {
        "option_strings": [
@@ -24620,6 +24632,66 @@
       },
       {
        "option_strings": [
+        "--tag"
+       ],
+       "dest": "tags",
+       "action": "_AppendAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "Only memories that carry this tag; repeat the flag to match any of several.",
+       "metavar": "TAG"
+      },
+      {
+       "option_strings": [
+        "--type"
+       ],
+       "dest": "memory_type",
+       "action": "_StoreAction",
+       "default": null,
+       "const": null,
+       "choices": null,
+       "nargs": null,
+       "type": null,
+       "required": false,
+       "help": "Only memories of this type: semantic, procedural, preference, reflection or decision (default: every type but reflection).",
+       "metavar": "TYPE"
+      },
+      {
+       "option_strings": [
+        "--explain"
+       ],
+       "dest": "explain",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "Print under each hit why it ranked there, as the server reports it, at any --top-k.",
+       "metavar": null
+      },
+      {
+       "option_strings": [
+        "--json"
+       ],
+       "dest": "json",
+       "action": "_StoreTrueAction",
+       "default": false,
+       "const": true,
+       "choices": null,
+       "nargs": 0,
+       "type": null,
+       "required": false,
+       "help": "Print the op's answer as JSON",
+       "metavar": null
+      },
+      {
+       "option_strings": [
         "--json-agent"
        ],
        "dest": "json_agent",
@@ -24630,7 +24702,7 @@
        "nargs": 0,
        "type": null,
        "required": false,
-       "help": "Emit `{command, query, results, taken_up_results}` JSON envelope on stdout for agent pipelines (Aider, Continue, OpenCode, etc.).",
+       "help": "Emit a `{command, query, namespace, results, taken_up_results}` JSON envelope on stdout for agent pipelines (Aider, Continue, OpenCode, etc.); it also carries `namespaces_skipped`, `abstain`, `degraded` and `ignored_args` when the answer has them.",
        "metavar": null
       }
      ]
