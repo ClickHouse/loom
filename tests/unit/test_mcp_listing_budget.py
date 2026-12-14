@@ -651,8 +651,8 @@ def test_roster_sizes_derive_from_the_registry():
 # compact tokens count inside them.
 CODING_CEILING_END = 10_504
 COMPACT_CEILING_END = 4_052
-CODING_CEILING = 10_504
-COMPACT_CEILING = 4_052
+CODING_CEILING = 10_492
+COMPACT_CEILING = 4_034
 
 
 def test_the_working_ceilings_stay_within_the_end_state():

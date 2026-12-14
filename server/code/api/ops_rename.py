@@ -10,7 +10,7 @@ OPERATIONS: list[Operation] = [
     Operation(
         name="code.rename_plan",
         maturity="experimental",
-        # the plugin's hook fills changed_paths from the session's checkout
+        # changed_paths describes the caller's checkout: a client fills it, not the agent
         session_content=True,
         input_model=CodeRenamePlanInput,
         output_model=CodeRenamePlanOutput,

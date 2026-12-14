@@ -1139,11 +1139,13 @@ nothing but its cache rows; the agent applies the diff.
   columns, so the plan reads the files at `as_of` from the replica's mirror: `git grep
 -l -F -w` for the files that hold the old name (cached per commit), one `cat-file
 --batch-check` for their blob ids and sizes, and one `cat-file --batch` for their
-  content (`gitrepo.blob_meta_at`, `read_blobs`). The index answers what the parse is
-  checked against: the other definitions of both names, the edges into them, the include
-  edges, a member's class family, and which files it holds at which blob. When the
-  search does not answer in time, the index's chunks, edges and declined calls choose
-  the files, and the plan cannot be `complete`.
+  content (`gitrepo.blob_meta_at`, `read_blobs`). The code files' bytes are capped
+  (`bytes_capped`); a file that can only mention the name, or that the plan does not
+  parse, takes only the bytes the code reads leave. The index answers what the
+  parse is checked against: the other definitions of both names, the edges into them,
+  the include edges, a member's class family, and which files it holds at which blob.
+  When the search does not answer in time, the index's chunks, edges and declined calls
+  choose the files, and the plan cannot be `complete`.
 - **Pass A** parses each candidate file with tree-sitter, on one thread per process
   through `bounded_parse`, until a deadline inside the op's budget. It records every
   occurrence of the old and new names (and a member target's owner) with its syntactic
@@ -1168,9 +1170,10 @@ nothing but its cache rows; the agent applies the diff.
   edge at high confidence); a weak edge alone leaves the site unresolved.
 - **Pass B** classifies each occurrence as an edit, an unresolved site with a cause, or a
   mention (a comment, a string, another file). A target nested in a function is named in
-  its definition file alone, so no other file adds a site, parsed or not. Shadowing is
-  checked on the edited files: a new name that would capture another binding, or be
-  captured, refuses the plan.
+  its definition file alone, so no other file adds a site, parsed or not, and only its
+  definition files count against the caps; a parse that places it in a class the index
+  does not hold refuses the plan. Shadowing is checked on the edited files: a new name
+  that would capture another binding, or be captured, refuses the plan.
 - **`complete`** means every edit is backed by a syntactic binding or a strong edge,
   every occurrence of the old name in a candidate file was classified, nothing is
   unresolved, and no plan cause says evidence was cut short. A repository without a

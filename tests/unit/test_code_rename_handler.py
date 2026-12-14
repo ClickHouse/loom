@@ -733,6 +733,25 @@ def test_text_and_notebooks_past_a_limit_are_left_unread_and_keep_the_diff(
     _apply(world, out.diff)
 
 
+def test_text_read_last_leaves_the_follow_reads_the_bytes_the_code_does_not_take(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    star = b"from .models import *\n"
+    use = b"from pkg import Foo\n\n\ndef run():\n    return Foo()\n"
+    # README.md fills every byte the code candidates leave
+    readme = b"Foo " + b"x" * (len(star) - 5) + b"\n"
+    _add(world, {"pkg/__init__.py": star, "app/use.py": use, "README.md": readme})
+    world.includes["app/use.py"] = frozenset({"pkg/__init__.py"})
+    code = len(use) + len(FILES["pkg/models.py"])
+    monkeypatch.setattr(build_mod, "MAX_READ_BYTES", code + len(star))
+    out = _call(name="Foo")
+    # pkg/__init__.py does not spell Foo: the module set follows it, read before the text
+    assert out.verdict == "complete", (out.causes, out.unresolved)
+    assert out.causes == ["mentions_capped"]
+    assert "+from pkg import Account" in out.diff and "+    return Account()" in out.diff
+    _apply(world, out.diff)
+
+
 def test_a_file_the_index_does_not_hold_is_a_site_and_one_it_refuses_a_mention(
     world: World,
 ) -> None:
@@ -765,6 +784,62 @@ def test_a_nested_target_takes_no_site_from_a_file_that_cannot_name_it(world: Wo
     assert [f.path for f in out.files] == ["pkg/nest.py"]
     assert "+    def assist():" in out.diff and "+    return assist()" in out.diff
     _apply(world, out.diff)
+
+
+def _nested_with_others(w: World) -> None:
+    """pkg/nest.py defines the nested `helper`; two other Python files name the word."""
+    _add(
+        w, {"pkg/nest.py": NEST, "app/a.py": b"# helper\nhelper = 1\n", "app/b.py": b"helper = 2\n"}
+    )
+    w.rows["helper"] = [_row("pkg.nest::outer::helper", "function", "pkg/nest.py", 2, 3)]
+
+
+@pytest.mark.parametrize("limit", ["MAX_CANDIDATE_FILES", "MAX_READ_BYTES"])
+def test_a_nested_target_meets_the_caps_with_its_definition_files_alone(
+    world: World, monkeypatch: pytest.MonkeyPatch, limit: str
+) -> None:
+    _nested_with_others(world)
+    monkeypatch.setattr(build_mod, limit, 1 if limit == "MAX_CANDIDATE_FILES" else len(NEST))
+    out = _call(name="helper", new_name="assist")
+    # the other files can only mention it: past a cap they are left unread
+    assert out.verdict == "complete" and out.causes == ["mentions_capped"], out.unresolved
+    assert [f.path for f in out.files] == ["pkg/nest.py"]
+    _apply(world, out.diff)
+    assert len(handler_mod._PLAN_L1) == 1
+
+
+def test_a_nested_targets_other_file_parsed_late_caps_the_mentions_and_is_kept(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _nested_with_others(world)
+    release = threading.Event()
+    real = parse_pool.file_facts
+
+    def slow(path: str, *args: Any) -> Any:
+        if path == "app/a.py":
+            release.wait(10)
+        return real(path, *args)
+
+    # the window also holds the definition file's parse: start its child before timing
+    parse_pool.bounded_parse.parse(parse_pool.declaration.parser_for("python"), b"x = 1\n")
+    monkeypatch.setattr(parse_pool, "file_facts", slow)
+    monkeypatch.setattr(build_mod, "PARSE_WINDOW_S", 0.5)
+    out = _call(name="helper", new_name="assist", include_mentions=True)
+    release.set()
+    assert out.verdict == "complete" and "mentions_capped" in out.causes, out.unresolved
+    assert not any(m.startswith("app/a.py") for m in out.mentions)
+    assert [f.path for f in out.files] == ["pkg/nest.py"]
+    assert len(handler_mod._PLAN_L1) == 1
+
+
+def test_a_nested_target_the_parse_places_in_a_class_is_refused(world: World) -> None:
+    _add(world, {"pkg/odd.py": b"class Outer:\n    def helper(self):\n        return 1\n"})
+    # no row for Outer: the index reads the method as nested, and its other files as
+    # mentions alone
+    world.rows["helper"] = [_row("pkg.odd::Outer::helper", "method", "pkg/odd.py", 2, 3)]
+    out = _call(name="helper", new_name="assist")
+    assert out.verdict == "unavailable" and out.causes == ["definition_not_placed"]
+    assert out.files == [] and out.diff == ""
 
 
 @pytest.mark.parametrize("slow", ["pkg/models.py", "pkg/sub.py"])  # a candidate, a followed file

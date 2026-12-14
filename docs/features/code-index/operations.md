@@ -978,15 +978,15 @@ The reply holds, in this order: `verdict`, `epistemic`, `causes`, `next_steps`, 
 `diff`, `next_offset`, `plan_id`, `trace_run_id`, `patch_command`, `apply` and
 `local_check`.
 
-| `verdict`            | Meaning                                                                                                      |
-| -------------------- | ------------------------------------------------------------------------------------------------------------ |
-| `complete`           | every reference to the definition in the code at `as_of` is in the diff; `epistemic` is `exact`              |
-| `review_unresolved`  | apply the diff, then fix each `unresolved` site                                                              |
-| `capped`             | the rename is too large for one plan (files, edits, candidate files, bytes or unresolved sites)              |
-| `invalid_identifier` | `new_name` is not a name the definition can take; the cause says why                                         |
-| `shadowing`          | the new name would capture or be captured by another binding; the sites are in `unresolved`                  |
-| `ambiguous`          | the name matches several definitions; pick one of `candidates` by its `symbol_id`                            |
-| `unavailable`        | the plan cannot be made here: no index head, no mirror, the mirror is behind, or the language is not planned |
+| `verdict`            | Meaning                                                                                                                                                                      |
+| -------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `complete`           | every reference to the definition in the code at `as_of` is in the diff; `epistemic` is `exact`                                                                              |
+| `review_unresolved`  | apply the diff, then fix each `unresolved` site                                                                                                                              |
+| `capped`             | the rename is too large for one plan (files, edits, candidate files, bytes or unresolved sites)                                                                              |
+| `invalid_identifier` | `new_name` is not a name the definition can take; the cause says why                                                                                                         |
+| `shadowing`          | the new name would capture or be captured by another binding; the sites are in `unresolved`                                                                                  |
+| `ambiguous`          | the name matches several definitions; pick one of `candidates` by its `symbol_id`                                                                                            |
+| `unavailable`        | the plan cannot be made here: no index head, no mirror, the mirror is behind, a language or kind the plan does not rename, no parser, or a definition the parse cannot place |
 
 Each `unresolved` entry is `path:line:text` with a cause, and `next_steps` gives one step
 per cause. The causes say why a site is not in the diff: a receiver whose type the index

@@ -1,6 +1,7 @@
 """One rename plan at one indexed commit: the target the call names, the cheap refusals,
 then the candidate files at `as_of` on the mirror, their blobs and states, Pass A, the
-module sets with the files they follow, and the pure pass that makes the plan.
+module sets with the files they follow, the files that only mention it, and the pure
+pass that makes the plan.
 
 The mirror at `as_of` is the only complete text: chunks are not byte-complete per file,
 and no table stores columns. The index answers what the parse cross-checks against.
@@ -230,6 +231,9 @@ class _Build:
     layout: Layout | None = None
     family_files: frozenset[str] = frozenset()  # the files of a member target's subclasses
     family_names: tuple[str, ...] = ()  # the names of its family's classes
+    # a nested target's code candidates besides its definition files: mentions at most
+    mention_only: frozenset[str] = frozenset()
+    meta: dict[str, tuple[str, int]] = field(default_factory=dict)  # candidate -> (blob, size)
     facts: dict[str, FileFacts] = field(default_factory=dict)
     sources: dict[str, tuple[str, bytes]] = field(default_factory=dict)
     read_bytes: int = 0
@@ -296,27 +300,28 @@ async def _planned(b: _Build, live: asyncio.Task[tuple[frozenset[str], Layout | 
         b.family_names = tuple(dict.fromkeys(d.name for d in (family.owner, *family.subclasses)))
     if from_index:
         b.causes.append("candidates_from_index")
-    kinds: dict[str, list[str]] = {"code": [], "unsupported": [], "text": []}
-    for path in sorted(set(found)):
-        kinds[assemble.file_kind(path, b.t.grammar)].append(path)
-    code, text = kinds["code"], kinds["text"]
-    if len(found) > MAX_GREP_PATHS or len(code) > MAX_CANDIDATE_FILES:
+    if (kinds := _kinds(b, found)) is None:
         return assemble.capped(["candidates_capped"], b.head, info)
-    if len(text) > MAX_MENTION_FILES:
-        b.causes.append("mentions_capped")
-    states = await _file_states(b, code, kinds["unsupported"], text[:MAX_MENTION_FILES])
+    code, mention_only, unsupported, text = kinds
+    states = await _file_states(b, code, mention_only, [*unsupported, *text])
     if states is None:
         return assemble.capped(["bytes_capped"], b.head, info)
-    await _parse(b, {p: b.names_for(p) for p in code if p in b.sources and p not in b.facts})
+    parsed = (*code, *mention_only)
+    await _parse(b, {p: b.names_for(p) for p in parsed if p in b.sources and p not in b.facts})
     await _follow(b, [(p, ()) for p in sorted(b.family_files)])  # every subclass's bases
     b.live, b.layout = await live
     if late_defs := {d.path for d in b.index().target} & set(b.late):
         return assemble.unparsed_definition(late_defs, b.head, info)
     placed = place(b.index(), b.facts)
-    if placed is None:
+    # A nested target's other files were read for mentions alone, and no class family for
+    # it: a parse that places it in a class is no placement this build can plan.
+    if placed is None or (info.scope == "nested" and placed.scope != "nested"):
         return assemble.refusal("definition_not_placed", b.head, info)
     modules, resolve = await _modules(b, placed)
+    texts, notebooks = await _read_last(b, unsupported, text)
     late = [p for p in b.late if p not in b.facts]
+    if b.mention_only.intersection(late):
+        b.causes.append("mentions_capped")
     reads = Reads(
         as_of=b.head,
         grammar=b.t.grammar,
@@ -324,13 +329,13 @@ async def _planned(b: _Build, live: asyncio.Task[tuple[frozenset[str], Layout | 
         place=placed,
         ix=b.index(),
         facts=b.facts,
-        candidates=frozenset(p for p in code if p in b.facts),
+        candidates=frozenset(p for p in parsed if p in b.facts),
         states=states.states,
         modules=modules,
         resolve=resolve,
         sources=dict(b.sources),
-        texts=states.texts,
-        unparsed=states.unparsed,
+        texts=texts,
+        unparsed=states.unparsed | notebooks,
         denied=states.denied,
         files=tuple(Unresolved(p, 0, "parse_deadline") for p in late),
         causes=tuple(b.causes),
@@ -396,13 +401,8 @@ async def _live(b: _Build) -> tuple[frozenset[str], Layout | None]:
     with code_span("rename.layout"):
         try:
             meta = await gitrepo.blob_meta_at(b.git_dir, b.head, manifests)
-            oids: dict[str, str] = {}
-            budget = MAX_MANIFEST_BYTES
-            for path in manifests:  # the shallow ones first, as the layout ranks them
-                oid, size = meta.get(path, ("", 0))
-                if oid and size <= min(budget, PACKAGE_JSON_MAX_BYTES):
-                    oids[path] = oid
-                    budget -= size
+            # the shallow ones first, as the layout ranks them
+            oids = _fitting(meta, manifests, MAX_MANIFEST_BYTES, PACKAGE_JSON_MAX_BYTES)
             blobs = await gitrepo.read_blobs(
                 b.git_dir,
                 list(oids.values()),
@@ -474,39 +474,82 @@ async def _from_index(b: _Build, ix: IndexFacts) -> list[str]:
     return sorted(found)
 
 
+type _Kinds = tuple[list[str], list[str], list[str], list[str]]
+
+
+def _kinds(b: _Build, found: list[str]) -> _Kinds | None:
+    """(code, mention-only code, unsupported, text) candidates; None over a cap. A nested
+    target is named in its definition files alone (`bind._nested`): they meet the caps
+    and are read even when the search stopped before them, and its other code
+    candidates give mentions at most, within the files the definition files leave of
+    MAX_CANDIDATE_FILES. Text files are read from the first MAX_MENTION_FILES. A file
+    past a cap that gives mentions at most is `mentions_capped`."""
+    assert b.ix is not None
+    nested = b.t.info.scope == "nested"
+    defs = {d.path for d in b.ix.target} if nested else set()
+    kinds: dict[str, list[str]] = {"code": [], "unsupported": [], "text": []}
+    for path in sorted({*found, *defs}):
+        kinds[assemble.file_kind(path, b.t.grammar)].append(path)
+    code, text = kinds["code"], kinds["text"]
+    mention_only: list[str] = []
+    if nested:
+        code, mention_only = [p for p in code if p in defs], [p for p in code if p not in defs]
+        b.mention_only = frozenset(mention_only)
+    if len(code) > MAX_CANDIDATE_FILES or (len(found) > MAX_GREP_PATHS and not nested):
+        return None
+    room = MAX_CANDIDATE_FILES - len(code)
+    if len(found) > MAX_GREP_PATHS or len(mention_only) > room or len(text) > MAX_MENTION_FILES:
+        b.causes.append("mentions_capped")
+    return code, mention_only[:room], kinds["unsupported"], text[:MAX_MENTION_FILES]
+
+
+def _fitting(
+    meta: Mapping[str, tuple[str, int]], paths: Iterable[str], budget: int, each: int
+) -> dict[str, str]:
+    """path -> blob id of each of `paths` that holds a blob, in order, whose size is
+    within `each` and what the ones before it leave of `budget`."""
+    out: dict[str, str] = {}
+    for path in paths:
+        if path in meta and (size := meta[path][1]) <= min(budget, each):
+            out[path] = meta[path][0]
+            budget -= size
+    return out
+
+
 @dataclass(frozen=True, slots=True)
 class _States:
     states: dict[str, str]  # code candidate -> 'changed' | 'index_stale'
-    texts: dict[str, bytes]
-    unparsed: dict[str, tuple[str, bytes]]
-    denied: dict[str, tuple[str, bytes]]
+    unparsed: dict[str, tuple[str, bytes]]  # code candidates outside the index
+    denied: dict[str, tuple[str, bytes]]  # those its denylist refuses: mentions
 
 
 async def _file_states(
-    b: _Build, code: list[str], unsupported: list[str], text: list[str]
+    b: _Build, code: list[str], mention_only: list[str], later: list[str]
 ) -> _States | None:
-    """Each candidate's blob at as_of and its state, its content read; None when the code
-    candidates to read hold more than MAX_READ_BYTES. A file with no blob at as_of is
+    """Each code candidate's blob at as_of and its state, its content read; None when
+    `code` holds more than MAX_READ_BYTES. `mention_only` is read within what `code`
+    leaves, and one left unread is `mentions_capped`. A file with no blob at as_of is
     dropped; a code file over the index's size limit, or no UTF-8, is a failed file; one
-    the index does not hold is outside it, or a mention when its denylist refuses it. An
-    unsupported or text file is read within the size limit and what the code leaves of
-    MAX_READ_BYTES: an unsupported one left unread is a site at line 0, a text one
-    `mentions_capped`."""
+    the index does not hold is outside it, or a mention when its denylist refuses it.
+    The blobs of `later`, the text and unsupported candidates, are only looked up here
+    (`_read_last`)."""
     req = b.req
+    paths = [*code, *mention_only]
     with code_span("rename.meta"):
-        meta, rows, stale, includes = await asyncio.gather(
-            _meta(b, [*code, *unsupported, *text]),
-            req.repo.file_rows_for_paths(req.org, req.ns, code),
-            req.repo.scip_stale_paths(req.org, req.ns, code),
-            index_reads.includes(req.repo, req.org, req.ns, code),
+        b.meta, rows, stale, includes = await asyncio.gather(
+            _meta(b, [*paths, *later]),
+            req.repo.file_rows_for_paths(req.org, req.ns, paths),
+            req.repo.scip_stale_paths(req.org, req.ns, paths),
+            index_reads.includes(req.repo, req.org, req.ns, paths),
         )
+    meta = b.meta
     b.includes.update(includes)
     assert b.ix is not None
     b.ix = replace(b.ix, scip_stale=frozenset(stale))
     states: dict[str, str] = {}
     outside: list[str] = []
     wanted: list[str] = []
-    for path in code:
+    for path in paths:
         if path not in meta:
             continue
         oid, size = meta[path]
@@ -520,31 +563,46 @@ async def _file_states(
         elif rows[path]["blob_sha"] != oid:
             states[path] = "index_stale"
         wanted.append(path)
-    left = MAX_READ_BYTES - sum(meta[p][1] for p in wanted)
+    needed = [p for p in wanted if p not in b.mention_only]
+    left = MAX_READ_BYTES - sum(meta[p][1] for p in needed)
     if left < 0:
         return None
-    for path in (p for p in (*unsupported, *text) if p in meta):
-        if (size := meta[path][1]) <= min(left, settings.code_ingest_max_file_bytes):
-            wanted.append(path)
-            left -= size
-    blobs = await _read(b, {p: meta[p][0] for p in wanted})
-    if any(p in meta and p not in blobs for p in text):
+    oids = {p: meta[p][0] for p in needed}
+    each = settings.code_ingest_max_file_bytes
+    oids |= _fitting(meta, [p for p in wanted if p in b.mention_only], left, each)
+    if len(oids) < len(wanted):  # a file that gives mentions at most
         b.causes.append("mentions_capped")
-    for path in code:
+    blobs = await _read(b, oids)
+    for path in paths:
         if path in blobs and path not in outside:
             _take_code(b, path, meta[path][0], blobs[path])
     denylist = await load_denylist(b.cfg, b.head, gitrepo.show_file) if outside else None
-    out = _States(states, {p: blobs[p] for p in text if p in blobs}, {}, {})
+    unparsed: dict[str, tuple[str, bytes]] = {}
+    denied: dict[str, tuple[str, bytes]] = {}
     for path in outside:
-        reason = denylist.refusal(path, blobs[path]) if denylist and path in blobs else ""
-        (out.denied if reason else out.unparsed)[path] = (
-            reason or "outside_index",
-            blobs.get(path, b""),
-        )
-    out.unparsed.update(
-        (p, ("unsupported_file", blobs.get(p, b""))) for p in unsupported if p in meta
-    )
-    return out
+        data = blobs.get(path, b"")
+        reason = denylist.refusal(path, data) if denylist and path in blobs else ""
+        if reason:
+            denied[path] = (reason, data)
+        else:
+            unparsed[path] = ("outside_index", data)
+    return _States(states, unparsed, denied)
+
+
+async def _read_last(
+    b: _Build, unsupported: list[str], text: list[str]
+) -> tuple[dict[str, bytes], dict[str, tuple[str, bytes]]]:
+    """(each text candidate's content, each unsupported one's `unsupported_file` entry),
+    read after every code read, within the size limit and what those leave of
+    MAX_READ_BYTES: a mention never takes the bytes a code read needs. An unread text
+    file is `mentions_capped`, an unread unsupported one its site at line 0."""
+    budget = MAX_READ_BYTES - b.read_bytes
+    each = settings.code_ingest_max_file_bytes
+    blobs = await _read(b, _fitting(b.meta, [*unsupported, *text], budget, each))
+    if any(p in b.meta and p not in blobs for p in text):
+        b.causes.append("mentions_capped")
+    texts = {p: blobs[p] for p in text if p in blobs}
+    return texts, {p: ("unsupported_file", blobs.get(p, b"")) for p in unsupported if p in b.meta}
 
 
 def _take_code(b: _Build, path: str, oid: str, data: bytes) -> None:
@@ -612,7 +670,9 @@ async def _parse(b: _Build, asks: Mapping[str, tuple[str, ...]]) -> None:
         span_attrs(span, parsed=got.parsed, cached=got.cached, late=len(got.late))
     b.facts.update(got.facts)
     b.late += got.late
-    if got.late:  # a later call parses them: this plan is not the one to keep
+    # a later call parses them: this plan is not the one to keep, unless each gives
+    # mentions at most, which `mentions_capped` says
+    if not b.mention_only.issuperset(got.late):
         degradations.unkeepable()
 
 
@@ -665,13 +725,10 @@ async def _follow(b: _Build, follow: Iterable[tuple[str, tuple[str, ...]]]) -> N
             _meta(b, unread), index_reads.includes(req.repo, req.org, req.ns, unread)
         )
         b.includes.update(includes)
-        wanted: dict[str, str] = {}
         budget = MAX_READ_BYTES - b.read_bytes
-        for path in sorted(meta)[:MAX_FOLLOW]:
-            oid, size = meta[path]
-            if size <= min(budget, settings.code_ingest_max_file_bytes):
-                wanted[path] = oid
-                budget -= size
+        wanted = _fitting(
+            meta, sorted(meta)[:MAX_FOLLOW], budget, settings.code_ingest_max_file_bytes
+        )
         for path, data in (await _read(b, wanted)).items():
             _take_code(b, path, wanted[path], data)
     todo: dict[str, tuple[str, ...]] = {}
