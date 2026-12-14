@@ -258,9 +258,19 @@ async def test_a_backfill_page_reads_after_its_last_identity() -> None:
     assert idents == [("o", "n", "a", "-", "-", "k")] and heads == [key]
     sql, params = ch.sql[0]
     assert (params["cns"], params["lim"]) == (["code-a"], 50)
-    # Each leg gives the primary index a strict cursor bound on the sort key.
-    assert sql.count("org > {a0:String} OR (org = {a0:String} AND (namespace > {a1:String}") == 2
-    assert sql.count("memory_key > {a5:String}") == 2
+    # Each leg must apply the sort-key bound before it takes its page.
+    predicate = (
+        "(org > {a0:String} OR (org = {a0:String} AND "
+        "(namespace > {a1:String} OR (namespace = {a1:String} AND "
+        "(agent > {a2:String} OR (agent = {a2:String} AND "
+        "(user_id > {a3:String} OR (user_id = {a3:String} AND "
+        "(session_id > {a4:String} OR (session_id = {a4:String} AND "
+        "memory_key > {a5:String}))))))))))"
+    )
+    memory_leg, link_leg = sql.split("UNION DISTINCT")
+    for leg in (memory_leg, link_leg):
+        where, limit, _ = leg.partition("LIMIT {lim:UInt32}")
+        assert limit and predicate in where
     assert tuple(params[f"a{i}"] for i in range(len(cursor))) == cursor
     ch = _CH(
         {"namespace, code_change_policy": [[{"namespace": "n", "code_change_policy": "flag"}]]}
