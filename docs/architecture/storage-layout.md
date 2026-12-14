@@ -989,16 +989,17 @@ owner](#each-fact-has-one-owner), is the table's kind in a Postgres-mode deploym
 target layout. Under the ClickHouse authority, the tables that hold a head's current row
 in Postgres mode (`memory` among them) are systems of record, and a table no request
 reads or writes under the Postgres authority gives its kind under the ClickHouse
-authority. **Erasure** is its entry in `server/erasure/store/census.py`: a census row
-and its namespace step, a saga step without a census row, or no memory content; the `_`
-tables are outside the census. **Wave** is the wave that moves the table, or the part of
-it its Target names, or `before wave 1` for a table moved ahead of the waves
-([waves](#waves)); a table whose Target is "stays" has none
-(`tests/unit/test_storage_layout_rows.py`), and its last column names each wave that
-changes it in place. The last column names why, and after "named in" up to two modules
-where a statement, a table-name literal or a module-level `…TABLE` constant names the
-table, docstrings and logger names aside; for a table in both stores, only a module with
-no `pg` part in its file name. `_names_table` in
+authority. Where the modes differ and the last column names neither, it describes a
+Postgres-mode deployment too. **Erasure** is its entry in
+`server/erasure/store/census.py`: a census row and its namespace step, a saga step
+without a census row, or no memory content; the `_` tables are outside the census.
+**Wave** is the wave that moves the table, or the part of it its Target names, or
+`before wave 1` for a table moved ahead of the waves ([waves](#waves)); a table whose
+Target is "stays" has none (`tests/unit/test_storage_layout_rows.py`), and its last
+column names each wave that changes it in place. The last column names why, and after
+"named in" up to two modules where a statement, a table-name literal or a module-level
+`…TABLE` constant names the table, docstrings and logger names aside; for a table in
+both stores, only a module with no `pg` part in its file name. `_names_table` in
 `tests/unit/test_storage_layout_rows.py` holds the exact forms and checks every
 citation. A citation names a module, not a symbol, so the test can check it, and
 `grep -rnw` finds the other code that names the table ([statements that cross the
@@ -1512,17 +1513,18 @@ A wave that ships in the first release after 1.4 moves its tables in that releas
 [full stop](../operations/upgrades.md#the-full-stop-from-14): the new build's migration
 step, at its first boot or in `loom migrate`, moves them while no process serves. That
 step takes the place of requirement 2's operator start and window. Requirement 3's
-acknowledgements and requirement 7's availability budget, pre-copy and cache bound do
-not apply to it; the rest do. A deployment that moves to Postgres after a wave has
-shipped moves that wave's tables with the same mover after the authority migration's
-switch, once Postgres records `postgres` and `--abort` refuses, and before its first
-Postgres-mode boot, so every later build keeps each shipped wave's move in the mover.
-The source's writes are stopped then, so requirement 2's window, requirement 3's
-acknowledgements and requirement 7's cache bound do not apply to it either, and its time
-adds to the downtime past the authority migration's
-[window](authority-migration.md#the-window). A move made in a later release rolls, with
-N-1 serving beside N, and meets every requirement below; the first wave's pull request
-is reviewed on them all:
+acknowledgements and requirement 7's pre-copy and cache bound do not apply to it, and
+the rest do: its availability budget fits the first boot's startup budget, or the wave's
+pull request has the full stop run `loom migrate` before the build starts. A deployment
+that moves to Postgres after a wave has shipped moves that wave's tables in the
+[authority migration](authority-migration.md), with the same mover, so every later build
+keeps each shipped wave's move. That command's pre-copy, fence, verification, switch and
+`--abort` take the place of requirement 2's window, requirement 3's acknowledgements,
+requirement 5's single transaction, and requirement 7's budget, pre-copy and cache
+bound: its switch records each move flipped, `--abort` truncates their copies, and their
+copy counts in its [window](authority-migration.md#the-window). A move made in a later
+release rolls, with N-1 serving beside N, and meets every requirement below; the first
+wave's pull request is reviewed on them all:
 
 1. **One authority at a time.** Until a table's flip, every build reads, decides, claims
    and writes it on ClickHouse exactly as today, and no reader serves a Postgres copy.
@@ -1581,8 +1583,8 @@ is reviewed on them all:
      recovery read;
    - the flip classifies the table's saga steps by store ([restores](#restores));
    - each registry row carries the table's own scope predicates, reviewed with its move,
-     which, with the mover (requirement 8), is the bounded exception to requirement 9
-     until the table is dropped.
+     which is the bounded exception to requirement 9 until the table is dropped; the
+     mover (requirement 8) is the other, and every later build keeps it.
 6. **The flip deletes only rows its move owns.** A target other writers share (`jobs`,
    `cursors`, `write_marks`) is written only through the move's owned rows.
 7. **The window fits the caches and an availability budget.** A content table either
@@ -1604,9 +1606,9 @@ is reviewed on them all:
    ClickHouse ([restores](#restores)).
 9. **N+1 depends on every flip.** In a Postgres-mode deployment N+1 refuses to boot
    while a move N carries has not flipped, and on its Postgres-mode path no code reads
-   the old home but the kept-table registry (requirement 5) and the mover, which the
-   census, erasure and recovery read until each kept table is dropped; the
-   ClickHouse-only path stays. A fresh Postgres-mode install records every move as
+   the old home but the kept-table registry (requirement 5), which the census, erasure
+   and recovery read until each kept table is dropped, and the mover (requirement 8);
+   the ClickHouse-only path stays. A fresh Postgres-mode install records every move as
    flipped and has the refusing views, the shape of an upgraded deployment.
 
 The probe and nonce keys the `loom cell` commands write ([cells](cells.md)) prove the
@@ -1750,7 +1752,7 @@ release, builds N-1 and N both treat ClickHouse as the authority until no N-1 se
 the flip happens among N's processes only, after every one has acknowledged it, and the
 refusing view stops anything that missed it; N+1 boots only once every move has flipped.
 Past N+1 its Postgres-mode path runs no compatibility code but the kept-table registry
-and the mover (requirements 5 and 8), until each kept table is dropped.
+(requirement 5), until each kept table is dropped, and the mover (requirement 8).
 
 **"Erasure gets a second place to miss."** A content table is copied inside the flip, or
 pre-copied with the census, erasure and redaction reaching both copies; the flip copies
