@@ -2114,6 +2114,28 @@ export interface CodeRepoRemoveOutput {
   sources_deactivated?: string[];
 }
 
+export interface CodeRepoRemoveAllInput {
+  org: string;
+  namespace: string;
+  confirm?: string;
+  namespaces: string[];
+}
+
+export interface CodeRepoRemoveRefused {
+  namespace: string;
+  branch: string;
+  code: string;
+  message: string;
+  retired?: boolean;
+}
+
+export interface CodeRepoRemoveAllOutput {
+  org: string;
+  repo: string;
+  removed?: CodeRepoRemoveOutput[];
+  refused?: CodeRepoRemoveRefused[];
+}
+
 export interface CodeRepoSetAccessInput {
   org: string;
   namespace: string;
@@ -2299,6 +2321,7 @@ export interface CodeRepoDocuments {
 
 export interface CodeReposOutput {
   repos: CodeRepoSummary[];
+  self_service?: boolean;
 }
 
 export interface CodeReviewBriefInput {
@@ -14864,7 +14887,7 @@ export interface OrgListInput {
   /** Only orgs on this cell. */
   cell?: string | null;
   /** Only orgs of this origin. */
-  origin?: "admin" | "backfill" | "config" | "self_service" | null;
+  origin?: "admin" | "backfill" | "config" | "self_service" | "jit" | null;
   /** Only orgs a create made whose owner claim expired unredeemed before this time (ISO 8601 with a time zone); empty filters none. */
   unclaimed_before?: string;
 }
@@ -15646,6 +15669,19 @@ export interface RunSummary {
   dropped?: string[];
 }
 
+export interface CheckIn {
+  check_id?: string;
+  name: string;
+  command?: string;
+  result: "pass" | "fail" | "error" | "skipped";
+  summary?: string;
+  requirement?: string;
+  source?: "hook" | "agent" | "ci";
+  ran_at?: string | null;
+  duration_ms?: number;
+  subagent?: string;
+}
+
 export interface RunCompleteInput {
   org: string;
   namespace: string;
@@ -15666,6 +15702,7 @@ export interface RunCompleteInput {
   reflection?: RunReflection | null;
   retain?: "" | "keep" | "demote" | "expire";
   summary?: RunSummary | null;
+  checks?: CheckIn[];
 }
 
 export interface RunCompleteOutput {
@@ -15685,6 +15722,7 @@ export interface RunCompleteOutput {
   retained?: number;
   demoted?: number;
   expiring?: number;
+  checks_recorded?: number;
 }
 
 export interface RunGetInput {
@@ -15751,6 +15789,29 @@ export interface RunStateView {
   actor?: string;
 }
 
+export interface CheckSummaryView {
+  name: string;
+  latest: string;
+  streak: number;
+  failures?: number | null;
+  last_ran_at?: string | null;
+  requirements?: string[] | null;
+}
+
+export interface CheckRowView {
+  check_id: string;
+  name: string;
+  command?: string;
+  result: string;
+  summary?: string;
+  requirement?: string;
+  source?: string;
+  subagent?: string;
+  ran_at?: string;
+  duration_ms?: number;
+  actor?: string;
+}
+
 export interface RunGetOutput {
   found: boolean;
   run?: RunRow | null;
@@ -15768,6 +15829,8 @@ export interface RunGetOutput {
   decisions?: DecisionRow[];
   state?: RunStateView | null;
   own?: boolean;
+  checks?: CheckSummaryView[];
+  check_runs?: CheckRowView[];
 }
 
 export interface RunGradeInput {
@@ -15836,11 +15899,13 @@ export interface RunProgressInput {
   head_sha?: string | null;
   base_commit?: string | null;
   task_id?: string | null;
+  checks?: CheckIn[];
 }
 
 export interface RunProgressOutput {
   run_id: string;
   state_recorded?: boolean;
+  checks_recorded?: number;
   live_signal_at?: string;
   skipped?: string[];
 }
@@ -17670,6 +17735,7 @@ export type OpName =
   | "code.repo.add_branch"
   | "code.repo.remote_branches"
   | "code.repo.remove"
+  | "code.repo.remove_all"
   | "code.repo.set_access"
   | "code.repo.set_documents"
   | "code.repo.set_source"
@@ -18178,6 +18244,7 @@ export interface OpMap {
   "code.repo.add_branch": { input: CodeRepoAddBranchInput; output: CodeRepoAddOutput };
   "code.repo.remote_branches": { input: CodeRepoRemoteBranchesInput; output: CodeRepoRemoteBranchesOutput };
   "code.repo.remove": { input: CodeRepoRemoveInput; output: CodeRepoRemoveOutput };
+  "code.repo.remove_all": { input: CodeRepoRemoveAllInput; output: CodeRepoRemoveAllOutput };
   "code.repo.set_access": { input: CodeRepoSetAccessInput; output: CodeRepoSetAccessOutput };
   "code.repo.set_documents": { input: CodeRepoSetDocumentsInput; output: CodeRepoSetDocumentsOutput };
   "code.repo.set_source": { input: CodeRepoSetSourceInput; output: CodeRepoSetSourceOutput };
@@ -18686,6 +18753,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "code.repo.add_branch", group: "code", method: "repoAddBranch", idempotent: false, role: "admin", maturity: "stable", budgetP99Ms: 30000, audit: true, readOnly: false },
   { name: "code.repo.remote_branches", group: "code", method: "repoRemoteBranches", idempotent: true, role: "viewer", maturity: "stable", budgetP99Ms: 30000, audit: false, readOnly: true },
   { name: "code.repo.remove", group: "code", method: "repoRemove", idempotent: true, role: "admin", maturity: "stable", budgetP99Ms: 30000, audit: true, readOnly: false },
+  { name: "code.repo.remove_all", group: "code", method: "repoRemoveAll", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 120000, audit: true, readOnly: false, clientTimeoutMs: 300000 },
   { name: "code.repo.set_access", group: "code", method: "repoSetAccess", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 5000, audit: true, readOnly: false },
   { name: "code.repo.set_documents", group: "code", method: "repoSetDocuments", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false, appliedFields: {"auto_anchor_exclude": "", "auto_anchors": "", "body_marks": ""} },
   { name: "code.repo.set_source", group: "code", method: "repoSetSource", idempotent: true, role: "admin", maturity: "experimental", budgetP99Ms: 3000, audit: true, readOnly: false },
@@ -18827,7 +18895,7 @@ export const OPS: readonly OpSpec[] = [
   { name: "knowledge.reads", group: "knowledge", method: "reads", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 500, audit: false, readOnly: true },
   { name: "knowledge.reports.evidence", group: "knowledge", method: "reportsEvidence", idempotent: false, role: "writer", maturity: "experimental", budgetP99Ms: 300, audit: false, readOnly: false },
   { name: "knowledge.reports.get", group: "knowledge", method: "reportsGet", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 100, audit: false, readOnly: true },
-  { name: "knowledge.reports.list", group: "knowledge", method: "reportsList", idempotent: false, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: false },
+  { name: "knowledge.reports.list", group: "knowledge", method: "reportsList", idempotent: true, role: "viewer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: true },
   { name: "knowledge.reports.submit", group: "knowledge", method: "reportsSubmit", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 400, audit: false, readOnly: false },
   { name: "knowledge.reports.update", group: "knowledge", method: "reportsUpdate", idempotent: false, role: "admin", maturity: "experimental", budgetP99Ms: 300, audit: true, readOnly: false },
   { name: "knowledge.restore", group: "knowledge", method: "restore", idempotent: true, role: "writer", maturity: "experimental", budgetP99Ms: 200, audit: false, readOnly: false, clientTimeoutMs: 300000 },

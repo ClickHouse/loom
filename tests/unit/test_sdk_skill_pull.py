@@ -33,6 +33,7 @@ from server.identity.api.models_skills import (
     SkillRow,
 )
 from server.identity.domain import skill_format as sf
+from tests.unit.cli_notes import NOTED, NOTES
 from tests.unit.tracked_files import ROOT
 
 FIXTURE = json.loads((ROOT / "tests" / "fixtures" / "skill_manifest.json").read_text("utf-8"))
@@ -119,6 +120,8 @@ class _Server:
         self.revisions: dict[tuple[str, str], dict[str, Any]] = {}
         self.listed: dict[str, list[dict[str, Any]]] = {}
         self.refused: set[str] = set()
+        # The keys every `skill.list` answer carries beside its fields.
+        self.noted: dict[str, Any] = {}
         # The bearer is no longer accepted.
         self.expired = False
 
@@ -153,7 +156,7 @@ class _Server:
         if op == "skill.list":
             rows = self.listed.get(body["namespace"], [])
             listing = SkillListOutput(total=len(rows)).model_dump(mode="json")
-            return httpx.Response(200, json={**listing, "skills": rows})
+            return httpx.Response(200, json={**listing, "skills": rows, **self.noted})
         if op == "skill.check":
             return httpx.Response(
                 200, json={"ok": True, "name": "notes", "content_sha256": "0" * 64}
@@ -361,6 +364,73 @@ def test_pull_writes_plain_files_and_a_second_pull_replaces_them(
     assert first["content_sha256"] != second["content_sha256"]
     assert sorted(_tree(folder)) == [LOCK_FILE, "LICENSE", "SKILL.md"]
     assert sorted(p.name for p in to.iterdir()) == ["deploy-notes"]
+
+
+def test_pull_prints_the_servers_notes_on_standard_error(
+    server: _Server, to: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when a pull says what it wrote without what the read says the server did not
+    apply or could not read, in text or under `--json`, whose object describes the folder
+    and holds neither key; when the notes change what is printed; or when a pull refused
+    from the answer says so without them or before them."""
+    server.serve(_answer())
+    plain = []
+    for flags in ((), ("--json",)):
+        assert _pull(to, *flags) == 0
+        plain.append(capsys.readouterr())
+        assert plain[-1].err == ""
+    server.serve({**_answer(), **NOTED})
+    for flags, before in zip(((), ("--json",)), plain, strict=True):
+        assert _pull(to, *flags) == 0
+        printed = capsys.readouterr()
+        assert (printed.out, printed.err) == (before.out, NOTES)
+    # The answer holds no such skill; a revision that was never published; a write that
+    # fails.
+    server.serve({**_answer(name="none"), **NOTED, "found": False})
+    assert _pull(to, skill="team/none") == 1
+    refused = "loom skill pull: no such skill or revision; nothing was written\n"
+    assert capsys.readouterr().err == NOTES + refused
+    server.serve({**_answer(name="wip", revision=2, state="draft"), **NOTED})
+    assert _pull(to, skill="team/wip") == 1
+    err = capsys.readouterr().err
+    assert err.startswith(NOTES + "loom skill pull: ") and err.endswith("nothing was written\n")
+
+    def fail(path: Path, data: bytes) -> None:
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(skills, "_create", fail)
+    assert _pull(to) == 2
+    err = capsys.readouterr().err
+    assert err.startswith(NOTES + "loom skill pull: ")
+    assert err.endswith("the folder was not changed\n")
+
+
+def test_status_prints_the_notes_of_each_list_once(
+    server: _Server, to: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Fails when the report is printed without what the lists it was made from say the
+    server did not apply or could not read, in text or under `--json`, whose list of
+    copies holds neither key; when a line the lists of two namespaces both carry is
+    printed twice; or when the notes change the report."""
+    first = server.serve(_answer())
+    second = server.serve(_answer(namespace="apps", name="runbook"))
+    assert _pull(to) == 0
+    assert _pull(to, skill="apps/runbook") == 0
+    server.listed = {"team": [_row(first)], "apps": [_row(second)]}
+    capsys.readouterr()
+    status = ["skill", "status", str(to)]
+    plain = []
+    for flags in ((), ("--json",)):
+        assert cli.main([*status, *flags]) == 0
+        plain.append(capsys.readouterr())
+        assert plain[-1].err == ""
+    server.noted = NOTED
+    server.calls.clear()
+    for flags, before in zip(((), ("--json",)), plain, strict=True):
+        assert cli.main([*status, *flags]) == 0
+        printed = capsys.readouterr()
+        assert (printed.out, printed.err) == (before.out, NOTES)
+    assert [sent["namespace"] for _, sent in server.calls] == ["apps", "team"] * 2
 
 
 def test_pull_refusals(

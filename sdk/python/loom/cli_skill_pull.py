@@ -29,6 +29,7 @@ from typing import Any
 
 import httpx
 
+from loom.cli_output import print_notes
 from loom.cli_skill import GET_OP, LIST_OP, _action, _ask, _caller_flags, _named, _shown, _texts
 from loom.credentials import signed_in_server
 from loom.errors import AuthInsufficient, LoomError, NotFound
@@ -73,6 +74,9 @@ skill's lock or with edited files.
 Nothing is written unless the files hash to the revision's content_sha256 and every
 path stays inside the folder.
 
+What the server did not apply or could not read is printed on standard error, also
+with --json, whose object describes the folder written and holds neither.
+
 Exit 0 when the folder was written, 1 when there is no such skill or revision or the
 pull was refused, 2 when the skill is not named <namespace>/<name>, DIR is not a
 folder, the folder cannot be written or the server does not serve skill.get.
@@ -93,6 +97,9 @@ The command reads the list of the published skills of each namespace the locks n
 and no skill's text. A skill that list does not hold is no longer served: archived,
 deleted, or not readable with this token. A copy pulled from another server is
 reported and not asked about.
+
+What the server did not apply or could not read in the lists is printed on standard
+error, each line once, also with --json, whose list of copies holds neither.
 
 Exit 0 when every copy is current and unchanged, 1 when one is behind, edited locally,
 no longer served or pulled from another server, 2 on an error: a folder or a lock that
@@ -194,6 +201,7 @@ def pull(args: argparse.Namespace, server: str | None) -> int:
         return 2
     refusal = _unwritable(args, answer, namespace, name)
     if refusal:
+        print_notes(answer)
         print(f"loom skill pull: {refusal}", file=sys.stderr)
         return 1
     try:
@@ -206,9 +214,11 @@ def pull(args: argparse.Namespace, server: str | None) -> int:
             force=args.force,
         )
     except PullError as e:
+        print_notes(answer)
         print(f"loom skill pull: {_shown(e)}; nothing was written", file=sys.stderr)
         return 1
     except OSError as e:
+        print_notes(answer)
         print(f"loom skill pull: {_shown(e)}; the folder was not changed", file=sys.stderr)
         return 2
     folder = Path(args.to) / name
@@ -217,6 +227,9 @@ def pull(args: argparse.Namespace, server: str | None) -> int:
         print(json.dumps(printed, indent=2))
     else:
         print(render_pulled(folder, lock, answer))
+    # The object is built from the lock and holds neither key, so the read's notes
+    # follow it with `--json` too.
+    print_notes(answer)
     return 0
 
 
@@ -266,12 +279,13 @@ def _locks(dirs: list[str]) -> tuple[list[tuple[Path, Lock]], list[str]]:
 
 def _published(
     args: argparse.Namespace, server: str | None, namespaces: list[str]
-) -> dict[str, dict[str, Any]] | None:
+) -> tuple[dict[str, dict[str, Any]], list[dict[str, Any]]] | None:
     """The published skills of each of `namespaces` as `skill.list` answers them to
-    this caller, by `(namespace, name)` joined with `/`; None when the server does not
-    serve the op. A namespace the caller is refused lists nothing: the answer is the
-    one an archived or a deleted skill gets."""
+    this caller, by `(namespace, name)` joined with `/`, and the answers they were read
+    from; None when the server does not serve the op. A namespace the caller is refused
+    lists nothing: the answer is the one an archived or a deleted skill gets."""
     rows: dict[str, dict[str, Any]] = {}
+    answers: list[dict[str, Any]] = []
     for namespace in namespaces:
         try:
             answer, _ = _ask(args, server, LIST_OP, _LISTING, namespace)
@@ -279,10 +293,11 @@ def _published(
             continue
         if answer is None:
             return None
+        answers.append(answer)
         for row in answer.get("skills") or []:
             if row.get("namespace") == namespace:
                 rows[f"{namespace}/{row.get('name')}"] = row
-    return rows
+    return rows, answers
 
 
 def copy_report(
@@ -344,14 +359,18 @@ def status(args: argparse.Namespace, server: str | None) -> int:
         {lock.namespace for _, lock in found if _same_server(lock.server, configured)}
     )
     try:
-        rows = _published(args, server, namespaces)
+        published = _published(args, server, namespaces)
     except (LoomError, httpx.HTTPError, OSError, ValueError) as e:
         print(f"loom skill status: {_shown(e)}", file=sys.stderr)
         return 2
-    if rows is None:
+    if published is None:
         return 2
+    rows, answers = published
     reports = [copy_report(folder, lock, configured, rows) for folder, lock in found]
     print(json.dumps(reports, indent=2) if args.json else render_status(reports))
+    # The reports are built from the lists and hold neither key, so the lists' notes
+    # follow them with `--json` too.
+    print_notes(*answers)
     if unread:
         return 2
     return 0 if all(_good(r) for r in reports) else 1

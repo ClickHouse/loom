@@ -200,12 +200,31 @@ def test_on_record_sentinel_reaches_conversations(leg: Leg) -> None:
         ch.close()
 
 
+# What an off session's run.progress may carry: the run, its turn and its wait.
+_OFF_PROGRESS_KEYS = {
+    "org",
+    "namespace",
+    "session_id",
+    "run_id",
+    "turn_open",
+    "waiting",
+    "signal_seq",
+}
+
+
 def _is_mark(path: str, body: dict[str, Any]) -> bool:
     """The run's mark, the one request an off session may send (lib/off-record-gate.mjs)."""
+    if path == "/v1/run.progress":
+        return set(body) <= _OFF_PROGRESS_KEYS
     if (body.get("metadata") or {}).get("off_record") is not True:
         return False
     if path == "/v1/run.begin":
-        return body.get("goal") == OFF_GOAL and body.get("user_request") == ""
+        return (
+            body.get("goal") == OFF_GOAL
+            and body.get("user_request") == ""
+            and body.get("presence") != "on"
+            and not {"branch", "head_sha", "base_commit"} & set(body)
+        )
     if path == "/v1/run.complete":
         return body.get("final_response") == "" and not {"recalled_keys", "memories_used"} & set(
             body

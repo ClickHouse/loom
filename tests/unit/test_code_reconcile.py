@@ -1438,7 +1438,6 @@ async def test_a_branch_added_while_an_older_worker_serves_settles_no_path_its_r
         "join_policy": "open",
         "path_prefixes": rules["path_prefixes"],
         "exclude": rules["exclude"],
-        "embed_exclude": rules["embed_exclude"],
         "exclude_generated": rules["exclude_generated"],
         "scip_producer": rules["scip_producer"],
         **indexing_columns(src),
@@ -1503,7 +1502,7 @@ class _Pass(_RepoWithBlobs):
     async def retire(self, _repo, _cfg, paths):
         self.tombstoned.extend(paths)
         self.rows3 = [r for r in self.rows3 if r[0] not in paths]
-        return []
+        return list(paths)  # one entry a path it tombstoned, as `_tombstone_gone` returns
 
 
 async def _one_pass(monkeypatch, repo, cfg, files):

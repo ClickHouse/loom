@@ -337,8 +337,9 @@ async def test_configuration_fits_the_existing_operator_statement_budget(
         fingerprint("first", "new", tuple(f"configured-{i}" for i in range(40))), expected=expected
     )
     await asyncio.sleep(0)  # asyncpg schedules completed-query observers on the loop.
-    # The nine of the placements and the accepted pair, and the directory rows' insert.
-    assert len(statements) == 10, statements
+    # The nine of the placements and the accepted pair, the check that no newly named org
+    # is a deleted one, and the directory rows' insert.
+    assert len(statements) == 11, statements
     assert directory._bound_s(len(statements)) <= directory.CONTROL_MAX_S
     assert await configured.fetchval("SELECT count(*) FROM loom_router.placements") == 40
 

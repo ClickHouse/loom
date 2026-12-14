@@ -41,6 +41,7 @@ from server.erasure.store.predicates import (
     RECEIPT_READER_UP_TO,
     REMINDER_ACCOUNTS,
     REPORT_PERSON,
+    RUN_ROW_CALLER_UP_TO,
     RUN_STATE_CALLER_UP_TO,
     STEWARD_OR_ACTOR,
     UID,
@@ -584,6 +585,15 @@ _CENSUS: tuple[Substrate, ...] = (
         "run_ledger.delete",
         session_step="run_ledger.delete",
     ),
+    # The checks a run reported: in the user scope those of the runs filed under the user
+    # id and those the user reported, up to the second the erasure was recorded in.
+    Substrate(
+        "loom.run_checks",
+        RUN_ROW_CALLER_UP_TO,
+        "run_ledger.delete",
+        "run_ledger.delete",
+        session_step="run_ledger.delete",
+    ),
     Substrate("loom.operator_edges", None, "curation.tombstone", None),
     Substrate("loom.conflict_allowlist", None, "curation.tombstone", None),
     Substrate("loom.memory_categories", None, "curation.tombstone", None),
@@ -935,7 +945,9 @@ NO_MEMORY_CONTENT: dict[str, str] = {
     "loom.code_repos": (
         "A repository entry a person added (GitHub owner/name, branch, "
         "join rule, an encrypted fetch token) — deployment configuration keyed by "
-        "(org, namespace), holding no memory or source content; retired by active=false."
+        "(org, namespace), holding no memory or source content; retired by active=false. "
+        "An operator entry's retirement is a removed page row naming the repository and "
+        "the admin who retired it."
     ),
     "loom.code_repo_groups": "group names and member namespaces; changes are in the audit log",
     # -- no tenant axis: cannot be scoped by namespace or user -----------------

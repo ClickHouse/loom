@@ -56,10 +56,16 @@ def _cfg(monkeypatch):
 
 
 class _Ch:
-    """loom's own ClickHouse: the directory rows and the caller's grants."""
+    """loom's own ClickHouse: the directory rows, the caller's grants and the sources'
+    state rows (none unless given)."""
 
-    def __init__(self, rows: list[dict[str, Any]], grants: list[dict[str, Any]]) -> None:
-        self.rows, self.grants, self.calls = rows, grants, []
+    def __init__(
+        self,
+        rows: list[dict[str, Any]],
+        grants: list[dict[str, Any]],
+        states: list[dict[str, Any]] | None = None,
+    ) -> None:
+        self.rows, self.grants, self.states, self.calls = rows, grants, states or [], []
 
     async def query_all(self, sql: str, params: dict[str, Any] | None = None) -> list[dict]:
         self.calls.append((" ".join(sql.split()), dict(params or {})))
@@ -67,6 +73,9 @@ class _Ch:
             return [r for r in self.rows if r["namespace"] in params["names"]]
         if "FROM loom.namespace_grants" in sql:
             return [g for g in self.grants if g["namespace"] in params["names"]]
+        if "FROM loom.code_index_state" in sql and "pairs" in (params or {}):
+            # The one read of every source's state the listing makes.
+            return [s for s in self.states if (s["org"], s["namespace"]) in params["pairs"]]
         raise AssertionError(sql)
 
 
@@ -130,6 +139,7 @@ async def test_list_names_every_source_with_its_namespaces_rule_and_standing(mon
     assert "user" not in json.dumps(out.model_dump()) or '"user"' not in json.dumps(qa)
     assert qa["contract"]["ok"] is False and "missing tables" in qa["contract"]["summary"]
     assert qa["breaker"]["state"] == "CLOSED"
+    assert qa["feed"] is None and by["clickstack"]["feed"] is None  # no run was reported
     assert qa["freshness"] == {
         "issues": 42452,
         "prs": 190889,

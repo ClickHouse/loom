@@ -41,6 +41,7 @@ const TOOLS = [
   "NotebookEdit",
   "Task",
   "WebFetch",
+  "AskUserQuestion",
   "mcp__plugin_clickhouse-loom_loom__loom_search",
   "mcp__other__tool",
 ];
@@ -221,6 +222,26 @@ test("a script the launcher runs is never wired beside it", () => {
       `${event}: wired beside the launcher`,
     );
   }
+});
+
+test("the events that report a run's turn and wait start the launcher alone, which prints nothing for them", () => {
+  for (const event of ["PermissionRequest", "Notification", "Interrupt"]) {
+    assert.deepEqual(wired(event), ["loom-record"], event);
+    assert.deepEqual(RECORDERS[event], ["loom-run"], event);
+    // A PermissionRequest hook that printed would answer the prompt for the person.
+    assert.equal(Object.hasOwn(WAITED, event), false, event);
+  }
+  // Only the notifications that mean a wait or a turn's end.
+  assert.deepEqual(
+    manifest.hooks.Notification.map((g) => g.matcher),
+    ["permission_prompt|idle_prompt|agent_needs_input"],
+  );
+  // Before a tool call only an in-session question reports a wait.
+  assert.deepEqual(wired("PreToolUse", "AskUserQuestion"), ["loom-record"]);
+  for (const tool of TOOLS.filter((t) => t !== "AskUserQuestion")) {
+    assert.equal(wired("PreToolUse", tool).includes("loom-record"), false, tool);
+  }
+  assert.equal(Object.hasOwn(WAITED, "PreToolUse"), false);
 });
 
 test("a prompt starts one process, which opens the session's run", () => {

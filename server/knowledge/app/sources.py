@@ -1493,6 +1493,28 @@ async def handle_knowledge_source_update(
             config=domain.id_list_config(src) or {},
             repo=src.repo,
         )
+    updated, change = await _commit_update(src, input, plan, repo)
+    return KnowledgeSourceUpdateOutput(
+        name=updated.name,
+        items=updated.items,
+        include=_answered_include(updated),
+        config=domain.id_list_config(updated) or {},
+        added=change.added,
+        removed=change.removed,
+        probe=plan.probe if plan is not None else KnowledgeSourceProbe(),
+        repo=updated.repo,
+    )
+
+
+async def _commit_update(
+    src: KnowledgeSource,
+    input: KnowledgeSourceUpdateInput,
+    plan: _UpdatePlan | None,
+    repo: str | None,
+) -> tuple[KnowledgeSource, _Change]:
+    """Write an update under the namespace's sources lease, to the source as it is now:
+    its items as `plan` changes them, and its switches. Returns the source as written and
+    the items added and removed."""
     async with sources_lease(input.org, input.namespace):
         # The probe ran outside the lease: what it checked holds only for the source as
         # it was read, so a source another change moved meanwhile is retried.
@@ -1535,16 +1557,7 @@ async def handle_knowledge_source_update(
             # Only a switch changes: every other column is carried forward, and nothing is
             # listed again; the sync turns retag the documents of a changed repository.
             await store.insert_source(updated)
-    return KnowledgeSourceUpdateOutput(
-        name=updated.name,
-        items=updated.items,
-        include=_answered_include(updated),
-        config=domain.id_list_config(updated) or {},
-        added=change.added,
-        removed=change.removed,
-        probe=plan.probe if plan is not None else KnowledgeSourceProbe(),
-        repo=updated.repo,
-    )
+    return updated, change
 
 
 async def _source_to_update(input: KnowledgeSourceUpdateInput) -> KnowledgeSource:

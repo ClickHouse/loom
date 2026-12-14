@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { Button } from "@clickhouse/click-ui/Button";
 import type { CuratorRequest } from "../../api/curator";
+import { requestCost, requestMade } from "../../lib/curatorWords";
 import { errorLine } from "../../lib/errorWords";
 import { timeOfDay } from "../../lib/format";
 import { parseChTime } from "../../lib/chTime";
@@ -19,7 +20,9 @@ const ASK_AGAIN = "Ask again; if it happens again, an administrator of the deplo
 /** "1 proposal", "37 proposals". */
 export const counted = (n: number) => `${n.toLocaleString()} ${n === 1 ? "proposal" : "proposals"}`;
 
-/** What the tab says of a request in each state; null for a state it has no words for. */
+/** What the tab says of a request in each state; null for a state it has no words for. A
+ *  request that made model calls says what they cost once it is done, and once the
+ *  namespace left assist mode under it. */
 function lineOf(request: CuratorRequest): string | null {
   switch (request.state) {
     case "queued": {
@@ -29,7 +32,7 @@ function lineOf(request: CuratorRequest): string | null {
     case "running":
       return `The model is reading ${counted(request.asked)}.`;
     case "done": {
-      const said = `${request.answered.toLocaleString()} of ${counted(request.asked)} got an opinion.`;
+      const said = `${request.answered.toLocaleString()} of ${counted(request.asked)} got an opinion${requestCost(request)}.`;
       // Why the model work stopped early, in the server's words.
       return request.answered < request.asked && request.model_title ? `${said} ${request.model_title}.` : said;
     }
@@ -38,14 +41,15 @@ function lineOf(request: CuratorRequest): string | null {
     case "abandoned":
       return `The request stopped before it finished. ${ASK_AGAIN}`;
     case "mode_changed":
-      return "The namespace left assist mode before the request finished. Opinions are asked for in assist mode.";
+      return `The namespace left assist mode before the request finished. Opinions are asked for in assist mode.${requestMade(request)}`;
     default:
       return null;
   }
 }
 
 /**
- * The state of the namespace's newest request for opinions, on one line. `request` comes
+ * The state of the namespace's newest request for opinions, on one line, with what its
+ * model calls cost once it ended. `request` comes
  * with the panel's opinions read, and `onPoll` asks the panel to make that read again:
  * every 15 seconds while the request is queued or running and the page is visible. A
  * request still queued once the server's queued age has passed since it was filed is read

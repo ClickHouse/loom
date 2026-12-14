@@ -323,6 +323,52 @@ def test_the_mentor_skill_names_the_correction_ops() -> None:
     assert mcp_op.is_hidden(family + "apply")
 
 
+# Ops an agent calls that are experimental, so no tool listing shows them: the two guides
+# are where a session learns each name.
+UNLISTED_AGENT_OPS = (
+    "knowledge.corrections.cancel",
+    "knowledge.corrections.list",
+    "knowledge.reports.evidence",
+    "knowledge.reports.get",
+    "knowledge.reports.list",
+    "knowledge.suites.add_draft",
+    "memory.amend",
+    "memory.changes",
+    "memory.definitions.disputes",
+    "namespace.history_coverage",
+)
+
+
+def test_the_guides_name_the_unlisted_agent_ops_and_loom_op_routes_them() -> None:
+    """Fails when the mentor reference or the guide `mentor.guide` serves does not name
+    one of the ops that follow a report or a correction, file a draft suite case or read
+    and correct what memory held at another time, or does not name `known_as_of`; and
+    when `loom_op` refuses one on the plugins' connection, or a read among them on a
+    read-only one: the text then sends a session into a refusal."""
+    from server.core.paths import AGENT_GUIDE_DIR
+    from server.operations.registry import OPERATIONS_BY_NAME
+    from server.transport import mcp_op
+
+    groups = {name.split(".")[0] for name in OPERATIONS_BY_NAME}
+    texts = {
+        "loom-mentor/reference.md": (MENTOR_SKILL / "reference.md").read_text(),
+        "skills/loom/reference.md": (AGENT_GUIDE_DIR / "reference.md").read_text(),
+    }
+    for where, text in texts.items():
+        named = {m.name for m in operation_mentions(text, groups) if m.kind == "op"}
+        lacking = sorted(set(UNLISTED_AGENT_OPS) - named)
+        assert not lacking, f"{where} does not name {lacking}"
+        assert "known_as_of" in {span for _, span in code_spans(text)}, where
+    reads = set()
+    for name in UNLISTED_AGENT_OPS:
+        assert not mcp_op.is_hidden(name), name
+        _assert_loom_op_routes(name, "coding")
+        if OPERATIONS_BY_NAME[name].read_only:
+            reads.add(name)
+            _assert_loom_op_routes(name, "readonly")
+    assert "knowledge.reports.list" in reads
+
+
 def _matches(rule: str, command: str, strip_env: bool = True) -> bool:
     """This test's model of Claude Code's Bash rule match: `:*` and `*` are any text.
 

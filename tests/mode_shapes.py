@@ -384,6 +384,8 @@ P_KEPT: tuple[Kept, ...] = (
         ["final:document_open_marks", "final:document_parses", "final:document_links"],
         _CH_FINAL,
     ),
+    # The operator edges of the rows a read serves, read for their upstream notes.
+    *_kept(("memory.get", "memory.search"), ["final:operator_edges"], _CH_FINAL),
     *_kept(
         ("knowledge.restore",), _seq("knowledge.app.restore._restore", "document_rules"), _CH_ROWS
     ),

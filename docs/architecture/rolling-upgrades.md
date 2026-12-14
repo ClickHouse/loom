@@ -5578,8 +5578,23 @@ full stop covers it.
      rollback leaves the columns and the stored protection, which N-1 enforces nowhere,
      so list what is protected before rolling back
      ([upgrades](../operations/upgrades.md)).
+286. **A retired operator entry** (`code.repo.remove` or `code.repo.remove_all` on an
+     entry of `LOOM_CODE_REPOS_JSON`; no migration): N records the retirement as a removed `page`
+     row in `loom.code_repos`, the row N-1 already reads as a namespace no operator
+     entry is listed for. So N-1 neither indexes nor serves the retired entry, and logs
+     that a member added the namespace from the page. N-1's `code.repo.remove` refuses
+     an operator entry with `REPO_FROM_CONFIG`, and N-1 does not serve
+     `code.repo.remove_all`: send either call again through N. N-1's `code.repos`
+     answers no `self_service`, which the dashboard reads as on, so it offers the
+     retirement and N-1 refuses it as above. N refuses both ops to a token narrowed below
+     its namespace; N-1 still serves its `code.repo.remove` to one, so during a rollout
+     such a token with ADMIN can retire a page entry there and erase every user's rows in
+     its namespace, as it can on N-1 alone. No gate holds the rollout, and a rollback
+     keeps the entry retired.
+     `tests/unit/test_code_repo_remove.py` checks N's side; the mixed-version gate does
+     not check this rule.
 
-286. **Decision provenance is stored by N only** (no migration; three optional fields of
+287. **Decision provenance is stored by N only** (no migration; three optional fields of
      the built-in `decision` record schema): N-1 names `answered_via` on
      `decision.record` in `ignored_args` and stores the decision without it, so an
      in-session decision a client sends to N-1 is a plain decision. It names
@@ -5604,7 +5619,32 @@ full stop covers it.
      serve. The mixed-version gate checks that a schema the base build registered gains
      the fields and that the base build still records into it.
 
-287. **A Go module the tier moved past without building** (no migration): N's
+288. **A tracker source's feed report** (the `feed` row of `loom.code_index_state` under
+     `tracker-source:<name>`, no migration): build N's `loom tracker-feed sync` writes
+     the row after each run and N's `tracker.source.list` answers it as `feed` on the
+     source's row. N-1 writes none and ignores it (its listing takes its own key of the
+     namespace by name), so its rows carry no `feed`, which the dashboard reads as not
+     known and marks nothing on. A feed host still on N-1 leaves `feed` `null` on N for
+     that source until the host is upgraded. A `tracker.source.remove` that N-1 serves
+     leaves the row, so a source registered again under that name answers the earlier
+     report until its next reported run. A rollback leaves the rows; nothing reads
+     them, and N reads them again with their own time.
+
+289. **Checks are recorded by N only** (`loom.run_checks`, migration
+     `239_run_checks.sql`): N-1 answers 404 to `run.progress`, or, when it serves live
+     state, stores the report's other fields and names `checks` in `ignored_args`; it
+     drops `checks` on `run.complete` and names the field there too, so the close is
+     stored without its checks. The checks a client reports to N-1 are lost unless it
+     reads `ignored_args` and sends them again once N answers, which stores each check id
+     once. N-1's `run.get` answers no `checks` or
+     `check_runs`, every requirement uncovered and no `repeated_failure` state; a client
+     reads a missing field as none. N-1's erasure has no step for `loom.run_checks`:
+     `loom erasure-re-verify --completed-since <rollout start> --resume` deletes the
+     rows in its scope. A rollback leaves the rows, which N-1 neither reads nor writes
+     and which stay until an erasure deletes them. The mixed-version gate does not check
+     this rule.
+
+290. **A Go module the tier moved past without building** (no migration): N's
      `code_scip_go_delta` marks each changed file of it that holds compiler rows, and
      every such file of it when the window changed its own `go.mod` or `go.sum`
      (`scip_stale:go:<path>`, value `unbuilt:` and the run's base), before it moves
@@ -5618,7 +5658,7 @@ full stop covers it.
      until a delta applies it, and a module the base build moves past is not marked. N's
      `code_scip_apply` also marks, at the batch's commit, each changed Go file with
      compiler rows that an uploaded Go batch does not hold, before the batch moves
-     `scip_commit_go`. It takes and gives up the namespace's file-rows fence (rule 288)
+     `scip_commit_go`. It takes and gives up the namespace's file-rows fence (rule 291)
      before that read, then inside the fence reads the rows stamped since and writes the
      watermark, stamped two seconds before the second it took the fence in again. N-1's
      apply worker writes no mark, takes no fence and stamps the watermark when it writes
@@ -5649,7 +5689,7 @@ full stop covers it.
      the marks, and `tests/unit/test_code_scip_go_delta_worker.py` the deleted-since key;
      the mixed-version gate does not check this rule.
 
-288. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
+291. **A build ties the fast tier's rows to its commit** (no migration): N's apply of a
      compiler delta marks each file it applied whose fast-tier row, no newer than the
      tier's watermark, was indexed at a commit the delta's commit does not contain, with
      a blob other than the file's there, by the entry's mirror
@@ -5785,7 +5825,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
   provenance fields, and the base build records a decision into it after them. What N
   reads of its decision after the base build records an outcome on it is printed and not
   judged: a base build that knows the fields keeps them (`decision_schema_across`,
-  rule 286);
+  rule 287);
 - a build on a ledger newer than itself logs the WARNING;
 - every asset each dashboard page names loads from a replica of the other build
   (rule 9);

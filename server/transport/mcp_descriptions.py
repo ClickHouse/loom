@@ -79,6 +79,18 @@ OP_POINTERS: dict[str, tuple[tuple[str, str], ...]] = {
     "code.symbol": (("code.repo_group.list", _GROUP_SOURCE),),
 }
 
+# The arguments a `loom_op` help row names although the listed schema leaves them out, by
+# op: each is a field of the op's input model marked `MCP_HIDDEN`. A skill or guide that
+# tells an agent to pass a hidden argument adds it here.
+HELP_ONLY_ARGS: dict[str, tuple[str, ...]] = {
+    "knowledge.get": ("known_as_of", "revision"),
+    "knowledge.search": ("known_as_of",),
+    "memory.ask": ("known_as_of",),
+    "memory.get": ("version",),
+    "memory.history": ("since", "until", "cursor"),
+    "memory.list": ("known_as_of", "cursor"),
+}
+
 
 TOOL_DESCRIPTIONS: dict[str, str] = {
     "memory.set": (

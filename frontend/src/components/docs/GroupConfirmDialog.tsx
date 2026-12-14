@@ -3,7 +3,7 @@ import { Button } from "@clickhouse/click-ui/Button";
 import { TextAreaField } from "@clickhouse/click-ui/TextAreaField";
 import type { MarkOut } from "../../api/knowledge";
 import { CONFIRM_MAX, CONFIRM_NOTE_MAX, confirmSections } from "../../api/livingDocs";
-import { inTurn } from "../../lib/batchIngest";
+import { inTurn } from "../../lib/inTurn";
 import { docsText } from "../../lib/docsText";
 import { errorLine } from "../../lib/errorWords";
 import { notApplied } from "../../lib/notApplied";

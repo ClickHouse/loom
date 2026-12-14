@@ -510,6 +510,11 @@ module ClickHouse
       CODE = "IDENTITY_INCOMPLETE"
     end
 
+    # `IDENTITY_INDEX_OFF`: Server code
+    class IdentityIndexOff < Error
+      CODE = "IDENTITY_INDEX_OFF"
+    end
+
     # `INDEXED_ELSEWHERE`: Server code
     class IndexedElsewhere < Error
       CODE = "INDEXED_ELSEWHERE"
@@ -920,6 +925,11 @@ module ClickHouse
       CODE = "REPO_FROM_CONFIG"
     end
 
+    # `REPO_NAMESPACE_SHARED`: Server code
+    class RepoNamespaceShared < Error
+      CODE = "REPO_NAMESPACE_SHARED"
+    end
+
     # `REPO_NOT_INDEXED`: Server code
     class RepoNotIndexed < Error
       CODE = "REPO_NOT_INDEXED"
@@ -958,6 +968,11 @@ module ClickHouse
     # `ROLE_CEILING`: Server code
     class RoleCeiling < Error
       CODE = "ROLE_CEILING"
+    end
+
+    # `RUN_CHECKS_LIMIT`: HTTP 409. 409 — `run.progress` or `run.complete` reported checks whose new ids would take the run past the distinct check ids it may hold (`limit`); `held` is how many it holds.
+    class RunChecksLimit < Error
+      CODE = "RUN_CHECKS_LIMIT"
     end
 
     # `SANDBOX_UNAVAILABLE`: Server code
@@ -1338,6 +1353,7 @@ module ClickHouse
       "IDEMPOTENT_IN_PROGRESS" => IdempotentInProgress,
       "IDEMPOTENT_TAKEN_OVER" => IdempotentTakenOver,
       "IDENTITY_INCOMPLETE" => IdentityIncomplete,
+      "IDENTITY_INDEX_OFF" => IdentityIndexOff,
       "INDEXED_ELSEWHERE" => IndexedElsewhere,
       "INTEGRATION_NOT_CONFIGURED" => IntegrationNotConfigured,
       "INTERNAL_ERROR" => InternalError,
@@ -1420,6 +1436,7 @@ module ClickHouse
       "REMOTE_REFUSED" => RemoteRefused,
       "REPO_EXISTS" => RepoExists,
       "REPO_FROM_CONFIG" => RepoFromConfig,
+      "REPO_NAMESPACE_SHARED" => RepoNamespaceShared,
       "REPO_NOT_INDEXED" => RepoNotIndexed,
       "REPO_QUOTA" => RepoQuota,
       "REQUEST_DEADLINE" => RequestDeadline,
@@ -1428,6 +1445,7 @@ module ClickHouse
       "RESOURCE_NOT_FOUND" => ResourceNotFound,
       "RESTRICTED_NOT_OPEN" => RestrictedNotOpen,
       "ROLE_CEILING" => RoleCeiling,
+      "RUN_CHECKS_LIMIT" => RunChecksLimit,
       "SANDBOX_UNAVAILABLE" => SandboxUnavailable,
       "SCHEMA_ACTIVE" => SchemaActive,
       "SCHEMA_NOT_FOUND" => SchemaNotFound,

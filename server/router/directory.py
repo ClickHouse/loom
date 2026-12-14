@@ -1811,7 +1811,7 @@ def _refuse_new_placements(
     if reason := _quota_refusal(row, len(new)):
         raise OperatorRefused(reason)
     for org in new:
-        if reason := org_names.refusal(org, taken):
+        if reason := org_names.chosen_refusal(org, taken):
             raise OperatorRefused(f"a configured org: {reason}")
         if variant := variants.get(org):
             raise OperatorRefused(f"configured org {org!r} is another spelling of org {variant!r}")

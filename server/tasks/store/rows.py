@@ -293,3 +293,29 @@ class RunStateRow(TypedDict, total=False):
     started_at: datetime
     updated_at: datetime
     version: int
+
+
+class RunCheckRow(TypedDict):
+    """One ``loom.run_checks`` version (``RUN_CHECK_COLUMNS``): the run's identity tuple,
+    the writer's ``actor`` and the check it reported."""
+
+    org: str
+    namespace: str
+    agent: str
+    user_id: str
+    session_id: str
+    run_id: str
+    check_id: str
+    actor: str
+    source_class: str
+    name: str
+    command: str
+    result: str
+    summary: str
+    requirement: str
+    source: str
+    subagent: str
+    ran_at: datetime
+    duration_ms: int
+    recorded_at: datetime
+    version: int

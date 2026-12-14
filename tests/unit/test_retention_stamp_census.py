@@ -49,6 +49,10 @@ COMPUTED_TARGETS = {
     ("server/core/vectors/index/state.py", "sql"): "a vector index's state table",
     ("server/core/vectors/index/state.py", "write_layered_sql"): "a vector index's state table",
     ("server/core/write_stamps.py", "<module>"): "the Postgres write stamps",
+    ("server/erasure/store/steps_memory.py", "<module>"): (
+        "the alias map, outside namespace retention: a user erasure maps a mention as "
+        "itself in its own (org, namespace)"
+    ),
     ("server/erasure/store/steps_principals.py", "rewrite_live_rows"): (
         "group, collection tree, directory, document rules and index state rows, "
         "each rewritten in place"

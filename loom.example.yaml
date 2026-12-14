@@ -802,6 +802,18 @@ settings:
   # email. [restart]
   # oidc_jit_email_domains: ""
 
+  # Where a first platform sign-in lands: `fixed` in oidc_jit_org (with
+  # oidc_jit_provision on); `personal` in the org of the email's account, else in a new
+  # org of the person's own, found through the router's email-to-org index
+  # (docs/architecture/cells.md, "Platform sign-in"). `personal` needs LOOM_CELL,
+  # LOOM_CELL_ROUTER_URL, LOOM_ORG_REGISTRY_REQUIRED and LOOM_OAUTH_LOGIN_PROVIDER=oidc.
+  # [restart]
+  # oidc_jit_org_mode: "fixed"
+
+  # Seconds the identity_index_reconcile worker waits, instead of its day, after a pass
+  # that stopped at its budget with orgs of the round left (1 to 3600). [restart]
+  # identity_index_reconcile_behind_interval_seconds: 60
+
   # IdP group (exact `groups` entry of the verified ID token, or of its UserInfo when
   # the token has none) whose members sign in as platform_admin, with the reach
   # `platform_admins` describes; a refresh keeps the role while listed, never adds it.
@@ -2049,10 +2061,13 @@ settings:
   # `code_reconcile_heal_per_pass` stale paths. [restart]
   # code_reconcile_enabled: true
 
-  # Seconds between reconciliation runs per namespace. [restart]
+  # Seconds between reconciliation runs per namespace, and between the retirement scans
+  # of the paths an entry's rules refuse, which run with reconciliation on or off.
+  # [restart]
   # code_reconcile_interval_seconds: 3600
 
-  # Stale paths re-ingested per run. [restart]
+  # Stale paths re-ingested per run; also the rows a retirement scan reads a page and
+  # the refused paths one ingest pass retires, with reconciliation on or off. [restart]
   # code_reconcile_heal_per_pass: 200
 
   # Share of `code_reconcile_heal_per_pass` a run keeps for its heal while paths are
@@ -4035,8 +4050,9 @@ settings:
   # recalibration_interval_seconds: 604800
 
   # Calibrate a code namespace once it is embedded and has no calibration under the
-  # served embedder (a first embed, or an embedder change); one namespace a pass.
-  # [restart]
+  # served embedder (a first embed, or an embedder change), or holds one recorded as
+  # taken from the fixed corpus that its chunks have outgrown (a new chunk-stage stamp);
+  # a row from before the record is kept. One namespace a pass. [restart]
   # code_calibration_enabled: false
 
   # Seconds between code calibration passes. [restart]
@@ -5803,8 +5819,10 @@ settings:
   # Scales every op's p99 budget (OP_BUDGETS_P99_MS in server/settings/catalog.py, tuned
   # for local CH) at the comparison site, and sets the entity identity read's timeout
   # (50 ms times this; past it a read matches names as written and lists
-  # identity_unavailable). Set e.g. 20.0 on Cloud so SLO alerts don't fire on baseline
-  # RTT and name-matching reads keep their clusters. [restart]
+  # identity_unavailable) and the upstream notes read's (50 ms times this; past it a
+  # read lists no upstream change and names upstream_unavailable). Set e.g. 20.0 on
+  # Cloud so SLO alerts don't fire on baseline RTT, name-matching reads keep their
+  # clusters and reads name changed upstreams. [restart]
   # latency_budget_multiplier: 1.0
 
   # JSON map {op: ms | "<n>x"} over the op budgets table (OP_BUDGETS_P99_MS in
@@ -6625,9 +6643,8 @@ settings:
   # idle); 0 turns the rule off. [live]
   # run_stuck_idle_seconds: 1800
 
-  # Failing results (fail or error) of one check in a row that make a run read stuck
-  # (reason repeated_failure; 0 = off). No op records check results: it matches no run.
-  # [live]
+  # Failing results (fail or error) of one check name in a row, over its 50 newest, that
+  # make a run read stuck (reason repeated_failure; 0 = off). [live]
   # run_stuck_fail_streak: 3
 
   # ===== The tracker plane: records, duplicate checks, bisect =====

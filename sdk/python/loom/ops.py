@@ -97,6 +97,7 @@ OpName = Literal[
     "code.repo.add_branch",
     "code.repo.remote_branches",
     "code.repo.remove",
+    "code.repo.remove_all",
     "code.repo.set_access",
     "code.repo.set_documents",
     "code.repo.set_source",
@@ -605,6 +606,7 @@ OP_NAMES: tuple[str, ...] = (
     "code.repo.add_branch",
     "code.repo.remote_branches",
     "code.repo.remove",
+    "code.repo.remove_all",
     "code.repo.set_access",
     "code.repo.set_documents",
     "code.repo.set_source",
@@ -1695,6 +1697,19 @@ OPS: dict[str, OpSpec] = {
         30000,
         True,
         False,
+    ),
+    "code.repo.remove_all": OpSpec(
+        "code.repo.remove_all",
+        "CodeRepoRemoveAllInput",
+        "CodeRepoRemoveAllBody",
+        "CodeRepoRemoveAllOutput",
+        True,
+        "admin",
+        "experimental",
+        120000,
+        True,
+        False,
+        client_timeout_s=300,
     ),
     "code.repo.set_access": OpSpec(
         "code.repo.set_access",
@@ -3397,12 +3412,12 @@ OPS: dict[str, OpSpec] = {
         "KnowledgeReportsListInput",
         "KnowledgeReportsListBody",
         "KnowledgeReportsListOutput",
-        False,
+        True,
         "viewer",
         "experimental",
         200,
         False,
-        False,
+        True,
     ),
     "knowledge.reports.submit": OpSpec(
         "knowledge.reports.submit",
@@ -10114,7 +10129,7 @@ class CodeRepoRemoteBranchesOutput(TypedDict, total=False):
 
 
 class CodeRepoRemoveInput(TypedDict, total=False):
-    "Retire a repository index a person added. `confirm` must equal the namespace. The"
+    "Retire a repository index. `confirm` must equal the namespace. The registry row and"
 
     org: Required[str]
     namespace: Required[str]
@@ -10122,7 +10137,7 @@ class CodeRepoRemoveInput(TypedDict, total=False):
 
 
 class CodeRepoRemoveBody(TypedDict, total=False):
-    "Retire a repository index a person added. `confirm` must equal the namespace. The"
+    "Retire a repository index. `confirm` must equal the namespace. The registry row and"
 
     org: NotRequired[str]
     namespace: NotRequired[str]
@@ -10140,6 +10155,39 @@ class CodeRepoRemoveOutput(TypedDict, total=False):
     erasure_id: NotRequired[str]
     mirror_removed: NotRequired[bool]
     sources_deactivated: NotRequired[list[str]]
+
+
+class CodeRepoRemoveAllInput(TypedDict, total=False):
+    "Retire the listed `namespaces`, branches of one repository, in one call. `namespace`"
+
+    org: Required[str]
+    namespace: Required[str]
+    confirm: NotRequired[str]
+    namespaces: Required[list[str]]
+
+
+class CodeRepoRemoveAllBody(TypedDict, total=False):
+    "Retire the listed `namespaces`, branches of one repository, in one call. `namespace`"
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    confirm: NotRequired[str]
+    namespaces: Required[list[str]]
+
+
+class CodeRepoRemoveAllOutput(TypedDict, total=False):
+    org: Required[str]
+    repo: Required[str]
+    removed: NotRequired[list["CodeRepoRemoveOutput"]]
+    refused: NotRequired[list["CodeRepoRemoveRefused"]]
+
+
+class CodeRepoRemoveRefused(TypedDict, total=False):
+    namespace: Required[str]
+    branch: Required[str]
+    code: Required[str]
+    message: Required[str]
+    retired: NotRequired[bool]
 
 
 class CodeRepoSetAccessInput(TypedDict, total=False):
@@ -10349,6 +10397,7 @@ class CodeReposBody(TypedDict, total=False):
 
 class CodeReposOutput(TypedDict, total=False):
     repos: Required[list["CodeRepoSummary"]]
+    self_service: NotRequired[bool]
 
 
 class CodeRepoSummary(TypedDict, total=False):
@@ -27853,7 +27902,7 @@ class OrgListInput(TypedDict, total=False):
     limit: NotRequired[int]
     state: NotRequired[Optional[str]]
     cell: NotRequired[Optional[str]]
-    origin: NotRequired[Optional[Literal["admin", "backfill", "config", "self_service"]]]
+    origin: NotRequired[Optional[Literal["admin", "backfill", "config", "self_service", "jit"]]]
     unclaimed_before: NotRequired[str]
 
 
@@ -27862,7 +27911,7 @@ class OrgListBody(TypedDict, total=False):
     limit: NotRequired[int]
     state: NotRequired[Optional[str]]
     cell: NotRequired[Optional[str]]
-    origin: NotRequired[Optional[Literal["admin", "backfill", "config", "self_service"]]]
+    origin: NotRequired[Optional[Literal["admin", "backfill", "config", "self_service", "jit"]]]
     unclaimed_before: NotRequired[str]
 
 
@@ -28964,6 +29013,7 @@ class RunCompleteInput(TypedDict, total=False):
     reflection: NotRequired[Optional["RunReflection"]]
     retain: NotRequired[Literal["", "keep", "demote", "expire"]]
     summary: NotRequired[Optional["RunSummary"]]
+    checks: NotRequired[list["CheckIn"]]
 
 
 class RunReflection(TypedDict, total=False):
@@ -28982,6 +29032,19 @@ class RunReflection(TypedDict, total=False):
 class RunSummary(TypedDict, total=False):
     done: NotRequired[str]
     dropped: NotRequired[list[str]]
+
+
+class CheckIn(TypedDict, total=False):
+    check_id: NotRequired[str]
+    name: Required[str]
+    command: NotRequired[str]
+    result: Required[Literal["pass", "fail", "error", "skipped"]]
+    summary: NotRequired[str]
+    requirement: NotRequired[str]
+    source: NotRequired[Literal["hook", "agent", "ci"]]
+    ran_at: NotRequired[Optional[str]]
+    duration_ms: NotRequired[int]
+    subagent: NotRequired[str]
 
 
 class RunCompleteBody(TypedDict, total=False):
@@ -29004,6 +29067,7 @@ class RunCompleteBody(TypedDict, total=False):
     reflection: NotRequired[Optional["RunReflection"]]
     retain: NotRequired[Literal["", "keep", "demote", "expire"]]
     summary: NotRequired[Optional["RunSummary"]]
+    checks: NotRequired[list["CheckIn"]]
 
 
 class RunCompleteOutput(TypedDict, total=False):
@@ -29023,6 +29087,7 @@ class RunCompleteOutput(TypedDict, total=False):
     retained: NotRequired[int]
     demoted: NotRequired[int]
     expiring: NotRequired[int]
+    checks_recorded: NotRequired[int]
 
 
 class RunGetInput(TypedDict, total=False):
@@ -29054,6 +29119,8 @@ class RunGetOutput(TypedDict, total=False):
     decisions: NotRequired[list["DecisionRow"]]
     state: NotRequired[Optional["RunStateView"]]
     own: NotRequired[bool]
+    checks: NotRequired[list["CheckSummaryView"]]
+    check_runs: NotRequired[list["CheckRowView"]]
 
 
 class RunRow(TypedDict, total=False):
@@ -29117,6 +29184,31 @@ class RunStateView(TypedDict, total=False):
     last_action: NotRequired[str]
     presence: NotRequired[Literal["on", "off"]]
     client: NotRequired[str]
+    actor: NotRequired[str]
+
+
+class CheckSummaryView(TypedDict, total=False):
+    "One check name of a run: its newest result and how many in a row ended the same."
+
+    name: Required[str]
+    latest: Required[str]
+    streak: Required[int]
+    failures: NotRequired[Optional[int]]
+    last_ran_at: NotRequired[Optional[str]]
+    requirements: NotRequired[Optional[list[str]]]
+
+
+class CheckRowView(TypedDict, total=False):
+    check_id: Required[str]
+    name: Required[str]
+    command: NotRequired[str]
+    result: Required[str]
+    summary: NotRequired[str]
+    requirement: NotRequired[str]
+    source: NotRequired[str]
+    subagent: NotRequired[str]
+    ran_at: NotRequired[str]
+    duration_ms: NotRequired[int]
     actor: NotRequired[str]
 
 
@@ -29236,6 +29328,7 @@ class RunProgressInput(TypedDict, total=False):
     head_sha: NotRequired[Optional[str]]
     base_commit: NotRequired[Optional[str]]
     task_id: NotRequired[Optional[str]]
+    checks: NotRequired[list["CheckIn"]]
 
 
 class RunProgressBody(TypedDict, total=False):
@@ -29254,11 +29347,13 @@ class RunProgressBody(TypedDict, total=False):
     head_sha: NotRequired[Optional[str]]
     base_commit: NotRequired[Optional[str]]
     task_id: NotRequired[Optional[str]]
+    checks: NotRequired[list["CheckIn"]]
 
 
 class RunProgressOutput(TypedDict, total=False):
     run_id: Required[str]
     state_recorded: NotRequired[bool]
+    checks_recorded: NotRequired[int]
     live_signal_at: NotRequired[str]
     skipped: NotRequired[list[str]]
 

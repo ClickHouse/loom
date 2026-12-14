@@ -46,8 +46,9 @@ COLUMNS = [
 ACTIONS: dict[str, list[str]] = {
     "runs": [
         "Begin a run with repository, branch, head, task and presence",
-        "Report live state and waits",
+        "Report live state, waits and checks",
         "Read one run",
+        "Report checks from CI",
     ],
 }
 BEFORE = {"runs": "## Before you start"}

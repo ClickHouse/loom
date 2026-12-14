@@ -500,14 +500,16 @@ minutes; the drill-down query in
 [monitoring](../../operations/monitoring.md#agent-trusts-surging) names the trusts behind
 them.
 
-| Metric                         | Type    | Meaning                                                                                                                                                                         |
-| ------------------------------ | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `loom.auth.agents_provisioned` | counter | first exchanges of trusts' agents, by `outcome`: `made` (its namespace was made) or `at_cap` (refused: the trust has made `--max-agents`)                                       |
-| `loom.signup.orgs_created`     | counter | orgs a verified self-service sign-up created, with no attributes                                                                                                                |
-| `loom.auth.trust_agents`       | gauge   | live agents of every active trust (a released one does not count), as the caps count them                                                                                       |
-| `loom.auth.trusts`             | gauge   | active trusts with an agent claim                                                                                                                                               |
-| `loom.auth.trusts_at_cap`      | gauge   | active trusts that have made their `--max-agents`: every new agent of one is refused                                                                                            |
-| `loom.auth.trusts_surging`     | gauge   | active trusts that made `LOOM_OTEL_TRUST_SURGE_AGENTS` (50) or more agents in the last `LOOM_OTEL_TRUST_SURGE_WINDOW_S` (600 s): a leaked issuer key or a runaway control plane |
+| Metric                              | Type    | Meaning                                                                                                                                                                         |
+| ----------------------------------- | ------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `loom.auth.agents_provisioned`      | counter | first exchanges of trusts' agents, by `outcome`: `made` (its namespace was made) or `at_cap` (refused: the trust has made `--max-agents`)                                       |
+| `loom.signup.orgs_created`          | counter | orgs a verified self-service sign-up created, with no attributes                                                                                                                |
+| `loom.signin.jit_orgs_created`      | counter | personal orgs a first platform sign-in created under `oidc_jit_org_mode=personal`, with no attributes                                                                           |
+| `loom.identity_index.posts_skipped` | counter | posts to the router's email-to-org index that failed and were left to the daily reconcile, with no attributes                                                                   |
+| `loom.auth.trust_agents`            | gauge   | live agents of every active trust (a released one does not count), as the caps count them                                                                                       |
+| `loom.auth.trusts`                  | gauge   | active trusts with an agent claim                                                                                                                                               |
+| `loom.auth.trusts_at_cap`           | gauge   | active trusts that have made their `--max-agents`: every new agent of one is refused                                                                                            |
+| `loom.auth.trusts_surging`          | gauge   | active trusts that made `LOOM_OTEL_TRUST_SURGE_AGENTS` (50) or more agents in the last `LOOM_OTEL_TRUST_SURGE_WINDOW_S` (600 s): a leaked issuer key or a runaway control plane |
 
 ### Org deletion
 
@@ -661,9 +663,9 @@ extraction that fails outright is not a drop: `set_from_messages` answers 502
 
 ### Run coordination
 
-| Metric                    | Type    | Meaning                                                                                                                                                                          |
-| ------------------------- | ------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `loom.run.progress.parts` | counter | the parts of `run.progress` calls, by `part` (`state`) and `accepted` (`true` or `false`); a rising share not applied means clients report on runs that are closed or not theirs |
+| Metric                    | Type    | Meaning                                                                                                                                                                                                                 |
+| ------------------------- | ------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `loom.run.progress.parts` | counter | the parts of `run.progress` calls, by `part` (`state`, `check`) and `accepted` (`true` or `false`); a rising share not applied means clients report on runs that are closed or not theirs, or checks past a run's limit |
 
 ### Backlogs and process state
 

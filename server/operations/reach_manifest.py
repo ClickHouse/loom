@@ -170,6 +170,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
+    "code.repo.remove_all": (
+        "sdk_method",
+        "dashboard",
+    ),
     "code.repo.set_access": (
         "sdk_method",
         "dashboard",
@@ -1039,7 +1043,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
-    "memory.link": ("sdk_method",),
+    "memory.link": (
+        "sdk_method",
+        "dashboard",
+    ),
     "memory.list": (
         "sdk_method",
         "sdk_example",
@@ -1474,7 +1481,10 @@ STATIC_REACH: dict[str, tuple[str, ...]] = {
         "sdk_method",
         "dashboard",
     ),
-    "run.progress": ("sdk_method",),
+    "run.progress": (
+        "sdk_method",
+        "plugin_hook",
+    ),
     "run.reliance": (
         "sdk_method",
         "sdk_example",

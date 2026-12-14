@@ -120,9 +120,9 @@ masked by `_redact.redact`.
 ## Security gates
 
 - `test_cross_principal_leakage.py` drives every read-only operation in the
-  registry as three foreign principals against canary nonces.
-  `test_every_read_only_op_is_probed_or_exempt` keeps that set equal to the
-  registry.
+  registry as four foreign principals, one of them a token scoped to namespaces,
+  against canary nonces. `test_every_read_only_op_is_probed_or_exempt` keeps that
+  set equal to the registry.
 - `test_read_scope_isolation.py` sends every operation under a token narrowed to
   one user; an operation it cannot build a body for fails it. It seeds and reads
   memory through Loom's store, so under the Postgres authority it checks the heads.

@@ -883,10 +883,11 @@ upgrade to v1.4.2 first with the [upgrade procedure](#upgrade-procedure), which 
    migrated schema. Stop the new build as rollback step 2 does, then start it again once the
    cause is fixed, or roll back (below).
    - **Helm**: `helm upgrade` with the new `image.tag`, `--wait` and a `--timeout` above the
-     startup budget (15 minutes), and never with `--atomic` or a deploy tool's automatic
-     rollback: like a `helm rollback`, they start old pods on that schema. The upgrade
-     scales the web Deployment back and replaces the workers Deployment with a StatefulSet
-     whose pods each get a claim: first set what
+     startup budget (15 minutes) plus `minReadySeconds` (the grace period, with
+     `postgres.connectionBudget` set), and never with `--atomic` or a deploy tool's
+     automatic rollback: like a `helm rollback`, they start old pods on that schema. The
+     upgrade scales the web Deployment back and replaces the workers Deployment with a
+     StatefulSet whose pods each get a claim: first set what
      [the chart's workers StatefulSet](#the-charts-workers-statefulset) asks for. Then
      resume the analytics export:
      `kubectl -n loom patch cronjob loom-analytics-export -p '{"spec":{"suspend":false}}'`.

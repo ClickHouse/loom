@@ -377,7 +377,9 @@ than `namespace`:
   (`code.*`) carry a user for attribution only and are admitted; a memory read inside
   them is refused. The agent-use ops (`code.agent_use`, `code.agent_sessions`,
   `code.session_timeline` and the hook's `code.hook_events`) are refused: their rows
-  belong to a principal, not to one user. Namespace-wide rules (`policy.set`, `policy.delete`,
+  belong to a principal, not to one user. So are `code.repo.remove` and
+  `code.repo.remove_all`: retiring an index erases every user's rows in its namespace.
+  Namespace-wide rules (`policy.set`, `policy.delete`,
   `memory_schema.register` / `propose` / `approve`, `blacklist.*`) need a
   namespace-scoped token, and so does `policy.check`, which evaluates the caller's
   rules over every user's calls. The list is

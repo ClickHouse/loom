@@ -778,6 +778,35 @@ type ChangedFile struct {
 	Definitions *[]string `json:"definitions,omitempty"`
 }
 
+// CheckIn is a model used by Loom operations.
+type CheckIn struct {
+	CheckID     *string          `json:"check_id,omitempty"`
+	Name        string           `json:"name"`
+	Command     *string          `json:"command,omitempty"`
+	Result      string           `json:"result"`
+	Summary     *string          `json:"summary,omitempty"`
+	Requirement *string          `json:"requirement,omitempty"`
+	Source      *string          `json:"source,omitempty"`
+	RanAt       Optional[string] `json:"ran_at,omitempty"`
+	DurationMs  *int64           `json:"duration_ms,omitempty"`
+	Subagent    *string          `json:"subagent,omitempty"`
+}
+
+// CheckRowView is a model used by Loom operations.
+type CheckRowView struct {
+	CheckID     string  `json:"check_id"`
+	Name        string  `json:"name"`
+	Command     *string `json:"command,omitempty"`
+	Result      string  `json:"result"`
+	Summary     *string `json:"summary,omitempty"`
+	Requirement *string `json:"requirement,omitempty"`
+	Source      *string `json:"source,omitempty"`
+	Subagent    *string `json:"subagent,omitempty"`
+	RanAt       *string `json:"ran_at,omitempty"`
+	DurationMs  *int64  `json:"duration_ms,omitempty"`
+	Actor       *string `json:"actor,omitempty"`
+}
+
 // CheckStateOut is a model used by Loom operations.
 type CheckStateOut struct {
 	Repo          string  `json:"repo"`
@@ -792,6 +821,16 @@ type CheckStateOut struct {
 	Error         *string `json:"error,omitempty"`
 	DocumentsOff  *bool   `json:"documents_off,omitempty"`
 	Note          *string `json:"note,omitempty"`
+}
+
+// CheckSummaryView is a model used by Loom operations.
+type CheckSummaryView struct {
+	Name         string             `json:"name"`
+	Latest       string             `json:"latest"`
+	Streak       int64              `json:"streak"`
+	Failures     Optional[int64]    `json:"failures,omitempty"`
+	LastRanAt    Optional[string]   `json:"last_ran_at,omitempty"`
+	Requirements Optional[[]string] `json:"requirements,omitempty"`
 }
 
 // CheckTextAnchor is a model used by Loom operations.
@@ -2717,6 +2756,26 @@ type CodeRepoRemoteBranchesOutput struct {
 	Query         *string              `json:"query,omitempty"`
 }
 
+// CodeRepoRemoveAllInput is the request to code.repo.remove_all.
+type CodeRepoRemoveAllInput struct {
+	Org        string   `json:"org"`
+	Namespace  string   `json:"namespace"`
+	Confirm    *string  `json:"confirm,omitempty"`
+	Namespaces []string `json:"namespaces"`
+}
+
+// CodeRepoRemoveAllOutput is the response from code.repo.remove_all.
+type CodeRepoRemoveAllOutput struct {
+	IgnoredArgs *[]string                    `json:"ignored_args,omitempty"`
+	DidYouMean  *map[string]string           `json:"did_you_mean,omitempty"`
+	Mirrored    *bool                        `json:"mirrored,omitempty"`
+	Degraded    *[]string                    `json:"degraded,omitempty"`
+	Org         string                       `json:"org"`
+	Repo        string                       `json:"repo"`
+	Removed     *[]ModelCodeRepoRemoveOutput `json:"removed,omitempty"`
+	Refused     *[]CodeRepoRemoveRefused     `json:"refused,omitempty"`
+}
+
 // CodeRepoRemoveInput is the request to code.repo.remove.
 type CodeRepoRemoveInput struct {
 	Org       string  `json:"org"`
@@ -2740,6 +2799,15 @@ type CodeRepoRemoveOutput struct {
 	ErasureID            *string            `json:"erasure_id,omitempty"`
 	MirrorRemoved        *bool              `json:"mirror_removed,omitempty"`
 	SourcesDeactivated   *[]string          `json:"sources_deactivated,omitempty"`
+}
+
+// CodeRepoRemoveRefused is a model used by Loom operations.
+type CodeRepoRemoveRefused struct {
+	Namespace string `json:"namespace"`
+	Branch    string `json:"branch"`
+	Code      string `json:"code"`
+	Message   string `json:"message"`
+	Retired   *bool  `json:"retired,omitempty"`
 }
 
 // CodeRepoSetAccessInput is the request to code.repo.set_access.
@@ -2887,6 +2955,7 @@ type CodeReposOutput struct {
 	Mirrored    *bool              `json:"mirrored,omitempty"`
 	Degraded    *[]string          `json:"degraded,omitempty"`
 	Repos       []CodeRepoSummary  `json:"repos"`
+	SelfService *bool              `json:"self_service,omitempty"`
 }
 
 // CodeReviewBriefInput is the request to code.review_brief.
@@ -13622,6 +13691,20 @@ type MineEntry struct {
 	InSessions    Optional[bool]   `json:"in_sessions,omitempty"`
 }
 
+// ModelCodeRepoRemoveOutput is a model used by Loom operations.
+type ModelCodeRepoRemoveOutput struct {
+	Org                  string    `json:"org"`
+	Namespace            string    `json:"namespace"`
+	Repo                 string    `json:"repo"`
+	Branch               string    `json:"branch"`
+	RegistryDeactivated  bool      `json:"registry_deactivated"`
+	DirectoryDeactivated bool      `json:"directory_deactivated"`
+	PurgedTables         int64     `json:"purged_tables"`
+	ErasureID            *string   `json:"erasure_id,omitempty"`
+	MirrorRemoved        *bool     `json:"mirror_removed,omitempty"`
+	SourcesDeactivated   *[]string `json:"sources_deactivated,omitempty"`
+}
+
 // ModelMemoryGetOutput is a model used by Loom operations.
 type ModelMemoryGetOutput struct {
 	Verdict             Optional[string]   `json:"verdict,omitempty"`
@@ -16697,6 +16780,7 @@ type RunCompleteInput struct {
 	Reflection        Optional[RunReflection]     `json:"reflection,omitempty"`
 	Retain            *string                     `json:"retain,omitempty"`
 	Summary           Optional[RunSummary]        `json:"summary,omitempty"`
+	Checks            *[]CheckIn                  `json:"checks,omitempty"`
 }
 
 // RunCompleteOutput is the response from run.complete.
@@ -16721,6 +16805,7 @@ type RunCompleteOutput struct {
 	Retained              *int64             `json:"retained,omitempty"`
 	Demoted               *int64             `json:"demoted,omitempty"`
 	Expiring              *int64             `json:"expiring,omitempty"`
+	ChecksRecorded        *int64             `json:"checks_recorded,omitempty"`
 }
 
 // RunGetInput is the request to run.get.
@@ -16752,6 +16837,8 @@ type RunGetOutput struct {
 	Decisions       *[]DecisionRow         `json:"decisions,omitempty"`
 	State           Optional[RunStateView] `json:"state,omitempty"`
 	Own             *bool                  `json:"own,omitempty"`
+	Checks          *[]CheckSummaryView    `json:"checks,omitempty"`
+	CheckRuns       *[]CheckRowView        `json:"check_runs,omitempty"`
 }
 
 // RunGradeInput is the request to run.grade.
@@ -16834,18 +16921,20 @@ type RunProgressInput struct {
 	HeadSHA    Optional[string] `json:"head_sha,omitempty"`
 	BaseCommit Optional[string] `json:"base_commit,omitempty"`
 	TaskID     Optional[string] `json:"task_id,omitempty"`
+	Checks     *[]CheckIn       `json:"checks,omitempty"`
 }
 
 // RunProgressOutput is the response from run.progress.
 type RunProgressOutput struct {
-	IgnoredArgs   *[]string          `json:"ignored_args,omitempty"`
-	DidYouMean    *map[string]string `json:"did_you_mean,omitempty"`
-	Mirrored      *bool              `json:"mirrored,omitempty"`
-	Degraded      *[]string          `json:"degraded,omitempty"`
-	RunID         string             `json:"run_id"`
-	StateRecorded *bool              `json:"state_recorded,omitempty"`
-	LiveSignalAt  *string            `json:"live_signal_at,omitempty"`
-	Skipped       *[]string          `json:"skipped,omitempty"`
+	IgnoredArgs    *[]string          `json:"ignored_args,omitempty"`
+	DidYouMean     *map[string]string `json:"did_you_mean,omitempty"`
+	Mirrored       *bool              `json:"mirrored,omitempty"`
+	Degraded       *[]string          `json:"degraded,omitempty"`
+	RunID          string             `json:"run_id"`
+	StateRecorded  *bool              `json:"state_recorded,omitempty"`
+	ChecksRecorded *int64             `json:"checks_recorded,omitempty"`
+	LiveSignalAt   *string            `json:"live_signal_at,omitempty"`
+	Skipped        *[]string          `json:"skipped,omitempty"`
 }
 
 // RunReflection is a model used by Loom operations.

@@ -174,10 +174,12 @@ async def build_authorize_url(
     code_challenge: str,
     offline: bool,
     provider: Provider | None = None,
+    prompt: str = "",
 ) -> str:
     """The IdP authorize URL loom redirects the browser to (auth-code flow).
     `offline` asks for an IdP refresh token, for a sign-in whose Loom session
-    refreshes. With a group named (`Provider.group`) it asks for `groups` too,
+    refreshes; `prompt`, when set, is sent as OIDC's `prompt` parameter. With a group
+    named (`Provider.group`) it asks for `groups` too,
     which a provider may need before it puts the claim in the ID token. Some IdPs
     reject a scope they don't list, so each only where the discovery document
     advertises it."""
@@ -199,6 +201,8 @@ async def build_authorize_url(
         "code_challenge": code_challenge,
         "code_challenge_method": "S256",
     }
+    if prompt:
+        params["prompt"] = prompt
     return f"{doc['authorization_endpoint']}?{urlencode(params)}"
 
 
@@ -453,8 +457,28 @@ def verified_email(claims: dict[str, Any]) -> str:
     return ""
 
 
+def personal_mode_refusal() -> str:
+    """Why `oidc_jit_org_mode=personal` cannot run here ('' when it can, or is off): its
+    index lives in the router's directory beside the org registry, and it lands platform
+    sign-ins, which need the identity provider."""
+    if settings.oidc_jit_org_mode != "personal":
+        return ""
+    needs = {
+        "LOOM_CELL": bool(settings.cell),
+        "LOOM_CELL_ROUTER_URL": bool(settings.cell_router_url),
+        "LOOM_ORG_REGISTRY_REQUIRED": settings.org_registry_required,
+        "LOOM_OAUTH_LOGIN_PROVIDER=oidc": settings.oauth_login_provider == "oidc",
+    }
+    if missing := [name for name, held in needs.items() if not held]:
+        return f"oidc_jit_org_mode=personal requires {', '.join(missing)}"
+    return ""
+
+
 def validate_config() -> None:
-    """Fail fast at boot when provider=oidc but the IdP config is incomplete."""
+    """Fail fast at boot when provider=oidc but the IdP config is incomplete, or when
+    `oidc_jit_org_mode=personal` lacks what it needs."""
+    if refusal := personal_mode_refusal():
+        raise RuntimeError(refusal)
     if settings.oauth_login_provider != "oidc":
         return
     missing = [
@@ -473,6 +497,7 @@ def validate_config() -> None:
     ]
     if missing:
         raise RuntimeError(f"oauth_login_provider='oidc' requires {', '.join(missing)}")
-    # JIT provisioning needs a target org to create accounts in.
-    if settings.oidc_jit_provision and not settings.oidc_jit_org:
+    # JIT provisioning under `fixed` needs a target org to create accounts in.
+    fixed = settings.oidc_jit_org_mode == "fixed"
+    if settings.oidc_jit_provision and not settings.oidc_jit_org and fixed:
         raise RuntimeError("oidc_jit_provision=true requires LOOM_OIDC_JIT_ORG")

@@ -1099,14 +1099,30 @@ export interface VectorSearchStatus {
   state: string;
   /** Whether a search that sets only its query uses the index now. */
   serving: boolean;
+  /** The word for why such a search does not use the index (`building`, `merging`,
+   *  `page_size`, `filtered`, `unverified`, `erasure`, `fleet_upgrading`,
+   *  `recall_check_failed`, `cache_too_small`, `disabled`); "" when it does. The control
+   *  shows `detail`, the sentence for it. */
+  reason?: string;
   /** One sentence on why such a search does not use the index; "" when it does. */
   detail?: string;
+  /** The embedding model and the vector width, in dimensions, the build is of, or would be. */
+  embedding_model?: string;
+  embedding_dim?: number;
   /** The namespace's live chunks, and the rows the index holds. */
   chunks_live: number;
   chunks_indexed?: number;
+  /** The share, 0 to 1, of the index's rows whose chunk is no longer live. */
+  dead_share?: number;
+  /** The parts the index is stored in. */
+  parts?: number;
   /** recall@10 of the index against the exact scan on 30 of the namespace's own chunks;
    *  null before a build checked it. */
   checked_recall?: number | null;
+  /** When the build was first ready; null before that. */
+  built_at?: string | null;
+  /** When the index build last verified the index; null unless the state is `ready`. */
+  verified_at?: string | null;
   /** The index's bytes on disk, and the bytes of its graphs in ClickHouse's memory. */
   index_bytes?: number;
   memory_bytes?: number;

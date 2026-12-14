@@ -16,9 +16,13 @@ from datetime import datetime
 from types import MappingProxyType
 from typing import Any
 
-from server.auth import aliases, authz
+from server.auth import aliases, authz, fail_closed
 from server.auth.single_user import single_user_person
-from server.core.errors import AuthInsufficientError, PreconditionFailedError
+from server.core.errors import (
+    AuthInsufficientError,
+    BackendUnavailableError,
+    PreconditionFailedError,
+)
 from server.knowledge.api.models_knowledge import KnowledgeUpdateMetadataInput
 from server.knowledge.app import document_rules
 from server.knowledge.domain import mark_notes
@@ -50,7 +54,8 @@ async def protection_fields(
     for an agent or a call not over HTTP; 409 `mirrored_from_repository` for protecting a
     repository's document; 422 `signed_out` or 503 `rollout_incomplete` where protection
     would not hold yet; 403 `protection_owner` for a removal by neither its setter nor an
-    admin of the namespace."""
+    admin of the namespace, or 503 `BACKEND_UNAVAILABLE` when a check cannot be read and
+    none allows it."""
     if input.protected is None:
         return {}
     document_rules.require_person("protection", actor=actor)
@@ -75,12 +80,21 @@ async def protection_fields(
 
 async def _require_remover(doc: DocumentRow, actor: str) -> None:
     """403 `protection_owner` unless `actor` set the protection on `doc` or administers
-    its namespace."""
-    setter = trust.subject_of(doc.protected_by)
-    if setter and trust.subject_of(actor) in await aliases.subject_aliases(doc.org, setter):
+    its namespace; 503 when a check cannot be read and none allows it."""
+    setter, setter_unread = trust.subject_of(doc.protected_by), False
+    if setter:
+        fail_closed.reset()
+        if trust.subject_of(actor) in await aliases.subject_aliases(doc.org, setter):
+            return
+        setter_unread = fail_closed.unreadable()  # the setter's other spellings
+    if single_user_person():
         return
-    if single_user_person() or await authz.row_reach(doc.org, doc.namespace, Role.ADMIN):
+    admin = await authz.row_reach(doc.org, doc.namespace, Role.ADMIN)
+    if admin:
         return
+    if admin is None or setter_unread:  # unread: the outage's answer, not the person's
+        what = f"administer {doc.namespace}" if admin is None else "set this protection"
+        raise BackendUnavailableError(f"whether you {what} could not be verified; retry shortly")
     raise AuthInsufficientError(
         mark_notes.refusal_text(
             "protection_owner", person=mark_notes.actor_label(doc.protected_by), ns=doc.namespace
