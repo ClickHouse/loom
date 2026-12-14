@@ -26,10 +26,15 @@ _INJECTED_TAG_RE = re.compile(
     rf"<({_INJECTED_TAG_NAMES})\b[^>]*>[\s\S]*?</\1>",
     re.IGNORECASE,
 )
+# The blocks the plugin strips before it reads a switch: all of them but the skill's command
+# echo (`command-*`), which the plugin's `isSwitchRow` reads.
+_PROMPT_BLOCK_NAMES = "|".join(
+    name for name in _INJECTED_TAG_NAMES.split("|") if not name.startswith("command-")
+)
 # One such block at the start of a text, and the space after it. A block ends at the first
 # closing tag of its name, even one inside its own content.
-_INJECTED_LEAD_RE = re.compile(rf"<({_INJECTED_TAG_NAMES})\b[^>]*>[\s\S]*?</\1>\s*", re.IGNORECASE)
-_INJECTED_CLOSE_RE = re.compile(rf"</(?:{_INJECTED_TAG_NAMES})\s*>", re.IGNORECASE)
+_INJECTED_LEAD_RE = re.compile(rf"<({_PROMPT_BLOCK_NAMES})\b[^>]*>[\s\S]*?</\1>\s*", re.IGNORECASE)
+_INJECTED_CLOSE_RE = re.compile(rf"</(?:{_PROMPT_BLOCK_NAMES})\s*>", re.IGNORECASE)
 
 
 def _strip_injected_tags(text: str) -> str:

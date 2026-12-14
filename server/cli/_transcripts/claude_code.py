@@ -30,17 +30,15 @@ _CLIENT_TEXT_RE = re.compile(
 )
 
 
-def _client_row_left_out(text: str, switch_text: str) -> bool:
+def _client_row_left_out(text: str, switch: str) -> bool:
     """A row the client wrote (`isMeta`) that the person did not say: one that opens with a
     tag, known or not, or with hook feedback, as the plugin's `transcriptTurns` drops it, or
     with what older builds wrote with no tag (the local-command caveat, and the call and
     result rows of the read of an @-mentioned file, which hold the file's text); or one whose
-    text blocks (`switch_text`) read as a `loom:` switch, which the plugin's `keptObjs`
+    text blocks (`switch`) read as a `loom:` switch, which the plugin's `keptObjs`
     drops and never lets set a switch."""
     return (
-        text.startswith("<")
-        or bool(_CLIENT_TEXT_RE.match(text))
-        or switch_word(switch_text) is not None
+        text.startswith("<") or bool(_CLIENT_TEXT_RE.match(text)) or switch_word(switch) is not None
     )
 
 
