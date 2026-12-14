@@ -82,11 +82,10 @@ def current(row: Any, now: datetime) -> bool:
 def read_fields(row: Any, now: datetime) -> dict[str, Any]:
     """What a read of `row` serves about its recheck time: the two columns and whether
     the time has passed on a current row (`recheck_due`)."""
-    recheck_at = _field(row, "recheck_at")
+    columns = held(row)
     return {
-        "recheck_at": recheck_at,
-        "recheck_after_seconds": int(_field(row, "recheck_after_seconds") or 0),
-        "recheck_due": state(recheck_at, now) == "due" and current(row, now),
+        **columns,
+        "recheck_due": state(columns["recheck_at"], now) == "due" and current(row, now),
     }
 
 

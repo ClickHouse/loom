@@ -287,6 +287,41 @@ async def test_a_repeat_of_a_retired_stored_value_leaves_it(monkeypatch, status)
     assert plan.memory_rows == []
 
 
+@pytest.mark.parametrize("status", ["superseded", "rejected", "proposed", "conflicted"])
+async def test_a_replayed_repeat_of_a_row_not_served_active_leaves_its_recheck_time(
+    monkeypatch, status
+) -> None:
+    # Only an active row's restatement confirms it; a replay of another row's bytes after
+    # an entry the conflict check kept out changes neither its status nor its time.
+    from server.memory.app.bulk_rows import StepOutcome
+
+    value = "Alice lives in Berlin"
+    due = (NOW - timedelta(days=1)).replace(tzinfo=None)
+    stored = _stored(value, status=status, recheck_at=due, recheck_after_seconds=7 * 86_400)
+    other = {"memory_key": "k", "value": "Alice lives in Paris"}
+    merge = {0: ConflictResult(verdict="merge", peers=[], existing_memory_id="X")}
+    again = {"memory_key": "k", "value": value}
+    state, plan = await _settled(monkeypatch, stored, merge, other, again)
+    assert [s.outcome for s in state.steps] == [StepOutcome.KEPT_OUT, StepOutcome.UNCHANGED]
+    assert plan.memory_rows == []
+
+
+async def test_a_replayed_repeat_of_an_active_row_confirms_its_recheck_time(monkeypatch) -> None:
+    from server.memory.app.bulk_rows import StepOutcome
+
+    value = "Alice lives in Berlin"
+    due = (NOW - timedelta(days=1)).replace(tzinfo=None)
+    stored = _stored(value, recheck_at=due, recheck_after_seconds=7 * 86_400)
+    other = {"memory_key": "k", "value": "Alice lives in Paris"}
+    merge = {0: ConflictResult(verdict="merge", peers=[], existing_memory_id="X")}
+    state, plan = await _settled(
+        monkeypatch, stored, merge, other, {"memory_key": "k", "value": value}
+    )
+    assert state.steps[0].outcome == StepOutcome.KEPT_OUT
+    (row,) = plan.memory_rows
+    assert row["status"] == "active" and row["recheck_at"] > due
+
+
 @pytest.mark.parametrize(
     ("label", "asked", "column", "want"),
     [
