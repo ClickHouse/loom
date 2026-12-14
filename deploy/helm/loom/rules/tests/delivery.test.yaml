@@ -180,7 +180,7 @@ tests:
               job: loom/loom.loom
             exp_annotations:
               summary: An unconfirmed marker is older than 60 seconds
-              description: "A replica has not shown a published row for a minute; searches in its namespace wait for it, then answer 503 PROJECTION_BEHIND."
+              description: "A replica has not shown a published row for a minute; searches in its namespace wait for it, then answer 503 PROJECTION_BEHIND, or read sequentially on SharedMergeTree."
               runbook_url: https://loom.clickhouse.com/docs/operations/alerts#loomunconfirmedmarkersold
   - name: the oldest unconfirmed marker 59 s old
     interval: 1m

@@ -61,7 +61,7 @@ groups:
           job: __JOB__
         annotations:
           summary: "An unconfirmed marker is older than 60 seconds"
-          description: "A replica has not shown a published row for a minute; searches in its namespace wait for it, then answer 503 PROJECTION_BEHIND."
+          description: "A replica has not shown a published row for a minute; searches in its namespace wait for it, then answer 503 PROJECTION_BEHIND, or read sequentially on SharedMergeTree."
           runbook_url: __RUNBOOK_URL__#loomunconfirmedmarkersold
       # Fires only while the release exports its own telemetry and also exported it a
       # startup probe's budget ago: a booting release has read nothing yet, and a release

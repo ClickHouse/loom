@@ -599,7 +599,7 @@ Postgres to the promoted node's last replayed commit:
 
 1. On the promoted node, before anything restarts it, read the time of the last commit it
    replayed, `SELECT pg_last_xact_replay_timestamp()`: that is the restore point. If it
-   reads NULL, use the time of the last backup, which only runs more again.
+   reads NULL, use the time of the last backup: an earlier point only runs more again.
 2. Stop every server and worker of the deployment. `loom reconcile` refuses while a worker
    reported a pass within two workers-lease terms, and the stop also stops the publication
    lanes, which would otherwise keep publishing revisions whose erasure the failover lost.
