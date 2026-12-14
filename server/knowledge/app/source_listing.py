@@ -275,6 +275,7 @@ async def finish(
 
 
 async def _materialize(plan: ReadPlan, items: list[Admitted], input: KnowledgeListInput) -> Listing:
+    # served: hidden_text.served
     out = []
     for item in items:
         fresh = await renew(plan, [item])
@@ -320,6 +321,7 @@ def _public(row: dict[str, Any], item: Admitted) -> DocumentListRow:
         "blob_content_type": row.get("blob_content_type") or "",
         "original_filename": row.get("original_filename") or "",
         "content_preview": row.get("content_preview") or "",
+        "hidden_json": row.get("hidden_json") or "",  # `list_entries` cuts the preview
         "source_link": row.get("source_link") or "",
         "source_modified_at": row.get("source_modified_at") or "",
         "version": int(item.document["version"]),

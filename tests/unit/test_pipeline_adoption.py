@@ -219,10 +219,12 @@ class _World:
         extra_tags: Sequence[str] = (CODING, "repo:r1"),
         extraction_instructions: str = "",
         propose: bool = False,
+        source_class: str | None = None,
     ) -> WorkflowState:
         """Run the verifier step and the write over `facts` as `actor`."""
         state = WorkflowState(
             propose=propose,
+            source_class=source_class,
             org="o",
             namespace="n",
             agent="a",
@@ -462,6 +464,17 @@ async def test_a_capture_held_for_review_adopts_nothing(monkeypatch: pytest.Monk
     state = await world.capture(ACCEPT, session_id="s1", propose=True)
     assert world.revisions == [] and state.adopted == 0 and world.review_reads == 0
     assert world.written_keys() == [ACCEPT["key"]]
+
+
+async def test_an_imported_decision_adopts_nothing(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Fails when a decision from an imported window (`source_class` `imported`) revises
+    the stored idea: the new version would keep the idea's `extracted` class and tags,
+    so text from the imported turns would be stored as the writer's own, without the
+    import's tags. The decision is written as a new fact that carries `imported`."""
+    world = _World(monkeypatch, _answer(1, decides=[(0, 0)]))
+    state = await world.capture(ACCEPT, session_id="s1", source_class="imported")
+    assert world.revisions == [] and state.adopted == 0 and world.review_reads == 0
+    assert [(e.memory_key, e.source_class) for e in world.written] == [(ACCEPT["key"], "imported")]
 
 
 async def test_the_review_rule_is_not_read_for_a_persons_capture(

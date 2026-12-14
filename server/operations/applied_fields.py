@@ -20,13 +20,19 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
     },
     "knowledge.source.add": {"repo": ""},
     "knowledge.source.update": {"repo": ""},
-    # A guarded write answers `outcome`; a guarded bulk add answers `outcomes`.
-    "knowledge.add": {"expected_revision": "outcome"},
-    "knowledge.bulk_add": {"entries[].expected_revision": "outcomes"},
+    # A guarded write answers `outcome`; a guarded bulk add answers `outcomes`. A bulk add
+    # that reads `derived_from` answers `sources_linked`.
+    "knowledge.add": {"derived_from": "", "expected_revision": "outcome"},
+    "knowledge.bulk_add": {
+        "entries[].derived_from": "sources_linked",
+        "entries[].expected_revision": "outcomes",
+    },
     "knowledge.delete": {"expected_revision": "outcome"},
     # Reads, whose fields `ignored_args` alone tells: a missing document answers
-    # `line_count` null whether or not `lines` was applied.
-    "knowledge.get": {"lines": ""},
+    # `line_count` null whether or not `lines` was applied, and a document without
+    # hidden passages answers alike with or without `include_hidden`.
+    "knowledge.get": {"include_hidden": "", "lines": ""},
+    "knowledge.grep": {"include_hidden": ""},
     "knowledge.list": {
         "delimiter": "",
         "mine": "",
@@ -34,13 +40,18 @@ APPLIED_FIELDS: dict[str, dict[str, str]] = {
         "repo": "",
         "stale": "",
     },
+    "knowledge.outline": {"include_hidden": ""},
+    "knowledge.search": {"include_hidden": ""},
+    "knowledge.synthesize": {"include_hidden": ""},
     # A server that confirms answers `confirm_results`.
     "knowledge.update_metadata": {
         "auto_anchors": "",
         "confirm": "confirm_results",
         "expected_revision": "outcome",
     },
-    "knowledge.upsert": {"expected_revision": "outcome"},
+    "knowledge.upsert": {"derived_from": "", "expected_revision": "outcome"},
     # The documents part, whose fields are absent when empty: `ignored_args` alone tells.
     "memory.for_file": {"include_documents": ""},
+    # The answer echoes no class: `ignored_args` alone tells.
+    "memory.set_from_messages": {"source_class": ""},
 }

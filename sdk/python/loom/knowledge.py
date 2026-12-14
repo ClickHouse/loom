@@ -15,7 +15,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal
 
 from loom.errors import LoomError
-from loom.ops import CodeLink, PartOut, TextOwner, UseGuidance
+from loom.ops import CodeLink, DerivedFromOut, PartOut, TextOwner, UseGuidance
 
 if TYPE_CHECKING:
     from loom.agent import Agent
@@ -59,6 +59,12 @@ class SearchHit:
     text_owner: TextOwner | None = None
     # What to do before relying on the hit; None when the server sent no guidance.
     use_guidance: UseGuidance | None = None
+    # Why the original file hid the chunk's text: `hidden_slide` or `hidden_sheet` on any
+    # hit, any other reason only with include_hidden; '' for none.
+    hidden: str = ""
+    # The documents this page was built from that changed since (`revised`, `deleted`,
+    # `gone`, or `returned` to the text used), each as its reader may know of it.
+    derived_from_changes: list[DerivedFromOut] = field(default_factory=list)
 
 
 @dataclass(frozen=True)
@@ -113,6 +119,8 @@ def _hit(payload: dict[str, Any]) -> SearchHit:
         stale_note=str(payload.get("stale_note") or ""),
         text_owner=payload.get("text_owner") or None,
         use_guidance=payload.get("use_guidance") or None,
+        hidden=str(payload.get("hidden") or ""),
+        derived_from_changes=list(payload.get("derived_from_changes") or []),
     )
 
 
@@ -136,6 +144,12 @@ def _guard(expected_revision: int | None) -> dict[str, int]:
     """The `expected_revision` of a write, sent only when given, so an unguarded write
     carries no field a server a release behind would name in `ignored_args`."""
     return {} if expected_revision is None else {"expected_revision": expected_revision}
+
+
+def _sources(derived_from: list[dict[str, Any]] | None) -> dict[str, Any]:
+    """The `derived_from` of a write, sent only when given: omitted keeps the stored
+    list, `[]` ends every link."""
+    return {} if derived_from is None else {"derived_from": list(derived_from)}
 
 
 def _date_range(since: datetime | str | None, until: datetime | str | None) -> dict[str, str]:
@@ -178,11 +192,15 @@ class KnowledgeClient:
         source_link: str | None = None,
         source_modified_at: str | None = None,
         expected_revision: int | None = None,
+        derived_from: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """Add a document. `description` is stored with the title in each chunk's
         context; `source_link` is an https link to where it came from;
         `source_modified_at` is when its source last changed, ISO 8601 with an offset.
         `expected_revision=0` stores only when no document is live at `source_uri`.
+        `derived_from` names the documents it was built from, each
+        `{"source_uri", "revision"}` (and `"namespace"` for another namespace's), as
+        `upsert` takes it.
 
         The answer's `outcome` says what the call did: `published`, or with
         `expected_revision`, `unchanged` (the live document already holds this write)
@@ -202,6 +220,7 @@ class KnowledgeClient:
         payload.update(_description(description))
         payload.update(_source_fields(source_link, source_modified_at))
         payload.update(_guard(expected_revision))
+        payload.update(_sources(derived_from))
         return await self._agent.transport.post("/v1/knowledge.add", payload)
 
     async def dedup_list(
@@ -254,12 +273,21 @@ class KnowledgeClient:
         source_link: str | None = None,
         source_modified_at: str | None = None,
         expected_revision: int | None = None,
+        derived_from: list[dict[str, Any]] | None = None,
     ) -> dict[str, Any]:
         """Insert (or replace) content for a source_uri. Prior chunks are
         soft-superseded; search returns the latest content by default. The title,
         description, tags, metadata, `source_link` and `source_modified_at` are replaced
         whole: an upsert that omits the description, the link or the date stores a
         document with none.
+
+        `derived_from` names the documents this text was built from, each
+        `{"source_uri", "revision"}` (and `"namespace"` for another namespace's): the
+        page is marked when one of them changes or is deleted. Omitted keeps the stored
+        list; `[]` ends every link. Sent with the text the document already holds, it
+        still applies: naming a source's live revision clears its mark. Without
+        `expected_revision`, such a rebuild that another write overtook fails with 409;
+        send it again.
 
         `expected_revision` stores only over that live revision: the `revision` your
         `get` returned (0 creates only), sent with the `title`, `description`, `tags`
@@ -280,6 +308,7 @@ class KnowledgeClient:
         payload.update(_description(description))
         payload.update(_source_fields(source_link, source_modified_at))
         payload.update(_guard(expected_revision))
+        payload.update(_sources(derived_from))
         return await self._agent.transport.post("/v1/knowledge.upsert", payload)
 
     async def bulk_delete(
@@ -307,18 +336,23 @@ class KnowledgeClient:
     ) -> dict[str, Any]:
         """Batched ingestion. Each entry is a dict with at least
         `content` and `source_uri`. Optional: `title`, `tags`, `metadata`,
-        `source_link`, `source_modified_at`.
+        `source_link`, `source_modified_at`, `expected_revision`, `derived_from`.
         `replace=True` reloads a corpus: each entry replaces the document at its
         `source_uri`, and one its live document already matches is skipped.
         `source_class` declares content that is not the writer's own (`derived`,
         `external` or `imported`). An entry's `expected_revision` stores it only over
-        that live revision, as `upsert`'s does.
+        that live revision, and its `derived_from` names the documents it was built
+        from, as `upsert` takes each.
         Returns {"written": [{source_uri, doc_id, chunks_created}, ...],
-        "unchanged": [source_uri, ...], "outcomes": [...]}: one outcome per entry, in
-        input order (`published`, `unchanged`, `conflict` or `refused`). A result whose
-        `ignored_args` names `replace` came from a server that added the entries without
-        replacing. Raises `OlderReplicaError` when an entry sent `expected_revision` and
-        the answer has no `outcomes`: the server dropped the guard."""
+        "unchanged": [source_uri, ...], "outcomes": [...], "sources_linked": N}: one
+        outcome per entry, in input order (`published`, `unchanged`, `conflict` or
+        `refused`), and how many documents the `derived_from` lists of the entries
+        written or rebuilt name. A result whose `ignored_args` names `replace` came from
+        a server that added the entries without replacing. Raises `OlderReplicaError`
+        when an entry sent `expected_revision` and the answer has no `outcomes`: the
+        server dropped the guard. Raises `NotAppliedError` when an entry sent
+        `derived_from` and the answer has no `sources_linked`: the server stored the
+        entries without their sources."""
         payload = self._scope()
         payload["entries"] = entries
         if replace:
@@ -338,6 +372,7 @@ class KnowledgeClient:
         lines: tuple[int, int] | None = None,
         known_as_of: datetime | str | None = None,
         revision: int | None = None,
+        include_hidden: bool = False,
     ) -> dict[str, Any] | None:
         """Fetch a single document by source_uri. Returns None when missing.
 
@@ -351,7 +386,10 @@ class KnowledgeClient:
         published revision. With either one the whole answer is returned, never None:
         `as_recorded` says whether it is the current text or an earlier ingestion's
         `passages`, and `history_coverage` what the read covers. The server refuses the
-        two together, and either one with `include_superseded` or `lines`."""
+        two together, and either one with `include_superseded` or `lines`.
+
+        `include_hidden` also returns the passages the original file hid (a person's
+        token over HTTP only; anyone else gets a 403)."""
         payload = self._scope()
         payload["source_uri"] = source_uri
         payload["include_superseded"] = include_superseded
@@ -363,6 +401,8 @@ class KnowledgeClient:
             )
         if revision is not None:
             payload["revision"] = revision
+        if include_hidden:
+            payload["include_hidden"] = True
         result = await self._agent.transport.post("/v1/knowledge.get", payload)
         at_a_time = known_as_of is not None or revision is not None
         if not result.get("found") and not at_a_time:
@@ -637,19 +677,23 @@ class KnowledgeClient:
         context: int = 0,
         limit: int = 100,
         cursor: str | None = None,
+        include_hidden: bool = False,
     ) -> dict[str, Any]:
         """One page of the lines of this namespace's documents that hold `pattern`, a
         literal string, or an RE2 regular expression with `mode="regex"`.
 
         Returns {"lines": [...], "truncated": bool, "scanned_documents": int,
         "next_cursor": str | None}; each line is {"namespace", "source_uri", "line",
-        "text", "context_before", "context_after"}, in path order, then line order.
+        "text", "context_before", "context_after", "hidden"}, in path order, then line
+        order; `hidden` names why the original hid the passage the line lies in.
         `uri_prefix` keeps the documents whose `source_uri` starts with one of them (up
         to 8), `namespaces` greps those too (each must be readable), `ignore_case`
         matches regardless of case and `context` adds up to 3 lines around each match.
         While `truncated` is true, send `next_cursor` back as `cursor` with the same
-        pattern, mode, ignore_case, uri_prefix and namespaces: an empty page can still be
-        truncated. A server without the op answers `NotFound`."""
+        pattern, mode, ignore_case, uri_prefix, namespaces and include_hidden: an empty
+        page can still be truncated. `include_hidden` also greps the passages the
+        original file hid (a person's token over HTTP only; anyone else gets a 403). A
+        server without the op answers `NotFound`."""
         payload = self._scope()
         payload["pattern"] = pattern
         if mode != "literal":
@@ -666,6 +710,8 @@ class KnowledgeClient:
             payload["limit"] = limit
         if cursor is not None:
             payload["cursor"] = cursor
+        if include_hidden:
+            payload["include_hidden"] = True
         return await self._agent.transport.post("/v1/knowledge.grep", payload)
 
     async def delete(
@@ -722,6 +768,7 @@ class KnowledgeClient:
         cursor: str | None = None,
         match: Literal["any", "all"] = "any",
         contains: str | None = None,
+        include_hidden: bool = False,
         **extra: Any,
     ) -> builtins.list[SearchHit]:
         """`uri_prefix` scopes the search to documents whose
@@ -740,8 +787,10 @@ class KnowledgeClient:
         page with its cursor). `match="all"` keeps the chunks that hold every
         word of the query, and `contains` those whose text holds that exact
         string in any case (an error code, an id, a quoted line); with
-        `order="recent"` and `contains` the query may be empty. `**extra` rides
-        the body as-is: any field the server accepts is reachable without an
+        `order="recent"` and `contains` the query may be empty. `include_hidden`
+        also searches the text the original file hid, each such hit naming why in
+        `hidden` (a person's token over HTTP only; anyone else gets a 403). `**extra`
+        rides the body as-is: any field the server accepts is reachable without an
         SDK release; `loom.ops.KnowledgeSearchInput` names them.
 
         Returns the stored hits only: `search_page(..., order="relevance")` with
@@ -759,6 +808,7 @@ class KnowledgeClient:
             cursor=cursor,
             match=match,
             contains=contains,
+            include_hidden=include_hidden,
             **extra,
         )
         return page.hits
@@ -778,6 +828,7 @@ class KnowledgeClient:
         cursor: str | None = None,
         match: Literal["any", "all"] = "any",
         contains: str | None = None,
+        include_hidden: bool = False,
         **extra: Any,
     ) -> SearchPage:
         """One page of `search` with the cursor of the next: pass `next_cursor` back as
@@ -807,6 +858,8 @@ class KnowledgeClient:
             payload["match"] = match
         if contains is not None:
             payload["contains"] = contains
+        if include_hidden:
+            payload["include_hidden"] = True
         payload.update(extra)
         if order == "recent":
             # The one mode an order by date is served in; the server's default is hybrid.

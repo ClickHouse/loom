@@ -81,6 +81,18 @@ def _git(args: list[str], cwd: Path) -> str | None:
         return None
 
 
+def checkout_remote(project: Path, env: Mapping[str, str]) -> str:
+    """The URL the plugins' `resolveRemote` takes a checkout's `repo:<id>` from, without
+    its index cache: `LOOM_REPO_REMOTE`, the `upstream` remote, `origin`, else the first
+    remote with a URL; "" outside a repository or without a remote."""
+    if override := env.get("LOOM_REPO_REMOTE", "").strip():
+        return override
+    for name in ("upstream", "origin", *(_git(["remote"], project) or "").split()):
+        if url := _git(["config", "--get", f"remote.{name}.url"], project):
+            return url
+    return ""
+
+
 def main_root(start: Path, *, run: Callable[[list[str], Path], str | None] = _git) -> MainRoot:
     """The main checkout of a linked worktree, the top of a checkout or of a
     submodule; `start` outside any checkout (known) or where git gave no

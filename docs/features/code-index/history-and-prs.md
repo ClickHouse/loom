@@ -1185,3 +1185,4 @@ tracker-only parts as missing.
 - [Code index operations by question](operations.md)
 - [Code index architecture](../../architecture/code-index-architecture.md)
 - [Operations reference](../../reference/operations.md#code)
+- [The Loom-Run trailer](../runs.md#the-loom-run-trailer), which names the run that made a commit

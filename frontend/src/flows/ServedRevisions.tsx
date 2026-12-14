@@ -1054,7 +1054,11 @@ function Suites({
               {suites.map((suite) => (
                 <tr key={`${suite.suite}/${suite.revision}`}>
                   <th scope="row" className="font-normal">
-                    <PageLink view="admin:suites" query={{ suite: suite.suite }} namespace={namespace}>
+                    <PageLink
+                      view="admin:suites"
+                      query={{ suite: suite.suite, revision: String(suite.revision) }}
+                      namespace={namespace}
+                    >
                       {suite.suite}
                     </PageLink>
                   </th>

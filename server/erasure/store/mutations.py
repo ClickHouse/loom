@@ -332,6 +332,8 @@ LIGHTWEIGHT_PURGE_TABLES: frozenset[str] = frozenset(
         "loom.memory",
         "loom.documents",
         "loom.context_blobs",
+        "loom.document_links",
+        "loom.document_link_targets",
     }
 )
 

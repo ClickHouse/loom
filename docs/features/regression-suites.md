@@ -279,8 +279,9 @@ lists only when one of them changed. When a server a release behind did not take
 after the publish. A suite that such a server served comes without its document lists,
 and Publish is unavailable for a document change made on it. A case
 made in the page has no origin, and an edited case keeps the origin it was stored with.
-The case form lists the origin the server served the reader as text, under **Origin
-runs** and **Origin reports**. The id of a case that a published revision holds cannot
+The case form lists the origin the server served the reader under **Origin runs** and
+**Origin reports**: each origin run is a link to the Runs page and each origin report a
+link to the Review queue's Reports tab. The id of a case that a published revision holds cannot
 be changed, as
 [What a suite holds](#what-a-suite-holds) explains.
 

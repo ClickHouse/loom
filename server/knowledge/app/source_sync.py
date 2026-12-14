@@ -140,7 +140,7 @@ from server.knowledge.app import extractors, private_sync, source_retag, suite_c
 from server.knowledge.app import source_gdrive_items as gdrive_items
 from server.knowledge.app import sources as source_ops
 from server.knowledge.app.in_flight import InFlight
-from server.knowledge.domain import access_list, convert, source_fields, transcripts
+from server.knowledge.domain import access_list, convert, hidden_text, source_fields, transcripts
 from server.knowledge.domain.document_gate import SATISFIED, held_record
 from server.knowledge.domain.mcp_worker_source import HINTED_AT, worker_copied
 from server.knowledge.domain.source_exclusions import UNREADABLE as EXCLUSIONS_UNREADABLE
@@ -1619,6 +1619,7 @@ async def _fetch_and_write(
             original=fetched.original,
             extra_metadata=extra or None,
             permissions=permissions,
+            hidden=fetched.hidden,
         )
     except QuotaExceededError:  # the org reached its limit since the item was checked
         turn.quota_held += 1
@@ -1705,6 +1706,9 @@ class _Fetched:
     original: bytes = b""
     # How much of an uploaded file the extractor read (`convert.coverage_of`).
     coverage: dict[str, Any] = field(default_factory=dict)
+    # The passages an extracted file hid, and whether the extractor checked it; None for
+    # text no extraction checks.
+    hidden: hidden_text.HiddenMarks | None = None
 
 
 async def _servable(f: dict[str, Any], run: Pass) -> bool:
@@ -1751,7 +1755,15 @@ async def _fetch(token: Credential, f: dict[str, Any]) -> _Fetched:
 
     name = f"source.{fmt}" if codes_only() else str(f.get("name") or file_id)
     artifact = await extractors.extract(data, name=name, media_type=mime, declared_format=fmt)
-    return _Fetched(convert.artifact_markdown(artifact), fmt, data, convert.coverage_of(artifact))
+    rendered = convert.artifact_markdown(artifact)
+    checked = artifact.attrs.get("hidden_checked") is True
+    return _Fetched(
+        rendered.content,
+        fmt,
+        data,
+        convert.coverage_of(artifact),
+        hidden_text.HiddenMarks(rendered.spans, checked),
+    )
 
 
 def counted(turn: TurnResult, written: bool) -> str:
@@ -1768,6 +1780,7 @@ def counted(turn: TurnResult, written: bool) -> str:
 async def _free(src: KnowledgeSource, uri: str) -> bool:
     """Whether the live document at `uri`, if any, is this source's: a document
     another writer or another source holds is never overwritten or retired."""
+    # not served: whose the address is
     namespace, _ = home(src)
     doc = await documents.get_one(src.org, namespace, uri, include_superseded=False)
     return doc is None or ours(src, doc)
@@ -1877,6 +1890,7 @@ async def write_document(
     original: bytes = b"",
     extra_metadata: dict[str, Any] | None = None,
     permissions: access_list.AccessList = access_list.UNREAD,
+    hidden: hidden_text.HiddenMarks | None = None,
 ) -> bool:
     """Write one item (`f`: its `id`, `name`, `modifiedTime` and, with an original,
     its `mimeType`) at `uri` in the source's home (`domain.home`) with
@@ -1889,8 +1903,9 @@ async def write_document(
     and source date when a write would store them (`source_fields`); an item whose link
     or revision is not one is written without. False, writing nothing, when another
     writer took the address, or the source's exclusion list came to name it, while the
-    item was fetched: the check before the fetch is seconds old by now.
-    ExclusionsUnreadable as `_may_write`."""
+    item was fetched: the check before the fetch is seconds old by now. `hidden`: the
+    passages an extracted file hid, stored with the text; its description is taken from
+    the text without them. ExclusionsUnreadable as `_may_write`."""
     namespace, tag = home(src)
     if owner_only(src):
         permissions = access_list.AccessList(owner=src.owner_subject)
@@ -1918,7 +1933,9 @@ async def write_document(
         source_uri=uri,
         content=content,
         title=str(f.get("name") or ""),
-        description=convert.description_of(content),
+        description=convert.description_of(
+            hidden_text.without_hidden(content, hidden.spans)[0] if hidden else content
+        ),
         tags=tags,
         metadata=metadata,
         source_link=source_fields.stored_link(str(f.get("webViewLink") or "")),
@@ -1939,6 +1956,7 @@ async def write_document(
             ),
             duplicate_hints=False,  # no caller reads a sync write's answer
             review_route="internal:source-sync",
+            hidden=hidden,
         )
     return True
 

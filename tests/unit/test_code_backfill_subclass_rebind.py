@@ -23,7 +23,9 @@ from tests.unit.clickhouse_local import CLICKHOUSE, KeptCH, ddl
 CLASSES = [
     ("lookups.py", "Transform", "Func"),
     ("lookups.py", "Lower", "Transform"),  # a subclass in the rewritten class's own file
+    ("functions/upper.py", "Upper", "Lower"),  # below it, in another file
     ("functions/math.py", "Round", "Transform"),
+    ("functions/math.py", "Half", "Round"),  # beside its base, whose base is the rewritten class
     ("functions/sub.py", "Floor", "Round"),
     ("functions/sub.py", "Window", "Frame"),
     ("functions/stub.pyi", "Trunc", "Floor"),  # a stub parses as Python; three levels down
@@ -40,6 +42,7 @@ PATHS = [
     "functions/stats.py",
     "functions/stub.pyi",
     "functions/sub.py",
+    "functions/upper.py",
     "functions/window.py",
     "aggregates.py",
     "lookups.py",
@@ -104,15 +107,21 @@ class _Store:
         return [r for r in self.rows if r["edge_kind"] in edge_kinds and r["to_symbol_id"] in ids]
 
 
-def _ancestors(store: _Store, cls: str) -> list[str]:
-    """A class's own base, then the three levels a file's hierarchy read climbs."""
+def _ancestors(store: _Store, path: str, cls: str) -> list[str]:
+    """A class's own base, then the three levels a file's hierarchy read climbs: a class
+    `path` declares from its parse, another file's from its rows."""
+    parsed = {c: b for p, c, b in CLASSES if p == path}
     out = []
     for _ in range(4):
-        bases = [
-            r["to_symbol_id"]
-            for r in store.rows
-            if r["edge_kind"] == "inherits" and r["from_symbol_id"] == cls
-        ]
+        bases = (
+            [parsed[cls]]
+            if cls in parsed
+            else [
+                r["to_symbol_id"]
+                for r in store.rows
+                if r["edge_kind"] == "inherits" and r["from_symbol_id"] == cls
+            ]
+        )
         if not bases:
             break
         cls = bases[0]
@@ -145,7 +154,7 @@ def _resolver(
                 continue
             for cls, base in [(c, b) for p, c, b in CLASSES if p == path]:
                 store.write("inherits", cls, base, path)
-                if "Func" in _ancestors(store, cls)[1:]:
+                if "Func" in _ancestors(store, path, cls)[1:]:
                     store.write("calls", f"{cls}.as_sqlite", "Func.get_source_expressions", path)
             run.edges["files"] += 1
         return ""
@@ -169,17 +178,19 @@ async def test_a_subclass_resolved_before_its_base_edge_is_resolved_again(
 
     second = await code_backfill._second_edge_pass(run, PATHS, None, size=10)
 
-    for cls in ("Round", "Floor", "Trunc", "Lower", "StdDev"):
+    for cls in ("Round", "Half", "Floor", "Trunc", "Lower", "Upper", "StdDev"):
         assert store.calls_func(cls), cls
     # one more round over the pass's files below Transform and Aggregate, each read
-    # sequentially after other connections' writes, and none after it
+    # sequentially after other connections' writes, and none after it; lookups.py takes
+    # Transform's bases from its own parse, not from Transform's rows, so only the file
+    # below Lower is resolved again
     assert resolved == [
         *((p, False) for p in PATHS),
         ("functions/math.py", True),
         ("functions/stats.py", True),
         ("functions/stub.pyi", True),
         ("functions/sub.py", True),
-        ("lookups.py", True),
+        ("functions/upper.py", True),
     ]
     assert not store.calls_func("Ceil")
     assert second["files"] == len(PATHS)  # a file resolved again counts once in the pass
@@ -201,7 +212,7 @@ async def test_a_file_the_pass_failed_writes_its_bases_and_its_subclasses_follow
         "functions/math.py",
         "functions/stub.pyi",
         "functions/sub.py",
-        "lookups.py",
+        "functions/upper.py",
         "functions/window.py",  # round 2: below Window, written in round 1
     ]
     assert store.has("inherits", "Window", "Frame")
@@ -231,7 +242,7 @@ async def test_a_file_that_fails_when_resolved_again_is_counted_with_the_pass(
 
     second = await code_backfill._second_edge_pass(run, PATHS, None, size=10)
 
-    # math.py, stub.pyi, sub.py and lookups.py are below Transform
+    # math.py, stub.pyi, sub.py and upper.py are below Transform in another file
     assert (second["files"], second["errors"]) == (len(PATHS), 4)
     assert code_backfill.unwritten(second) == {"code_edges": 8}
     assert code_backfill.write_failed(second)
