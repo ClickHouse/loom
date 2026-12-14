@@ -162,8 +162,6 @@ def _print_text(
 ) -> None:
     """The text form. Standard output: the line of an abstaining answer, the hits, then
     the namespaces the search did not read. Standard error: the notes."""
-    import sys
-
     if data.get("abstain") is True:
         reason = _one_line(data.get("abstain_reason"))[:200]
         nearest = ": the hits below are the nearest memories, not matches." if results else "."
@@ -313,14 +311,14 @@ def _print_home(results: list[dict[str, Any]], args: argparse.Namespace) -> None
     read_named = False
     rows = zip(results, labels, leads, under, unshown_notes(disputes), strict=True)
     for i, (h, label, lead, claims, noted) in enumerate(rows, 1):
-        src = h.get("source", "fact")
+        src = _one_line(h.get("source", "fact"))
         src_tag = "" if src == "fact" else f"[{src}] "
-        key = h.get("memory_key", "")
-        excerpt = (h.get("content_excerpt") or "").replace("\n", " ")[:160]
+        key = _one_line(h.get("memory_key"))
+        excerpt = _one_line(h.get("content_excerpt"))[:160]
         sim = h.get("similarity", 0.0)
         print(f"  {i:2d}. {src_tag}{key}  (sim={sim:.3f})")
         # The label opens the excerpt's line, so the cut at 160 characters never drops it.
-        lines = [f"{served_label.lead(label)}{lead + ' ' if lead else ''}{excerpt}"]
+        lines = [f"{served_label.lead(label)}{_one_line(lead) + ' ' if lead else ''}{excerpt}"]
         for claim in claims:
             lines.append(_one_line(dispute_item_line(claim, body_chars=160, read=not read_named)))
             read_named = True

@@ -189,7 +189,12 @@ def test_namespace_scope_is_sent_and_the_hits_print_under_their_namespace(
     hits or without its namespace and writer, when a home search with no hit returns
     before the taken-up hits print, or when a stored control character reaches the
     terminal."""
-    home = {"memory_key": "mine", "content_excerpt": "my note", "similarity": 0.9}
+    home = {
+        "memory_key": "mi\rne",
+        "source": "chat\x07log",
+        "content_excerpt": "my\tnote\x1b[2J",
+        "similarity": 0.9,
+    }
     taken = [
         _taken_up_hit("team-a", "rules/lint", "human:ada@example.com", "Run make\nlint.\x1b[2J"),
         _taken_up_hit("team-b", "rules/test", "", "Run the tests."),
@@ -200,8 +205,8 @@ def test_namespace_scope_is_sent_and_the_hits_print_under_their_namespace(
     assert sent[0]["namespace_scope"] == "taken_up"
     assert capsys.readouterr().out.splitlines() == [
         "  1 hit(s) for 'secret query text':",
-        "   1. mine  (sim=0.900)",
-        "      my note",
+        "   1. [chat log] mi ne  (sim=0.900)",
+        "      my note [2J",
         "  From team-a (taken up):",
         "   1. rules/lint  (sim=0.500)  by human:ada@example.com",
         "      Run make lint. [2J",
@@ -426,6 +431,15 @@ def test_the_human_output_prints_the_dispute_items(
         "   2. definition/b  (sim=0.800)",
         f"      {lead} ninety days",
     ]
+    # The lead of a hit's own excerpt quotes stored text: a control character in it is a space.
+    rung = _disputed_hit()
+    rung["use_guidance"]["definition_dispute"]["names"] = ["active\x07user"]
+    _answering(monkeypatch, {"results": [rung, other]})
+    assert shell._cmd_memory_search(_search_args()) == 0
+    assert capsys.readouterr().out.splitlines()[-1] == (
+        '      DISPUTED with definition/a (name "active user"): none is preferred, so show '
+        "both or ask which applies. ninety days"
+    )
 
 
 def test_the_human_output_says_when_a_dispute_may_not_show_every_definition(
@@ -627,9 +641,7 @@ _PLAIN = {"memory_key": "mine", "content_excerpt": "my note", "similarity": 0.5}
 _PASS_A_NAMESPACE = "  Pass a namespace above as --namespace to search it."
 
 
-def test_the_three_flags_reach_the_body(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
-) -> None:
+def test_the_three_flags_reach_the_body(monkeypatch: pytest.MonkeyPatch) -> None:
     """Fails when `--tag`, `--type` or `--explain` does not parse, does not reach the
     request under the op's field name, makes a body `memory.search` refuses, or when a
     search without them sends one of the three keys."""
