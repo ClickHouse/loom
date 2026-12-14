@@ -762,7 +762,10 @@ async def export(ch: Any, out: Path, *, orgs: Collection[str] | None = None) -> 
         audited = await _audit_days(ch)  # 0 keeps the audit log for good
         # A session saga may run until the ledger's TTL drops its rows, 7 days after its
         # request: a start that much before the audit log's bound may have deleted since.
-        since = now - timedelta(days=audited + SESSION_ROW_DAYS + 1) if audited else UNIX_EPOCH
+        # That bound is on the server's clock, read after the scans, so this is too.
+        since = UNIX_EPOCH
+        if audited:
+            since = await _server_time(ch) - timedelta(days=audited + SESSION_ROW_DAYS + 1)
         if open_ := await _open_sessions(ch, erasures, kept, since):
             listed = ", ".join(_start_line(r) for r in open_)
             print(

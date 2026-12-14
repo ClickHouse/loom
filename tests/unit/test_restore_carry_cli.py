@@ -1787,13 +1787,11 @@ def test_a_point_older_than_the_audit_logs_session_erasures_is_refused_unless_as
     store = _store(audit_days=30)
     assert asyncio.run(restore_carry.export(store, out)) == 0
     header = json.loads(out.read_text().splitlines()[0])
-    exported = datetime.fromisoformat(header["exported_at"])
     assert datetime.fromisoformat(header["sessions_from"]) == NOW - timedelta(days=30)
     # Open session starts are read from a session saga's 7 days before that: one may have
     # deleted since, and an older one's receipt may have left before it.
     (started,) = store.statements("event_type = 'erasure.started'")
-    since = started.params["since"].replace(tzinfo=UTC)
-    assert exported - since == timedelta(days=37)
+    assert started.params["since"].replace(tzinfo=UTC) == NOW - timedelta(days=37)
     # A store whose server recorded none: this process's setting stands.
     unrecorded = tmp_path / "unrecorded.jsonl"
     assert asyncio.run(restore_carry.export(_store(), unrecorded)) == 0
@@ -1879,8 +1877,13 @@ def test_the_exports_bounds_hold_however_long_its_scans_take(tmp_path: Path) -> 
     after = timedelta(seconds=instances.live_window_s() + instances.SHUTDOWN_DRAIN_BUDGET_S)
     assert datetime.fromisoformat(header["receipts_from"]) == NOW - timedelta(days=2) + after
     read = NOW + timedelta(seconds=90)
-    assert datetime.fromisoformat(header["sessions_from"]) == read - timedelta(days=30)
+    sessions_from = datetime.fromisoformat(header["sessions_from"])
+    assert sessions_from == read - timedelta(days=30)
     assert datetime.fromisoformat(header["erasures_from"]) == read - timedelta(days=89)
+    # The open starts' scan begins a session saga's 7 days before that, on the same clock.
+    (started,) = store.statements("event_type = 'erasure.started'")
+    since = started.params["since"].replace(tzinfo=UTC)
+    assert sessions_from - since >= timedelta(days=7)
 
 
 def test_the_copys_unfinished_erasures_leave_out_a_stale_session_row(
