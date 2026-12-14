@@ -89,7 +89,7 @@ DUPLICATE = "stored in Loom as a duplicate"
 CHANGED_MEANWHILE = "changed in Loom during the import; run it again"
 NO_HASH = "Loom served no content hash for the key, so a write could overwrite it; not written"
 OUT_OF_SCOPE = "held by a row outside your read scope, which your recall does not return"
-# A write that does not pin never replaces a pinned key, nor a text close to a pinned row.
+# A write that does not pin never replaces a pinned key, and Loom refuses one close to a pinned row.
 PINNED_REFUSAL = "Loom refuses its earlier text: this key, or a row close to that text, is pinned"
 # The row key `read_hashes` notes a failed hash read under.
 _UNHASHED: Final = "unhashed"
