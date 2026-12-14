@@ -5,7 +5,7 @@ ClickHouse authority it sends the files as written."""
 from __future__ import annotations
 
 from pathlib import Path
-from types import SimpleNamespace
+from typing import NoReturn
 
 import pytest
 
@@ -13,12 +13,11 @@ from server.core.schema import migrate as mig
 from server.core.schema import table_rebuild
 from server.core.schema.journal import sorted_migrations, split_statements
 from server.core.schema.partition_layout import (
-    MEMORY_TABLES,
     TENANT_PARTITIONED,
     UNPARTITIONED,
-    created_table,
     drop_partition_key,
 )
+from server.core.schema.table_rebuild import created_table
 from server.core.schema.vector_index_ddl import INDEX_TABLES
 
 MIGRATIONS = Path(__file__).resolve().parents[2] / "schemas" / "migrations"
@@ -49,11 +48,8 @@ def _placed(table: str) -> bool:
     return bool(creates)
 
 
-@pytest.mark.parametrize(
-    "table", sorted(MEMORY_TABLES + tuple(t for t in TENANT_PARTITIONED if t not in INDEX_TABLES))
-)
+@pytest.mark.parametrize("table", sorted(UNPARTITIONED))
 def test_each_memory_and_tenant_table_is_created_with_no_partition_key(table: str) -> None:
-    assert table in UNPARTITIONED
     assert _placed(table), f"loom.{table}: the Postgres-mode create keeps a partition key"
 
 
@@ -71,7 +67,7 @@ def test_the_index_tables_keep_their_partitions() -> None:
 
 def test_only_the_listed_creates_change() -> None:
     changed = [stmt for stmt in STATEMENTS if drop_partition_key(stmt) != stmt]
-    assert sorted(created_table(stmt) or "" for stmt in changed) == sorted(UNPARTITIONED)
+    assert {created_table(stmt) for stmt in changed} == UNPARTITIONED
     for stmt in changed:
         dropped = [line for line in stmt.splitlines() if line.startswith("PARTITION BY ")]
         assert len(dropped) == 1
@@ -132,7 +128,7 @@ class _CH:
     def __init__(self) -> None:
         self.commands: list[str] = []
 
-    def query(self, sql: str, **_: object) -> SimpleNamespace:
+    def query(self, sql: str, **_: object) -> NoReturn:
         raise AssertionError(f"unexpected read: {sql}")
 
     def command(self, sql: str, settings: dict[str, int] | None = None) -> None:

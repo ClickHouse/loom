@@ -33,11 +33,13 @@ pytestmark = [
 ROOT = Path(__file__).resolve().parents[2]
 
 
-def _sort_key(table: str) -> str:
-    """The table's sort key in the schema dump, as system.tables prints it."""
-    found = re.search(r"^ORDER BY (.+)$", ddl(table), re.M)
-    assert found, table
-    return found.group(1).removeprefix("(").removesuffix(")")
+def _dumped(table: str, clause: str) -> str:
+    """The key after `clause` at the start of a line of the table's schema dump. Not
+    `table_rebuild.layout_of`: it reads the ORDER BY of memory_versions' projection, and
+    strips the parentheses system.tables keeps on a partition key."""
+    found = re.search(rf"^{clause} (.+)$", ddl(table), re.M)
+    assert found, (table, clause)
+    return found.group(1)
 
 
 def test_a_new_postgres_deployment_creates_the_tables_unpartitioned(ch_client: Any) -> None:
@@ -62,7 +64,7 @@ def test_a_new_postgres_deployment_creates_the_tables_unpartitioned(ch_client: A
             timeout=900,
         )
         assert done.returncode == 0, done.stdout + done.stderr
-        assert "created with no partition key" in done.stdout
+        assert "created with no partition key (Postgres authority)" in done.stdout
 
         files = len(list(MIGRATIONS_DIR.glob("*.sql")))
         ledger = ch_client.query(f"SELECT count() FROM {schema}._migrations FINAL").result_rows
@@ -75,8 +77,9 @@ def test_a_new_postgres_deployment_creates_the_tables_unpartitioned(ch_client: A
         live = {str(name): (str(part), str(order)) for name, part, order in rows}
         assert live.keys() == TENANT_PARTITIONED.keys() | UNPARTITIONED
         for name, (part, order) in live.items():
-            assert order == _sort_key(name), name
-            assert part == ("" if name in UNPARTITIONED else TENANT_PARTITIONED[name]), name
+            # system.tables prints a sort key's columns without the tuple's parentheses
+            assert order == _dumped(name, "ORDER BY").removeprefix("(").removesuffix(")"), name
+            assert part == ("" if name in UNPARTITIONED else _dumped(name, "PARTITION BY")), name
     finally:
         ch_client.command(f"DROP DATABASE IF EXISTS {schema} SYNC")
         ch_client.command(f"DROP DATABASE IF EXISTS {telemetry} SYNC")

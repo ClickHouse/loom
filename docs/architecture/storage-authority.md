@@ -613,21 +613,20 @@ insert per write is one part per write. Each process therefore batches its commi
 publication itself (`server/memory/store/pg_batch.py`). A flush sends every commit
 queued since the last one, whatever its namespace and org: one insert into each of
 `loom.memory` and `loom.memory_embeddings`, split into blocks of at most 100 months of
-`created_at` (the tables' partition key on a deployment migrated under the ClickHouse
-authority; one created under this authority has none,
-[partitioning](clickhouse.md#partitioning-and-ttl); ClickHouse Cloud pins
-`max_partitions_per_insert_block` at 100), and one batched insert of the audit rows into
-`loom.audit_log`, then one Postgres transaction clearing what landed. Flushes start at
-most 1000 / `LOOM_PG_PUBLISH_INTERVAL_MS` (250, so 4; capped at half
-`LOOM_PG_PROJECTION_WAIT_MS`) a second on average, up to a second's worth (at least one)
-at once: a process that writes now and then sends each write at once, and a busy one
-sends at most that many inserts a second into each table. An insert makes a part for
-each partition its rows span, so the memory tables get from writes 4 parts a second for
-each serving process (every web worker of every replica, and the workers' process), and
-on monthly tables for each month of `created_at` written, at the default, whatever the
-write rate; a flush's retirement of old vectors (`OLD_VECTORS`), its second send of
-documents refused over a moved head, and a refused flush sent again commit by commit add
-their own.
+`created_at` (ClickHouse Cloud pins `max_partitions_per_insert_block` at 100), and one
+batched insert of the audit rows into `loom.audit_log`, then one Postgres transaction
+clearing what landed. The month of `created_at` is the memory tables' partition key on a
+deployment created under the ClickHouse authority; one created under this authority has none
+([partitioning](clickhouse.md#partitioning-and-ttl)). Flushes start at most 1000 /
+`LOOM_PG_PUBLISH_INTERVAL_MS` (250, so 4; capped at half `LOOM_PG_PROJECTION_WAIT_MS`) a
+second on average, up to a second's worth (at least one) at once: a process that writes now
+and then sends each write at once, and a busy one sends at most that many inserts a second
+into each table. An insert makes a part for each partition its rows span, so the memory
+tables get from writes 4 parts a second for each serving process (every web worker of every
+replica, and the workers' process), and on monthly tables for each month of `created_at`
+written, at the default, whatever the write rate; a flush's retirement of old vectors
+(`OLD_VECTORS`), its second send of documents refused over a moved head, and a refused flush
+sent again commit by commit add their own.
 
 Measured, for merges alone: merges kept up with the parts per-process flushes make in
 two-minute bursts, up to about five busy processes' worth. One leased publisher loop per

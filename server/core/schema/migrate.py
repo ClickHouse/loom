@@ -608,13 +608,12 @@ def definer_rewrite(stmt: str) -> str:
     return _DEFINER_RE.sub("DEFINER = CURRENT_USER", stmt)
 
 
-def _rewrite_ddl(stmt: str, *, replicated: bool, dims: bool, unpartitioned: bool = False) -> str:
+def _rewrite_ddl(stmt: str, *, replicated: bool, dims: bool, unpartitioned: bool) -> str:
     stmt = definer_rewrite(stmt)
     if replicated:
         stmt = replicated_mergetree_rewrite(stmt)
-    if unpartitioned and (dropped := partition_layout.drop_partition_key(stmt)) != stmt:
-        print("    ~ created with no partition key (Postgres authority)")
-        stmt = dropped
+    if unpartitioned:
+        stmt = partition_layout.drop_partition_key(stmt)
     return dimensions_rewrite(stmt) if dims else stmt
 
 
@@ -908,6 +907,8 @@ def _apply_pending(
     if dims:
         print(f"  · aggregating tables are created with {DIMENSIONS_SETTING} = 1")
     unpartitioned = pg.enabled()
+    if unpartitioned:
+        print("  · memory and tenant tables are created with no partition key (Postgres authority)")
 
     def record(f: Path) -> None:
         _record(ch, f.name, _checksum(f.read_text()))
