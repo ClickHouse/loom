@@ -1,7 +1,7 @@
 """`loom login | logout | whoami | call | token | connect | pointers | curator | skill |
 copy-rule | proposals | history | corrections | reports | worklist | memory | namespace |
 instructions | repo-group | docs | agent-use | suites | definitions | learnings |
-stewardship | tasks | guardrails`:
+stewardship | tasks | git-hook | guardrails`:
 use the dashboard's API from a terminal or an agent's shell. `python -m loom …` runs it
 with only the SDK installed; the server's `loom` command hands these commands to it.
 
@@ -114,6 +114,11 @@ prints one, a weekly reminder with its counts as lines, `loom tasks accept`, `co
 `dismiss` and `reassign` move one, and `loom tasks inboxes` lists a namespace's inboxes
 (`loom tasks --help`).
 
+`loom git-hook install` adds a block to a repository's prepare-commit-msg hook that
+writes `Loom-Run: <run id>` into a commit message while LOOM_RUN_ID holds a run id,
+`loom git-hook uninstall` removes it and `loom git-hook status` says whether it is
+installed (`loom git-hook --help`).
+
 `loom guardrails rules show` prints the extraction rules an org or a namespace runs
 under, `loom guardrails rules set` and `clear` change them, and `loom guardrails
 never-save list`, `add`, `remove` and `sweep` manage the patterns a namespace never
@@ -179,6 +184,7 @@ from loom import (
     cli_definitions,
     cli_docs,
     cli_fields,
+    cli_git_hook,
     cli_guardrails,
     cli_history,
     cli_instructions,
@@ -242,6 +248,7 @@ FAMILIES: tuple[tuple[str, _Family], ...] = (
     ("learnings", cli_learnings),
     ("stewardship", cli_stewardship),
     ("tasks", cli_tasks),
+    ("git-hook", cli_git_hook),
     ("guardrails", cli_guardrails),
 )
 

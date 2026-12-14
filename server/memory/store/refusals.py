@@ -692,6 +692,11 @@ async def record_clickhouse(
     scope_value: str | None = None,
 ) -> None:
     policy = _recording_policy(rows, scope_kind=scope_kind, scope_value=scope_value)
+    await insert_clickhouse(ch, policy)
+
+
+async def insert_clickhouse(ch: _CHClient, policy: list[dict[str, Any]]) -> None:
+    """Refusal rows as they are, each with every column."""
     if policy:
         await ch.insert(
             "loom.memory_refusals", policy, settings={"async_insert": 0, "wait_for_async_insert": 1}
@@ -850,11 +855,13 @@ async def record_postgres(
     *,
     scope_kind: str = "identity",
     scope_value: str | None = None,
-) -> None:
+) -> list[dict[str, Any]]:
+    """The refusal rows of `rows`, inserted on `conn` and returned."""
     policy = _recording_policy(rows, scope_kind=scope_kind, scope_value=scope_value)
     for row in policy:
         row["created_at"] = row["created_at"].replace(tzinfo=UTC)
     await insert_postgres(conn, policy)
+    return policy
 
 
 async def insert_postgres(conn: Any, policy: Sequence[Mapping[str, Any]]) -> None:

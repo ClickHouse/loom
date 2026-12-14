@@ -641,15 +641,16 @@ sequenceDiagram
      idempotency key, if any, marked `committed` with the revisions, under its lease
      token.
 
-   Three writers of what those reads see take no refusal lock: registering an erasure,
-   its ClickHouse capture (`erasure.store.refusals._capture_source`) and an instance
-   import (`cli.instance_import._write_refusals`). The capture runs while the erasure's
-   ledger row is open, which the 503 covers. A user erasure registered after the
-   commit's read may refuse a value the commit lands for another identity, which the
-   erasure does not remove (it removes the user's rows and the consolidated rows they
-   fed), and an import may refuse a value a commit running alongside it lands. Either
-   way the commit counts as made just before that writer: the refusals stop later writes
-   of the value and remove nothing the commit wrote.
+   Four writers of what those reads see take no refusal lock: registering an erasure, its
+   ClickHouse capture (`erasure.store.refusals._capture_source`), the copy back from the
+   refusal twin after a Postgres restore (`erasure.store.refusals.copy_twin`) and an
+   instance import (`cli.instance_import._write_refusals`). The capture runs while the
+   erasure's ledger row is open, which the 503 covers. A user erasure registered after the
+   commit's read may refuse a value the commit lands for another identity, which the erasure
+   does not remove (it removes the user's rows and the consolidated rows they fed), and an
+   import may refuse a value a commit running alongside it lands. Either way the commit
+   counts as made just before that writer: the refusals stop later writes of the value and
+   remove nothing the commit wrote.
 
 5. **Publish.** The writer hands the committed rows, their audit rows and the search
    document it built to its process's publication batch ([publication](#publication)),
@@ -1441,10 +1442,18 @@ records refusals again from the scope's memory rows and search documents in Clic
 which a send that started before the refusal step's read may have landed after it. A
 replay after a restore does not run it; a resumed saga that runs `pg_memory.delete`
 again runs it again too, and an erasure requeued after a Postgres restore runs both
-captures again, which record only what ClickHouse still holds, so a refusal the restore
-undid whose source rows the saga already removed stays lost
-([rolling-upgrade rule 153](rolling-upgrades.md#the-rules) says why, and names the
-replay that loses refusals the same way). Each removed id's evidence in
+captures again, which record only what ClickHouse still holds. So each capture page's
+refusal rows also go to ClickHouse's `loom.memory_refusals`, the refusal twin: a page of
+`memory.refusals` or `memory.refusals.delivered` once its transaction has committed and
+before the step's checkpoint, and a page of `pg_memory.delete`, whose commit removes the
+history its refusals come from, before it commits, so a twin insert that fails rolls the
+page back. `loom reconcile` copies an erasure's rows from there back into Postgres
+before any of its steps runs again: a refusal the restore undid whose source rows the
+saga already removed comes back too ([backup and
+recovery](../operations/backup-and-recovery.md#restoring-one-store)). The twin holds
+every row Postgres committed and is read only by that copy; a ClickHouse restore loses
+those written after its point ([rolling-upgrade rule 265](rolling-upgrades.md#the-rules)
+says what that leaves). Each removed id's evidence in
 `loom.erased_memories` keeps `quiet_at`, when no publisher of what that run removed can
 still land a row: a run that finds the rows already gone (an earlier one deleted them
 and stopped before its wait) waits until then: for a namespace scope, that namespace's

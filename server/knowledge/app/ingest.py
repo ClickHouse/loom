@@ -44,6 +44,7 @@ def _uuid(value: str) -> str | None:
 
 
 async def handle_knowledge_ingest(input: KnowledgeIngestInput) -> KnowledgeIngestOutput:
+    # not served: a write's prior row; the write serves no text
     from server.knowledge.app.writes import authorship, folded_metadata
     from server.knowledge.store import documents as documents_repo
 
