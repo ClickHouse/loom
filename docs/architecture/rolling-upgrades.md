@@ -5493,8 +5493,8 @@ full stop covers it.
      `tests/unit/test_run_progress.py` checks the row a report writes for a run with none;
      the mixed-version gate does not check this rule.
 
-278. **A knowledge job is held by its row's lease** (Postgres migration
-     `048_knowledge_job_leases.sql`, `loom.knowledge_jobs.lease_until`): under the Postgres
+281. **A knowledge job is held by its row's lease** (Postgres migration
+     `049_knowledge_job_leases.sql`, `loom.knowledge_jobs.lease_until`): under the Postgres
      authority N's run claims a job Postgres holds by its `lease_until` and `lease_token`
      alone and takes no KeeperMap lease on the job's id; a job only ClickHouse holds runs
      under a `loom.leases` row on its id. N-1 takes the KeeperMap lease and raises the

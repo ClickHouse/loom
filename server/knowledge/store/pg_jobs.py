@@ -90,9 +90,9 @@ _OFFERED = (
     f" AND {org_registry.pg_refused_sql('j.org', 3)}"
 )
 # One org a statement: the first org past $4 with a job to offer, wrapping to the first. The
-# orgs are read in order from $4, so the read ends at the first job it offers (`due` gives
-# the cost). Its namespaces take turns, the one served longest ago first, each offering one
-# job, a stale run before a pending one (`ingestions.due` describes the rules).
+# orgs are read in order from $4, so the read ends at the first job it offers (`pg_jobs.due`
+# gives the cost). Its namespaces take turns, the one served longest ago first, each
+# offering one job, a stale run before a pending one (`ingestions.due` describes the rules).
 _DUE = f"""
 WITH pick AS (
     SELECT coalesce(
@@ -415,12 +415,13 @@ async def due(
     limit: int, *, stale_after_s: float, refused: Sequence[str], after: str = ""
 ) -> list[dict[str, Any]]:
     """The worker's queue of one org: the first org past `after` with a job to offer,
-    wrapping to the first, and up to `limit` of its jobs as `ingestions.due` orders them;
-    a leased job is not offered. The `refused` orgs and deleted ones are left out
-    (`org_registry.work_refused`). The read covers the open jobs of the orgs from `after`
-    to the org it picks, and probes each due one for an earlier open job of its source:
-    when one org or none has a job to offer, it reads every open job, with a probe for each
-    due job waiting behind its source's oldest (leased or waiting out a retry)."""
+    wrapping to the first, and up to `limit` of its jobs as `ingestions.due` orders them; a
+    leased job is not offered. The `refused` orgs and deleted ones are left out
+    (`org_registry.work_refused`). The read covers the open jobs of the orgs from `after` to
+    the org it picks, and probes each due one for an earlier open job of its source, and the
+    picked org's due jobs again: when one org or none has a job to offer, it reads every
+    open job, and each probe of a due job waiting behind its source's oldest (leased or
+    waiting out a retry) reads that oldest job's row too."""
     rows = await pg.fetch(_DUE, float(stale_after_s), int(limit), list(refused), after)
     return [_decode(r["row"]) for r in rows]
 
