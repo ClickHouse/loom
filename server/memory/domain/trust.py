@@ -186,10 +186,16 @@ def _parse_served(raw: str) -> Any:
 def _is_object_text(text: str) -> bool:
     """Whether `SERVED_VALUE`'s first branch takes the text: a text that starts with `{`
     after whitespace and casts to the JSON type, mirroring the SQL's
-    `accurateCastOrNull(text, 'JSON') IS NOT NULL` object check. A repeated key fails the
-    cast (the JSON type refuses a duplicated path), where `json.loads` alone would keep
-    the last one, and a dotted path named twice fails it too, so `_no_repeated_key` and
-    `_dotted_paths_collide` reject the same texts here."""
+    `accurateCastOrNull(text, 'JSON') IS NOT NULL` object check. A strictly repeated key
+    and a dotted path named twice fail the cast (the JSON type refuses a duplicated
+    path), where `json.loads` alone would keep the last, so `_no_repeated_key` and
+    `_dotted_paths_collide` reject the same texts here. One boundary text escapes the
+    model: a repeated key whose occurrences share no path (a scalar beside a subobject
+    with distinct leaves, `{"a":1,"a":{"b":2}}`) casts verbatim, so `_served_object`
+    serves the `value_json` rendering instead; an app writer cannot emit such a text
+    (its dict values serialize without duplicates), and for the order whose last
+    occurrence is the object the rendering's parse is the cast's, so the hashed value
+    still matches the previous build's."""
     if not text.lstrip().startswith("{"):
         return False
     try:

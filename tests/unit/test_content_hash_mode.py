@@ -335,6 +335,25 @@ def test_projection_object_at_a_path_wins_over_a_scalar(value, expected):
     assert row_content_hash(row) == served_content_sha256(expected)
 
 
+def test_projection_a_repeated_key_without_a_shared_path_falls_back_to_the_rendering():
+    # ClickHouse casts a repeated top-level key whose occurrences share no path (a
+    # scalar beside a subobject with distinct leaves) verbatim, so the model refuses it
+    # (an app writer cannot emit one: dict values serialize without duplicates) and
+    # serves the value_json rendering instead. With no usable rendering the fallback
+    # serves the text's parse, which `json.loads` keeps last: the same object the new
+    # build's read serves for the verbatim text. For the order whose last occurrence is
+    # the object, that parse is the cast's too, so the fresh-write rendering binds the
+    # previous build's token: 6377e7d1 = sha256_value({"a":{"b":2}}).
+    for text in ('{"a":1,"a":{"b":2}}', '{"a":{"b":2},"a":1}'):
+        row = {"value": text, "value_json": "{}"}
+        assert row_content_hash(row) == served_content_sha256(json.loads(text))
+    row = {
+        "value": '{"a":1,"a":{"b":2}}',
+        "value_json": json.dumps(json.loads('{"a":1,"a":{"b":2}}')),
+    }
+    assert row_content_hash(row) == served_content_sha256({"a": {"b": 2}})
+
+
 @pytest.mark.parametrize(
     "value, expected",
     [
