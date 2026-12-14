@@ -5,14 +5,16 @@
   loom namespace list --json
 
 The command prints one line for each row `namespace.list_mine` answers: the namespace,
-your role on it, its kind, and whether it is in your sessions. A namespace is in your
-sessions once you took it up: a session's context pack then reads its guide and pinned
-memories at session start. A grant alone does not take a namespace up.
+your role on it, its kind, and whether it is in your sessions (`in_sessions`). A
+namespace is in your sessions once you took it up: a session's context pack then reads a
+memory namespace's guide and pinned memories at session start, and the coding plugins'
+file hook offers a collection's or personal namespace's documents that cover the file
+being edited. A grant alone does not take a namespace up.
 
-The last column is `yes`, `no`, or `-` where the server states nothing: the row holds no
-memories for a session (a collection, a repository, a tracker), its grant is a request
-that is not approved yet, the state could not be read, or the server serves no such
-field.
+The last column is `yes`, `no`, or `-` where the server states nothing: nothing reads
+the row's take-up (a repository, a tracker, or a collection or personal namespace whose
+kind the server's knowledge search does not span), its grant is a request that is not
+approved yet, the state could not be read, or the server serves no such field.
 
 When a row reads `no`, the output ends with the call that takes the first such
 namespace up. A namespace a client token inherits from the person who made it is taken

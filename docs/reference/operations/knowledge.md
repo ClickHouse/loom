@@ -251,6 +251,30 @@ Open a correction: the record of one investigation of doubtful shared knowledge,
 | `correction` | `Correction` |  |
 | `resumed` | `bool` | True when this answer is the correction an earlier open stored. |
 
+## `knowledge.covering`
+
+The sections that describe one file or one symbol of a repository.
+
+`POST /v1/knowledge.covering` · MCP `loom_knowledge_covering` · role `viewer` · read · not listed under the MCP `all` toolset
+
+| Input field | Type | Default | Meaning |
+| --- | --- | --- | --- |
+| `org` | `str` | required | The tenant (first element of the identity tuple). |
+| `namespace` | `str` | required | The session namespace; the transport checks it as a read. |
+| `path` | `str` | `''` | The file's path from the repository root, as the code index names it. |
+| `symbol` | `str` | `''` | A qualified name (`Invoice.total`, `auth::verify`) or `path#Name`. |
+| `repo` | `str` | required | The repository: its id (`repo:<10 hex>` or the 10 hex), any of its code namespaces, or its owner/name or remote URL. |
+| `namespaces` | `list[str]` | *(computed)* | Other readable namespaces or collections to read beside the default scope; each is checked as a read (403 for the first the caller cannot read). |
+| `limit` | `int` | `10` | At most this many rows, nearest first (1-50, default 10). |
+
+| Output field | Type | Meaning |
+| --- | --- | --- |
+| `repo` | `str` | The repository's id (10 hex); the request's `repo` as sent when it is unknown. |
+| `code_namespace` | `str` | Its trunk code namespace; '' when unknown or unreadable. |
+| `rows` | `list[CoveringRow]` | Nearest first: symbol anchors, file anchors, then globs (longest literal prefix first); inside each, marked sections first. |
+| `total` | `int` | Readable covering sections before `limit`. |
+| `checked` | `CheckStateOut` | The repository's check state: whether the marks follow its code. |
+
 ## `knowledge.dataset_approve`
 
 Approve a dataset's schema, retyping the columns named: its rows are typed again from the stored extraction under a new snapshot.

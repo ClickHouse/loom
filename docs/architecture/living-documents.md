@@ -960,6 +960,96 @@ original's formatting, so detection happens there, and the artifact carries what
 The rules for each format are in [document extraction](document-extraction.md#hidden-text). Nothing judges what hidden
 text says, and no model reads it.
 
+## Coverage
+
+`knowledge.covering` (`server/knowledge/app/covering.py`) answers the sections that
+describe a file or a symbol, nearest first, from one read of `loom.document_anchors`.
+
+**Repository first.** `code_readers.readable_repo` resolves the reference (an id, a code
+namespace, owner/name, a remote URL) and admits the trunk code namespace as a viewer
+read, failing closed. An unknown repository, one the caller cannot read, an entry with no
+repository id and an unread registry (noted `repo_registry_unread`) take one path: no
+row, `checked` reads `not_checked` for the reason `unknown`, and no anchor, document or
+mark is read. The take-up read, which does not need the repository, runs beside the gate
+and is dropped.
+
+**Where a path looks.** An anchor row's sort key is `(org, code_namespace, path,
+qualified_name, namespace, source_uri, anchor_key)`. A symbol anchor sits at its file and
+qualified name, a file anchor at its file and `''`, and a glob at its literal directory
+prefix and `'#<class>:<key>'` (`anchor_globs.compile_glob`). `anchor_globs.buckets(path)`
+is its inverse: for each directory of the path, `''` first, the subtree, every dot-suffix
+of the base name (`a.test.ts` gives `.ts` and `.test.ts`), the base name and the regex
+class, and the root's `#all:`. A path lookup reads the anchors on the path and at its
+buckets, about 60 point ranges for a ten-deep path; a `#regex:` row is kept only when its
+RE2 matches a looked-up file (`arrayExists` in the statement). A symbol lookup resolves
+the name on the code index first (`memory_links.symbol_definitions`: one read keeps the
+first 200 definitions the name and the file of `path#Name` select, in path order, and says
+when it held more, counted before overloads collapse to one definition; the statement
+applies `anchor.names_symbol` and `anchor.path_matches` before its `LIMIT`, so the
+definitions of a common bare name never fill it) and reads each definition, the names that
+enclose it (split on `.` and `::`, at most four), its file's file anchors and its file's
+buckets.
+It keeps at most 50 definitions in path order, while their points fit one bound parameter
+(`ch_params.FIELD_BYTES`, about 20 definitions twelve directories deep), and notes
+`symbol_definitions_capped` when a read or a cut leaves one out. A path whose own buckets
+pass that bound, such as 45 directories of 20 characters, reads no anchor and is noted
+`path_buckets_capped`.
+`test_buckets_find_every_glob_that_matches` holds the two functions together over a
+corpus of globs and paths.
+
+**Scope in the statement.** The read is bounded by `namespace IN scope`. `namespace`
+follows `qualified_name` in the sort key, so it narrows the point ranges; on a path range
+it is a filter. Either way the `LIMIT` (2,000, ordered by kind and glob rank,
+`anchors_capped`) is never spent on rows the caller cannot read. The hook scope is the
+trunk code namespace, the session namespace and the namespaces and collections the caller
+took up (`namespace_membership.taken_up_document_namespaces`, at most 500,
+`take_up_capped`); the request's `namespaces` widen the read only, each checked by
+`readable_namespaces`. A failed take-up read leaves the trunk and the session
+(`take_up_unread`). The filters on columns outside the key (`tombstoned_at`,
+`resolvable`, `glob_class`) run after `FINAL`, so a tombstoned newest version hides its
+older live ones, and an anchor a writer who could not read the repository declared never
+covers.
+
+**Take-up of collections.** Beside a token's claim and an acknowledged grant,
+`taken_up(..., visited=)` counts the caller's own personal collection, which takes no
+grant (`sharing.owns_personal`), and a visit (`loom.namespace_visits`, written by
+`namespace.mark_seen`) to a namespace the caller holds no live grant on: the act that
+takes up a collection reached through an ancestor's, a group's or the org's grant; the
+visits are read a form field's worth of namespaces a statement. A grant someone sent stays
+not taken up until a visit after it. Memory reads keep `kinds="memory"` and no visits, so
+what a context pack reads does not change. `namespace.list_mine` and `collection.list`
+answer `in_sessions` for each collection kind the knowledge fan-out spans, from one
+`taken_up` read per page; `collection.list` runs it beside its labels and counts.
+
+**Rows.** Candidates collapse to one per `(namespace, source_uri, section_key)` by
+`covering_rank.anchor_order` (symbol, file, glob; the higher glob rank; the most
+deliberate channel), before anything is counted. One concurrent round then reads the
+page: the live rows (`hit_documents.page_rows`, which leaves out a withheld copy), the
+Postgres heads under that authority (`pg_documents.serving`, a head deleted there drops
+the row), the marks (`marks_read.marks_for`, then `served`) and the repository's check
+state. Each ClickHouse read of the page binds a form field's worth of addresses a
+statement, so a page of 2,000 documents (about 140 KB of addresses) takes a few. A
+candidate whose document is not read is dropped, so a deleted document's leftover anchors
+stay invisible; `total` counts what passed. A row knows its section's key, so its code
+state reads the marks and tracking anchors of that key, its empty-bodied ancestors' and
+the document level's (`marks_read.section_view_by_key`), never a sibling's on the same
+heading path, and the document level reads only its own, not the preamble's. Its mark is
+the section's code mark (the document level's code mark, else its source mark; the
+demoting one first), and its `location` comes from `mark_notes.location`. Rows are
+ordered by `covering_rank.row_order`: class, glob rank, marked first, sections before the
+document level, title, then the address. Each document
+is read once (its owner, its sections' lookup, its sections' marks), so placing a row
+costs lookups, not a scan of its document; every row is placed and ordered, and only the
+rows kept after the cut are built.
+
+**Why the hook leaves a row out.** `covering_rank.not_in_hook`, in this order: the
+namespace is outside the hook scope (`not_taken_up`), the row is a document of the
+repository looked up whose file the client loads by itself (`host_loaded`, from
+`instruction_lines.host_loads` and `current_request_client()`; an unknown client counts a
+file either client loads), or its only anchor is a glob with no literal directory
+(`glob_without_prefix`). `tests/fixtures/host_loaded_paths.json` holds the paths each
+client loads.
+
 ## Invariants
 
 - The engine imports only the code plane and `server.core`; the memory plane imports the
@@ -982,6 +1072,9 @@ text says, and no model reads it.
   is the only definition of a line.
 - Grep's condition, its candidate lines and RE2 come from one `GrepMatcher`
   (`grep_match.build`), and a call stops only between documents or at a matching line.
+- A coverage lookup reads nothing past an unknown or unreadable repository, bounds its
+  anchor read by `namespace IN scope` in the statement, and counts a section once, after
+  every gate.
 
 ## Source entry points
 
@@ -1013,7 +1106,8 @@ text says, and no model reads it.
   `server/knowledge/app/anchor_subject.py`: `DocumentAnchors`;
   `server/knowledge/app/anchor_baselines.py`; `server/knowledge/app/anchor_reconcile.py`:
   `reconcile`, `focus`; `server/knowledge/app/anchor_lag.py`: `refresh`.
-- `server/knowledge/app/marks_read.py`: `marks_for`, `served`, `section_view`;
+- `server/knowledge/app/marks_read.py`: `marks_for`, `served`, `section_view`,
+  `section_view_by_key`;
   `server/knowledge/app/hit_marks.py`: `read`, `apply`, `mark_passages`;
   `server/knowledge/domain/mark_notes.py`: `TEMPLATES`, `hit_note`, `get_line`,
   `once_per_reply`; `server/knowledge/domain/text_owner.py`: `text_owner`.
@@ -1038,6 +1132,12 @@ text says, and no model reads it.
 - `server/knowledge/app/grep.py`: `handle_knowledge_grep`, the page and its bounds;
   `server/knowledge/domain/grep_match.py`: `build`, `candidate_lines`, `scan_rows`;
   `server/knowledge/store/document_grep.py`: `grep_keys`, `grep_rows`, `grep_texts`.
+- `server/knowledge/app/covering.py`: `covering_rows`, `covering_scope`,
+  `handle_knowledge_covering`; `server/knowledge/domain/covering_rank.py`: `anchor_order`,
+  `row_order`, `not_in_hook`; `server/knowledge/store/document_anchors.py`:
+  `covering_candidates`; `server/identity/app/namespace_membership.py`: `taken_up`,
+  `taken_up_document_namespaces`; `server/identity/store/namespace_visits.py`: `visited`;
+  `server/memory/domain/instruction_lines.py`: `HOST_LOADED`, `host_loads`.
 - `sdk/python/loom/cli_docs.py`, `cli_docs_files.py`: `loom docs ls | cat | grep`.
 - `server/operations/applied_fields.py`: `APPLIED_FIELDS`, checked against the registry
   by `scripts/codegen/common.py::applied_fields`; `sdk/python/loom/_not_applied.py` and

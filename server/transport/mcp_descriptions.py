@@ -452,15 +452,17 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "this'. Each row has an `is_new` flag — true when someone "
         "granted access and the caller hasn't visited yet; surface "
         "those as newly shared. `in_sessions` says whether the caller "
-        "took the namespace up, which is when its guide and pinned "
-        "memories reach the caller's sessions."
+        "took the namespace up: a memory namespace's guide and pinned "
+        "memories then reach the caller's sessions, and a collection's "
+        "documents the coding plugins' file hook."
     ),
     "namespace.mark_seen": (
         "Record a visit to a namespace, clearing its new mark. The "
-        "visit takes the namespace up: its guide and pinned memories "
-        "then reach the caller's sessions. Call after surfacing rows "
-        "from namespace.list_mine that had is_new=true, so the badge "
-        "clears on the next list."
+        "visit takes the namespace up: a memory namespace's guide and "
+        "pinned memories then reach the caller's sessions, and a "
+        "collection's documents the coding plugins' file hook. Call "
+        "after surfacing rows from namespace.list_mine that had "
+        "is_new=true, so the badge clears on the next list."
     ),
     "namespace.taxonomy": (
         "Inspect the live vocabulary of a namespace — top tags, top "
@@ -1280,6 +1282,12 @@ TOOL_DESCRIPTIONS: dict[str, str] = {
         "a hit with knowledge.get (`lines`). When `truncated` is true, send `next_cursor` as "
         "`cursor` to go on: an empty page can still be truncated. Copies of private sources "
         "are searched by loom_search only."
+    ),
+    "knowledge.covering": (
+        "Which document sections describe a file or a symbol of a repository, nearest first "
+        "(symbol anchors, file anchors, then globs), each with its stale mark. Not "
+        "code.coverage, which reports what the code index holds. Name exactly one of path "
+        "and symbol."
     ),
     "knowledge.source.live": (
         "Read one exact selected document from an approved source worker in a protected "

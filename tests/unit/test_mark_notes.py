@@ -492,6 +492,8 @@ _CATALOGUE = frozenset(
         "hit.returned",
         "hit.unreadable",
         "hit.unresolved",
+        "hook.location",
+        "hook.location_repository",
         "once.indexed",
         "reason.backfilling",
         "reason.behind",
@@ -540,6 +542,36 @@ def test_catalogue_keys() -> None:
     assert not set(mark_notes.TEMPLATES) & set(mark_notes.REFUSALS)
     for template in [*mark_notes.TEMPLATES.values(), *mark_notes.REFUSALS.values()]:
         assert "{" not in _filled(template)
+
+
+def test_location_names_a_section_by_its_file_or_its_address() -> None:
+    """Fails when a repository's document is not named by its file, another document
+    loses its address's brackets (a `[...]` read as an optional part), or the document
+    level and the preamble keep a heading part."""
+    repo = TextOwner(kind="repository", repo="r1", repo_path="docs/specs/auth.md")
+    loom = TextOwner(kind="loom")
+    assert (
+        mark_notes.location(
+            repo, source_uri="repo-doc:r1:docs/specs/auth.md", title="Auth", section_path=["A", "B"]
+        )
+        == "docs/specs/auth.md › A › B"
+    )
+    assert (
+        mark_notes.location(repo, source_uri="repo-doc:r1:x.md", title="X", section_path=[])
+        == "docs/specs/auth.md"
+    )
+    assert (
+        mark_notes.location(
+            loom, source_uri="notes/[draft] {x}", title="Billing", section_path=["Refunds"]
+        )
+        == "[notes/[draft] {x}] Billing › Refunds"
+    )
+    assert mark_notes.location(loom, source_uri="notes/a", title="A", section_path=()) == (
+        "[notes/a] A"
+    )
+    assert mark_notes.location(loom, source_uri="notes/a", title="", section_path=["H"]) == (
+        "[notes/a] › H"
+    )
 
 
 def test_mirrored_refusal_is_prd_text() -> None:

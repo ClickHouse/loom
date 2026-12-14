@@ -78,6 +78,7 @@ NOT_IN_DASHBOARD: dict[str, str] = _named_once(
             "code.trace",
             "code.verify",
             "code.verify_citations",
+            "knowledge.covering",
         ),
         CODE_QUESTION,
     ),

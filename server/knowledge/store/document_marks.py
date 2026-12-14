@@ -366,12 +366,13 @@ async def open_reads(
     org: str, docs: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
 ) -> dict[tuple[str, str], list[OpenRead]]:
     """(namespace, source_uri) -> the open marks of each of `docs` with their stored flags,
-    in one statement over point ranges of the open table's key; no identity column is
-    read."""
+    over point ranges of the open table's key, a form field's worth of documents a
+    statement; no identity column is read."""
     wanted = sorted(set(docs))
     if not wanted:
         return {}
-    rows = await (ch or _default_client()).query_all(
+    rows = await query_all_sliced(
+        ch or _default_client(),
         f"""
         SELECT namespace, source_uri, section_key, toString(cause) AS cause,
                toString(mark_id) AS mark_id, section_path, repo_ids, code_namespaces,
@@ -385,6 +386,7 @@ async def open_reads(
         LIMIT {{limit:UInt32}}
         """,
         {"org": org, "docs": wanted, "limit": _OPEN_READ_MAX},
+        "docs",
     )
     out: dict[tuple[str, str], list[OpenRead]] = defaultdict(list)
     for r in rows:

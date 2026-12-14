@@ -45,6 +45,10 @@ import {
 } from "../api";
 import { setViewParam, useStore, useIdentity } from "../lib/state";
 import { invalidateSharedCollections } from "../lib/collectionPlaces";
+import { InYourSessions } from "../components/InYourSessions";
+import { docsText } from "../lib/docsText";
+import { takeUpNamespace } from "../lib/takeUpNamespace";
+import { useCollectionTakeUp } from "../lib/useCollectionTakeUp";
 import { isCollectionName, isMemoryNamespace, kindOf } from "../lib/namespace";
 import { canCallOwnConnections } from "../lib/ownConnections";
 import { canCall } from "../lib/canCall";
@@ -314,6 +318,7 @@ export function Documents() {
   // collection picked here.
   const mine = useStore((s) => s.myNamespaces);
   const ownShelf = isMemoryNamespace(picked.namespace, mine);
+  const { takenUp, takeUp: takeUpCollection } = useCollectionTakeUp(picked.org, collections.kept);
   const noPlace = !all && !shown && !resolving && !ownShelf;
   // With no namespace in the header, the Library opens the person's own files; a token that
   // is not a person's has none, so it stays on the top level, which lists the collections.
@@ -1550,6 +1555,28 @@ export function Documents() {
       className="mt-6"
     />
   );
+  // Whether the place shown reaches the caller's sessions: a collection's documents through
+  // the coding plugins' file hook, a namespace's guide and pinned memories. My files and All
+  // documents state nothing.
+  const sessions = all
+    ? null
+    : headerCollection
+      ? headerCollection.personal
+        ? null
+        : {
+            entry: takenUp.has(headerCollection.namespace)
+              ? { ...headerCollection, in_sessions: true }
+              : headerCollection,
+            kind: "documents" as const,
+            takeUp: () => takeUpCollection(headerCollection.namespace),
+          }
+      : ownShelf && !collection
+        ? {
+            entry: mine?.find((r) => r.namespace === picked.namespace),
+            kind: "memory" as const,
+            takeUp: () => takeUpNamespace(picked.org, picked.namespace),
+          }
+        : null;
   const picker = (
     <LibraryCollections
       org={picked.org}
@@ -1569,6 +1596,12 @@ export function Documents() {
       claimCreateVersion={claimCreateVersion}
       onCreated={openCreated}
       besideTree={besideTree}
+      takenUp={takenUp}
+      onTakeUp={(c) =>
+        void takeUpCollection(c.namespace).catch((e) =>
+          toastError(docsText("ui.sessions.take_up_failed_named", { namespace: c.namespace }), e),
+        )
+      }
     />
   );
 
@@ -1889,6 +1922,7 @@ export function Documents() {
         className={`mb-4 min-h-6 flex-wrap items-center gap-x-3 gap-y-1 text-sm text-text-muted tabular ${headerCollection ? "flex" : "hidden sm:flex"}`}
       >
         {share.line}
+        {sessions && <InYourSessions entry={sessions.entry} kind={sessions.kind} onTakeUp={sessions.takeUp} />}
         <span className={`min-w-0 items-center gap-1 ${headerCollection ? "hidden shrink-0 sm:flex" : "flex"}`}>
           <span className="min-w-0 truncate">
             {docCount && aggregateStats && rows && rows.length > 0

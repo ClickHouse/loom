@@ -17564,6 +17564,17 @@ fn knowledge_grep() {
     );
 }
 #[test]
+fn knowledge_covering() {
+    let value: clickhouse_loom::KnowledgeCoveringInput =
+        serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\",\"repo\":\"sample\"}")
+            .unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+    let value: clickhouse_loom::KnowledgeCoveringOutput = serde_json::from_str("{\"repo\":\"sample\",\"code_namespace\":\"sample\",\"rows\":[],\"total\":1,\"checked\":{\"repo\":\"sample\",\"state\":\"checked\"}}").unwrap();
+    let encoded = serde_json::to_value(value).unwrap();
+    assert!(encoded.is_object());
+}
+#[test]
 fn memory_user_corrections_list() {
     let value: clickhouse_loom::UserCorrectionsListInput =
         serde_json::from_str("{\"org\":\"sample\",\"namespace\":\"sample\"}").unwrap();

@@ -2511,6 +2511,7 @@ pub(crate) const OP_POLICIES: &[OperationPolicy] = &[
         &[],
     ),
     ("knowledge.grep", true, true, &["namespace", "org"], &[]),
+    ("knowledge.covering", true, true, &["namespace", "org"], &[]),
     (
         "memory.user_corrections.list",
         true,
@@ -21465,6 +21466,8 @@ pub struct CollectionEntry {
     pub title: String,
     #[serde(default = "default_collection_entry_document_count")]
     pub document_count: Option<Integer>,
+    #[serde(default = "default_collection_entry_in_sessions")]
+    pub in_sessions: Option<bool>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -32804,6 +32807,246 @@ impl KnowledgeCorrectionsOpenInput {
         client
             .call("knowledge.corrections.open", &self, options)
             .await
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CoveringAnchorChannel {
+    #[serde(rename = "frontmatter")]
+    Frontmatter,
+    #[serde(rename = "inline")]
+    Inline,
+    #[serde(rename = "automatic")]
+    Automatic,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CoveringAnchorKind {
+    #[serde(rename = "symbol")]
+    Symbol,
+    #[serde(rename = "file")]
+    File,
+    #[serde(rename = "glob")]
+    Glob,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CoveringAnchor {
+    pub declared: String,
+    pub channel: CoveringAnchorChannel,
+    pub kind: CoveringAnchorKind,
+    #[serde(default = "default_covering_anchor_path")]
+    pub path: String,
+    #[serde(default = "default_covering_anchor_name")]
+    pub name: String,
+    #[serde(default = "default_covering_anchor_start_line")]
+    pub start_line: Integer,
+    #[serde(default = "default_covering_anchor_end_line")]
+    pub end_line: Integer,
+    pub tracks: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CoveringRowRankClass {
+    #[serde(rename = "symbol")]
+    Symbol,
+    #[serde(rename = "file")]
+    File,
+    #[serde(rename = "glob")]
+    Glob,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CoveringRowNotInHook {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "not_taken_up")]
+    NotTakenUp,
+    #[serde(rename = "host_loaded")]
+    HostLoaded,
+    #[serde(rename = "glob_without_prefix")]
+    GlobWithoutPrefix,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CoveringRow {
+    pub namespace: String,
+    pub source_uri: String,
+    pub title: String,
+    pub text_owner: TextOwner,
+    pub location: String,
+    pub section: String,
+    #[serde(default = "default_covering_row_section_path")]
+    pub section_path: Vec<String>,
+    #[serde(default = "default_covering_row_section_ordinal")]
+    pub section_ordinal: Integer,
+    pub section_sha256: String,
+    pub anchor: CoveringAnchor,
+    pub rank_class: CoveringRowRankClass,
+    #[serde(default = "default_covering_row_mark")]
+    pub mark: Option<MarkOut>,
+    pub use_guidance: UseGuidance,
+    pub in_hook: bool,
+    #[serde(default = "default_covering_row_not_in_hook")]
+    pub not_in_hook: CoveringRowNotInHook,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CheckStateOutState {
+    #[serde(rename = "checked")]
+    Checked,
+    #[serde(rename = "behind")]
+    Behind,
+    #[serde(rename = "failing")]
+    Failing,
+    #[serde(rename = "backfilling")]
+    Backfilling,
+    #[serde(rename = "not_checked")]
+    NotChecked,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub enum CheckStateOutReason {
+    #[serde(rename = "")]
+    Empty,
+    #[serde(rename = "no_mirror")]
+    NoMirror,
+    #[serde(rename = "worker_off")]
+    WorkerOff,
+    #[serde(rename = "not_indexed")]
+    NotIndexed,
+    #[serde(rename = "unknown")]
+    Unknown,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct CheckStateOut {
+    pub repo: String,
+    pub state: CheckStateOutState,
+    #[serde(default = "default_check_state_out_reason")]
+    pub reason: CheckStateOutReason,
+    #[serde(default = "default_check_state_out_reason_text")]
+    pub reason_text: String,
+    #[serde(default = "default_check_state_out_name")]
+    pub name: String,
+    #[serde(default = "default_check_state_out_code_namespace")]
+    pub code_namespace: String,
+    #[serde(default = "default_check_state_out_checked_commit")]
+    pub checked_commit: String,
+    #[serde(default = "default_check_state_out_indexed_head")]
+    pub indexed_head: String,
+    #[serde(default = "default_check_state_out_lag_s")]
+    pub lag_s: Integer,
+    #[serde(default = "default_check_state_out_error")]
+    pub error: String,
+    #[serde(default = "default_check_state_out_documents_off")]
+    pub documents_off: bool,
+    #[serde(default = "default_check_state_out_note")]
+    pub note: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeCoveringOutput {
+    pub repo: String,
+    pub code_namespace: String,
+    pub rows: Vec<CoveringRow>,
+    pub total: Integer,
+    pub checked: CheckStateOut,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct KnowledgeCoveringInput {
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub org: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespace: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub path: Option<String>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub symbol: Option<String>,
+    pub repo: String,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub namespaces: Option<Vec<String>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "present_value"
+    )]
+    pub limit: Option<Integer>,
+}
+impl KnowledgeCoveringInput {
+    pub fn new(repo: impl Into<String>) -> Self {
+        Self {
+            org: None,
+            namespace: None,
+            path: None,
+            symbol: None,
+            repo: repo.into(),
+            namespaces: None,
+            limit: None,
+        }
+    }
+    pub fn org(mut self, org: impl Into<String>) -> Self {
+        self.org = Some(org.into());
+        self
+    }
+    pub fn namespace(mut self, namespace: impl Into<String>) -> Self {
+        self.namespace = Some(namespace.into());
+        self
+    }
+    pub fn path(mut self, path: impl Into<String>) -> Self {
+        self.path = Some(path.into());
+        self
+    }
+    pub fn symbol(mut self, symbol: impl Into<String>) -> Self {
+        self.symbol = Some(symbol.into());
+        self
+    }
+    pub fn namespaces(mut self, namespaces: impl IntoIterator<Item = impl Into<String>>) -> Self {
+        self.namespaces = Some(namespaces.into_iter().map(Into::into).collect());
+        self
+    }
+    pub fn limit(mut self, limit: impl Into<Integer>) -> Self {
+        self.limit = Some(limit.into());
+        self
+    }
+    pub async fn send(
+        self,
+        client: &crate::Client,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<KnowledgeCoveringOutput>, crate::CallFailure> {
+        client.call("knowledge.covering", &self, options).await
     }
 }
 
@@ -88970,6 +89213,9 @@ fn default_collection_entry_title() -> String {
 fn default_collection_entry_document_count() -> Option<Integer> {
     serde_json::from_str("null").expect("schema default")
 }
+fn default_collection_entry_in_sessions() -> Option<bool> {
+    serde_json::from_str("null").expect("schema default")
+}
 fn default_collection_list_output_next_cursor() -> Option<String> {
     serde_json::from_str("null").expect("schema default")
 }
@@ -90460,6 +90706,60 @@ fn default_knowledge_corrections_list_output_items() -> Vec<CorrectionListItem> 
     serde_json::from_str("[]").expect("schema default")
 }
 fn default_knowledge_corrections_list_output_next_cursor() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_covering_row_section_path() -> Vec<String> {
+    serde_json::from_str("[]").expect("schema default")
+}
+fn default_covering_row_section_ordinal() -> Integer {
+    serde_json::from_str("1").expect("schema default")
+}
+fn default_covering_anchor_path() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_covering_anchor_name() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_covering_anchor_start_line() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_covering_anchor_end_line() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_covering_row_mark() -> Option<MarkOut> {
+    serde_json::from_str("null").expect("schema default")
+}
+fn default_covering_row_not_in_hook() -> CoveringRowNotInHook {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_check_state_out_reason() -> CheckStateOutReason {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_check_state_out_reason_text() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_check_state_out_name() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_check_state_out_code_namespace() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_check_state_out_checked_commit() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_check_state_out_indexed_head() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_check_state_out_lag_s() -> Integer {
+    serde_json::from_str("0").expect("schema default")
+}
+fn default_check_state_out_error() -> String {
+    serde_json::from_str("\"\"").expect("schema default")
+}
+fn default_check_state_out_documents_off() -> bool {
+    serde_json::from_str("false").expect("schema default")
+}
+fn default_check_state_out_note() -> String {
     serde_json::from_str("\"\"").expect("schema default")
 }
 fn default_dataset_out_sheet() -> String {

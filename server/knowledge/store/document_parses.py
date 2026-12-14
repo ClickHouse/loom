@@ -247,12 +247,14 @@ class SectionIndexRow(TypedDict):
 async def section_index(
     org: str, docs: Sequence[tuple[str, str]], *, ch: _CHClient | None = None
 ) -> dict[tuple[str, str], SectionIndexRow]:
-    """(namespace, source_uri) -> the live record of each of `docs` that has one, in one
-    statement of point reads; no properties, warnings or links are read."""
+    """(namespace, source_uri) -> the live record of each of `docs` that has one, in point
+    reads of a form field's worth of documents a statement; no properties, warnings or
+    links are read."""
     wanted = sorted(set(docs))
     if not wanted:
         return {}
-    rows = await (ch or _default_client()).query_all(
+    rows = await query_all_sliced(
+        ch or _default_client(),
         f"""
         SELECT namespace, source_uri, content_sha256, doc_version, repo_ids, scope_via,
                scope_ref, sections
@@ -263,6 +265,7 @@ async def section_index(
         LIMIT {{n:UInt32}}
         """,
         {"org": org, "docs": wanted, "n": len(wanted)},
+        "docs",
     )
     return {
         (str(r["namespace"]), str(r["source_uri"])): SectionIndexRow(

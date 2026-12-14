@@ -6,7 +6,8 @@ sections that track code, whether the caller reads each repository, and each
 repository's check state. `served` turns what it read into the reader's view: it is the
 one place that leaves out a repository's code details (places, names, lines, commits,
 authors, check commits, lag, errors) for a caller who cannot read that repository, and it
-runs no statement. `section_view` is what one search hit's section reads as.
+runs no statement. `section_view` is what one search hit's section reads as, and
+`section_view_by_key` what a section named by its key reads as.
 """
 
 from __future__ import annotations
@@ -18,11 +19,17 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Literal, cast
 
-from server.knowledge.api.models_anchors import CloseOut, MarkOut, PartOut, PlaceOut
+from server.knowledge.api.models_anchors import (
+    CheckStateOut,
+    CloseOut,
+    MarkOut,
+    PartOut,
+    PlaceOut,
+)
 from server.knowledge.app import check_state
 from server.knowledge.app.code_readers import CodeReaders, repo_display_names
 from server.knowledge.domain import mark_notes, marks
-from server.knowledge.domain.anchor_check import CheckState
+from server.knowledge.domain.anchor_check import CheckState, CheckStateName, NotCheckedReason
 from server.knowledge.domain.mark_notes import (
     CheckView,
     ServedClose,
@@ -55,15 +62,15 @@ class SectionIndex:
     scope_ref: str
     sections: tuple[DocSection, ...]
     keys_by_path: Mapping[tuple[str, ...], frozenset[str]]
-    # path -> the keys of its ancestor sections whose own body is empty: their marks
-    # apply to every hit below them, as no hit is ever on them
-    empty_ancestors_by_path: Mapping[tuple[str, ...], frozenset[str]]
+    # section key -> the keys of its ancestor sections whose own body is empty: their
+    # marks apply to every section below them, as no hit is ever on them
+    empty_ancestors: Mapping[str, frozenset[str]]
 
     @classmethod
     def of(cls, row: SectionIndexRow) -> SectionIndex:
         sections = tuple(from_record(row["sections"]))
         by_path: dict[tuple[str, ...], set[str]] = defaultdict(set)
-        empty_above: dict[tuple[str, ...], set[str]] = defaultdict(set)
+        empty_above: dict[str, frozenset[str]] = {}
         open_heads: list[DocSection] = []  # the ancestors of the section being read
         for sec in sections:
             by_path[sec.path].add(sec.key)
@@ -71,7 +78,8 @@ class SectionIndex:
                 continue
             while open_heads and open_heads[-1].depth >= sec.depth:
                 open_heads.pop()
-            empty_above[sec.path].update(a.key for a in open_heads if a.subtree_sha256)
+            if above := frozenset(a.key for a in open_heads if a.subtree_sha256):
+                empty_above[sec.key] = above
             open_heads.append(sec)
         return cls(
             # `section_index` reads live records only
@@ -85,7 +93,7 @@ class SectionIndex:
             scope_ref=row["scope_ref"],
             sections=sections,
             keys_by_path={p: frozenset(k) for p, k in by_path.items()},
-            empty_ancestors_by_path={p: frozenset(k) for p, k in empty_above.items() if k},
+            empty_ancestors=empty_above,
         )
 
 
@@ -250,10 +258,10 @@ def _served_document(page: PageMarks, doc: DocumentMarks) -> ServedDocumentMarks
     for rid, state in page.checks.items():
         readable = _reads(page, state.code_namespace)
         if readable:
-            checks[rid] = _check_view(state, page.names.get(rid, rid), readable=True)
+            checks[rid] = check_view(state, page.names.get(rid, rid), readable=True)
         elif rid in named:  # never one only the document's scope names
             label = declared_label(doc.index, rid)
-            checks[rid] = _check_view(state, label, readable=False)
+            checks[rid] = check_view(state, label, readable=False)
     return ServedDocumentMarks(doc.key, doc.index, tuple(served_marks), doc.tracking, checks)
 
 
@@ -267,7 +275,9 @@ def _text_order(order: Mapping[str, int], m: ServedMark) -> tuple[int, int, str]
     return (2, 0, SEPARATOR.join(m.section_path))
 
 
-def _check_view(state: CheckState, label: str, *, readable: bool) -> CheckView:
+def check_view(state: CheckState, label: str, *, readable: bool) -> CheckView:
+    """`state` as a note words it: `label` names the repository, and a caller who cannot
+    read it is told no commit, lag, error or documents switch."""
     return CheckView(
         repo_label=label,
         state=state.state,
@@ -382,21 +392,36 @@ def _served_mark(
 def section_view(
     doc: ServedDocumentMarks, section_path: Sequence[str], *, live_sha256: str, live_version: int
 ) -> SectionView:
-    """What a hit on `section_path` of `doc` reads as: the open marks that apply to it
-    (its section's code mark, those of empty-bodied ancestors, the document level's), the
-    check states of the repositories its tracking anchors and code marks name, its code
-    state and whether it ranks lower. The parse record decides which sections are the
-    hit's only while it is current; otherwise the marks' stored paths do."""
+    """What a hit on `section_path` of `doc` reads as (`_view_where`). The parse record
+    decides which sections are the hit's only while it is current: every section on the
+    path, as a hit names no ordinal, and their empty-bodied ancestors; otherwise the marks'
+    stored paths do."""
     path = tuple(section_path)
     idx = doc.trusted(live_sha256, live_version)
-    here = idx.keys_by_path.get(path, frozenset()) if idx else frozenset()
-    up = idx.empty_ancestors_by_path.get(path, frozenset()) if idx else frozenset()
+    if idx is None:
+        return _view_where(doc, lambda _key, stored: stored == path)
+    here = idx.keys_by_path.get(path, frozenset())
+    keys = here.union(*(idx.empty_ancestors.get(k, ()) for k in here))
+    return _view_where(doc, lambda key, _stored: key in keys)
 
-    def mine(key: str, stored_path: tuple[str, ...]) -> bool:
-        if idx is None:
-            return stored_path == path
-        return key in here or key in up
 
+def section_view_by_key(
+    doc: ServedDocumentMarks, section_key: str, *, live_sha256: str, live_version: int
+) -> SectionView:
+    """What the section `section_key` of `doc` reads as (`_view_where`), for a caller that
+    knows the section: its own key, and its empty-bodied ancestors' while the parse record
+    is current. The document level reads only its own."""
+    idx = doc.trusted(live_sha256, live_version)
+    up = idx.empty_ancestors.get(section_key, frozenset()) if idx else frozenset()
+    return _view_where(doc, lambda key, _stored: key == section_key or key in up)
+
+
+def _view_where(
+    doc: ServedDocumentMarks, mine: Callable[[str, tuple[str, ...]], bool]
+) -> SectionView:
+    """The open marks that apply to the section `mine` accepts by key and stored path (its
+    code marks, then the document level's), the check states of the repositories its
+    tracking anchors and code marks name, its code state and whether it ranks lower."""
     sec_marks = [
         m
         for m in doc.marks
@@ -471,6 +496,43 @@ def _check_of(doc: ServedDocumentMarks, m: ServedMark) -> CheckView | None:
     return next((v for v in views if v.state != "checked"), None)
 
 
+def mark_out(
+    doc: ServedDocumentMarks,
+    m: ServedMark,
+    *,
+    owner: TextOwner,
+    mode: WriteMode,
+    draft_clears: bool = False,
+    line: int = 0,
+) -> MarkOut:
+    """One open mark of `doc` on the wire, with its note, trust class and, for a caller
+    who cannot read its change, who can check it."""
+    return MarkOut(
+        mark_id=m.mark_id,
+        cause=m.cause,
+        section=m.section,
+        section_path=list(m.section_path),
+        state=cast(marks.PartState, m.worst_state),
+        demotes=m.demotes,
+        sorts_last=m.sorts_last,
+        repos=sorted({p.repo_id for p in m.open_parts if p.repo_id}),
+        change_readable=m.change_readable,
+        first_commit=m.first_commit,
+        latest_commit=m.latest_commit,
+        latest_commit_author=m.latest_commit_author,
+        since=m.opened_at,
+        changed_at=m.changed_at,
+        section_sha256=m.section_sha256,
+        parts=[part_out(p) for p in m.parts],
+        note=mark_notes.mark_note(
+            m, _check_of(doc, m), owner=owner, mode=mode, draft_clears=draft_clears
+        ),
+        trust=mark_notes.trust_class(m),
+        cannot_check_note=mark_notes.cannot_check_note(m),
+        line=line,
+    )
+
+
 def mark_outs(
     doc: ServedDocumentMarks,
     *,
@@ -479,36 +541,41 @@ def mark_outs(
     draft_clears: Callable[[ServedMark], bool] = lambda _m: False,
     lines: Mapping[str, int] | None = None,
 ) -> list[MarkOut]:
-    """The open marks of `doc` on the wire, in text order, each with its note, trust class
-    and, for a caller who cannot read its change, who can check it. `lines` (knowledge.get
-    only): section key -> its heading's line in the served text."""
+    """The open marks of `doc` on the wire (`mark_out`), in text order. `lines`
+    (knowledge.get only): section key -> its heading's line in the served text."""
     return [
-        MarkOut(
-            mark_id=m.mark_id,
-            cause=m.cause,
-            section=m.section,
-            section_path=list(m.section_path),
-            state=cast(marks.PartState, m.worst_state),
-            demotes=m.demotes,
-            sorts_last=m.sorts_last,
-            repos=sorted({p.repo_id for p in m.open_parts if p.repo_id}),
-            change_readable=m.change_readable,
-            first_commit=m.first_commit,
-            latest_commit=m.latest_commit,
-            latest_commit_author=m.latest_commit_author,
-            since=m.opened_at,
-            changed_at=m.changed_at,
-            section_sha256=m.section_sha256,
-            parts=[part_out(p) for p in m.parts],
-            note=mark_notes.mark_note(
-                m, _check_of(doc, m), owner=owner, mode=mode, draft_clears=draft_clears(m)
-            ),
-            trust=mark_notes.trust_class(m),
-            cannot_check_note=mark_notes.cannot_check_note(m),
+        mark_out(
+            doc,
+            m,
+            owner=owner,
+            mode=mode,
+            draft_clears=draft_clears(m),
             line=lines.get(m.section_key, 0) if lines is not None else 0,
         )
         for m in doc.marks
     ]
+
+
+def check_out(
+    view: CheckView, *, name: str = "", code_namespace: str = "", indexed_head: str = ""
+) -> CheckStateOut:
+    """A repository's check state on the wire, its reason and its line worded by
+    `mark_notes`. The repository's name, code namespace and indexed head are the caller's
+    to pass: '' for a caller who cannot read it."""
+    return CheckStateOut(
+        repo=view.repo_id or view.repo_label,
+        state=cast(CheckStateName, view.state),
+        reason=cast(NotCheckedReason, view.reason),
+        reason_text=mark_notes.reason_words(view.state, view.reason),
+        name=name,
+        code_namespace=code_namespace,
+        checked_commit=view.checked_commit,
+        indexed_head=indexed_head,
+        lag_s=view.lag_s,
+        error=view.error,
+        documents_off=view.documents_off,
+        note=mark_notes.check_line(view),
+    )
 
 
 def section_lines(text: str, index: SectionIndex | None) -> dict[str, int]:

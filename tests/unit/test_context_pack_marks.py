@@ -51,6 +51,9 @@ def _row(uri: str) -> PageDocument:
         metadata="{}",
         version=1,
         content_sha256="sha",
+        tags=[],
+        format="",
+        source_class="asserted",
     )
 
 

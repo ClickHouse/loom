@@ -1,12 +1,13 @@
 """What a page of documents' marks reads as to its reader (`marks_read.served`) and what
-one hit's section reads as (`section_view`), from what `marks_for` read; no statement
-runs.
+one hit's section, or a section named by its key, reads as (`section_view`,
+`section_view_by_key`), from what `marks_for` read; no statement runs.
 
 A defect these fail on: a code detail (place, name, line, commit, author, check commit,
 lag, error) of a repository the caller cannot read served to them, a stored repository
 id printed as a name, a check view of a repository only the document's scope names, a
 hit on a duplicate heading or below an empty-bodied heading that misses its section's
-mark, or a section that reads fresh while its repository is not checked."""
+mark, a section named by its key that reads a sibling's or the preamble's mark, or a
+section that reads fresh while its repository is not checked."""
 
 from __future__ import annotations
 
@@ -53,6 +54,7 @@ def _index(
     via: str = "frontmatter",
     ref: str = "acme/widgets",
     sha: str = LIVE,
+    secs: tuple[sections.DocSection, ...] = tuple(SECTIONS),
 ) -> SectionIndex:
     return SectionIndex.of(
         {
@@ -61,7 +63,7 @@ def _index(
             "repo_ids": list(repo_ids),
             "scope_via": via,
             "scope_ref": ref,
-            "sections": sections.to_record(SECTIONS),
+            "sections": sections.to_record(secs),
         }
     )
 
@@ -315,6 +317,38 @@ def test_an_empty_bodied_headings_mark_applies_to_its_descendants() -> None:
     doc = _page(_mark(GUIDE, ("Guide",)), index=_index())
     assert _view(doc, "Guide", "Auth").demotes and _view(doc, "Guide", "Notes").demotes
     assert not _view(doc, "Billing").demotes
+
+
+def _keyed(doc: ServedDocumentMarks, key: str) -> marks_read.SectionView:
+    return marks_read.section_view_by_key(doc, key, live_sha256=LIVE, live_version=3)
+
+
+def test_a_keyed_view_reads_only_its_own_duplicate_heading() -> None:
+    """Fails when a section named by its key reads the mark of a sibling on the same
+    path, with the parse record current or behind."""
+    first = _mark(NOTES1, ("Guide", "Notes"))
+    for index in (_index(), _index(sha="older")):
+        doc = _page(first, index=index)
+        assert _keyed(doc, NOTES1).demotes
+        unmarked = _keyed(doc, NOTES2)
+        assert (unmarked.marks, unmarked.code_state) == ((), "not_applicable")
+
+
+def test_a_keyed_view_reads_its_empty_bodied_ancestors_marks() -> None:
+    doc = _page(_mark(GUIDE, ("Guide",)), index=_index())
+    assert _keyed(doc, AUTH).demotes and _keyed(doc, NOTES2).demotes
+    assert not _keyed(doc, BILLING).demotes
+
+
+def test_the_document_level_reads_no_preamble_mark_or_anchor() -> None:
+    """Fails when the document level, filed on the empty path as the preamble is, reads
+    the preamble's mark or tracking anchor."""
+    secs = tuple(sections.keyed(URI, "intro\n\n# Guide\n\nbody\n", []))
+    tracked = AnchorView(sections.PREAMBLE_KEY, (), ("r1",), ("widgets",))
+    doc = _page(_mark(sections.PREAMBLE_KEY, ()), index=_index(secs=secs), tracking=(tracked,))
+    level = _keyed(doc, sections.DOCUMENT_KEY)
+    assert (level.marks, level.checks, level.code_state) == ((), (), "not_applicable")
+    assert _keyed(doc, sections.PREAMBLE_KEY).demotes
 
 
 def test_document_level_marks_apply_to_every_section() -> None:

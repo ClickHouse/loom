@@ -8464,6 +8464,23 @@ impl crate::blocking::Client {
     ) -> Result<crate::CallResult<crate::KnowledgeGrepOutput>, crate::CallFailure> {
         self.call("knowledge.grep", &request, options)
     }
+    /// Call `knowledge.covering`.
+    pub fn knowledge_covering(
+        &self,
+        request: crate::KnowledgeCoveringInput,
+    ) -> Result<crate::KnowledgeCoveringOutput, crate::Error> {
+        self.knowledge_covering_with_options(request, crate::CallOptions::default())
+            .map(|result| result.data)
+            .map_err(|failure| failure.error)
+    }
+    /// Call `knowledge.covering` with per-request options and metadata.
+    pub fn knowledge_covering_with_options(
+        &self,
+        request: crate::KnowledgeCoveringInput,
+        options: crate::CallOptions,
+    ) -> Result<crate::CallResult<crate::KnowledgeCoveringOutput>, crate::CallFailure> {
+        self.call("knowledge.covering", &request, options)
+    }
     /// Call `memory.user_corrections.list`.
     pub fn memory_user_corrections_list(
         &self,

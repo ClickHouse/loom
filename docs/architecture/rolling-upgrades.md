@@ -5039,6 +5039,17 @@ full stop covers it.
      and `loom_search` may name `out_marked_sections`, which N-1's never do. A rollback
      leaves nothing behind.
 
+258. **Coverage lookups and collection take-up** (no migration): nothing is gated and
+     nothing stored changes. N serves `knowledge.covering`; N-1 answers 404 for it, and
+     no agent depends on it. N's `namespace.list_mine` and `collection.list` answer
+     `in_sessions` for a collection the knowledge fan-out spans; N-1 answers null or no
+     field, which the dashboard reads as stating nothing. N counts a visit
+     (`namespace.mark_seen`, which both builds write the same way) as taking up a
+     namespace the caller holds no live grant on; N-1 does not, and reads no visit for
+     it. Memory reads are unchanged on both. N's `instruction_lines.loaded_path` also
+     takes `CLAUDE.local.md`, so N tracks an instruction-file marker there and N-1 does
+     not; a ref N writes for one reads the same on N-1. A rollback leaves nothing behind.
+
 ## What checks them
 
 `scripts/gates/mixed_version.py` (`make test-mixed-version`, the `mixed-version` CI job)

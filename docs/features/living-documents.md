@@ -4,9 +4,9 @@ A knowledge document that names code with [anchors](./knowledge.md#code-anchors)
 track of that code: when a trunk commit changes it, Loom marks the section, and every read
 of the section says so. This page covers what a reader is told: the fields of a search hit
 and of `knowledge.get`, the note, how a stale section ranks, what a caller who cannot read
-the repository sees, and where the text is fixed. Needs the anchor worker, on by default
-(`LOOM_CODE_DOC_ANCHORS_ENABLED`), and the repository in the
-[code index](./code-index/repositories.md).
+the repository sees, where the text is fixed, and which sections describe a file. Needs
+the anchor worker, on by default (`LOOM_CODE_DOC_ANCHORS_ENABLED`), and the repository in
+the [code index](./code-index/repositories.md).
 
 ## What a search hit says
 
@@ -174,6 +174,75 @@ and `reason: mirrored_from_repository`, and the other entries are stored. A
 document became a repository's fails with `mirrored_from_repository` before it is parsed,
 or when it publishes. A change without new text (`knowledge.update_metadata`, a delete, a
 move, a restore) is allowed; the next mirror pass writes the file's text again.
+
+## Coverage: which sections describe a file
+
+`knowledge.covering` answers the sections that describe one file or one symbol of a
+repository, nearest first. Name exactly one of `path` (from the repository root) and
+`symbol` (`Invoice.total`, `auth::verify`, or `src/billing/invoice.py#Invoice.total`), and
+the repository in `repo` (its id, a code namespace, owner/name or remote URL). It is an
+experimental op on no MCP roster: agents reach it through `loom_op`.
+
+```json
+{ "namespace": "team", "repo": "acme/widgets", "path": "src/billing/invoice.py" }
+```
+
+Each row is one section, by the nearest anchor that ties it to the file:
+
+1. a section anchored on a symbol of the file, then one anchored on the file, then one
+   anchored on a glob that matches it; among globs, the longer literal directory first
+   (`src/billing/**` before `src/**` before `**/*.py`), then the fewer wildcards;
+2. inside each, sections with an open mark first, then sections before the document level,
+   then by title.
+
+A section three anchors match is one row. A symbol lookup reads the definitions the index
+holds of the name, at most 50 in path order (a bare name defined in two files returns the
+rows of each), the names that contain them (a section anchored on `Invoice` covers
+`Invoice.total`), the file anchors of their files and the globs that match those files.
+When the cut leaves a definition out, the answer notes `symbol_definitions_capped`.
+
+| Field                                        | What it holds                                                                                                                        |
+| -------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| `namespace`, `source_uri`, `title`           | The document                                                                                                                         |
+| `location`                                   | How lines name the section: `docs/specs/auth.md › Token validation` for a repository's document, else `[source_uri] Title › Heading` |
+| `section`, `section_path`, `section_ordinal` | Its address, heading path and place among siblings of one heading path; empty for the document level                                 |
+| `section_sha256`                             | The section's body hash on trunk                                                                                                     |
+| `anchor`                                     | The nearest anchor: as written, its channel, kind, file or glob prefix, a symbol's name and lines, and whether it tracks code        |
+| `rank_class`                                 | `symbol`, `file` or `glob`                                                                                                           |
+| `mark`                                       | The section's open mark, as `stale_sections` serves it; null when unmarked                                                           |
+| `text_owner`, `use_guidance`                 | As on a search hit                                                                                                                   |
+| `in_hook`, `not_in_hook`                     | Whether the coding plugins' file hook offers the row, and why not                                                                    |
+
+`total` counts the readable sections before `limit` (1-50, default 10), and `checked` is
+the repository's check state with its line. An unknown repository and one you cannot read
+answer alike: no row, the reference echoed in `repo`, and `checked` reads `not_checked`
+for the reason `unknown`. A symbol the index does not hold answers no row.
+
+A row is read only from a live document you may read: one deleted, a copy its source
+withholds, or (under the Postgres authority) one deleted at its head is neither returned
+nor counted. An anchor a writer who could not read the repository declared never covers.
+
+### Where a document must live to reach the hook
+
+A lookup reads the documents of the repository's trunk code namespace (its own Markdown
+files, when they are documents), the session namespace, and the namespaces and collections
+you took up, of the kinds a knowledge search spans (`LOOM_KNOWLEDGE_SEARCH_FANOUT_KINDS`).
+`namespaces` adds other readable ones to one call; each is checked as a read (403 for the
+first you cannot read). Those rows say `not_taken_up`: the coding plugins' file hook reads
+the first three places only.
+
+A collection is taken up by a visit: **Take it up** in the Library (the collection's
+header or its menu), or `namespace.mark_seen`. A grant someone sent counts once you opened
+the collection after it. Your own personal collection (**My files**) is always taken up,
+so the hook reads its documents wherever the knowledge search spans personal collections.
+`collection.list` and `namespace.list_mine` answer `in_sessions` for each collection the
+knowledge search spans.
+
+The hook also leaves out a section the coding agent loads by itself, a file of the
+repository it runs in that its client reads at startup (`host_loaded`: `CLAUDE.md`,
+`CLAUDE.local.md` and `.claude/rules/**/*.md` for Claude Code; `AGENTS.md` and
+`AGENTS.override.md` for Codex; either when the client is unknown), and a section anchored
+only by a glob with no literal directory, such as `**/*.ts` (`glob_without_prefix`).
 
 ## Related
 

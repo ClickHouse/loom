@@ -212,6 +212,7 @@ OpName = Literal[
     "knowledge.corrections.get",
     "knowledge.corrections.list",
     "knowledge.corrections.open",
+    "knowledge.covering",
     "knowledge.dataset_approve",
     "knowledge.dataset_get",
     "knowledge.dedup_list",
@@ -717,6 +718,7 @@ OP_NAMES: tuple[str, ...] = (
     "knowledge.corrections.get",
     "knowledge.corrections.list",
     "knowledge.corrections.open",
+    "knowledge.covering",
     "knowledge.dataset_approve",
     "knowledge.dataset_get",
     "knowledge.dedup_list",
@@ -3072,6 +3074,18 @@ OPS: dict[str, OpSpec] = {
         400,
         False,
         False,
+    ),
+    "knowledge.covering": OpSpec(
+        "knowledge.covering",
+        "KnowledgeCoveringInput",
+        "KnowledgeCoveringBody",
+        "KnowledgeCoveringOutput",
+        True,
+        "viewer",
+        "experimental",
+        150,
+        False,
+        True,
     ),
     "knowledge.dataset_approve": OpSpec(
         "knowledge.dataset_approve",
@@ -11128,6 +11142,7 @@ class CollectionEntry(TypedDict, total=False):
     description: NotRequired[str]
     title: NotRequired[str]
     document_count: NotRequired[Optional[int]]
+    in_sessions: NotRequired[Optional[bool]]
 
 
 class CollectionMoveInput(TypedDict, total=False):
@@ -15093,6 +15108,193 @@ class KnowledgeCorrectionsOpenOutput(TypedDict, total=False):
     resumed: Required[bool]
 
 
+class KnowledgeCoveringInput(TypedDict, total=False):
+    "The sections that describe one file or one symbol of a repository."
+
+    org: Required[str]
+    namespace: Required[str]
+    path: NotRequired[str]
+    symbol: NotRequired[str]
+    repo: Required[str]
+    namespaces: NotRequired[list[str]]
+    limit: NotRequired[int]
+
+
+class KnowledgeCoveringBody(TypedDict, total=False):
+    "The sections that describe one file or one symbol of a repository."
+
+    org: NotRequired[str]
+    namespace: NotRequired[str]
+    path: NotRequired[str]
+    symbol: NotRequired[str]
+    repo: Required[str]
+    namespaces: NotRequired[list[str]]
+    limit: NotRequired[int]
+
+
+class KnowledgeCoveringOutput(TypedDict, total=False):
+    repo: Required[str]
+    code_namespace: Required[str]
+    rows: Required[list["CoveringRow"]]
+    total: Required[int]
+    checked: Required["CheckStateOut"]
+
+
+class CoveringRow(TypedDict, total=False):
+    "One section that describes the file or symbol, by its nearest anchor."
+
+    namespace: Required[str]
+    source_uri: Required[str]
+    title: Required[str]
+    text_owner: Required["TextOwner"]
+    location: Required[str]
+    section: Required[str]
+    section_path: NotRequired[list[str]]
+    section_ordinal: NotRequired[int]
+    section_sha256: Required[str]
+    anchor: Required["CoveringAnchor"]
+    rank_class: Required[Literal["symbol", "file", "glob"]]
+    mark: NotRequired[Optional["MarkOut"]]
+    use_guidance: Required["UseGuidance"]
+    in_hook: Required[bool]
+    not_in_hook: NotRequired[Literal["", "not_taken_up", "host_loaded", "glob_without_prefix"]]
+
+
+class TextOwner(TypedDict, total=False):
+    "Where the document's text is changed."
+
+    kind: Required[Literal["loom", "repository", "source", "file"]]
+    repo: NotRequired[str]
+    repo_name: NotRequired[str]
+    repo_path: NotRequired[str]
+    link: NotRequired[str]
+    source_name: NotRequired[str]
+    source_link: NotRequired[str]
+
+
+class CoveringAnchor(TypedDict, total=False):
+    "The anchor that ties a section to the file or symbol."
+
+    declared: Required[str]
+    channel: Required[Literal["frontmatter", "inline", "automatic"]]
+    kind: Required[Literal["symbol", "file", "glob"]]
+    path: NotRequired[str]
+    name: NotRequired[str]
+    start_line: NotRequired[int]
+    end_line: NotRequired[int]
+    tracks: Required[bool]
+
+
+class MarkOut(TypedDict, total=False):
+    "One stale episode of one section for one cause."
+
+    mark_id: Required[str]
+    cause: Required[Literal["code", "source"]]
+    section: Required[str]
+    section_path: NotRequired[list[str]]
+    state: Required[
+        Literal[
+            "moved", "changed", "unresolved", "missing", "returned", "revised", "deleted", "gone"
+        ]
+    ]
+    demotes: Required[bool]
+    sorts_last: Required[bool]
+    repos: NotRequired[list[str]]
+    change_readable: Required[bool]
+    first_commit: NotRequired[str]
+    latest_commit: NotRequired[str]
+    latest_commit_author: NotRequired[str]
+    since: Required[str]  # date-time as ISO-8601 text
+    changed_at: Required[str]  # date-time as ISO-8601 text
+    section_sha256: NotRequired[str]
+    parts: NotRequired[list["PartOut"]]
+    note: NotRequired[str]
+    trust: NotRequired[Literal["possibly_stale", "code_changed_body", "code_moved", "back"]]
+    cannot_check_note: NotRequired[str]
+    line: NotRequired[int]
+
+
+class PartOut(TypedDict, total=False):
+    "One anchor of a code mark. `key` is opaque: it matches a part across reads."
+
+    key: Required[str]
+    kind: Required[Literal["symbol", "file", "glob", "derived_from"]]
+    channel: NotRequired[Literal["frontmatter", "inline", "automatic", ""]]
+    declared: NotRequired[str]
+    declared_in: NotRequired[str]
+    state: Required[
+        Literal[
+            "moved", "changed", "unresolved", "missing", "returned", "revised", "deleted", "gone"
+        ]
+    ]
+    repo: NotRequired[str]
+    change_readable: NotRequired[bool]
+    change_kind: NotRequired[Literal["", "signature", "body"]]
+    anchored_commit: NotRequired[str]
+    first_commit: NotRequired[str]
+    latest_commit: NotRequired[str]
+    latest_author: NotRequired[str]
+    place: NotRequired[Optional["PlaceOut"]]
+    was: NotRequired[Optional["PlaceOut"]]
+    opened_at: Required[str]  # date-time as ISO-8601 text
+    returned_at: NotRequired[Optional[str]]
+    closed: NotRequired[Optional["CloseOut"]]
+
+
+class PlaceOut(TypedDict, total=False):
+    "Where the code is (or was): the file's path from the repository root, the"
+
+    path: Required[str]
+    name: NotRequired[str]
+    start_line: NotRequired[int]
+    end_line: NotRequired[int]
+
+
+class CloseOut(TypedDict, total=False):
+    "How a mark or one of its parts closed."
+
+    at: Required[str]  # date-time as ISO-8601 text
+    how: Required[
+        Literal[
+            "text_changed",
+            "anchor_changed",
+            "auto_anchors_off",
+            "confirmed",
+            "replaced",
+            "section_removed",
+            "document_deleted",
+            "source_dropped",
+            "rebuilt",
+            "moved",
+            "scope_changed",
+        ]
+    ]
+    by: Required[str]
+    by_kind: Required[Literal["person", "agent", "worker"]]
+    by_channel: NotRequired[str]
+    note: NotRequired[str]
+    revision: NotRequired[int]
+    commit: NotRequired[str]
+    commit_author: NotRequired[str]
+
+
+class CheckStateOut(TypedDict, total=False):
+    "One repository's check: whether Loom has checked its documents' anchors against"
+
+    repo: Required[str]
+    state: Required[Literal["checked", "behind", "failing", "backfilling", "not_checked"]]
+    reason: NotRequired[Literal["", "no_mirror", "worker_off", "not_indexed", "unknown"]]
+    reason_text: NotRequired[str]
+    name: NotRequired[str]
+    code_namespace: NotRequired[str]
+    checked_commit: NotRequired[str]
+    indexed_head: NotRequired[str]
+    lag_s: NotRequired[int]
+    error: NotRequired[str]
+    documents_off: NotRequired[bool]
+    note: NotRequired[str]
+
+
 class KnowledgeDatasetApproveInput(TypedDict, total=False):
     "Approve a dataset's schema, retyping the columns named: its rows are"
 
@@ -15429,111 +15631,6 @@ class KnowledgeGetOutput(TypedDict, total=False):
     superseded_at: NotRequired[Optional[str]]
     restored_since: NotRequired[Optional[bool]]
     history_coverage: NotRequired[Optional["Coverage"]]
-
-
-class TextOwner(TypedDict, total=False):
-    "Where the document's text is changed."
-
-    kind: Required[Literal["loom", "repository", "source", "file"]]
-    repo: NotRequired[str]
-    repo_name: NotRequired[str]
-    repo_path: NotRequired[str]
-    link: NotRequired[str]
-    source_name: NotRequired[str]
-    source_link: NotRequired[str]
-
-
-class MarkOut(TypedDict, total=False):
-    "One stale episode of one section for one cause."
-
-    mark_id: Required[str]
-    cause: Required[Literal["code", "source"]]
-    section: Required[str]
-    section_path: NotRequired[list[str]]
-    state: Required[
-        Literal[
-            "moved", "changed", "unresolved", "missing", "returned", "revised", "deleted", "gone"
-        ]
-    ]
-    demotes: Required[bool]
-    sorts_last: Required[bool]
-    repos: NotRequired[list[str]]
-    change_readable: Required[bool]
-    first_commit: NotRequired[str]
-    latest_commit: NotRequired[str]
-    latest_commit_author: NotRequired[str]
-    since: Required[str]  # date-time as ISO-8601 text
-    changed_at: Required[str]  # date-time as ISO-8601 text
-    section_sha256: NotRequired[str]
-    parts: NotRequired[list["PartOut"]]
-    note: NotRequired[str]
-    trust: NotRequired[Literal["possibly_stale", "code_changed_body", "code_moved", "back"]]
-    cannot_check_note: NotRequired[str]
-    line: NotRequired[int]
-
-
-class PartOut(TypedDict, total=False):
-    "One anchor of a code mark. `key` is opaque: it matches a part across reads."
-
-    key: Required[str]
-    kind: Required[Literal["symbol", "file", "glob", "derived_from"]]
-    channel: NotRequired[Literal["frontmatter", "inline", "automatic", ""]]
-    declared: NotRequired[str]
-    declared_in: NotRequired[str]
-    state: Required[
-        Literal[
-            "moved", "changed", "unresolved", "missing", "returned", "revised", "deleted", "gone"
-        ]
-    ]
-    repo: NotRequired[str]
-    change_readable: NotRequired[bool]
-    change_kind: NotRequired[Literal["", "signature", "body"]]
-    anchored_commit: NotRequired[str]
-    first_commit: NotRequired[str]
-    latest_commit: NotRequired[str]
-    latest_author: NotRequired[str]
-    place: NotRequired[Optional["PlaceOut"]]
-    was: NotRequired[Optional["PlaceOut"]]
-    opened_at: Required[str]  # date-time as ISO-8601 text
-    returned_at: NotRequired[Optional[str]]
-    closed: NotRequired[Optional["CloseOut"]]
-
-
-class PlaceOut(TypedDict, total=False):
-    "Where the code is (or was): the file's path from the repository root, the"
-
-    path: Required[str]
-    name: NotRequired[str]
-    start_line: NotRequired[int]
-    end_line: NotRequired[int]
-
-
-class CloseOut(TypedDict, total=False):
-    "How a mark or one of its parts closed."
-
-    at: Required[str]  # date-time as ISO-8601 text
-    how: Required[
-        Literal[
-            "text_changed",
-            "anchor_changed",
-            "auto_anchors_off",
-            "confirmed",
-            "replaced",
-            "section_removed",
-            "document_deleted",
-            "source_dropped",
-            "rebuilt",
-            "moved",
-            "scope_changed",
-        ]
-    ]
-    by: Required[str]
-    by_kind: Required[Literal["person", "agent", "worker"]]
-    by_channel: NotRequired[str]
-    note: NotRequired[str]
-    revision: NotRequired[int]
-    commit: NotRequired[str]
-    commit_author: NotRequired[str]
 
 
 class DocumentPassage(TypedDict, total=False):
