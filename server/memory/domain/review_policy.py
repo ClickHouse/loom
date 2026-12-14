@@ -435,7 +435,6 @@ NO_SHARED_CONTENT: dict[str, str] = _named_once(
             "knowledge.dedup_list",
             "knowledge.gaps.list",
             "knowledge.query_history.list",
-            "knowledge.reports.list",
             "knowledge.source.push_status",
             "knowledge.source.worker_assign_preview",
             "knowledge.source.worker_preview",

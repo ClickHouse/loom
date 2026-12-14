@@ -12471,7 +12471,7 @@ var operationPolicies = map[string]operationPolicy{
 	"knowledge.reads":                        {idempotent: true, readOnly: true},
 	"knowledge.reports.evidence":             {idempotent: false, readOnly: false},
 	"knowledge.reports.get":                  {idempotent: true, readOnly: true},
-	"knowledge.reports.list":                 {idempotent: false, readOnly: false},
+	"knowledge.reports.list":                 {idempotent: true, readOnly: true},
 	"knowledge.reports.submit":               {idempotent: true, readOnly: false},
 	"knowledge.reports.update":               {idempotent: false, readOnly: false},
 	"knowledge.restore":                      {idempotent: true, readOnly: false},
