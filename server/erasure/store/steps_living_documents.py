@@ -59,6 +59,8 @@ SORT_KEYS: dict[str, tuple[str, ...]] = {
     MARKS: ("namespace", "source_uri", "cause", "mark_id"),
 }
 _INDEX_STATE = "loom.code_index_state"
+# merged into a repository's documents options: their setter's name and client blank
+_SETTER_UNSET = json.dumps({"auto_anchors_set_by": "", "auto_anchors_channel": ""})
 # `uids`: the user's spellings, lower-cased (`folded_spellings`); `user_id` keeps the case
 # the token gave it
 _USER_IN = "lowerUTF8(user_id) IN {uids:Array(String)}"
@@ -203,34 +205,24 @@ async def scrub_repository_setters(
     """Rewrite the documents options of the org's repositories (`repo_documents` rows in
     `loom.code_index_state`) whose automatic-anchor switches the user set last, with the
     setter's name (case-folded, as for `scrub_rules`) and client blank and the rest of
-    the options kept; with `before`, only rows written before that time. The rows
-    rewritten."""
-    ch = ch or _default_client()
+    the options kept (`repo_documents.parse` reads any key order); with `before`, only
+    rows written before that time. The rows rewritten; a row that still names the user
+    afterwards fails the step, as for `scrub_rules`."""
     params: dict[str, Any] = {
         "org": org,
         "key": repo_documents.STATE_KEY,
         "actors": label_actors(spellings),
+        "unset": _SETTER_UNSET,
     }
     cut = _written_before(before, params)
-    rows = await ch.query_all(
-        f"SELECT * FROM {_INDEX_STATE} FINAL"
-        " WHERE org = {org:String} AND state_key = {key:String}"
-        " AND JSONExtractString(detail, 'auto_anchors_set_by') IN {actors:Array(String)}"
-        f"{cut}",
+    return await rewrite_live_rows(
+        _INDEX_STATE,
+        "org = {org:String} AND state_key = {key:String}"
+        f" AND JSONExtractString(detail, 'auto_anchors_set_by') IN {{actors:Array(String)}}{cut}",
+        f"jsonMergePatch(detail, {{unset:String}}) AS detail, {NEW_VERSION} AS version",
         params,
+        ch or _default_client(),
     )
-    unset = {"auto_anchors_set_by": "", "auto_anchors_channel": ""}
-    scrubbed = [
-        {
-            **r,
-            "detail": json.dumps(json.loads(str(r["detail"])) | unset, sort_keys=True),
-            "version": int(r["version"]) + 1,
-        }
-        for r in rows
-    ]
-    if scrubbed:
-        await ch.insert(_INDEX_STATE, scrubbed)
-    return len(scrubbed)
 
 
 def _document(table: str, key: tuple[str, ...]) -> tuple[str, str]:

@@ -6,14 +6,12 @@ record them, and the anchor worker's cursors stop naming an erased document."""
 
 from __future__ import annotations
 
-import dataclasses
 import json
 from datetime import UTC, datetime
 from typing import Any
 
 import pytest
 
-from server.code.domain.index import repo_documents
 from server.core import ch_params
 from server.erasure.store import steps_living_documents as living_steps
 from tests.unit.ch_fake import RecordingCH
@@ -22,6 +20,8 @@ ANCHOR_KEY = ("acme-billing", "src/billing.py", "charge", "docs", "doc://b.md", 
 OPEN_KEY = ("docs", "doc://c.md", "s1", "code")
 EPISODE = "6f1c3a4e-1b2c-4d5e-8f90-123456789abc"
 OWN_EPISODE = "0b1c3a4e-1b2c-4d5e-8f90-123456789abc"
+# the predicate of the repositories' options that name the user as a setter
+_SETTER = "JSONExtractString(detail, 'auto_anchors_set_by')"
 
 
 @pytest.fixture
@@ -49,17 +49,18 @@ def _user_ch(
     n: int = 1,
     cursors: list[dict[str, Any]] | None = None,
     rules: int = 0,
-    setters: list[dict[str, Any]] | None = None,
+    setters: int = 0,
 ) -> RecordingCH:
-    """A store whose user reads answer these keys, whose counts answer `n`, whose `rules`
-    rows naming the user stop naming them once rewritten, and whose repositories'
-    documents options name the user as a setter in `setters`."""
+    """A store whose user reads answer these keys, whose counts answer `n`, and whose
+    `rules` rows and `setters` repositories' documents options naming the user stop
+    naming them once rewritten."""
     return (
         RecordingCH()
         .on("FROM loom.document_rules FINAL", [{"n": rules}], times=1)
         .on("FROM loom.document_rules FINAL", [{"n": 0}])
+        .on(_SETTER, [{"n": setters}], times=1)
+        .on(_SETTER, [{"n": 0}])
         .on("SELECT count() AS n", [{"n": n}])
-        .on("JSONExtractString(detail, 'auto_anchors_set_by')", setters or [])
         .on("FROM loom.code_index_state", cursors or [])
         .on("FROM loom.document_parses WHERE", [_row(living_steps.PARSES, k) for k in parses])
         .on("FROM loom.document_anchors WHERE", [_row(living_steps.ANCHORS, k) for k in anchors])
@@ -139,20 +140,25 @@ async def test_a_users_name_is_blanked_where_a_repository_records_them_as_a_sett
     deletes: list[Any],
 ) -> None:
     """A repository's documents options outlive the setter of their switches: the
-    setter's name and client go blank, and the rest of the options stays."""
-    options = repo_documents.Options(
-        auto_anchors=False, auto_anchors_set_by="human:ada", auto_anchors_channel="cli"
-    )
-    held = {"org": "acme", "namespace": "acme-billing", "state_key": "repo_documents"}
-    stored = {**held, "state_value": "on", "detail": options.detail(), "version": 7}
-    ch = _user_ch(setters=[stored])
+    setter's name and client are merged blank into them, the rest kept, at a version
+    past the stored one."""
+    ch = _user_ch(setters=1)
     await living_steps.delete_by_user("acme", ["ada"], ch=ch)
-    (read,) = ch.statements("JSONExtractString(detail, 'auto_anchors_set_by')")
-    assert read.params["actors"] == ["human:ada", "human:user:ada", "process:ada"]
-    (row,) = ch.inserted("loom.code_index_state")
-    assert (row["version"], row["state_value"]) == (8, "on")
-    scrubbed = repo_documents.parse(row["detail"])
-    assert scrubbed == dataclasses.replace(options, auto_anchors_set_by="", auto_anchors_channel="")
+    (rewrite,) = ch.statements("INSERT INTO loom.code_index_state", kind="execute")
+    assert "jsonMergePatch(detail, {unset:String}) AS detail" in rewrite.sql
+    assert "greatest(version + 1, " in rewrite.sql
+    assert rewrite.params["actors"] == ["human:ada", "human:user:ada", "process:ada"]
+    unset = json.loads(rewrite.params["unset"])
+    assert unset == {"auto_anchors_set_by": "", "auto_anchors_channel": ""}
+
+
+async def test_a_setter_rewrite_that_did_not_land_fails_the_step() -> None:
+    """Options that still name the user once rewritten (a set_documents call that read
+    them before the rewrite and wrote them after it, or a replica behind the newest
+    version) fail the step, so the saga runs it again."""
+    ch = RecordingCH().on(_SETTER, [{"n": 1}])
+    with pytest.raises(RuntimeError, match="1 of 1 rows still match"):
+        await living_steps.scrub_repository_setters("acme", ["ada"], ch=ch)
 
 
 async def test_a_repair_deletes_only_what_was_written_before_the_census(
@@ -180,7 +186,7 @@ async def test_a_repair_deletes_only_what_was_written_before_the_census(
         bound = "at < {cut" if table == living_steps.MARK_EVENTS else version_cut
         assert bound in where and params["cut"] == cut
     (rewrite,) = ch.statements("INSERT INTO loom.document_rules", kind="execute")
-    (setters,) = ch.statements("JSONExtractString(detail, 'auto_anchors_set_by')")
+    (setters,) = ch.statements(_SETTER)
     for scrub in (rewrite, setters):
         assert version_cut in scrub.sql and scrub.params["cut"] == cut
 
