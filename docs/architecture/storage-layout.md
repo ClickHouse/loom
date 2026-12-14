@@ -1515,16 +1515,19 @@ step, at its first boot or in `loom migrate`, moves them while no process serves
 step takes the place of requirement 2's operator start and window. Requirement 3's
 acknowledgements and requirement 7's pre-copy and cache bound do not apply to it, and
 the rest do: its availability budget fits the first boot's startup budget, or the wave's
-pull request has the full stop run `loom migrate` before the build starts. A deployment
-that moves to Postgres after a wave has shipped moves that wave's tables in the
-[authority migration](authority-migration.md), with the same mover, so every later build
-keeps each shipped wave's move. That command's pre-copy, fence, verification, switch and
+pull request has the full stop run `loom migrate` before the build starts.
+
+A deployment that moves to Postgres after a wave has shipped moves that wave's tables in
+the [authority migration](authority-migration.md), with the same mover, so every later
+build keeps each shipped wave's move. That command's fence, verification, switch and
 `--abort` take the place of requirement 2's window, requirement 3's acknowledgements,
-requirement 5's single transaction, and requirement 7's budget, pre-copy and cache
-bound: its switch records each move flipped, `--abort` truncates their copies, and their
-copy counts in its [window](authority-migration.md#the-window). A move made in a later
-release rolls, with N-1 serving beside N, and meets every requirement below; the first
-wave's pull request is reviewed on them all:
+requirement 5's single transaction, and requirement 7's budget and cache bound: its
+switch records each move flipped, `--abort` truncates their copies, and their copy
+counts in its [window](authority-migration.md#the-window). Its pre-copy copies a content
+table only under requirement 7's coverage.
+
+A move made in a later release rolls, with N-1 serving beside N, and meets every
+requirement below; the first wave's pull request is reviewed on them all:
 
 1. **One authority at a time.** Until a table's flip, every build reads, decides, claims
    and writes it on ClickHouse exactly as today, and no reader serves a Postgres copy.
