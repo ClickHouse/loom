@@ -163,7 +163,7 @@ def _cmd_mint_token(args: argparse.Namespace) -> int:
     from server.auth import keyring
     from server.core.principals import BLANK_SUBJECT, RESERVED_SUBJECT, is_reserved_subject
 
-    if not args.subject.strip():
+    if not args.subject or args.subject != args.subject.strip():
         # Before the keyring read, as for a reserved subject below.
         print(f"  ✗ {BLANK_SUBJECT}: {args.subject!r}", file=sys.stderr)
         return 2

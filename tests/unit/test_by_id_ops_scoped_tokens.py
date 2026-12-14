@@ -549,8 +549,7 @@ def test_a_token_without_a_subject_is_refused_before_a_listing_reads(
     http: TestClient, audit_statements: _AuditStatements
 ) -> None:
     """A token whose `sub` is empty does not verify, so the listing answers 401 and runs no
-    statement. Signed by hand: `mint_token` signs no such token. Fails when the token is
-    admitted, which runs one statement. The control with a subject is
+    statement. Signed by hand: `mint_token` signs no such token. The control with a subject is
     `test_a_scoped_token_lists_its_own_namespaces_audit_rows_and_an_empty_page_elsewhere`."""
     import time
 

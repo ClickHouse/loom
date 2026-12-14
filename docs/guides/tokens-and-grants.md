@@ -114,9 +114,10 @@ loom mint-token --service-account --subject sa:ci --org acme \
 | `exp`                                                  | Expiry, when minted with a TTL.                                                                                                                                                                                                               |
 | `iss`, `aud`, `iat`                                    | `LOOM_JWT_ISSUER` (`loom`), `LOOM_JWT_AUDIENCE` (`loom-platform`), issued-at.                                                                                                                                                                 |
 
-`sub` is never empty or blank, and `ns_roles`, when a token carries it, names at least
-one namespace: `loom mint-token` signs no other token, the server answers one with 401
-`AUTH_INVALID`, and a signer outside Loom leaves `ns_roles` out of a flat token.
+`sub` is never empty or blank and never starts or ends with whitespace. A flat token
+leaves `ns_roles` out or sends null; any other `ns_roles` is an object with at least one
+entry. `loom mint-token` signs no other token, and the server answers one with 401
+`AUTH_INVALID`.
 
 The JWT header's `kid` names the signing key. `GET /v1/whoami` shows what the server
 verified for a token: the first thing to check when a call is refused. Its `roles` are

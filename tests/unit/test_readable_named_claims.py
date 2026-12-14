@@ -356,8 +356,7 @@ def test_a_role_map_that_names_only_the_placeholder_reads_no_namespace() -> None
 def test_only_a_server_without_sign_in_takes_the_unscoped_org_filter() -> None:
     """The org-wide rollup's unscoped filter belongs to a server without sign-in, where no
     context is bound. A bound context reads by its role or as a member, with a subject or
-    without: a flat one without a subject is a member of nothing. Fails when a context that
-    names no one is answered the filter of the control below."""
+    without: a flat one without a subject is a member of nothing."""
     from server.auth import context
     from server.core.naming import not_reserved_sql
 
@@ -369,3 +368,28 @@ def test_only_a_server_without_sign_in_takes_the_unscoped_org_filter() -> None:
         unbound = asyncio.run(context.resolve_org_scope(ORG))
     assert unbound.accessible and unbound.where == f" AND {not_reserved_sql()}"
     assert unbound.params == {}
+
+
+@pytest.mark.parametrize(
+    "admin",
+    [
+        _token("", ("*",), roles=(Role.ORG_ADMIN,)),
+        _token("", ("team",), roles=(Role.PLATFORM_ADMIN,)),
+    ],
+    ids=["org admin with a * claim", "platform admin"],
+)
+def test_an_admin_context_without_a_subject_reads_the_org_by_its_role(admin: AuthInfo) -> None:
+    """A bound context that reads the org whole by its role is answered
+    `every_namespace_scope`, with a subject or without: the restricted namespace it holds
+    no grant on is hidden. Only a request with no context bound takes the unscoped filter."""
+    from server.auth import context
+
+    assert context.reads_every_namespace(admin, ORG)
+    with acting_as(admin):
+        scope = asyncio.run(context.resolve_org_scope(ORG))
+        by_role = asyncio.run(context.every_namespace_scope(ORG))
+    assert scope == by_role
+    assert scope.accessible and scope.params["ns_hidden"] == sorted(RESTRICTED)
+    with acting_as(None):
+        unbound = asyncio.run(context.resolve_org_scope(ORG))
+    assert unbound.params == {} and scope.where != unbound.where

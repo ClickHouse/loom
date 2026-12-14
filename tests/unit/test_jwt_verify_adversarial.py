@@ -3,9 +3,9 @@
 Algorithm confusion, a wrong or odd `kid`, tampering, the registered claims
 and malformed Loom claims all end in TokenError — never an uncaught PyJWT
 error (a 500) and never an AuthInfo built from a claim of the wrong shape.
-Two shapes name nothing and are refused with them: a `sub` that is empty or
-blank, and an `ns_roles` that is present and is not an object with an entry.
-`mint_token` signs neither.
+Two shapes are refused with them: a `sub` that is empty or blank or has
+whitespace around its name, and an `ns_roles` that is neither left out nor
+null and is not an object with an entry. `mint_token` signs neither.
 """
 
 from __future__ import annotations
@@ -195,7 +195,12 @@ def test_the_registered_claims_are_enforced(claims: dict[str, Any]) -> None:
         # a subject that names no one
         _claims(sub=""),
         _claims(sub="  "),
-        # a role map that is present and names no namespace, in every falsy spelling
+        # a subject with whitespace around its name
+        _claims(sub=" alice"),
+        _claims(sub="alice "),
+        _claims(sub="\talice"),
+        _claims(sub="alice\n"),
+        # a role map without an entry, in every falsy spelling but null
         _claims(ns_roles={}),
         _claims(ns_roles=[]),
         _claims(ns_roles=""),
@@ -218,6 +223,10 @@ def test_the_registered_claims_are_enforced(claims: dict[str, Any]) -> None:
         "iss-list",
         "sub-empty",
         "sub-blank",
+        "sub-leading-space",
+        "sub-trailing-space",
+        "sub-leading-tab",
+        "sub-trailing-newline",
         "ns_roles-empty-object",
         "ns_roles-empty-list",
         "ns_roles-empty-str",
@@ -229,18 +238,21 @@ def test_a_malformed_loom_claim_is_refused(claims: dict[str, Any]) -> None:
     _refused(_hs(claims))
 
 
-def test_an_empty_subject_and_an_empty_role_map_say_which_claim_is_refused() -> None:
+def test_a_refused_subject_and_a_refused_role_map_say_which_claim_is_refused() -> None:
     """Each refusal names its claim, so a signer reads which one to correct."""
-    blank = "claim 'sub': a token subject may not be empty or blank"
+    blank = (
+        "claim 'sub': a token subject may not be empty or blank, nor start or end with whitespace"
+    )
     assert _refused(_hs(_claims(sub=""))) == blank
     assert _refused(_hs(_claims(sub="  "))) == blank
-    unnamed = "claim 'ns_roles' must be an object that names at least one namespace"
-    assert _refused(_hs(_claims(ns_roles={}))) == unnamed
-    assert _refused(_hs(_claims(ns_roles=[["shop", "admin"]]))) == unnamed
+    assert _refused(_hs(_claims(sub=" alice "))) == blank
+    no_entry = "claim 'ns_roles' must be an object with at least one entry"
+    assert _refused(_hs(_claims(ns_roles={}))) == no_entry
+    assert _refused(_hs(_claims(ns_roles=[["shop", "admin"]]))) == no_entry
 
 
-def test_a_role_map_is_absent_null_or_names_a_namespace() -> None:
-    """The refusal stops at the map that names nothing: no claim and JSON null are a flat
+def test_a_role_map_is_absent_null_or_holds_an_entry() -> None:
+    """The refusal stops at the map without an entry: no claim and JSON null are a flat
     token, and a map with an entry is the map, whatever role its entry names."""
     assert not verify_token(_hs(_claims())).has_ns_roles()
     # `_claims` drops a None, so the null claim is added by hand.
@@ -252,20 +264,30 @@ def test_a_role_map_is_absent_null_or_names_a_namespace() -> None:
     assert odd.has_ns_roles() and odd.best_ns_role() is None
 
 
-def test_a_subject_with_a_name_in_it_is_verified_as_signed() -> None:
-    """Only a subject with no character but whitespace is refused: one that holds a name
-    keeps its spelling, surrounding whitespace and case included."""
-    assert verify_token(_hs(_claims(sub=" Alice "))).subject == " Alice "
+def test_a_subject_with_whitespace_inside_its_name_is_signed_and_verified() -> None:
+    """The refusal stops at the ends of the name: whitespace inside it and its case are
+    signed and verified as given."""
+    assert verify_token(_hs(_claims(sub="Alice Smith"))).subject == "Alice Smith"
+    minted = mint_token("Alice Smith", "acme", ["shop"], ["viewer"])
+    assert verify_token(minted).subject == "Alice Smith"
 
 
-def test_mint_signs_no_token_without_a_subject_or_with_an_empty_role_map() -> None:
-    """`mint_token` signs nothing `verify_token` refuses for these two shapes; no map
-    (`None`) and a map with an entry are signed."""
-    with pytest.raises(ValueError, match="may not be empty or blank"):
-        mint_token("", "acme", ["shop"], ["viewer"])
-    with pytest.raises(ValueError, match="may not be empty or blank"):
-        mint_token("  ", "acme", ["shop"], ["viewer"])
-    with pytest.raises(ValueError, match="ns_roles must name at least one namespace"):
+@pytest.mark.parametrize(
+    "subject",
+    ["", "  ", " alice", "alice ", "\talice", "alice\n"],
+    ids=["empty", "blank", "leading-space", "trailing-space", "leading-tab", "trailing-newline"],
+)
+def test_mint_signs_no_subject_verification_refuses(subject: str) -> None:
+    """`mint_token` signs no subject `verify_token` refuses: empty, blank, or with whitespace
+    around its name."""
+    with pytest.raises(ValueError, match="nor start or end with whitespace"):
+        mint_token(subject, "acme", ["shop"], ["viewer"])
+
+
+def test_mint_signs_no_role_map_without_an_entry() -> None:
+    """`mint_token` signs no role map `verify_token` refuses; no map (`None`) and a map
+    with an entry are signed."""
+    with pytest.raises(ValueError, match="ns_roles must hold at least one entry"):
         mint_token("sa:bot", "acme", [], [], ns_roles={})
     flat = verify_token(mint_token("sa:bot", "acme", ["shop"], ["viewer"], ns_roles=None))
     assert not flat.has_ns_roles()
