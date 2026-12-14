@@ -26,7 +26,10 @@ _DOC = f"{_NS} AND source_uri = {{uri:String}}"
 _LIVE_AT_DOC = live_chunk_at_sql(namespace="ns", source_uri="uri")
 _LIVE_AT_DOCS = live_chunk_at_sql(namespace="ns", source_uris="uris")
 _REVISION = "JSONExtractUInt(chunk_metadata, 'revision')"
-_PASSAGE = "chunk_idx, content, chunk_metadata, doc_version, ingested_at, user_id"
+_PASSAGE = (
+    "chunk_idx, content, chunk_metadata, doc_version, ingested_at, user_id, "
+    "toString(hidden_reason) AS hidden_reason, hidden"
+)
 
 # The most restore records one read of the past takes; one more means cut.
 RESTORES_BOUND = 10_000  # not a setting: a bound on one read's rows, flagged when reached
@@ -154,18 +157,19 @@ async def passages_named(
     row a chunk under whichever embedding model holds it, with its text; and for each
     ingestion of `wholes`, a (source_uri, doc_version), its first chunk without text,
     which says the ingestion is stored. Retired ingestions are read; a chunk an erasure
-    stamped is not. The inner flag has a name of its own: an outer alias of its name
-    would stand for the aggregate inside the other aggregate."""
+    stamped is not. A hidden chunk's text is '': no agent read serves it. The inner flag
+    has a name of its own: an outer alias of its name would stand for the aggregate
+    inside the other aggregate."""
     if not passages and not wholes:
         return []
     return await (ch or _default_client()).query_all(
         f"""
         SELECT source_uri, doc_version, chunk_idx,
-               argMax(if(asked, content, ''), embedding_model) AS content,
+               argMax(if(asked AND hidden = 0, content, ''), embedding_model) AS content,
                max(asked) AS named, any(user_id) AS user_id, min(ingested_at) AS ingested_at
         FROM (
-            SELECT source_uri, doc_version, chunk_idx, content, embedding_model, user_id,
-                   ingested_at,
+            SELECT source_uri, doc_version, chunk_idx, content, hidden, embedding_model,
+                   user_id, ingested_at,
                    (source_uri, doc_version, chunk_idx)
                        IN {{passages:Array(Tuple(String, UInt64, UInt32))}} AS asked
             FROM loom.chunks

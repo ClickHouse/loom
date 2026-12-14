@@ -80,13 +80,14 @@ def render_reader_block(
     before its excerpt which state its code is in, the commit its link was anchored
     at and the day it was written, and one whose code is now at another name or path
     says where (`code_change.hit_note`); one past its writer's recheck time says
-    `(recheck due)` there too. An undecided or out-of-date hit carries its label
-    (`served_label.line_label`) before its served text (`served_label.text`), and no
-    `[use: …]`: a step beside the label would be a second instruction on one line. An
-    out-of-date hit prints no code or recheck note, and names the writer of a row the caller
-    did not write after its type (`by=`, from its event's `writer`, set only on a server
-    with sign-in). The block then opens with what was compared (`code_change.compared`) and
-    the legend of the labels printed (`served_label.legend`).
+    `(recheck due)` there too. An undecided, out-of-date or upstream-changed hit carries
+    its label (`served_label.line_label`) before its served text (`served_label.text`),
+    and no `[use: …]`: a step beside the label would be a second instruction on one line.
+    An out-of-date or upstream-changed hit prints no code or recheck note, and an
+    out-of-date one names the writer of a row the caller did not write after its type
+    (`by=`, from its event's `writer`, set only on a server with sign-in). The block then
+    opens with what was compared (`code_change.compared`) and the legend of the labels
+    printed (`served_label.legend`).
 
     A definition whose guidance carries a dispute object is followed, inside its
     paragraph, by one indented item per other claim (`dispute_items`): data with its own
@@ -133,6 +134,7 @@ def render_reader_block(
             str(_get(h, "said_by") or ""),
             event,
             contradicted_on=str(_get(h, "contradicted_by_user") or ""),
+            upstream=_get(h, "upstream_change"),
             scope=str(_get(h, "fact_scope_label") or ""),
         )
         labels.append(lbl)
@@ -145,9 +147,11 @@ def render_reader_block(
         guidance = _get(h, "use_guidance")
         step = _get(guidance, "next_step") if guidance and not lbl else ""
         use = f" [use: {step}]" if step else ""
-        # An event's label is the line's one parenthetical: no code or recheck note beside it.
+        # An event's or an upstream label is the line's one parenthetical: no code or
+        # recheck note beside it.
+        quiet = event or lbl.startswith(served_label.UPSTREAM_MARK)
         due = RECHECK_NOTE if _get(h, "recheck_due") else ""
-        notes = "" if event else code_change.hit_note(h) + due
+        notes = "" if quiet else code_change.hit_note(h) + due
         by = author_label([writer]) if writer else ""
         text = served_label.lead(lbl) + (f"{lead} {text}" if lead else text)
         items = ""

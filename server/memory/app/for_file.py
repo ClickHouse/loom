@@ -33,6 +33,7 @@ from server.memory.app.instruction_hide import drop_stated_rows, present_refs
 from server.memory.app.read_receipts import note_selected
 from server.memory.app.search import user_contradicted
 from server.memory.app.serve_line import current_serve_line, drop_out_of_line, printed_scope_label
+from server.memory.app.upstream import row_flags
 from server.memory.app.use_guidance import guidance_source_states, procedure_status_for_row
 from server.memory.domain import (
     code_change,
@@ -356,6 +357,7 @@ def _stage_of(hit: dict[str, Any]) -> _Stage:
             said_by,
             _event(hit),
             contradicted_on=str(hit.get("contradicted_by_user") or ""),
+            upstream=hit.get("upstream_change"),
             scope=printed_scope_label(hit),
         ),
     )
@@ -1466,14 +1468,19 @@ async def guided_file_rows(
     unchecked: frozenset[str] = frozenset(),
 ) -> None:
     """Project guidance from visible memory revisions, independently of their path links,
-    and set each out-of-date row's `event` (`guidance_event_flags`). A row in `unchecked`
-    was served from trunk's state, so no code state vouches for it."""
-    code_states, source_states, flags = await asyncio.gather(
+    and set each out-of-date row's `event` (`guidance_event_flags`) and the newest
+    change of each row a memory it rests on changed (`upstream_change`,
+    `upstream.row_flags`). A row in `unchecked` was served from trunk's state, so no
+    code state vouches for it."""
+    code_states, source_states, flags, upstream = await asyncio.gather(
         guidance_code_states(org, rows),
         guidance_source_states(org, rows),
         guidance_event_flags(org, [_with_status(row) for row in rows]),
+        row_flags(org, rows, op="memory.for_file"),
     )
-    for row, state, source_state, flag in zip(rows, code_states, source_states, flags, strict=True):
+    for row, state, source_state, flag, (upstream_state, changed) in zip(
+        rows, code_states, source_states, flags, upstream, strict=True
+    ):
         if (
             local_code_changes
             and str(row["memory_id"]) in local_code_changes
@@ -1483,6 +1490,7 @@ async def guided_file_rows(
         if unchecked and str(row["memory_id"]) in unchecked and state not in code_change.DEMOTED:
             state = "unknown"
         row["event"] = flag
+        row["upstream_change"] = changed
         row["use_guidance"] = guidance_for_row(
             row,
             code_state=state,
@@ -1490,6 +1498,7 @@ async def guided_file_rows(
             procedure_status=procedure_status_for_row(row),
             stage=memory_stage.row_stage(row),
             event_state="closed" if flag else "not_applicable",
+            upstream_state=upstream_state,
         )
 
 
@@ -1557,6 +1566,7 @@ def _with_ids(hit: _MemoryForFileHit, row: dict[str, Any]) -> dict[str, Any]:
         "created_at": row.get("created_at"),
         "links": row.get("links") or [],
         "contradicted_by_user": str(row.get("contradicted_by_user") or ""),
+        "upstream_change": row.get("upstream_change"),
     }
 
 

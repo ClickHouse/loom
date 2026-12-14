@@ -672,8 +672,8 @@ async def test_stack_entries_carry_their_scope_label(
     async def same_rows(_org: str, rows: list[Any]) -> tuple[list[Any], int]:
         return rows, 0
 
-    async def no_guidance(_org: str, rows: list[Any]) -> tuple[list[Any], list[Any]]:
-        return [None] * len(rows), [None] * len(rows)
+    async def no_guidance(_org: str, rows: list[Any]) -> tuple[list[Any], list[Any], list[Any]]:
+        return [None] * len(rows), [None] * len(rows), [None] * len(rows)
 
     def stored(key: str, tags: list[str]) -> dict[str, Any]:
         ident = {"memory_id": f"id-{key}", "session_id": "s-abc"}

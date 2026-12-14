@@ -809,6 +809,9 @@ export interface KnowledgeSearchResult {
   next_cursor?: string | null;
   /** The request fields the server did not know (a build a release behind). */
   ignored_args?: string[];
+  /** What the answer left out or fell back on, one note each; absent when nothing was
+   *  noted. */
+  degraded?: string[];
 }
 
 /** What narrows or orders a passage search; each is sent only when set. */
@@ -827,6 +830,8 @@ export interface PassageFilters {
   allWords?: boolean;
   /** The passage holds this exact text, in any case. */
   contains?: string;
+  /** Only passages of documents whose address starts with it. */
+  folder?: string;
   /** The `next_cursor` of the page before, with the same query and filters. */
   cursor?: string;
 }
@@ -841,11 +846,20 @@ export function passageFilterFields(filters: PassageFilters): Record<string, unk
     ...(filters.recent ? { order: "recent" } : {}),
     ...(filters.allWords ? { match: "all" } : {}),
     ...(filters.contains ? { contains: filters.contains } : {}),
+    // One prefix of the eight the op takes.
+    ...(filters.folder ? { uri_prefix: [filters.folder] } : {}),
     ...(filters.cursor ? { cursor: filters.cursor } : {}),
   };
 }
 
-type SearchOpts = RequestOpts & { namespaces?: string[]; knownAsOf?: string; filters?: PassageFilters };
+type SearchOpts = RequestOpts & {
+  namespaces?: string[];
+  knownAsOf?: string;
+  filters?: PassageFilters;
+  /** Hears the `X-Request-Id` of the search's response, "" without the header: a report of
+   *  the search names it. */
+  onRequestId?: (id: string) => void;
+};
 
 /** What a search posts: the namespace shown alone, or with exactly `namespaces`. */
 function searchBody(id: Pick<Identity, "org" | "namespace">, query: string, topK: number, opts: SearchOpts) {
@@ -870,7 +884,9 @@ export async function searchKnowledge(
   topK: number,
   opts: SearchOpts = {},
 ): Promise<KnowledgeSearchResult> {
-  return post<KnowledgeSearchResult>("/v1/knowledge.search", searchBody(id, query, topK, opts), opts.signal);
+  return post<KnowledgeSearchResult>("/v1/knowledge.search", searchBody(id, query, topK, opts), opts.signal, {
+    onRequestId: opts.onRequestId,
+  });
 }
 
 /** A connected source a search names: the namespace that holds it and its name there. */
@@ -916,12 +932,18 @@ export async function searchKnowledgeLive(
   id: Pick<Identity, "org" | "namespace">,
   query: string,
   topK: number,
-  opts: RequestOpts & { namespaces?: string[]; liveSources: LiveSourceRef[]; filters?: PassageFilters },
+  opts: RequestOpts & {
+    namespaces?: string[];
+    liveSources: LiveSourceRef[];
+    filters?: PassageFilters;
+    onRequestId?: (id: string) => void;
+  },
 ): Promise<KnowledgeSearchResult & { live: KnowledgeLive | null }> {
   const found = await post<KnowledgeSearchResult & { live?: KnowledgeLive | null }>(
     "/v1/knowledge.search",
     { ...searchBody(id, query, topK, opts), live_sources: opts.liveSources },
     opts.signal,
+    { onRequestId: opts.onRequestId },
   );
   return { ...found, live: found.live ?? null };
 }

@@ -1184,6 +1184,11 @@ fn memory_ask() {
         "memory.ask:memory_key_versions"
     );
     assert_eq!(
+        encoded["upstream_changed_keys"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.ask:upstream_changed_keys"
+    );
+    assert_eq!(
         encoded["results"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "memory.ask:results"
@@ -2496,6 +2501,16 @@ fn memory_get_by_id() {
         encoded["instruction_refs"],
         serde_json::from_str::<serde_json::Value>("[]").unwrap(),
         "memory.get_by_id:instruction_refs"
+    );
+    assert_eq!(
+        encoded["upstream_changes"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "memory.get_by_id:upstream_changes"
+    );
+    assert_eq!(
+        encoded["upstream_changes_more"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "memory.get_by_id:upstream_changes_more"
     );
 }
 #[test]
@@ -4572,6 +4587,21 @@ fn knowledge_get() {
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.get:history_coverage"
     );
+    assert_eq!(
+        encoded["hidden_omitted"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "knowledge.get:hidden_omitted"
+    );
+    assert_eq!(
+        encoded["hidden_note"],
+        serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
+        "knowledge.get:hidden_note"
+    );
+    assert_eq!(
+        encoded["hidden_passages"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "knowledge.get:hidden_passages"
+    );
 }
 #[test]
 fn knowledge_outline() {
@@ -4649,6 +4679,11 @@ fn knowledge_outline() {
         encoded["automatic"],
         serde_json::from_str::<serde_json::Value>("null").unwrap(),
         "knowledge.outline:automatic"
+    );
+    assert_eq!(
+        encoded["hidden_omitted"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "knowledge.outline:hidden_omitted"
     );
 }
 #[test]
@@ -4756,6 +4791,11 @@ fn knowledge_synthesize() {
         encoded["model"],
         serde_json::from_str::<serde_json::Value>("\"\"").unwrap(),
         "knowledge.synthesize:model"
+    );
+    assert_eq!(
+        encoded["hidden_omitted"],
+        serde_json::from_str::<serde_json::Value>("0").unwrap(),
+        "knowledge.synthesize:hidden_omitted"
     );
 }
 #[test]
@@ -9262,6 +9302,16 @@ fn ops_capabilities() {
         encoded["consumer_field"],
         serde_json::from_str::<serde_json::Value>("\"consumer\"").unwrap(),
         "ops.capabilities:consumer_field"
+    );
+    assert_eq!(
+        encoded["extractors"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "ops.capabilities:extractors"
+    );
+    assert_eq!(
+        encoded["hidden_text_unchecked"],
+        serde_json::from_str::<serde_json::Value>("[]").unwrap(),
+        "ops.capabilities:hidden_text_unchecked"
     );
 }
 #[test]

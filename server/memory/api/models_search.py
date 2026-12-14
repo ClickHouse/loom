@@ -16,6 +16,7 @@ from pydantic import (
 from server.core.past_time import Coverage
 from server.memory.api.models_common import MemoryType, _Identity, without_unscoped_fields
 from server.memory.api.models_crud import CodeLink
+from server.memory.api.models_upstream import UpstreamFlag
 from server.memory.domain.code_change import CodeState, compared
 from server.memory.domain.event_refs import EventFlag
 from server.memory.domain.fact_scope import FactScope, ServeLine
@@ -577,6 +578,9 @@ class _MemorySearchHit(BaseModel):
             data.pop("recheck_due", None)
         if self.event is None:
             data.pop("event", None)
+        for name in ("upstream_changed", "upstream_change"):
+            if getattr(self, name) is None:
+                data.pop(name, None)
         # Same rule for the reliance counters (`include_usage`).
         for name in _USAGE_FIELDS:
             if getattr(self, name, None) is None:
@@ -665,8 +669,13 @@ class _MemorySearchHit(BaseModel):
     # and nobody holds it: `code_change.rank_down` moves it unless something other than
     # score places it (under chronological intent the search spends the mark, no move).
     _code_ranked_down: bool = False
+    # A memory it rests on changed and nobody holds it: `code_change.rank_down` moves it as
+    # it moves a row whose code changed (under chronological intent the mark is spent).
+    _upstream_ranked_down: bool = False
     # Its mark is spent (`code_change.spend_marks`): a later reorder leaves it in place.
     _code_settled: bool = False
+    # Its upstream state (`upstream.notes_for_rows`), which its use guidance reads.
+    _upstream_flag: str = "not_applicable"
     # Under `reviewed_only`: the review check passed this row on its current head. Never on
     # the wire and not parked: each page checks its rows again.
     _reviewed: bool = False
@@ -848,6 +857,12 @@ class _MemorySearchHit(BaseModel):
     # wire when none does. A non-empty `writer` names the writer of a row the caller did
     # not write, on a server with sign-in: tell the user, never change it.
     event: EventFlag | None = None
+    # True when a memory this row rests on (`depends_on`, `derived_from`) changed after the
+    # row was written or last confirmed; off the wire otherwise. memory.get lists each
+    # change in `upstream_changes`.
+    upstream_changed: bool | None = None
+    # The newest such change: the upstream key, the change and when; off the wire otherwise.
+    upstream_change: UpstreamFlag | None = None
     # Compact agent-facing provenance so a hit can be cited without search_trace.
     explanation: str = ""
     # Provenance: the `session_id` the memory was written under; "" when the

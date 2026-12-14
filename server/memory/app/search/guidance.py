@@ -364,6 +364,7 @@ async def attach_search_guidance(
                 procedure_status=procedure_status_for_row(row | {"memory_type": hit.memory_type}),
                 stage=hit.stage,
                 event_state="closed" if hit.event else "not_applicable",
+                upstream_state=hit._upstream_flag,
             )
             hit.recheck_due = recheck_due(hit.use_guidance)
             # Settled only from a head this search read: a hit whose head read failed

@@ -89,6 +89,10 @@ FIELD_NAMES = {
     ("WorkingMemoryReplaceInput", "new"): "new_value",
 }
 
+# Enums a newer server adds values to that a client still reads: a value this build
+# does not know reads as `Unknown` instead of failing the whole response.
+OPEN_ENUMS = frozenset({"UseGuidanceReasonsItem"})
+
 # A setter takes `self` and one value and returns Self, the shape of these std operator
 # methods; clippy's should_implement_trait refuses a setter of a field named after one.
 OPERATOR_METHODS = frozenset("add bitand bitor bitxor div mul rem shl shr sub".split())
@@ -410,6 +414,10 @@ class Emitter:
                 f"#[serde(rename = {rust_string(v)})]\n{n},"
                 for n, v in zip(names, values, strict=True)
             ]
+            if hint in OPEN_ENUMS:
+                if "Unknown" in names:
+                    raise ValueError(f"{hint}: an open enum needs the Unknown variant free")
+                variants.append("#[serde(other)]\nUnknown,")
             self.declarations[hint] = (
                 "#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]\n"
                 f"#[non_exhaustive]\npub enum {hint} {{\n" + "\n".join(variants) + "\n}"

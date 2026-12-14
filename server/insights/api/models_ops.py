@@ -157,6 +157,19 @@ class OpCapability(BaseModel):
     toolsets: list[str] = Field(default_factory=list)
 
 
+class ExtractorRoute(BaseModel):
+    """One configured document extractor service a checked format (DOCX, HTML, PDF)
+    goes to."""
+
+    # The setting that names it (`LOOM_DOCUMENT_EXTRACTOR_URL`, or a key of
+    # `LOOM_DOCUMENT_EXTRACTORS_JSON`); never its URL.
+    setting: str
+    # The checked formats it extracts.
+    formats: list[str] = Field(default_factory=list)
+    # Whether it detects hidden text; None while its capabilities were not read.
+    hidden_text: bool | None = None
+
+
 class OpsCapabilitiesOutput(BaseModel):
     """Every served operation with its required role, latency budget,
     request fields and MCP tier, and the build that serves them. A client
@@ -173,6 +186,12 @@ class OpsCapabilitiesOutput(BaseModel):
     # Every field of every request model that names the consumer — the
     # tag stored on every ledger row.
     consumer_field: str = "consumer"
+    # Additive: the extractor services the checked formats go to, from this process's
+    # last read of their capabilities; empty before the first read or with none set.
+    extractors: list[ExtractorRoute] = Field(default_factory=list)
+    # Additive: the checked formats whose extractor does not detect hidden text: their
+    # documents are not checked, and text hidden in them reaches agents.
+    hidden_text_unchecked: list[str] = Field(default_factory=list)
 
 
 # ============================================================

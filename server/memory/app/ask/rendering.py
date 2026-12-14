@@ -112,6 +112,7 @@ _TIMELINE_HEAD = (
 
 _UNDECIDED_MARK = "undecided, not a rule"
 _RECHECK_LABEL = " (past the recheck time its writer set: it may be out of date)"
+_UPSTREAM_MARK = "rests on a memory that changed after this one was written or last confirmed"
 
 
 def _memory_text(m: Any) -> str:
@@ -124,9 +125,9 @@ def _memory_text(m: Any) -> str:
 
 def _memory_line(m: Any, *, nonce: str, mark: str = "") -> str:
     """One window line: date, key, type, the fenced body. `mark` says how a definition
-    stands to another definition of its name in the window. An undecided row says so in
-    its type parenthesis; the synthesis model reads the words, so the window has no
-    legend."""
+    stands to another definition of its name in the window. An undecided row, and one a
+    memory it rests on changed under (`upstream_changed`), says so in its type
+    parenthesis; the synthesis model reads the words, so the window has no legend."""
     from server.memory.domain.prompt_fence import fence
 
     body = fence(m.memory_key, _memory_text(m), nonce)
@@ -149,7 +150,8 @@ def _memory_line(m: Any, *, nonce: str, mark: str = "") -> str:
 
     old = f" {superseded_label(m)}" if superseded_label(m) else ""
     undecided = _UNDECIDED_MARK if getattr(m, "stage", "") == "undecided" else ""
-    marks = [x for x in (mark, undecided) if x]
+    upstream = _UPSTREAM_MARK if getattr(m, "upstream_changed", None) else ""
+    marks = [x for x in (mark, undecided, upstream) if x]
     kind = "; ".join([getattr(m, "memory_type", "") or "memory", *marks])
     # A row past the recheck time its writer set may be out of date: the reader says so.
     due = _RECHECK_LABEL if getattr(m, "recheck_due", False) else ""

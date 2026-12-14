@@ -357,6 +357,7 @@ async def _handle_prepared_ask(
         memory_keys=res.memory_keys,
         recheck_due_keys=res.recheck_due_keys,
         memory_key_versions=cited_versions(res.memory_keys, res.results, input.namespace),
+        upstream_changed_keys=_upstream_changed_keys(res),
         results=res.results,
         next=run_next_hint(rid) if res.memory_keys else "",
         synth_model=res.synth_model,
@@ -411,6 +412,12 @@ async def _handle_prepared_ask(
     )
     out._knowledge_passages = list(res.knowledge_passages)
     return out
+
+
+def _upstream_changed_keys(res: MemoryAskResult) -> list[str]:
+    """The cited keys whose hit rests on a memory that changed (`upstream_changed`)."""
+    flagged = {h.memory_key for h in res.results if getattr(h, "upstream_changed", None)}
+    return [k for k in res.memory_keys if k in flagged]
 
 
 def _grounding_for(res: MemoryAskResult, retrieval_query: str, input: MemoryAskInput) -> Any:

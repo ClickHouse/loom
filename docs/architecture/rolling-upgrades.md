@@ -5170,7 +5170,49 @@ full stop covers it.
      `tests/integration/test_restore_reconcile.py` an erased value refused again after a
      Postgres restore; the mixed-version gate does not check this rule.
 
-266. **A recheck time on a memory** (migration `227_memory_recheck.sql`: `recheck_at` and
+266. **Hidden passages marked on chunks and left out of agent reads**
+     (`loom.chunks.hidden_reason`, `hidden_passage`, `hidden` and
+     `loom.documents.hidden_checked`, `hidden_json`, migration
+     `227_hidden_text_marks.sql`): nothing is gated. N-1 reads no extractor mark, so it
+     stores none: its chunks take the defaults (`hidden = 0`), and its search legs and
+     reads ignore the columns. While both serve, an N-1 replica serves the passages of a
+     document N ingested to agents, in search, reads, downloads and the file hook's
+     section text; a rollback after marks exist does the same until the documents are
+     written by N again. A text write N-1 serves over a document with spans keeps
+     `hidden_json` through `rmt_carry` onto the new text: N verifies each span by its
+     position and passage hash at every read, and serves the stored text when they do
+     not hold (counted in `loom.knowledge.hidden_spans_stale`). An N-1 move writes the
+     destination's row without `hidden_json` while its chunk copy (`SELECT *`) keeps the
+     chunk marks. N writes no vector index row for a hidden chunk; N-1's index fill, its
+     fill of a document's versions and a move's index copy write one for each hidden
+     chunk they find. N's keyed read leaves those chunks out again (`hidden = 0`), so
+     they serve nothing, but each takes a candidate place a default search then drops,
+     which costs a spare key or a fallback to the scan, and
+     `knowledge.vector_search_status` counts it in `chunks_indexed` and not in
+     `chunks_live`. They stay until their version retires and the build counts them
+     dead, or until the namespace's index is built again once N serves alone:
+     `loom knowledge vector-search set --namespace <ns> brute_force --apply`, then the
+     same with `hnsw`. N parses at `PARSE_VERSION` 3 and its reconcile parses every
+     record written at 2 again; a document without spans parses to the same record (its
+     spans are a parse input only when it holds some), so the two builds agree on every
+     document N-1 can have written. While both serve, N-1 and N each parse again, in
+     turn, a document N wrote with spans: N-1's digest of the parse inputs leaves the
+     spans out, and it parses the text with the passages in, so a heading a passage holds
+     can open a section and an anchor declared or a name cited in a passage is read. N
+     trusts that record until its reconcile parses the document again. Its file hook
+     prints the pointer, not the text, of a section whose spans do not verify over its
+     slice, but the passage's heading line names that section in the hook's line, the
+     pointer and `knowledge.covering`, and `knowledge.covering` serves the anchors N-1
+     read in passages. N's `include_hidden` on get, outline, search,
+     synthesize and grep is a field N-1 does not know: it names it in `ignored_args` and
+     serves the stored text, and `APPLIED_FIELDS` names it, so the SDKs raise
+     `NotAppliedError`. N's `hidden_omitted`, `hidden_note`, `hidden_passages`, a hit's
+     or a grep line's `hidden`, `ops.capabilities` `extractors` and
+     `hidden_text_unchecked` and the `extractor_hidden_text_missing` problem are absent
+     from N-1's answers, and a client reads an absent field as not served. A rollback
+     leaves the columns, which N-1 ignores.
+
+267. **A recheck time on a memory** (migration `228_memory_recheck.sql`: `recheck_at` and
      `recheck_after_seconds` on `loom.memory` and `loom.memory_versions`; the fields
      `recheck_at`, `recheck_after_seconds` and `clear_recheck` on `memory.set`,
      `memory.pin`, `memory.update` and `memory.update_by_id`; `recheck_due` on the reads,
@@ -5245,7 +5287,7 @@ third process of this build with a changed dashboard bundle and one no-op migrat
 - a column added as N+1's migration would survives a version write by each build, made
   as soon as every process has acknowledged the column (rule 2);
 - a recheck time this build set survives a tags write by a base build without the
-  recheck columns (rule 266);
+  recheck columns (rule 267);
 - a lexical `knowledge.search` with `order: "recent"` over one document is answered with
   that document as one unscored hit by a build that knows `order` and named in
   `ignored_args` by one that does not, and neither refuses it (rule 117);

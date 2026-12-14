@@ -451,6 +451,7 @@ Fetch a single document by source_uri.
 | `known_as_of` | `datetime \| None` | `None` | Record time: the document as it was recorded at that instant, with a `history_coverage` block; a document changed since answers its passages of then. |
 | `revision` | `int \| None` | `None` | The document at this published revision (1, 2, ...), by the passages of the newest ingestion that records it, with a `history_coverage` block. |
 | `lines` | `LineRange \| None` | `None` | Only these lines of the text (from 1, at most 2,000), split at each line feed, with the text's `line_count`. |
+| `include_hidden` | `bool` | `False` | Hidden text Also return the passages the original hid, each listed in hidden_passages. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -484,6 +485,9 @@ Fetch a single document by source_uri.
 | `superseded_at` | `datetime \| None` | With `known_as_of` or `revision`: when the answered ingestion was retired; null while it is live. |
 | `restored_since` | `bool \| None` | With `known_as_of`: true when a restore recorded without the delete's time followed the time asked, so the document may have been deleted then. |
 | `history_coverage` | `Coverage \| None` | With `known_as_of` or `revision`: what the answer covers and what it may leave out. |
+| `hidden_omitted` | `int` | Hidden text Hidden passages left out of `content` (or of `passages`); a whole-text write built on this read drops them. |
+| `hidden_note` | `str` | The sentence saying so; '' when nothing was left out. |
+| `hidden_passages` | `list[HiddenPassageOut]` | The passages present in `content` that the original hid (hidden slides and sheets, and every one with include_hidden), offsets into `content`. |
 
 ## `knowledge.grep`
 
@@ -502,7 +506,8 @@ Every line of the namespace's documents that matches a pattern, in path and line
 | `ignore_case` | `bool` | `False` | Match regardless of case, as RE2's (?i) folds it; default false. |
 | `context` | `int` | `0` | Lines to return before and after each matching line, 0 to 3; default 0. |
 | `limit` | `int` | `100` | At most this many matching lines a call (1-1,000, default 100); `next_cursor` continues. |
-| `cursor` | `str \| None` | `None` | The `next_cursor` of the call before, sent with the same pattern, mode, ignore_case, uri_prefix and namespaces. |
+| `cursor` | `str \| None` | `None` | The `next_cursor` of the call before, sent with the same pattern, mode, ignore_case, uri_prefix, namespaces and include_hidden. |
+| `include_hidden` | `bool` | `False` | Hidden text Also grep the passages the original file hid; each line in one says why in `hidden`. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -697,6 +702,7 @@ A document's table of contents, as recorded on its chunks at ingest, and optiona
 | `source_uri` | `str` | required | The document to outline. |
 | `section_path` | `list[str]` | *(computed)* | Heading breadcrumb of the section to return as `section_content`; empty returns the outline only. |
 | `include_children` | `bool` | `True` | When True, `section_content` also includes the section's subsections. |
+| `include_hidden` | `bool` | `False` | Hidden text Also outline and return the chunks whose text the original hid, each led by its label in `section_content`. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -715,6 +721,7 @@ A document's table of contents, as recorded on its chunks at ingest, and optiona
 | `repositories` | `list[str]` | The names of the scope's repositories the caller reads. |
 | `anchors_current` | `bool` | True when the anchors were recorded from the document's current text; False while its parse is behind, or for a document read from a source. |
 | `automatic` | `AutomaticOut \| None` | Whether the names the document writes as code become anchors and what turned them off, for a caller who reads every repository of its scope; None otherwise. |
+| `hidden_omitted` | `int` | Hidden text Chunks whose text the original hid, left out of the outline and `section_content`. |
 
 ## `knowledge.query`
 
@@ -1092,6 +1099,7 @@ Search the user's uploaded document library — bills, contracts, receipts, resu
 | `brute_force` | `bool` | `False` | Rank this request by brute force even where a namespace's index is on: slower, highest recall. |
 | `known_as_of` | `datetime \| None` | `None` | Record time: search the passages `namespace` served at that instant, ranked with today's model, with a `coverage` block. |
 | `live_sources` | `list[LiveSourceRef]` | *(computed)* | Live connected sources to search now, in this order (at most 3, each `{namespace, name}`); the answer's `live` section reports one outcome for each. |
+| `include_hidden` | `bool` | `False` | Hidden text Also return text the original file hid (white text, hidden runs, invisible PDF text), each hit saying why. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -2054,6 +2062,7 @@ Complete a task over WHOLE documents, not a search slice: every active chunk of 
 | `window_chars` | `int` | `24000` | Characters of document text per map call; the reduce folds notes into batches of the same size, and a calculation's note is at most half of it. |
 | `max_answer_chars` | `int` | `8000` | Cap on the answer's length in characters; a longer answer is cut and ends with `…`. |
 | `max_windows` | `int` | `64` | Cap on map calls; a corpus needing more is answered from the first `max_windows` windows and `truncated` is set. |
+| `include_hidden` | `bool` | `False` | Hidden text Also read the chunks whose text the original hid, each led by its label. |
 
 | Output field | Type | Meaning |
 | --- | --- | --- |
@@ -2071,6 +2080,7 @@ Complete a task over WHOLE documents, not a search slice: every active chunk of 
 | `clarification` | `str` | ambiguous: the question to ask; invalid_plan: why no plan held; needs_clarification: the dataset to approve (knowledge.dataset_approve); empty otherwise. |
 | `calculations` | `list[SynthesizeCalculation]` | The calculation run over the datasets, cited in `answer` as `[knowledge.query#1]`. |
 | `model` | `str` | LLM that wrote the notes and the answer; empty when it abstained before any call. |
+| `hidden_omitted` | `int` | Hidden text Chunks of the named documents whose text the original hid, not read. |
 
 ## `knowledge.update_metadata`
 

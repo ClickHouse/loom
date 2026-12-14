@@ -46,6 +46,7 @@ from server.memory.api.models_lifecycle import MemoryStackInput
 from server.memory.api.models_procedure import ProcedureMatchInput
 from server.memory.api.models_profile import ProfileRenderInput
 from server.memory.api.models_search import MemorySearchInput
+from server.memory.api.models_upstream import UpstreamFlag
 from server.memory.api.models_working_memory import WorkingMemoryRenderInput
 from server.memory.app.instruction_hide import drop_stated
 from server.memory.app.provenance import writer_actor
@@ -346,7 +347,11 @@ class _PackState:
         if guidance is not None:
             self.item_guidance[name] = [
                 ContextUseGuidance(
-                    section=name, citation=citation, item_index=index, use_guidance=item
+                    section=name,
+                    citation=citation,
+                    item_index=index,
+                    use_guidance=item,
+                    upstream_changed=True if item.freshness.upstream == "changed" else None,
                 )
                 if item is not None
                 else None
@@ -492,9 +497,16 @@ def _put_memory_stack(st: _PackState, out: MemoryStackOutput) -> None:
         author = author_label([entry.actor]) if layer in STACK_ROW_LAYERS else ""
         cited = label_part(f"{layer}/{entry.memory_key}")
         due = recheck_label(entry_guidance)
-        # A pinned or recent row is decided: only an event or its scope labels it.
+        # A pinned or recent row is decided: only an event, an upstream change or its
+        # scope labels it.
         event = getattr(entry, "event", None)
-        label = served_label.line_label("", "", event, scope=getattr(entry, "_scope_label", ""))
+        label = served_label.line_label(
+            "",
+            "",
+            event,
+            upstream=getattr(entry, "_upstream_change", None),
+            scope=getattr(entry, "_scope_label", ""),
+        )
         labels.append(label)
         # Every stored line prints `by=`, the caller's own too: the flag says whose it is.
         writer_shown = writer_shown or bool(event and event.writer)
@@ -600,9 +612,10 @@ def _startup_listing(
 
 async def _listed_guidance(
     org: str, rows: list[Any]
-) -> tuple[list[UseGuidance], list[EventFlag | None]]:
-    """The use guidance of each listed row, built on the revision the listing read, and
-    the event flag of each row that is out of date."""
+) -> tuple[list[UseGuidance], list[EventFlag | None], list[UpstreamFlag | None]]:
+    """The use guidance of each listed row, built on the revision the listing read, the
+    event flag of each row that is out of date and the newest change of each row a memory
+    it rests on changed."""
     return await recall_guidance_with_events(
         org,
         [
@@ -664,14 +677,18 @@ async def _pack_startup_recall(st: _PackState) -> None:
     for h in hits:
         note_row(h.row)  # the revision this recall read
 
-    guidance, flags = await _listed_guidance(input.org, [h.row for h in hits])
+    guidance, flags, upstream = await _listed_guidance(input.org, [h.row for h in hits])
+    labels = [
+        # No undecided row is listed: a pinned idea prints the option alone, and only an
+        # event, an upstream change or the row's scope labels a row.
+        served_label.line_label("", "", flag, upstream=changed, scope=printed_scope_label(h))
+        for h, flag, changed in zip(hits, flags, upstream, strict=True)
+    ]
     evidence = [
         EvidenceItem(
             citation=f"memory:{input.namespace}/{r.memory_key}",
-            # No undecided row is listed: a pinned idea prints the option alone, and only
-            # an event or the row's scope labels a row.
-            text=_code_now(h, flag) + memory_stage.decided_value(_value_text(r.value)),
-            served_label=served_label.line_label("", "", flag, scope=printed_scope_label(h)),
+            text=_code_now(h, flag or changed) + memory_stage.decided_value(_value_text(r.value)),
+            served_label=label,
             source="fact",
             group=f"fact:{input.namespace}",
             score=float(r.confidence or 0.0),
@@ -692,7 +709,9 @@ async def _pack_startup_recall(st: _PackState) -> None:
             use_guidance=use_guidance,
             changed_in=session_change.changed_in(getattr(r, "tags", None)),
         )
-        for h, use_guidance, flag in zip(hits, guidance, flags, strict=True)
+        for h, use_guidance, flag, changed, label in zip(
+            hits, guidance, flags, upstream, labels, strict=True
+        )
         for r in [h.row]
     ]
     packed = pack_evidence(
@@ -816,20 +835,22 @@ def _other_guide_item(namespace: str, guide: Any, room: int) -> str:
 def _other_pins(
     namespace: str,
     pins: list[Any],
-    guidance: list[UseGuidance],
-    flags: list[EventFlag | None],
+    listed: list[tuple[UseGuidance, EventFlag | None, UpstreamFlag | None]],
     room: int,
 ) -> PackedEvidence:
     """Another namespace's pinned rows as evidence lines of at most `room` characters,
     in the order listed (newest first), each with its use guidance and its label (out of
-    date, or its scope). Every line names its writer: none of them is in the `memories`
-    section, where a line with no `by=` is the reader's own."""
+    date, upstream changed, or its scope), from `listed`. Every line names its writer:
+    none of them is in the `memories` section, where a line with no `by=` is the
+    reader's own."""
     evidence = [
         EvidenceItem(
             citation=f"memory:{namespace}/{r.memory_key}",
             text=memory_stage.decided_value(_value_text(r.value)),
-            # A pin is decided: only an event or its scope labels it.
-            served_label=served_label.line_label("", "", flag, scope=line_scope_label(r.tags)),
+            # A pin is decided: only an event, an upstream change or its scope labels it.
+            served_label=served_label.line_label(
+                "", "", flag, upstream=changed, scope=line_scope_label(r.tags)
+            ),
             source="fact",
             group=f"fact:{namespace}",
             temporal_anchor=(
@@ -843,7 +864,7 @@ def _other_pins(
             author=author_label([getattr(r, "actor", "")]),
             use_guidance=use_guidance,
         )
-        for r, use_guidance, flag in zip(pins, guidance, flags, strict=True)
+        for r, (use_guidance, flag, changed) in zip(pins, listed, strict=True)
     ]
     return pack_evidence(evidence, char_budget=room, max_per_group=_OTHER_NAMESPACE_PINS)
 
@@ -890,18 +911,17 @@ async def _pack_other_namespaces(st: _PackState) -> None:
     shown: list[str] = []
     pins_cut: list[str] = []
     # One guidance read for the pins of every namespace served.
-    all_guidance, all_flags = await _listed_guidance(
+    all_guidance, all_flags, all_upstream = await _listed_guidance(
         input.org, [pin for other in served for pin in other.pins]
     )
-    listed = iter(zip(all_guidance, all_flags, strict=True))
+    listed = iter(zip(all_guidance, all_flags, all_upstream, strict=True))
     for other in served:
         guide = _other_guide_item(other.namespace, other.guide, (room + 1) // 2)
-        pairs = [next(listed) for _ in other.pins]
+        listed_pins = [next(listed) for _ in other.pins]
         packed = _other_pins(
             other.namespace,
             other.pins,
-            [use_guidance for use_guidance, _ in pairs],
-            [flag for _, flag in pairs],
+            listed_pins,
             room - (len(guide) + 1 if guide else 0),
         )
         if guide:
@@ -1052,12 +1072,12 @@ def _code_state_and_commit(hit: Any) -> tuple[str, str]:
     )
 
 
-def _code_now(hit: Any, event: EventFlag | None) -> str:
+def _code_now(hit: Any, quiet: Any) -> str:
     """`(code moved: …) ` ahead of the text of a hit whose code is now at another name or
     path than it was written against (`code_moved`); '' otherwise, and on the line of an
-    out-of-date hit (`event`), whose label is its one parenthetical. The line's label
-    carries the state."""
-    if event:
+    out-of-date or upstream-changed hit (`quiet`), whose label is its one parenthetical.
+    The line's label carries the state."""
+    if quiet:
         return ""
     moved = code_change.note("", moved=getattr(hit, "code_moved", None) or [])
     return f"{moved.lstrip()} " if moved else ""
@@ -1194,6 +1214,7 @@ async def _pack_decisions_from_hits(
             str(getattr(h, "said_by", "") or ""),
             event,
             contradicted_on=str(getattr(h, "contradicted_by_user", "") or ""),
+            upstream=getattr(h, "upstream_change", None),
             scope=printed_scope_label(h),
         )
         labels.append(label)
@@ -1205,8 +1226,10 @@ async def _pack_decisions_from_hits(
         author = _hit_author(actors, input, h)
         due = recheck_label(getattr(h, "use_guidance", None))
         line = f"- [{label_part(f'{ns}/{h.memory_key}')}{author}{due}]"
-        # The event's label is the line's one parenthetical: no code note beside it.
-        line += (f" {made}" if made else "") + ("" if event else code_change.hit_note(h))
+        # The event's or upstream label is the line's one parenthetical: no code note
+        # beside it.
+        quiet = event or label.startswith(served_label.UPSTREAM_MARK)
+        line += (f" {made}" if made else "") + ("" if quiet else code_change.hit_note(h))
         line += f" {served_label.lead(label)}{scenario}{_record_tail(rec, stage)}"
         lines.append(one_item(line))
         citations.append(f"decision:{ns}/{h.memory_key}")
@@ -1266,16 +1289,18 @@ def _hit_evidence(
     served = served_label.text(
         _line_text(h), stage, str(getattr(h, "memory_type", "") or ""), json_text=True
     )
+    label = served_label.line_label(
+        stage,
+        str(getattr(h, "said_by", "") or ""),
+        event,
+        contradicted_on=str(getattr(h, "contradicted_by_user", "") or ""),
+        upstream=getattr(h, "upstream_change", None),
+        scope=printed_scope_label(h),
+    )
     return EvidenceItem(
         citation=_hit_citation(h, home),
-        text=_code_now(h, event) + served,
-        served_label=served_label.line_label(
-            stage,
-            str(getattr(h, "said_by", "") or ""),
-            event,
-            contradicted_on=str(getattr(h, "contradicted_by_user", "") or ""),
-            scope=printed_scope_label(h),
-        ),
+        text=_code_now(h, event or label.startswith(served_label.UPSTREAM_MARK)) + served,
+        served_label=label,
         source=getattr(h, "source", "fact") or "fact",
         group=group,
         score=score,

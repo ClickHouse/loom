@@ -160,3 +160,17 @@ def test_a_copy_of_a_head_that_ended_with_no_known_start_takes_the_spans_end() -
     row, moved = amend._head_copy(head, version=7, end=span_end)
     assert moved
     assert row["valid_at"] == span_end
+
+
+def test_move_marker_reserved() -> None:
+    """A caller that stored the move marker could hand its row another row's history."""
+    marker = delete_marks.MOVE_MARK + '{"id": "m1", "key": "old/key"}'
+    for trace in (f"a note{marker}", marker.lstrip("\n")):
+        with pytest.raises(ValueError, match="moved:"):
+            delete_marks.caller_trace(trace)
+    assert delete_marks.caller_trace("moved to the new key by hand") == (
+        "moved to the new key by hand"
+    )
+    assert delete_marks.moved_from(f"a note{marker}") == ("m1", "old/key")
+    assert delete_marks.moved_from("a note") is None
+    assert delete_marks.moved_from(delete_marks.MOVE_MARK + "not json") is None

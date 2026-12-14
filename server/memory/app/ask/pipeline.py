@@ -143,8 +143,13 @@ async def _reuse_precedent(
     # read is final here. If an earlier answer to this question+shape was
     # written from the SAME keys with the SAME content hashes, the model
     # would read the same bytes — serve that answer and skip the call. Not over
-    # definitions of one name: what the other claims say is no row of the window.
-    if precedent_key and not holds_definitions_of_one_name(run.memories):
+    # definitions of one name: what the other claims say is no row of the window. Nor
+    # over a row a memory it rests on changed under: the answer was not written knowing.
+    if (
+        precedent_key
+        and not holds_definitions_of_one_name(run.memories)
+        and not any(getattr(m, "upstream_changed", None) for m in run.memories)
+    ):
         from server.memory.app import precedents as _prec
 
         prior = await _prec.reuse(

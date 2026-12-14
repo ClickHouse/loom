@@ -276,7 +276,8 @@ def test_the_journal_files() -> None:
         "224_document_rules.sql",
         "225_documents_auto_anchors_off.sql",
         "226_agent_runs_summary.sql",
-        "227_memory_recheck.sql",
+        "227_hidden_text_marks.sql",
+        "228_memory_recheck.sql",
     ]
 
 

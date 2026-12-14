@@ -285,6 +285,8 @@ class MemoryAskOutput(BaseModel):
         # `recheck_due_keys` only on an answer that cites a due row.
         if not self.recheck_due_keys:
             data.pop("recheck_due_keys", None)
+        if not self.upstream_changed_keys:
+            data.pop("upstream_changed_keys", None)
         return data
 
     # Not on the wire: the hits whose passage the knowledge block given to the model
@@ -320,6 +322,10 @@ class MemoryAskOutput(BaseModel):
     # for the key (cited from a passage of the row, or a row of another namespace).
     # Send it beside the key in run.complete's `used_versions`.
     memory_key_versions: list[str] = Field(default_factory=list)
+    # The keys of `memory_keys` whose memory rests on another that changed after it was
+    # written or last confirmed (its hit in `results` has `upstream_changed`); the
+    # synthesis read them as such. Left out when there is none.
+    upstream_changed_keys: list[str] = Field(default_factory=list)
     # The raw retrieved memories, so callers still see the sources.
     results: list[_MemorySearchHit] = Field(default_factory=list)
     # The sessions the cited memories were written under: the `session_id` of every hit
