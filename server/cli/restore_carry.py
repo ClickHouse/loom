@@ -699,6 +699,20 @@ async def _audit_record(ch: Any) -> tuple[int, list[audit_retention.Note]] | Non
     return None if installed is None else (installed, await audit_retention.notes(ch))
 
 
+async def _starts_from(ch: Any, record: tuple[int, list[audit_retention.Note]]) -> datetime:
+    """From where the open session starts are read: where the audit log holds every row,
+    since an older one may be dropped at any merge. A record not whole tells nothing:
+    every start the log still holds is read, and one whose receipt left first is named
+    too."""
+    from server.storage import audit_retention
+
+    audited, changes = record
+    at = await audit_retention.server_now(ch)
+    if not audit_retention.whole(changes, at):
+        return UNIX_EPOCH
+    return audit_retention.kept_from(changes, audited, at)
+
+
 async def _receipts_from(ch: Any) -> datetime:
     """From when no session saga runs that may have written its audit rows best effort: the
     last beat of a process that may have (`_BEST_EFFORT_BEAT`; the leader keeps the newest
@@ -794,13 +808,7 @@ async def export(ch: Any, out: Path, *, orgs: Collection[str] | None = None) -> 
             )
             return 2
         audited, changes = record
-        # From where the audit log holds every row: an older one may be dropped at any merge.
-        # A record not whole tells nothing: every start the log still holds is read, and one
-        # whose receipt left first is named too.
-        at = await audit_retention.server_now(ch)
-        whole = audit_retention.whole(changes, at)
-        since = audit_retention.kept_from(changes, audited, at) if whole else UNIX_EPOCH
-        if open_ := await _open_sessions(ch, erasures, kept, since):
+        if open_ := await _open_sessions(ch, erasures, kept, await _starts_from(ch, record)):
             listed = ", ".join(_start_line(r) for r in open_)
             print(
                 "loom restore-carry: refused: session erasures have no erasure.completed "
