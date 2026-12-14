@@ -69,17 +69,10 @@ def provider_error_code(exc: BaseException) -> str:
     return code[:64]
 
 
-def _google_error(resp: httpx.Response) -> Any:
-    """The `error` of a Google-shaped body. Gemini's OpenAI-compatible chat route wraps it
-    in a one-element list; its embeddings route and its own API do not."""
-    body = resp.json()
-    return (body[0] if isinstance(body, list) and len(body) == 1 else body)["error"]
-
-
 def _google_reason(resp: httpx.Response) -> str:
     """The `ErrorInfo` reason of a Google-shaped error body (`error.details[]`); ''."""
     try:
-        details = _google_error(resp)["details"]
+        details = resp.json()["error"]["details"]
         return next(str(d["reason"]) for d in details if isinstance(d, dict) and d.get("reason"))
     except Exception:  # noqa: BLE001 — any other body has no reason
         return ""
@@ -98,7 +91,7 @@ def _google_refused_key(resp: httpx.Response) -> bool:
     if _google_reason(resp) == "API_KEY_INVALID":
         return True
     try:
-        err = _google_error(resp)
+        err = resp.json()["error"]
         message = str(err["message"]).lower()
         return err["status"] == "INVALID_ARGUMENT" and message.startswith(_KEY_MESSAGES)
     except Exception:  # noqa: BLE001 — any other body names no key

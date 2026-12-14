@@ -62,14 +62,6 @@ def _google_400(error: dict[str, object]) -> httpx.HTTPStatusError:
     return httpx.HTTPStatusError("400", request=request, response=response)
 
 
-def _google_400_list() -> httpx.HTTPStatusError:
-    """The compatible endpoint's chat route answers a bad key with its error in a list."""
-    request = httpx.Request("POST", "https://provider.test/v1beta/openai/chat/completions")
-    error = {"code": 400, "message": "Please pass a valid API key", "status": "INVALID_ARGUMENT"}
-    response = httpx.Response(400, request=request, json=[{"error": error}])
-    return httpx.HTTPStatusError("400", request=request, response=response)
-
-
 _ARGUMENT = {"code": 400, "status": "INVALID_ARGUMENT"}
 _KEY = "HTTP 400 API_KEY_INVALID"
 
@@ -79,7 +71,6 @@ _KEY = "HTTP 400 API_KEY_INVALID"
     [
         pytest.param(_gemini_bad_key(), _KEY, id="native"),
         pytest.param(_gemini_compatible_bad_key(), _KEY, id="compatible"),
-        pytest.param(_google_400_list(), _KEY, id="compatible-chat"),
         pytest.param(
             _google_400(
                 {**_ARGUMENT, "message": "API Key not found. Please pass a valid API key."}
